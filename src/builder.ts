@@ -2024,7 +2024,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
       if (failureKind === "resume-unsupported" && resumeSourceRun !== null) {
         recordRunAcpCapabilities(store, resumeSourceRun, { loadSession: false }, clock());
       }
-      if (clearUnstartedResume(store, request.runId)) {
+      if (clearUnstartedResume(store, request.runId, { consumedSourceRun: resumeSourceRun, now: clock() })) {
         resumeSession = null;
         const note = failureKind === "resume-unsupported"
           ? (resumeCause === "send-back" ? freshSessionNote("this agent does not support resuming sessions") : NO_SESSION_RESUME_NOTE)
@@ -4215,7 +4215,7 @@ async function ingestPark(args: {
         recordRunAcpCapabilities(store, runId, { loadSession: false }, clock());
       }
       resumableRepair = false;
-      if (clearUnstartedResume(store, repairRun)) {
+      if (clearUnstartedResume(store, repairRun, { consumedSourceRun: runId, now: clock() })) {
         noteNoResume();
         spoken = await invokeRepair(false);
       }

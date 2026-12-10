@@ -1498,6 +1498,7 @@ export type ReviewCockpitView = {
   } | null;
   detail: ResultDetail | null;
   reviewRetry: ReviewRetryState | null;
+  retryBuildReview?: { passKind: "primary" | "final"; attempts: number; cap: number } | null;
   review: ReviewFacts | null;
   notes: { id: number; author: string; note: string; createdAt: string }[];
   youSaid?: TypedNote[];
@@ -1702,6 +1703,14 @@ export function reviewCockpitDetailData(
     (checks === undefined || ((checks.status === "not-run" || checks.status === "unavailable" || (checks.status === "failed" && assignment?.state === "complete")) && checks.release == null))
     ? { action: `/r/${run.id}/checks`, level: followUps.full ? ("full" as const) : ("quick" as const), returnTo: at("checks") }
     : null;
+  const retryReview = failure === null && view.demo !== true && canRetryReview && csrf !== "" && view.retryBuildReview != null
+    ? {
+        action: `${taskHref(view.taskId)}/retry-review`,
+        run: run.id,
+        label: view.retryBuildReview.passKind === "final" ? "Retry final review" : "Retry review",
+        ...(host.kind !== "review" ? { returnTo: at() } : {}),
+      }
+    : null;
   const need = panelData.need;
   const nextKind = selected.next?.kind;
   const actFacts: ResultActFacts = failure !== null
@@ -1716,6 +1725,7 @@ export function reviewCockpitDetailData(
         next: nextKind === "revise" || nextKind === "draft-repair" ? nextKind : null,
         unanswered: settled === null ? 0 : unanswered.length,
         notRight: 0,
+        retryReview: retryReview !== null,
       };
   const acts = resultActsOf(actFacts);
   const mismatch = failure !== null || proof === null || accepted || proof.verdict !== "refuted" ? null : (() => {
@@ -1755,6 +1765,7 @@ export function reviewCockpitDetailData(
     acts,
     actFacts,
     runChecks,
+    retryReview,
     mismatch,
     failure,
     panel: (() => {

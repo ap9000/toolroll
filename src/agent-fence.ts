@@ -917,7 +917,9 @@ export function codexSessionsFolder(databaseFile: string | null, identity: { id:
   return join(dirname(real(databaseFile)), CODEX_SESSIONS_DIR, codexSessionsName(identity.id, identity.recoveryGeneration, taskRef));
 }
 export function piSessionsName(workspaceId: string, recoveryGeneration: string, taskRef: number): string {
-  return createHash("sha256").update(`pi-sessions:${workspaceId}:${recoveryGeneration}:${taskRef}`, "utf8").digest("hex").slice(0, 32);
+  // v2 task-scoped namespace: guarantees legacy pre-0.9.159 family-keyed Pi cache folders (`pi-sessions:<id>:<gen>:<rootRef>`)
+  // are never read and are automatically pruned on the first launch.
+  return createHash("sha256").update(`pi-sessions:v2:task:${workspaceId}:${recoveryGeneration}:${taskRef}`, "utf8").digest("hex").slice(0, 32);
 }
 export function piSessionsFolder(databaseFile: string | null, identity: { id: string; recoveryGeneration: string }, taskRef: number): string | null {
   if (databaseFile === null || databaseFile === "" || databaseFile === ":memory:" || identity.id === "" || identity.recoveryGeneration === "") return null;

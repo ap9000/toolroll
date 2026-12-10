@@ -159,4 +159,52 @@ describe("lead fixed-context budget (+5% hard CI line)", () => {
       JSON.stringify({ system: baseReq.system, tools: baseReq.tools }),
     );
   });
+
+  test("BLOCKER 6 — subscriptionOutputSchemaBytes measures the Wave 3 live-session schema (subscriptionLeadSessionOutputSchema)", async () => {
+    const { deterministicJson } = await import("./canonical-json.js");
+    const { composeSubscriptionLeadParts, subscriptionLeadSessionOutputSchema } = await import("./subscription-chat.js");
+    const coreSchemas = LEAD_TOOL_SCHEMAS.filter(one => LEAD_CORE_TOOLS.has(one.name));
+    const liveSchema = subscriptionLeadSessionOutputSchema(coreSchemas, LEAD_TOOL_SCHEMAS);
+    const liveBytes = Buffer.byteLength(deterministicJson(liveSchema), "utf8");
+    expect(checked.measured.subscriptionOutputSchemaBytes).toBe(liveBytes);
+    expect(checked.measured.subscriptionOutputSchemaBytes).toBeLessThanOrEqual(checked.ceilings.subscriptionOutputSchemaBytes);
+
+    // Growing deferred tool names past +5% of the live-session schema MUST trip subscriptionOutputSchemaBytes.
+    const extraDeferredTools = Array.from({ length: 12 }, (_, i) => ({
+      name: `zz_deferred_schema_probe_${i}`,
+      description: "Probe.",
+      inputSchema: { type: "object", properties: {} },
+    }));
+    const bloatedSchemaCheck = checkLeadFixedContextBudget(
+      LEAD_CONTRACT,
+      [...LEAD_TOOL_SCHEMAS, ...extraDeferredTools],
+      LEAD_CORE_TOOLS,
+    );
+    expect(bloatedSchemaCheck.ok).toBe(false);
+    expect(bloatedSchemaCheck.violations.some(v => v.includes("Subscription output schema envelope"))).toBe(true);
+
+    // Warm subscription session keeps systemPrompt and live-session output schema byte-identical across steps with data_delta.
+    const step1Parts = composeSubscriptionLeadParts({
+      system: LEAD_CONTRACT,
+      dataDocument: '{"needsYou":[]}',
+      history: [{ role: "operator", text: "hi" }],
+      tools: coreSchemas,
+      coreToolsCount: coreSchemas.length,
+    });
+    const step2Parts = composeSubscriptionLeadParts({
+      system: LEAD_CONTRACT,
+      dataDocument: '{"needsYou":[]}',
+      history: [
+        { role: "operator", text: "hi" },
+        { role: "data_delta", document: '{"deltaVersion":1}' },
+      ],
+      tools: [...coreSchemas, LEAD_TOOL_SCHEMAS.find(one => !LEAD_CORE_TOOLS.has(one.name))!],
+      coreToolsCount: coreSchemas.length,
+    });
+    expect(step2Parts.systemPrompt).toBe(step1Parts.systemPrompt);
+    expect(deterministicJson(subscriptionLeadSessionOutputSchema(
+      [...coreSchemas, LEAD_TOOL_SCHEMAS.find(one => !LEAD_CORE_TOOLS.has(one.name))!],
+      LEAD_TOOL_SCHEMAS,
+    ))).toBe(deterministicJson(liveSchema));
+  });
 });

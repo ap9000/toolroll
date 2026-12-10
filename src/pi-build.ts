@@ -181,7 +181,7 @@ const readJsonFile = (path: string): Record<string, unknown> | null => {
  * sign-in for that provider is carried back into the operator's file, and only when the operator's entry is still the
  * one copied out. A snapshot whose sign-in couldn't be read, or holds none, makes no folder.
  */
-export function isolatedPiHome(snapshot: PiCredentialSnapshot, home: string = homedir(), root: string = tmpdir(), options: { sessions?: string | null } = {}): PiHome {
+export function isolatedPiHome(snapshot: PiCredentialSnapshot, home: string = homedir(), root: string = tmpdir(), options: { sessions?: string | null; seed?: boolean } = {}): PiHome {
   const provider = snapshot.provider;
   if (provider === null) throw new Error("a Pi build needs a provider/model");
   if (snapshot.login.kind === "unreadable") throw new Error("Pi's sign-ins couldn't be read");
@@ -198,7 +198,7 @@ export function isolatedPiHome(snapshot: PiCredentialSnapshot, home: string = ho
     writeFileSync(join(dir, "auth.json"), JSON.stringify({ [provider]: copied }), { mode: 0o600, flag: "wx" });
     if (snapshot.custom !== null) writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: { [provider]: snapshot.custom } }), { mode: 0o600, flag: "wx" });
     mkdirSync(sessions, { mode: 0o700 });
-    if (options.sessions != null) copySessions(options.sessions, sessions, PI_SESSION_NAME);
+    if (options.sessions != null && options.seed !== false) copySessions(options.sessions, sessions, PI_SESSION_NAME);
   } catch (error) { closeSync(homeFd); rmSync(dir, { recursive: true, force: true }); throw error; }
   const sameHome = (): boolean => {
     try {

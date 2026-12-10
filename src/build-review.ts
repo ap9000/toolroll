@@ -26,7 +26,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLAUDE_ONE_SHOT_CACHE_ENV } from "./claude-print.js";
-import { handBackServiceStoppedReview, nightlyTaskRef, releaseTaskRef, type Run, type Store } from "./store.js";
+import { handBackServiceStoppedReview, nightlyTaskRef, releaseTaskRef, REVIEW_ROOT_ATTEMPTS, type Run, type Store } from "./store.js";
 import type { Runner } from "./builder.js";
 import { resolvePhaseAgent } from "./agentconfig.js";
 import { legOf } from "./phase-routing.js";
@@ -37,7 +37,8 @@ import type { ProcessProbe } from "./runner-process.js";
 import { readVerifiedArtifact } from "./evidence.js";
 import { verificationEvidence } from "./verification-evidence.js";
 import { runCheckLevel } from "./check-levels.js";
-import { appendFindingEvent, backfillReviewFindings, candidateReviewStanding, reconcileVerifiedBlockersOnCleanReview, recordFindingOccurrence, recordReviewFindings, sameFinding, type ReviewPassKind } from "./findings.js";
+import { appendFindingEvent, BACKFILL_BATCH_SIZE, backfillReviewFindings, candidateReviewStanding, reconcileVerifiedBlockersOnCleanReview, recordFindingOccurrence, recordReviewFindings, sameFinding, type ReviewPassKind } from "./findings.js";
+import { writerRecentlyBusy } from "./loop-yield.js";
 import { requestResultChanges } from "./result-actions.js";
 import { fileTaskProposal } from "./proposal.js";
 import { revisionSourceOf } from "./result-review.js";
@@ -224,6 +225,148 @@ function settle(
       passKind,
     );
   store.bumpWake();
+}
+
+type BuildReviewRetryStatus =
+  | { status: "retired" }
+  | { status: "pending"; passKind: ReviewPassKind }
+  | { status: "reviewed"; passKind: ReviewPassKind }
+  | { status: "exhausted"; passKind: ReviewPassKind; attempts: number; cap: number }
+  | { status: "retryable"; passKind: ReviewPassKind; attempts: number; cap: number };
+
+function spentReviewerAttemptsOf(store: Store, runId: number, passKind: ReviewPassKind): number {
+  const row = store.handle.prepare(
+    "SELECT COUNT(*) AS n FROM run WHERE parent_run = ? AND role = 'reviewer' AND review_attempt IS NOT NULL AND pass_kind = ? AND NOT (outcome = 'failed' AND reason = 'service-stop')",
+  ).get(runId, passKind) as { n?: number | bigint } | undefined;
+  return Number(row?.n ?? 0);
+}
+
+function buildReviewRetryStatus(store: Store, runId: number): BuildReviewRetryStatus {
+  const passes = store.handle.prepare(
+    "SELECT pass_kind, state FROM review_pass WHERE source_run = ? ORDER BY id DESC",
+  ).all(runId) as { pass_kind: string; state: string }[];
+  const legacy = store.handle.prepare(
+    "SELECT state FROM build_review WHERE run = ?",
+  ).get(runId) as { state: string } | undefined;
+  // A run with neither `review_pass` nor `build_review` never had an automatic review (including retired manual
+  // `review_request` rows): keep returning `retired` so those surfaces never offer or admit another attempt.
+  if (passes.length === 0 && legacy === undefined) return { status: "retired" };
+
+  const finalPasses = passes.filter(one => one.pass_kind === "final");
+  if (finalPasses.length > 0) {
+    if (finalPasses.some(one => one.state === "pending")) return { status: "pending", passKind: "final" };
+    if (finalPasses.some(one => one.state === "reviewed")) return { status: "reviewed", passKind: "final" };
+    const attempts = Math.max(finalPasses.length, spentReviewerAttemptsOf(store, runId, "final"));
+    return attempts >= REVIEW_ROOT_ATTEMPTS
+      ? { status: "exhausted", passKind: "final", attempts, cap: REVIEW_ROOT_ATTEMPTS }
+      : { status: "retryable", passKind: "final", attempts, cap: REVIEW_ROOT_ATTEMPTS };
+  }
+
+  const primaryPasses = passes.filter(one => one.pass_kind === "primary");
+  if (primaryPasses.some(one => one.state === "pending") || (primaryPasses.length === 0 && legacy?.state === "pending")) {
+    return { status: "pending", passKind: "primary" };
+  }
+  if (primaryPasses.some(one => one.state === "reviewed") || (primaryPasses.length === 0 && legacy?.state === "reviewed")) {
+    return { status: "reviewed", passKind: "primary" };
+  }
+  const attempts = Math.max(primaryPasses.length > 0 ? primaryPasses.length : 1, spentReviewerAttemptsOf(store, runId, "primary"));
+  return attempts >= REVIEW_ROOT_ATTEMPTS
+    ? { status: "exhausted", passKind: "primary", attempts, cap: REVIEW_ROOT_ATTEMPTS }
+    : { status: "retryable", passKind: "primary", attempts, cap: REVIEW_ROOT_ATTEMPTS };
+}
+
+/** Whether a failed automatic build review on `runId` can currently be explicitly retried by an approver. Returns null
+ * for unreviewed runs, retired manual reviews, already-reviewed runs, pending reviews, exhausted attempts, or runs
+ * lacking a valid terminal diff. */
+export function canRetryBuildReview(store: Store, runId: number): { passKind: ReviewPassKind; attempts: number; cap: number } | null {
+  const status = buildReviewRetryStatus(store, runId);
+  if (status.status !== "retryable") return null;
+  const run = store.getRun(runId);
+  if (run === null || run.role === "reviewer" || run.outcome === null) return null;
+  const diff = store.artifactsFor(runId).find(one => one.kind === "terminal-diff");
+  if (diff === undefined || diff.captureStatus !== "ok" || diff.truncated) return null;
+  return { passKind: status.passKind, attempts: status.attempts, cap: status.cap };
+}
+
+export type RetryBuildReviewResult =
+  | { ok: true; requestId: number; passKind: ReviewPassKind; attempt: number; cap: number }
+  | { ok: false; reason: string; message: string };
+
+/**
+ * Bounded explicit retry for a failed automatic review (`not-reviewed`) in one transaction: re-checks authority, task
+ * ownership, retry cap (`REVIEW_ROOT_ATTEMPTS = 3`), diff integrity, and sealed review route through `requestReview`,
+ * then opens a new pending `review_pass` and sets `build_review.state = 'pending'` so the worker runs it next.
+ * Runs with no automatic review row fail closed with `reason: "retired"` (HTTP 410).
+ */
+export function retryBuildReview(
+  store: Store,
+  args: { taskId?: string; runId: number; by: string; now: Date },
+): RetryBuildReviewResult {
+  return store.transact(() => {
+    const run = store.getRun(args.runId);
+    if (run === null) return { ok: false as const, reason: "no-run", message: `There is no run #${args.runId}.` };
+    const taskId = store.externalIdFor(run.taskRef);
+    if (taskId === null || (args.taskId !== undefined && taskId !== args.taskId)) {
+      return { ok: false as const, reason: "wrong-task", message: `Run #${args.runId} does not belong to this task.` };
+    }
+    const status = buildReviewRetryStatus(store, args.runId);
+    if (status.status === "retired") {
+      return {
+        ok: false as const,
+        reason: "retired",
+        message: "Separate agent reviews have retired. Open the saved result to mark it complete or request a revision.",
+      };
+    }
+    if (status.status === "pending") {
+      return { ok: false as const, reason: "review-running", message: "An automatic review is already queued or running for this build." };
+    }
+    if (status.status === "reviewed") {
+      return { ok: false as const, reason: "already-reviewed", message: "This build already has a completed automatic review." };
+    }
+    if (status.status === "exhausted") {
+      return {
+        ok: false as const,
+        reason: "retries-exhausted",
+        message: `The automatic review has already spent all ${REVIEW_ROOT_ATTEMPTS} attempts. Send it back to rebuild before accepting.`,
+      };
+    }
+    const asked = store.requestReview(args.runId, args.by, args.now, undefined, "operator", status.passKind);
+    if (!asked.ok) {
+      return {
+        ok: false as const,
+        reason: asked.reason,
+        message: asked.detail ?? `The automatic review could not be retried (${asked.reason}).`,
+      };
+    }
+    const ref = store.refForId(run.taskRef);
+    const repo = ref?.repo ?? "";
+    const reviewedHead = run.headRevision ?? run.baseRevision ?? null;
+    const scopeDigest = run.scopeDigest ?? store.getScope(taskId)?.digest ?? null;
+    const at = args.now.toISOString();
+    store.handle.prepare(`INSERT INTO review_pass (
+      source_run, task_id, repo, pass_kind, pass_mode, request_id, state, base_head, reviewed_head, scope_digest, queued_at
+    ) VALUES (?, ?, ?, ?, 'full', ?, 'pending', ?, ?, ?, ?)`)
+      .run(args.runId, taskId, repo, status.passKind, asked.id, run.baseRevision ?? null, reviewedHead, scopeDigest, at);
+    store.handle.prepare(`INSERT INTO build_review (
+      run, task_id, repo, state, request, reviewer_run, reason, queued_at, finished_at
+    ) VALUES (?, ?, ?, 'pending', ?, NULL, NULL, ?, NULL)
+      ON CONFLICT(run) DO UPDATE SET state = 'pending', request = excluded.request, reviewer_run = NULL, reason = NULL, finished_at = NULL`)
+      .run(args.runId, taskId, repo, asked.id, at);
+    const attempt = status.attempts + 1;
+    store.recordAction({
+      at,
+      actor: args.by,
+      repo: repo === "" ? null : repo,
+      taskId,
+      runId: args.runId,
+      action: "retry automatic review",
+      outcome: "changed",
+      source: "work",
+      detail: `${status.passKind} attempt ${attempt}/${status.cap}`,
+    });
+    store.bumpWake();
+    return { ok: true as const, requestId: asked.id, passKind: status.passKind, attempt, cap: status.cap };
+  });
 }
 
 /**
@@ -894,8 +1037,10 @@ export function startReviewSlots(store: Store, args: {
       for (const [id, one] of [...owed]) {
         try { reportSafe(settleUnexpectedError(store, one.request, options.clock, one.error)); owed.delete(id); } catch { /* still owed; next beat */ }
       }
-      // Durably backfill any pre-v212 `build_review.findings_json` rows into `finding` + `finding_occurrence` (O(1) no-op once caught up).
-      try { backfillReviewFindings(store, options.clock()); } catch { /* next beat retries */ }
+      // Durably backfill at most one small bounded batch of pre-v212 `build_review.findings_json` rows per beat (O(1) no-op once caught up; skips while writer is busy).
+      if (!writerRecentlyBusy(store)) {
+        try { backfillReviewFindings(store, options.clock(), { batchSize: BACKFILL_BATCH_SIZE, maxBatches: 1, attemptWaitMs: 25 }); } catch { /* next beat retries */ }
+      }
       sweepStaleReviews(store, options.repos, options.clock);
       let started = 0;
       for (const request of store.openReviewRequests()) {

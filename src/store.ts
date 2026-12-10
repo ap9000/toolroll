@@ -9132,7 +9132,13 @@ export class Store {
       if (!BUILDER_SESSION_ID.test(sessionId) || parked.sessionId === null || parked.sessionId !== sessionId) return { ok: false as const, problem: `run #${parkedRunId} does not carry session ${sessionId}` };
       if (parked.scopeDigest !== null && attempt.scopeDigest !== null && parked.scopeDigest !== attempt.scopeDigest) return { ok: false as const, problem: `run #${runId} scope digest drifted from parked run #${parkedRunId}` };
       if (parked.profileDigest !== null && attempt.profileDigest !== null && parked.profileDigest !== attempt.profileDigest) return { ok: false as const, problem: `run #${runId} profile digest drifted from parked run #${parkedRunId}` };
-      const tried = this.getOne("SELECT 1 AS hit FROM run WHERE task_ref = ? AND parent_run = ? AND role = 'builder' AND id <> ? LIMIT 1", attempt.taskRef, parkedRunId, runId);
+      const tried = this.getOne(
+        "SELECT 1 AS hit FROM run r LEFT JOIN run_tool rt ON rt.run = r.id WHERE r.task_ref = ? AND r.role = 'builder' AND r.id <> ? AND (r.parent_run = ? OR json_extract(rt.tools_json, '$.resumeConsumedSource') = ?) LIMIT 1",
+        attempt.taskRef,
+        runId,
+        parkedRunId,
+        parkedRunId,
+      );
       if (tried !== undefined) return { ok: false as const, problem: `run #${parkedRunId} was already resumed once — the second attempt goes cold` };
       const bound = this.runSql("UPDATE run SET parent_run = ?, session_id = COALESCE(session_id, ?) WHERE id = ? AND parent_run IS NULL AND outcome IS NULL", parkedRunId, sessionId, runId);
       if (Number(bound.changes) !== 1) return { ok: false as const, problem: `run #${runId} moved under the binding` };
@@ -9155,7 +9161,11 @@ export class Store {
     const parked = readRun(row);
     const superseded = this.getOne(`SELECT 1 AS hit FROM run WHERE task_ref = ? AND id > ? AND role = 'builder' AND outcome IN ('built','no-change') LIMIT 1`, taskRef, parked.id);
     if (superseded !== undefined) return null;
-    const child = this.getOne("SELECT 1 AS hit FROM run WHERE parent_run = ? AND role = 'builder' LIMIT 1", parked.id);
+    const child = this.getOne(
+      "SELECT 1 AS hit FROM run r LEFT JOIN run_tool rt ON rt.run = r.id WHERE r.role = 'builder' AND (r.parent_run = ? OR json_extract(rt.tools_json, '$.resumeConsumedSource') = ?) LIMIT 1",
+      parked.id,
+      parked.id,
+    );
     return { run: parked, tried: child !== undefined };
   }
 
@@ -12140,13 +12150,12 @@ export class Store {
 
   /** What one attempt launched with (first launch of the run wins its record; a resumed turn updates it). */
   recordRunTools(run: number, toolsJson: string, now: Date): void {
-    this.runSql(`INSERT INTO run_tool (run, tools_json, created_at) VALUES (?, ?, ?) ON CONFLICT (run) DO UPDATE SET tools_json =
-      CASE
-        WHEN json_extract(tools_json, '$.fence') IS NULL AND json_extract(tools_json, '$.acp') IS NULL THEN excluded.tools_json
-        WHEN json_extract(tools_json, '$.fence') IS NOT NULL AND json_extract(tools_json, '$.acp') IS NOT NULL THEN json_set(excluded.tools_json, '$.fence', json(json_extract(tools_json, '$.fence')), '$.acp', json(json_extract(tools_json, '$.acp')))
-        WHEN json_extract(tools_json, '$.fence') IS NOT NULL THEN json_set(excluded.tools_json, '$.fence', json(json_extract(tools_json, '$.fence')))
-        ELSE json_set(excluded.tools_json, '$.acp', json(json_extract(tools_json, '$.acp')))
-      END`, run, toolsJson, now.toISOString());
+    this.runSql(
+      "INSERT INTO run_tool (run, tools_json, created_at) VALUES (?, ?, ?) ON CONFLICT (run) DO UPDATE SET tools_json = json_patch(tools_json, excluded.tools_json)",
+      run,
+      toolsJson,
+      now.toISOString(),
+    );
   }
 
   /** How one attempt was kept away from Toolroll's own secrets (the agent fence), kept beside its tools. */
@@ -17755,7 +17764,7 @@ export function bindRepairResume(store: Store, runId: number, sourceRunId: numbe
     if (rev === null || chain === null || rev.sourceRun !== sourceRunId || chain.sourceRun !== sourceRunId) {
       return { ok: false as const, problem: `run #${runId} is not a repair draft for run #${sourceRunId}` };
     }
-    if (source === null || source.role !== "builder" || source.provider !== attempt.provider || !supportsCrossWorktreeResume(source.provider)) {
+    if (source === null || source.role !== "builder" || source.provider !== attempt.provider || (!supportsCrossWorktreeResume(source.provider) && !isAcpProvider(source.provider))) {
       return { ok: false as const, problem: `run #${sourceRunId} is not a matching resumable builder run on ${attempt.provider}` };
     }
     const sourceRepo = store.handle.prepare("SELECT repo FROM task_ref WHERE id = ?").get(source.taskRef) as { repo: string | null } | undefined;
@@ -17772,20 +17781,52 @@ export function bindRepairResume(store: Store, runId: number, sourceRunId: numbe
     if (!unchangedRevisionScopeIfStamped(store, rev.sourceTask, source, taskId!, attempt)) {
       return { ok: false as const, problem: `run #${runId} scope terms drifted from run #${sourceRunId}` };
     }
-    const tried = store.handle.prepare("SELECT 1 AS hit FROM run WHERE task_ref = ? AND parent_run = ? AND role = 'builder' AND id <> ? LIMIT 1").get(attempt.taskRef, sourceRunId, runId);
-    if (tried !== undefined) return { ok: false as const, problem: `run #${sourceRunId} was already resumed once for this repair task` };
+    if (isAcpProvider(source.provider)) {
+      // ACP `session/load` mutates provider-side session storage in place: enforce global single-consumer exclusion so
+      // at most one repair attempt across the entire store may ever claim or consume this predecessor ACP session.
+      const globalTried = store.handle.prepare(
+        "SELECT 1 AS hit FROM run r LEFT JOIN run_tool rt ON rt.run = r.id WHERE r.role = 'builder' AND r.id <> ? AND (r.parent_run = ? OR json_extract(rt.tools_json, '$.resumeConsumedSource') = ?) LIMIT 1",
+      ).get(runId, sourceRunId, sourceRunId);
+      if (globalTried !== undefined) return { ok: false as const, problem: `run #${sourceRunId}'s ACP session was already claimed or consumed` };
+      const liveShared = store.handle.prepare(
+        "SELECT 1 AS hit FROM run WHERE session_id = ? AND role = 'builder' AND outcome IS NULL AND id NOT IN (?, ?) LIMIT 1",
+      ).get(sessionId, runId, sourceRunId);
+      if (liveShared !== undefined) return { ok: false as const, problem: `session ${sessionId} is currently held by another open run` };
+    } else {
+      const tried = store.handle.prepare(
+        "SELECT 1 AS hit FROM run r LEFT JOIN run_tool rt ON rt.run = r.id WHERE r.task_ref = ? AND r.role = 'builder' AND r.id <> ? AND (r.parent_run = ? OR json_extract(rt.tools_json, '$.resumeConsumedSource') = ?) LIMIT 1",
+      ).get(attempt.taskRef, runId, sourceRunId, sourceRunId);
+      if (tried !== undefined) return { ok: false as const, problem: `run #${sourceRunId} was already resumed once for this repair task` };
+    }
     const bound = store.handle.prepare("UPDATE run SET parent_run = ?, session_id = COALESCE(session_id, ?) WHERE id = ? AND parent_run IS NULL AND outcome IS NULL").run(sourceRunId, sessionId, runId);
     if (Number(bound.changes) !== 1) return { ok: false as const, problem: `run #${runId} moved under the binding` };
     return { ok: true as const };
   });
 }
 
-/** Undo an unstarted resume binding (when an ACP agent refused `initialize` with `resume-unsupported` before any
- * prompt ran and `withdrawProviderStart` cleared `provider_started_at`): allows the fallback fresh session on the
- * same open run without ever mutating a started or finished run. Appended to keep ordinals stable. */
-export function clearUnstartedResume(store: Store, runId: number): boolean {
-  const changed = store.handle.prepare("UPDATE run SET parent_run = NULL, session_id = NULL WHERE id = ? AND outcome IS NULL AND provider_started_at IS NULL").run(runId);
-  return Number(changed.changes) === 1;
+/** Undo an unstarted resume binding (when an ACP agent refused `initialize` with `resume-unsupported` or
+ * `session/load` with `session-load-failed` before any prompt ran and `withdrawProviderStart` cleared
+ * `provider_started_at`): allows the fallback fresh session on the same open run without ever mutating a started or
+ * finished run. When `options.consumedSourceRun` is given, durably records that predecessor run as consumed in
+ * `run_tool` inside the same transaction so a later attempt never retries a dead session. Appended to keep ordinals
+ * stable. */
+export function clearUnstartedResume(
+  store: Store,
+  runId: number,
+  options?: { consumedSourceRun?: number | null; now?: Date },
+): boolean {
+  return store.transact(() => {
+    const changed = store.handle.prepare("UPDATE run SET parent_run = NULL, session_id = NULL WHERE id = ? AND outcome IS NULL AND provider_started_at IS NULL").run(runId);
+    if (Number(changed.changes) !== 1) return false;
+    const consumed = options?.consumedSourceRun ?? null;
+    if (consumed !== null) {
+      const at = (options?.now ?? new Date()).toISOString();
+      store.handle.prepare(
+        "INSERT INTO run_tool (run, tools_json, created_at) VALUES (?, json_object('resumeConsumedSource', ?), ?) ON CONFLICT (run) DO UPDATE SET tools_json = json_set(tools_json, '$.resumeConsumedSource', ?)",
+      ).run(runId, consumed, at, consumed);
+    }
+    return true;
+  });
 }
 
 /** ACP capabilities observed during an attempt's `initialize` handshake (kept beside its fence and network). Appended
@@ -18597,7 +18638,9 @@ export function bindSendBackResume(store: Store, runId: number, sourceRunId: num
     if (!BUILDER_SESSION_ID.test(sessionId) || source.sessionId === null || source.sessionId.trim() === "" || source.sessionId !== sessionId) return { ok: false as const, problem: `run #${sourceRunId} does not carry session ${sessionId}` };
     if (profileDrifted(source, attempt)) return { ok: false as const, problem: `run #${runId} profile digest drifted from run #${sourceRunId}` };
     if (!unchangedRevisionScopeIfStamped(store, lineage.sourceTask, source, taskId!, attempt)) return { ok: false as const, problem: `run #${runId} scope terms drifted from run #${sourceRunId}` };
-    const tried = store.handle.prepare("SELECT 1 AS hit FROM run WHERE task_ref = ? AND parent_run = ? AND role = 'builder' AND id <> ? LIMIT 1").get(attempt.taskRef, sourceRunId, runId);
+    const tried = store.handle.prepare(
+      "SELECT 1 AS hit FROM run r LEFT JOIN run_tool rt ON rt.run = r.id WHERE r.task_ref = ? AND r.role = 'builder' AND r.id <> ? AND (r.parent_run = ? OR json_extract(rt.tools_json, '$.resumeConsumedSource') = ?) LIMIT 1",
+    ).get(attempt.taskRef, runId, sourceRunId, sourceRunId);
     if (tried !== undefined) return { ok: false as const, problem: `run #${sourceRunId} was already resumed once for this revision` };
     const bound = store.handle.prepare("UPDATE run SET parent_run = ?, session_id = ? WHERE id = ? AND parent_run IS NULL AND outcome IS NULL AND (session_id IS NULL OR session_id = ?)").run(sourceRunId, sessionId, runId, sessionId);
     if (Number(bound.changes) !== 1) return { ok: false as const, problem: `run #${runId} moved under the binding` };
@@ -18679,10 +18722,12 @@ function writeRunnerDeferredRepos(db: Database, name: string, registeredAt: stri
  * Appended at the end of src/store.ts so reviewed functions above keep their ordinals (password-freshness.test.ts). */
 export const BUILDER_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
-/** Providers that support per-attempt isolated cross-worktree builder resume (repairs, send-backs, same-scope person
- * revisions). Gemini stays cold cross-worktree; same-worktree restart resume is deferred behind canarying. */
+/** Providers that support per-attempt isolated cross-worktree builder resume by copying a snapshot of the single
+ * authorized predecessor session file (repairs, send-backs, same-scope person revisions). ACP has no isolated session
+ * fork/snapshot (cross-task ACP send-backs and person revisions stay cold; single-consumer failed-check repair is
+ * handled explicitly in `bindRepairResume`), and Gemini stays cold cross-worktree. */
 export function supportsCrossWorktreeResume(provider: string): boolean {
-  return provider === "claude" || provider === "codex" || provider === "openrouter" || provider === "pi" || isAcpProvider(provider);
+  return provider === "claude" || provider === "codex" || provider === "openrouter" || provider === "pi";
 }
 
 function profileDrifted(source: Run, attempt: Run): boolean {
@@ -18767,7 +18812,9 @@ export function bindPersonRevisionResume(store: Store, runId: number, sourceRunI
     if (!sameInheritedScopeTerms(store, lineage.sourceTask, source, taskId, attempt)) {
       return { ok: false as const, problem: `run #${runId} scope terms drifted from run #${sourceRunId}` };
     }
-    const tried = store.handle.prepare("SELECT 1 AS hit FROM run WHERE task_ref = ? AND parent_run = ? AND role = 'builder' AND id <> ? LIMIT 1").get(attempt.taskRef, sourceRunId, runId);
+    const tried = store.handle.prepare(
+      "SELECT 1 AS hit FROM run r LEFT JOIN run_tool rt ON rt.run = r.id WHERE r.task_ref = ? AND r.role = 'builder' AND r.id <> ? AND (r.parent_run = ? OR json_extract(rt.tools_json, '$.resumeConsumedSource') = ?) LIMIT 1",
+    ).get(attempt.taskRef, runId, sourceRunId, sourceRunId);
     if (tried !== undefined) {
       return { ok: false as const, problem: `run #${sourceRunId} was already resumed once for this revision` };
     }

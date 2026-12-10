@@ -144,6 +144,8 @@ export type ReviewStandingInput = {
   sentBackAs: string | null;
   unresolvedBlockers: readonly unknown[];
   finalPassBlocker: "pending" | "not-reviewed" | null;
+  primaryRetriesExhausted?: boolean;
+  finalRetriesExhausted?: boolean;
   mismatchReason: string | null;
   unreadable: boolean;
   passed: boolean;
@@ -232,14 +234,18 @@ export function reviewStandingBlockers(
   } else if (standing.finalPassBlocker === "not-reviewed") {
     blockers.push({
       key: "review-final",
-      message: "The required final review pass did not finish. Retry the final review before accepting.",
+      message: standing.finalRetriesExhausted === true
+        ? "The required final review pass did not finish after retrying. Send it back to rebuild before accepting."
+        : "The required final review pass did not finish. Retry the final review before accepting.",
     });
   }
 
   if (blockers.length === 0 && !standing.passed && (requireReview || hasPass || standing.reviewState !== "none")) {
     blockers.push({
       key: "review-standing",
-      message: "This result's review standing did not pass. Review it again before accepting.",
+      message: standing.primaryRetriesExhausted === true
+        ? "The automatic review did not finish after retrying. Send it back to rebuild before accepting."
+        : "This result's review standing did not pass. Review it again before accepting.",
     });
   }
 

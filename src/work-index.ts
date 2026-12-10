@@ -1052,14 +1052,8 @@ export function prefetchResultRuns(store: Store, runIds: readonly number[], read
     reads.seed(`SELECT id, actor, at, outcome, detail, action FROM action_ledger WHERE ${where} AND run_id = ? AND action IN (?, ?, ?) ORDER BY id`, 'all',
       [[[...params, id, CHECKS_REQUESTED, CHECKS_STARTED, CHECKS_FINISHED], own.filter(row => row['action'] !== RUN_LEVEL_ACTION).map(row => picked(row, ['id', 'actor', 'at', 'outcome', 'detail', 'action']))]]);
   }
-  // Batch-seed every query `candidateReviewStanding` reads so Work pages stay constant-SQL regardless of row count.
-  try {
-    const passesByRun = new Map<number, Record<string, unknown>[]>(runIds.map(id => [id, []]));
-    for (const row of all('SELECT * FROM review_pass WHERE source_run IN (SELECT value FROM json_each(?)) ORDER BY id DESC', ids)) {
-      passesByRun.get(Number(row['source_run']))?.push(row);
-    }
-    reads.seed(REVIEW_PASS_BY_SOURCE_SQL, 'all', runIds.map(id => [[id], passesByRun.get(id) ?? []] as const));
-  } catch { /* older schema without review_pass */ }
+  // Batch-seed every query `candidateReviewStanding` reads so Work pages stay constant-SQL regardless of row or history count.
+  const reviewPassRunIds = new Set<number>(runIds);
   const runTaskIds = [...new Set([...refs.values()].map(r => String(r['external_id'])))];
   const missingScopeTaskIds = [...new Set(runIds.flatMap(id => {
     const run = runs.get(id);
@@ -1211,9 +1205,20 @@ export function prefetchResultRuns(store: Store, runIds: readonly number[], read
       const reviewsByTask = new Map<string, Record<string, unknown>[]>(ancList.map(id => [id, []]));
       for (const row of all('SELECT run, task_id, state, findings_json, sent_back_as FROM build_review WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY run ASC', JSON.stringify(ancList))) {
         reviewsByTask.get(String(row['task_id']))?.push(row);
+        reviewPassRunIds.add(Number(row['run']));
       }
       reads.seed(BUILD_REVIEWS_BY_TASK_SQL, 'all', ancList.map(id => [[id], reviewsByTask.get(id) ?? []] as const));
     } catch { /* older schema without build_review */ }
+  }
+  if (reviewPassRunIds.size > 0) {
+    const passRunList = [...reviewPassRunIds];
+    try {
+      const passesByRun = new Map<number, Record<string, unknown>[]>(passRunList.map(id => [id, []]));
+      for (const row of all('SELECT * FROM review_pass WHERE source_run IN (SELECT value FROM json_each(?)) ORDER BY id DESC', JSON.stringify(passRunList))) {
+        passesByRun.get(Number(row['source_run']))?.push(row);
+      }
+      reads.seed(REVIEW_PASS_BY_SOURCE_SQL, 'all', passRunList.map(id => [[id], passesByRun.get(id) ?? []] as const));
+    } catch { /* older schema without review_pass */ }
   }
 }
 

@@ -635,6 +635,9 @@ impl EngineDb {
                                     // Escalation: pause low-prio Rust readers AND notify Node readers
                                     // (`ReadExecutor` / worker) so active read marks drain before RESTART.
                                     cp_readers.set_low_priority_paused(true);
+                                    // Increment before send so any receiver woken by `pressure_rx.recv()`
+                                    // observes the counter already updated (no cross-thread race).
+                                    cp_metrics.inc_wal_checkpoint_pressure_sent();
                                     let _ = cp_pressure.send(CheckpointPressureEvent {
                                         wal_size_bytes: wal_bytes,
                                         frames_log: log,
@@ -642,7 +645,6 @@ impl EngineDb {
                                         frames_uncheckpointed: (log - checkpointed).max(0),
                                         pause_ms: 1_500,
                                     });
-                                    cp_metrics.inc_wal_checkpoint_pressure_sent();
                                     // Wait briefly (fact-based check bounded at 1500 ms) for Rust readers to drain.
                                     let drain_deadline =
                                         Instant::now() + Duration::from_millis(1500);

@@ -708,7 +708,12 @@ const HELP_PROBE_CACHE_CAP = 32;
 
 function defaultProbeHelp(binary: string): string | null {
   try {
-    return execFileSync(binary, ["--help"], { encoding: "utf8", timeout: 2_000, stdio: ["ignore", "pipe", "pipe"] });
+    return execFileSync(binary, ["--help"], {
+      encoding: "utf8",
+      timeout: 2_000,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: resolveChildEnv({ omitEnv: ALL_CREDENTIAL_ENV }),
+    });
   } catch (error) {
     const out = error as { stdout?: unknown; stderr?: unknown };
     const text = `${typeof out.stdout === "string" ? out.stdout : ""}\n${typeof out.stderr === "string" ? out.stderr : ""}`;

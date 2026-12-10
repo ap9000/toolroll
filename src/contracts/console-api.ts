@@ -353,6 +353,7 @@ export const CONSOLE_FORMS = {
   // Land on main (everyday-8 #1): the key the page showed (absent: show what lands), another branch, or an undo.
   taskLand: formContract("POST /t/<task>/land", ["key", "into", "undo", "when-clean", "resolve", "intent", "intent-commit", "intent-old"]),
   taskStop: formContract("POST /t/<task>/stop", ["run", "return"]),
+  taskRetryReview: formContract("POST /t/<task>/retry-review", ["run", "return"]),
   // Pause, or Pause and steer when a note rides along, or Resume (mode=resume): the exact run shown, and the page's own
   // request id.
   taskPause: formContract("POST /t/<task>/pause", ["run", "request", "note", "mode", "return", "key"]),
@@ -385,7 +386,6 @@ export const BODILESS_POSTS = [
   "POST /providers/<provider>/resume",
   "POST /logout",
   "POST /t/<task>/stop-carrying",
-  "POST /t/<task>/retry-review",
   // Check now and its kin (docs/plans/get-side-effects.md): the form token only, no fields read.
   "POST /settings/updates/check",
   "POST /settings/storage/check",

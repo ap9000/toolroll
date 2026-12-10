@@ -113,6 +113,7 @@ type Run,
 type Store,
 type TaskState
 } from "../store.js";
+import { canRetryBuildReview, retryBuildReview } from "../build-review.js";
 import { runCostWords } from "../summary.js";
 import { requestTaskStop,resumeTaskStop } from "../task-control.js";
 import { templateByName } from "../templates.js";
@@ -2801,7 +2802,18 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         return redirect(response, body.get("return") === null ? reviewHref(taskId, Number(namedRun)) : safeReturn(body.get("return")));
       }
       case "retry-review": {
-        return taskScreen(response, who, taskId, "Separate agent reviews have retired. Open the saved result to mark it complete or request a revision.", 410);
+        const body = readForm(posted, CONSOLE_FORMS.taskRetryReview);
+        if (who.via !== "cookie") return refuse(response, who, 403, "retrying an automatic review is a browser session's act");
+        if (who.role !== "approver") return taskScreen(response, who, taskId, "your login can watch — retrying an automatic review is an approver's act", 403);
+        if (store.isDemo()) return taskScreen(response, who, taskId, "the demo authorizes nothing", 403);
+        const named = (body.get("run") ?? "").trim();
+        if (!/^[0-9]{1,15}$/.test(named)) return taskScreen(response, who, taskId, "which build? retrying a review names one exact run", 400);
+        const runId = Number(named);
+        const retried = retryBuildReview(store, { taskId, runId, by: verifiedAuthor(who.name), now });
+        if (!retried.ok) {
+          return taskScreen(response, who, taskId, retried.message, retried.reason === "retired" ? 410 : 409);
+        }
+        return redirect(response, body.get("return") === null ? reviewHref(taskId, runId) : safeReturn(body.get("return")));
       }
       case "stop": {
         const body = readForm(posted, CONSOLE_FORMS.taskStop);
@@ -3094,6 +3106,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       // How its checks actually ran, by what was stamped at launch: said only for a result whose checks ran.
       checkRan: store.artifactsFor(run.id).some(one => one.kind === "check-log") ? ranWords(runCheckStamp(store, run.id)) : null,
       reviewRetry: store.reviewRetryStateOf(run.id),
+      retryBuildReview: canRetryBuildReview(store, run.id),
       review: reviewFactsFor(run.id),
       notes: store.notesForRun(run.id),
       // One-workspace S5: only the words a signed-in person typed for this version, never planned scope or a reviewer's.

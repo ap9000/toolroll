@@ -53,7 +53,7 @@ export function cantAcceptYetOf(verdict: ProofVerdict | null, reasons: readonly 
     : ACCEPT_NEEDS_REASON;
 }
 
-export type ResultActKind = "retry" | "accept" | "accept-anyway" | "next-check" | "checks-running" | "run-checks" | "request-changes" | "rebuild" | "recheck-stopped" | "revise" | "draft-repair";
+export type ResultActKind = "retry" | "retry-review" | "accept" | "accept-anyway" | "next-check" | "checks-running" | "run-checks" | "request-changes" | "rebuild" | "recheck-stopped" | "revise" | "draft-repair";
 
 export type ResultActFacts = {
   /** An Accept this page can post (Accept and finish, or the person's acceptance alone); `ready`: every requirement met and checks passed. */
@@ -77,6 +77,8 @@ export type ResultActFacts = {
   unanswered?: number;
   /** Items the person marked Not right. */
   notRight?: number;
+  /** Failed automatic review that still has retries left and can be retried by this approver. */
+  retryReview?: boolean;
 };
 
 export type ResultActs = {
@@ -96,7 +98,7 @@ export type ResultVerb = "Accept" | "Send back" | "Retry";
 export const RESULT_VERB: Readonly<Record<ResultActKind, ResultVerb | null>> = {
   accept: "Accept", "accept-anyway": "Accept",
   "request-changes": "Send back", revise: "Send back", "draft-repair": "Send back",
-  retry: "Retry", rebuild: "Retry",
+  retry: "Retry", "retry-review": "Retry", rebuild: "Retry",
   "recheck-stopped": null,
   // Never in the act row: Run checks lives in the Checks row, and a person's own checks in the Checks list.
   "next-check": null, "checks-running": null, "run-checks": null,
@@ -115,6 +117,8 @@ export function resultActsOf(facts: ResultActFacts): ResultActs {
   if (facts.need !== null) return { primary: facts.need, secondary: request, line: null };
   // Saved notes or a failing pull request: Send back is ink, and Accept the quiet other way.
   if (facts.next !== null) return { primary: facts.next, secondary: accept, line: null };
+  // Failed automatic review with retries left: Retry review is ink, Send back is outline.
+  if (facts.retryReview === true && facts.blocked !== null) return { primary: "retry-review", secondary: request, line: facts.blocked };
   // Can't be accepted yet: Accept is never the ink act, even when the feedback form isn't here.
   if (facts.blocked !== null) return { primary: request, secondary: accept, line: facts.blocked };
   // The person's own checks come first, in the Checks list above: nothing here is ink until each is answered.

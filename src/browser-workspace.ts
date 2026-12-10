@@ -1286,6 +1286,8 @@ export type BrowserResultView = {
     actFacts?: ResultActFacts;
     /** Run checks on this result's commit: the project's check, when it didn't run. */
     runChecks: BrowserRunChecks | null;
+    /** Explicit retry for a failed automatic review while attempts remain; null for retired reviews or exhausted retries. */
+    retryReview?: { action: string; run: number; label: string; returnTo?: string } | null;
     /** A failed build's result: what it missed and the suggestion Retry's note starts with; Retry itself when the task
      * can be retried from here. Null for every other result. */
     failure?: (BrowserFailure & { retry: { action: string; note: string; pins?: { run: number; digest: string } | null } | null;

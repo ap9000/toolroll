@@ -342,6 +342,13 @@ function Decision({ selected, csrf, acts: chosen, decision, firstUnanswered, sta
     switch (kind) {
       case "retry":
         return selected.failure?.retry == null ? null : <RetryForm key={kind} action={selected.failure.retry.action} csrf={csrf} note={selected.failure.retry.note} pins={selected.failure.retry.pins} variant={variant === "attention" ? "attention" : "default"} />;
+      case "retry-review":
+        if (selected.retryReview == null) return null;
+        return <PostForm key={kind} action={selected.retryReview.action} className="phone:w-full">
+          <input type="hidden" name="run" value={String(selected.retryReview.run)} />
+          {selected.retryReview.returnTo !== undefined && <input type="hidden" name="return" value={selected.retryReview.returnTo} />}
+          <KButton type="submit" variant={ink ? "primary" : "outline"} label={selected.retryReview.label} {...mark} />
+        </PostForm>;
       case "accept": {
         if (decision === null) return null;
         const form = complete ?? accept;

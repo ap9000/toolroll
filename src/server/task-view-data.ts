@@ -132,7 +132,7 @@ export function followThroughData(store: Store, root: string, taskId: string, hr
   const currentHead = currentBuilder === null ? null : (currentBuilder.headRevision ?? currentBuilder.baseRevision ?? null);
   const currentScopeDigest = currentBuilder?.scopeDigest ?? store.getScope(taskId)?.digest ?? null;
   const hasCandidateClosedFinding = currentBuilder !== null && findings.some(
-    one => one.state === "closed" && (one.source === "build-review" || one.tier === "blocker") && (one.waivedRun !== null || one.verifiedSha !== null),
+    one => one.state === "closed" && (one.source === "build-review" || one.tier === "blocker"),
   );
   const currentStanding = hasCandidateClosedFinding
     ? candidateReviewStanding(store, currentBuilder.id, currentHead, currentScopeDigest)

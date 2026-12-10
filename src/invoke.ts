@@ -841,8 +841,8 @@ export async function invokeAgent(
       const piSessions = keptPiSessions(store, run.taskRef);
       piKeptSessions = piSessions;
       piHome = piSessions === null
-        ? isolatedPiHome(piSnapshot!, keyHome ?? homedir(), undefined, { sessions: null })
-        : withCodexSessionsLock(dirname(piSessions), () => isolatedPiHome(piSnapshot!, keyHome ?? homedir(), undefined, { sessions: piSessions }));
+        ? isolatedPiHome(piSnapshot!, keyHome ?? homedir(), undefined, { sessions: null, seed: false })
+        : withCodexSessionsLock(dirname(piSessions), () => isolatedPiHome(piSnapshot!, keyHome ?? homedir(), undefined, { sessions: piSessions, seed: requestedResumeSessionId !== null }));
     }
     catch {
       tools?.cleanup();

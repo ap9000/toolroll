@@ -15,6 +15,7 @@
 import { z } from "zod";
 import { protectedChanges, type ApprovalRules } from "./approval-policy.js";
 import { fence } from "./brief-fence.js";
+import { retryWriteOnBusy } from "./busy-retry.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { readingFleet } from "./fleet-schema.js";
 import { buildReviewOf } from "./review-switch.js";
@@ -22,7 +23,7 @@ import { failedVerificationEvidence } from "./verification-evidence.js";
 import { parseHandoffResult } from "./result-evidence-readers.js";
 import { viewedGitSync } from "./teardown-git.js";
 import { FINDINGS_MAX, type BuildFinding, type InvariantClass } from "./contracts/review-findings.js";
-import type { Store } from "./store.js";
+import { briefly, REVIEW_ROOT_ATTEMPTS, type Store } from "./store.js";
 
 /** A first send and one more: then a person decides. */
 export const FINDING_ROUND_LIMIT = 2;
@@ -150,6 +151,8 @@ export type CandidateReviewStanding = {
   sentBackAs: string | null;
   unresolvedBlockers: CandidateBlocker[];
   finalPassBlocker: "pending" | "not-reviewed" | null;
+  primaryRetriesExhausted?: boolean;
+  finalRetriesExhausted?: boolean;
   mismatchReason: string | null;
   unreadable: boolean;
   passed: boolean;
@@ -621,13 +624,13 @@ function resendLocked(store: Store, finding: Finding, now: Date, sourceRun: numb
   return { ok: true, id: finding.id, standing: liveRunOf(store, finding.taskId, now) === null ? "next-attempt" : "running", round };
 }
 
-/** Send an answered (or candidate-waived) finding back to its owner: one more round, or to a person once the rounds are used. */
+/** Send an answered (or candidate-waived / unbound legacy closed review) finding back to its owner: one more round, or to a person once the rounds are used. */
 export function resendFinding(store: Store, id: number, now: Date): SendAnswer {
   return store.transact((): SendAnswer => {
     const finding = getFinding(store, id);
     if (finding === null) return { ok: false, reason: "unknown-task", message: `no finding #${id}` };
     if (finding.state === "open") return { ok: true, id, standing: "already-sent", round: finding.rounds };
-    const allowCandidateReopen = finding.state === "closed" && (finding.waivedRun !== null || finding.verifiedSha !== null);
+    const allowCandidateReopen = finding.state === "closed" && (finding.source === "build-review" || finding.tier === "blocker");
     return resendLocked(store, finding, now, null, null, allowCandidateReopen);
   });
 }
@@ -680,7 +683,6 @@ export function closeFinding(store: Store, input: CloseFindingInput, now: Date):
       finding !== null &&
       finding.state === "closed" &&
       requiresCandidate &&
-      (finding.waivedRun !== null || finding.verifiedSha !== null) &&
       runId !== null &&
       Number.isSafeInteger(runId) &&
       head !== null &&
@@ -1279,138 +1281,259 @@ export function reconcileVerifiedBlockersOnCleanReview(
   }, undefined);
 }
 
-/**
- * Idempotently backfill historical `build_review.findings_json` rows into `finding` and `finding_occurrence`,
- * translating legacy HIGH-only positional keys safely (never mapping a LOW/MEDIUM onto an existing HIGH key) and
- * persisting progress in `service_cursor` (`review-findings-backfill`) so caught-up worker beats stay O(1) (plan-v2 §2.1).
- */
-export function backfillReviewFindings(store: Store, now: Date): number {
-  return readingFleet(() => {
-    const maxRow = store.handle.prepare("SELECT MAX(run) AS max_run FROM build_review WHERE findings_json IS NOT NULL").get();
-    const maxRun = optNumber(maxRow?.["max_run"]);
-    if (maxRun === null) return 0;
+/** Maximum historical `build_review` rows processed per backfill write transaction so worker beats stay responsive. */
+export const BACKFILL_BATCH_SIZE = 25;
 
-    let cursor = 0;
-    try { cursor = store.serviceCursor(BACKFILL_CURSOR_KEY); } catch { cursor = 0; }
-    if (maxRun <= cursor) return 0;
+type BackfillBatchResult = {
+  inserted: number;
+  processed: number;
+  nextAfterRun: number;
+  done: boolean;
+};
 
-    const candidates = store.handle.prepare(`SELECT b.run, b.task_id, b.repo, b.findings_json, b.sent_back_as, b.finished_at, b.queued_at
-      FROM build_review b
-      WHERE b.run > ?
-        AND b.findings_json IS NOT NULL
-        AND json_valid(b.findings_json)
-        AND json_type(b.findings_json, '$.findings') = 'array'
-      ORDER BY b.run ASC`).all(cursor);
+function backfillNeedCheck(store: Store): { cursor: number; maxRun: number } | null {
+  const maxRow = store.handle.prepare("SELECT MAX(run) AS max_run FROM build_review WHERE findings_json IS NOT NULL").get();
+  const maxRun = optNumber(maxRow?.["max_run"]);
+  if (maxRun === null) return null;
+  let cursor = 0;
+  try { cursor = store.serviceCursor(BACKFILL_CURSOR_KEY); } catch { cursor = 0; }
+  if (maxRun <= cursor) return null;
+  return { cursor, maxRun };
+}
 
-    return store.transact(() => {
-      let inserted = 0;
-      for (const row of candidates) {
-        const runId = Number(row["run"]);
-        const taskId = String(row["task_id"]);
-        const repo = String(row["repo"]);
-        const sentAt = row["finished_at"] === null ? String(row["queued_at"]) : String(row["finished_at"]);
-        let findings: BuildFinding[] = [];
-        try {
-          const parsed = JSON.parse(String(row["findings_json"])) as { findings?: unknown };
-          if (Array.isArray(parsed?.findings)) findings = parsed.findings as BuildFinding[];
-        } catch {
-          continue;
+function backfillOneBatch(store: Store, now: Date, afterRun: number, batchSize: number): BackfillBatchResult {
+  const pending = backfillNeedCheck(store);
+  if (pending === null) return { inserted: 0, processed: 0, nextAfterRun: afterRun, done: true };
+  const startAfter = Math.max(pending.cursor, afterRun);
+  const limit = Math.max(1, Math.trunc(batchSize));
+
+  const candidates = store.handle.prepare(`SELECT b.run, b.task_id, b.repo, b.findings_json, b.sent_back_as, b.finished_at, b.queued_at
+    FROM build_review b
+    WHERE b.run > ?
+      AND b.findings_json IS NOT NULL
+    ORDER BY b.run ASC
+    LIMIT ?`).all(startAfter, limit);
+
+  return store.transact((): BackfillBatchResult => {
+    let inserted = 0;
+    let lastRun = startAfter;
+    const lookupByKey = (reviewKey: string): { finding: Finding; sourceKeyMatches: boolean } | null => {
+      const occ = store.handle.prepare("SELECT finding_id FROM finding_occurrence WHERE review_key = ?").get(reviewKey);
+      const raw = occ !== undefined
+        ? store.handle.prepare("SELECT * FROM finding WHERE id = ?").get(Number(occ["finding_id"]))
+        : store.handle.prepare("SELECT * FROM finding WHERE source_key = ?").get(reviewKey);
+      if (raw === undefined) return null;
+      return { finding: findingOf(store, raw, false), sourceKeyMatches: optText(raw["source_key"]) === reviewKey };
+    };
+
+    for (const row of candidates) {
+      const runId = Number(row["run"]);
+      lastRun = runId;
+      const taskId = String(row["task_id"]);
+      const repo = String(row["repo"]);
+      const sentAt = row["finished_at"] === null ? String(row["queued_at"]) : String(row["finished_at"]);
+      let findings: BuildFinding[] = [];
+      try {
+        const parsed = JSON.parse(String(row["findings_json"])) as { findings?: unknown };
+        if (Array.isArray(parsed?.findings)) findings = parsed.findings as BuildFinding[];
+      } catch {
+        continue;
+      }
+      if (findings.length === 0) continue;
+      const root = familyRootOf(store, taskId);
+      const runRow = store.getRun(runId);
+      const revision = runRow?.headRevision ?? runRow?.baseRevision ?? null;
+      const approvalRules = repo === "" ? null : store.approvalRules(repo);
+      const followUpRow = store.handle.prepare("SELECT outcome FROM action_ledger WHERE run_id = ? AND action = 'review-follow-up' ORDER BY id LIMIT 1").get(runId);
+      const followUpTask = followUpRow === undefined ? null : String(followUpRow["outcome"]);
+      // Preserve pass identity: `build_review.findings_json` carries the latest reviewed pass (including `final`).
+      const isFinal = reviewPassesOf(store, runId).some(pass => pass.passKind === "final" && pass.state === "reviewed");
+      // One historical occurrence = one finding: never reuse the same finding across two indexes in one review pass.
+      const claimedIds = new Set<number>();
+      let highIndex = 0;
+
+      findings.forEach((one, index) => {
+        if (!one || typeof one.scenario !== "string") return;
+        const isHigh = one.severity === "HIGH";
+        const thisHighIndex = isHigh ? highIndex++ : -1;
+        const key = isFinal ? `build-review:${runId}:final:${index}` : `build-review:${runId}:${index}`;
+        const fullKey = `build-review:${runId}:full:${index}`;
+        const tier: FindingTier = isHigh ? "blocker" : "follow-up";
+        const summary = cleanFindingText(one.scenario, FINDING_TEXT_LIMIT) || "Review finding";
+        const file = typeof one.file === "string" ? cleanFindingText(one.file, 300) || null : null;
+        const line = typeof one.line === "number" && Number.isInteger(one.line) && one.line >= 1 ? one.line : null;
+        const severity = one.severity === "HIGH" || one.severity === "MEDIUM" || one.severity === "LOW" ? one.severity : null;
+        // Historical model-sourced review findings are always classified fail-closed (`origin: "model"`).
+        const invariantClass = classifyReviewFinding({ file, summary, invariantClass: one.invariantClass, origin: "model", approvalRules });
+
+        // Exact identity check only (never fuzzy sameFinding): prevents distinct nearby HIGHs from ever merging.
+        const exactHistoricalMatch = (existing: Pick<Finding, "tier" | "severity" | "file" | "line" | "summary">): boolean =>
+          (existing.tier === null || existing.tier === tier)
+          && (existing.severity === null || existing.severity === severity)
+          && existing.file === file
+          && existing.line === line
+          && existing.summary === summary;
+
+        const byKey = lookupByKey(key);
+        let matched: Finding | null = null;
+        let keyOccupiedByDifferent = false;
+
+        if (isFinal) {
+          // Final passes only exist in v212+ and never use legacy HIGH-only key translation.
+          if (byKey !== null && !claimedIds.has(byKey.finding.id)) {
+            matched = byKey.finding;
+          }
+        } else {
+          if (byKey !== null) {
+            if (!claimedIds.has(byKey.finding.id) && (!byKey.sourceKeyMatches || exactHistoricalMatch(byKey.finding))) {
+              matched = byKey.finding;
+            } else {
+              keyOccupiedByDifferent = true;
+            }
+          }
+          // Check full-index translation key (`build-review:<run>:full:<index>`) for idempotence on re-run.
+          if (matched === null && keyOccupiedByDifferent) {
+            const byFull = lookupByKey(fullKey);
+            if (byFull !== null && !claimedIds.has(byFull.finding.id) && (!byFull.sourceKeyMatches || exactHistoricalMatch(byFull.finding))) {
+              matched = byFull.finding;
+            }
+          }
+          // Legacy pre-v212 HIGH-only key translation: restricted strictly to this HIGH's exact pre-v212 positional
+          // key (`build-review:<run>:<highIndex>`) AND exact `(tier, severity, file, line, summary)` identity.
+          if (matched === null && isHigh && thisHighIndex >= 0 && thisHighIndex !== index) {
+            const legacyKey = `build-review:${runId}:${thisHighIndex}`;
+            const byLegacy = lookupByKey(legacyKey);
+            if (
+              byLegacy !== null
+              && byLegacy.sourceKeyMatches
+              && byLegacy.finding.sourceRun === runId
+              && !claimedIds.has(byLegacy.finding.id)
+              && exactHistoricalMatch(byLegacy.finding)
+            ) {
+              matched = byLegacy.finding;
+            }
+          }
         }
-        if (findings.length === 0) continue;
-        const root = familyRootOf(store, taskId);
-        const runRow = store.getRun(runId);
-        const revision = runRow?.headRevision ?? runRow?.baseRevision ?? null;
-        const approvalRules = repo === "" ? null : store.approvalRules(repo);
-        const followUpRow = store.handle.prepare("SELECT outcome FROM action_ledger WHERE run_id = ? AND action = 'review-follow-up' ORDER BY id LIMIT 1").get(runId);
-        const followUpTask = followUpRow === undefined ? null : String(followUpRow["outcome"]);
-        const existingRunRows = store.handle.prepare("SELECT * FROM finding WHERE family_root = ? AND source = 'build-review' AND source_run = ? ORDER BY id ASC")
-          .all(root, runId)
-          .map(r => findingOf(store, r, false));
 
-        findings.forEach((one, index) => {
-          if (!one || typeof one.scenario !== "string") return;
-          const key = `build-review:${runId}:${index}`;
-          const tier: FindingTier = one.severity === "HIGH" ? "blocker" : "follow-up";
-          const summary = cleanFindingText(one.scenario, FINDING_TEXT_LIMIT) || "Review finding";
-          const file = typeof one.file === "string" ? cleanFindingText(one.file, 300) || null : null;
-          const line = typeof one.line === "number" && Number.isInteger(one.line) && one.line >= 1 ? one.line : null;
-          const severity = one.severity === "HIGH" || one.severity === "MEDIUM" || one.severity === "LOW" ? one.severity : null;
-          // Historical model-sourced review findings are always classified fail-closed (`origin: "model"`).
-          const invariantClass = classifyReviewFinding({ file, summary, invariantClass: one.invariantClass, origin: "model", approvalRules });
-
-          const matchesContent = (existing: Pick<Finding, "tier" | "file" | "line" | "summary">): boolean =>
-            (existing.tier === null || existing.tier === tier)
-            && (sameFinding(existing, { file, line, summary }) || (existing.file === null && file === null && words(existing.summary) === words(summary)));
-
-          // Check positional key ONLY when content matches (legacy pre-v212 keys numbered HIGH-only, so `:0` can belong to HIGH at full index 1).
-          const occ = store.handle.prepare("SELECT finding_id FROM finding_occurrence WHERE review_key = ?").get(key);
-          const rawByKey = occ !== undefined
-            ? store.handle.prepare("SELECT * FROM finding WHERE id = ?").get(Number(occ["finding_id"]))
-            : store.handle.prepare("SELECT * FROM finding WHERE source_key = ?").get(key);
-          const byKeyFinding = rawByKey === undefined ? null : findingOf(store, rawByKey, false);
-          const keyOccupiedByDifferent = byKeyFinding !== null && !matchesContent(byKeyFinding);
-          const matchedKey = byKeyFinding !== null && !keyOccupiedByDifferent ? byKeyFinding : null;
-
-          // Also check full-index translation key (`build-review:<run>:full:<index>`) for idempotence on re-run.
-          const fullKey = `build-review:${runId}:full:${index}`;
-          const rawByFullKey = matchedKey === null && keyOccupiedByDifferent
-            ? (store.handle.prepare("SELECT * FROM finding WHERE source_key = ?").get(fullKey)
-              ?? (() => {
-                const fullOcc = store.handle.prepare("SELECT finding_id FROM finding_occurrence WHERE review_key = ?").get(fullKey);
-                return fullOcc === undefined ? undefined : store.handle.prepare("SELECT * FROM finding WHERE id = ?").get(Number(fullOcc["finding_id"]));
-              })())
-            : undefined;
-          const matchedFullKey = rawByFullKey === undefined ? null : findingOf(store, rawByFullKey, false);
-
-          const matchedExisting = matchedKey
-            ?? matchedFullKey
-            ?? existingRunRows.find(f => matchesContent(f))
-            ?? null;
-
-          if (matchedExisting !== null) {
-            const fid = matchedExisting.id;
-            const occKey = keyOccupiedByDifferent ? fullKey : key;
-            recordFindingOccurrence(store, occKey, fid, runId, sentAt || now.toISOString());
-            if (matchedExisting.tier === null) {
-              store.handle.prepare("UPDATE finding SET tier = ? WHERE id = ?").run(tier, fid);
-            }
-            if (matchedExisting.invariantClass === null || (invariantClass === "trust-boundary" && matchedExisting.invariantClass !== "trust-boundary")) {
-              store.handle.prepare("UPDATE finding SET invariant_class = ? WHERE id = ?").run(invariantClass, fid);
-            }
-            if (tier === "follow-up" && matchedExisting.followUpTask === null && followUpTask !== null) {
-              store.handle.prepare("UPDATE finding SET follow_up_task = ? WHERE id = ?").run(followUpTask, fid);
-            }
-            return;
+        if (matched !== null) {
+          const fid = matched.id;
+          claimedIds.add(fid);
+          const occKey = !isFinal && keyOccupiedByDifferent ? fullKey : key;
+          recordFindingOccurrence(store, occKey, fid, runId, sentAt || now.toISOString());
+          if (matched.tier === null) {
+            store.handle.prepare("UPDATE finding SET tier = ? WHERE id = ?").run(tier, fid);
           }
-
-          const insertKey = keyOccupiedByDifferent ? fullKey : key;
-          const made = store.handle.prepare(`INSERT OR IGNORE INTO finding (
-            family_root, task_id, repo, source, source_key, source_run, severity, tier, invariant_id, invariant_class, follow_up_task,
-            file, line, summary, action, revision, state, rounds, sent_by, sent_at
-          ) VALUES (?, ?, ?, 'build-review', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 1, 'automatic review', ?)`)
-            .run(
-              root, taskId, repo, insertKey, runId, severity, tier, one.invariantId ?? null, invariantClass,
-              tier === "follow-up" ? followUpTask : null, file, line, summary, REVIEW_ACTION, revision, sentAt || now.toISOString(),
-            );
-          if (Number(made.changes) === 1) {
-            const fid = Number(made.lastInsertRowid);
-            recordFindingOccurrence(store, insertKey, fid, runId, sentAt || now.toISOString());
-            const insertedRow = store.handle.prepare("SELECT * FROM finding WHERE id = ?").get(fid);
-            if (insertedRow !== undefined) existingRunRows.push(findingOf(store, insertedRow, false));
-            inserted++;
+          if (matched.invariantClass === null || (invariantClass === "trust-boundary" && matched.invariantClass !== "trust-boundary")) {
+            store.handle.prepare("UPDATE finding SET invariant_class = ? WHERE id = ?").run(invariantClass, fid);
           }
-        });
-      }
+          if (tier === "follow-up" && matched.followUpTask === null && followUpTask !== null) {
+            store.handle.prepare("UPDATE finding SET follow_up_task = ? WHERE id = ?").run(followUpTask, fid);
+          }
+          return;
+        }
 
-      const minPendingRow = store.handle.prepare("SELECT MIN(run) AS min_run FROM build_review WHERE state = 'pending'").get();
-      const minPending = optNumber(minPendingRow?.["min_run"]);
-      const nextCursor = minPending !== null ? Math.max(cursor, Math.min(maxRun, minPending - 1)) : maxRun;
-      if (nextCursor > cursor) {
-        try { store.setServiceCursor(BACKFILL_CURSOR_KEY, nextCursor, now); } catch { /* partial handle */ }
-      }
-      return inserted;
-    });
+        const insertKey = !isFinal && keyOccupiedByDifferent ? fullKey : key;
+        const made = store.handle.prepare(`INSERT OR IGNORE INTO finding (
+          family_root, task_id, repo, source, source_key, source_run, severity, tier, invariant_id, invariant_class, follow_up_task,
+          file, line, summary, action, revision, state, rounds, sent_by, sent_at
+        ) VALUES (?, ?, ?, 'build-review', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 1, 'automatic review', ?)`)
+          .run(
+            root, taskId, repo, insertKey, runId, severity, tier, one.invariantId ?? null, invariantClass,
+            tier === "follow-up" ? followUpTask : null, file, line, summary, REVIEW_ACTION, revision, sentAt || now.toISOString(),
+          );
+        if (Number(made.changes) === 1) {
+          const fid = Number(made.lastInsertRowid);
+          claimedIds.add(fid);
+          recordFindingOccurrence(store, insertKey, fid, runId, sentAt || now.toISOString());
+          inserted++;
+        }
+      });
+    }
+
+    const done = candidates.length < limit || lastRun >= pending.maxRun;
+    const minPendingReview = optNumber(store.handle.prepare("SELECT MIN(run) AS min_run FROM build_review WHERE state = 'pending'").get()?.["min_run"]);
+    const minPendingPass = readingFleet(
+      () => optNumber(store.handle.prepare("SELECT MIN(source_run) AS min_run FROM review_pass WHERE state = 'pending'").get()?.["min_run"]),
+      null,
+    );
+    const minPending = minPendingReview === null ? minPendingPass : minPendingPass === null ? minPendingReview : Math.min(minPendingReview, minPendingPass);
+    const safeMax = done ? pending.maxRun : lastRun;
+    const nextCursor = minPending !== null ? Math.max(pending.cursor, Math.min(safeMax, minPending - 1)) : safeMax;
+    if (nextCursor > pending.cursor) {
+      try { store.setServiceCursor(BACKFILL_CURSOR_KEY, nextCursor, now); } catch { /* partial handle */ }
+    }
+    return { inserted, processed: candidates.length, nextAfterRun: lastRun, done };
+  });
+}
+
+/**
+ * Idempotently backfill historical `build_review.findings_json` rows into `finding` and `finding_occurrence` in small
+ * bounded transactions (`batchSize` rows each). Preserves exact occurrence identity (never merges nearby HIGHs) and
+ * pass identity (`primary` vs `final`), translating legacy pre-v212 HIGH-only positional keys strictly on exact match.
+ */
+export function backfillReviewFindings(
+  store: Store,
+  now: Date,
+  options: { batchSize?: number; maxBatches?: number; attemptWaitMs?: number } = {},
+): number {
+  return readingFleet(() => {
+    const batchSize = Math.max(1, Math.trunc(options.batchSize ?? BACKFILL_BATCH_SIZE));
+    const maxBatches = options.maxBatches === undefined ? Number.POSITIVE_INFINITY : Math.max(1, Math.trunc(options.maxBatches));
+    let totalInserted = 0;
+    let afterRun = 0;
+    for (let batch = 0; batch < maxBatches; batch++) {
+      const runBatch = () => backfillOneBatch(store, now, afterRun, batchSize);
+      const res = options.attemptWaitMs === undefined ? runBatch() : briefly(store, runBatch, options.attemptWaitMs);
+      totalInserted += res.inserted;
+      afterRun = res.nextAfterRun;
+      if (res.done || res.processed === 0) break;
+    }
+    return totalInserted;
   }, 0);
+}
+
+/**
+ * Worker-safe paged backfill: commits small bounded batches under `retryWriteOnBusy` (off-loop lock backoff) and
+ * yields the event loop between every batch so lease renewals and other work never freeze on large histories.
+ */
+export async function backfillReviewFindingsAsync(
+  store: Store,
+  clock: () => Date,
+  options: {
+    batchSize?: number;
+    maxBatches?: number;
+    budgetMs?: number;
+    shouldStop?: () => boolean;
+    turn?: () => Promise<void>;
+  } = {},
+): Promise<{ inserted: number; batches: number; done: boolean }> {
+  const initial = readingFleet(() => backfillNeedCheck(store), null);
+  if (initial === null) return { inserted: 0, batches: 0, done: true };
+  const batchSize = Math.max(1, Math.trunc(options.batchSize ?? BACKFILL_BATCH_SIZE));
+  const maxBatches = options.maxBatches === undefined ? 8 : Math.max(1, Math.trunc(options.maxBatches));
+  let inserted = 0;
+  let batches = 0;
+  let afterRun = initial.cursor;
+  for (let i = 0; i < maxBatches; i++) {
+    if (options.shouldStop?.() === true) return { inserted, batches, done: false };
+    const written = await retryWriteOnBusy(
+      store,
+      () => readingFleet(() => backfillOneBatch(store, clock(), afterRun, batchSize), { inserted: 0, processed: 0, nextAfterRun: afterRun, done: true }),
+      {
+        budgetMs: options.budgetMs ?? 1_500,
+        attemptWaitMs: 25,
+        ...(options.shouldStop === undefined ? {} : { shouldStop: options.shouldStop }),
+      },
+    );
+    if (!written.ok) return { inserted, batches, done: false };
+    inserted += written.value.inserted;
+    batches++;
+    afterRun = written.value.nextAfterRun;
+    if (written.value.done || written.value.processed === 0) return { inserted, batches, done: true };
+    await new Promise<void>(resolve => setImmediate(resolve));
+    if (options.turn !== undefined) await options.turn();
+  }
+  return { inserted, batches, done: false };
 }
 
 type ProvenAncestryStep = { taskId: string; refId: number; branchedFromRun: number | null };
@@ -1720,14 +1843,7 @@ export function candidateReviewStanding(
           );
         }
 
-        const legacyPreV212Closed =
-          f.state === "closed" &&
-          f.closureState === null &&
-          f.waivedRun === null &&
-          f.verifiedSha === null &&
-          f.closedBy !== null &&
-          f.closedBy !== "automatic review";
-        const resolvedForCandidate = verifiedForCandidate || waivedForCandidate || legacyPreV212Closed;
+        const resolvedForCandidate = verifiedForCandidate || waivedForCandidate;
         if (!resolvedForCandidate) {
           unresolvedBlockers.push({
             id: f.id,
@@ -1829,6 +1945,11 @@ export function candidateReviewStanding(
     }
   }
 
+  const primaryPasses = passes.filter(p => p.passKind === "primary");
+  const finalPasses = passes.filter(p => p.passKind === "final");
+  const primaryRetriesExhausted = primary?.state === "not-reviewed" && primaryPasses.length >= REVIEW_ROOT_ATTEMPTS;
+  const finalRetriesExhausted = finalPass?.state === "not-reviewed" && finalPasses.length >= REVIEW_ROOT_ATTEMPTS;
+
   const passed =
     mismatchReason === null &&
     primary !== null &&
@@ -1848,6 +1969,8 @@ export function candidateReviewStanding(
     sentBackAs,
     unresolvedBlockers,
     finalPassBlocker,
+    primaryRetriesExhausted,
+    finalRetriesExhausted,
     mismatchReason,
     unreadable,
     passed,

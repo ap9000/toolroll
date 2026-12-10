@@ -31,6 +31,7 @@ import { setOwnerMode } from "./owner-mode.js";
 import {
   attachFindings,
   backfillReviewFindings,
+  backfillReviewFindingsAsync,
   candidateReviewStanding,
   closeFinding,
   findingsOfTask,
@@ -56,6 +57,7 @@ import { completionBlockersOf, reviewStandingBlockers } from "./task-status.js";
 import { changedHistory, historySnapshot } from "./toolroll-update.js";
 import { sealVerificationReceipt, verificationEvidence } from "./verification-evidence.js";
 import { workIndexPage } from "./work-index.js";
+import { withWorkReads } from "./work-reads.js";
 import { deploymentCandidate } from "../scripts/deploy-candidate.mjs";
 import { fakePid } from "../test/fake-pid.js";
 import { v210Schema } from "../test/schema-history.js";
@@ -1343,6 +1345,37 @@ describe("Remaining findings-gate defects", () => {
       })).toThrow(/review standing.*update Toolroll/i);
     },
   );
+
+  test("CI upgrade path — pre-v212 installed runtime (no review_pass table, no installedStanding) deploys clean candidates and refuses failed/HIGH review records", () => {
+    const { store, repo, root, token, fileTask, finishBuild } = makeWorld();
+    fileTask("pre-v212-clean");
+    const head = "a".repeat(40);
+    const { run } = finishBuild("pre-v212-clean", { base: "b".repeat(40), head, worktree: root });
+    const snap = assignmentOf(store, "pre-v212-clean", at(1), { principal: "operator", repos: [repo] }, root)!;
+    const person = verifyApproverByPassword(store, "alex", token, [repo]);
+    if (!person.ok) throw new Error("approver fixture");
+    expect(checkAssignmentAsOperator(store, "pre-v212-clean", snap.receipt!.digest, person.who, at(1), root)).toMatchObject({ ok: true });
+    // Simulate a pre-v212 database (0.9.154..0.9.158) before `review_pass` existed.
+    store.handle.exec("DROP TABLE review_pass");
+    const clean = deploymentCandidate(store, { runId: run, head, evidenceRoot: root, now: at(2) }, {
+      assignmentOf, verificationEvidence, installedScope, installedStanding: null,
+    });
+    expect(clean.runId).toBe(run);
+
+    // A pre-v212 database with a failed build_review MUST still fail closed!
+    store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, reason, queued_at, finished_at) VALUES (?, 'pre-v212-clean', ?, 'not-reviewed', 'timed out', ?, ?)")
+      .run(run, repo, at(1).toISOString(), at(1).toISOString());
+    expect(() => deploymentCandidate(store, { runId: run, head, evidenceRoot: root, now: at(2) }, {
+      assignmentOf, verificationEvidence, installedScope, installedStanding: null,
+    })).toThrow(/review/i);
+
+    // A pre-v212 database with a reviewed build_review carrying a HIGH finding MUST also fail closed!
+    store.handle.prepare("UPDATE build_review SET state = 'reviewed', findings_json = ? WHERE run = ?")
+      .run(JSON.stringify({ version: 1, findings: [{ severity: "HIGH", file: "src/a.ts", line: 1, scenario: "Unresolved bug" }] }), run);
+    expect(() => deploymentCandidate(store, { runId: run, head, evidenceRoot: root, now: at(2) }, {
+      assignmentOf, verificationEvidence, installedScope, installedStanding: null,
+    })).toThrow(/review/i);
+  });
 });
 
 describe("Sibling occurrence regression", () => {
@@ -1547,4 +1580,197 @@ test("review hand-back helpers clear review_pass.reviewer_run alongside build_re
   const switched = setupPendingPass("hb-switch", "switch");
   expect(handBackRunForSwitch(store, switched.reviewerRun, "runtime switch", at(4))).toBe(true);
   expect(store.handle.prepare("SELECT reviewer_run FROM review_pass WHERE request_id = ?").get(switched.requestId)).toEqual({ reviewer_run: null });
+});
+
+describe("0.9.159 Codex review blockers — backfill, candidate binding, work prefetch", () => {
+  test("BLOCKER 1 — backfill preserves each distinct historical HIGH independently (never merges nearby HIGHs)", () => {
+    const { store, repo, root, fileTask, finishBuild } = makeWorld();
+    fileTask("bf-merge");
+    const head = "a".repeat(40);
+    const { run, scopeDigest } = finishBuild("bf-merge", { base: "b".repeat(40), head, worktree: root });
+    const first: BuildFinding = { severity: "HIGH", file: "src/auth.ts", line: 10, scenario: "Missing auth guard lets callers read private records." };
+    const second: BuildFinding = { severity: "HIGH", file: "src/auth.ts", line: 15, scenario: "Missing auth guard lets callers delete private records." };
+    store.handle.prepare("INSERT INTO review_pass (source_run, task_id, repo, pass_kind, state, reviewed_head, scope_digest, queued_at) VALUES (?, ?, ?, 'primary', 'reviewed', ?, ?, ?)")
+      .run(run, "bf-merge", repo, head, scopeDigest, at(1).toISOString());
+    store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, findings_json, queued_at, finished_at) VALUES (?, ?, ?, 'reviewed', ?, ?, ?)")
+      .run(run, "bf-merge", repo, JSON.stringify({ version: 1, findings: [first, second] }), at(1).toISOString(), at(1).toISOString());
+
+    const inserted = backfillReviewFindings(store, at(2));
+    expect(inserted).toBe(2);
+    const all = findingsOfTask(store, "bf-merge");
+    expect(all).toHaveLength(2);
+    const [f1, f2] = all;
+    expect(closeFinding(store, { id: f1!.id, expectedRound: f1!.rounds, runId: run, head, scopeDigest, by: "alex", note: "Closed first only" }, at(3))).toEqual({ ok: true });
+    // Closing one of the two historical HIGHs MUST NOT make standing pass!
+    const afterOne = candidateReviewStanding(store, run, head, scopeDigest);
+    expect(afterOne.passed).toBe(false);
+    expect(afterOne.unresolvedBlockers).toHaveLength(1);
+    expect(afterOne.unresolvedBlockers[0]?.id).toBe(f2!.id);
+    // Closing the second makes standing pass cleanly with zero phantom blockers.
+    expect(closeFinding(store, { id: f2!.id, expectedRound: f2!.rounds, runId: run, head, scopeDigest, by: "alex", note: "Closed second too" }, at(4))).toEqual({ ok: true });
+    expect(candidateReviewStanding(store, run, head, scopeDigest)).toMatchObject({ passed: true, unresolvedBlockers: [] });
+  });
+
+  test("BLOCKER 1b — pre-v212 [LOW, HIGH_1, HIGH_2] legacy HIGH-only keys translate cleanly without merging or colliding", () => {
+    const { store, repo, root, fileTask, finishBuild } = makeWorld();
+    fileTask("bf-legacy-multi");
+    const head = "a".repeat(40);
+    const { run, scopeDigest } = finishBuild("bf-legacy-multi", { base: "b".repeat(40), head, worktree: root });
+    const low0: BuildFinding = { severity: "LOW", file: "src/a.ts", line: 1, scenario: "Minor naming cleanup." };
+    const high1: BuildFinding = { severity: "HIGH", file: "src/auth.ts", line: 10, scenario: "Missing auth guard on read." };
+    const high2: BuildFinding = { severity: "HIGH", file: "src/auth.ts", line: 14, scenario: "Missing auth guard on delete." };
+    store.handle.prepare("INSERT INTO review_pass (source_run, task_id, repo, pass_kind, state, reviewed_head, scope_digest, queued_at) VALUES (?, ?, ?, 'primary', 'reviewed', ?, ?, ?)")
+      .run(run, "bf-legacy-multi", repo, head, scopeDigest, at(1).toISOString());
+    store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, findings_json, queued_at, finished_at) VALUES (?, ?, ?, 'reviewed', ?, ?, ?)")
+      .run(run, "bf-legacy-multi", repo, JSON.stringify({ version: 1, findings: [low0, high1, high2] }), at(1).toISOString(), at(1).toISOString());
+    // Pre-v212 stored HIGH_1 at :0 and HIGH_2 at :1 (HIGH-only indices).
+    const h1 = Number(store.handle.prepare(`INSERT INTO finding (
+      family_root, task_id, repo, source, source_key, source_run, severity, tier, invariant_class,
+      file, line, summary, action, revision, state, rounds, sent_by, sent_at
+    ) VALUES ('bf-legacy-multi', 'bf-legacy-multi', ?, 'build-review', ?, ?, 'HIGH', 'blocker', 'trust-boundary', ?, ?, ?, 'Check it', ?, 'open', 1, 'automatic review', ?)`)
+      .run(repo, `build-review:${run}:0`, run, high1.file, high1.line, high1.scenario, head, at(1).toISOString()).lastInsertRowid);
+    const h2 = Number(store.handle.prepare(`INSERT INTO finding (
+      family_root, task_id, repo, source, source_key, source_run, severity, tier, invariant_class,
+      file, line, summary, action, revision, state, rounds, sent_by, sent_at
+    ) VALUES ('bf-legacy-multi', 'bf-legacy-multi', ?, 'build-review', ?, ?, 'HIGH', 'blocker', 'trust-boundary', ?, ?, ?, 'Check it', ?, 'open', 1, 'automatic review', ?)`)
+      .run(repo, `build-review:${run}:1`, run, high2.file, high2.line, high2.scenario, head, at(1).toISOString()).lastInsertRowid);
+    store.handle.prepare("INSERT INTO finding_occurrence (review_key, finding_id, source_run, at) VALUES (?, ?, ?, ?)").run(`build-review:${run}:0`, h1, run, at(1).toISOString());
+    store.handle.prepare("INSERT INTO finding_occurrence (review_key, finding_id, source_run, at) VALUES (?, ?, ?, ?)").run(`build-review:${run}:1`, h2, run, at(1).toISOString());
+
+    // Backfill must insert only LOW_0 (at :full:0) and map HIGH_1 (:full:1) and HIGH_2 (:2) to their distinct existing rows.
+    expect(backfillReviewFindings(store, at(2))).toBe(1);
+    expect(findingsOfTask(store, "bf-legacy-multi")).toHaveLength(3);
+    expect(closeFinding(store, { id: h1, expectedRound: 1, runId: run, head, scopeDigest, by: "alex", note: "Closed h1" }, at(3))).toEqual({ ok: true });
+    const mid = candidateReviewStanding(store, run, head, scopeDigest);
+    expect(mid.passed).toBe(false);
+    expect(mid.unresolvedBlockers).toHaveLength(1);
+    expect(mid.unresolvedBlockers[0]?.id).toBe(h2);
+    expect(closeFinding(store, { id: h2, expectedRound: 1, runId: run, head, scopeDigest, by: "alex", note: "Closed h2" }, at(4))).toEqual({ ok: true });
+    expect(candidateReviewStanding(store, run, head, scopeDigest)).toMatchObject({ passed: true, unresolvedBlockers: [] });
+  });
+
+  test("BLOCKER 2 — backfill preserves final-pass identity so final-pass HIGHs are closable without phantom blockers", () => {
+    const { store, repo, root, fileTask, finishBuild } = makeWorld();
+    fileTask("bf-final");
+    const head = "a".repeat(40);
+    const { run, scopeDigest } = finishBuild("bf-final", { base: "b".repeat(40), head, worktree: root });
+    const finalHigh: BuildFinding = { severity: "HIGH", file: "src/pay.ts", line: 42, scenario: "Double-spend on retry." };
+    store.handle.prepare("INSERT INTO review_pass (source_run, task_id, repo, pass_kind, state, reviewed_head, scope_digest, queued_at, finished_at) VALUES (?, ?, ?, 'primary', 'reviewed', ?, ?, ?, ?)")
+      .run(run, "bf-final", repo, head, scopeDigest, at(1).toISOString(), at(1).toISOString());
+    store.handle.prepare("INSERT INTO review_pass (source_run, task_id, repo, pass_kind, state, reviewed_head, scope_digest, queued_at, finished_at) VALUES (?, ?, ?, 'final', 'reviewed', ?, ?, ?, ?)")
+      .run(run, "bf-final", repo, head, scopeDigest, at(2).toISOString(), at(2).toISOString());
+    store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, findings_json, queued_at, finished_at) VALUES (?, ?, ?, 'reviewed', ?, ?, ?)")
+      .run(run, "bf-final", repo, JSON.stringify({ version: 1, findings: [finalHigh] }), at(2).toISOString(), at(2).toISOString());
+
+    expect(backfillReviewFindings(store, at(3))).toBe(1);
+    const [finding] = findingsOfTask(store, "bf-final");
+    expect(finding).toBeDefined();
+    expect(store.handle.prepare("SELECT review_key FROM finding_occurrence WHERE finding_id = ?").get(finding!.id))
+      .toEqual({ review_key: `build-review:${run}:final:0` });
+    expect(closeFinding(store, { id: finding!.id, expectedRound: finding!.rounds, runId: run, head, scopeDigest, by: "alex", note: "Verified fixed on final pass" }, at(4))).toEqual({ ok: true });
+    expect(candidateReviewStanding(store, run, head, scopeDigest)).toMatchObject({ passed: true, unresolvedBlockers: [] });
+  });
+
+  test("BLOCKER 3 — legacy human closure without candidate binding never passes standing and can be explicitly bound", () => {
+    const { store, repo, root, fileTask, finishBuild } = makeWorld();
+    fileTask("legacy-close");
+    const headA = "a".repeat(40);
+    const { run: runA, scopeDigest: scopeA } = finishBuild("legacy-close", { base: "b".repeat(40), head: headA, worktree: root });
+    const high: BuildFinding = { severity: "HIGH", file: "src/auth.ts", line: 9, scenario: "Unbound legacy closure bypass." };
+    store.handle.prepare("INSERT INTO review_pass (source_run, task_id, repo, pass_kind, state, reviewed_head, scope_digest, queued_at, finished_at) VALUES (?, ?, ?, 'primary', 'reviewed', ?, ?, ?, ?)")
+      .run(runA, "legacy-close", repo, headA, scopeA, at(1).toISOString(), at(1).toISOString());
+    store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, findings_json, queued_at, finished_at) VALUES (?, ?, ?, 'reviewed', ?, ?, ?)")
+      .run(runA, "legacy-close", repo, JSON.stringify({ version: 1, findings: [high] }), at(1).toISOString(), at(1).toISOString());
+    recordReviewFindings(store, { run: runA, taskId: "legacy-close", sentBackAs: null, high: [high], revision: headA }, at(1));
+    const [finding] = findingsOfTask(store, "legacy-close");
+    // Simulate a legacy pre-v212 human closure row (state='closed', closed_by='alex', no waived_run/verified_sha).
+    store.handle.prepare("UPDATE finding SET state = 'closed', closure_state = NULL, closed_by = 'alex', closed_note = 'legacy ok', closed_at = ?, waived_run = NULL, waived_head = NULL, waived_scope_digest = NULL, verified_sha = NULL WHERE id = ?")
+      .run(at(2).toISOString(), finding!.id);
+
+    // Standing MUST NOT pass without candidate binding, on runA OR on a descendant runB!
+    const standingA = candidateReviewStanding(store, runA, headA, scopeA);
+    expect(standingA.passed).toBe(false);
+    expect(standingA.unresolvedBlockers).toEqual([expect.objectContaining({ id: finding!.id })]);
+    const headB = "c".repeat(40);
+    const { run: runB, scopeDigest: scopeB } = finishBuild("legacy-close", { base: headA, head: headB, worktree: root });
+    store.handle.prepare("INSERT INTO review_pass (source_run, task_id, repo, pass_kind, state, reviewed_head, scope_digest, queued_at, finished_at) VALUES (?, ?, ?, 'primary', 'reviewed', ?, ?, ?, ?)")
+      .run(runB, "legacy-close", repo, headB, scopeB, at(3).toISOString(), at(3).toISOString());
+    expect(candidateReviewStanding(store, runB, headB, scopeB).passed).toBe(false);
+
+    // Web follow-through surfaces it as needing candidate renewal and allows explicit bound closure on runB.
+    const web = followThroughData(store, root, "legacy-close", "/t/legacy-close", true, at(3));
+    expect(web.findings?.items.find(i => i.id === finding!.id)).toMatchObject({ canClose: true, runId: runB, head: headB, scopeDigest: scopeB });
+    expect(closeFinding(store, { id: finding!.id, expectedRound: finding!.rounds, runId: runB, head: headB, scopeDigest: scopeB, by: "alex", note: "Explicitly bound to runB" }, at(4))).toEqual({ ok: true });
+    expect(candidateReviewStanding(store, runB, headB, scopeB)).toMatchObject({ passed: true, unresolvedBlockers: [] });
+    // Binding runB still does NOT retroactively pass runA!
+    expect(candidateReviewStanding(store, runA, headA, scopeA).passed).toBe(false);
+  });
+
+  test("FOLLOW-UP 9 — workIndexPage prefetches historical review_pass rows without extra per-history SQL", () => {
+    const { store, repo, root, fileTask, finishBuild } = makeWorld();
+    fileTask("wi-hist");
+    const head1 = "a".repeat(40), head2 = "b".repeat(40), head3 = "c".repeat(40);
+    const b1 = finishBuild("wi-hist", { base: "0".repeat(40), head: head1, worktree: root });
+    const b2 = finishBuild("wi-hist", { base: head1, head: head2, worktree: root });
+    const b3 = finishBuild("wi-hist", { base: head2, head: head3, worktree: root });
+    for (const [run, head, scope] of [[b1.run, head1, b1.scopeDigest], [b2.run, head2, b2.scopeDigest], [b3.run, head3, b3.scopeDigest]] as const) {
+      store.handle.prepare("INSERT INTO review_pass (source_run, task_id, repo, pass_kind, state, reviewed_head, scope_digest, queued_at, finished_at) VALUES (?, ?, ?, 'primary', 'reviewed', ?, ?, ?, ?)")
+        .run(run, "wi-hist", repo, head, scope, at(1).toISOString(), at(1).toISOString());
+      store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, findings_json, queued_at, finished_at) VALUES (?, ?, ?, 'reviewed', ?, ?, ?)")
+        .run(run, "wi-hist", repo, JSON.stringify({ version: 1, findings: [] }), at(1).toISOString(), at(1).toISOString());
+    }
+    let singlePassExecutions = 0;
+    const rawDb = store.raw();
+    const origPrepare = rawDb.prepare.bind(rawDb);
+    rawDb.prepare = ((sql: string) => {
+      const stmt = origPrepare(sql);
+      if (sql.trim() === "SELECT * FROM review_pass WHERE source_run = ? ORDER BY id DESC") {
+        const origAll = stmt.all.bind(stmt);
+        stmt.all = ((...args: unknown[]) => {
+          singlePassExecutions++;
+          return origAll(...args);
+        }) as typeof stmt.all;
+      }
+      return stmt;
+    }) as typeof rawDb.prepare;
+    try {
+      withWorkReads(() => workIndexPage(store, at(2), { principal: "operator", repos: [repo] }, { root }));
+    } finally {
+      rawDb.prepare = origPrepare;
+    }
+    expect(singlePassExecutions).toBe(0);
+  });
+
+  test("BLOCKER 8 — paged backfill commits small bounded batches, yields the event loop between batches, and resumes from cursor", async () => {
+    const { store, repo, root, fileTask, finishBuild } = makeWorld();
+    fileTask("bf-paged");
+    const head = "a".repeat(40);
+    const runs: number[] = [];
+    for (let i = 0; i < 12; i++) {
+      const { run } = finishBuild("bf-paged", { base: "b".repeat(40), head, worktree: root });
+      runs.push(run);
+      store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, findings_json, queued_at, finished_at) VALUES (?, ?, ?, 'reviewed', ?, ?, ?)")
+        .run(run, "bf-paged", repo, JSON.stringify({ version: 1, findings: [{ severity: "HIGH", file: `src/f${i}.ts`, line: i + 1, scenario: `Historical finding ${i}.` }] }), at(1).toISOString(), at(1).toISOString());
+    }
+
+    // Bounded sync call (`maxBatches: 1, batchSize: 4`) processes only 4 reviews and persists cursor at runs[3].
+    const firstBatch = backfillReviewFindings(store, at(2), { batchSize: 4, maxBatches: 1 });
+    expect(firstBatch).toBe(4);
+    expect(store.serviceCursor("review-findings-backfill")).toBe(runs[3]);
+    expect(findingsOfTask(store, "bf-paged")).toHaveLength(4);
+
+    // Async paged backfill processes remaining 8 reviews in 2 batches of 4, yielding the event loop between them.
+    let turnsObserved = 0;
+    const res = await backfillReviewFindingsAsync(store, () => at(3), {
+      batchSize: 4,
+      maxBatches: 5,
+      turn: async () => { turnsObserved++; },
+    });
+    expect(res).toEqual({ inserted: 8, batches: 2, done: true });
+    expect(turnsObserved).toBeGreaterThanOrEqual(1);
+    expect(store.serviceCursor("review-findings-backfill")).toBe(runs[11]);
+    expect(findingsOfTask(store, "bf-paged")).toHaveLength(12);
+    // Caught-up call is an immediate 0-batch O(1) no-op.
+    expect(await backfillReviewFindingsAsync(store, () => at(4), { batchSize: 4 })).toEqual({ inserted: 0, batches: 0, done: true });
+  });
 });

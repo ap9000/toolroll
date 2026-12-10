@@ -62,7 +62,9 @@ export function sendBackResumeOf(store: Store, taskRef: number, provider: string
   const sessionId = source.sessionId?.trim() ?? "";
   if (sessionId === "") return { refused: "the earlier build recorded no session" };
   if (!SESSION_ID.test(sessionId)) return { refused: "the earlier build's session id isn't one Toolroll can resume" };
-  const tried = store.handle.prepare("SELECT 1 AS hit FROM run WHERE task_ref = ? AND parent_run = ? AND role = 'builder' AND id <> ? LIMIT 1").get(taskRef, reviewed, runId);
+  const tried = store.handle.prepare(
+    "SELECT 1 AS hit FROM run r LEFT JOIN run_tool rt ON rt.run = r.id WHERE r.task_ref = ? AND r.role = 'builder' AND r.id <> ? AND (r.parent_run = ? OR json_extract(rt.tools_json, '$.resumeConsumedSource') = ?) LIMIT 1",
+  ).get(taskRef, runId, reviewed, reviewed);
   if (tried !== undefined) return { refused: "resuming the earlier session was already tried once" };
   return { sourceRun: source, sessionId };
 }
@@ -313,7 +315,6 @@ function carryBuilderSessionFile(
   if (args.provider === "pi") {
     return carryPiSession(store, args.sourceTaskRef, args.targetTaskRef, args.sessionId);
   }
-  if (isAcpProvider(args.provider)) return null;
   return `${args.provider} can't resume a session`;
 }
 
@@ -400,29 +401,32 @@ export function selectBuilderResume(args: {
     }
   }
 
-  // 3. Failed-check repair draft resume (Claude, Codex, OpenRouter, Pi, ACP — never Gemini cross-worktree).
+  // 3. Failed-check repair draft resume (Claude, Codex, OpenRouter, Pi via isolated file copy; ACP via globally
+  // single-consumer `session/load` per Owner decision 5; never Gemini cross-worktree).
   const repairChain = store.repairChainForDraft(taskId);
   if (repairChain !== null) {
     const repairSource = store.revisionSourceOf(taskRef);
     if (repairSource !== null && repairSource.sourceRun === repairChain.sourceRun) {
       const sourceRun = store.getRun(repairChain.sourceRun);
       const sid = sourceRun?.sessionId?.trim() ?? "";
-      if (sourceRun !== null && sourceRun.role === "builder" && sourceRun.provider === provider && sid !== "" && SESSION_ID.test(sid) && supportsCrossWorktreeResume(provider)) {
+      if (sourceRun !== null && sourceRun.role === "builder" && sourceRun.provider === provider && sid !== "" && SESSION_ID.test(sid) && (supportsCrossWorktreeResume(provider) || isAcpProvider(provider))) {
         const knownLoad = isAcpProvider(provider) ? (runAcpCapabilities(store, sourceRun.id)?.loadSession ?? null) : true;
         if (knownLoad === false) {
           return { kind: "cold", repairTranscriptFallbackRun: sourceRun.id, note: null };
         }
         const bound = bindRepairResume(store, runId, sourceRun.id, sid);
         if (bound.ok) {
-          const carryProblem = carryBuilderSessionFile(store, {
-            provider,
-            sourceTaskRef: sourceRun.taskRef,
-            targetTaskRef: taskRef,
-            sourceWorktree: sourceRun.worktree,
-            targetWorktree: worktree,
-            sessionId: sid,
-            ...(claudeHome === undefined ? {} : { claudeHome }),
-          });
+          const carryProblem = isAcpProvider(provider)
+            ? null
+            : carryBuilderSessionFile(store, {
+                provider,
+                sourceTaskRef: sourceRun.taskRef,
+                targetTaskRef: taskRef,
+                sourceWorktree: sourceRun.worktree,
+                targetWorktree: worktree,
+                sessionId: sid,
+                ...(claudeHome === undefined ? {} : { claudeHome }),
+              });
           if (carryProblem === null) {
             const folderNote = sourceRun.worktree === worktree
               ? ""
@@ -437,7 +441,7 @@ export function selectBuilderResume(args: {
     return { kind: "cold", repairTranscriptFallbackRun: null, note: null };
   }
 
-  // 4. Automatic review send-back revision resume (Claude, Codex, OpenRouter, Pi, ACP — never Gemini).
+  // 4. Automatic review send-back revision resume (isolated-copy providers only: Claude, Codex, OpenRouter, Pi — never ACP or Gemini).
   const sendBack = sendBackResumeOf(store, taskRef, provider, runId);
   if (sendBack !== null) {
     if ("refused" in sendBack) {

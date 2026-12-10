@@ -283,6 +283,15 @@ async function facts({ installed, candidate, databaseFile, evidenceRoot, runId, 
   const oldStore = await load(installed, "store.js"), oldEvidence = await load(installed, "verification-evidence.js");
   const installedAssignment = await load(installed, "assignment.js");
   const installedScope = await load(installed, "scope.js");
+  const loadOptional = async name => { try { return await load(installed, name); } catch { return null; } };
+  const installedFindings = await loadOptional("findings.js");
+  const installedTaskStatus = await loadOptional("task-status.js");
+  const installedStanding = installedFindings && installedTaskStatus
+    ? {
+        candidateReviewStanding: installedFindings.candidateReviewStanding,
+        reviewStandingBlockers: installedTaskStatus.reviewStandingBlockers,
+      }
+    : null;
   const { deploymentCandidate } = await import(pathToFileURL(join(candidate, "scripts", "deploy-candidate.mjs")).href);
   const db = new DatabaseSync(databaseFile, { readOnly: true });
   try {
@@ -290,7 +299,7 @@ async function facts({ installed, candidate, databaseFile, evidenceRoot, runId, 
     let result;
     try {
       result = deploymentCandidate(new oldStore.Store(db), { runId, head, evidenceRoot, now: NOW() }, {
-        assignmentOf: installedAssignment.assignmentOf, verificationEvidence: oldEvidence.verificationEvidence, installedScope,
+        assignmentOf: installedAssignment.assignmentOf, verificationEvidence: oldEvidence.verificationEvidence, installedScope, installedStanding,
       });
     } catch (error) {
       // Only a plane older than PERSON_PROOF_FROM may end in a refusal, and only the caller decides it was the right one.

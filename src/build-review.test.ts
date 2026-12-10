@@ -20,7 +20,7 @@ import type { Server } from "node:http";
 import { openStore, type Store } from "./store.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { storeEvidence } from "./evidence.js";
-import { attachFindings, closeFinding, findingsOfTask, saveFindingAnswer, settleFindingAnswers } from "./findings.js";
+import { attachFindings, candidateReviewStanding, closeFinding, findingsOfTask, saveFindingAnswer, settleFindingAnswers } from "./findings.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { maybeRequestAutoReview } from "./dispose.js";
 import { adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, prepareReviewDiff, revisionNoteOf, startReviewSlots, type BuildReviewReport } from "./build-review.js";
@@ -1034,5 +1034,130 @@ describe("a deploy reads the candidate's code over the installed file", () => {
     const { DatabaseSync } = await import("node:sqlite");
     const older = new DatabaseSync(":memory:");
     try { expect(buildReviewOf({ handle: older } as unknown as Store, 1)).toBeNull(); } finally { older.close(); }
+  });
+});
+
+describe("BLOCKER 7 — bounded explicit retry for failed automatic reviews", () => {
+  test("a failed automatic review offers Retry review via Result UI, POST /t/<task>/retry-review, and CLI --retry, recovers on retry, and stops advertising retry once exhausted", async () => {
+    store.setReviewSwitch(REPO, true, "alex", now());
+    fileTask("retry-auto");
+    const run = finishedBuild("retry-auto");
+    maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+
+    // Attempt 1 fails (transient reviewer timeout): review settles as not-reviewed and blocks completion.
+    const first = await pass(async (_file, _args, options) => {
+      options?.onSpawn?.(fakePid(1));
+      return { ...OK, code: 1, timedOut: true };
+    });
+    expect(first).toEqual([{ run, outcome: "not-reviewed", detail: "the reviewer timed out" }]);
+    expect(candidateReviewStanding(store, run, HEAD, store.getScope("retry-auto")!.digest).passed).toBe(false);
+
+    // Boot console server to verify Result UI + POST /t/<task>/retry-review.
+    const server: Server = createDecisionServer({ store, evidenceRoot: root, repo: REPO });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    try {
+      const login = await fetch(`${base}/login`, { method: "POST", redirect: "manual", body: new URLSearchParams({ name: "alex", token }) });
+      const cookie = login.headers.getSetCookie().map(c => c.split(";")[0]).join("; ");
+
+      // 1. Result page advertises Retry review pointing to /t/retry-auto/retry-review while retries remain.
+      const resHtml = await (await fetch(`${base}/review?result=retry-auto`, { headers: { cookie } })).text();
+      expect(resHtml).toContain('action="/t/retry-auto/retry-review"');
+      expect(resHtml).toContain("Retry review");
+      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(resHtml)?.[1] ?? "";
+      expect(csrf).not.toBe("");
+
+      // 2. Non-cookie bearer is refused (403); approver browser POST queues retry #2 (303 redirect).
+      const bearerRefused = await fetch(`${base}/t/retry-auto/retry-review`, {
+        method: "POST",
+        headers: { authorization: `Bearer alex:${token}` },
+        body: new URLSearchParams({ run: String(run) }),
+        redirect: "manual",
+      });
+      expect(bearerRefused.status).toBe(403);
+
+      const retried2 = await fetch(`${base}/t/retry-auto/retry-review`, {
+        method: "POST",
+        headers: { cookie, origin: base },
+        body: new URLSearchParams({ csrf, run: String(run) }),
+        redirect: "manual",
+      });
+      expect(retried2.status).toBe(303);
+      expect(buildReviewOf(store, run)?.state).toBe("pending");
+
+      // Attempt 2 also fails transiently.
+      const second = await pass(async (_file, _args, options) => {
+        options?.onSpawn?.(fakePid(2));
+        return { ...OK, code: 1, stderr: "boom" };
+      });
+      expect(second[0]?.outcome).toBe("not-reviewed");
+
+      // 3. CLI `toolroll task review <run> --retry` queues attempt #3 (authenticated human act).
+      const cliOut: string[] = [];
+      const cliCode = await runOperate(
+        "task",
+        ["review", String(run), "--retry", "--as", "alex", "--token", token, "--json"],
+        line => cliOut.push(line),
+        { databaseFile: db, now: now() },
+      );
+      expect(cliCode, cliOut.join("\n")).toBe(0);
+      expect(JSON.parse(cliOut.join("\n"))).toMatchObject({ ok: true, run, passKind: "primary", attempt: 3, cap: 3 });
+
+      // Attempt 3 fails too -> all 3 attempts exhausted!
+      const third = await pass(async (_file, _args, options) => {
+        options?.onSpawn?.(fakePid(3));
+        return { ...OK, code: 1, stderr: "boom again" };
+      });
+      expect(third[0]?.outcome).toBe("not-reviewed");
+
+      // 4. Exhausted review MUST refuse a 4th retry (409 web, non-zero CLI), hide Retry review on Result page, and say to send back instead.
+      const exhaustedHtml = await (await fetch(`${base}/review?result=retry-auto`, { headers: { cookie } })).text();
+      expect(exhaustedHtml).not.toContain('action="/t/retry-auto/retry-review"');
+      expect(exhaustedHtml).not.toContain("Retry review");
+      expect(exhaustedHtml).toContain("Send it back to rebuild before accepting.");
+
+      const refused4th = await fetch(`${base}/t/retry-auto/retry-review`, {
+        method: "POST",
+        headers: { cookie, origin: base },
+        body: new URLSearchParams({ csrf, run: String(run) }),
+        redirect: "manual",
+      });
+      expect(refused4th.status).toBe(409);
+
+      const cliExhausted: string[] = [];
+      const cliExhaustedCode = await runOperate(
+        "task",
+        ["review", String(run), "--retry", "--as", "alex", "--token", token, "--json"],
+        line => cliExhausted.push(line),
+        { databaseFile: db, now: now() },
+      );
+      expect(cliExhaustedCode).not.toBe(0);
+      expect(JSON.parse(cliExhausted.join("\n"))).toMatchObject({ ok: false, reason: "retries-exhausted" });
+
+      // 5. On a second task where attempt 2 succeeds, standing turns green and completion unblocks!
+      fileTask("retry-recovers");
+      const run2 = finishedBuild("retry-recovers");
+      maybeRequestAutoReview(store, REPO, run2, true, false, now(), root);
+      await pass(async (_file, _args, options) => {
+        options?.onSpawn?.(fakePid(4));
+        return { ...OK, code: 1, timedOut: true };
+      });
+      expect(candidateReviewStanding(store, run2, HEAD, store.getScope("retry-recovers")!.digest).passed).toBe(false);
+      const okRetry = await fetch(`${base}/t/retry-recovers/retry-review`, {
+        method: "POST",
+        headers: { cookie, origin: base },
+        body: new URLSearchParams({ csrf, run: String(run2) }),
+        redirect: "manual",
+      });
+      expect(okRetry.status).toBe(303);
+      const recovered = await pass(async (_file, _args, options) => {
+        options?.onSpawn?.(fakePid(5));
+        return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [] }, session_id: "rev-ok" }) };
+      });
+      expect(recovered).toEqual([{ run: run2, outcome: "reviewed", detail: "0 findings, 0 high" }]);
+      expect(candidateReviewStanding(store, run2, HEAD, store.getScope("retry-recovers")!.digest).passed).toBe(true);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   });
 });
