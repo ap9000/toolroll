@@ -134,7 +134,117 @@ export const CHECK_COMMAND_CHANGED = "The check command changed since this check
 const unreadableAsk = (checks: Pick<ChecksFact, "cause"> | null | undefined): string => checks?.cause === "command-changed" ? CHECK_COMMAND_CHANGED : CHECK_UNREADABLE_ASK;
 
 /** What stands between a finished result and Complete (`completionBlockersOf`): each with the exact next step. */
-export type CompletionBlocker = { key: "check-failed" | "check-missing" | "criteria" | "high" | "review-final"; message: string };
+export type CompletionBlocker = { key: "check-failed" | "check-missing" | "criteria" | "high" | "review-final" | "review-standing"; message: string };
+
+/** Minimal shape of `CandidateReviewStanding` consumed by the shared standing gate (`reviewStandingBlockers`). */
+export type ReviewStandingInput = {
+  reviewState: "none" | "pending" | "reviewed" | "not-reviewed";
+  primary: { state: "pending" | "reviewed" | "not-reviewed" } | null;
+  final: { state: "pending" | "reviewed" | "not-reviewed" } | null;
+  sentBackAs: string | null;
+  unresolvedBlockers: readonly unknown[];
+  finalPassBlocker: "pending" | "not-reviewed" | null;
+  mismatchReason: string | null;
+  unreadable: boolean;
+  passed: boolean;
+};
+
+function reviewMismatchMessage(reason: string): string {
+  switch (reason) {
+    case "reviewed-head-mismatch":
+    case "final-head-mismatch":
+      return "The automatic review checked a different commit than this result. Re-review this candidate before accepting it.";
+    case "reviewed-scope-mismatch":
+    case "final-scope-mismatch":
+      return "The automatic review checked a different approved scope than this result. Re-review this candidate before accepting it.";
+    default:
+      return "This result's review standing does not match its current commit and scope. Reload or re-review before accepting it.";
+  }
+}
+
+/**
+ * One shared standing gate for manual completion, automatic finish, Work readiness, and deployment:
+ * enforces unresolved blockers, unreadable findings, sent-back builds, candidate head/scope mismatches, and
+ * primary/final pass states while preserving review-disabled policy when `requireReview` is false.
+ */
+export function reviewStandingBlockers(
+  standing: ReviewStandingInput,
+  options: { requireReview?: boolean; report?: boolean } = {},
+): CompletionBlocker[] {
+  const blockers: CompletionBlocker[] = [];
+  const hasPass = standing.primary !== null || standing.final !== null;
+  const requireReview = options.requireReview === true;
+  const report = options.report === true;
+
+  if (standing.unreadable) {
+    blockers.push({
+      key: "review-standing",
+      message: "Saved review findings could not be read. Re-review this result before accepting it.",
+    });
+  }
+
+  if (standing.sentBackAs !== null) {
+    blockers.push({
+      key: "review-standing",
+      message: `This build was sent back for revision (${standing.sentBackAs}). Review the revision instead.`,
+    });
+  }
+
+  if (standing.mismatchReason !== null) {
+    const runDrift = standing.mismatchReason === "run-missing"
+      || standing.mismatchReason === "run-head-mismatch"
+      || standing.mismatchReason === "run-scope-mismatch";
+    if (hasPass || requireReview || (!report && runDrift)) {
+      blockers.push({
+        key: "review-standing",
+        message: reviewMismatchMessage(standing.mismatchReason),
+      });
+    }
+  }
+
+  if (standing.primary?.state === "pending" || (standing.reviewState === "pending" && standing.finalPassBlocker !== "pending")) {
+    blockers.push({
+      key: "review-standing",
+      message: "The automatic review is still running. Wait for it to finish before accepting.",
+    });
+  } else if (requireReview && (standing.primary === null || standing.primary.state !== "reviewed")) {
+    blockers.push({
+      key: "review-standing",
+      message: "Only a result whose automatic review finished with no HIGH finding finishes automatically.",
+    });
+  }
+
+  const highCount = standing.unreadable
+    ? Math.max(0, standing.unresolvedBlockers.length - 1)
+    : standing.unresolvedBlockers.length;
+  if (highCount > 0) {
+    blockers.push({
+      key: "high",
+      message: `The automatic review found ${highCount === 1 ? "a high-severity problem" : `${highCount} high-severity problems`}. Send it back before accepting it.`,
+    });
+  }
+
+  if (standing.finalPassBlocker === "pending") {
+    blockers.push({
+      key: "review-final",
+      message: "The required final review pass is still running. Wait for it to finish before accepting.",
+    });
+  } else if (standing.finalPassBlocker === "not-reviewed") {
+    blockers.push({
+      key: "review-final",
+      message: "The required final review pass did not finish. Retry the final review before accepting.",
+    });
+  }
+
+  if (blockers.length === 0 && !standing.passed && (requireReview || standing.reviewState === "reviewed")) {
+    blockers.push({
+      key: "review-standing",
+      message: "This result's review standing did not pass. Review it again before accepting.",
+    });
+  }
+
+  return blockers;
+}
 /** `waiting`: the result waits to be checked with others. Otherwise how its check ran: `together` on the
  * temporary batch commit `tested` with `peers`; `split` (its batch failed), `conflict` or `alone` on its own commit. */
 export type ChecksBatch = { state: "waiting" | "together" | "split" | "conflict" | "alone"; tested: string | null; peers: string[] };
@@ -557,6 +667,7 @@ export function completionBlockersOf(f: {
   report: boolean; checks: Pick<ChecksFact, "status" | "exitCode" | "level" | "release" | "running" | "batch" | "cause"> | null; checkRequired: boolean;
   matrix: readonly RequirementRow[] | null | undefined; verdict: string | null | undefined; accepted: boolean; high: number;
   finalPassBlocker?: "pending" | "not-reviewed" | null;
+  standing?: ReviewStandingInput | null;
 }): CompletionBlocker[] {
   const blockers: CompletionBlocker[] = [];
   const release = releaseStateOf(f.checks);
@@ -578,9 +689,13 @@ export function completionBlockersOf(f: {
       blockers.push({ key: "criteria", message: `${unresolved.length} requirements ${unresolved.every(one => one.word === "Unverified") ? "couldn't be verified" : "aren't met yet"} (${ids.slice(0, 6).join(", ")}${ids.length > 6 ? ", …" : ""}). Send it back, or accept the result with a reason.` });
     }
   }
-  if (f.high > 0) blockers.push({ key: "high", message: `The automatic review found ${f.high === 1 ? "a high-severity problem" : `${f.high} high-severity problems`}. Send it back before accepting it.` });
-  if (f.finalPassBlocker === "pending") blockers.push({ key: "review-final", message: "The required final review pass is still running. Wait for it to finish before accepting." });
-  else if (f.finalPassBlocker === "not-reviewed") blockers.push({ key: "review-final", message: "The required final review pass did not finish. Retry the final review before accepting." });
+  if (f.standing != null) {
+    blockers.push(...reviewStandingBlockers(f.standing, { report: f.report }));
+  } else {
+    if (f.high > 0) blockers.push({ key: "high", message: `The automatic review found ${f.high === 1 ? "a high-severity problem" : `${f.high} high-severity problems`}. Send it back before accepting it.` });
+    if (f.finalPassBlocker === "pending") blockers.push({ key: "review-final", message: "The required final review pass is still running. Wait for it to finish before accepting." });
+    else if (f.finalPassBlocker === "not-reviewed") blockers.push({ key: "review-final", message: "The required final review pass did not finish. Retry the final review before accepting." });
+  }
   return blockers;
 }
 

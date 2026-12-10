@@ -27,7 +27,7 @@ import { buildReviewOf, findingWords, type BuildReviewView } from "./review-swit
 import { candidateReviewStanding, type CandidateReviewStanding } from "./findings.js";
 import { reviewAgentName } from "./agentconfig.js";
 import { NEEDS, WAITS, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type NeedKey, type WaitKey } from "./needs-you.js";
-import { assignmentStageOf, checkBackingOf, completionBlockersOf, receiptChecksOf, requirementWordOf, type ChecksBatch, type CompletionBlocker } from "./task-status.js";
+import { assignmentStageOf, checkBackingOf, completionBlockersOf, receiptChecksOf, requirementWordOf, reviewStandingBlockers, type ChecksBatch, type CompletionBlocker } from "./task-status.js";
 import { releaseCoverageOf, type ReleaseCoverage, type ReleaseMemo } from "./release-coverage.js";
 import { leadClaimOf, type LeadClaim } from "./lead-voice.js";
 import { deviceApprovalWindowMinutes, usesPasskeyLease, verifyPasskeyAction, verifyPasskeyLease, type PasskeyActionProof } from "./companion/passkey-gate.js";
@@ -517,7 +517,7 @@ function readinessOf(store: Store, receipt: AssignmentReceipt, repo: string | nu
   const verdict = shownVerdictOf(receipt.proof?.verdict ?? null, { checkFailed: !report && checks?.status === "failed", highFindings: high,
     reviewPending: standing?.reviewState === "pending" || review?.state === "pending", criteriaPassed: matrix.every(row => requirementWordOf(row, null, backing) === "Met") });
   const blockers = completionBlockersOf({ report, checks, checkRequired, matrix, verdict: receipt.proof?.verdict ?? null,
-    accepted: receipt.proofAcceptance !== null, high, finalPassBlocker: standing?.finalPassBlocker ?? null });
+    accepted: receipt.proofAcceptance !== null, high, finalPassBlocker: standing?.finalPassBlocker ?? null, standing });
   return { verdict, checksOff: !report && receipt.checks.level === "off", blockers };
 }
 
@@ -590,9 +590,14 @@ function acknowledgeCurrent(store: Store, current: AssignmentSnapshot, receiptDi
   const grown = fastCompletionProblem(store, receipt.taskId, receipt.runId, person);
   if (grown !== null) return { ok: false, reason: "not-ready", message: grown };
   if (current.state !== "complete") {
-    // The one readiness guard: a failed or missing required check, an unresolved requirement or HIGH finding refuses.
+    // The one readiness guard: a failed or missing required check, an unresolved requirement or any standing failure refuses.
     const blockers = current.readiness?.blockers ?? [];
     if (blockers.length > 0) return { ok: false, reason: "not-ready", message: blockers.map(one => one.message).join(" ") };
+    const standing = olderStoreSafe(() => candidateReviewStanding(store, receipt.runId, receipt.head, receipt.scopeDigest), null);
+    if (standing !== null) {
+      const standingBlockers = reviewStandingBlockers(standing, { report: receipt.completionKind === "research-report" });
+      if (standingBlockers.length > 0) return { ok: false, reason: "not-ready", message: standingBlockers.map(one => one.message).join(" ") };
+    }
     // v102: declared paths are only a promise. A result whose actual diff reaches protected files, on a
     // scope one person approved, completes only by someone else — two people have then seen the work.
     const problem = store.protectedResultProblem(receipt.taskId, familyChangedFiles(store, receipt.taskId, receipt.runId, root), person);
@@ -692,8 +697,9 @@ function notGreenReason(
     return { reason: "not-ready", message: "Only a result whose checks passed finishes automatically." };
   }
   if (standing !== undefined) {
-    if (!standing.passed) {
-      return { reason: "not-ready", message: "Only a result whose automatic review finished with no HIGH finding finishes automatically." };
+    const standingBlockers = reviewStandingBlockers(standing, { requireReview: true, report: false });
+    if (standingBlockers.length > 0) {
+      return { reason: "not-ready", message: standingBlockers.map(one => one.message).join(" ") };
     }
   } else if (review === null || review.run !== receipt.runId || review.state !== "reviewed" || review.sentBackAs !== null || review.high.length > 0) {
     return { reason: "not-ready", message: "Only a result whose automatic review finished with no HIGH finding finishes automatically." };

@@ -18,12 +18,16 @@ import { approvedCheckOf, checkBackingOf, completionBlockersOf, leadOnIt, plainR
 import { releaseCoverageOf, type ReleaseMemo } from './release-coverage.js';
 import { buildReviewOf } from './review-switch.js';
 import {
+  APPROVAL_POLICY_BY_REPO_SQL,
   BLOCKER_FINDINGS_BY_FAMILY_SQL,
   BUILD_REVIEWS_BY_TASK_SQL,
   candidateReviewStanding,
   FINDING_OCCURRENCES_BY_FINDING_SQL,
+  PERSON_WAIVERS_BY_FINDING_SQL,
   REVIEW_PASS_BY_SOURCE_SQL,
+  REVISION_BRIEF_EDGE_SQL,
   TASK_SCOPE_DIGEST_SQL,
+  VERIFIED_CLOSURES_BY_FINDING_SQL,
 } from './findings.js';
 import { shownVerdictOf } from './proof.js';
 import { isCheckLevel, repoClause, requiredCheckCommandFor, RUN_LEVEL_ACTION, TASK_LEVEL_ACTION } from './check-levels.js';
@@ -978,7 +982,7 @@ function resultReadinessFacts(store: Store, now: Date, root: string | undefined,
   const requirements = requirementsOf(proof?.matrix, backing);
   const verdict = shownVerdictOf(proof?.verdict ?? null, { checkFailed: !report && checks?.status === 'failed', highFindings: high, reviewPending: standing.reviewState === 'pending',
     criteriaPassed: requirements === null || requirements.met === requirements.total });
-  const blockers = completionBlockersOf({ report, checks, checkRequired, matrix: proof?.matrix, verdict: proof?.verdict ?? null, accepted, high, finalPassBlocker: standing.finalPassBlocker });
+  const blockers = completionBlockersOf({ report, checks, checkRequired, matrix: proof?.matrix, verdict: proof?.verdict ?? null, accepted, high, finalPassBlocker: standing.finalPassBlocker, standing });
   return { checks, requirements: unverifiedWhenRefuted(requirements, verdict), ...(accepted ? { accepted } : {}), ...(blockers.length === 0 ? {} : { blockers }) };
 }
 
@@ -1088,6 +1092,16 @@ export function prefetchResultRuns(store: Store, runIds: readonly number[], read
     }
     frontier = next;
   }
+  const briefIds = [...new Set([...fullRefs.values()]
+    .map(row => row['revision_brief_artifact'] == null ? null : Number(row['revision_brief_artifact']))
+    .filter((id): id is number => id !== null && Number.isSafeInteger(id)))];
+  const extraRunIds = new Set<number>();
+  if (briefIds.length > 0) {
+    try {
+      const briefs = keyed(all('SELECT a.id, a.run, a.kind, r.task_ref AS run_task_ref FROM artifact a LEFT JOIN run r ON r.id = a.run WHERE a.id IN (SELECT value FROM json_each(?))', JSON.stringify(briefIds)), 'id');
+      reads.seed(REVISION_BRIEF_EDGE_SQL, 'get', briefIds.map(bid => [[bid], briefs.get(bid)] as const));
+    } catch { /* older schema */ }
+  }
   const familyRoots = new Set<string>();
   const ancestralTasks = new Set<string>();
   for (const taskId of runTaskIds) {
@@ -1107,6 +1121,7 @@ export function prefetchResultRuns(store: Store, runIds: readonly number[], read
       cursor = row['revision_of'] == null ? null : String(row['revision_of']);
     }
     familyRoots.add(root);
+    familyRoots.add(taskId);
     ancestralTasks.add(taskId);
   }
   if (familyRoots.size > 0) {
@@ -1114,9 +1129,24 @@ export function prefetchResultRuns(store: Store, runIds: readonly number[], read
     try {
       const blockersByFamily = new Map<string, Record<string, unknown>[]>(rootsList.map(root => [root, []]));
       const blockerIds: number[] = [];
+      const verifiedBlockerIds: number[] = [];
+      const verifiedRepos = new Set<string>();
+      const waivedBlockerIds: number[] = [];
       for (const row of all(`SELECT * FROM finding WHERE family_root IN (SELECT value FROM json_each(?)) AND source = 'build-review' AND (tier = 'blocker' OR (tier IS NULL AND severity = 'HIGH')) ORDER BY id ASC`, JSON.stringify(rootsList))) {
         blockersByFamily.get(String(row['family_root']))?.push(row);
-        blockerIds.push(Number(row['id']));
+        const fid = Number(row['id']);
+        blockerIds.push(fid);
+        const srcRun = row['source_run'] == null ? null : Number(row['source_run']);
+        if (srcRun !== null && !runs.has(srcRun)) extraRunIds.add(srcRun);
+        if (row['state'] === 'closed' && row['closure_state'] == null) {
+          if (row['verified_sha'] != null && row['invariant_class'] === 'functional') {
+            verifiedBlockerIds.push(fid);
+            if (typeof row['repo'] === 'string' && row['repo'] !== '') verifiedRepos.add(row['repo']);
+          }
+          if (row['waived_run'] != null || row['verified_sha'] != null) {
+            waivedBlockerIds.push(fid);
+          }
+        }
       }
       reads.seed(BLOCKER_FINDINGS_BY_FAMILY_SQL, 'all', rootsList.map(root => [[root], blockersByFamily.get(root) ?? []] as const));
       if (blockerIds.length > 0) {
@@ -1128,7 +1158,52 @@ export function prefetchResultRuns(store: Store, runIds: readonly number[], read
           reads.seed(FINDING_OCCURRENCES_BY_FINDING_SQL, 'all', blockerIds.map(fid => [[fid], occByFinding.get(fid) ?? []] as const));
         } catch { /* older schema without finding_occurrence */ }
       }
+      if (verifiedBlockerIds.length > 0) {
+        try {
+          const verByFinding = new Map<number, Record<string, unknown>[]>(verifiedBlockerIds.map(fid => [fid, []]));
+          for (const vr of all(`SELECT fe.finding_id, fe.run_id AS reviewer_run, fe.sha, fe.receipt_id,
+              rp.source_run, rp.reviewed_head, rp.scope_digest, rp.state AS pass_state,
+              rcr.head AS receipt_head, rcr.status AS receipt_status, rcr.exit_code AS receipt_exit_code,
+              rcr.timed_out AS receipt_timed_out, rcr.approval_digest AS receipt_approval_digest
+            FROM finding_event fe
+            JOIN review_pass rp ON rp.reviewer_run = fe.run_id
+            JOIN review_check_receipt rcr ON rcr.id = fe.receipt_id AND rcr.reviewer_run = fe.run_id AND rcr.source_run = rp.source_run
+            WHERE fe.finding_id IN (SELECT value FROM json_each(?)) AND fe.actor_kind = 'reviewer' AND fe.kind = 'closed'`, JSON.stringify(verifiedBlockerIds))) {
+            verByFinding.get(Number(vr['finding_id']))?.push(vr);
+          }
+          reads.seed(VERIFIED_CLOSURES_BY_FINDING_SQL, 'all', verifiedBlockerIds.map(fid => [[fid], verByFinding.get(fid) ?? []] as const));
+        } catch { /* older schema */ }
+        if (verifiedRepos.size > 0) {
+          try {
+            const repoList = [...verifiedRepos];
+            const policies = keyed(all('SELECT * FROM approval_policy WHERE repo IN (SELECT value FROM json_each(?))', JSON.stringify(repoList)), 'repo');
+            reads.seed(APPROVAL_POLICY_BY_REPO_SQL, 'get', repoList.map(r => [[r], policies.get(r)] as const));
+          } catch { /* older schema */ }
+        }
+      }
+      if (waivedBlockerIds.length > 0) {
+        try {
+          const waiveByFinding = new Map<number, Record<string, unknown>[]>(waivedBlockerIds.map(fid => [fid, []]));
+          for (const pw of all(`SELECT fe.finding_id, fe.run_id, fe.sha, fe.verdict AS scope_digest
+            FROM finding_event fe
+            WHERE fe.finding_id IN (SELECT value FROM json_each(?)) AND fe.actor_kind = 'person' AND fe.kind = 'closed'
+              AND fe.id > COALESCE((SELECT MAX(r.id) FROM finding_event r WHERE r.finding_id = fe.finding_id AND r.kind = 'reopened'), 0)`, JSON.stringify(waivedBlockerIds))) {
+            waiveByFinding.get(Number(pw['finding_id']))?.push(pw);
+          }
+          reads.seed(PERSON_WAIVERS_BY_FINDING_SQL, 'all', waivedBlockerIds.map(fid => [[fid], waiveByFinding.get(fid) ?? []] as const));
+        } catch { /* older schema */ }
+      }
     } catch { /* older schema without finding or tier */ }
+  }
+  if (extraRunIds.size > 0) {
+    const extraList = [...extraRunIds];
+    const extraRuns = keyed(all('SELECT * FROM run WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(extraList)), 'id');
+    reads.seed('SELECT * FROM run WHERE id = ?', 'get', extraList.map(id => [[id], extraRuns.get(id)] as const));
+    const extraRefIds = [...new Set([...extraRuns.values()].map(run => Number(run['task_ref'])).filter(id => !refs.has(id)))];
+    if (extraRefIds.length > 0) {
+      const extraRefs = keyed(all('SELECT id, external_id, repo FROM task_ref WHERE id IN (SELECT value FROM json_each(?)) AND backend = ?', JSON.stringify(extraRefIds), BUILT_IN), 'id');
+      reads.seed('SELECT id, external_id, repo FROM task_ref WHERE id = ? AND backend = ?', 'get', extraRefIds.map(id => [[id, BUILT_IN], extraRefs.get(id)] as const));
+    }
   }
   if (ancestralTasks.size > 0) {
     const ancList = [...ancestralTasks];

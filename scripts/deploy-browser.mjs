@@ -117,6 +117,8 @@ const oldRt = { scope: await load(priorDist, "scope.js"), assignment: await load
 oldRt.coding = await loadCodingDeploymentRuntime(priorDist);
 // GitHub's nightly lane debt (evals-nightly.md, A2): the installed runtime's own reader, when it has one.
 oldRt.nightly = existsSync(join(priorDist, "nightly-github.js")) ? await load(priorDist, "nightly-github.js") : null;
+oldRt.findings = existsSync(join(priorDist, "findings.js")) ? await load(priorDist, "findings.js") : null;
+oldRt.taskStatus = existsSync(join(priorDist, "task-status.js")) ? await load(priorDist, "task-status.js") : null;
 // The candidate is proven here, on every entry but recovery, before anything of its own runs.
 // GitHub's nightly lane debt (evals-nightly.md, A2): this deploy's own bounded read, through the installed runtime,
 // before the stored check — a deploy started here re-reads its exemptions and sees a new failure (Codex round 1, 3).
@@ -152,6 +154,9 @@ function facts(db) {
   const result = deploymentCandidate(store, { runId, head: candidateHead, evidenceRoot, now: new Date(), releaseFlow: flag("operation") !== undefined, nightlyRefreshed }, {
     assignmentOf: oldRt.assignment.assignmentOf, verificationEvidence: oldRt.evidence.verificationEvidence, installedScope: oldRt.scope,
     installedNightly: oldRt.nightly,
+    installedStanding: oldRt.findings && oldRt.taskStatus
+      ? { candidateReviewStanding: oldRt.findings.candidateReviewStanding, reviewStandingBlockers: oldRt.taskStatus.reviewStandingBlockers }
+      : null,
   });
   requireTrue(resolve(result.worktree) === source || headOf(["-C", result.worktree], SAFE_GIT_ENV) === candidateHead, "Run this from the builder's worktree for this run.");
   return result;
