@@ -9,6 +9,7 @@ import { steerControlsFor } from "../steer-controls.js";
 import { canReveal, cdCommandOf, localCheckoutOf } from "../checkout-proof.js";
 import { instanceHttpAnswer } from "../console-instance.js";
 import { handlersOf } from './handler-registry.js';
+import { requestContext } from "./request-context.js";
 import { termsOf } from "../design/kit.js";
 import type {
   BrowserCodeMapView,
@@ -1553,12 +1554,16 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     const asked = new Map(needs.groups.flatMap(group => group.rows).map(row => [row.id, row] as const));
     const rows = list.rows.map(row => { const need = asked.get(row.id); return need === undefined ? row : { ...row, need }; });
     const onRows = new Set(rows.flatMap(row => row.need === undefined ? [] : [row.id]));
+    const swipeDecide = requestContext.getStore()?.swipeDecide === true;
+    const deck = ctx.url.searchParams.get("view") === "deck";
     const view: BrowserWorkView = {
       kind: "work", list: { ...list, rows }, needs: needs.groups.map(group => ({ ...group, rows: group.rows.filter(row => !onRows.has(row.id)) })), needsCount: needs.total, project,
       projectName: project === null ? "All projects" : (chrome.projects ?? []).find(one => one.path === project)?.name ?? projectName(project),
       // Until the first result: the welcome's three steps stay one link away.
       setup: firstRunStepsNow(now) !== null ? "/welcome" : null,
       empty: needs.any || needs.total > 0 ? null : { title: "No tasks yet", text: "Describe a change in a sentence; an agent writes a plan for you to approve." },
+      ...(swipeDecide ? { swipeDecide: true as const } : {}),
+      ...(deck ? { deck: true as const } : {}),
     };
     return { view, needs, listed, chrome, work: found.work };
   }

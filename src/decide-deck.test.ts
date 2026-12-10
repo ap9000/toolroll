@@ -608,4 +608,40 @@ describe("GET /engine/decide/deck HTTP route contract", () => {
     expect(vParsed.canAct).toBe(false);
     expect(vParsed.cards.every(c => c.swipeAllowed === false)).toBe(true);
   });
+
+  test("Settings → Appearance 'Swipe to decide' is off by default and persists per-device via cookie", async () => {
+    const genOff = await fetch(`${baseUrl}/settings/general?format=workspace`, { headers: { cookie: alexCookie, accept: "application/json" } });
+    expect(genOff.status).toBe(200);
+    const offBody = await genOff.text();
+    expect(offBody).toContain("Swipe to decide");
+    expect(offBody).toContain('"current":"off"');
+
+    // Default Work view omits swipeDecide when off.
+    const workOff = await fetch(`${baseUrl}/?format=workspace`, { headers: { cookie: alexCookie, accept: "application/json" } });
+    expect(workOff.status).toBe(200);
+    const workOffJson = await workOff.json() as { csrf: string; view: { swipeDecide?: boolean } };
+    expect(workOffJson.view.swipeDecide).toBeUndefined();
+
+    // Turn on via POST /settings/appearance (sets per-browser cookie).
+    const onRes = await fetch(`${baseUrl}/settings/appearance`, {
+      method: "POST",
+      headers: { cookie: alexCookie, origin: baseUrl },
+      body: new URLSearchParams({ csrf: workOffJson.csrf, swipeDecide: "on", return: "/settings/general" }),
+      redirect: "manual",
+    });
+    expect(onRes.status).toBe(303);
+    const setCookie = onRes.headers.get("set-cookie") ?? "";
+    expect(setCookie).toContain("so-swipe-decide=1");
+    const withSwipeCookie = `${alexCookie}; so-swipe-decide=1`;
+
+    const workOn = await fetch(`${baseUrl}/?format=workspace`, { headers: { cookie: withSwipeCookie, accept: "application/json" } });
+    expect(workOn.status).toBe(200);
+    const workOnJson = await workOn.json() as { view: { swipeDecide?: boolean } };
+    expect(workOnJson.view.swipeDecide).toBe(true);
+
+    // Another browser without the cookie stays off!
+    const otherBrowser = await fetch(`${baseUrl}/?format=workspace`, { headers: { cookie: alexCookie, accept: "application/json" } });
+    const otherJson = await otherBrowser.json() as { view: { swipeDecide?: boolean } };
+    expect(otherJson.view.swipeDecide).toBeUndefined();
+  });
 });

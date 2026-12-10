@@ -12,6 +12,8 @@ export type RequestFacts = {
   refusal?: (response: ServerResponse, status: number, view: BrowserRefusalView) => void;
   theme?: "light" | "dark" | null;
   accent?: string | null;
+  /** Per-browser opt-in for "Swipe to decide" deck mode (so-swipe-decide cookie). */
+  swipeDecide?: boolean;
   updateSeen?: string | null;
   /** The signed-in browser session's form token ("" for an API token): every POST form carries it (postForm). */
   csrf: string;

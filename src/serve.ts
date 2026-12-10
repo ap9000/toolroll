@@ -232,7 +232,7 @@ import { FAST_OWNER_ACTS, fastOwnerMay, fastOwnerTransportAllowed, fastPrincipal
 import { defaultAgentOf,fillDefaultRouting,fillRoutingOnSignIn } from "./model-choices.js";
 import { viewScreen,type Chrome,type Crumb,type Screen } from "./server/screen.js";
 import type { BrowserRefusalView } from "./browser/views/extra-types.js";
-import { bareDocument,focusDocument,pinnedTheme } from "./server/bare-document.js";
+import { bareDocument,focusDocument,pinnedSwipeDecide,pinnedTheme } from "./server/bare-document.js";
 import { DEMO_BANNER,DEMO_BANNER_SHORT } from "./server/chrome-helpers.js";
 import { refuse } from "./server/refuse.js";
 import { authoredSensitive,ONE_TIME_SECRET,SENSITIVE_INPUT } from "./server/sensitivity.js";
@@ -1072,6 +1072,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const requestFacts = {
       theme: pinnedTheme(request.headers.cookie),
       accent: pinnedAccent(request.headers.cookie),
+      ...(pinnedSwipeDecide(request.headers.cookie) ? { swipeDecide: true } : {}),
       updateSeen: /(?:^|;\s*)so-update-seen=([0-9A-Za-z.-]{1,60})(?:;|$)/.exec(request.headers.cookie ?? "")?.[1] ?? null,
       actor: who.name,
       csrf: who.via === "cookie" ? who.session.csrf : "",

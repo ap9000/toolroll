@@ -1840,6 +1840,10 @@ export type BrowserWorkView = {
   setup: string | null;
   /** No task at all yet: what to do first. */
   empty: { title: string; text: string } | null;
+  /** Per-device Appearance opt-in for "Swipe to decide" deck mode (omitted when off). */
+  swipeDecide?: true;
+  /** Deck mode active (`/?view=deck`, omitted otherwise). */
+  deck?: true;
 };
 /** Work's three Needs-you groups, in order. */
 export type WorkNeedsGroup = 'decide' | 'review' | 'unblock';

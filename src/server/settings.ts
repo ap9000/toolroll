@@ -1898,6 +1898,15 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       if (body.get("quiet") === "1") { response.writeHead(204); response.end(); return; }
       return redirect(response, safeReturn(body.get("return") ?? "/settings"));
     }
+    const swipeField = body.get("swipeDecide");
+    if (swipeField !== null) {
+      if (swipeField !== "on" && swipeField !== "off") return refuse(response, who, 400, "Choose On or Off.", "/settings");
+      response.setHeader("Set-Cookie", swipeField === "on"
+        ? "so-swipe-decide=1; SameSite=Lax; Path=/; Max-Age=31536000"
+        : "so-swipe-decide=; SameSite=Lax; Path=/; Max-Age=0");
+      if (body.get("quiet") === "1") { response.writeHead(204); response.end(); return; }
+      return redirect(response, safeReturn(body.get("return") ?? "/settings"));
+    }
     const theme = body.get("theme") ?? "";
     if (!["system", "light", "dark"].includes(theme)) return refuse(response, who, 400, "Choose System, Light or Dark.", "/settings");
     const back = safeReturn(body.get("return") ?? "/settings");
@@ -3737,7 +3746,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
   function sectionBase(who: Who, project: string | null, now: Date): SectionBase {
     const facts = requestContext.getStore();
     const theme = facts?.theme === "light" || facts?.theme === "dark" ? facts.theme : "system";
-    return { person: sectionPersonOf(who), project, now, prefs: { theme, accent: facts?.accent ?? DEFAULT_ACCENT, advanced: facts?.advanced !== false } };
+    return { person: sectionPersonOf(who), project, now, prefs: { theme, accent: facts?.accent ?? DEFAULT_ACCENT, advanced: facts?.advanced !== false, swipeDecide: facts?.swipeDecide === true } };
   }
   // Settings → General: the project is resolved once (a foreign one is the same 404 as an unknown one), each section is
   // admitted before any of its readers runs, and only an asked section's detail is read (?section=<id>&open=1).
