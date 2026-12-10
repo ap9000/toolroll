@@ -4,7 +4,7 @@
  * verifies all four platform binaries alongside `toolroll-tui` before `npm pack`.
  */
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test, vi } from "vitest";
@@ -13,6 +13,7 @@ import {
   enginePackProblems,
   engineReportMismatches,
   engineSelfCheckProblems,
+  latestEngineSourceMtimeMs,
   verifyEngine,
   verifyHostEngine,
 } from "../scripts/engine-build.mjs";
@@ -142,9 +143,47 @@ describe("downloaded engine binaries are hash-verified before anything executes"
       } else if (existsSync(join(import.meta.dirname, "..", "dist", "engine", host, "toolroll-engine"))) {
         expect(verifyHostEngine({ dir: join(import.meta.dirname, "..", "dist", "engine") })).toBe(0);
       }
-    } finally {
+      } finally {
       errSpy.mockRestore();
       logSpy.mockRestore();
+    }
+  });
+
+  test("latestEngineSourceMtimeMs tracks ancestor Cargo/rustup configs, build scripts, and non-src crate files", () => {
+    const pkg = join(dir, "mtime-pkg");
+    mkdirSync(join(pkg, "tui", "crates", "toolroll-engine", "src"), { recursive: true });
+    mkdirSync(join(pkg, "src"), { recursive: true });
+    mkdirSync(join(pkg, "scripts"), { recursive: true });
+    writeFileSync(join(pkg, "tui", "Cargo.toml"), "[workspace]\n");
+    writeFileSync(join(pkg, "tui", "Cargo.lock"), "");
+    writeFileSync(join(pkg, "tui", "rust-toolchain.toml"), "channel = \"1.88.0\"\n");
+    writeFileSync(join(pkg, "tui", "crates", "toolroll-engine", "Cargo.toml"), "[package]\n");
+    writeFileSync(join(pkg, "tui", "crates", "toolroll-engine", "src", "lib.rs"), "");
+    writeFileSync(join(pkg, "src", "lfs-allowlist.json"), "[]");
+    const baseMtime = latestEngineSourceMtimeMs(pkg);
+    expect(baseMtime).toBeGreaterThan(0);
+
+    let futureSec = Math.floor(Date.now() / 1000) + 120;
+    for (const rel of [
+      ".cargo/config.toml",
+      "tui/.cargo/config.toml",
+      "rust-toolchain.toml",
+      "rust-toolchain",
+      "tui/rust-toolchain",
+      "tui/crates/toolroll-engine/build.rs",
+      "scripts/engine-build.mjs",
+      "scripts/tui-build.mjs",
+    ]) {
+      const full = join(pkg, rel);
+      mkdirSync(join(full, ".."), { recursive: true });
+      writeFileSync(full, "changed");
+      const before = latestEngineSourceMtimeMs(pkg);
+      futureSec += 60;
+      const target = new Date(futureSec * 1000);
+      // Set mtime strictly ahead of every prior file.
+      utimesSync(full, target, target);
+      const after = latestEngineSourceMtimeMs(pkg);
+      expect(after, rel).toBeGreaterThan(before);
     }
   });
 });

@@ -106,7 +106,7 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: dist/engine
-          key: toolroll-engine-host-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/Cargo.lock', 'tui/Cargo.toml', 'tui/crates/toolroll-engine/**', 'src/lfs-allowlist.json', 'scripts/engine-build.mjs', 'scripts/tui-build.mjs') }}
+          key: toolroll-engine-host-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/rust-toolchain', 'rust-toolchain.toml', 'rust-toolchain', 'tui/Cargo.lock', 'tui/Cargo.toml', 'tui/.cargo/**', '.cargo/**', 'tui/crates/toolroll-engine/**', 'src/lfs-allowlist.json', 'scripts/engine-build.mjs', 'scripts/tui-build.mjs') }}
       - name: Toolchain (tui/rust-toolchain.toml's exact Rust)
         if: ${{ steps.engine-cache.outputs.cache-hit != 'true' }}
         shell: bash

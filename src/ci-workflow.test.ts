@@ -17,6 +17,7 @@ import { CI_REUSE_CHECKS } from "../scripts/ci-reuse.mjs";
 import { pullRequestChanges, upgradeScope } from "../scripts/ci-upgrade-scope.mjs";
 import { laneVerdict, NATIVE_JOBS, NATIVE_WORKFLOW, standingRun } from "../scripts/ci-native-wait.mjs";
 import { parseRequired, PROOF_EVENTS, proofProblem } from "../scripts/release-verify.mjs";
+import { KIND_SPECS } from "../scripts/package-reuse.mjs";
 import { ADVISORY_PR_CHECKS, prChecksVerdict, RELEASE_TAG_CHECKS, REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, type CheckRun } from "./release.js";
 import { GIT_FLOOR_WORDS } from "./git-floor.js";
 
@@ -1588,5 +1589,43 @@ describe("the wire budgets (.github/workflows/wire-budgets.yml)", () => {
     expect(wire.permissions).toEqual({ contents: "read", actions: "read" });
     expect(readFileSync(join(folder, "wire-budgets.yml"), "utf8")).not.toMatch(/secrets\./);
     expect(job.steps?.find(step => step.uses?.startsWith("actions/checkout@"))?.with).toMatchObject({ ref: "${{ env.TESTED_SHA }}", "persist-credentials": false });
+  });
+});
+
+describe("host engine and smoke binary caches prove every Cargo/rustup build input", () => {
+  test("every toolroll-engine-host-* and toolroll-smoke-musl-* cache key is exact-match and hashes every KIND_SPECS build input including .cargo/** and tui/.cargo/**", () => {
+    const expectedPatterns = (spec: { readonly files: readonly string[]; readonly prefixes: readonly string[] }) => [
+      ...spec.files.filter(f => f !== ".github/workflows/package-build.yml"),
+      ...spec.prefixes.map(p => `${p}**`),
+    ];
+    const enginePatterns = expectedPatterns(KIND_SPECS.engine);
+    const smokePatterns = [...new Set([...expectedPatterns(KIND_SPECS.tui), ...enginePatterns])];
+    let engineKeysChecked = 0;
+    let smokeKeysChecked = 0;
+
+    for (const wf of workflows) {
+      for (const [jobId, job] of Object.entries(wf.jobs)) {
+        for (const step of job.steps ?? []) {
+          const uses = String(step.uses ?? "");
+          if (!uses.startsWith("actions/cache")) continue;
+          const key = String(step.with?.["key"] ?? "");
+          const isEngineHost = key.startsWith("toolroll-engine-host-");
+          const isSmokeMusl = key.startsWith("toolroll-smoke-musl-");
+          if (!isEngineHost && !isSmokeMusl) continue;
+          const label = `${wf.file}:${jobId}:${step.name ?? step.id ?? "cache"}`;
+          expect(step.with?.["restore-keys"], `${label} must be exact-match only (no restore-keys)`).toBeUndefined();
+          const required = isEngineHost ? enginePatterns : smokePatterns;
+          for (const pat of required) {
+            expect(key, `${label} missing ${pat} in cache key`).toContain(`'${pat}'`);
+          }
+          expect(key, `${label} must include .cargo/**`).toContain("'.cargo/**'");
+          expect(key, `${label} must include tui/.cargo/**`).toContain("'tui/.cargo/**'");
+          if (isEngineHost) engineKeysChecked += 1;
+          if (isSmokeMusl) smokeKeysChecked += 1;
+        }
+      }
+    }
+    expect(engineKeysChecked).toBeGreaterThanOrEqual(10);
+    expect(smokeKeysChecked).toBeGreaterThanOrEqual(1);
   });
 });

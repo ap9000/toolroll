@@ -147,16 +147,22 @@ function place(name, from, to, { mustSign }) {
   }
 }
 
-function latestEngineSourceMtimeMs() {
+export function latestEngineSourceMtimeMs(packageRoot = root) {
+  const tuiDir = join(packageRoot, "tui");
+  const crateDir = join(tuiDir, "crates", "toolroll-engine");
   let latest = 0;
   const check = file => {
     try { const m = statSync(file).mtimeMs; if (m > latest) latest = m; } catch { /* missing */ }
   };
-  check(join(tui, "Cargo.toml"));
-  check(join(tui, "Cargo.lock"));
-  check(join(tui, "rust-toolchain.toml"));
-  check(join(engineCrate, "Cargo.toml"));
-  check(join(root, "src", "lfs-allowlist.json"));
+  check(join(tuiDir, "Cargo.toml"));
+  check(join(tuiDir, "Cargo.lock"));
+  check(join(tuiDir, "rust-toolchain.toml"));
+  check(join(tuiDir, "rust-toolchain"));
+  check(join(packageRoot, "rust-toolchain.toml"));
+  check(join(packageRoot, "rust-toolchain"));
+  check(join(packageRoot, "src", "lfs-allowlist.json"));
+  check(join(packageRoot, "scripts", "engine-build.mjs"));
+  check(join(packageRoot, "scripts", "tui-build.mjs"));
   const walk = dir => {
     let entries;
     try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
@@ -166,7 +172,9 @@ function latestEngineSourceMtimeMs() {
       else check(full);
     }
   };
-  walk(join(engineCrate, "src"));
+  walk(crateDir);
+  walk(join(tuiDir, ".cargo"));
+  walk(join(packageRoot, ".cargo"));
   return latest;
 }
 
@@ -259,6 +267,7 @@ export function verifyHostEngine({ dir, packageRoot = root }) {
     return 1;
   }
   const targetPath = bundledEngine(dir, host);
+  const hostDir = join(dir, host);
   let st;
   try { st = lstatSync(targetPath); } catch {
     console.error(`REFUSED: ${host}: no binary at ${targetPath}`);
@@ -266,6 +275,10 @@ export function verifyHostEngine({ dir, packageRoot = root }) {
   }
   if (!st.isFile() || st.isSymbolicLink()) {
     console.error(`REFUSED: ${host}: ${targetPath} is not a regular file`);
+    return 1;
+  }
+  if (readdirSync(hostDir).some(one => one !== ENGINE_BINARY)) {
+    console.error(`REFUSED: ${host}: ${hostDir} holds something besides ${ENGINE_BINARY}`);
     return 1;
   }
   try {

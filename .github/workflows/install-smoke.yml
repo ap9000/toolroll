@@ -101,7 +101,7 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: dist/engine
-          key: toolroll-engine-host-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/Cargo.lock', 'tui/Cargo.toml', 'tui/crates/toolroll-engine/**', 'src/lfs-allowlist.json', 'scripts/engine-build.mjs', 'scripts/tui-build.mjs') }}
+          key: toolroll-engine-host-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/rust-toolchain', 'rust-toolchain.toml', 'rust-toolchain', 'tui/Cargo.lock', 'tui/Cargo.toml', 'tui/.cargo/**', '.cargo/**', 'tui/crates/toolroll-engine/**', 'src/lfs-allowlist.json', 'scripts/engine-build.mjs', 'scripts/tui-build.mjs') }}
       - run: npm ci
       # Builds, packs, installs and runs the package in a throwaway home under the runner's temp folder.
       - name: Install smoke
@@ -171,7 +171,7 @@ jobs:
           path: |
             dist/tui
             dist/engine
-          key: toolroll-smoke-musl-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/Cargo.lock', 'tui/Cargo.toml', 'tui/crates/toolroll-api/**', 'tui/crates/toolroll-tui/**', 'tui/crates/toolroll-engine/**', 'src/lfs-allowlist.json', 'scripts/tui-build.mjs', 'scripts/engine-build.mjs') }}
+          key: toolroll-smoke-musl-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/rust-toolchain', 'rust-toolchain.toml', 'rust-toolchain', 'tui/Cargo.lock', 'tui/Cargo.toml', 'tui/.cargo/**', '.cargo/**', 'tui/crates/toolroll-api/**', 'tui/crates/toolroll-tui/**', 'tui/crates/toolroll-engine/**', 'src/lfs-allowlist.json', 'scripts/tui-build.mjs', 'scripts/engine-build.mjs') }}
       - name: Verify cached static musl binaries
         id: musl-cached
         if: ${{ steps.musl-cache.outputs.cache-hit == 'true' }}

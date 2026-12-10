@@ -158,6 +158,20 @@ describe("package-reuse input fingerprinting", () => {
     const modeEdit = t0.map(e => (e.path === "scripts/tui-build.mjs" ? { ...e, mode: "100644" } : e));
     expect(inputFingerprint(modeEdit, "tui")).not.toBe(tui0);
     expect(inputFingerprint([], "tui")).toBeNull();
+
+    // Ancestor Cargo / rustup configs (.cargo/**, tui/.cargo/**, rust-toolchain*) invalidate BOTH tui and engine.
+    for (const extraPath of [
+      ".cargo/config.toml",
+      ".cargo/config",
+      "tui/.cargo/config.toml",
+      "rust-toolchain.toml",
+      "rust-toolchain",
+      "tui/rust-toolchain",
+    ]) {
+      const withExtra = [...t0, { mode: "100644", type: "blob", id: "ab".repeat(20), path: extraPath }];
+      expect(inputFingerprint(withExtra, "tui"), extraPath).not.toBe(tui0);
+      expect(inputFingerprint(withExtra, "engine"), extraPath).not.toBe(eng0);
+    }
   });
 });
 
@@ -186,7 +200,7 @@ describe("package-reuse redirect and ZIP archive security", () => {
       { name: "reports/linux-x64.json", data: report, method: 0 },
     ]);
     const files = readZipEntries(goodZip);
-    expect([...files.keys()].sort()).toEqual(["bin/linux-x64/toolroll-tui", "reports/linux-x64.json"]);
+    expect([...files.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))).toEqual(["bin/linux-x64/toolroll-tui", "reports/linux-x64.json"]);
     expect(verifyArtifactArchive(files, { kind: "tui", platform: "linux-x64" }).ok).toBe(true);
 
     // Attack cases rejected by readZipEntries:
