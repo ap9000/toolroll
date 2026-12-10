@@ -506,7 +506,13 @@ export function sendFinding(store: Store, input: SendInput, now: Date): SendAnsw
       }
     }
 
-    const family = store.handle.prepare("SELECT * FROM finding WHERE family_root = ? AND state <> 'closed' ORDER BY id DESC").all(root).map(row => findingOf(store, row));
+    // Reuse only findings this run can act on: a sibling's finding cannot be closed here.
+    const ownerTask = runObj === null ? input.taskId : (store.externalIdFor(runObj.taskRef) ?? input.taskId);
+    const ancestry = input.source === "build-review" ? provenAncestryOf(store, ownerTask) : null;
+    const onBranch = (one: Finding): boolean => ancestry === null || input.run == null
+      || findingAppliesToCandidate(store, one, input.run, ownerTask, ancestry);
+    const family = store.handle.prepare("SELECT * FROM finding WHERE family_root = ? AND state <> 'closed' ORDER BY id DESC").all(root)
+      .map(row => findingOf(store, row)).filter(onBranch);
     // A review's wording drifts between rounds, so nearly the same place counts across runs of the same tier
     // (never collapsing two distinct findings from the same review run or mixing blockers with follow-ups).
     // A person's note counts only word for word: two different things to say about one function are two findings.
@@ -520,7 +526,7 @@ export function sendFinding(store: Store, input: SendInput, now: Date): SendAnsw
     // same finding rather than spawning a duplicate blocker alongside the earlier unwaived-for-this-candidate row.
     if (repeat === undefined && input.source === "build-review" && input.run != null) {
       const earlierWaived = store.handle.prepare("SELECT * FROM finding WHERE family_root = ? AND state = 'closed' AND source = 'build-review' AND waived_run IS NOT NULL AND waived_run < ? ORDER BY id DESC")
-        .all(root, input.run).map(row => findingOf(store, row));
+        .all(root, input.run).map(row => findingOf(store, row)).filter(onBranch);
       repeat = earlierWaived.find(one => (one.tier === null || tier === null || one.tier === tier) && sameFinding(one, { file, line, summary }));
     }
 
@@ -1798,6 +1804,9 @@ export function candidateReviewStanding(
         }
         // Account for pre-v212 rows where `source_key` was indexed over HIGH-only instead of `allFindings`.
         if (familyBlockers.some(f => f.sourceRun === revRun && sameFinding(f, { file, line, summary }))) return;
+        // A repeated finding can belong to this review through a differently indexed occurrence.
+        if ([...accountedKeys].some(([occKey, f]) => occKey.startsWith(`build-review:${revRun}:`)
+          && sameFinding(f, { file, line, summary }))) return;
         unresolvedBlockers.push({
           id: null,
           sourceKey: key,

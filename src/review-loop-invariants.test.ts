@@ -52,7 +52,7 @@ import { register } from "./runner.js";
 import * as installedScope from "./scope.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { BUILT_IN, openStore, type Store } from "./store.js";
-import { reviewStandingBlockers } from "./task-status.js";
+import { completionBlockersOf, reviewStandingBlockers } from "./task-status.js";
 import { changedHistory, historySnapshot } from "./toolroll-update.js";
 import { sealVerificationReceipt, verificationEvidence } from "./verification-evidence.js";
 import { workIndexPage } from "./work-index.js";
@@ -1305,4 +1305,130 @@ describe("Codex rl1full BLOCKERs 1-6 and follow-ups 7-9", () => {
     expect(standing.unresolvedBlockers).toHaveLength(1);
     expect(standing.unresolvedBlockers[0]?.summary).toContain("Final pass HIGH B");
   });
+});
+
+
+describe("Remaining findings-gate defects", () => {
+  test("failed primary review without findings blocks manual completion", async () => {
+    const { store, repo, root, fileTask, finishBuild, runReview } = makeWorld();
+    const git = makeGitRepo({ "src/app.ts": "v1\n" });
+    fileTask("failed-primary");
+    const { run, scopeDigest } = finishBuild("failed-primary", { base: git.head(), head: git.head(), worktree: git.dir });
+    maybeRequestAutoReview(store, repo, run, true, false, at(1), root);
+    await runReview([]);
+    store.handle.prepare("UPDATE review_pass SET state = 'not-reviewed' WHERE source_run = ?").run(run);
+    const standing = candidateReviewStanding(store, run, git.head(), scopeDigest);
+    expect(standing).toMatchObject({ passed: false, primary: { state: "not-reviewed" }, unresolvedBlockers: [] });
+    expect(reviewStandingBlockers(standing)).toContainEqual(expect.objectContaining({ key: "review-standing" }));
+    expect(completionBlockersOf({ report: false, checks: null, checkRequired: false, matrix: [], verdict: null,
+      accepted: false, high: 0, standing })).toContainEqual(expect.objectContaining({ key: "review-standing" }));
+    expect(assignmentOf(store, "failed-primary", at(2), { principal: "operator", repos: [repo] }, root)!.readiness?.blockers)
+      .toContainEqual(expect.objectContaining({ key: "review-standing" }));
+  });
+
+  test.each(["both", "candidateReviewStanding", "reviewStandingBlockers"] as const)(
+    "deployment refuses missing installed standing readers: %s", missing => {
+      const { store, repo, root, token, fileTask, finishBuild } = makeWorld();
+      fileTask("old-runtime");
+      const head = "a".repeat(40);
+      const { run } = finishBuild("old-runtime", { base: "b".repeat(40), head, worktree: root });
+      const snap = assignmentOf(store, "old-runtime", at(1), { principal: "operator", repos: [repo] }, root)!;
+      const person = verifyApproverByPassword(store, "alex", token, [repo]);
+      if (!person.ok) throw new Error("approver fixture");
+      expect(checkAssignmentAsOperator(store, "old-runtime", snap.receipt!.digest, person.who, at(1), root)).toMatchObject({ ok: true });
+      const readers = { candidateReviewStanding, reviewStandingBlockers };
+      const installedStanding = missing === "both" ? null : { ...readers, [missing]: undefined };
+      expect(() => deploymentCandidate(store, { runId: run, head, evidenceRoot: root, now: at(2) }, {
+        assignmentOf, verificationEvidence, installedScope, installedStanding,
+      })).toThrow(/review standing.*update Toolroll/i);
+    },
+  );
+});
+
+describe("Sibling occurrence regression", () => {
+  test("repeated sibling HIGHs each retain an actionable finding", async () => {
+    const world = makeWorld();
+    const { store, repo, root, fileTask, finishBuild } = world;
+    const git = makeGitRepo({ "src/auth.ts": "v1\n" });
+    const base = git.head();
+    const headParent = git.commit({ "src/auth.ts": "v2\n" }, "parent");
+
+    fileTask("t-b5", "Parent work");
+    const { run: runParent } = finishBuild("t-b5", { base, head: headParent, worktree: git.dir });
+    const rev1 = requestResultChanges(store, root, {
+      run: runParent,
+      source: revisionSourceOf(store.getScope("t-b5")!.digest),
+      actor: "alex",
+      repos: [repo],
+      batch: "",
+      note: "Left sibling revision",
+      path: "",
+      line: "",
+      request: "1".repeat(32),
+      allowMode: true,
+      origin: "person",
+    }, at(1));
+    if (!rev1.ok) throw new Error(rev1.message);
+    const rev2 = requestResultChanges(store, root, {
+      run: runParent,
+      source: revisionSourceOf(store.getScope("t-b5")!.digest),
+      actor: "alex",
+      repos: [repo],
+      batch: "",
+      note: "Right sibling revision",
+      path: "",
+      line: "",
+      request: "2".repeat(32),
+      allowMode: true,
+      origin: "person",
+    }, at(1));
+    if (!rev2.ok) throw new Error(rev2.message);
+    const leftTask = rev1.id;
+    const rightTask = rev2.id;
+
+    const headLeft = git.commit({ "src/auth.ts": "v3-left\n" }, "left");
+    const headRight = git.commit({ "src/auth.ts": "v3-right\n" }, "right");
+    const { run: runLeft, scopeDigest: scopeLeft } = finishBuild(leftTask, { base: headParent, head: headLeft, worktree: git.dir });
+    const { run: runRight, scopeDigest: scopeRight } = finishBuild(rightTask, { base: headParent, head: headRight, worktree: git.dir });
+
+    const high: BuildFinding = { severity: "HIGH", file: "src/auth.ts", line: 1, scenario: "Repeated sibling auth bypass." };
+    const siblings = [[leftTask, runLeft, headLeft, scopeLeft], [rightTask, runRight, headRight, scopeRight]] as const;
+    for (const [taskId, run, head] of siblings) {
+      store.handle.prepare("INSERT INTO build_review (run, task_id, state, findings_json, repo, queued_at) VALUES (?, ?, 'reviewed', ?, '/repos/rl1', '2026-12-09T12:00:00Z')")
+        .run(run, taskId, JSON.stringify({ findings: [high] }));
+      recordReviewFindings(store, { run, taskId, sentBackAs: null, high: [high], revision: head }, at(2));
+    }
+    for (const [, run, head, scopeDigest] of siblings) {
+      const standing = candidateReviewStanding(store, run, head, scopeDigest);
+      expect(standing.unresolvedBlockers).toHaveLength(1);
+      const blocker = standing.unresolvedBlockers[0]!;
+      expect(blocker.id).not.toBeNull();
+      const finding = getFinding(store, blocker.id!)!;
+      expect(closeFinding(store, { id: finding.id, expectedRound: finding.rounds, runId: run, head, scopeDigest,
+        by: "alex", note: "Reviewed this sibling" }, at(3))).toEqual({ ok: true });
+      expect(candidateReviewStanding(store, run, head, scopeDigest).unresolvedBlockers).toEqual([]);
+    }
+  });
+});
+
+test("historical fallback recognizes a repeated finding under another occurrence key", () => {
+  const { store, root, fileTask, finishBuild } = makeWorld();
+  fileTask("alternate-key");
+  const head = "a".repeat(40);
+  const first = finishBuild("alternate-key", { base: "b".repeat(40), head, worktree: root });
+  const second = finishBuild("alternate-key", { base: head, head, worktree: root });
+  const high: BuildFinding = { severity: "HIGH", file: "src/auth.ts", line: 1, scenario: "Repeated auth bypass." };
+  recordReviewFindings(store, { taskId: "alternate-key", run: first.run, high: [high], sentBackAs: null, revision: head }, at(1));
+  const repeat = sendFinding(store, { taskId: "alternate-key", source: "build-review", by: "automatic review", summary: high.scenario,
+    file: high.file, line: high.line, severity: "HIGH", run: second.run, key: `build-review:${second.run}:9` }, at(2));
+  expect(repeat.ok).toBe(true);
+  store.handle.prepare("INSERT INTO build_review (run, task_id, state, findings_json, repo, queued_at) VALUES (?, ?, 'reviewed', ?, '/repos/rl1', '2026-12-09T12:00:00Z')")
+    .run(second.run, "alternate-key", JSON.stringify({ findings: [high] }));
+  const standing = candidateReviewStanding(store, second.run, head, second.scopeDigest);
+  expect(standing.unresolvedBlockers).toHaveLength(1);
+  expect(standing.unresolvedBlockers[0]!.id).not.toBeNull();
+  const finding = getFinding(store, standing.unresolvedBlockers[0]!.id!)!;
+  expect(closeFinding(store, { id: finding.id, expectedRound: finding.rounds, runId: second.run, head,
+    scopeDigest: second.scopeDigest, by: "alex", note: "Reviewed the repeated finding" }, at(3))).toEqual({ ok: true });
+  expect(candidateReviewStanding(store, second.run, head, second.scopeDigest).unresolvedBlockers).toEqual([]);
 });

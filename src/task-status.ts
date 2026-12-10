@@ -236,7 +236,7 @@ export function reviewStandingBlockers(
     });
   }
 
-  if (blockers.length === 0 && !standing.passed && (requireReview || standing.reviewState === "reviewed")) {
+  if (blockers.length === 0 && !standing.passed && (requireReview || hasPass || standing.reviewState !== "none")) {
     blockers.push({
       key: "review-standing",
       message: "This result's review standing did not pass. Review it again before accepting.",

@@ -90,11 +90,11 @@ export function deploymentCandidate(store, { runId, head, evidenceRoot, now, rel
   const blockers = assignment.readiness?.blockers;
   requireFact(Array.isArray(blockers), 'The result\'s readiness could not be read.');
   requireFact(blockers.length === 0, `This result isn't ready to deploy: ${blockers.map(one => one.message).join(' ')}`);
-  if (typeof installedStanding?.candidateReviewStanding === 'function' && typeof installedStanding?.reviewStandingBlockers === 'function') {
-    const standing = installedStanding.candidateReviewStanding(store, runId, head, scope.digest);
-    const standingBlockers = installedStanding.reviewStandingBlockers(standing, { report: false });
-    requireFact(standingBlockers.length === 0, `This result isn't ready to deploy: ${standingBlockers.map(one => one.message).join(' ')}`);
-  }
+  requireFact(typeof installedStanding?.candidateReviewStanding === 'function' && typeof installedStanding?.reviewStandingBlockers === 'function',
+    "This runtime can't read the candidate's review standing; update Toolroll before deploying.");
+  const standing = installedStanding.candidateReviewStanding(store, runId, head, scope.digest);
+  const standingBlockers = installedStanding.reviewStandingBlockers(standing, { report: false });
+  requireFact(standingBlockers.length === 0, `This result isn't ready to deploy: ${standingBlockers.map(one => one.message).join(' ')}`);
   // The proofs above only read: every phase proves the candidate on a read-only handle. The reservation against being
   // put away (v145) is its own write, reserveDeployment, which the deployment makes on a writable handle right after.
   return { taskId: ref.externalId, taskRef: run.taskRef, runId, repo: ref.repo, scopeDigest: scope.digest, approvedBy: person.by,
