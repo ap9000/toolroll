@@ -8,10 +8,25 @@
  * starts fresh and says why on the task. Revisions a person asked for, and repair drafts, never come here.
  */
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, writeSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import { claudeProjectFolder, codexSessionsFolder, grantFolder } from "./agent-fence.js";
-import { withCodexSessionsLock } from "./provider-home.js";
-import { RELIABLE_RESTART_RESUME_PROVIDERS, type Run, type Store } from "./store.js";
+import { homedir } from "node:os";
+import { basename, dirname, join, sep } from "node:path";
+import { isAcpProvider } from "./acp-agents.js";
+import { claudeProjectFolder, codexSessionsFolder, grantFolder, piSessionsFolder } from "./agent-fence.js";
+import { PI_SESSION_NAME, withCodexSessionsLock } from "./provider-home.js";
+import {
+  bindHandBackResume,
+  bindPersonRevisionResume,
+  bindRepairResume,
+  bindSendBackResume,
+  BUILDER_SESSION_ID,
+  clearUnstartedResume,
+  handBackResumeCandidate,
+  RELIABLE_RESTART_RESUME_PROVIDERS,
+  runAcpCapabilities,
+  supportsCrossWorktreeResume,
+  type Run,
+  type Store,
+} from "./store.js";
 
 /** The note a send-back revision carries when it builds in a fresh session. */
 export function freshSessionNote(reason: string): string {
@@ -21,8 +36,8 @@ export function freshSessionNote(reason: string): string {
 /** What a send-back revision's attempt may resume, or why it can't; null when the task isn't a send-back revision. */
 export type SendBackResume = { sourceRun: Run; sessionId: string } | { refused: string };
 
-/** A session id Toolroll will put in a file name: what Claude and Codex mint (UUIDs), nothing path-shaped. */
-const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/;
+/** A session id Toolroll will put in a file name: UUIDs, Pi/ACP ids, nothing path-shaped. */
+const SESSION_ID = BUILDER_SESSION_ID;
 
 /** The build run an automatic review sent back as this task, or null when no review did. */
 function sendBackSourceRun(store: Store, taskId: string): number | null {
@@ -32,7 +47,7 @@ function sendBackSourceRun(store: Store, taskId: string): number | null {
 
 /**
  * Whether this send-back revision's attempt may resume its source build's session. Null for every task an automatic
- * review didn't send back (a person's revision, a repair draft, a first build): nothing about them changes.
+ * review didn't send back (a person's revision, a repair draft, a first build).
  */
 export function sendBackResumeOf(store: Store, taskRef: number, provider: string, runId: number): SendBackResume | null {
   const taskId = store.externalIdFor(taskRef);
@@ -43,7 +58,7 @@ export function sendBackResumeOf(store: Store, taskRef: number, provider: string
   const source = store.getRun(reviewed);
   if (lineage === null || lineage.sourceRun !== reviewed || source === null || source.role !== "builder") return { refused: "the earlier build couldn't be found" };
   if (source.provider !== provider) return { refused: `this revision runs on ${provider}, the earlier build ran on ${source.provider}` };
-  if (!RELIABLE_RESTART_RESUME_PROVIDERS.has(provider)) return { refused: `${provider} can't resume a session` };
+  if (!supportsCrossWorktreeResume(provider)) return { refused: `${provider} can't resume a session` };
   const sessionId = source.sessionId?.trim() ?? "";
   if (sessionId === "") return { refused: "the earlier build recorded no session" };
   if (!SESSION_ID.test(sessionId)) return { refused: "the earlier build's session id isn't one Toolroll can resume" };
@@ -155,10 +170,10 @@ function findCodexSession(root: string, sessionId: string): string | null {
 }
 
 /**
- * Codex keeps each task's sessions in a folder of Toolroll's own (invoke.ts keptCodexSessions, by task), copied into
- * every launch's private home: a revision is a new task, so the source build's saved session is copied from its
- * task's kept folder into the revision's, under the kept folders' lock, the same way (no link followed, a new file,
- * 0600). Null when it is in place; a reason when it can't be.
+ * Codex and OpenRouter keep each task's sessions in a folder of Toolroll's own (invoke.ts keptCodexSessions, by task),
+ * copied into every launch's private home: a revision or repair is a new task, so only the single authorized source
+ * session file is copied from its task's kept folder into the child task's, under the kept folders' lock, after
+ * transactional proof (no link followed, single hard link, a new file, 0600). Null when in place; a reason otherwise.
  */
 export function carryCodexSession(store: Store, sourceTaskRef: number, revisionTaskRef: number, sessionId: string): string | null {
   if (!SESSION_ID.test(sessionId)) return "the earlier build's session id isn't one Toolroll can resume";
@@ -178,12 +193,330 @@ export function carryCodexSession(store: Store, sourceTaskRef: number, revisionT
       const target = grantFolder(to);
       if (target === null) return "the revision's Codex session folder isn't a real folder";
       const into = grantFolder(join(target, dirname(rel)));
-      if (into === null || !into.startsWith(target)) return "the revision's Codex session folder isn't a real folder";
+      if (into === null || (into !== target && !into.startsWith(`${target}${sep}`))) return "the revision's Codex session folder isn't a real folder";
       return writeNew(join(into, basename(rel)), bytes, TRANSCRIPT_MAX_BYTES);
     });
   } catch {
     return "the Codex sessions folder was busy";
   }
+}
+
+/** First-line Pi session header check: returns its `id` when the line is a `{"type":"session","id":"…"}` record, else null. */
+function piHeaderSessionId(bytes: Buffer): string | null {
+  const nl = bytes.indexOf(0x0a);
+  const first = (nl < 0 ? bytes : bytes.subarray(0, Math.min(nl, 8192))).toString("utf8").trim();
+  if (!first.startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(first) as Record<string, unknown>;
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) && parsed["type"] === "session" && typeof parsed["id"] === "string"
+      ? parsed["id"].trim()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Locate the ONE Pi session `.jsonl` file matching `sessionId` under a task's kept Pi sessions root (bounded). */
+function findPiSession(root: string, sessionId: string): { rel: string; bytes: Buffer } | null {
+  const exact = `${sessionId}.jsonl`;
+  const under = `_${sessionId}.jsonl`;
+  const dash = `-${sessionId}.jsonl`;
+  const candidates: string[] = [];
+  const walk = (rel: string, depth: number): void => {
+    if (depth > 4 || candidates.length >= 500) return;
+    let names: string[];
+    try { names = readdirSync(join(root, rel)).sort(); } catch { return; }
+    for (const name of names) {
+      if (!PI_SESSION_NAME.test(name)) continue;
+      const path = join(rel, name);
+      let held: import("node:fs").Stats;
+      try { held = lstatSync(join(root, path)); } catch { continue; }
+      if (held.isFile() && name.endsWith(".jsonl")) {
+        candidates.push(path);
+        if (candidates.length >= 500) return;
+      } else if (held.isDirectory() && !held.isSymbolicLink()) {
+        walk(path, depth + 1);
+      }
+    }
+  };
+  walk("", 0);
+  // First pass: filename matches `<sessionId>.jsonl`, `<…>_<sessionId>.jsonl`, or `<…>-<sessionId>.jsonl`.
+  for (const rel of candidates) {
+    const name = basename(rel);
+    if (name !== exact && !name.endsWith(under) && !name.endsWith(dash)) continue;
+    const bytes = plainFile(join(root, rel), TRANSCRIPT_MAX_BYTES);
+    if (bytes === null) continue;
+    const headerId = piHeaderSessionId(bytes);
+    if (headerId !== null && headerId !== sessionId) continue;
+    return { rel, bytes };
+  }
+  // Second pass: inspect regular `.jsonl` files for an exact `{"type":"session","id":sessionId}` header.
+  for (const rel of candidates) {
+    const bytes = plainFile(join(root, rel), TRANSCRIPT_MAX_BYTES);
+    if (bytes === null) continue;
+    if (piHeaderSessionId(bytes) === sessionId) return { rel, bytes };
+  }
+  return null;
+}
+
+/**
+ * Pi keeps each task's sessions in its own task-scoped folder (invoke.ts keptPiSessions — never family-keyed, so
+ * siblings cannot read one another's transcripts). Copies ONLY the single authorized predecessor session file from
+ * `sourceTaskRef`'s kept folder into `targetTaskRef`'s, under the kept folders' lock, after transactional proof (no
+ * link followed, single hard link, O_EXCL new file, 0600). Null when in place; a reason otherwise.
+ */
+export function carryPiSession(store: Store, sourceTaskRef: number, targetTaskRef: number, sessionId: string): string | null {
+  if (!SESSION_ID.test(sessionId)) return "the earlier build's session id isn't one Toolroll can resume";
+  let identity: { id: string; recoveryGeneration: string };
+  try { identity = store.workspaceIdentity(); } catch { return "this workspace keeps no Pi sessions"; }
+  const from = piSessionsFolder(store.databaseFile(), identity, sourceTaskRef);
+  const to = piSessionsFolder(store.databaseFile(), identity, targetTaskRef);
+  if (from === null || to === null) return "this workspace keeps no Pi sessions";
+  try {
+    return withCodexSessionsLock(dirname(from), () => {
+      let root: string;
+      try { root = realpathSync(from); } catch { return "the earlier session's saved files are gone"; }
+      if (root !== join(realpathSync(dirname(from)), basename(from))) return "the earlier session's saved files are gone";
+      const found = findPiSession(root, sessionId);
+      if (found === null) return "the earlier session's saved files are gone";
+      const target = grantFolder(to);
+      if (target === null) return "the revision's Pi session folder isn't a real folder";
+      const into = grantFolder(join(target, dirname(found.rel)));
+      if (into === null || (into !== target && !into.startsWith(`${target}${sep}`))) return "the revision's Pi session folder isn't a real folder";
+      return writeNew(join(into, basename(found.rel)), found.bytes, TRANSCRIPT_MAX_BYTES);
+    });
+  } catch {
+    return "the Pi sessions folder was busy";
+  }
+}
+
+/** Copy the single authorized predecessor session file for cross-worktree resume (after transactional proof). */
+export function carryBuilderSessionFile(
+  store: Store,
+  args: {
+    provider: string;
+    sourceTaskRef: number;
+    targetTaskRef: number;
+    sourceWorktree: string | null;
+    targetWorktree: string;
+    sessionId: string;
+    claudeHome?: string;
+  },
+): string | null {
+  if (args.provider === "claude") {
+    if (args.sourceWorktree === null) return "the earlier build's folder isn't recorded";
+    return carryClaudeTranscript(claudeConfigDir(args.claudeHome ?? homedir()), args.sourceWorktree, args.targetWorktree, args.sessionId);
+  }
+  if (args.provider === "codex" || args.provider === "openrouter") {
+    return carryCodexSession(store, args.sourceTaskRef, args.targetTaskRef, args.sessionId);
+  }
+  if (args.provider === "pi") {
+    return carryPiSession(store, args.sourceTaskRef, args.targetTaskRef, args.sessionId);
+  }
+  if (isAcpProvider(args.provider)) return null;
+  return `${args.provider} can't resume a session`;
+}
+
+export type BuilderResumeCause = "park" | "hand-back" | "repair" | "send-back" | "person-revision";
+
+export type BuilderResumeSelection =
+  | {
+      kind: "resumed";
+      cause: BuilderResumeCause;
+      sourceRun: Run;
+      sessionId: string;
+      folderNote: string;
+    }
+  | {
+      kind: "cold";
+      repairTranscriptFallbackRun: number | null;
+      note: string | null;
+    };
+
+function newCheckoutNote(worktree: string, branch: string, fromWorktree: string | null, briefWhat: string): string {
+  return `This session now continues in a new checkout, ${worktree}, on branch ${branch}. Work only there; the earlier folder${fromWorktree === null ? "" : ` (${fromWorktree})`} is no longer yours to change. The brief below carries ${briefWhat}.\n\n`;
+}
+
+/**
+ * Shared builder resume selector (plan-v2 §2.5): deduplicates the five resume gates (park, hand-back, repair draft,
+ * automatic review send-back, and same-scope person revision) behind cause-specific transactional proofs. Every
+ * cross-worktree file carry runs ONLY AFTER transactional proof, and any carry failure rolls back the unstarted
+ * binding via `clearUnstartedResume` so the attempt starts fresh cleanly.
+ */
+export function selectBuilderResume(args: {
+  store: Store;
+  taskId: string;
+  taskRef: number;
+  runId: number;
+  provider: string;
+  branch: string;
+  worktree: string;
+  baseRevision: string;
+  scopeDigest: string;
+  profileDigest: string;
+  answersCount: number;
+  recoveredDraftRun?: number | undefined;
+  claudeHome?: string;
+}): BuilderResumeSelection {
+  const { store, taskId, taskRef, runId, provider, branch, worktree, baseRevision, scopeDigest, profileDigest, answersCount, recoveredDraftRun, claudeHome } = args;
+
+  // 1. Warm park resume (same task, same branch, same base, same scope/profile, answers attached, one try per park).
+  if (answersCount > 0) {
+    const candidate = store.resumeCandidate(taskRef, provider, branch);
+    if (
+      candidate !== null &&
+      !candidate.tried &&
+      candidate.run.sessionId !== null &&
+      SESSION_ID.test(candidate.run.sessionId) &&
+      candidate.run.baseRevision === baseRevision &&
+      candidate.run.scopeDigest === scopeDigest &&
+      candidate.run.profileDigest === profileDigest &&
+      (!isAcpProvider(provider) || runAcpCapabilities(store, candidate.run.id)?.loadSession !== false)
+    ) {
+      const bound = store.bindWarmResume(runId, candidate.run.id, candidate.run.sessionId);
+      if (bound.ok) {
+        return { kind: "resumed", cause: "park", sourceRun: candidate.run, sessionId: candidate.run.sessionId, folderNote: "" };
+      }
+    }
+  }
+
+  // 2. Quick-update / service-stop hand-back resume (same task, same branch, reliable restart provider, one try).
+  if (RELIABLE_RESTART_RESUME_PROVIDERS.has(provider)) {
+    const candidate = handBackResumeCandidate(store, taskRef, provider, branch, runId);
+    if (
+      candidate !== null &&
+      !candidate.tried &&
+      candidate.run.sessionId !== null &&
+      SESSION_ID.test(candidate.run.sessionId) &&
+      candidate.run.baseRevision === baseRevision &&
+      candidate.run.scopeDigest === scopeDigest &&
+      candidate.run.profileDigest === profileDigest &&
+      (recoveredDraftRun === undefined || candidate.run.id === recoveredDraftRun)
+    ) {
+      const bound = bindHandBackResume(store, runId, candidate.run.id, candidate.run.sessionId);
+      if (bound.ok) {
+        return { kind: "resumed", cause: "hand-back", sourceRun: candidate.run, sessionId: candidate.run.sessionId, folderNote: "" };
+      }
+    }
+  }
+
+  // 3. Failed-check repair draft resume (Claude, Codex, OpenRouter, Pi, ACP — never Gemini cross-worktree).
+  const repairChain = store.repairChainForDraft(taskId);
+  if (repairChain !== null) {
+    const repairSource = store.revisionSourceOf(taskRef);
+    if (repairSource !== null && repairSource.sourceRun === repairChain.sourceRun) {
+      const sourceRun = store.getRun(repairChain.sourceRun);
+      const sid = sourceRun?.sessionId?.trim() ?? "";
+      if (sourceRun !== null && sourceRun.role === "builder" && sourceRun.provider === provider && sid !== "" && SESSION_ID.test(sid) && supportsCrossWorktreeResume(provider)) {
+        const knownLoad = isAcpProvider(provider) ? (runAcpCapabilities(store, sourceRun.id)?.loadSession ?? null) : true;
+        if (knownLoad === false) {
+          return { kind: "cold", repairTranscriptFallbackRun: sourceRun.id, note: null };
+        }
+        const bound = bindRepairResume(store, runId, sourceRun.id, sid);
+        if (bound.ok) {
+          const carryProblem = carryBuilderSessionFile(store, {
+            provider,
+            sourceTaskRef: sourceRun.taskRef,
+            targetTaskRef: taskRef,
+            sourceWorktree: sourceRun.worktree,
+            targetWorktree: worktree,
+            sessionId: sid,
+            ...(claudeHome === undefined ? {} : { claudeHome }),
+          });
+          if (carryProblem === null) {
+            const folderNote = sourceRun.worktree === worktree
+              ? ""
+              : newCheckoutNote(worktree, branch, sourceRun.worktree, "the failed checks to fix");
+            return { kind: "resumed", cause: "repair", sourceRun, sessionId: sid, folderNote };
+          }
+          clearUnstartedResume(store, runId);
+          return { kind: "cold", repairTranscriptFallbackRun: null, note: `This repair started a fresh session: ${carryProblem}.` };
+        }
+      }
+    }
+    return { kind: "cold", repairTranscriptFallbackRun: null, note: null };
+  }
+
+  // 4. Automatic review send-back revision resume (Claude, Codex, OpenRouter, Pi, ACP — never Gemini).
+  const sendBack = sendBackResumeOf(store, taskRef, provider, runId);
+  if (sendBack !== null) {
+    if ("refused" in sendBack) {
+      return { kind: "cold", repairTranscriptFallbackRun: null, note: freshSessionNote(sendBack.refused) };
+    }
+    if (isAcpProvider(provider) && runAcpCapabilities(store, sendBack.sourceRun.id)?.loadSession === false) {
+      return { kind: "cold", repairTranscriptFallbackRun: null, note: freshSessionNote("this agent does not support resuming sessions") };
+    }
+    // Transactional proof BEFORE copying any session file into this task's folder.
+    const bound = bindSendBackResume(store, runId, sendBack.sourceRun.id, sendBack.sessionId);
+    if (!bound.ok) {
+      const why = bound.problem.includes("profile")
+        ? "the build settings changed"
+        : bound.problem.includes("scope")
+          ? "the task's scope changed"
+          : "the earlier session couldn't be bound to this attempt";
+      return { kind: "cold", repairTranscriptFallbackRun: null, note: freshSessionNote(why) };
+    }
+    const carryProblem = carryBuilderSessionFile(store, {
+      provider,
+      sourceTaskRef: sendBack.sourceRun.taskRef,
+      targetTaskRef: taskRef,
+      sourceWorktree: sendBack.sourceRun.worktree,
+      targetWorktree: worktree,
+      sessionId: sendBack.sessionId,
+      ...(claudeHome === undefined ? {} : { claudeHome }),
+    });
+    if (carryProblem !== null) {
+      clearUnstartedResume(store, runId);
+      return { kind: "cold", repairTranscriptFallbackRun: null, note: freshSessionNote(carryProblem) };
+    }
+    return {
+      kind: "resumed",
+      cause: "send-back",
+      sourceRun: sendBack.sourceRun,
+      sessionId: sendBack.sessionId,
+      folderNote: newCheckoutNote(worktree, branch, sendBack.sourceRun.worktree, "the review's findings to fix"),
+    };
+  }
+
+  // 5. Person-requested revision resume (direct parent, same repo, unchanged scope/profile, one try).
+  const lineage = store.revisionSourceOf(taskRef);
+  if (lineage !== null && supportsCrossWorktreeResume(provider)) {
+    const sourceRun = store.getRun(lineage.sourceRun);
+    const sid = sourceRun?.sessionId?.trim() ?? "";
+    if (
+      sourceRun !== null &&
+      sourceRun.role === "builder" &&
+      sourceRun.provider === provider &&
+      sid !== "" &&
+      SESSION_ID.test(sid) &&
+      (!isAcpProvider(provider) || runAcpCapabilities(store, sourceRun.id)?.loadSession !== false)
+    ) {
+      const bound = bindPersonRevisionResume(store, runId, sourceRun.id, sid);
+      if (bound.ok) {
+        const carryProblem = carryBuilderSessionFile(store, {
+          provider,
+          sourceTaskRef: sourceRun.taskRef,
+          targetTaskRef: taskRef,
+          sourceWorktree: sourceRun.worktree,
+          targetWorktree: worktree,
+          sessionId: sid,
+          ...(claudeHome === undefined ? {} : { claudeHome }),
+        });
+        if (carryProblem === null) {
+          return {
+            kind: "resumed",
+            cause: "person-revision",
+            sourceRun,
+            sessionId: sid,
+            folderNote: newCheckoutNote(worktree, branch, sourceRun.worktree, "the requested revision"),
+          };
+        }
+        clearUnstartedResume(store, runId);
+      }
+    }
+  }
+
+  return { kind: "cold", repairTranscriptFallbackRun: null, note: null };
 }
 
 /** One send-back revision build in the measurement. */

@@ -903,7 +903,7 @@ export function operatorCodexHomes(home: string, worktree: string | null = null,
 /** Where each task's Codex sessions are kept between its launches, beside the database (agentFence denies the
  * folder to every launch). */
 export const CODEX_SESSIONS_DIR = "codex-sessions";
-/** Where each task family's Pi sessions are kept between launches, beside the database (denied to every launch). */
+/** Where each task's Pi sessions are kept between its launches, beside the database (denied to every launch). */
 export const PI_SESSIONS_DIR = "pi-sessions";
 /** The kept-sessions folder's name for one task: its database's own workspace id (random, made with the database, so a
  * database recreated in the same folder never matches), its recovery generation (rotated by every restore, which can
