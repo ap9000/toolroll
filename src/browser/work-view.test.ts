@@ -160,12 +160,13 @@ test("Work's stylesheets name no warning or attention colour and no hand-written
   }
 });
 
-test("the rail is Work · Chat · Settings: Work holds the one Needs-you count, a task's pages and an agent's question; Flows and Agents sit under Settings", () => {
+test("the rail is Work · Roadmap · Chat · Settings: Work holds the one Needs-you count, a task's pages and an agent's question; Flows and Agents sit under Settings", () => {
   const at = (path: string) => browserNavigationOf(path).map(one => [one.label, one.active]);
-  expect(browserNavigationOf("/").map(one => one.label)).toEqual(["Work", "Chat", "Settings"]);
-  expect(at("/chat")).toEqual([["Work", false], ["Chat", true], ["Settings", false]]);
+  expect(browserNavigationOf("/").map(one => one.label)).toEqual(["Work", "Roadmap", "Chat", "Settings"]);
+  expect(at("/chat")).toEqual([["Work", false], ["Roadmap", false], ["Chat", true], ["Settings", false]]);
+  expect(at("/roadmap")).toEqual([["Work", false], ["Roadmap", true], ["Chat", false], ["Settings", false]]);
   for (const path of ["/", "/t/x", "/d/7", "/tasks"]) expect(at(path)[0], path).toEqual(["Work", true]);
-  for (const path of ["/flows", "/agents", "/settings/models"]) expect(at(path)[2], path).toEqual(["Settings", true]);
+  for (const path of ["/flows", "/agents", "/settings/models"]) expect(at(path)[3], path).toEqual(["Settings", true]);
   expect(browserNavigationOf("/", 3)[0]).toHaveProperty("count", 3);
   expect(browserNavigationOf("/", 3)[1]).not.toHaveProperty("count");
 });

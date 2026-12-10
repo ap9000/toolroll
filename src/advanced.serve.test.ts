@@ -64,7 +64,7 @@ test("a person's own switch: off by default after the upgrade, theirs only, stri
   expect([moved.status, moved.headers.get("location")]).toEqual([301, "/settings/general?said=x&section=advanced&open=1"]);
   await fetch(`${base}/settings/advanced`, { method: "HEAD", headers: { cookie: a.cookie } });
   expect(ledgerRows()).toBe(0);
-  expect(await rail(a.cookie)).toEqual(["Work", "Chat", "Settings"]);
+  expect(await rail(a.cookie)).toEqual(["Work", "Roadmap", "Chat", "Settings"]);
 
   // Strict: one field, on or off; a duplicate or anything else is refused and changes nothing.
   expect((await a.post("advanced=on&advanced=off")).status).toBe(400);
@@ -82,7 +82,7 @@ test("a person's own switch: off by default after the upgrade, theirs only, stri
   expect(on.headers.get("location")).toMatch(/^\/settings\/general\?section=advanced&said=/);
   expect(advancedPreferenceOf(store, "alex")).toBe(true);
   expect(advancedPreferenceOf(store, "vic")).toBeNull();
-  expect(await rail(a.cookie)).toEqual(["Work", "Chat", "Settings", "Flows", "Agents"]);
+  expect(await rail(a.cookie)).toEqual(["Work", "Roadmap", "Chat", "Settings", "Flows", "Agents"]);
 
   // A viewer limited to one project sets their own, and only their own.
   const v = await signIn("vic");
@@ -111,7 +111,7 @@ test("the local owner changes and keeps it before setting any password", async (
   await start();
   const link = server.mintLocalLink()!;
   const cookie = cookieOf(await fetch(`${base}${link}`, { redirect: "manual" }));
-  expect(await rail(cookie)).toEqual(["Work", "Chat", "Settings"]);
+  expect(await rail(cookie)).toEqual(["Work", "Roadmap", "Chat", "Settings"]);
   const page = await (await fetch(`${base}/settings/advanced`, { headers: { cookie } })).text();
   const posted = await fetch(`${base}/settings/advanced`, { method: "POST", headers: { cookie, origin: base }, redirect: "manual", body: new URLSearchParams({ csrf: csrfOf(page), advanced: "on" }) });
   expect(posted.status).toBe(303);
