@@ -2127,8 +2127,13 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
       const exitWait = Date.now() + 5_000;
       while (survivingAgentPid !== null && Date.now() < exitWait) {
         try { process.kill(-survivingAgentPid, 0); } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ESRCH") { survivingAgentPid = null; break; }
-          throw error;
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code === "ESRCH") { survivingAgentPid = null; break; }
+          if (code !== "EPERM") throw error;
+          // On macOS, kill(-pgid, 0) returns EPERM when another user's process reuses the exited PGID/PID.
+          if (survivingAgentStarted !== null && realProcessProbe.start(survivingAgentPid) !== survivingAgentStarted) {
+            survivingAgentPid = null; break;
+          }
         }
         if (survivingAgentStarted !== null) {
           const cur = realProcessProbe.start(survivingAgentPid);
@@ -3336,7 +3341,12 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
           try {
             process.kill(-survivingAgentPid, 0);
           } catch (err) {
-            if ((err as NodeJS.ErrnoException)?.code === "ESRCH") {
+            const code = (err as NodeJS.ErrnoException)?.code;
+            if (code === "ESRCH") {
+              survivingAgentPid = null;
+              break;
+            }
+            if (code === "EPERM" && survivingAgentStarted !== null && realProcessProbe.start(survivingAgentPid) !== survivingAgentStarted) {
               survivingAgentPid = null;
               break;
             }

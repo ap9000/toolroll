@@ -702,7 +702,9 @@ async function plannerDrafted(id, what, ready = ref => ref?.plan === "drafted") 
 /** Work never asks for a password: a plan that needs one shows one link in the panel, and the link loads the task page as
  * a document with no live connection. */
 async function reviewFromHome(id) {
+  await watchHydration(page);
   await page.goto(`${base}/`);
+  await untilHydrated(page);
   const row = page.locator(`[data-work] [data-row="${id}"] .k-row-t`).first();
   await row.waitFor({ timeout: 15_000 });
   await row.click();
@@ -731,7 +733,9 @@ async function reviewFromHome(id) {
   } finally { page.off("request", heard); }
 }
 async function approveOnPage(id) {
+  await watchHydration(page);
   await page.goto(`${base}/t/${id}`);
+  await untilHydrated(page);
   const form = page.locator("form[data-task-approval]");
   await form.waitFor({ timeout: 15_000 });
   // A typed password posts the native form (a page load); a one-click approval is sent in place and the page stays.

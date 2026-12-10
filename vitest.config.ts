@@ -16,9 +16,10 @@ export default defineConfig({
     setupFiles: ["./test/setup-state.ts"],
     // The run's own temp root first (every worker inherits it; the teardown removes it), then the build.
     globalSetup: ["./test/temp-root.ts", "./test/ensure-build.ts"],
-    // These files launch real processes (git, the CLI, SQLite writers): leave one core free locally,
-    // use all runner cores on dedicated CI machines (CI=true), capped at 2–8 workers. VITEST_MAX_WORKERS sets it.
-    maxWorkers: Number(process.env["VITEST_MAX_WORKERS"]) || Math.min(8, Math.max(2, process.env["CI"] === "true" ? availableParallelism() : availableParallelism() - 1)),
+    // These files launch real processes (git, bwrap, toolroll-engine, SQLite writers): leave one core free on both
+    // local machines and CI runners (3 on 4-core ubuntu-24.04, 2 on 3-core macos-latest), capped at 2–8 workers.
+    // VITEST_MAX_WORKERS sets it.
+    maxWorkers: Number(process.env["VITEST_MAX_WORKERS"]) || Math.min(8, Math.max(2, availableParallelism() - 1)),
     // Forks with per-file isolation stay: setup-state.ts points each file's
     // process.env at its own database, and modules keep per-process caches
     // (attestations, prepared statements) that must not leak between files.
