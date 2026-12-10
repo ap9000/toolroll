@@ -1398,20 +1398,25 @@ describe("Sibling occurrence regression", () => {
         .run(run, taskId, JSON.stringify({ findings: [high] }));
       recordReviewFindings(store, { run, taskId, sentBackAs: null, high: [high], revision: head }, at(2));
     }
+    const siblingFindingIds = new Set<number>();
     for (const [, run, head, scopeDigest] of siblings) {
       const standing = candidateReviewStanding(store, run, head, scopeDigest);
       expect(standing.unresolvedBlockers).toHaveLength(1);
       const blocker = standing.unresolvedBlockers[0]!;
       expect(blocker.id).not.toBeNull();
       const finding = getFinding(store, blocker.id!)!;
+      siblingFindingIds.add(finding.id);
+      expect(store.handle.prepare("SELECT finding_id FROM finding_occurrence WHERE review_key = ?").get(`build-review:${run}:0`))
+        .toMatchObject({ finding_id: finding.id });
       expect(closeFinding(store, { id: finding.id, expectedRound: finding.rounds, runId: run, head, scopeDigest,
         by: "alex", note: "Reviewed this sibling" }, at(3))).toEqual({ ok: true });
       expect(candidateReviewStanding(store, run, head, scopeDigest).unresolvedBlockers).toEqual([]);
     }
+    expect(siblingFindingIds.size).toBe(2);
   });
 });
 
-test("historical fallback recognizes a repeated finding under another occurrence key", () => {
+test("historical fallback requires the parsed occurrence key for a repeated finding", () => {
   const { store, root, fileTask, finishBuild } = makeWorld();
   fileTask("alternate-key");
   const head = "a".repeat(40);
@@ -1425,10 +1430,87 @@ test("historical fallback recognizes a repeated finding under another occurrence
   store.handle.prepare("INSERT INTO build_review (run, task_id, state, findings_json, repo, queued_at) VALUES (?, ?, 'reviewed', ?, '/repos/rl1', '2026-12-09T12:00:00Z')")
     .run(second.run, "alternate-key", JSON.stringify({ findings: [high] }));
   const standing = candidateReviewStanding(store, second.run, head, second.scopeDigest);
-  expect(standing.unresolvedBlockers).toHaveLength(1);
-  expect(standing.unresolvedBlockers[0]!.id).not.toBeNull();
-  const finding = getFinding(store, standing.unresolvedBlockers[0]!.id!)!;
+  expect(standing.unresolvedBlockers).toHaveLength(2);
+  expect(standing.unresolvedBlockers).toContainEqual(expect.objectContaining({ id: null, sourceKey: `build-review:${second.run}:0` }));
+  const finding = getFinding(store, standing.unresolvedBlockers.find(one => one.id !== null)!.id!)!;
   expect(closeFinding(store, { id: finding.id, expectedRound: finding.rounds, runId: second.run, head,
     scopeDigest: second.scopeDigest, by: "alex", note: "Reviewed the repeated finding" }, at(3))).toEqual({ ok: true });
-  expect(candidateReviewStanding(store, second.run, head, second.scopeDigest).unresolvedBlockers).toEqual([]);
+  // Closing an occurrence at :9 cannot close the unrecorded HIGH at :0.
+  expect(candidateReviewStanding(store, second.run, head, second.scopeDigest).unresolvedBlockers)
+    .toEqual([expect.objectContaining({ id: null, sourceKey: `build-review:${second.run}:0` })]);
+});
+
+
+describe("Historical HIGH occurrence identity", () => {
+  test.each(["primary", "final"] as const)("%s: one accounted occurrence cannot cover two nearby HIGHs", (passKind) => {
+    const { store, root, fileTask, finishBuild } = makeWorld();
+    fileTask("nearby-highs");
+    const head = "a".repeat(40);
+    const { run, scopeDigest } = finishBuild("nearby-highs", { base: "b".repeat(40), head, worktree: root });
+    const first: BuildFinding = { severity: "HIGH", file: "src/auth.ts", line: 10, scenario: "Missing auth guard lets callers read private records." };
+    const second: BuildFinding = { ...first, line: 15, scenario: "Missing auth guard lets callers delete private records." };
+    recordReviewFindings(store, { taskId: "nearby-highs", run, high: [first], passKind, sentBackAs: null, revision: head }, at(1));
+    store.handle.prepare("INSERT INTO review_pass (source_run, task_id, repo, pass_kind, state, reviewed_head, scope_digest, queued_at) VALUES (?, ?, '/repos/rl1', ?, 'reviewed', ?, ?, ?)")
+      .run(run, "nearby-highs", passKind, head, scopeDigest, T0.toISOString());
+    store.handle.prepare("INSERT INTO build_review (run, task_id, state, findings_json, repo, queued_at) VALUES (?, ?, 'reviewed', ?, '/repos/rl1', ?)")
+      .run(run, "nearby-highs", JSON.stringify({ findings: [first, second] }), T0.toISOString());
+    const standing = candidateReviewStanding(store, run, head, scopeDigest);
+    expect(standing.passed).toBe(false);
+    expect(standing.unresolvedBlockers).toHaveLength(2);
+    const key = passKind === "final" ? `build-review:${run}:final:1` : `build-review:${run}:1`;
+    expect(standing.unresolvedBlockers).toContainEqual(expect.objectContaining({ id: null, sourceKey: key, summary: second.scenario }));
+  });
+
+  test.each(["primary", "final"] as const)("%s occurrence cannot cover the other pass at the same index", (recordedPass) => {
+    const { store, root, fileTask, finishBuild } = makeWorld();
+    fileTask("cross-pass");
+    const head = "a".repeat(40);
+    const { run, scopeDigest } = finishBuild("cross-pass", { base: "b".repeat(40), head, worktree: root });
+    const high: BuildFinding = { severity: "HIGH", file: "src/auth.ts", line: 10, scenario: "Missing auth guard." };
+    recordReviewFindings(store, { taskId: "cross-pass", run, high: [high], passKind: recordedPass, sentBackAs: null, revision: head }, at(1));
+    const parsedPass = recordedPass === "primary" ? "final" : "primary";
+    store.handle.prepare("INSERT INTO review_pass (source_run, task_id, repo, pass_kind, state, reviewed_head, scope_digest, queued_at) VALUES (?, ?, '/repos/rl1', ?, 'reviewed', ?, ?, ?)")
+      .run(run, "cross-pass", parsedPass, head, scopeDigest, T0.toISOString());
+    store.handle.prepare("INSERT INTO build_review (run, task_id, state, findings_json, repo, queued_at) VALUES (?, ?, 'reviewed', ?, '/repos/rl1', ?)")
+      .run(run, "cross-pass", JSON.stringify({ findings: [high] }), T0.toISOString());
+    const key = parsedPass === "final" ? `build-review:${run}:final:0` : `build-review:${run}:0`;
+    // Check the saved run and its historical projection from a later candidate.
+    const later = finishBuild("cross-pass", { base: head, head, worktree: root });
+    for (const candidate of [{ run, scopeDigest }, later]) {
+      const standing = candidateReviewStanding(store, candidate.run, head, candidate.scopeDigest);
+      expect(standing.unresolvedBlockers).toHaveLength(2);
+      expect(standing.unresolvedBlockers).toContainEqual(expect.objectContaining({ id: null, sourceKey: key }));
+    }
+  });
+
+  test("candidate A's waiver cannot account for candidate B's different historical occurrence", () => {
+    const { store, root, fileTask, finishBuild } = makeWorld();
+    fileTask("waived-nearby");
+    const headA = "a".repeat(40);
+    const first = finishBuild("waived-nearby", { base: "b".repeat(40), head: headA, worktree: root });
+    const high: BuildFinding = { severity: "HIGH", file: "src/auth.ts", line: 10, scenario: "Missing auth guard lets callers read private records." };
+    recordReviewFindings(store, { taskId: "waived-nearby", run: first.run, high: [high], sentBackAs: null, revision: headA }, at(1));
+    const [finding] = findingsOfTask(store, "waived-nearby");
+    expect(closeFinding(store, { id: finding!.id, expectedRound: finding!.rounds, runId: first.run, head: headA,
+      scopeDigest: first.scopeDigest, by: "alex", note: "Waived for candidate A only" }, at(2))).toEqual({ ok: true });
+    const headB = "c".repeat(40);
+    const second = finishBuild("waived-nearby", { base: headA, head: headB, worktree: root });
+    // Historical/partial data: B records an occurrence of A's finding, but not its distinct HIGH at index 1.
+    store.handle.prepare("INSERT INTO finding_occurrence (review_key, finding_id, source_run, at) VALUES (?, ?, ?, ?)")
+      .run(`build-review:${second.run}:0`, finding!.id, second.run, at(3).toISOString());
+    const other: BuildFinding = { ...high, line: 15, scenario: "Missing auth guard lets callers delete private records." };
+    store.handle.prepare("INSERT INTO build_review (run, task_id, state, findings_json, repo, queued_at) VALUES (?, ?, 'reviewed', ?, '/repos/rl1', ?)")
+      .run(second.run, "waived-nearby", JSON.stringify({ findings: [high, other] }), T0.toISOString());
+    const standing = candidateReviewStanding(store, second.run, headB, second.scopeDigest);
+    expect(standing.passed).toBe(false);
+    expect(standing.unresolvedBlockers).toHaveLength(2);
+    expect(standing.unresolvedBlockers).toContainEqual(expect.objectContaining({ id: finding!.id }));
+    expect(standing.unresolvedBlockers).toContainEqual(expect.objectContaining({ id: null, sourceKey: `build-review:${second.run}:1`, summary: other.scenario }));
+    // A's exact waiver still closes A, and B's remaining historical HIGH survives a waiver of the reused finding.
+    expect(candidateReviewStanding(store, first.run, headA, first.scopeDigest).unresolvedBlockers).toEqual([]);
+    expect(closeFinding(store, { id: finding!.id, expectedRound: finding!.rounds, runId: second.run, head: headB,
+      scopeDigest: second.scopeDigest, by: "alex", note: "Waived reused finding for B" }, at(4))).toEqual({ ok: true });
+    expect(candidateReviewStanding(store, second.run, headB, second.scopeDigest).unresolvedBlockers)
+      .toEqual([expect.objectContaining({ id: null, sourceKey: `build-review:${second.run}:1` })]);
+  });
 });

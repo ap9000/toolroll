@@ -1642,8 +1642,7 @@ export function candidateReviewStanding(
       return approvalRulesCache.get(repo) ?? null;
     };
 
-    const accountedKeys = new Map<string, Finding>();
-    const familyBlockers: Finding[] = [];
+    const accountedKeys = new Set<string>();
     if (familyRoot !== null && taskId !== null && ancestry !== null) {
       const findingRows = readingFleet(
         () => store.handle.prepare(BLOCKER_FINDINGS_BY_FAMILY_SQL).all(familyRoot),
@@ -1655,17 +1654,6 @@ export function candidateReviewStanding(
         const f = findingOf(store, row, false);
         if (!findingAppliesToCandidate(store, f, runId, taskId, ancestry)) continue;
         const key = optText(row["source_key"]);
-        if (key !== null) accountedKeys.set(key, f);
-        familyBlockers.push(f);
-        const occurrences = readingFleet(
-          () => store.handle.prepare(FINDING_OCCURRENCES_BY_FINDING_SQL).all(f.id),
-          [],
-        );
-        for (const occ of occurrences) {
-          const rKey = optText(occ["review_key"]);
-          if (rKey !== null) accountedKeys.set(rKey, f);
-        }
-
         // Verified closure is computed strictly per `(head, scopeDigest)` with broker-authored receipt proof
         // and NEVER applies to protected findings or via numeric run-id ordering.
         let verifiedForCandidate = false;
@@ -1739,17 +1727,31 @@ export function candidateReviewStanding(
           f.verifiedSha === null &&
           f.closedBy !== null &&
           f.closedBy !== "automatic review";
-        if (verifiedForCandidate || waivedForCandidate || legacyPreV212Closed) continue;
-        unresolvedBlockers.push({
-          id: f.id,
-          sourceKey: key,
-          file: f.file,
-          line: f.line,
-          summary: f.summary,
-          state: f.state,
-          closureState: f.closureState,
-          sourceRun: f.sourceRun,
-        });
+        const resolvedForCandidate = verifiedForCandidate || waivedForCandidate || legacyPreV212Closed;
+        if (!resolvedForCandidate) {
+          unresolvedBlockers.push({
+            id: f.id,
+            sourceKey: key,
+            file: f.file,
+            line: f.line,
+            summary: f.summary,
+            state: f.state,
+            closureState: f.closureState,
+            sourceRun: f.sourceRun,
+          });
+        }
+
+        // An occurrence is covered by this candidate's actionable blocker or its valid closure above.
+        // Being closed/waived for a different candidate alone never resolves it here.
+        if (key !== null) accountedKeys.add(key);
+        const occurrences = readingFleet(
+          () => store.handle.prepare(FINDING_OCCURRENCES_BY_FINDING_SQL).all(f.id),
+          [],
+        );
+        for (const occ of occurrences) {
+          const rKey = optText(occ["review_key"]);
+          if (rKey !== null) accountedKeys.add(rKey);
+        }
       }
     }
 
@@ -1788,25 +1790,18 @@ export function candidateReviewStanding(
         unreadable = true;
         continue;
       }
+      // The rollback projection contains the latest pass, including on ancestral runs.
+      const isFinal = (revRun === runId ? passes : reviewPassesOf(store, revRun))
+        .some(pass => pass.passKind === "final" && pass.state === "reviewed");
       parsedFindings.forEach((one, index) => {
         if (one?.severity !== "HIGH") return;
-        const key = `build-review:${revRun}:${index}`;
-        const finalKey = `build-review:${revRun}:final:${index}`;
-        const fullKey = `build-review:${revRun}:full:${index}`;
+        const key = isFinal ? `build-review:${revRun}:final:${index}` : `build-review:${revRun}:${index}`;
         const summary = one.scenario ?? "Unbackfilled HIGH finding";
         const file = one.file ?? null;
         const line = typeof one.line === "number" ? one.line : null;
-        if (accountedKeys.has(finalKey) || accountedKeys.has(fullKey)) return;
-        const byPrimaryKey = accountedKeys.get(key);
-        if (byPrimaryKey !== undefined) {
-          // If a final pass exists on this run, don't let a primary key mask a different final-pass finding.
-          if (revRun !== runId || finalPass === null || sameFinding(byPrimaryKey, { file, line, summary })) return;
-        }
-        // Account for pre-v212 rows where `source_key` was indexed over HIGH-only instead of `allFindings`.
-        if (familyBlockers.some(f => f.sourceRun === revRun && sameFinding(f, { file, line, summary }))) return;
-        // A repeated finding can belong to this review through a differently indexed occurrence.
-        if ([...accountedKeys].some(([occKey, f]) => occKey.startsWith(`build-review:${revRun}:`)
-          && sameFinding(f, { file, line, summary }))) return;
+        // Only this pass's exact occurrence can account for this parsed HIGH. The full-index alias
+        // is written by legacy primary backfill when a HIGH-only positional key was occupied.
+        if (accountedKeys.has(key) || (!isFinal && accountedKeys.has(`build-review:${revRun}:full:${index}`))) return;
         unresolvedBlockers.push({
           id: null,
           sourceKey: key,
