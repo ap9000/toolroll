@@ -134,6 +134,9 @@ enum NextStep: Equatable {
             self = .reviewChanges
         } else if let run = steps?.liveRun {
             self = .watchLive(run: run)
+        } else if steps?.stopped != nil {
+            // A stopped attempt the person can resume here (only a Mac that offers Resume sends `stopped`).
+            self = .unblockTask
         } else if kind == .unblock || kind == .failed || steps?.failure != nil || steps?.held != nil || steps?.planStopped != nil {
             if supportsWorkV2, steps?.held != nil || steps?.planStopped != nil || steps?.retry != nil || steps?.failure != nil {
                 self = .unblockTask

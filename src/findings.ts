@@ -388,6 +388,20 @@ export function findingsOfTask(store: Store, taskId: string): Finding[] {
   }, []);
 }
 
+/** A finding as a list shows it: no answers, no excerpt, nothing a row doesn't show. */
+export type FindingRow = Pick<Finding, "id" | "repo" | "source" | "sentBy" | "severity" | "file" | "line" | "summary" | "state">;
+
+/** The newest `limit` findings of a family (by its root), in ONE read: never a further read per finding. None on a
+ * database not yet migrated. */
+export function findingRowsOfFamily(store: Store, familyRoot: string, limit: number): FindingRow[] {
+  return readingFleet(() => store.handle.prepare("SELECT id, repo, source, sent_by, severity, file, line, summary, state FROM finding WHERE family_root = ? ORDER BY id DESC LIMIT ?")
+    .all(familyRoot, limit).map(row => ({
+      id: Number(row["id"]), repo: row["repo"] === null ? null : String(row["repo"]), source: String(row["source"]) as FindingSource, sentBy: String(row["sent_by"]),
+      severity: row["severity"] === null ? null : String(row["severity"]) as Finding["severity"], file: row["file"] === null ? null : String(row["file"]),
+      line: row["line"] === null ? null : Number(row["line"]), summary: String(row["summary"]), state: String(row["state"]) as FindingState,
+    })), []);
+}
+
 /** How many of this task's family's findings used their rounds and wait on a person; none on a database not yet migrated. */
 export const heldFindingCount = (store: Store, taskId: string): number => findingsOfTask(store, taskId).filter(one => one.state === "with-person").length;
 

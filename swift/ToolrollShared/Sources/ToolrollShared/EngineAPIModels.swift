@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "f8056080f8d2ffd625902a175a9a1b638f4fd895e1d088e28abba44b7cef4e51"
+    public static let engineContractDigest = "56b9e9565e33f2c7f73e30c62b2a36a9a2625e37b27e4d5279eea528a371f85f"
     public static let engineAPIVersion = 1
 }
 
@@ -1406,6 +1406,36 @@ public struct BehindMain: Codable, Equatable, Sendable {
     }
 }
 
+public struct StepFinding: Codable, Equatable, Sendable {
+    public let id: Int
+    public let source: String
+    public let from: String
+    public let severity: String?
+    public let file: String?
+    public let line: Int?
+    public let summary: String
+    public let state: String
+
+    public init(id: Int, source: String, from: String, severity: String? = nil, file: String? = nil, line: Int? = nil, summary: String, state: String) {
+        self.id = id
+        self.source = source
+        self.from = from
+        self.severity = severity
+        self.file = file
+        self.line = line
+        self.summary = summary
+        self.state = state
+    }
+}
+
+public struct StepStopped: Codable, Equatable, Sendable {
+    public let run: Int
+
+    public init(run: Int) {
+        self.run = run
+    }
+}
+
 public struct StepCards: Codable, Equatable, Sendable {
     public let version: Int
     public let task: StepTask
@@ -1433,13 +1463,15 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let check: WorkCheck?
     public let runChecks: RunChecksOffer?
     public let behindMain: BehindMain?
+    public let findings: [StepFinding]?
+    public let stopped: StepStopped?
     public let room: String?
     public let passkey: StepPasskeyHints?
     public let finish: StepFinish?
     public let question: StepQuestion?
     public let steer: StepSteer?
 
-    public init(version: Int = 1, task: StepTask, chain: StepChain, headline: String? = nil, liveRun: Int? = nil, latestRun: Int? = nil, familyBuilds: [Int]? = nil, models: [StepModel]? = nil, cards: [StepCard]? = nil, review: StepReview? = nil, shell: StepShell? = nil, failure: StepFailure? = nil, waiting: StepWaiting? = nil, held: StepHeld? = nil, retry: StepRetry? = nil, planStopped: StepPlanStopped? = nil, plan: PlanAsk? = nil, planQueued: Bool? = nil, approval: StepApproval? = nil, scopeDigest: String? = nil, agentChoices: TaskAgentChoices? = nil, pendingAgentChange: PendingAgentChange? = nil, landing: StepLanding? = nil, check: WorkCheck? = nil, runChecks: RunChecksOffer? = nil, behindMain: BehindMain? = nil, room: String? = nil, passkey: StepPasskeyHints? = nil, finish: StepFinish? = nil, question: StepQuestion? = nil, steer: StepSteer? = nil) {
+    public init(version: Int = 1, task: StepTask, chain: StepChain, headline: String? = nil, liveRun: Int? = nil, latestRun: Int? = nil, familyBuilds: [Int]? = nil, models: [StepModel]? = nil, cards: [StepCard]? = nil, review: StepReview? = nil, shell: StepShell? = nil, failure: StepFailure? = nil, waiting: StepWaiting? = nil, held: StepHeld? = nil, retry: StepRetry? = nil, planStopped: StepPlanStopped? = nil, plan: PlanAsk? = nil, planQueued: Bool? = nil, approval: StepApproval? = nil, scopeDigest: String? = nil, agentChoices: TaskAgentChoices? = nil, pendingAgentChange: PendingAgentChange? = nil, landing: StepLanding? = nil, check: WorkCheck? = nil, runChecks: RunChecksOffer? = nil, behindMain: BehindMain? = nil, findings: [StepFinding]? = nil, stopped: StepStopped? = nil, room: String? = nil, passkey: StepPasskeyHints? = nil, finish: StepFinish? = nil, question: StepQuestion? = nil, steer: StepSteer? = nil) {
         self.version = version
         self.task = task
         self.chain = chain
@@ -1466,6 +1498,8 @@ public struct StepCards: Codable, Equatable, Sendable {
         self.check = check
         self.runChecks = runChecks
         self.behindMain = behindMain
+        self.findings = findings
+        self.stopped = stopped
         self.room = room
         self.passkey = passkey
         self.finish = finish

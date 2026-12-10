@@ -407,9 +407,12 @@ private struct IPadSidebar: View {
                     }
                     if appState.approvalsNeedPasskey { ApprovalsNeedPasskeyCard(appState: appState) }
                     if !appState.isOffline {
-                        // Newest / Oldest first beside the filters while two or more wait (never a row of its own).
+                        // Newest / Oldest first and Project filter beside the filters (never a row of its own).
                         HStack(spacing: 8) {
                             filterPicker
+                            if appState.workProjectChoices.count >= 2 {
+                                WorkProjectMenu(project: Binding(get: { appState.workProject }, set: { appState.workProject = $0 }), choices: appState.workProjectChoices)
+                            }
                             if sortable { NeedsOrderMenu(order: Binding(get: { appState.needsOrder }, set: { appState.needsOrder = $0 }), compact: true) }
                         }
                         .padding(.vertical, 4)
@@ -428,17 +431,19 @@ private struct IPadSidebar: View {
             guard !appState.isTerminal else { return }
             await appState.loadInbox(filter.view)
             if filter != .running { await appState.loadInbox(.running, quiet: true) }
+            await appState.loadWorkProjects()
             await appState.loadLiveFleet(quiet: true)
             appState.refreshOtherMacs(force: true)
         }
-        .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)") {
+        .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)#\(appState.workProject?.id ?? "")") {
             await appState.loadInbox(filter.view)
             if filter != .running { await appState.loadInbox(.running, quiet: true) }
             if filter == .needsYou { await appState.loadInbox(.completed, quiet: true) }
             await appState.loadLiveFleet(quiet: true)
             await prefetch()
         }
-        .task(id: "\(filter.rawValue)#\(appState.isDemoMode)") {
+        .task(id: "\(appState.refreshTick)#\(appState.isDemoMode)") { await appState.loadWorkProjects() }
+        .task(id: "\(filter.rawValue)#\(appState.isDemoMode)#\(appState.workProject?.id ?? "")") {
             // The Mac pushes changes (workspace.events): a timed read runs only while that stream is down.
             while !Task.isCancelled {
                 try? await Task.sleep(for: appState.fallbackPoll(legacy: filter == .running ? 5 : 15))

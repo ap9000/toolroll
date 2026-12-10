@@ -191,9 +191,13 @@ func diffAndPauseParamsDecode() throws {
     #expect(diffObj?["run"] as? String == "55")
     #expect(diffObj?["file"] as? Int == 2)
 
-    let idData = try JSONEncoder().encode(LiveCompanionSource.taskIdParams(id: "t-live"))
-    let idObj = try JSONSerialization.jsonObject(with: idData) as? [String: Any]
-    #expect(idObj?["id"] as? String == "t-live")
+    let pauseData = try JSONEncoder().encode(TaskPauseRequest(task: "t-live", run: 42, idempotencyKey: "00000000-0000-4000-8000-000000000001"))
+    let pauseObj = try JSONSerialization.jsonObject(with: pauseData) as? [String: Any]
+    #expect(Set(pauseObj?.keys.map { $0 } ?? []) == ["task", "run", "idempotencyKey"])
+    #expect(pauseObj?["task"] as? String == "t-live")
+    #expect(pauseObj?["run"] as? Int == 42)
+    #expect(pauseObj?["idempotencyKey"] as? String == "00000000-0000-4000-8000-000000000001")
+    #expect(pauseObj?["id"] == nil)
 
     let pauseRes = try JSONDecoder().decode(TaskPauseResumeResult.self, from: Data("{\"ok\":true,\"paused\":true,\"task\":\"t-live\"}".utf8))
     #expect(pauseRes.ok)
@@ -215,8 +219,8 @@ func demoLiveFleetWorks() async throws {
     #expect(diff.live)
     #expect(!diff.files.isEmpty)
 
-    let paused = try await demo.pauseTask(id: "t-1")
+    let paused = try await demo.pauseTask(TaskPauseRequest(task: "t-1", run: 1, idempotencyKey: "k-1"))
     #expect(paused.paused == true)
-    let resumed = try await demo.resumeLiveTask(id: "t-1")
+    let resumed = try await demo.resumeLiveTask(TaskPauseRequest(task: "t-1", run: 1, idempotencyKey: "k-2"))
     #expect(resumed.resumed == true)
 }

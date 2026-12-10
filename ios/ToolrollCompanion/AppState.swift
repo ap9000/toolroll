@@ -31,6 +31,8 @@ struct CompanionCache {
     var rows: [String: WorkRow] = [:]
     var steps: [String: Loadable<StepCards>] = [:]
     var diffs: [String: Loadable<ResultDiff>] = [:]
+    /// Each task's readable result (`task.result`); absent for a Mac that doesn't send it.
+    var results: [String: Loadable<PhoneTaskResult>] = [:]
     var diffFiles: [String: Loadable<ResultDiffFile>] = [:]
     /// Live fleet snapshot from `agents.live`, indexed by taskId for Running cards and Long-Press Peek.
     var liveFleet: [LiveFleetTile] = []
@@ -196,6 +198,16 @@ final class CompanionAppState {
             Task { await loadInbox(.needsYou) }
         }
     }
+    /// Work shows one project (from `task.projects`), or every project when nil. A change reads Work again from page 1.
+    var workProject: WorkProject? {
+        didSet {
+            guard workProject != oldValue else { return }
+            cache.inbox = [:]
+        }
+    }
+    /// The projects Work can show one of (`task.projects`); the menu appears with two or more.
+    private(set) var workProjectChoices: [WorkProject] = []
+
     /// "Unlock lasts": minutes asked of the Mac (it clamps); nil = the Mac's window.
     var unlockMinutes: Int? {
         didSet { UserDefaults.standard.set(unlockMinutes ?? 0, forKey: Self.unlockMinutesKey) }
@@ -391,6 +403,7 @@ final class CompanionAppState {
     func row(_ task: String) -> WorkRow? { cache.rows[task] }
     func steps(_ task: String) -> Loadable<StepCards> { cache.steps[task] ?? Loadable() }
     func diff(_ task: String) -> Loadable<ResultDiff> { cache.diffs[task] ?? Loadable() }
+    func result(_ task: String) -> Loadable<PhoneTaskResult> { cache.results[task] ?? Loadable() }
     func diffFile(_ route: DiffRoute) -> Loadable<ResultDiffFile> { cache.diffFiles[Self.fileKey(route)] ?? Loadable() }
     var liveFleetTiles: [LiveFleetTile] { cache.liveFleet }
     func liveTile(for task: String) -> LiveFleetTile? { cache.liveFleetByTask[task] }
@@ -1186,7 +1199,7 @@ final class CompanionAppState {
 
     /// What a Work read is asked under now (InboxTicket): its reply changes the screen only while this still holds.
     private func inboxTicket(_ view: WorkView) -> InboxTicket {
-        InboxTicket(view: view, epoch: epoch, demo: isDemoMode, order: needsOrder)
+        InboxTicket(view: view, epoch: epoch, demo: isDemoMode, order: needsOrder, project: workProject?.id)
     }
 
     /// `quiet`: a background refresh. The phase doesn't go to loading, and a failure keeps what's shown. A refresh
@@ -1195,7 +1208,7 @@ final class CompanionAppState {
         let asked = inboxTicket(view)
         if !quiet { cache.inbox[view, default: Loadable()].phase = .loading }
         do {
-            let page = try await fetch { try await $0.workRows(view: view, cursor: nil, order: asked.order) }
+            let page = try await fetch { try await $0.workRows(view: view, cursor: nil, order: asked.order, project: asked.project) }
             guard asked == inboxTicket(view) else { return }
             var c = cache
             c.inbox[view] = Loadable(value: InboxMerge.refreshed(current: c.inbox[view]?.value, firstPage: page), phase: .loaded)
@@ -1203,11 +1216,29 @@ final class CompanionAppState {
             for row in page.rows { c.rows[row.id] = row }
             cache = c
             noteSuccess()
+        } catch let error as CompanionRPCError where error.code == "not_found" && asked.project != nil {
+            // The project went out of view (removed, or this account lost it): back to every project.
+            guard asked == inboxTicket(view) else { return }
+            workProject = nil
+            await loadInbox(view, quiet: quiet)
         } catch {
             guard asked == inboxTicket(view), !quiet else { return }
             let existing = cache.inbox[view] ?? Loadable()
             cache.inbox[view]?.phase = failurePhase(error, keeping: existing)
         }
+    }
+
+    /// The projects Work's menu offers (`task.projects`). A chosen project that's gone goes back to every project; a Mac
+    /// without the route, or one that can't answer, offers none.
+    func loadWorkProjects() async {
+        let started = epoch, demo = isDemoMode
+        if !demo, let features = macFeatures, !features.contains(WorkFeature.flag) {
+            workProjectChoices = []
+            return
+        }
+        guard let answer = try? await fetch({ try await $0.workProjects() }), started == epoch, demo == isDemoMode else { return }
+        workProjectChoices = answer.projects
+        if let chosen = workProject, !answer.projects.contains(where: { $0.id == chosen.id }) { workProject = nil }
     }
 
     /// The next page. Allowed after a failure too (the button stays live); its error shows next to the button. The
@@ -1220,7 +1251,7 @@ final class CompanionAppState {
         cache.inbox[view]?.phase = .loading
         cache.inbox[view]?.value?.moreFailure = nil
         do {
-            let next = try await fetch { try await $0.workRows(view: view, cursor: cursor, order: asked.order) }
+            let next = try await fetch { try await $0.workRows(view: view, cursor: cursor, order: asked.order, project: asked.project) }
             guard asked == inboxTicket(view) else { return }
             var c = cache
             guard let merged = InboxMerge.appended(current: c.inbox[view]?.value, cursor: cursor, page: next) else {
@@ -1252,7 +1283,26 @@ final class CompanionAppState {
         if !isDemoMode { cache.opened[task] = Date() }
         async let steps: Void = loadSteps(task, quiet: quiet)
         async let diff: Void = loadDiff(task, quiet: quiet)
-        _ = await (steps, diff)
+        async let result: Void = loadResult(task, quiet: quiet)
+        _ = await (steps, diff, result)
+    }
+
+    /// The task's readable result. A Mac without `task.result` leaves nothing (no section, no error); any other failure
+    /// shows as one line, keeping what was read before.
+    func loadResult(_ task: String, quiet: Bool = false) async {
+        let started = epoch, demo = isDemoMode
+        do {
+            let result = try await fetch { try await $0.taskResult(task: task) }
+            guard started == epoch, demo == isDemoMode else { return }
+            cache.results[task] = Loadable(value: result, phase: .loaded)
+        } catch let error as CompanionRPCError where error.code == CompanionRPCError.unsupported {
+            guard started == epoch, demo == isDemoMode else { return }
+            cache.results[task] = nil
+        } catch {
+            guard started == epoch, demo == isDemoMode, !quiet else { return }
+            let existing = cache.results[task] ?? Loadable()
+            cache.results[task] = Loadable(value: existing.value, phase: failurePhase(error, keeping: existing))
+        }
     }
 
     func loadSteps(_ task: String, quiet: Bool = false) async {
@@ -1484,9 +1534,13 @@ final class CompanionAppState {
         }
     }
 
-    func pauseTask(taskId: String) async throws -> TaskPauseResumeResult {
+    /// Pauses build `run` of the task. One key per tap: kept while the outcome is unknown, dropped on a definite answer.
+    func pauseTask(taskId: String, run: Int) async throws -> TaskPauseResumeResult {
         guard canRunActions, let owner = actOwner() else { throw OfflineError() }
-        let res = try await owner.source.pauseTask(id: taskId)
+        let source = owner.source
+        let res = try await ActionRetry.run(WorkAction.pause(task: taskId, run: run), keys: owner.workKeys) { key in
+            try await source.pauseTask(TaskPauseRequest(task: taskId, run: run, idempotencyKey: key))
+        }
         if owns(owner.ticket, owner.session) {
             await loadLiveFleet(quiet: true)
             await loadTask(taskId, quiet: true)
@@ -1494,9 +1548,13 @@ final class CompanionAppState {
         return res
     }
 
-    func resumeLiveTask(taskId: String) async throws -> TaskPauseResumeResult {
+    /// Resumes paused build `run` (the pause path; a stopped attempt resumes through `perform(.resume)`).
+    func resumeLiveTask(taskId: String, run: Int) async throws -> TaskPauseResumeResult {
         guard canRunActions, let owner = actOwner() else { throw OfflineError() }
-        let res = try await owner.source.resumeLiveTask(id: taskId)
+        let source = owner.source
+        let res = try await ActionRetry.run(WorkAction.liveResume(task: taskId, run: run), keys: owner.workKeys) { key in
+            try await source.resumeLiveTask(TaskPauseRequest(task: taskId, run: run, idempotencyKey: key))
+        }
         if owns(owner.ticket, owner.session) {
             await loadLiveFleet(quiet: true)
             await loadTask(taskId, quiet: true)
@@ -1556,6 +1614,8 @@ final class CompanionAppState {
         approvalsAccess = nil
         unlockProblem = nil
         approvalsSetup = nil
+        workProject = nil
+        workProjectChoices = []
     }
 
     @discardableResult
@@ -2237,6 +2297,16 @@ final class CompanionAppState {
         let ids = orderedWaitingTaskIds
         guard let index = ids.firstIndex(of: taskId), !ids.isEmpty else { return nil }
         return "\(index + 1) of \(ids.count) waiting"
+    }
+
+    /// The next task waiting on the person once this one is answered (put-aside's order, the answered one left out), or
+    /// nil when nothing else waits.
+    func nextWaiting(after taskId: String) async -> String? {
+        if inbox(.needsYou).value == nil, !isOffline {
+            await loadInbox(.needsYou, quiet: true)
+        }
+        let others = orderedWaitingTaskIds.filter { $0 != taskId }
+        return others.first(where: { !putAsideTasks.contains($0) }) ?? others.first
     }
 
     /// Moves to the next waiting task without answering; returns `nil` when no other waiting task is available.

@@ -331,6 +331,10 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let check: WorkCheck?
     public let runChecks: RunChecksOffer?
     public let behindMain: BehindMain?
+    /// The findings sent to this task (newest first; nil from an older Mac).
+    public let findings: [StepFinding]?
+    /// The stopped attempt Resume names (nil: nothing stopped waits, or an older Mac).
+    public let stopped: StepStopped?
     public let room: String?
     public let passkey: StepPasskeyHints?
     public let finish: StepFinish?
@@ -364,6 +368,8 @@ public struct StepCards: Codable, Equatable, Sendable {
         check: WorkCheck? = nil,
         runChecks: RunChecksOffer? = nil,
         behindMain: BehindMain? = nil,
+        findings: [StepFinding]? = nil,
+        stopped: StepStopped? = nil,
         room: String? = nil,
         passkey: StepPasskeyHints? = nil,
         finish: StepFinish? = nil,
@@ -396,6 +402,8 @@ public struct StepCards: Codable, Equatable, Sendable {
         self.check = check
         self.runChecks = runChecks
         self.behindMain = behindMain
+        self.findings = findings
+        self.stopped = stopped
         self.room = room
         self.passkey = passkey
         self.finish = finish

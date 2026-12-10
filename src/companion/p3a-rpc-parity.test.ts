@@ -10,12 +10,16 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { attemptKeyOf } from "../agent-board.js";
 import { acquire } from "../claim.js";
+import { canvasProjectId } from "../canvas-reads.js";
 import { storeEvidence } from "../evidence.js";
+import { sendFinding } from "../findings.js";
 import { liveDir, openLiveLog } from "../live.js";
 import { register } from "../runner.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer, phoneReadsOf } from "../serve.js";
 import { openStore, type Store } from "../store.js";
+import { requestTaskStop } from "../task-control.js";
+import { canvasIdKey } from "./canvas.js";
 import { CompanionDaemonEngine, type CompanionReadHandlers, type PairedDevicePrincipal } from "./daemon.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, savePendingDevice } from "./store.js";
 import { createCompanionWork } from "./work.js";
@@ -53,16 +57,17 @@ let sealedRun: number;
 let clockAt = T0.getTime();
 const clock = () => new Date(clockAt);
 
-function startRun(id: string, repo: string, worktree: string): number {
+function startRun(id: string, repo: string, worktree: string, role: "builder" | "scout" = "builder"): number {
   store.createTask({ id, title: `Task ${id}` }, T0);
   const ref = store.refFor("built-in", id, "ours").id;
-  store.placeTask(ref, repo);
+  store.placeTask(ref, repo, role === "scout" ? { deliverable: "report" } : {});
   const took = acquire(store, ref, "mac-runner", { now: clock(), token: "tok-mac", ttlMs: 3_600_000 });
   if (!took.ok) throw new Error(took.reason);
   return store.startRun({
     taskRef: ref,
     leaseId: took.claim.leaseId,
     runner: "mac-runner",
+    role,
     branch: `b-${id}`,
     worktree,
     now: clock(),
@@ -329,5 +334,89 @@ describe("Companion task.pause & task.resume + daemon dispatch", () => {
     } finally {
       engine.handleRelayDisconnected();
     }
+  });
+
+  test("work.rows accepts a visible project id and refuses hidden or unknown project ids alike", async () => {
+    const key = canvasIdKey(store);
+    const projectA = canvasProjectId(repoA, key);
+    const projectB = canvasProjectId(repoB, key);
+    const id = store.workspaceIdentity();
+    const alexAcc = store.accountOf("alex")!;
+    savePendingDevice(store.handle, {
+      deviceId: "dev_alex_proj",
+      accountName: "alex",
+      deviceName: "Alex iPhone",
+      phoneStaticPub: Buffer.alloc(32, 9),
+      deviceRelayPub: Buffer.alloc(32, 10),
+      devicePsk: Buffer.alloc(32, 11),
+      recoveryGeneration: id.recoveryGeneration,
+      accountGeneration: alexAcc.generation,
+      createdAt: T0.toISOString(),
+    });
+    expect(activatePendingDevice(store, "dev_alex_proj", T0)).toBe("activated");
+    const alexPrincipal: PairedDevicePrincipal = {
+      deviceId: "dev_alex_proj",
+      accountName: "alex",
+      workspaceId: id.id,
+      recoveryGeneration: id.recoveryGeneration,
+      requestFromThisComputer: false,
+    };
+    type Rows = { project: string | null; rows: { id: string }[] };
+    const onlyA = await reads.workRows(alexPrincipal, { project: projectA }) as Rows;
+    expect(onlyA.project).toBe(repoA);
+    expect(onlyA.rows.map(r => r.id)).toContain("t-vis");
+    expect(onlyA.rows.map(r => r.id)).not.toContain("t-hid");
+    await expect(reads.workRows(beaPrincipal, { project: projectB })).rejects.toMatchObject({ code: "not_found" });
+    await expect(reads.workRows(beaPrincipal, { project: "p0123456789abcdef" })).rejects.toMatchObject({ code: "not_found" });
+    await expect(reads.workRows(beaPrincipal, { project: repoA })).rejects.toMatchObject({ code: "invalid_params" });
+    expect((await reads.workRows(beaPrincipal, { project: projectA }) as Rows).rows.map(r => r.id)).toContain("t-vis");
+  });
+
+  test("task.steps carries family findings and stopped run for Gate 2 unblock resume", async () => {
+    const sent = sendFinding(store, { taskId: "t-vis", source: "person", by: "alex", summary: "Handle null case", file: "src/item.ts", line: 12, severity: "HIGH" }, T0);
+    expect(sent.ok).toBe(true);
+    type Steps = { findings?: { id: number; source: string; from: string; severity: string | null; file: string | null; line: number | null; summary: string; state: string }[]; stopped?: { run: number } | null };
+    const steps = await reads.taskSteps(beaPrincipal, { task: "t-vis" }) as Steps;
+    expect(steps.findings).toEqual([{ id: (sent as { id: number }).id, source: "person", from: "a person", severity: "HIGH", file: "src/item.ts", line: 12, summary: "Handle null case", state: expect.any(String) }]);
+    expect(steps.stopped).toBeUndefined();
+
+    const stopRun = startRun("t-stop", repoA, repoA);
+    expect(requestTaskStop(store, { taskId: "t-stop", runId: stopRun, by: "alex", via: "web" }, clock()).ok).toBe(true);
+    store.finishRun(stopRun, { outcome: "failed", reason: "interrupted", committed: false, now: clock() });
+    const stopped = await reads.taskSteps(beaPrincipal, { task: "t-stop" }) as Steps;
+    expect(stopped.stopped).toEqual({ run: stopRun });
+    expect(stopped.findings).toBeUndefined();
+  });
+
+  test("task.result returns readable scout report / handoff alongside screenshots and checks, refusing hidden tasks", async () => {
+    const scoutRun = startRun("t-scout", repoA, repoA, "scout");
+    const report = {
+      title: "Where the drift lives",
+      summary: "Two rounding sites disagree.",
+      report: "# Drift\n\nThe footer sums raw rows.",
+      followUps: [{ title: "Round the footer", goal: "Sum rounded rows." }],
+      items: [{ title: "The footer sums raw rows", why: "Totals drift by a cent.", url: "https://shop.example.com/cart", image: null }],
+      images: [],
+    };
+    storeEvidence(store, evidenceRoot, scoutRun, "report", "report.json", Buffer.from(JSON.stringify(report), "utf8"), "scout report (validated)", T0);
+    store.finishRun(scoutRun, { outcome: "built", reason: "report-delivered", committed: false, now: T0 });
+    store.setTaskState("t-scout", "done", T0);
+
+    const read = await reads.taskResult!(beaPrincipal, { task: "t-scout" }) as Record<string, unknown>;
+    expect(read).toMatchObject({
+      task: "t-scout",
+      deliverable: "report",
+      run: scoutRun,
+      summary: "Two rounding sites disagree.",
+      report: {
+        ok: true,
+        title: "Where the drift lives",
+        document: "# Drift\n\nThe footer sums raw rows.",
+        truncated: false,
+      },
+      screenshots: [],
+    });
+    await expect(reads.taskResult!(beaPrincipal, { task: "t-hid" })).rejects.toMatchObject({ code: "not_found" });
+    await expect(reads.taskResult!(beaPrincipal, { task: "t-missing" })).rejects.toMatchObject({ code: "not_found" });
   });
 });

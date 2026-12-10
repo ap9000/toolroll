@@ -41,6 +41,7 @@ import { z } from "zod";
 import { chatCardSchema } from "./chat-card.js";
 import { parseContract, type ContractIssue } from "./contract.js";
 import { PROVIDER_ID_VALUES } from "./provider.js";
+import { FINDINGS_MAX } from "./review-findings.js";
 import {
   ROADMAP_COLUMN_ROLES,
   ROADMAP_CREATED_VIA,
@@ -430,6 +431,15 @@ export const stepCardsSchema = z.object({
    * branch and how far behind, and the feedback the task page prefills (`note`). Absent otherwise, and when the last such
    * merge conflicted with main as it is now. Read facts only: the post proves them again. */
   behindMain: z.object({ run: z.number().int(), receipt: z.string().regex(/^[0-9a-f]{64}$/), source: z.string(), main: z.string(), behind: z.number().int(), note: z.string() }).optional(),
+  /** The findings sent to this task's family (findings.ts, the task page's Findings section), newest first, at most
+   * FINDINGS_MAX: who sent each (`source`, and `from` in words), its severity, the file and line it names, its summary
+   * (cleaned: no controls or secrets) and where it stands. Display only. Optional: an older console doesn't send it. */
+  findings: z.array(z.object({ id: z.number().int(), source: z.enum(["build-review", "person", "lead", "check-failure"]), from: z.string(),
+    severity: z.enum(["HIGH", "MEDIUM", "LOW"]).nullable(), file: z.string().nullable(), line: z.number().int().nullable(), summary: z.string(),
+    state: z.enum(["open", "accepted", "rejected", "with-person", "closed"]) })).max(FINDINGS_MAX).optional(),
+  /** The stopped attempt that can be resumed (task-control.ts taskControlOf `paused`, the fact the task page's Resume
+   * button names): display only; Gate 2 `task.resume` proves it again. */
+  stopped: z.object({ run: z.number().int() }).nullable().optional(),
   room: z.string(),
 });
 
