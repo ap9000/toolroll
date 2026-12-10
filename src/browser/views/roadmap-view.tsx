@@ -1015,7 +1015,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
           const target = quickTargetOf();
           if (!target) return;
           setOverlay({ kind: "quick-action", action: action as RoadmapQuickActionKind, item: target, trigger: triggerForItem(target.id) });
-          return;
+          break;
         }
         case "submit":
           break;

@@ -504,13 +504,13 @@ function sanitizeGroupLabelKey(raw: string | null | undefined): string {
   return clean !== "" && ROADMAP_LABEL_SEGMENT_RE.test(clean) ? clean : "area";
 }
 
-function normalizeGrouping(raw: RoadmapGrouping | string | null | undefined): RoadmapGrouping {
+function normalizeGrouping(raw: string | null | undefined): RoadmapGrouping {
   return typeof raw === "string" && (ROADMAP_GROUPING_VALUES as readonly string[]).includes(raw)
     ? (raw as RoadmapGrouping)
     : "column";
 }
 
-function normalizeOrdering(raw: RoadmapOrdering | string | null | undefined): RoadmapOrdering {
+function normalizeOrdering(raw: string | null | undefined): RoadmapOrdering {
   return typeof raw === "string" && (ROADMAP_ORDERING_VALUES as readonly string[]).includes(raw)
     ? (raw as RoadmapOrdering)
     : "manual";

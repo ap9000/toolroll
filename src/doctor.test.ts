@@ -566,6 +566,38 @@ describe("macOS process environment boundaries", () => {
       env: { TERM_PROGRAM: "iTerm.app" },
     });
     expect(emptyLines.join("\n")).toContain("Protected storage: no walk recorded yet (holder: the terminal app Toolroll was started from (iTerm); whole-root deny: no).");
+
+    // When a walk stops at a traversal limit (depth or entry cap), doctor says "bounded" (never "walked").
+    const boundedLines: string[] = [];
+    await runDoctorCommand([], line => boundedLines.push(line), {
+      ...common,
+      protectedStorage: {
+        version: 1,
+        checkedAt: "2026-12-10T12:05:00.000Z",
+        holder,
+        platform: "darwin",
+        home: realpathSync(fakeHome),
+        denyingWholeRoots: true,
+        wholeRootApps: ["Chrome"],
+        roots: [
+          {
+            app: "Chrome",
+            name: join(realpathSync(fakeHome), "Library", "Application Support", "Google", "Chrome"),
+            root: realpathSync(chromeDir),
+            status: "bounded",
+            wholeRootDenied: true,
+            checkedAt: "2026-12-10T12:05:00.000Z",
+            expiresAt: null,
+            detail: "depth limit: 4",
+          },
+        ],
+      },
+    });
+    const boundedText = boundedLines.join("\n");
+    expect(boundedText).toContain("Protected storage: denying whole roots for Chrome");
+    expect(boundedText).toContain(`Chrome (${realpathSync(chromeDir)}): bounded (depth limit: 4) — whole root denied`);
+    expect(boundedText).not.toContain("all checked roots walked");
+    expect(boundedText).not.toContain(`Chrome (${realpathSync(chromeDir)}): walked`);
   });
 
 });

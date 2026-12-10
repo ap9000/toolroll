@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -263,24 +263,185 @@ describe("protected storage whole-root deny, per-root memory, and fail-closed sa
     expect(spawns).toBe(2);
   });
 
-  test("sandbox unavailable refuses fail-closed on timeout, failure, or unfinished walk", async () => {
+  test("sandbox unavailable refuses fail-closed on timeout, failure, unfinished, unreadable (EPERM/EACCES), or bounded walks", async () => {
     await expect(
       prepareProtectedStorage(home, {}, "darwin", async () => ({ kind: "timed-out", at: safariReal }), HOLDER_LAUNCHD, { sandboxEnforced: false }),
     ).rejects.toBeInstanceOf(ProtectedStorageRefusal);
     await expect(
       prepareProtectedStorage(home, {}, "darwin", async () => ({ kind: "failed", detail: "boom" }), HOLDER_LAUNCHD, { sandboxEnforced: false }),
     ).rejects.toBeInstanceOf(ProtectedStorageRefusal);
+
+    // Unexpected I/O error (EIO) refuses.
     const failingList = (path: string) => {
       if (path === safariReal) throw Object.assign(new Error("io error"), { code: "EIO" });
       return readdirSync(path, { withFileTypes: true });
     };
-    const look: StorageLook = async request => {
-      const here = protectedStorageHere(request.home, request.env, request.platform, () => {}, failingList);
-      return { kind: "done", storage: { names: here.names, denies: here.denies }, unfinished: here.unfinished };
+    const makeLook = (list: (path: string) => import("node:fs").Dirent[]): StorageLook => async request => {
+      const roots: ProtectedRootWalk[] = [];
+      const here = protectedStorageHere(request.home, request.env, request.platform, () => {}, list, () => {}, {
+        onRoot: entry => roots.push(entry),
+      });
+      return { kind: "done", storage: { names: here.names, denies: here.denies }, unfinished: here.unfinished, roots };
     };
     await expect(
-      prepareProtectedStorage(home, {}, "darwin", look, HOLDER_LAUNCHD, { sandboxEnforced: false }),
+      prepareProtectedStorage(home, {}, "darwin", makeLook(failingList), HOLDER_LAUNCHD, { sandboxEnforced: false }),
     ).rejects.toBeInstanceOf(ProtectedStorageRefusal);
+
+    // Unreadable root (EPERM and EACCES, at root or nested subfolder, or via roots[] status alone) refuses when unenforced.
+    for (const code of ["EPERM", "EACCES"] as const) {
+      const rootErrList = (path: string) => {
+        if (path === safariReal) throw Object.assign(new Error("denied"), { code });
+        return readdirSync(path, { withFileTypes: true });
+      };
+      await expect(
+        prepareProtectedStorage(home, {}, "darwin", makeLook(rootErrList), HOLDER_LAUNCHD, { sandboxEnforced: false }),
+      ).rejects.toMatchObject({ code: "protected-storage", why: "unfinished", apps: ["Safari"] });
+
+      const subErrList = (path: string) => {
+        if (path === join(safariReal, "Sub")) throw Object.assign(new Error("denied"), { code });
+        return readdirSync(path, { withFileTypes: true });
+      };
+      await expect(
+        prepareProtectedStorage(home, {}, "darwin", makeLook(subErrList), HOLDER_LAUNCHD, { sandboxEnforced: false }),
+      ).rejects.toMatchObject({ code: "protected-storage", why: "unfinished", apps: ["Safari"] });
+
+      // Even if a look result reports unreadable in roots[] with unfinished: [], unenforced must refuse.
+      const unreadableRootsOnly: StorageLook = async () => ({
+        kind: "done",
+        storage: { names: [safari], denies: [safari, safariReal] },
+        unfinished: [],
+        roots: [{ name: safari, root: safariReal, status: "unreadable", detail: code, denies: [safari, safariReal] }],
+      });
+      await expect(
+        prepareProtectedStorage(home, {}, "darwin", unreadableRootsOnly, HOLDER_LAUNCHD, { sandboxEnforced: false }),
+      ).rejects.toMatchObject({ code: "protected-storage", why: "unfinished", apps: ["Safari"] });
+    }
+
+    // Real filesystem EACCES on lstatSync (unsearchable parent folder) and on non-darwin readdirSync refuses when unenforced.
+    if (process.getuid?.() !== 0) {
+      const linuxHome = join(root, "linux-home");
+      const cfg = join(linuxHome, ".config");
+      const slackDir = join(cfg, "Slack");
+      mkdirSync(slackDir, { recursive: true });
+      chmodSync(cfg, 0o000);
+      try {
+        const walked: ProtectedRootWalk[] = [];
+        const here = protectedStorageHere(linuxHome, {}, "linux", () => {}, undefined, () => {}, {
+          onRoot: entry => walked.push(entry),
+        });
+        expect(here.unfinished).toContain(join(linuxHome, ".config", "Slack"));
+        expect(walked.find(one => one.name === join(linuxHome, ".config", "Slack"))).toMatchObject({ status: "unreadable", detail: "EACCES" });
+        await expect(
+          prepareProtectedStorage(linuxHome, {}, "linux", undefined, HOLDER_LAUNCHD, { sandboxEnforced: false }),
+        ).rejects.toMatchObject({ code: "protected-storage", why: "unfinished", apps: expect.arrayContaining(["Slack"]) });
+      } finally {
+        chmodSync(cfg, 0o755);
+      }
+
+      chmodSync(slackDir, 0o000);
+      try {
+        await expect(
+          prepareProtectedStorage(linuxHome, {}, "linux", undefined, HOLDER_LAUNCHD, { sandboxEnforced: false }),
+        ).rejects.toMatchObject({ code: "protected-storage", why: "unfinished", apps: ["Slack"] });
+      } finally {
+        chmodSync(slackDir, 0o755);
+      }
+    }
+  });
+
+  test("entry-limit and depth-limit stops count as incomplete: refuse when unenforced, whole-root deny and report 'bounded' when enforced", async () => {
+    const fakeDirent = (name: string, dir: boolean) => ({
+      name,
+      isSymbolicLink: () => false,
+      isDirectory: () => dir,
+    }) as import("node:fs").Dirent;
+
+    // 1. Entry limit (> 5,000 entries in one root).
+    const hugeList = (path: string) => {
+      if (path === safariReal) return Array.from({ length: 5_001 }, (_, i) => fakeDirent(`f-${i}`, false));
+      return readdirSync(path, { withFileTypes: true });
+    };
+    const hugeLook: StorageLook = async request => {
+      const roots: ProtectedRootWalk[] = [];
+      const here = protectedStorageHere(request.home, request.env, request.platform, () => {}, hugeList, () => {}, {
+        onRoot: entry => roots.push(entry),
+      });
+      return { kind: "done", storage: { names: here.names, denies: here.denies }, unfinished: here.unfinished, roots };
+    };
+    const entryWalked: ProtectedRootWalk[] = [];
+    const entryHere = protectedStorageHere(home, {}, "darwin", () => {}, hugeList, () => {}, {
+      onRoot: entry => entryWalked.push(entry),
+    });
+    expect(entryHere.unfinished).toContain(safariReal);
+    expect(entryWalked.find(one => one.root === safariReal)).toMatchObject({ status: "bounded", detail: "entry limit: 5,000" });
+
+    // Unenforced -> refuses.
+    await expect(
+      prepareProtectedStorage(home, {}, "darwin", hugeLook, HOLDER_LAUNCHD, { sandboxEnforced: false }),
+    ).rejects.toMatchObject({ code: "protected-storage", why: "unfinished", apps: ["Safari"] });
+
+    // Enforced -> whole-root denied and diagnostics say "bounded", not "walked".
+    const dbEntry = join(root, "state-bounded-entry", "orders.db");
+    mkdirSync(join(root, "state-bounded-entry"), { recursive: true });
+    const enforcedEntry = await prepareProtectedStorage(home, {}, "darwin", hugeLook, HOLDER_LAUNCHD, {
+      sandboxEnforced: true,
+      databaseFile: dbEntry,
+      now: () => new Date("2026-12-10T10:00:00Z"),
+    });
+    expect(enforcedEntry.denies).toContain(safari);
+    expect(enforcedEntry.denies).toContain(safariReal);
+    expect(enforcedEntry.denies).toContain(chromeOutward);
+    const savedEntry = readProtectedStorageState(dbEntry);
+    expect(savedEntry?.denyingWholeRoots).toBe(true);
+    expect(savedEntry?.wholeRootApps).toContain("Safari");
+    expect(savedEntry?.roots.find(one => one.root === safariReal)).toMatchObject({
+      app: "Safari",
+      status: "bounded",
+      wholeRootDenied: true,
+      detail: "entry limit: 5,000",
+    });
+
+    // 2. Depth limit (directory at depth 4 inside Safari root).
+    mkdirSync(join(safariReal, "d1", "d2", "d3", "d4"), { recursive: true });
+    const depthLook: StorageLook = async request => {
+      const roots: ProtectedRootWalk[] = [];
+      const here = protectedStorageHere(request.home, request.env, request.platform, () => {}, undefined, () => {}, {
+        onRoot: entry => roots.push(entry),
+      });
+      return { kind: "done", storage: { names: here.names, denies: here.denies }, unfinished: here.unfinished, roots };
+    };
+    const depthWalked: ProtectedRootWalk[] = [];
+    const depthHere = protectedStorageHere(home, {}, "darwin", () => {}, undefined, () => {}, {
+      onRoot: entry => depthWalked.push(entry),
+    });
+    expect(depthHere.unfinished).toContain(safariReal);
+    expect(depthWalked.find(one => one.root === safariReal)).toMatchObject({ status: "bounded", detail: "depth limit: 4" });
+
+    // Unenforced -> refuses.
+    await expect(
+      prepareProtectedStorage(home, {}, "darwin", depthLook, HOLDER_LAUNCHD, { sandboxEnforced: false }),
+    ).rejects.toMatchObject({ code: "protected-storage", why: "unfinished", apps: ["Safari"] });
+
+    // Enforced -> whole-root denied and diagnostics say "bounded", not "walked".
+    const dbDepth = join(root, "state-bounded-depth", "orders.db");
+    mkdirSync(join(root, "state-bounded-depth"), { recursive: true });
+    const enforcedDepth = await prepareProtectedStorage(home, {}, "darwin", depthLook, HOLDER_LAUNCHD, {
+      sandboxEnforced: true,
+      databaseFile: dbDepth,
+      now: () => new Date("2026-12-10T10:05:00Z"),
+    });
+    expect(enforcedDepth.denies).toContain(safari);
+    expect(enforcedDepth.denies).toContain(safariReal);
+    expect(enforcedDepth.denies).toContain(chromeOutward);
+    const savedDepth = readProtectedStorageState(dbDepth);
+    expect(savedDepth?.denyingWholeRoots).toBe(true);
+    expect(savedDepth?.wholeRootApps).toContain("Safari");
+    expect(savedDepth?.roots.find(one => one.root === safariReal)).toMatchObject({
+      app: "Safari",
+      status: "bounded",
+      wholeRootDenied: true,
+      detail: "depth limit: 4",
+    });
   });
 
   test("whole-root notice words name the holder and Full Disk Access without claiming macOS is asking", () => {

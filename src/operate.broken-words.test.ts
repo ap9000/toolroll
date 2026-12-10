@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { BROKEN_LOG_WINDOW_MS, BrokenLogLimiter, brokenWords } from "./operate.js";
+import { BROKEN_LOG_WINDOW_MS, BrokenLogLimiter, brokenCause, brokenWords } from "./operate.js";
 
 describe("brokenWords", () => {
   test("names refused entries with their reason and detail instead of the generic fallback", () => {
@@ -89,5 +89,57 @@ describe("BrokenLogLimiter", () => {
     expect(limiter.record("watch: build — ", "t-1 refused (protected-storage)", t0 + BROKEN_LOG_WINDOW_MS + 10_000)).toBeNull();
     expect(limiter.flush()).toEqual(["watch: build — t-1 refused (protected-storage) (+2 more in last 5 min)"]);
     expect(limiter.flush()).toEqual([]);
+  });
+
+  test("keys on a hash of the complete failure data so changes past the 3-entry or 160-char display cap are never suppressed", () => {
+    const limiter = new BrokenLogLimiter(BROKEN_LOG_WINDOW_MS);
+    const t0 = 2_000_000;
+
+    // 1. Changing only the 4th refused entry yields identical shortened text ("...; and 1 more") but a different key.
+    const fourOld = brokenCause([
+      JSON.stringify({
+        dispatched: [1, 2, 3, 4].map(i => ({ id: `task-${i}`, outcome: "refused", reason: "old-cause" })),
+      }),
+    ]);
+    const fourNew = brokenCause([
+      JSON.stringify({
+        dispatched: [1, 2, 3, 4].map(i => ({ id: `task-${i}`, outcome: "refused", reason: i === 4 ? "new-cause" : "old-cause" })),
+      }),
+    ]);
+    expect(fourOld.text).toBe(fourNew.text);
+    expect(fourOld.key).not.toBe(fourNew.key);
+    expect(limiter.record("watch: build — ", fourOld.text, t0, fourOld.key)).toBe(`watch: build — ${fourOld.text}`);
+    // Exact repeat IS suppressed.
+    expect(limiter.record("watch: build — ", fourOld.text, t0 + 1_000, fourOld.key)).toBeNull();
+    // Changed 4th entry is NOT suppressed even within the 5-minute window.
+    expect(limiter.record("watch: build — ", fourNew.text, t0 + 2_000, fourNew.key)).toBe(`watch: build — ${fourNew.text}`);
+
+    // 2. Changing only detail text beyond the 160-char display cap produces a distinct key and is not suppressed.
+    const prefix170 = "x".repeat(170);
+    const detailA = brokenCause([
+      JSON.stringify({ dispatched: [{ id: "t-long", outcome: "refused", reason: "fence", detail: `${prefix170} cause-A` }] }),
+    ]);
+    const detailB = brokenCause([
+      JSON.stringify({ dispatched: [{ id: "t-long", outcome: "refused", reason: "fence", detail: `${prefix170} cause-B` }] }),
+    ]);
+    expect(detailA.text).toBe(detailB.text);
+    expect(detailA.key).not.toBe(detailB.key);
+    expect(limiter.record("watch: build — ", detailA.text, t0 + 3_000, detailA.key)).toBe(`watch: build — ${detailA.text}`);
+    expect(limiter.record("watch: build — ", detailB.text, t0 + 4_000, detailB.key)).toBe(`watch: build — ${detailB.text}`);
+
+    // 3. Top-level message/error and unparseable output also hash full text before truncation.
+    const msgA = brokenCause([JSON.stringify({ reason: "err", message: `${prefix170} one` })]);
+    const msgB = brokenCause([JSON.stringify({ reason: "err", message: `${prefix170} two` })]);
+    expect(msgA.text).toBe(msgB.text);
+    expect(msgA.key).not.toBe(msgB.key);
+    const rawA = brokenCause([`${"y".repeat(220)} tail-1`]);
+    const rawB = brokenCause([`${"y".repeat(220)} tail-2`]);
+    expect(rawA.text).toBe(rawB.text);
+    expect(rawA.key).not.toBe(rawB.key);
+
+    // Flush prints the readable display text, never the raw hash key.
+    const flushed = limiter.flush();
+    expect(flushed).toEqual([`watch: build — ${fourOld.text} (+1 more in last 5 min)`]);
+    expect(flushed[0]).not.toContain(fourOld.key);
   });
 });

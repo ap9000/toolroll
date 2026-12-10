@@ -9,6 +9,101 @@ const SHA = /^[a-f0-9]{40}$/;
 const ALLOWED_EVENTS = new Set(["push", "pull_request"]);
 const EMPTY_COVERAGE = Object.freeze({ typecheck: false, build: false, units: false, macos: false });
 
+const LINUX_SHARDS = Array.from({ length: 12 }, (_, i) => i + 1);
+const MACOS_SHARDS = Array.from({ length: 5 }, (_, i) => i + 1);
+
+/**
+ * Explicit execution-evidence contract for CI substitution: each releasable part names the exact workflow jobs that
+ * must conclude `success` AND the exact step(s) inside each job that must conclude `success` (never `skipped`,
+ * `cancelled`, missing, or inferred from workflow text alone). An array step entry means any one of those exact steps
+ * must have succeeded (used for cache-verified vs freshly built host engine binaries).
+ */
+export const CI_PART_EVIDENCE = Object.freeze({
+  typecheck: Object.freeze([
+    Object.freeze({
+      job: "node 24 · shard 1/12",
+      steps: Object.freeze(["Tested commit", 'Run "$RUNNER_TEMP/candidate" run -- npm run typecheck']),
+    }),
+  ]),
+  build: Object.freeze({
+    darwin: Object.freeze([
+      Object.freeze({
+        job: "build · dist",
+        steps: Object.freeze([
+          "Tested commit",
+          'Run "$RUNNER_TEMP/candidate" run -- npm run build:dist',
+          "Collect symlink-free dist artifact on the trusted side",
+        ]),
+      }),
+      Object.freeze({
+        job: "engine · darwin-arm64",
+        steps: Object.freeze([
+          "Tested commit",
+          Object.freeze(["Verify cached host engine binary", "Build, sign and self-check host engine binary"]),
+        ]),
+      }),
+    ]),
+    linux: Object.freeze([
+      Object.freeze({
+        job: "build · dist",
+        steps: Object.freeze([
+          "Tested commit",
+          'Run "$RUNNER_TEMP/candidate" run -- npm run build:dist',
+          "Collect symlink-free dist artifact on the trusted side",
+        ]),
+      }),
+      Object.freeze({
+        job: "engine · linux-x64",
+        steps: Object.freeze([
+          "Tested commit",
+          Object.freeze(["Verify cached host engine binary", "Build and self-check host engine binary"]),
+        ]),
+      }),
+    ]),
+  }),
+  units: Object.freeze([
+    ...LINUX_SHARDS.map(shard => Object.freeze({
+      job: `node 24 · shard ${shard}/12`,
+      steps: Object.freeze([
+        "Tested commit",
+        `Run "$RUNNER_TEMP/candidate" run --env CI=true --env TOOLROLL_REQUIRE_NATIVE=linux --report "$RUNNER_TEMP/shard-report.json" -- npm run test:all -- --shard=${shard}/12`,
+      ]),
+    })),
+    Object.freeze({
+      job: "node 24 · ubuntu-latest",
+      steps: Object.freeze(["Tested commit", "Every shard passed", "Every shard ran the whole suite"]),
+    }),
+  ]),
+  macos: Object.freeze([
+    ...MACOS_SHARDS.map(shard => Object.freeze({
+      job: `node 24 · macos shard ${shard}/5`,
+      steps: Object.freeze([
+        "Tested commit",
+        `Run "$RUNNER_TEMP/candidate" run --env CI=true --env TOOLROLL_REQUIRE_NATIVE=darwin --env TOOLROLL_TEST_LANE="$LANE" --report "$RUNNER_TEMP/shard-report.json" -- npm run test:all -- --shard=${shard}/5`,
+      ]),
+    })),
+    Object.freeze({
+      job: "node 24 · macos-latest",
+      steps: Object.freeze(["Tested commit", "Every shard passed", "Every shard ran the whole lane"]),
+    }),
+  ]),
+  journeys: Object.freeze(
+    ["app", "flows", "roadmap"].map(script => Object.freeze({
+      job: `journeys · ${script} (scripted)`,
+      steps: Object.freeze(["Tested commit", "Scripted journeys, groups side by side"]),
+    })),
+  ),
+  upgrade: Object.freeze([
+    Object.freeze({
+      job: "upgrade path",
+      steps: Object.freeze([
+        "Tested commit",
+        'Run "$RUNNER_TEMP/candidate" run --env CI=true -- node scripts/upgrade-path.mjs',
+      ]),
+    }),
+  ]),
+});
+
 const workflowIs = (path, file) => {
   if (typeof path !== "string") return false;
   if (path === file) return true;
@@ -43,30 +138,59 @@ export function ciJobNames(workflow) {
   });
 }
 
-/** What parts of the release check a parsed `ci.yml` proves when every one of its jobs succeeds. */
-export function ciCoverage(workflow, platform = process.platform) {
-  const parsed = parse(workflow);
-  const jobs = parsed?.jobs;
-  if (!jobs || typeof jobs !== "object") return { ...EMPTY_COVERAGE };
-  const names = ciJobNames(workflow);
-  const steps = Object.values(jobs).flatMap(job => Array.isArray(job?.steps) ? job.steps : []);
-  const runsCmd = pattern => steps.some(step => typeof step?.run === "string" && pattern.test(step.run));
-  const typecheck = runsCmd(/\bnpm run typecheck\b/);
-  const hasHostEngine = platform === "darwin" ? names.includes("engine · darwin-arm64")
-    : platform === "linux" ? names.includes("engine · linux-x64")
-    : true;
-  const build = (names.includes("build · dist") && hasHostEngine) || runsCmd(/\bnpm run build\b/);
-  const macos = names.some(name => /\bmacos-latest\b/i.test(name));
-  return { typecheck, build, units: names.length > 0, macos };
+function stepSucceeded(steps, name) {
+  const matches = steps.filter(step => step && step.name === name);
+  return matches.length === 1 && matches[0].status === "completed" && matches[0].conclusion === "success";
 }
 
-export function ciSucceeded(sha, run, jobs, expected, workflowPath = ".github/workflows/ci.yml") {
-  return SHA.test(sha) && run?.head_sha === sha && workflowIs(run.path, workflowPath)
+/** Whether a single job's steps prove every required step actually executed and concluded `success` (never skipped). */
+function jobStepsExecuted(job, requiredSteps) {
+  if (!Array.isArray(job?.steps) || !Array.isArray(requiredSteps) || requiredSteps.length === 0) return false;
+  return requiredSteps.every(req => (Array.isArray(req)
+    ? req.some(name => stepSucceeded(job.steps, name))
+    : stepSucceeded(job.steps, req)));
+}
+
+/** Whether every required job for a part exists in the workflow, succeeded uniquely on the commit, and executed its required steps. */
+function partEvidenceSatisfied(requirements, expectedJobNames, jobs, { sha, runId } = {}) {
+  if (!Array.isArray(requirements) || requirements.length === 0 || !Array.isArray(expectedJobNames) || !Array.isArray(jobs)) return false;
+  const expectedSet = new Set(expectedJobNames);
+  return requirements.every(({ job: name, steps }) => {
+    if (!expectedSet.has(name)) return false;
+    const matched = jobs.filter(job => job && job.name === name
+      && (sha === undefined || job.head_sha === sha)
+      && (runId === undefined || job.run_id === undefined || job.run_id === runId)
+      && job.status === "completed" && job.conclusion === "success");
+    return matched.length === 1 && jobStepsExecuted(matched[0], steps);
+  });
+}
+
+/** What parts of the release check actual `ci.yml` job+step execution evidence proves. Missing/skipped/unknown always stays false. */
+export function ciCoverage(workflow, jobs, platform = process.platform, { sha, runId } = {}) {
+  if (!Array.isArray(jobs)) return { ...EMPTY_COVERAGE };
+  let expected;
+  try { expected = ciJobNames(workflow); } catch { return { ...EMPTY_COVERAGE }; }
+  const buildReqs = platform === "darwin" ? CI_PART_EVIDENCE.build.darwin
+    : platform === "linux" ? CI_PART_EVIDENCE.build.linux
+    : null;
+  return {
+    typecheck: partEvidenceSatisfied(CI_PART_EVIDENCE.typecheck, expected, jobs, { sha, runId }),
+    build: buildReqs !== null && partEvidenceSatisfied(buildReqs, expected, jobs, { sha, runId }),
+    units: partEvidenceSatisfied(CI_PART_EVIDENCE.units, expected, jobs, { sha, runId }),
+    macos: partEvidenceSatisfied(CI_PART_EVIDENCE.macos, expected, jobs, { sha, runId }),
+  };
+}
+
+export function ciSucceeded(sha, run, jobs, expected, workflowPath = ".github/workflows/ci.yml", requiredEvidence = null) {
+  const jobsOk = SHA.test(sha) && run?.head_sha === sha && workflowIs(run.path, workflowPath)
     && ALLOWED_EVENTS.has(run.event) && sameRepo(run) && run.status === "completed" && run.conclusion === "success"
-    && expected.length > 0 && new Set(expected).size === expected.length && jobs.length === expected.length
+    && expected.length > 0 && new Set(expected).size === expected.length && Array.isArray(jobs) && jobs.length === expected.length
     && expected.every(name => jobs.filter(job => job.name === name && job.head_sha === sha
       && (job.run_id === undefined || run.id === undefined || job.run_id === run.id)
       && job.status === "completed" && job.conclusion === "success").length === 1);
+  if (!jobsOk) return false;
+  if (requiredEvidence !== null) return partEvidenceSatisfied(requiredEvidence, expected, jobs, { sha, runId: run.id });
+  return true;
 }
 
 export function macUnitFiles(root = "src") {
@@ -100,7 +224,7 @@ export function codexAvailable(exec = execFileSync, env = process.env) {
   }
 }
 
-function checkWorkflowOnSha({ sha, workflowFile, workflowPath, exec, workflowText }) {
+function checkWorkflowOnSha({ sha, workflowFile, workflowPath, exec, workflowText, requiredEvidence = null }) {
   const expected = ciJobNames(workflowText);
   const api = path => JSON.parse(exec("gh", ["api", "--paginate", "--slurp", path], {
     encoding: "utf8", timeout: 15_000, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
@@ -116,7 +240,10 @@ function checkWorkflowOnSha({ sha, workflowFile, workflowPath, exec, workflowTex
   if (!ciSucceeded(sha, run, jobs, expected, workflowPath)) {
     throw Error(`not every ${workflowFile} job passed on the candidate`);
   }
-  return { passed: true, runId: run.id, why: `${workflowFile} run ${run.id} passed every job on ${sha}` };
+  if (requiredEvidence !== null && !partEvidenceSatisfied(requiredEvidence, expected, jobs, { sha, runId: run.id })) {
+    throw Error(`${workflowFile} run ${run.id} lacks required execution steps on ${sha}`);
+  }
+  return { passed: true, runId: run.id, jobs, why: `${workflowFile} run ${run.id} passed every job on ${sha}` };
 }
 
 /**
@@ -129,16 +256,21 @@ export function passedCandidateCI({ full = false, git, exec = execFileSync, work
     if (!SHA.test(sha ?? "") || git("status", "--porcelain", "--untracked-files=normal") !== "") throw Error("candidate is not a clean commit");
     const workflowText = workflow();
     const res = checkWorkflowOnSha({ sha, workflowFile: "ci.yml", workflowPath: ".github/workflows/ci.yml", exec, workflowText });
-    return { ...res, covers: ciCoverage(workflowText, platform) };
+    const covers = ciCoverage(workflowText, res.jobs, platform, { sha, runId: res.runId });
+    if (!Object.values(covers).some(Boolean)) {
+      throw Error(`ci.yml run ${res.runId} lacks required execution steps on ${sha}`);
+    }
+    return { passed: true, runId: res.runId, why: res.why, covers };
   } catch (error) {
     return { passed: false, why: `CI unknown or incomplete: ${error.message}`, covers: { ...EMPTY_COVERAGE } };
   }
 }
 
 /**
- * Verify exact-commit green CI across `ci.yml` (typecheck, build, Linux + macOS units), `journeys.yml` (scripted flows
- * and app journeys), and `upgrade-path.yml` (default upgrade sample, never `--full` and never skipped). Every workflow
- * fails closed independently: anything missing, skipped, red, dirty, or unreadable runs locally.
+ * Verify exact-commit green CI across `ci.yml` (typecheck, build, Linux + macOS units), `journeys.yml` (scripted flows,
+ * app, and roadmap journeys), and `upgrade-path.yml` (default upgrade sample, never `--full` and never skipped). Every
+ * workflow and part fails closed independently on actual job+step execution evidence: anything unknown, missing,
+ * skipped, cancelled, red, dirty, or unreadable runs locally.
  *
  * @param {{ full?: boolean, git: (...args: string[]) => string, exec?: (file: string, args: string[], options?: object) => string | Buffer, workflows?: { ci?: () => string, journeys?: () => string, upgrade?: () => string }, want?: { ci?: boolean, journeys?: boolean, upgrade?: boolean }, platform?: NodeJS.Platform }} options
  */
@@ -172,7 +304,11 @@ export function passedCandidateProofs({
     try {
       const workflowText = readCi();
       const res = checkWorkflowOnSha({ sha, workflowFile: "ci.yml", workflowPath: ".github/workflows/ci.yml", exec, workflowText });
-      ci = { ...res, covers: ciCoverage(workflowText, platform) };
+      const covers = ciCoverage(workflowText, res.jobs, platform, { sha, runId: res.runId });
+      if (!Object.values(covers).some(Boolean)) {
+        throw Error(`ci.yml run ${res.runId} lacks required execution steps on ${sha}`);
+      }
+      ci = { passed: true, runId: res.runId, why: res.why, covers };
     } catch (error) {
       ci = { passed: false, why: `CI unknown or incomplete: ${error.message}`, covers: { ...EMPTY_COVERAGE } };
     }
@@ -182,7 +318,15 @@ export function passedCandidateProofs({
   if (want.journeys) {
     try {
       const workflowText = readJourneys();
-      journeys = checkWorkflowOnSha({ sha, workflowFile: "journeys.yml", workflowPath: ".github/workflows/journeys.yml", exec, workflowText });
+      const res = checkWorkflowOnSha({
+        sha,
+        workflowFile: "journeys.yml",
+        workflowPath: ".github/workflows/journeys.yml",
+        exec,
+        workflowText,
+        requiredEvidence: CI_PART_EVIDENCE.journeys,
+      });
+      journeys = { passed: true, runId: res.runId, why: res.why };
     } catch (error) {
       journeys = no(`Journeys CI unknown or incomplete: ${error.message}`);
     }
@@ -192,7 +336,15 @@ export function passedCandidateProofs({
   if (want.upgrade) {
     try {
       const workflowText = readUpgrade();
-      upgrade = checkWorkflowOnSha({ sha, workflowFile: "upgrade-path.yml", workflowPath: ".github/workflows/upgrade-path.yml", exec, workflowText });
+      const res = checkWorkflowOnSha({
+        sha,
+        workflowFile: "upgrade-path.yml",
+        workflowPath: ".github/workflows/upgrade-path.yml",
+        exec,
+        workflowText,
+        requiredEvidence: CI_PART_EVIDENCE.upgrade,
+      });
+      upgrade = { passed: true, runId: res.runId, why: res.why };
     } catch (error) {
       upgrade = no(`Upgrade-path CI unknown or incomplete: ${error.message}`);
     }

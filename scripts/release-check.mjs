@@ -700,14 +700,16 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
       upgrade: { passed: false, why: noReuseWhy },
     };
   const ci = proofs.ci;
+  let unitsReuse = canReuseCI && ci.passed && ci.covers.units;
+  let unitsReuseWhy = unitsReuse ? ci.why : (ci.passed ? "CI units execution evidence missing or incomplete" : ci.why);
   let localUnits = [];
   let localUnitsWhy = "";
-  if (plan.checks && ci.passed) {
+  if (plan.checks && unitsReuse) {
     if (ci.covers.macos) {
       if (codexAvailable()) {
         try { localUnits = codexUnitFiles(); }
-        catch { ci.passed = false; ci.why = "Codex test selection unreadable; running all units"; }
-        if (ci.passed) localUnitsWhy = localUnits.length > 0
+        catch { unitsReuse = false; unitsReuseWhy = "Codex test selection unreadable; running all units"; }
+        if (unitsReuse) localUnitsWhy = localUnits.length > 0
           ? `${localUnits.length} Codex-sandbox files run locally (CI runners have no codex)`
           : "0 local unit files (CI ran Linux and macOS suites)";
       } else {
@@ -715,8 +717,8 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
       }
     } else if (process.platform === "darwin") {
       try { localUnits = macUnitFiles(); if (localUnits.length === 0) throw Error("no macOS tests found"); }
-      catch { ci.passed = false; ci.why = "macOS test selection unreadable; running all units"; }
-      if (ci.passed) localUnitsWhy = `${localUnits.length} macOS files run locally`;
+      catch { unitsReuse = false; unitsReuseWhy = "macOS test selection unreadable; running all units"; }
+      if (unitsReuse) localUnitsWhy = `${localUnits.length} macOS files run locally`;
     } else {
       localUnitsWhy = "0 local unit files";
     }
@@ -728,8 +730,8 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   // The unit suite through Vitest itself, so its main process can hold the pipe (npm hands a script no fd 3). A checkout
   // without Vitest or the reporter (another project's) runs its own `test:all`, which reports nothing.
   const direct = existsSync(join("node_modules", "vitest", "vitest.mjs")) && existsSync(join("test", "release-reporter.ts"));
-  const unitFiles = targeted === null ? localUnits : targeted.parts.includes("unit") ? [] : [...new Set([...targeted.units, ...targeted.sanity])];
-  const unitsRun = targeted === null ? plan.checks && (!ci.passed || localUnits.length > 0) : targeted.parts.includes("unit") || unitFiles.length > 0;
+  const unitFiles = targeted === null ? (unitsReuse ? localUnits : []) : targeted.parts.includes("unit") ? [] : [...new Set([...targeted.units, ...targeted.sanity])];
+  const unitsRun = targeted === null ? plan.checks && (!unitsReuse || localUnits.length > 0) : targeted.parts.includes("unit") || unitFiles.length > 0;
   const typecheckCovered = canReuseCI && ci.passed && ci.covers.typecheck;
   const typecheckRunsLocally = !typecheckCovered;
   // Any remaining local part (real-model journeys, local Codex/fallback units, or local upgrade/scripted journeys)
@@ -738,7 +740,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   const buildCovered = canReuseCI && !needsLocalBuild && ci.passed && ci.covers.build;
   const buildRunsLocally = !buildCovered;
 
-  console.log(`Units: ${plan.checks ? (ci.passed ? `reuse CI; ${localUnitsWhy}` : "local") : "not selected"} (${plan.checks ? ci.why : "no unit suite selected"}).`);
+  console.log(`Units: ${plan.checks ? (unitsReuse ? `reuse CI; ${localUnitsWhy}` : "local") : "not selected"} (${plan.checks ? unitsReuseWhy : "no unit suite selected"}).`);
   if (scriptedSelected) console.log(`Scripted journeys: ${journeysCovered ? `reuse CI (${proofs.journeys.why})` : `local (${proofs.journeys.why})`}.`);
   if (localJourneyRuns.some(one => one.kind === "real")) console.log("Real-model journeys: local (CI has no real-model credentials).");
   if (upgradeSelected) console.log(`Upgrade path: ${upgradeCovered ? `reuse CI (${proofs.upgrade.why})` : `local (${proofs.upgrade.why})`}.`);
@@ -808,7 +810,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   if (parts.failure()) console.log(`failed: ${parts.failure()}`);
   if (typecheckCovered) console.log(`typecheck reused: ${ci.why}`);
   if (buildCovered) console.log(`build reused: ${ci.why} (no local parts need a build)`);
-  if (plan.checks && ci.passed) console.log(`unit suite reused: ${ci.why}; ${localUnitsWhy}`);
+  if (plan.checks && unitsReuse) console.log(`unit suite reused: ${ci.why}; ${localUnitsWhy}`);
   if (journeysCovered) console.log(`scripted journeys reused: ${proofs.journeys.why}`);
   if (upgradeCovered) console.log(`upgrade path reused: ${proofs.upgrade.why}`);
   if (!upgradeSelected) console.log(targeted === null ? "upgrade path not run: no store, migration or schema changes" : "upgrade path not run: the targeted plan names none");
@@ -837,7 +839,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
     const selected = new Set([
       ...(typecheckRunsLocally ? ["typecheck"] : []),
       ...(buildRunsLocally ? ["build"] : []),
-      ...(unitsRun || (plan.checks && ci.passed) ? ["unit"] : []),
+      ...(unitsRun || (plan.checks && unitsReuse) ? ["unit"] : []),
       ...localJourneyRuns.map(one => one.label),
       ...(upgradeRunsLocally ? ["upgrade"] : []),
     ]);
@@ -850,7 +852,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
     });
     const ranJourneys = localJourneyRuns.filter(one => byLabel.has(one.label) && !byLabel.get(one.label).cancelled);
     const report = buildReport({ handshake, exitCode, parts: reportParts,
-      unitLines: byLabel.has("unit") && direct ? unitLines : null, reusedFromCI: plan.checks && ci.passed,
+      unitLines: byLabel.has("unit") && direct ? unitLines : null, reusedFromCI: plan.checks && unitsReuse,
       journeyRuns: ranJourneys.map(one => ({ script: one.script, kind: one.kind, lines: journeyLines.get(one.label) })),
       upgradeLines: byLabel.has("upgrade") ? upgradeLines : null });
     // The advisory learning line goes first, on its own (docs/plans/learning-loops.md): the report never reads it.

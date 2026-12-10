@@ -27,7 +27,7 @@ import { GIT_FLOOR_WORDS, installedGitFloorProblem } from "./git-floor.js";
 import { run as runCommand } from "./exec.js";
 import { OWN_KEY_ENV } from "./keys.js";
 import { processIdentityProblem } from "./process-identity.js";
-import { readProtectedStorageState, storageAccessHolder, storageWholeRootWords, type ProtectedStorageState } from "./protected-storage.js";
+import { readProtectedStorageState, storageAccessHolder, storageBoundedWords, storageWholeRootWords, type ProtectedStorageState } from "./protected-storage.js";
 import { ALL_CREDENTIAL_ENV, PROVIDER_IDS } from "./provider.js";
 import { SANDBOX_RUNTIME, sandboxAdviceLines, sandboxRuntimeDiagnosis, sandboxRuntimeWords, UNCONFINED_OPT_IN } from "./sandbox-runtime.js";
 
@@ -460,9 +460,12 @@ export function doctorLines(report: DoctorReport): string[] {
     if (ps.checkedAt === null) {
       lines.push("", `Protected storage: no walk recorded yet (holder: ${ps.holder}; whole-root deny: no).`);
     } else {
+      const hasBounded = ps.roots.some(one => one.status === "bounded");
       const header = ps.denyingWholeRoots
         ? `Protected storage: denying whole roots for ${ps.wholeRootApps.length === 0 ? "some apps" : ps.wholeRootApps.join(", ")} (holder: ${ps.holder}; last walk: ${ps.checkedAt}).`
-        : `Protected storage: all checked roots walked; not denying whole roots (holder: ${ps.holder}; last walk: ${ps.checkedAt}).`;
+        : hasBounded
+          ? `Protected storage: some checked roots bounded; not denying whole roots (holder: ${ps.holder}; last walk: ${ps.checkedAt}).`
+          : `Protected storage: all checked roots walked; not denying whole roots (holder: ${ps.holder}; last walk: ${ps.checkedAt}).`;
       lines.push("", header);
       for (const one of ps.roots) {
         const detail = one.detail === undefined || one.detail === "" ? "" : ` (${one.detail})`;
@@ -515,6 +518,11 @@ export async function runDoctorCommand(argv: readonly string[], write: (line: st
   const dbFile = deps.databaseFile ?? (await import("./store.js")).databasePath(deps.env ?? process.env, deps.home ?? homedir());
   const savedStorage = deps.protectedStorage !== undefined ? deps.protectedStorage : readProtectedStorageState(dbFile);
   const holder = savedStorage?.holder ?? storageAccessHolder(deps.env ?? process.env);
+  const accessApps = savedStorage === null
+    ? []
+    : [...new Set(savedStorage.roots.filter(one => one.wholeRootDenied && one.status !== "bounded").map(one => one.app))].sort();
+  const hasAccessBlocked = savedStorage !== null && savedStorage.denyingWholeRoots
+    && (accessApps.length > 0 || !savedStorage.roots.some(one => one.status === "bounded"));
   report.protectedStorage = savedStorage === null
     ? { holder, checkedAt: null, denyingWholeRoots: false, wholeRootApps: [], roots: [], note: null }
     : {
@@ -523,7 +531,11 @@ export async function runDoctorCommand(argv: readonly string[], write: (line: st
         denyingWholeRoots: savedStorage.denyingWholeRoots,
         wholeRootApps: savedStorage.wholeRootApps,
         roots: savedStorage.roots,
-        note: savedStorage.denyingWholeRoots ? storageWholeRootWords(savedStorage.wholeRootApps, savedStorage.holder) : null,
+        note: !savedStorage.denyingWholeRoots
+          ? null
+          : hasAccessBlocked
+            ? storageWholeRootWords(accessApps.length > 0 ? accessApps : savedStorage.wholeRootApps, savedStorage.holder)
+            : storageBoundedWords(savedStorage.wholeRootApps),
       };
   report.firstRunAgents = await (deps.detectFirstRun ?? (() => detectFirstRunAgents({
     env: deps.env ?? process.env,

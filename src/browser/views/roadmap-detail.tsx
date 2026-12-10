@@ -855,9 +855,21 @@ export function RoadmapItemView({ view, csrf }: { view: BrowserRoadmapItemView; 
           if (detail.canEdit) {
             setOverlay({ kind: "quick-action", action: action as RoadmapQuickActionKind, item: quickTarget(), trigger: null });
           }
-          return;
-        default:
-          return;
+          break;
+        case "create":
+        case "escape":
+        case "filter":
+        case "filter-clear-all":
+        case "filter-clear-last":
+        case "move-down":
+        case "move-up":
+        case "open":
+        case "peek":
+        case "search":
+        case "select":
+        case "submit":
+        case "toggle-layout":
+          break;
       }
     };
     window.addEventListener(ROADMAP_KEY_EVENT, onKey);

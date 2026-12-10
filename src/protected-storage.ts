@@ -176,7 +176,7 @@ export type ProtectedStorage = { names: string[]; denies: string[] };
 export type ProtectedRootWalk = {
   name: string;
   root: string;
-  status: "walked" | "absent" | "unreadable" | "unfinished" | "skipped";
+  status: "walked" | "bounded" | "absent" | "unreadable" | "unfinished" | "skipped";
   denies: string[];
   detail?: string;
 };
@@ -213,6 +213,7 @@ export function protectedStorageHere(home: string = homedir(), env: Readonly<Rec
     try { lstatSync(name); } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code ?? "";
       if (code === "EPERM" || code === "EACCES") {
+        if (!unfinished.includes(name)) unfinished.push(name);
         options?.onRoot?.({ name, root: name, status: "unreadable", denies: [...rootDenies].sort(), detail: code });
       } else if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "") {
         if (!unfinished.includes(name)) unfinished.push(name);
@@ -229,10 +230,16 @@ export function protectedStorageHere(home: string = homedir(), env: Readonly<Rec
       continue;
     }
     at(root);
-    const walked: { complete: boolean; unreadable: boolean; detail?: string } = { complete: true, unreadable: false };
+    const walked: OutwardWalkState = { complete: true, errored: false, unreadable: false, unreadableRoot: false, bounded: false };
     for (const target of outwardLinks(name, root, base, say, list, walked)) addRoot(target);
-    if (!walked.complete && !unfinished.includes(root)) unfinished.push(root);
-    const status = !walked.complete ? "unfinished" : walked.unreadable ? "unreadable" : "walked";
+    if ((!walked.complete || walked.unreadableRoot) && !unfinished.includes(root)) unfinished.push(root);
+    const status: ProtectedRootWalk["status"] = walked.errored
+      ? "unfinished"
+      : walked.unreadable
+        ? "unreadable"
+        : walked.bounded
+          ? "bounded"
+          : "walked";
     options?.onRoot?.({
       name,
       root,
@@ -250,8 +257,17 @@ export function protectedStorageDenies(home: string = homedir(), env: Readonly<R
   return protectedStorageHere(home, env, platform, say, list).denies;
 }
 
+type OutwardWalkState = {
+  complete: boolean;
+  errored: boolean;
+  unreadable: boolean;
+  unreadableRoot: boolean;
+  bounded: boolean;
+  detail?: string;
+};
+
 /** Where the links inside a present root lead, when outside it: a walk that never follows a link, bounded. */
-function outwardLinks(name: string, root: string, home: string, say: (line: string) => void, list: (path: string) => import("node:fs").Dirent[], walked?: { complete: boolean; unreadable?: boolean; detail?: string }): string[] {
+function outwardLinks(name: string, root: string, home: string, say: (line: string) => void, list: (path: string) => import("node:fs").Dirent[], walked?: OutwardWalkState): string[] {
   const found: string[] = [];
   let seen = 0;
   const queue: { path: string; depth: number }[] = [{ path: root, depth: 0 }];
@@ -263,9 +279,11 @@ function outwardLinks(name: string, root: string, home: string, say: (line: stri
       if (walked !== undefined) {
         if (code === "EPERM" || code === "EACCES") {
           walked.unreadable = true;
+          if (depth === 0) walked.unreadableRoot = true;
           walked.detail ??= code;
         } else if (!ANSWERED.has(code)) {
           walked.complete = false;
+          walked.errored = true;
           walked.detail ??= code || "error";
         }
       }
@@ -274,18 +292,44 @@ function outwardLinks(name: string, root: string, home: string, say: (line: stri
     for (const entry of entries) {
       if (++seen > PROTECTED_WALK.entries) {
         if (!unwalkedSaid.has(root)) { unwalkedSaid.add(root); say(`toolroll: fence: ${name} holds more than ${PROTECTED_WALK.entries.toLocaleString("en-US")} entries; links past that weren't checked (not fully walked)`); }
+        if (walked !== undefined) {
+          walked.complete = false;
+          walked.bounded = true;
+          walked.detail ??= `entry limit: ${PROTECTED_WALK.entries.toLocaleString("en-US")}`;
+        }
         return found;
       }
       const child = join(path, entry.name);
       if (entry.isSymbolicLink()) {
         let spelled: string;
-        try { spelled = resolve(dirname(child), readlinkSync(child)); } catch { continue; }
+        try { spelled = resolve(dirname(child), readlinkSync(child)); } catch (error) {
+          const code = (error as NodeJS.ErrnoException)?.code ?? "";
+          if (walked !== undefined) {
+            if (code === "EPERM" || code === "EACCES") {
+              walked.unreadable = true;
+              walked.detail ??= code;
+            } else if (!ANSWERED.has(code) && code !== "") {
+              walked.complete = false;
+              walked.errored = true;
+              walked.detail ??= code;
+            }
+          }
+          continue;
+        }
         if (systemMirror(child, root, spelled, home)) continue;
         const target = real(spelled);
         if (target === root || within(target, root)) continue;
         found.push(target);
         if (spelled !== target) found.push(spelled);
-      } else if (entry.isDirectory() && depth + 1 < PROTECTED_WALK.depth) queue.push({ path: child, depth: depth + 1 });
+      } else if (entry.isDirectory()) {
+        if (depth + 1 < PROTECTED_WALK.depth) {
+          queue.push({ path: child, depth: depth + 1 });
+        } else if (walked !== undefined) {
+          walked.complete = false;
+          walked.bounded = true;
+          walked.detail ??= `depth limit: ${PROTECTED_WALK.depth}`;
+        }
+      }
     }
   }
   return found;
@@ -345,7 +389,7 @@ export type StorageLookResult =
   | { kind: "failed"; detail: string; completed?: ProtectedRootWalk[] };
 export type StorageLook = (request: StorageLookRequest) => Promise<StorageLookResult>;
 
-type ProtectedRootStatus = "walked" | "absent" | "unreadable" | "unfinished" | "timed-out" | "failed";
+type ProtectedRootStatus = "walked" | "bounded" | "absent" | "unreadable" | "unfinished" | "timed-out" | "failed";
 export type ProtectedRootState = {
   app: string;
   name: string;
@@ -461,6 +505,12 @@ export function storageWholeRootWords(apps: readonly string[], holder: string): 
     + `If you want finer-grained link checks instead of whole-root deny, turn on Full Disk Access for ${holder} in System Settings → Privacy & Security → Full Disk Access.`;
 }
 
+/** Plain explanation when whole-root denies are solely due to traversal limits (depth or entry cap). */
+export function storageBoundedWords(apps: readonly string[]): string {
+  const named = apps.length === 0 ? "other apps'" : apps.length === 1 ? `${apps[0]!}'s` : `${apps.slice(0, -1).join(", ")} and ${apps.at(-1)!}'s`;
+  return `Builds are still running, with ${named} whole data folders denied in the sandbox because the walk reached Toolroll's traversal limit.`;
+}
+
 const WHOLE_ROOT_NOTICE_PREFIX = "protected-storage-whole-root:";
 function wholeRootDedupeKey(holder: string): string {
   return `${WHOLE_ROOT_NOTICE_PREFIX}${createHash("sha256").update(holder).digest("hex").slice(0, 16)}`;
@@ -502,7 +552,7 @@ function writeProtectedStorageState(databaseFile: string | null | undefined, sta
   }
 }
 
-const VALID_ROOT_STATUS: ReadonlySet<string> = new Set(["walked", "absent", "unreadable", "unfinished", "timed-out", "failed"]);
+const VALID_ROOT_STATUS: ReadonlySet<string> = new Set(["walked", "bounded", "absent", "unreadable", "unfinished", "timed-out", "failed"]);
 
 /** Read the persisted diagnostic protected-storage state for `toolroll doctor`. Never throws; returns null if missing or malformed. */
 export function readProtectedStorageState(databaseFile: string | null | undefined): ProtectedStorageState | null {
@@ -632,8 +682,11 @@ export async function prepareProtectedStorage(home: string = homedir(), env: Rea
     let answer: StorageLookResult;
     if (platform !== "darwin") {
       // No privacy prompt can hold a listing here: the check runs as it is.
-      const here = protectedStorageHere(base, env, platform, line => process.stderr.write(`${line}\n`));
-      answer = { kind: "done", storage: { names: here.names, denies: here.denies }, unfinished: here.unfinished };
+      const roots: ProtectedRootWalk[] = [];
+      const here = protectedStorageHere(base, env, platform, line => process.stderr.write(`${line}\n`), undefined, () => {}, {
+        onRoot: entry => roots.push(entry),
+      });
+      answer = { kind: "done", storage: { names: here.names, denies: here.denies }, unfinished: here.unfinished, roots };
     } else {
       const key = JSON.stringify(request);
       let pending = inFlight.get(key);
@@ -648,8 +701,14 @@ export async function prepareProtectedStorage(home: string = homedir(), env: Rea
       throw new ProtectedStorageRefusal(apps, "timed-out", storageRefusalWords(apps, "timed-out", holder));
     }
     if (answer.kind === "failed") throw new ProtectedStorageRefusal([], "failed", storageRefusalWords([], "failed", holder));
-    if (answer.unfinished.length > 0) {
-      const apps = appsOf(answer.unfinished, base);
+    const incomplete = new Set<string>(answer.unfinished);
+    for (const entry of answer.roots ?? []) {
+      if (entry.status === "unreadable" || entry.status === "unfinished" || entry.status === "bounded" || entry.status === "skipped") {
+        incomplete.add(entry.root);
+      }
+    }
+    if (incomplete.size > 0) {
+      const apps = appsOf([...incomplete], base);
       throw new ProtectedStorageRefusal(apps, "unfinished", storageRefusalWords(apps, "unfinished", holder));
     }
     return answer.storage;
@@ -667,6 +726,8 @@ export async function prepareProtectedStorage(home: string = homedir(), env: Rea
     const sortedRoots = [...rootRecords].sort((a, b) => a.app.localeCompare(b.app) || a.root.localeCompare(b.root));
     const denyingWholeRoots = wholeWalkEntry !== null || sortedRoots.some(one => one.wholeRootDenied);
     const wholeRootApps = [...new Set(sortedRoots.filter(one => one.wholeRootDenied).map(one => one.app))].sort();
+    const accessDeniedApps = [...new Set(sortedRoots.filter(one => one.wholeRootDenied && one.status !== "bounded").map(one => one.app))].sort();
+    const accessBlocked = wholeWalkEntry !== null || sortedRoots.some(one => one.wholeRootDenied && one.status !== "bounded");
     const state: ProtectedStorageState = {
       version: 1,
       checkedAt: now.toISOString(),
@@ -679,8 +740,8 @@ export async function prepareProtectedStorage(home: string = homedir(), env: Rea
     };
     writeProtectedStorageState(options?.databaseFile, state);
     const dedupeKey = wholeRootDedupeKey(holder);
-    if (denyingWholeRoots) {
-      const message = storageWholeRootWords(wholeRootApps, holder);
+    if (accessBlocked) {
+      const message = storageWholeRootWords(accessDeniedApps, holder);
       if (options?.store != null) {
         try {
           options.store.enqueueNotification(
@@ -698,8 +759,13 @@ export async function prepareProtectedStorage(home: string = homedir(), env: Rea
         } catch { /* notification is best-effort; sandbox deny still stands */ }
       }
       options?.onWholeRootDeny?.({ apps: wholeRootApps, holder, message });
-    } else if (options?.store?.resolveEpisode !== undefined) {
-      try { options.store.resolveEpisode(dedupeKey, now); } catch { /* best-effort */ }
+    } else {
+      if (options?.store?.resolveEpisode !== undefined) {
+        try { options.store.resolveEpisode(dedupeKey, now); } catch { /* best-effort */ }
+      }
+      if (denyingWholeRoots) {
+        options?.onWholeRootDeny?.({ apps: wholeRootApps, holder, message: storageBoundedWords(wholeRootApps) });
+      }
     }
     return storage;
   };
@@ -761,6 +827,24 @@ export async function prepareProtectedStorage(home: string = homedir(), env: Rea
     }
   };
 
+  const recordDone = (done: Extract<StorageLookResult, { kind: "done" }>): void => {
+    addWalks(done.roots);
+    for (const name of done.storage.names) extraNames.add(name);
+    for (const deny of done.storage.denies) extraDenies.add(deny);
+    const rootByPath = new Map<string, ProtectedRootWalk>();
+    for (const entry of done.roots ?? []) {
+      rootByPath.set(entry.root, entry);
+      rootByPath.set(entry.name, entry);
+      if (entry.status === "unfinished" || entry.status === "unreadable") {
+        rememberRootOutcome(holderKey, entry.root, entry.status, nowMs, rememberMs, entry.detail);
+      }
+    }
+    for (const unfinishedRoot of done.unfinished) {
+      if (rootByPath.has(unfinishedRoot)) continue;
+      rememberRootOutcome(holderKey, unfinishedRoot, "unfinished", nowMs, rememberMs);
+    }
+  };
+
   const answer = await runOnce(initialSkip);
   let wholeWalkEntry: RememberedRoot | null = null;
 
@@ -777,12 +861,7 @@ export async function prepareProtectedStorage(home: string = homedir(), env: Rea
         const nextSkip = new Set<string>([...initialSkip, ...memNow.keys(), ...completedByRoot.keys()]);
         const next = await runOnce(nextSkip, STORAGE_FOLLOWUP_LOOK_MS);
         if (next.kind === "done") {
-          addWalks(next.roots);
-          for (const name of next.storage.names) extraNames.add(name);
-          for (const deny of next.storage.denies) extraDenies.add(deny);
-          for (const unfinishedRoot of next.unfinished) {
-            rememberRootOutcome(holderKey, unfinishedRoot, "unfinished", nowMs, rememberMs);
-          }
+          recordDone(next);
           break;
         }
         if (next.kind === "timed-out" && next.at !== null) {
@@ -804,17 +883,7 @@ export async function prepareProtectedStorage(home: string = homedir(), env: Rea
     rememberRootOutcome(holderKey, "*", status, nowMs, rememberMs, detail);
     wholeWalkEntry = activeMemoryFor(holderKey, nowMs).get("*") ?? null;
   } else {
-    addWalks(answer.roots);
-    for (const name of answer.storage.names) extraNames.add(name);
-    for (const deny of answer.storage.denies) extraDenies.add(deny);
-    for (const unfinishedRoot of answer.unfinished) {
-      rememberRootOutcome(holderKey, unfinishedRoot, "unfinished", nowMs, rememberMs);
-    }
-    for (const entry of answer.roots ?? []) {
-      if (entry.status === "unfinished" || entry.status === "unreadable") {
-        rememberRootOutcome(holderKey, entry.root, entry.status, nowMs, rememberMs, entry.detail);
-      }
-    }
+    recordDone(answer);
   }
 
   // Ensure every root (by name and realpath) and every discovered outward link is denied.
@@ -845,6 +914,17 @@ export async function prepareProtectedStorage(home: string = homedir(), env: Rea
         wholeRootDenied: true,
         checkedAt: now.toISOString(),
         expiresAt: new Date(nowMs + rememberMs).toISOString(),
+        ...(entry.detail === undefined ? {} : { detail: entry.detail }),
+      });
+    } else if (entry.status === "bounded") {
+      stateByRoot.set(entry.root, {
+        app: appOfRoot(entry.root, entry.name, base),
+        name: entry.name,
+        root: entry.root,
+        status: "bounded",
+        wholeRootDenied: true,
+        checkedAt: now.toISOString(),
+        expiresAt: null,
         ...(entry.detail === undefined ? {} : { detail: entry.detail }),
       });
     } else if (entry.status === "walked") {
@@ -902,7 +982,7 @@ export function storageLookScript(): string {
   return existsSync(beside) ? beside : fileURLToPath(new URL("../dist/protected-storage-look.js", import.meta.url));
 }
 
-const VALID_WALK_STATUS: ReadonlySet<string> = new Set(["walked", "absent", "unreadable", "unfinished", "skipped"]);
+const VALID_WALK_STATUS: ReadonlySet<string> = new Set(["walked", "bounded", "absent", "unreadable", "unfinished", "skipped"]);
 
 /** Parse per-root `root\t<json>` progress lines written by `protected-storage-look.ts`. */
 function parseRootLines(stdout: string): ProtectedRootWalk[] {

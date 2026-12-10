@@ -839,6 +839,9 @@ test("server-grouped board switches grouping via API and Load more paginates via
       {
         id: "3",
         name: "High",
+        role: null,
+        wipLimit: null,
+        isColumn: false,
         totalCount: 3,
         shownCount: 1,
         hasMore: true,
@@ -848,6 +851,9 @@ test("server-grouped board switches grouping via API and Load more paginates via
       {
         id: "1",
         name: "Low",
+        role: null,
+        wipLimit: null,
+        isColumn: false,
         totalCount: 1,
         shownCount: 1,
         hasMore: false,
