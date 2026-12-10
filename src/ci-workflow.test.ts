@@ -106,9 +106,9 @@ function checks(job: Job, id: string, event: Event, file: string): Check[] {
   return combos.map(combo => ({ name: fill(job.name ?? id, combo) + suffix(combo), runner: fill(job["runs-on"] ?? "", combo), runs, workflow: `.github/workflows/${file}` }));
 }
 
-/** Shards per suite (docs/plans/ci-speed.md, item 1): Linux runs every file in eight, macOS its lane in four. Shard names
+/** Shards per suite (docs/plans/ci-speed.md, item 1): Linux runs every file in twelve, macOS its lane in five. Shard names
  * are never required checks; only their joins are. */
-const SHARDS = { linux: 8, darwin: 5 } as const;
+const SHARDS = { linux: 12, darwin: 5 } as const;
 const shardNames = (node: string) => [
   ...Array.from({ length: SHARDS.linux }, (_, at) => `node ${node} · shard ${at + 1}/${SHARDS.linux}`),
   ...Array.from({ length: SHARDS.darwin }, (_, at) => `node ${node} · macos shard ${at + 1}/${SHARDS.darwin}`),
@@ -123,7 +123,8 @@ const AREA = ["linux native containment · delegated cgroup v2", "linux fence ·
 const SCOPE = "area lanes · scope";
 /** native-lanes.yml: the root lanes' own run. Never required names; ci.yml's jobs of those purposes wait for them. */
 const NATIVE_SCOPE = "native lanes · scope";
-const NATIVE = Object.values(NATIVE_JOBS) as string[];
+const NATIVE_FENCE_SHARDS = ["native · linux fence shard 1/3", "native · linux fence shard 2/3", "native · linux fence shard 3/3"] as const;
+const NATIVE = [...Object.values(NATIVE_JOBS) as string[], ...NATIVE_FENCE_SHARDS];
 const REPEAT = "Windows Job Object containment · c2 repeat";
 /** The newest Node's SQLite checks (ci.yml node-latest): an ordinary check on every pull request, never a required one. */
 const LATEST = "node 26 · SQLite";
@@ -258,7 +259,7 @@ describe("the CI workflows", () => {
     const change = pr(["src/release.ts"]);
     // Skipped, Node 22's shards report once each, unexpanded (GitHub skips a matrix job before expanding it); the
     // required names are written out, so they report exactly.
-    const skippedShards = ["node 22 · shard ${{ matrix.shard }}/8", "node 22 · macos shard ${{ matrix.shard }}/5"];
+    const skippedShards = [`node 22 · shard \${{ matrix.shard }}/${SHARDS.linux}`, `node 22 · macos shard \${{ matrix.shard }}/${SHARDS.darwin}`];
     expect(names(change)).toEqual([...all.filter(name => !shardNames("22").includes(name)), ...skippedShards].sort());
     // An ordinary pull request: Node 22 reports skipped (main's protection reads that as passing a merge; a release never).
     expect(executed(change)).toEqual([...REQUIRED_PR_CHECKS.filter(name => !name.startsWith("node 22")), ...shardNames("24"), ...ENGINE_24, LATEST, SCOPE, NATIVE_SCOPE, ...NATIVE, ...ADVISORY].sort());
@@ -395,10 +396,12 @@ describe("the CI workflows", () => {
       expect(ci.jobs[id]?.if, id).toBe(LANE_CI);
     }
     // The root lanes skip by the same decision in their own run, so a skipped waiter never hides a lane that ran.
-    for (const id of ["linux-native-containment", "linux-fence", "native-windows"]) {
+    for (const id of ["linux-native-containment", "linux-fence-1", "linux-fence-2", "linux-fence-3", "native-windows"]) {
       expect(workflow("native-lanes.yml").jobs[id]?.needs, id).toBe("scope");
       expect(workflow("native-lanes.yml").jobs[id]?.if, id).toBe(LANE);
     }
+    expect(workflow("native-lanes.yml").jobs["linux-fence"]?.needs).toEqual(["scope", "linux-fence-1", "linux-fence-2", "linux-fence-3"]);
+    expect(workflow("native-lanes.yml").jobs["linux-fence"]?.if).toBe(LANE);
     // The decision is the trusted base revision's classifier over the pull request's own diff, its untrusted inputs
     // passed through the environment (never into the script's text).
     const scope = ci.jobs["scope"]!;
@@ -441,7 +444,7 @@ describe("the CI workflows", () => {
       `ci.yml: git-247 ${LANE_CI}`, `ci.yml: git-floor ${LANE_CI}`, `ci.yml: linux-fence ${LANE_CI}`, `ci.yml: linux-native-containment ${LANE_CI}`,
       "ci.yml: macos ${{ always() }}", `ci.yml: native-windows ${LANE_CI}`, "ci.yml: test ${{ always() }}",
       `main-push.yml: full ${UNPROVEN}`, `main-push.yml: native-lanes ${UNPROVEN}`,
-      `native-lanes.yml: linux-fence ${LANE}`, `native-lanes.yml: linux-native-containment ${LANE}`, `native-lanes.yml: native-windows ${LANE}`,
+      `native-lanes.yml: linux-fence ${LANE}`, `native-lanes.yml: linux-fence-1 ${LANE}`, `native-lanes.yml: linux-fence-2 ${LANE}`, `native-lanes.yml: linux-fence-3 ${LANE}`, `native-lanes.yml: linux-native-containment ${LANE}`, `native-lanes.yml: native-windows ${LANE}`,
       `release-candidate.yml: engine-linux \${{ ${NOT_PR} }}`, `release-candidate.yml: engine-macos \${{ ${NOT_PR} }}`,
       `release-candidate.yml: macos \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: macos-shard \${{ ${NOT_PR} }}`,
       `release-candidate.yml: test \${{ always() && ${NOT_PR} }}`, `release-candidate.yml: test-shard \${{ ${NOT_PR} }}`,
@@ -499,12 +502,14 @@ describe("the CI workflows", () => {
     expect(publisher.needs).toEqual(["proof", "package"]);
     // Read-only token for the proof and the whole package build; only the publisher may write (the GitHub release) and
     // mint npm's OIDC token and dispatch the macOS release.
+    const readMeta = { contents: "read", actions: "read", "pull-requests": "read" };
     expect(publish.permissions).toEqual({ contents: "read" });
-    expect(proof.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
+    expect(proof.permissions).toEqual(readMeta);
     expect(publisher.permissions).toEqual({ contents: "write", "id-token": "write", actions: "write" });
-    expect(pkg.permissions).toEqual({ contents: "read" });
-    expect(build.permissions).toEqual({ contents: "read" });
-    for (const job of [binary, assemble]) expect(job.permissions).toEqual({ contents: "read" });
+    expect(pkg.permissions).toEqual(readMeta);
+    expect(build.permissions).toEqual(readMeta);
+    expect(binary.permissions).toEqual(readMeta);
+    expect(assemble.permissions).toEqual({ contents: "read" });
     // The list the proof reads is exactly the release gate's, each name from the same workflow.
     expect(parseRequired(String(proof.env?.["REQUIRED_CHECKS"]))).toEqual({ ...REQUIRED_PR_CHECKS_WORKFLOW });
     expect(Object.keys(PROOF_EVENTS).sort()).toEqual([...new Set(Object.values(REQUIRED_PR_CHECKS_WORKFLOW))].sort());
@@ -512,10 +517,24 @@ describe("the CI workflows", () => {
     expect(proof.steps?.at(-1)?.env).toEqual({ GITHUB_TOKEN: "${{ github.token }}" });
     expect(runsOf(proof).some(run => run.includes(`git merge-base --is-ancestor "$GITHUB_SHA" origin/main`))).toBe(true);
     // Neither job nor any step may override failure, and the proof installs and runs nothing of the candidate's.
+    // Only binary's tag-push-only reuse step and the compile steps it skips may be conditional; upload-artifact and
+    // every step in proof, publisher and assemble remain unconditional.
     for (const job of [proof, publisher, pkg, binary, assemble]) {
       expect(job.if).toBeUndefined();
       expect(job["continue-on-error"] ?? false).toBe(false);
-      for (const step of job.steps ?? []) { expect(step.if).toBeUndefined(); expect(step["continue-on-error"] ?? false).toBe(false); }
+      for (const step of job.steps ?? []) expect(step["continue-on-error"] ?? false).toBe(false);
+    }
+    for (const job of [proof, publisher, pkg, assemble]) {
+      for (const step of job.steps ?? []) expect(step.if).toBeUndefined();
+    }
+    const reuseStep = binary.steps?.find(step => step.id === "reuse");
+    expect(reuseStep?.if).toBe("${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}");
+    expect(reuseStep?.env?.["GITHUB_TOKEN"]).toBe("${{ github.token }}");
+    for (const step of binary.steps ?? []) {
+      if (step.id === "reuse") continue;
+      if (step.if !== undefined) expect(step.if, step.name).toMatch(/^\$\{\{ steps\.reuse\.outputs\.(tui|engine)_reused != 'true'/);
+      if (step.uses?.startsWith("actions/upload-artifact@")) expect(step.if, step.name).toBeUndefined();
+      expect(JSON.stringify(step.env ?? {})).not.toContain("github.token");
     }
     expect(runsOf(proof).filter(run => /\bnpm\b|\bnpx\b|vitest/.test(run))).toEqual([]);
     // Every workflow runs both unit tiers (docs/TESTING.md); bare `npm test` skips the slow one.
@@ -573,7 +592,10 @@ describe("the CI workflows", () => {
     expect(runsOf(binary)).toContain(`node scripts/engine-build.mjs --bundle "$RUNNER_TEMP/engine/bin" --reports "$RUNNER_TEMP/engine/reports" --targets "$PLATFORM"`);
     expect(binary.steps?.find(step => step.uses?.startsWith("actions/upload-artifact@"))?.with).toMatchObject({ name: "workbench-${{ matrix.platform }}", path: "${{ runner.temp }}/workbench", "if-no-files-found": "error" });
     expect(binary.steps?.some(step => step.uses?.startsWith("actions/upload-artifact@") && step.with?.["name"] === "engine-${{ matrix.platform }}" && step.with?.["path"] === "${{ runner.temp }}/engine" && step.with?.["if-no-files-found"] === "error")).toBe(true);
-    expect(readFileSync(join(folder, "package-build.yml"), "utf8")).not.toMatch(/secrets\.|github\.token|id-token/);
+    const buildText = readFileSync(join(folder, "package-build.yml"), "utf8");
+    expect(buildText).not.toMatch(/secrets\.|id-token/);
+    // github.token appears only once, inside the tag-push-only reuse step (never on pull_request and never in assemble).
+    expect(buildText.match(/github\.token/g)).toEqual(["github.token"]);
     // Rust is the exact toolchain tui/rust-toolchain.toml pins, installed by name.
     expect(readFileSync(join(import.meta.dirname, "..", "tui", "rust-toolchain.toml"), "utf8")).toMatch(/^channel = "\d+\.\d+\.\d+"$/m);
     for (const job of [binary, workflow("rust.yml").jobs["rust"]!]) expect(runsOf(job).find(run => run.includes("rustup toolchain install"))).toContain(`toolchain="$(sed -n 's/^channel = "\\(.*\\)"$/\\1/p' tui/rust-toolchain.toml)"`);
@@ -665,7 +687,14 @@ describe("the CI workflows", () => {
       }
       expect(one.jobs["macos-shard"]?.["runs-on"]).toBe("macos-latest");
     }
-    expect((workflow("native-lanes.yml").jobs["linux-fence"]?.steps ?? []).find(step => step.run === "npm run test:attacks")?.env).toEqual({ CI: "true", TOOLROLL_REQUIRE_NATIVE: "linux" });
+    for (const shard of [1, 2, 3] as const) {
+      const job = workflow("native-lanes.yml").jobs[`linux-fence-${shard}`]!;
+      expect(job.env?.["SHARD"], `linux-fence-${shard}`).toBe(String(shard));
+      expect((job.steps ?? []).find(step => step.run === "npm run test:attacks -- --shard=$SHARD/3")?.env, `linux-fence-${shard}`).toEqual({ CI: "true", TOOLROLL_REQUIRE_NATIVE: "linux" });
+    }
+    const fenceJoin = workflow("native-lanes.yml").jobs["linux-fence"]!;
+    expect(fenceJoin.needs).toEqual(["scope", "linux-fence-1", "linux-fence-2", "linux-fence-3"]);
+    expect(runsOf(fenceJoin).join("\n")).toContain('test "$result" = success');
   });
 
   test("every pull-request job tests the candidate's head commit, not GitHub's merge commit, and proves it", () => {
@@ -1524,7 +1553,7 @@ describe("the release's package build, proved on the pull request (package-build
     expect(ADVISORY_PR_CHECKS[SKIPPED_BUILD]).toBe(".github/workflows/tui-bundle.yml");
     expect(executed({ kind: "schedule" }).filter(name => TUI_BUNDLE_BUILD.includes(name))).toEqual([...TUI_BUNDLE_BUILD].sort());
     expect(caller.needs).toBeUndefined();
-    expect(caller.permissions).toEqual({ contents: "read" });
+    expect(caller.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
     const pull = reported(pr(["src/tui-launch.ts"])).filter(one => one.name.startsWith("workbench bundle / "));
     expect(Object.fromEntries(pull.map(one => [one.name, one.runner]))).toEqual({
       ...Object.fromEntries(TUI_PLATFORMS.map(platform => [`workbench bundle / binary · ${platform}`, TUI_RUNNERS[platform]])),

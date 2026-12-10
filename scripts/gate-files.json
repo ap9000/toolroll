@@ -21,6 +21,7 @@
     { "path": "scripts/ci-reuse.mjs", "why": "which pull requests reuse proven CI checks from main instead of re-running them" },
     { "path": "scripts/ci-native-wait.mjs", "why": "how the root lanes' verdicts are read" },
     { "path": "scripts/release-verify.mjs", "why": "what publication trusts about the pull request's checks" },
+    { "path": "scripts/package-reuse.mjs", "why": "which prior package binaries a release tag may reuse instead of rebuilding" },
     { "path": "vitest.config.ts", "why": "which test files run" },
     { "path": "test/destinations.json", "why": "every address a signed-in browser can land on" },
     { "path": "src/server/password-policy.test.ts", "why": "the cookie-only and password-ceremony lists, kept apart from the route table" },

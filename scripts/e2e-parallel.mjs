@@ -41,6 +41,27 @@ import { result as checkResult, resultsEnabled } from "./check-results.mjs";
 /** Groups at once when --at-once doesn't say. */
 export const LANES = 4;
 
+/** Longest-first scheduling priority for scripts/app-e2e.mjs groups (measured on ubuntu-24.04) so slow groups like
+ * mail (3.8m) and pages (3.5m) start immediately instead of trailing alone at the end. Unlisted groups stay in their
+ * declared order. */
+const APP_GROUP_PRIORITY = [
+  "mail", "pages", "update", "task", "onboarding", "console", "easy-start",
+  "stop", "maya", "direct-chat", "flows", "lead", "rosa", "memory",
+];
+
+/** Order groups longest-first for known scripts when the caller did not specify --run-groups. */
+export function orderGroups(groups, scriptName) {
+  if (scriptName !== "app") return groups;
+  const rank = name => {
+    const idx = APP_GROUP_PRIORITY.indexOf(name);
+    return idx === -1 ? APP_GROUP_PRIORITY.length : idx;
+  };
+  return groups
+    .map((one, idx) => ({ one, idx, r: rank(one.name) }))
+    .sort((a, b) => a.r - b.r || a.idx - b.idx)
+    .map(entry => entry.one);
+}
+
 /**
  * Every group through `run(group, folder, first)`, at most `limit` at once, in the order given. A failed group (with
  * `retry`) runs again as `<group>-retry` as soon as its first run ends, `first` its first result; the retry takes a
@@ -88,8 +109,9 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   if (unknown.length > 0) { console.error(`No group ${unknown.join(", ")}. The groups: ${listed.map(one => one.name).join(", ")}`); process.exit(2); }
   // A group with nothing of the kind asked for doesn't start a world at all.
   const hasKind = one => journeys === "scripted" ? (one.ownScripted ?? one.scripted ?? 1) > 0 : journeys === "real" ? (one.real ?? 1) > 0 : true;
-  const groups = listed.filter(one => (picked === null || picked.includes(one.name)) && hasKind(one));
+  const filtered = listed.filter(one => (picked === null || picked.includes(one.name)) && hasKind(one));
   const name = basename(script, ".mjs").replace(/-e2e$/, "");
+  const groups = picked === null ? orderGroups(filtered, name) : filtered;
   if (groups.length === 0) {
     checkResult({ kind: "journey-inventory", script: name, journeys, groups: [] });
     checkResult({ kind: "journey-end", script: name, journeys });

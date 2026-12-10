@@ -81,6 +81,8 @@ jobs:
     name: package
     permissions:
       contents: read
+      actions: read
+      pull-requests: read
     uses: ./.github/workflows/package-build.yml
     with:
       ref: ${{ github.sha }}

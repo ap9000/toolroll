@@ -133,10 +133,19 @@ jobs:
           # The newest patch release: a cached older one hid SQLite 3.54.1 (Node 22.23, 24.22) from the suite.
           check-latest: true
           cache: npm
+      - name: Host toolroll-engine binary (exact source hash)
+        id: engine-cache
+        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: dist/engine
+          key: toolroll-engine-host-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/Cargo.lock', 'tui/Cargo.toml', 'tui/crates/toolroll-engine/**', 'src/lfs-allowlist.json', 'scripts/engine-build.mjs', 'scripts/tui-build.mjs') }}
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: npm ci
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: npm run build
+        env:
+          TOOLROLL_ENGINE_CACHE_HIT: ${{ steps.engine-cache.outputs.cache-hit }}
       - name: Delegate a cgroup v2 leaf and run the native tests inside it
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: |
@@ -164,8 +173,10 @@ jobs:
   # unprivileged user namespaces (which ubuntu-24.04's AppArmor default refuses, so the runner allows them), socat for
   # its network relays and ripgrep for its protected-name scan; its seccomp helper ships in the package.
   # TOOLROLL_REQUIRE_NATIVE turns a Linux attack that can't run here into a failure: a skip is not evidence.
-  linux-fence:
-    name: native · linux fence
+  # Sharded into 3 timing-balanced jobs (written out so skipped docs-only runs keep exact names, with zero artifact
+  # uploads to preserve H1 isolation) joined by `native · linux fence` below.
+  linux-fence-1:
+    name: native · linux fence shard 1/3
     needs: scope
     # Skipped only on a documentation-only pull request, by a scope job that succeeded; otherwise it runs.
     if: ${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only') }}
@@ -173,7 +184,8 @@ jobs:
     timeout-minutes: 25
     env:
       TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-    steps:
+      SHARD: "1"
+    steps: &linux-fence-shard-steps
       - uses: actions/checkout@v5
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         with:
@@ -234,8 +246,26 @@ jobs:
           bwrap --version && socat -V | head -2 | tail -1 && rg --version | head -1
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Toolchain (tui/rust-toolchain.toml's exact Rust)
+      - name: Host toolroll-engine binary (exact source hash)
+        id: engine-cache
         if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: dist/engine
+          key: toolroll-engine-host-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/Cargo.lock', 'tui/Cargo.toml', 'tui/crates/toolroll-engine/**', 'src/lfs-allowlist.json', 'scripts/engine-build.mjs', 'scripts/tui-build.mjs') }}
+      - name: Verify cached host engine binary
+        id: engine-cached
+        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && steps.engine-cache.outputs.cache-hit == 'true' }}
+        shell: bash
+        run: |
+          if node scripts/engine-build.mjs --verify-host dist/engine; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::cached host engine failed verification; rebuilding from source"
+            rm -rf dist/engine
+          fi
+      - name: Toolchain (tui/rust-toolchain.toml's exact Rust)
+        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && steps.engine-cached.outputs.ok != 'true' }}
         shell: bash
         run: |
           toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' tui/rust-toolchain.toml)"
@@ -243,7 +273,7 @@ jobs:
           rustup toolchain install "$toolchain" --profile minimal
           cd tui && cargo --version && rustc --version
       - name: Cargo downloads (checked against tui/Cargo.lock)
-        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && steps.engine-cached.outputs.ok != 'true' }}
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
@@ -253,7 +283,7 @@ jobs:
           key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/Cargo.lock') }}
           restore-keys: cargo-registry-${{ runner.os }}-${{ runner.arch }}-
       - name: Cargo build output (CI engine cache)
-        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && steps.engine-cached.outputs.ok != 'true' }}
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: tui/target
@@ -264,11 +294,62 @@ jobs:
         run: npm ci
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: npm run build
+        env:
+          TOOLROLL_ENGINE_CACHE_HIT: ${{ steps.engine-cached.outputs.ok }}
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
-        run: npm run test:attacks
+        run: npm run test:attacks -- --shard=$SHARD/3
         env:
           CI: "true"
           TOOLROLL_REQUIRE_NATIVE: linux
+      - name: Reused from proven base commit
+        if: ${{ needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true' }}
+        shell: bash
+        run: echo "Reused from proven base commit (verified by scope and ci.yml)."
+
+  linux-fence-2:
+    name: native · linux fence shard 2/3
+    needs: scope
+    if: ${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      SHARD: "2"
+    steps: *linux-fence-shard-steps
+
+  linux-fence-3:
+    name: native · linux fence shard 3/3
+    needs: scope
+    if: ${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      SHARD: "3"
+    steps: *linux-fence-shard-steps
+
+  # Join of the three linux fence shards under the exact name ci.yml waits for (ci-native-wait.mjs NATIVE_JOBS).
+  # Runs no candidate code and uploads nothing; fails unless all three shards succeeded.
+  linux-fence:
+    name: native · linux fence
+    needs: [scope, linux-fence-1, linux-fence-2, linux-fence-3]
+    if: ${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Every linux fence shard passed
+        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+        shell: bash
+        env:
+          S1: ${{ needs.linux-fence-1.result }}
+          S2: ${{ needs.linux-fence-2.result }}
+          S3: ${{ needs.linux-fence-3.result }}
+        run: |
+          for pair in "1:$S1" "2:$S2" "3:$S3"; do
+            shard="${pair%%:*}"; result="${pair#*:}"
+            test "$result" = success || { echo "::error::native linux fence shard $shard/3 ended $result"; exit 1; }
+          done
+          echo "All 3 native linux fence shards passed."
       - name: Reused from proven base commit
         if: ${{ needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true' }}
         shell: bash
@@ -301,10 +382,19 @@ jobs:
           # The newest patch release: a cached older one hid SQLite 3.54.1 (Node 22.23, 24.22) from the suite.
           check-latest: true
           cache: npm
+      - name: Host toolroll-engine binary (exact source hash)
+        id: engine-cache
+        if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: dist/engine
+          key: toolroll-engine-host-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/Cargo.lock', 'tui/Cargo.toml', 'tui/crates/toolroll-engine/**', 'src/lfs-allowlist.json', 'scripts/engine-build.mjs', 'scripts/tui-build.mjs') }}
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: npm ci
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: npm run build
+        env:
+          TOOLROLL_ENGINE_CACHE_HIT: ${{ steps.engine-cache.outputs.cache-hit }}
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: npx vitest run src/containment-windows.test.ts
         env:

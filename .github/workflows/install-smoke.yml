@@ -96,12 +96,19 @@ jobs:
           # The newest patch release: a cached older one hid SQLite 3.54.1 (Node 22.23, 24.22) from the suite.
           check-latest: true
           cache: npm
+      - name: Host toolroll-engine binary (exact source hash)
+        id: engine-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: dist/engine
+          key: toolroll-engine-host-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/Cargo.lock', 'tui/Cargo.toml', 'tui/crates/toolroll-engine/**', 'src/lfs-allowlist.json', 'scripts/engine-build.mjs', 'scripts/tui-build.mjs') }}
       - run: npm ci
       # Builds, packs, installs and runs the package in a throwaway home under the runner's temp folder.
       - name: Install smoke
         timeout-minutes: 10
         env:
           TMPDIR: ${{ runner.temp }}
+          TOOLROLL_ENGINE_CACHE_HIT: ${{ steps.engine-cache.outputs.cache-hit }}
         run: node scripts/install-smoke.mjs
 
   # The same steps on macOS, as its own job so a release-* pull request can leave it out: a job's `if:` can't read a
@@ -150,14 +157,46 @@ jobs:
           check-latest: true
           cache: npm
       - run: npm ci
-      # The terminal start opens the workbench a person who installs the published package gets: this runner's binary,
-      # built and checked the way tui-bundle.yml's bundle job does (tui-build.mjs --bundle, then --verify: static, mode
-      # 0755, its self-check naming this build's contract, and `npm pack` listing it), so the tarball carries it.
-      - name: Toolchain (tui/rust-toolchain.toml's exact Rust) and this runner's workbench platform
+      - name: This runner's workbench platform
         shell: bash
         run: |
           case "$RUNNER_ARCH" in X64) platform=linux-x64 target=x86_64-unknown-linux-musl ;; ARM64) platform=linux-arm64 target=aarch64-unknown-linux-musl ;; *) echo "::error::no workbench platform for $RUNNER_ARCH"; exit 1 ;; esac
-          echo "PLATFORM=$platform" >> "$GITHUB_ENV"
+          printf 'PLATFORM=%s\nTARGET=%s\n' "$platform" "$target" >> "$GITHUB_ENV"
+      # Exact-source-hash cache of the static musl binaries for the 8 parallel container lanes (verified before skipping
+      # rustup/cargo, and verified again against the built package in Pack below).
+      - name: Cached static musl binaries (exact source hash)
+        id: musl-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            dist/tui
+            dist/engine
+          key: toolroll-smoke-musl-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/Cargo.lock', 'tui/Cargo.toml', 'tui/crates/toolroll-api/**', 'tui/crates/toolroll-tui/**', 'tui/crates/toolroll-engine/**', 'src/lfs-allowlist.json', 'scripts/tui-build.mjs', 'scripts/engine-build.mjs') }}
+      - name: Verify cached static musl binaries
+        id: musl-cached
+        if: ${{ steps.musl-cache.outputs.cache-hit == 'true' }}
+        shell: bash
+        run: |
+          tui_bin="dist/tui/$PLATFORM/toolroll-tui"
+          eng_bin="dist/engine/$PLATFORM/toolroll-engine"
+          contract="$(tr -d '\r\n' < tui/crates/toolroll-api/src/contract-digest.txt)"
+          if [ -f "$tui_bin" ] && [ -f "$eng_bin" ] && chmod 755 "$tui_bin" "$eng_bin" \
+            && file -b "$tui_bin" | grep -qE 'statically linked|static-pie linked' \
+            && file -b "$eng_bin" | grep -qE 'statically linked|static-pie linked' \
+            && "$tui_bin" --version | grep -qxE "toolroll-tui [^ ]+ contract $contract" \
+            && node scripts/engine-build.mjs --verify-host dist/engine; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::cached static musl binaries failed verification; rebuilding from source"
+            rm -rf dist/tui dist/engine
+          fi
+      # The terminal start opens the workbench a person who installs the published package gets: this runner's binary,
+      # built and checked the way tui-bundle.yml's bundle job does (tui-build.mjs --bundle, then --verify: static, mode
+      # 0755, its self-check naming this build's contract, and `npm pack` listing it), so the tarball carries it.
+      - name: Toolchain (tui/rust-toolchain.toml's exact Rust)
+        if: ${{ steps.musl-cached.outputs.ok != 'true' }}
+        shell: bash
+        run: |
           if ! command -v musl-gcc >/dev/null; then
             apt=(sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
             for attempt in 1 2 3; do
@@ -168,11 +207,12 @@ jobs:
           fi
           toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' tui/rust-toolchain.toml)"
           test -n "$toolchain"
-          rustup toolchain install "$toolchain" --profile minimal --target "$target"
+          rustup toolchain install "$toolchain" --profile minimal --target "$TARGET"
           cd tui && cargo --version && rustc --version
       # Cargo's downloads only: every .crate is checked against tui/Cargo.lock's checksum when used, so a restored
       # copy can't change what is built.
       - name: Cargo downloads (checked against tui/Cargo.lock)
+        if: ${{ steps.musl-cached.outputs.ok != 'true' }}
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
@@ -184,6 +224,7 @@ jobs:
       # Build output, for this pull-request-only check (never the published binaries' build): keyed on the toolchain,
       # the lock file and the target, so a stale build only costs a recompile.
       - name: Cargo build output (pull-request checks only)
+        if: ${{ steps.musl-cached.outputs.ok != 'true' }}
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: tui/target
@@ -194,11 +235,15 @@ jobs:
         shell: bash
         env:
           CARGO_TERM_COLOR: never
+          MUSL_CACHED: ${{ steps.musl-cached.outputs.ok }}
+          TOOLROLL_ENGINE_CACHE_HIT: ${{ steps.musl-cached.outputs.ok }}
         run: |
           npm run build
-          node scripts/tui-build.mjs --bundle dist/tui --targets "$PLATFORM"
+          if [ "$MUSL_CACHED" != "true" ]; then
+            node scripts/tui-build.mjs --bundle dist/tui --targets "$PLATFORM"
+            node scripts/engine-build.mjs --bundle dist/engine --targets "$PLATFORM"
+          fi
           node scripts/tui-build.mjs --verify --targets "$PLATFORM"
-          node scripts/engine-build.mjs --bundle dist/engine --targets "$PLATFORM"
           node scripts/engine-build.mjs --verify --targets "$PLATFORM"
           mkdir -p "$RUNNER_TEMP/smoke"
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/smoke"

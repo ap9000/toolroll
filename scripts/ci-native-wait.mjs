@@ -77,7 +77,7 @@ async function wait({ check, repo, sha, event, since, minutes, token }) {
         last = verdict.why;
       }
     } catch (error) { last = error instanceof Error ? error.message : String(error); }
-    await new Promise(done => setTimeout(done, 20_000));
+    await new Promise(done => setTimeout(done, 10_000));
   }
   console.error(`::error::no verdict for ${check} in ${minutes} minutes: ${last}`);
   return 1;
