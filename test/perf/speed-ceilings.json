@@ -9,79 +9,79 @@
   ],
   "resources": {
     "Work": {
-      "criticalBytes": 277025,
-      "criticalRequests": 10,
-      "paintBytes": 80041
+      "criticalBytes": 272571,
+      "criticalRequests": 8,
+      "paintBytes": 82855
     },
     "Work (board)": {
-      "criticalBytes": 278275,
-      "criticalRequests": 10,
-      "paintBytes": 81290
+      "criticalBytes": 273814,
+      "criticalRequests": 8,
+      "paintBytes": 84097
     },
     "Task page": {
-      "criticalBytes": 326049,
+      "criticalBytes": 335629,
       "criticalRequests": 16,
-      "paintBytes": 85220
+      "paintBytes": 88300
     },
     "Result tab": {
-      "criticalBytes": 346763,
+      "criticalBytes": 356540,
       "criticalRequests": 16,
-      "paintBytes": 105934
+      "paintBytes": 109211
     },
     "Chat": {
-      "criticalBytes": 272150,
+      "criticalBytes": 278675,
       "criticalRequests": 8,
-      "paintBytes": 86322
+      "paintBytes": 89171
     },
     "Agents": {
-      "criticalBytes": 276602,
-      "criticalRequests": 10,
-      "paintBytes": 79617
+      "criticalBytes": 269001,
+      "criticalRequests": 8,
+      "paintBytes": 82429
     },
     "Agents Live": {
-      "criticalBytes": 347586,
+      "criticalBytes": 346754,
       "criticalRequests": 14,
-      "paintBytes": 76290
+      "paintBytes": 79223
     },
     "Settings": {
-      "criticalBytes": 330033,
+      "criticalBytes": 341555,
       "criticalRequests": 6,
-      "paintBytes": 111421
+      "paintBytes": 114388
     },
     "Settings: models": {
-      "criticalBytes": 370026,
+      "criticalBytes": 382722,
       "criticalRequests": 6,
-      "paintBytes": 151414
+      "paintBytes": 155555
     },
     "Settings: general": {
-      "criticalBytes": 297831,
+      "criticalBytes": 309480,
       "criticalRequests": 6,
-      "paintBytes": 79219
+      "paintBytes": 82314
     },
     "Settings: sessions": {
-      "criticalBytes": 334352,
+      "criticalBytes": 345873,
       "criticalRequests": 6,
-      "paintBytes": 115740
+      "paintBytes": 118707
     },
     "Spend": {
-      "criticalBytes": 349222,
+      "criticalBytes": 361520,
       "criticalRequests": 6,
-      "paintBytes": 130610
+      "paintBytes": 134354
     },
     "Flows": {
-      "criticalBytes": 271189,
+      "criticalBytes": 277666,
       "criticalRequests": 6,
-      "paintBytes": 76222
+      "paintBytes": 79151
     },
     "Projects": {
-      "criticalBytes": 274899,
-      "criticalRequests": 10,
-      "paintBytes": 77915
+      "criticalBytes": 267287,
+      "criticalRequests": 8,
+      "paintBytes": 80714
     },
     "Search": {
-      "criticalBytes": 273365,
-      "criticalRequests": 10,
-      "paintBytes": 76380
+      "criticalBytes": 265789,
+      "criticalRequests": 8,
+      "paintBytes": 79217
     }
   },
   "timings": {
