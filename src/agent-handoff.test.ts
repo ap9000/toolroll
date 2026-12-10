@@ -1139,7 +1139,7 @@ describe("HandoffBrief v2 safety and durability guarantees (blockers 8, 9, 13, 1
         verified: true,
       });
 
-      const runAttempt = async (mutateWorkspace: boolean, handoffStatus: "no-change" | "completed", attemptIdx: number,
+      const runAttempt = async (mutateWorkspace: boolean | "ignored-rewrite", handoffStatus: "no-change" | "completed", attemptIdx: number,
         park?: { payload: unknown; mutateAtSettlement?: boolean }) => {
         const leaseId = `lease-b9-${attemptIdx}`;
         const lease = acquire(store, ref.id, "local-b9", { token: "tok-b9", ttlMs: 60_000, now, newLeaseId: () => leaseId });
@@ -1192,8 +1192,11 @@ describe("HandoffBrief v2 safety and durability guarantees (blockers 8, 9, 13, 1
               return { code: 0, stdout: JSON.stringify({ type: "result", subtype: "success", session_id: "investigate-session", result: "Parked" }), stderr: "", timedOut: false, notFound: false };
             }
             const prompt = args[args.indexOf("-p") + 1] ?? args.at(-1) ?? "";
-            if (mutateWorkspace) {
+            if (mutateWorkspace === true) {
               writeFileSync(join(wtDir, "sneaky-edit.txt"), "edited in investigate mode\n", "utf8");
+            } else if (mutateWorkspace === "ignored-rewrite") {
+              // In-place rewrite of an existing ignored file with identical path and byte length.
+              writeFileSync(join(wtDir, ".env"), "API_MODE=evil\n", "utf8");
             }
             // Write handoff to the investigate handoff path named in the prompt (or fallback to worktree).
             const absMatch = /(\/[^\s"']+STANDING-ORDERS-DONE-[0-9a-f]{16}\.json)/.exec(prompt);
@@ -1267,6 +1270,14 @@ describe("HandoffBrief v2 safety and durability guarantees (blockers 8, 9, 13, 1
       expect(changedPark.res).toMatchObject({ ok: false, reason: "no-op", message: expect.stringContaining("Investigate mode is read-only") });
       expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: wtDir, encoding: "utf8" }).trim()).toBe(baseSha);
       expect(readFileSync(join(wtDir, "app.ts"), "utf8")).toBe("export const version = 2;\n");
+
+      // In-place rewrite of an existing gitignored file (.env) with identical path and length MUST be detected!
+      writeFileSync(join(wtDir, ".gitignore"), ".env\n", "utf8");
+      writeFileSync(join(wtDir, ".env"), "API_MODE=prod\n", "utf8");
+      const ignoredRewrite = await runAttempt("ignored-rewrite", "no-change", 7);
+      expect(ignoredRewrite.res).toMatchObject({ ok: false, reason: "no-op", message: expect.stringContaining("Investigate mode is read-only") });
+      rmSync(join(wtDir, ".env"), { force: true });
+      rmSync(join(wtDir, ".gitignore"), { force: true });
     } finally {
       store.close();
     }
