@@ -6,6 +6,7 @@
  *
  *   node scripts/engine-build.mjs --bundle <dir> [--reports <dir>] [--targets <list>] [--profile release]
  *   node scripts/engine-build.mjs --bundle-host <dir> [--profile ci]
+ *   node scripts/engine-build.mjs --verify-host <dir>
  *   node scripts/engine-build.mjs --ensure [--profile ci] [--require]
  *   node scripts/engine-build.mjs --adopt <dir> --reports <dir> [--targets <list>]
  *   node scripts/engine-build.mjs --verify [--reports <dir>] [--targets <list>]
@@ -242,21 +243,74 @@ function bundleHost({ dir, profile }) {
   return 0;
 }
 
+function ensureDarwinSignature(name, targetPath) {
+  if (PLATFORMS[name]?.os !== "darwin" || process.platform !== "darwin") return;
+  const sig = tool("codesign", ["-v", "--strict", targetPath]);
+  if (sig !== null && sig.status === 0) return;
+  execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", targetPath]);
+  execFileSync("/usr/bin/codesign", ["-v", "--strict", targetPath]);
+}
+
+/** Verify a restored/pre-built host binary in `<dir>/<host>/toolroll-engine` before trusting it in CI. */
+export function verifyHostEngine({ dir, packageRoot = root }) {
+  const host = hostPlatform();
+  if (!Object.hasOwn(PLATFORMS, host)) {
+    console.error(`REFUSED: unsupported host platform for toolroll-engine: ${host}`);
+    return 1;
+  }
+  const targetPath = bundledEngine(dir, host);
+  let st;
+  try { st = lstatSync(targetPath); } catch {
+    console.error(`REFUSED: ${host}: no binary at ${targetPath}`);
+    return 1;
+  }
+  if (!st.isFile() || st.isSymbolicLink()) {
+    console.error(`REFUSED: ${host}: ${targetPath} is not a regular file`);
+    return 1;
+  }
+  try {
+    chmodSync(targetPath, 0o755);
+    ensureDarwinSignature(host, targetPath);
+  } catch (error) {
+    console.error(`REFUSED: ${host}: ${String(error?.message ?? error)}`);
+    return 1;
+  }
+  const expected = expectedContract(packageRoot);
+  const selfCheck = runSelfCheck(targetPath);
+  const problems = engineSelfCheckProblems(host, selfCheck, expected);
+  if (problems.length > 0) {
+    for (const p of problems) console.error(`REFUSED: ${p}`);
+    return 1;
+  }
+  const bytes = readFileSync(targetPath);
+  console.log(`engine-build: verified host ${host} (${bytes.length} bytes, sha256 ${sha256Of(bytes).slice(0, 12)}…, ${selfCheck})`);
+  return 0;
+}
+
 /** Ensure dist/engine/<host>/toolroll-engine is present and up-to-date without disturbing adopted release binaries. */
 function ensureHostEngine({ profile, requireCargo }) {
   const host = hostPlatform();
   if (!Object.hasOwn(PLATFORMS, host)) return 0;
   const expected = expectedContract();
   const targetPath = bundledEngine(join(root, "dist", "engine"), host);
+  const trustCachedMtime = process.env.TOOLROLL_ENGINE_CACHE_HIT === "true";
   if (existsSync(targetPath)) {
     try {
       const st = lstatSync(targetPath);
-      if (st.isFile() && !st.isSymbolicLink() && (st.mode & 0o777) === 0o755) {
-        const selfCheck = runSelfCheck(targetPath);
-        const problems = engineSelfCheckProblems(host, selfCheck, expected);
-        // Never overwrite an already-valid binary if its mtime is newer than Rust sources (e.g. CI artifact or --adopt).
-        if (problems.length === 0 && (st.mtimeMs >= latestEngineSourceMtimeMs() || !hasCargo())) {
-          return 0;
+      if (st.isFile() && !st.isSymbolicLink()) {
+        if (trustCachedMtime) {
+          if ((st.mode & 0o777) !== 0o755) chmodSync(targetPath, 0o755);
+          ensureDarwinSignature(host, targetPath);
+        }
+        const mode = lstatSync(targetPath).mode & 0o777;
+        if (mode === 0o755) {
+          const selfCheck = runSelfCheck(targetPath);
+          const problems = engineSelfCheckProblems(host, selfCheck, expected);
+          // Never overwrite an already-valid binary if its mtime is newer than Rust sources (e.g. CI artifact or --adopt),
+          // or when CI restored an exact-input-hash cache hit (tar preserves the older build timestamp).
+          if (problems.length === 0 && (trustCachedMtime || st.mtimeMs >= latestEngineSourceMtimeMs() || !hasCargo())) {
+            return 0;
+          }
         }
       }
     } catch { /* rebuild below */ }
@@ -363,6 +417,7 @@ function parseArgs(argv) {
     const next = () => { if (i + 1 >= argv.length) throw new Error(`${a} needs a value`); i += 1; return argv[i]; };
     if (a === "--bundle") { out.mode = "bundle"; out.dir = resolve(next()); }
     else if (a === "--bundle-host") { out.mode = "bundle-host"; out.dir = resolve(next()); }
+    else if (a === "--verify-host") { out.mode = "verify-host"; out.dir = resolve(next()); }
     else if (a === "--ensure") { out.mode = "ensure"; }
     else if (a === "--require") { out.requireCargo = true; }
     else if (a === "--adopt") { out.mode = "adopt"; out.dir = resolve(next()); }
@@ -379,9 +434,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const opts = parseArgs(process.argv.slice(2));
   if (opts.mode === "bundle") process.exit(bundleTargets(opts));
   if (opts.mode === "bundle-host") process.exit(bundleHost(opts));
+  if (opts.mode === "verify-host") process.exit(verifyHostEngine({ dir: opts.dir }));
   if (opts.mode === "ensure") process.exit(ensureHostEngine(opts));
   if (opts.mode === "adopt") process.exit(adoptEngine({ targets: opts.targets, from: opts.dir, reports: opts.reports }));
   if (opts.mode === "verify") process.exit(await verifyEngine({ targets: opts.targets, reports: opts.reports }));
-  console.error("usage: node scripts/engine-build.mjs --bundle <dir> | --bundle-host <dir> | --ensure | --adopt <dir> --reports <dir> | --verify");
+  console.error("usage: node scripts/engine-build.mjs --bundle <dir> | --bundle-host <dir> | --verify-host <dir> | --ensure | --adopt <dir> --reports <dir> | --verify");
   process.exit(2);
 }

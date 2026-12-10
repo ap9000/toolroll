@@ -3,7 +3,10 @@
 import { build } from "esbuild";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { brotliCompressSync, constants as zlib, gzipSync } from "node:zlib";
+import { brotliCompress, constants as zlib, gzip } from "node:zlib";
+import { promisify } from "node:util";
+const brotliCompressAsync = promisify(brotliCompress);
+const gzipAsync = promisify(gzip);
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -212,32 +215,40 @@ const ssr = await build({
 // serves these from.
 {
   const digest = bytes => createHash("sha256").update(bytes).digest("hex");
-  const assets = {};
-  for (const name of ["workspace.js", "workspace.css", "terminal.js", "terminal.css"]) {
-    const bytes = await readFile(join(outdir, name));
-    const sha256 = digest(bytes);
-    // The full digest: the server serves a file under this name only when its bytes (decoded, for a compressed copy)
-    // hash to it, so the name, not the manifest, says what the content is.
-    const file = name.replace(/\.(js|css)$/, `.${sha256}.$1`);
-    const br = brotliCompressSync(bytes, { params: { [zlib.BROTLI_PARAM_MODE]: zlib.BROTLI_MODE_TEXT, [zlib.BROTLI_PARAM_QUALITY]: 11, [zlib.BROTLI_PARAM_SIZE_HINT]: bytes.length } });
-    const gzip = gzipSync(bytes, { level: 9 });
-    await writeFile(join(outdir, file), bytes);
-    await writeFile(join(outdir, `${file}.br`), br);
-    await writeFile(join(outdir, `${file}.gz`), gzip);
-    await rm(join(outdir, name));
-    assets[name] = { file, sha256, bytes: bytes.length, br: { sha256: digest(br), bytes: br.length }, gzip: { sha256: digest(gzip), bytes: gzip.length } };
-  }
-  // The chunks, each pre-compressed the same way; `imports`: what the workspace bundle imports at once (a page preloads
-  // these with it); `lazy`: each split view's chunks (a page that shows it preloads them too).
-  const chunkEntries = {};
-  for (const [file, chunk] of Object.entries(chunks).sort(([a], [b]) => a.localeCompare(b))) {
-    const br = brotliCompressSync(chunk.bytes, { params: { [zlib.BROTLI_PARAM_MODE]: zlib.BROTLI_MODE_TEXT, [zlib.BROTLI_PARAM_QUALITY]: 11, [zlib.BROTLI_PARAM_SIZE_HINT]: chunk.bytes.length } });
-    const gzip = gzipSync(chunk.bytes, { level: 9 });
-    await writeFile(join(outdir, file), chunk.bytes);
-    await writeFile(join(outdir, `${file}.br`), br);
-    await writeFile(join(outdir, `${file}.gz`), gzip);
-    chunkEntries[file] = { sha256: chunk.sha256, bytes: chunk.bytes.length, br: { sha256: digest(br), bytes: br.length }, gzip: { sha256: digest(gzip), bytes: gzip.length } };
-  }
+  const compress = async bytes => Promise.all([
+    brotliCompressAsync(bytes, { params: { [zlib.BROTLI_PARAM_MODE]: zlib.BROTLI_MODE_TEXT, [zlib.BROTLI_PARAM_QUALITY]: 11, [zlib.BROTLI_PARAM_SIZE_HINT]: bytes.length } }),
+    gzipAsync(bytes, { level: 9 }),
+  ]);
+  const assetNames = ["workspace.js", "workspace.css", "terminal.js", "terminal.css"];
+  const sortedChunks = Object.entries(chunks).sort(([a], [b]) => a.localeCompare(b));
+  const [assetResults, chunkResults] = await Promise.all([
+    Promise.all(assetNames.map(async name => {
+      const bytes = await readFile(join(outdir, name));
+      const sha256 = digest(bytes);
+      // The full digest: the server serves a file under this name only when its bytes (decoded, for a compressed copy)
+      // hash to it, so the name, not the manifest, says what the content is.
+      const file = name.replace(/\.(js|css)$/, `.${sha256}.$1`);
+      const [br, gz] = await compress(bytes);
+      await Promise.all([
+        writeFile(join(outdir, file), bytes),
+        writeFile(join(outdir, `${file}.br`), br),
+        writeFile(join(outdir, `${file}.gz`), gz),
+        rm(join(outdir, name)),
+      ]);
+      return [name, { file, sha256, bytes: bytes.length, br: { sha256: digest(br), bytes: br.length }, gzip: { sha256: digest(gz), bytes: gz.length } }];
+    })),
+    Promise.all(sortedChunks.map(async ([file, chunk]) => {
+      const [br, gz] = await compress(chunk.bytes);
+      await Promise.all([
+        writeFile(join(outdir, file), chunk.bytes),
+        writeFile(join(outdir, `${file}.br`), br),
+        writeFile(join(outdir, `${file}.gz`), gz),
+      ]);
+      return [file, { sha256: chunk.sha256, bytes: chunk.bytes.length, br: { sha256: digest(br), bytes: br.length }, gzip: { sha256: digest(gz), bytes: gz.length } }];
+    })),
+  ]);
+  const assets = Object.fromEntries(assetResults);
+  const chunkEntries = Object.fromEntries(chunkResults);
   await writeFile(join(outdir, "manifest.json"), `${JSON.stringify({ schemaVersion: 1, assets, chunks: chunkEntries, imports: workspaceImports, lazy }, null, 2)}\n`);
 }
 

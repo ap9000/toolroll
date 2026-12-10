@@ -4,7 +4,7 @@
  * verifies all four platform binaries alongside `toolroll-tui` before `npm pack`.
  */
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test, vi } from "vitest";
@@ -14,6 +14,7 @@ import {
   engineReportMismatches,
   engineSelfCheckProblems,
   verifyEngine,
+  verifyHostEngine,
 } from "../scripts/engine-build.mjs";
 import { PLATFORMS } from "../scripts/tui-build.mjs";
 
@@ -107,5 +108,43 @@ describe("downloaded engine binaries are hash-verified before anything executes"
     expect(readdirSync(join(into, host))).toEqual(["toolroll-engine"]);
     expect(statSync(join(into, host, "toolroll-engine")).mode & 0o777).toBe(0o755);
     expect(existsSync(marker)).toBe(false);
+  });
+
+  test.skipIf(!Object.hasOwn(PLATFORMS, host))("--verify-host accepts a valid host binary matching schema-contract.json and refuses symlinks or contract mismatches", () => {
+    const pkg = join(dir, "host-check-pkg");
+    const contractDir = join(pkg, "tui", "crates", "toolroll-engine", "src");
+    mkdirSync(contractDir, { recursive: true });
+    writeFileSync(join(contractDir, "schema-contract.json"), JSON.stringify({ schemaVersion: 205, baselineShapeSha256: SHAPE }));
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      // Missing binary is refused.
+      expect(verifyHostEngine({ dir: join(dir, "host-missing"), packageRoot: pkg })).toBe(1);
+      // Symlink is refused.
+      const symRoot = join(dir, "host-sym");
+      mkdirSync(join(symRoot, host), { recursive: true });
+      const realBin = join(dir, "real-host-bin");
+      writeFileSync(realBin, `#!/bin/sh\necho "toolroll-engine 0.1.0 schema 205 shape ${SHAPE} sqlite 3.54.1"\n`);
+      chmodSync(realBin, 0o755);
+      symlinkSync(realBin, join(symRoot, host, "toolroll-engine"));
+      expect(verifyHostEngine({ dir: symRoot, packageRoot: pkg })).toBe(1);
+      // Mismatched schema version is refused.
+      const badRoot = join(dir, "host-bad");
+      lay(badRoot, [host], `#!/bin/sh\necho "toolroll-engine 0.1.0 schema 204 shape ${SHAPE} sqlite 3.54.1"\n`);
+      expect(verifyHostEngine({ dir: badRoot, packageRoot: pkg })).toBe(1);
+      // Matching regular binary (on Linux directly; on macOS codesign rejects shell scripts so check non-darwin or real built binary).
+      if (process.platform !== "darwin") {
+        const goodRoot = join(dir, "host-good");
+        lay(goodRoot, [host], `#!/bin/sh\necho "toolroll-engine 0.1.0 schema 205 shape ${SHAPE} sqlite 3.54.1"\n`);
+        chmodSync(join(goodRoot, host, "toolroll-engine"), 0o644);
+        expect(verifyHostEngine({ dir: goodRoot, packageRoot: pkg })).toBe(0);
+        expect(statSync(join(goodRoot, host, "toolroll-engine")).mode & 0o777).toBe(0o755);
+      } else if (existsSync(join(import.meta.dirname, "..", "dist", "engine", host, "toolroll-engine"))) {
+        expect(verifyHostEngine({ dir: join(import.meta.dirname, "..", "dist", "engine") })).toBe(0);
+      }
+    } finally {
+      errSpy.mockRestore();
+      logSpy.mockRestore();
+    }
   });
 });
