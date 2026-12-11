@@ -20,7 +20,7 @@ export const HARNESS_PROBLEM_KINDS = [
 
 export type HarnessProblemKind = (typeof HARNESS_PROBLEM_KINDS)[number];
 
-/** Maximum distinct harness problems accepted from a single agent payload. */
+/** Structural input bound per single agent payload; cumulative run/project/window flood quotas live in `src/harness-problems.ts`. */
 export const HARNESS_PROBLEMS_MAX = 8;
 
 const HARNESS_PROBLEM_LIMITS = {
@@ -101,7 +101,8 @@ export function harnessProblemIdentityText(problem: Pick<HarnessProblem, "target
 /**
  * Best-effort parser/sanitizer for an agent's optional `harnessProblems` array.
  * Never throws and never fails a run: malformed, blank, or disguised entries are silently dropped,
- * oversized fields are clipped, and duplicate entries within the same payload are collapsed.
+ * markup is stripped, oversized fields are clipped, and duplicate entries within the same payload are collapsed.
+ * Cumulative flood quotas across payloads/runs/projects are enforced transactionally in `recordHarnessProblems`.
  */
 export function sanitizeHarnessProblems(raw: unknown): HarnessProblem[] {
   if (!Array.isArray(raw)) return [];

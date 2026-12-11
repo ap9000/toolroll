@@ -3203,6 +3203,8 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         body: {
           recorded: res.recorded > 0,
           deduplicated: res.deduplicated > 0,
+          ...(res.folded > 0 ? { folded: true } : {}),
+          ...(res.suppressed > 0 ? { suppressed: true } : {}),
           hint: res.hints[0] ?? "",
           key: res.keys[0] ?? "",
         },

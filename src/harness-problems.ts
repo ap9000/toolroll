@@ -24,6 +24,15 @@ import type { NotificationSource, Store } from "./store.js";
 
 export const HARNESS_PROBLEM_KIND = "harness-problem" as const;
 
+/** Max distinct harness-problem notification rows one run may create across all payloads. */
+export const HARNESS_PROBLEMS_MAX_PER_RUN = 5;
+/** Max distinct open (unresolved) harness-problem items per project/scope; further reports fold into an existing open item's count. */
+export const HARNESS_PROBLEMS_MAX_OPEN_PER_SCOPE = 5;
+/** Max distinct harness-problem rows created per project/scope within `HARNESS_PROBLEMS_WINDOW_MS`. */
+export const HARNESS_PROBLEMS_MAX_PER_SCOPE_WINDOW = 10;
+/** Rolling flood-prevention window (1 hour) for per-project/scope ingestion caps. */
+export const HARNESS_PROBLEMS_WINDOW_MS = 60 * 60 * 1000;
+
 export type HarnessProblemAgentRole = "builder" | "reviewer" | "planner" | "repair" | "lead";
 
 export type RecordHarnessProblemsInput = {
@@ -39,6 +48,8 @@ export type RecordHarnessProblemsInput = {
 export type RecordHarnessProblemsResult = {
   recorded: number;
   deduplicated: number;
+  folded: number;
+  suppressed: number;
   keys: string[];
   hints: string[];
 };
@@ -241,14 +252,42 @@ function nextEpisodeSuffix(store: Store, prefix: string, base: string): string {
   return `${base}-${hashHex(`${prefix}:${base}:${Date.now()}`, 8)}`;
 }
 
+/** Increment the folded report count on an existing open harness-problem notification row. */
+function foldIntoOpenNotification(
+  store: Store,
+  row: { id: number; dedupeKey: string; body: string },
+): void {
+  const parsed = parseNotificationBody(row.body, row.dedupeKey);
+  const updatedBody = formatNotificationBody({
+    attribution: parsed.attribution,
+    quotedText: parsed.quotedText,
+    recoveryHint: parsed.recoveryHint,
+    reportCount: parsed.reportCount + 1,
+  });
+  store.handle
+    .prepare("UPDATE notification SET body = ? WHERE id = ? AND kind = ? AND resolved_at IS NULL")
+    .run(updatedBody, row.id, HARNESS_PROBLEM_KIND);
+}
+
+function episodePrefixOf(dedupeKey: string): string {
+  // Format: harness-problem:<scopeKey>:<kind>:<fp>:<suffix>
+  const parts = dedupeKey.split(":");
+  return parts.length >= 4 ? parts.slice(0, 4).join(":") : dedupeKey;
+}
+
 /**
- * Record agent-reported harness problems as idempotent Needs-you attention items (one open item
- * per distinct `(scope, kind, target|summary)`). Secrets in agent text are redacted before storage.
- * Bumps wake once if any new item was inserted.
+ * Record agent-reported harness problems as idempotent, flood-bounded Needs-you attention items:
+ * - Exact open duplicates fold into the existing item's report count.
+ * - Cumulative store-enforced quotas bound distinct rows per run (`HARNESS_PROBLEMS_MAX_PER_RUN`),
+ *   open items per project/scope (`HARNESS_PROBLEMS_MAX_OPEN_PER_SCOPE`), and total rows per
+ *   project/scope per rolling window (`HARNESS_PROBLEMS_MAX_PER_SCOPE_WINDOW` per hour).
+ * - Excess reports fold into an existing open item's count (preferring the same kind in scope),
+ *   or are suppressed if the window quota is exhausted with no open item to fold into.
+ * Secrets in agent text are redacted and markup is stripped before storage.
  */
 export function recordHarnessProblems(store: Store, input: RecordHarnessProblemsInput): RecordHarnessProblemsResult {
   const cleaned = sanitizeHarnessProblems(input.problems);
-  if (cleaned.length === 0) return { recorded: 0, deduplicated: 0, keys: [], hints: [] };
+  if (cleaned.length === 0) return { recorded: 0, deduplicated: 0, folded: 0, suppressed: 0, keys: [], hints: [] };
 
   const scope = scopeKeyFor(store, input.source);
   const taskId = input.taskId !== undefined && input.taskId !== null && input.taskId !== "" ? input.taskId : scope.taskId;
@@ -256,10 +295,14 @@ export function recordHarnessProblems(store: Store, input: RecordHarnessProblems
   const turnId = input.turnId ?? null;
   const link = taskId !== null ? `/t/${encodeURIComponent(taskId)}` : "/system";
   const stamp = input.now.toISOString();
+  const scopeHead = `${HARNESS_PROBLEM_KIND}:${scope.scopeKey}:`;
+  const windowStart = new Date(input.now.getTime() - HARNESS_PROBLEMS_WINDOW_MS).toISOString();
 
   return store.transact(() => {
     let recorded = 0;
     let deduplicated = 0;
+    let folded = 0;
+    let suppressed = 0;
     const keys: string[] = [];
     const hints: string[] = [];
 
@@ -276,7 +319,75 @@ export function recordHarnessProblems(store: Store, input: RecordHarnessProblems
         ...(detail !== undefined && detail !== "" ? { detail } : {}),
       };
       const prefix = harnessProblemPrefix(scope.scopeKey, problem);
+      const prefixHead = `${prefix}:`;
       const hint = harnessProblemRecoveryHint(problem.kind);
+
+      // 1. Exact open episode match: deduplicate and fold into existing open item's reportCount.
+      const existingExact = store.handle.prepare(
+        `SELECT id, dedupe_key, body FROM notification
+         WHERE kind = ? AND resolved_at IS NULL AND substr(dedupe_key, 1, ?) = ?
+         ORDER BY id DESC LIMIT 1`,
+      ).get(HARNESS_PROBLEM_KIND, prefixHead.length, prefixHead) as { id: number; dedupe_key: string; body: string } | undefined;
+      if (existingExact !== undefined) {
+        foldIntoOpenNotification(store, {
+          id: Number(existingExact.id),
+          dedupeKey: String(existingExact.dedupe_key),
+          body: String(existingExact.body),
+        });
+        deduplicated += 1;
+        keys.push(prefix);
+        hints.push(hint);
+        continue;
+      }
+
+      // 2. Store-enforced flood quotas across payloads: per-run, per-scope open, and per-scope rolling window.
+      const runCapped = runId !== null && Number.isSafeInteger(runId) && runId > 0
+        && Number(
+          (store.handle.prepare(
+            "SELECT COUNT(*) AS n FROM notification WHERE kind = ? AND source_run = ?",
+          ).get(HARNESS_PROBLEM_KIND, runId) as { n: number } | undefined)?.n ?? 0,
+        ) >= HARNESS_PROBLEMS_MAX_PER_RUN;
+
+      const openScopeCount = Number(
+        (store.handle.prepare(
+          "SELECT COUNT(*) AS n FROM notification WHERE kind = ? AND resolved_at IS NULL AND substr(dedupe_key, 1, ?) = ?",
+        ).get(HARNESS_PROBLEM_KIND, scopeHead.length, scopeHead) as { n: number } | undefined)?.n ?? 0,
+      );
+      const scopeOpenCapped = openScopeCount >= HARNESS_PROBLEMS_MAX_OPEN_PER_SCOPE;
+
+      const windowScopeCount = Number(
+        (store.handle.prepare(
+          "SELECT COUNT(*) AS n FROM notification WHERE kind = ? AND substr(dedupe_key, 1, ?) = ? AND created_at >= ?",
+        ).get(HARNESS_PROBLEM_KIND, scopeHead.length, scopeHead, windowStart) as { n: number } | undefined)?.n ?? 0,
+      );
+      const scopeWindowCapped = windowScopeCount >= HARNESS_PROBLEMS_MAX_PER_SCOPE_WINDOW;
+
+      if (runCapped || scopeOpenCapped || scopeWindowCapped) {
+        const kindHead = `${scopeHead}${problem.kind}:`;
+        const foldTarget = store.handle.prepare(
+          `SELECT id, dedupe_key, body FROM notification
+           WHERE kind = ? AND resolved_at IS NULL AND substr(dedupe_key, 1, ?) = ?
+           ORDER BY CASE WHEN substr(dedupe_key, 1, ?) = ? THEN 0 ELSE 1 END, created_at DESC, id DESC
+           LIMIT 1`,
+        ).get(HARNESS_PROBLEM_KIND, scopeHead.length, scopeHead, kindHead.length, kindHead) as { id: number; dedupe_key: string; body: string } | undefined;
+        if (foldTarget !== undefined) {
+          const targetKey = String(foldTarget.dedupe_key);
+          foldIntoOpenNotification(store, {
+            id: Number(foldTarget.id),
+            dedupeKey: targetKey,
+            body: String(foldTarget.body),
+          });
+          folded += 1;
+          keys.push(episodePrefixOf(targetKey));
+          hints.push(hint);
+        } else {
+          suppressed += 1;
+          hints.push(hint);
+        }
+        continue;
+      }
+
+      // 3. Under all quotas: insert a fresh episode notification.
       const subject = harnessProblemTitle(problem.kind);
       const attribution = formatAgentQuoteAttribution(input.agentRole, runId, turnId, taskId);
       const quoteParts = [
@@ -311,8 +422,8 @@ export function recordHarnessProblems(store: Store, input: RecordHarnessProblems
       hints.push(hint);
     }
 
-    if (recorded > 0) store.bumpWake();
-    return { recorded, deduplicated, keys, hints };
+    if (recorded > 0 || folded > 0) store.bumpWake();
+    return { recorded, deduplicated, folded, suppressed, keys, hints };
   });
 }
 

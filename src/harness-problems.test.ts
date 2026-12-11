@@ -837,4 +837,82 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
       text: item.quotedText,
     });
   });
+
+  test("B2: store-enforced flood prevention caps reports per run, per project open count, and per project time window, folding excess into reportCount", async () => {
+    // 1. Across multiple payloads from the SAME run, total distinct rows are capped per run (e.g. 5) and excess folds into reportCount.
+    const { runId } = await startTaskRun("t-hp-b2-run", "builder");
+    for (let batch = 0; batch < 3; batch += 1) {
+      recordHarnessProblems(store, {
+        problems: [0, 1, 2].map(i => ({
+          kind: "tool-failure" as const,
+          summary: `Tool failure batch ${batch} item ${i}`,
+          target: `mcp:tool-${batch}-${i}`,
+        })),
+        source: { run: runId },
+        agentRole: "builder",
+        taskId: "t-hp-b2-run",
+        runId,
+        now: new Date(T0.getTime() + batch * 1000),
+      });
+    }
+    const afterRunFlood = openHarnessProblems(store, { project: repo });
+    expect(afterRunFlood.length).toBeLessThanOrEqual(5);
+    const totalCountAfterRun = afterRunFlood.reduce((sum, one) => sum + one.reportCount, 0);
+    expect(totalCountAfterRun).toBe(9);
+    expect(afterRunFlood.some(one => one.reportCount > 1)).toBe(true);
+
+    // 2. Across MULTIPLE runs on the SAME project, open distinct problems stay capped at the per-project open cap, folding excess into reportCount.
+    const secondRun = await startTaskRun("t-hp-b2-run2", "builder");
+    const foldRes = recordHarnessProblems(store, {
+      problems: [0, 1, 2].map(i => ({
+        kind: "credential" as const,
+        summary: `Another project failure ${i}`,
+        target: `TOKEN_${i}`,
+      })),
+      source: { run: secondRun.runId },
+      agentRole: "builder",
+      taskId: "t-hp-b2-run2",
+      runId: secondRun.runId,
+      now: new Date(T0.getTime() + 5_000),
+    });
+    expect(foldRes.recorded).toBe(0);
+    expect(openHarnessProblems(store, { project: repo }).length).toBeLessThanOrEqual(5);
+    expect(openHarnessProblems(store, { project: repo }).reduce((sum, one) => sum + one.reportCount, 0)).toBe(12);
+    // Folded count surfaces in HomeAskRow.agentQuote.count
+    const asks = harnessProblemAsks(store, repo, true, () => true, true);
+    expect(asks.some(a => (a.agentQuote?.count ?? 1) > 1)).toBe(true);
+
+    // 3. Even if items are resolved repeatedly inside the rolling time window, total rows per project per window are bounded.
+    for (const item of openHarnessProblems(store, { project: repo })) {
+      resolveHarnessProblem(store, item.dedupeKey, new Date(T0.getTime() + 10_000));
+    }
+    expect(openHarnessProblems(store, { project: repo })).toHaveLength(0);
+
+    // Attempt 12 more distinct reports across fresh timestamps within the same 1-hour window (resolving each batch)
+    let recordedInWindow = 0;
+    for (let i = 0; i < 12; i += 1) {
+      const t = new Date(T0.getTime() + 20_000 + i * 1_000);
+      const res = recordHarnessProblems(store, {
+        problems: [{ kind: "missing-file", summary: `Window flood file ${i}`, target: `src/flood-${i}.ts` }],
+        source: { project: repo },
+        agentRole: "lead",
+        now: t,
+      });
+      recordedInWindow += res.recorded;
+      for (const item of openHarnessProblems(store, { project: repo })) {
+        resolveHarnessProblem(store, item.dedupeKey, t);
+      }
+    }
+    // 5 were already created in this window, so at most 5 more fit in the 10/hour window
+    expect(recordedInWindow).toBe(5);
+
+    // After the 1-hour window passes, a fresh report in this project is accepted again
+    const afterWindow = recordHarnessProblems(store, {
+      problems: [{ kind: "missing-file", summary: "Post-window legitimate report", target: "src/after-window.ts" }],
+      source: { project: repo },
+      agentRole: "lead",
+      now: new Date(T0.getTime() + 61 * 60 * 1000),
+    });
+    expect(afterWindow.recorded).toBe(1);
+  });
 });
