@@ -251,4 +251,37 @@ describe("shared-deps copy-on-write, hardlink-ro, integrity manifest and CoW cac
       expect(existsSync(join(cacheB, "_cacache", "extra.json"))).toBe(false);
     }
   });
+
+  test("seedCheckoutCache verifies baseline manifest before cloning and rejects unverified, tampered, or escaping baselines", () => {
+    const cachesRoot = sharedCachesRoot(deps);
+
+    // 1. Legacy/unverified baseline containing only a bare ready-note without a manifest is refused (fresh empty cache).
+    const legacyBaseline = join(cachesRoot, "legacy-repo");
+    mkdirSync(join(legacyBaseline, "npm"), { recursive: true });
+    writeFileSync(join(legacyBaseline, "npm", "poisoned.js"), "evil()\n");
+    writeFileSync(join(legacyBaseline, ".toolroll-cache-ready.json"), JSON.stringify({ version: 1, createdAt: T0.toISOString() }));
+    const legacyTarget = join(root, "legacy-checkout-cache");
+    expect(seedCheckoutCache(legacyBaseline, legacyTarget)).toBe("fresh");
+    expect(existsSync(join(legacyTarget, "npm", "poisoned.js"))).toBe(false);
+
+    // 2. Promoted baseline tampered with after promotion is refused (fresh empty cache, poisoned file never cloned).
+    const seedSrc = join(root, "verified-seed");
+    mkdirSync(join(seedSrc, "corepack"), { recursive: true });
+    writeFileSync(join(seedSrc, "corepack", "shim.js"), "console.log('clean');\n");
+    const verifiedBaseline = join(cachesRoot, "verified-repo");
+    expect(promoteCheckoutCache(verifiedBaseline, seedSrc)).toBe(true);
+    execFileSync("chmod", ["-R", "u+w", verifiedBaseline]);
+    writeFileSync(join(verifiedBaseline, "corepack", "shim.js"), "console.log('pwned');\n");
+    const tamperedTarget = join(root, "tampered-checkout-cache");
+    expect(seedCheckoutCache(verifiedBaseline, tamperedTarget)).toBe("fresh");
+    expect(existsSync(join(tamperedTarget, "corepack", "shim.js"))).toBe(false);
+
+    // 3. Source cache with an escaping symlink cannot be promoted.
+    const outside = join(root, "cache-secret.txt");
+    writeFileSync(outside, "SECRET");
+    const escapingSrc = join(root, "escaping-seed");
+    mkdirSync(join(escapingSrc, "cargo"), { recursive: true });
+    symlinkSync(outside, join(escapingSrc, "cargo", "escape"));
+    expect(promoteCheckoutCache(join(cachesRoot, "escaping-repo"), escapingSrc)).toBe(false);
+  });
 });

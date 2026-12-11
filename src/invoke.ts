@@ -68,7 +68,8 @@ import { noConfinementWords, sandboxRuntimeWords } from "./sandbox-runtime.js";
 import { canonicalJson } from "./canonical-json.js";
 import { deliveredFile } from "./code-map-admission.js";
 import { skillsGrant, type LaunchSkills } from "./skills-manifest.js";
-import { buildCacheEnv, buildCacheFolder, codexSessionsFolder, codexSessionsName, piSessionsFolder, piSessionsName, grantFolder, writeAllowlist, type WorktreeBinding, WRITES_DEFAULT, type WritesMode, CheckoutBindingError, ExactFileChanged, trustedWorktreeBinding, checkoutGitEnv, HARDENED_GIT_ARGS, codexFenceArgv, fenceFor, fencedGitEnv, LEGACY_SANDBOX, launchSandboxOf, type LaunchSandbox, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, sandboxedSpawn, serverGrantsOf, runFolders, taskBoundary, type FenceGrants, type FenceMethod } from "./agent-fence.js";
+import { buildCacheEnv, buildCacheFolder, checkoutBuildCacheFolder, codexSessionsFolder, codexSessionsName, piSessionsFolder, piSessionsName, grantFolder, writeAllowlist, type WorktreeBinding, WRITES_DEFAULT, type WritesMode, CheckoutBindingError, ExactFileChanged, trustedWorktreeBinding, checkoutGitEnv, HARDENED_GIT_ARGS, codexFenceArgv, fenceFor, fencedGitEnv, LEGACY_SANDBOX, launchSandboxOf, type LaunchSandbox, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, sandboxedSpawn, serverGrantsOf, runFolders, taskBoundary, type FenceGrants, type FenceMethod } from "./agent-fence.js";
+import { seedCheckoutCache, sharedDepsRoot, sharedRepoCacheDir } from "./shared-deps.js";
 import type { BrokerOptions } from "./tool-broker.js";
 import { hostedLeaseHeld, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
 import { localServicesRefusal, proxyEnv, providerOnlyNetwork, repositoryEcosystems, resolveNetwork, startEgressProxy, type EgressProxy, type LoopbackMode, type NetworkProfile } from "./egress.js";
@@ -2033,16 +2034,24 @@ async function runFence(store: Store, runId: number, provider: AgentSpec["provid
     if (granted.problem !== null) skillsProblem = { skillsProblem: granted.problem };
     const evidenceDeny = customEvidenceRoot ?? skills?.root ?? null;
     // A build with a checkout writes only its workspace unless its approval said anywhere (arc 2): its checkout and
-    // Git data, its launch folder, its project's caches and the provider state its CLI must write.
+    // Git data, its launch folder, its checkout-specific isolated caches and the provider state its CLI must write.
     // Under readOnlyWorkspace (investigate mode), writes are ALWAYS narrowed to the read-only allowlist (never anywhere).
+    const cacheHome = keyHome ?? homedir();
+    const checkoutCache = worktree === null || row === null || readOnlyWorkspace
+      ? null
+      : checkoutBuildCacheFolder(row.repo, worktree, cacheHome);
+    if (checkoutCache !== null && row !== null && writes === "workspace") {
+      const depsRoot = databaseFile !== "" && databaseFile !== ":memory:" ? sharedDepsRoot(databaseFile) : null;
+      seedCheckoutCache(depsRoot === null ? "" : sharedRepoCacheDir(depsRoot, row.repo), checkoutCache);
+    }
     const allowed = worktree === null || row === null || (!readOnlyWorkspace && writes !== "workspace") ? null
       : writeAllowlist({
           provider,
-          home: keyHome ?? homedir(),
+          home: cacheHome,
           worktree,
           binding,
           launchFolder: ownTools,
-          cache: readOnlyWorkspace ? null : buildCacheFolder(row.repo, keyHome ?? homedir()),
+          cache: checkoutCache,
           readOnlyWorkspace,
           extraWritable,
         });
@@ -2062,7 +2071,7 @@ async function runFence(store: Store, runId: number, provider: AgentSpec["provid
       grants: launch.fenceGrants,
       // The checkout's own Git data (a sign-ins check's network keeps it reachable).
       gitPaths: binding === null ? [] : [binding.gitdir, join(binding.main, ".git")],
-      ...(allowed === null || row === null ? {} : { cache: buildCacheFolder(row.repo, keyHome ?? homedir()) }),
+      ...(allowed === null || checkoutCache === null ? {} : { cache: checkoutCache }),
       ...skillsProblem,
     };
   } catch (error) {
@@ -2203,8 +2212,13 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
       const boundary = taskBoundary({ worktree: checkout, provider: "command", binding, policy: sandbox.policy, storage });
       const baseFolders = runFolders(own);
       const folders = checkoutDbDir === null ? baseFolders : { ...baseFolders, alsoOwn: [checkoutDbDir] };
-      const cache = buildCacheFolder(repo);
-      const allowed = store.projectWrites(repo) !== "workspace" ? null : writeAllowlist({ provider: "command", home: homedir(), worktree: checkout, binding, launchFolder: own, cache, extraWritable: checkoutDbDir === null ? [] : [checkoutDbDir] });
+      const cache = checkoutBuildCacheFolder(repo, checkout, homedir());
+      const workspaceWrites = store.projectWrites(repo) === "workspace";
+      if (workspaceWrites) {
+        const depsRoot = databaseFile !== "" && databaseFile !== ":memory:" ? sharedDepsRoot(databaseFile) : null;
+        seedCheckoutCache(depsRoot === null ? "" : sharedRepoCacheDir(depsRoot, repo), cache);
+      }
+      const allowed = !workspaceWrites ? null : writeAllowlist({ provider: "command", home: homedir(), worktree: checkout, binding, launchFolder: own, cache, extraWritable: checkoutDbDir === null ? [] : [checkoutDbDir] });
       const database = options?.env?.["TOOLROLL_DB"];
       const checkData = allowed === null || database === undefined ? null : grantFolder(dirname(database), false);
       const launch = fenceFor("check", { databaseFile, worktree: checkout, boundary, binding, runFolders: folders, poolRoots, storage, evidenceRoot: customEvidenceRoot, extra: allowed?.deny ?? [], linked: linkedFor(store, checkout),

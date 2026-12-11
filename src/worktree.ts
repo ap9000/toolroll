@@ -41,6 +41,7 @@ import { slimBytes, storageSizes } from "./storage.js";
 import { loopSlicer } from "./loop-yield.js";
 import { markNeverIndex } from "./never-index.js";
 import { endedInterrupted } from "./run-ending.js";
+import { removeCheckoutBuildCache } from "./agent-fence.js";
 import { sharedDepsRoot } from "./shared-deps.js";
 import { checkoutBusy, checkoutGit, gitIncidentRecord, teardownGit, type Git } from "./teardown-git.js";
 import {
@@ -966,6 +967,7 @@ export class WorktreePool {
     // The branch is disposable too; a failure here is bookkeeping, not custody.
     await this.teardown(existing.repo, ["branch", "-D", existing.branch]);
     forgetIncludedRecord(path);
+    removeCheckoutBuildCache(existing.repo, path);
     await releaseCheckoutResources(this.options.root, path);
     this.store.forgetWorktree(path);
     void now;
@@ -1299,6 +1301,7 @@ export class WorktreePool {
     try { writeFileSync(note, `${process.pid} storage-retention removing ${currentBootId() ?? "unknown"} ${hostname()} ${currentMachineId() ?? "unknown"}\n`, "utf8"); } catch { return false; }
     const gone = await this.teardown(row.repo, ["worktree", "remove", "--force", row.path]);
     if (gone.code !== 0) { rmSync(note, { force: true }); return false; }
+    removeCheckoutBuildCache(row.repo, row.path);
     await releaseCheckoutResources(this.options.root, row.path);
     this.forgetRemoved(row);
     return true;
@@ -1328,6 +1331,7 @@ export class WorktreePool {
     });
     if (aborted) return "aborted";
     if (gone.code !== 0) return (await this.isDirty(row.path, false, git)) === false ? "git refused" : "has changes";
+    removeCheckoutBuildCache(row.repo, row.path);
     await releaseCheckoutResources(this.options.root, row.path);
     this.forgetRemoved(row);
     return "removed";

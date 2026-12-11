@@ -519,18 +519,76 @@ export function sharedCachesRoot(depsRoot: string): string {
   return join(depsRoot, "caches");
 }
 
+/** Per-repository read-only baseline package-manager cache folder under `deps/caches/<repoHash>`. */
+export function sharedRepoCacheDir(depsRoot: string, repo: string): string {
+  let canonRepo: string;
+  try { canonRepo = realpathSync(repo); } catch { canonRepo = resolve(repo); }
+  return join(sharedCachesRoot(depsRoot), createHash("sha256").update(canonRepo).digest("hex").slice(0, 16));
+}
+
 const CACHE_READY_NOTE = ".toolroll-cache-ready.json";
+const CACHE_SKIP_ROOT = new Set([CACHE_READY_NOTE]);
+
+type CacheReady = { version: 1; manifest: string; createdAt: string };
+
+function readCacheReady(sharedCacheDir: string): CacheReady | null {
+  let fd: number | null = null;
+  try {
+    const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+    fd = openSync(join(sharedCacheDir, CACHE_READY_NOTE), flags);
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > 64 * 1024) return null;
+    const parsed = JSON.parse(readFileSync(fd, "utf8")) as Partial<CacheReady>;
+    if (parsed.version !== 1 || typeof parsed.manifest !== "string" || !SHA256_HEX_RE.test(parsed.manifest) || typeof parsed.createdAt !== "string") {
+      return null;
+    }
+    return { version: 1, manifest: parsed.manifest, createdAt: parsed.createdAt };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
+
+/** Verify a read-only baseline cache directory and return its verified recursive manifest digest, or null fail-closed. */
+function verifiedSharedCacheManifest(sharedCacheDir: string): string | null {
+  if (sharedCacheDir === "") return null;
+  try {
+    const st = lstatSync(sharedCacheDir);
+    if (!st.isDirectory() || st.isSymbolicLink()) return null;
+  } catch { return null; }
+  if (existsSync(join(sharedCacheDir, RETIRED)) || existsSync(join(sharedCacheDir, QUARANTINE_NOTE))) return null;
+  const ready = readCacheReady(sharedCacheDir);
+  if (ready === null) return null;
+  const actual = treeManifestDigest(sharedCacheDir, { skipRootNames: CACHE_SKIP_ROOT });
+  return actual !== null && actual === ready.manifest ? ready.manifest : null;
+}
+
+/** True when any existing user-owned path segment at or above `target` is a symlink. */
+function hasUserSymlinkInChain(target: string): boolean {
+  const uid = process.getuid?.();
+  for (let current = resolve(target); current !== dirname(current); current = dirname(current)) {
+    try {
+      const st = lstatSync(current);
+      if (st.isSymbolicLink() && (uid === undefined || st.uid === uid)) return true;
+    } catch { /* segment does not exist yet */ }
+  }
+  return false;
+}
 
 /**
  * Publish a read-only baseline package-manager cache snapshot from `sourceCacheDir` into `sharedCacheDir`.
- * Future checkouts CoW-clone from this read-only baseline into their own private cache folder.
+ * Computes and seals a recursive integrity manifest (rejecting escaping symlinks and special files) before
+ * publishing. Future checkouts verify that manifest before CoW-cloning into their own private cache folder.
  */
 export function promoteCheckoutCache(sharedCacheDir: string, sourceCacheDir: string): boolean {
   try {
     const srcStat = lstatSync(sourceCacheDir);
     if (!srcStat.isDirectory() || srcStat.isSymbolicLink()) return false;
   } catch { return false; }
-  if (existsSync(sharedCacheDir) || isLink(sharedCacheDir)) return false;
+  if (existsSync(sharedCacheDir) || isLink(sharedCacheDir) || hasUserSymlinkInChain(sharedCacheDir)) return false;
   const parent = dirname(sharedCacheDir);
   mkdirSync(parent, { recursive: true });
   markNeverIndex(parent);
@@ -539,7 +597,15 @@ export function promoteCheckoutCache(sharedCacheDir: string, sourceCacheDir: str
   if (cloned === null) return false;
   try {
     writable(partial, true);
-    writeFileSync(join(partial, CACHE_READY_NOTE), `${JSON.stringify({ version: 1, createdAt: new Date().toISOString() })}\n`, { mode: 0o600 });
+    // Strip any ready-note smuggled inside the untrusted source cache before hashing.
+    rmSync(join(partial, CACHE_READY_NOTE), { force: true });
+    const manifest = treeManifestDigest(partial, { skipRootNames: CACHE_SKIP_ROOT });
+    if (manifest === null) {
+      removeTree(partial);
+      return false;
+    }
+    const ready: CacheReady = { version: 1, manifest, createdAt: new Date().toISOString() };
+    writeFileSync(join(partial, CACHE_READY_NOTE), `${JSON.stringify(ready)}\n`, { mode: 0o600 });
     markNeverIndex(partial);
     writable(partial, false);
     renameSync(partial, sharedCacheDir);
@@ -551,25 +617,27 @@ export function promoteCheckoutCache(sharedCacheDir: string, sourceCacheDir: str
 }
 
 /**
- * Seed a per-checkout writable cache folder from a read-only shared baseline via copy-on-write reflink.
- * Writes in `checkoutCacheDir` allocate private CoW blocks and can never poison `sharedCacheDir` or sibling builds.
- * Falls back cleanly to a fresh empty private cache folder when no baseline exists or reflink is unavailable.
+ * Seed a per-checkout writable cache folder from a verified read-only shared baseline via copy-on-write reflink.
+ * Verifies the baseline's recursive integrity manifest before cloning AND re-verifies the staged clone before
+ * publishing, so tampered, legacy/unverified, or symlink-escaping baselines are never cloned. Writes in
+ * `checkoutCacheDir` allocate private CoW blocks and can never poison `sharedCacheDir` or sibling builds.
+ * Falls back cleanly to a fresh empty private cache folder when no verified baseline exists or reflink is unavailable.
  */
 export function seedCheckoutCache(sharedCacheDir: string, checkoutCacheDir: string): "cow" | "fresh" {
+  if (hasUserSymlinkInChain(checkoutCacheDir)) return "fresh";
   if (existsSync(checkoutCacheDir) || isLink(checkoutCacheDir)) return "fresh";
-  mkdirSync(dirname(checkoutCacheDir), { recursive: true });
-  let baselineReady = false;
-  try {
-    const st = lstatSync(sharedCacheDir);
-    baselineReady = st.isDirectory() && !st.isSymbolicLink() && existsSync(join(sharedCacheDir, CACHE_READY_NOTE));
-  } catch { baselineReady = false; }
-  if (baselineReady) {
+  mkdirSync(dirname(checkoutCacheDir), { recursive: true, mode: 0o700 });
+  const expectedManifest = verifiedSharedCacheManifest(sharedCacheDir);
+  if (expectedManifest !== null) {
     const staging = `${checkoutCacheDir}.cow-${process.pid}-${randomBytes(4).toString("hex")}`;
     const cloned = cloneDirectoryCoW(sharedCacheDir, staging, false);
     if (cloned === "cow") {
       try {
         writable(staging, true);
         rmSync(join(staging, CACHE_READY_NOTE), { force: true });
+        if (treeManifestDigest(staging) !== expectedManifest) {
+          throw new Error("Cloned cache manifest mismatch");
+        }
         markNeverIndex(staging);
         renameSync(staging, checkoutCacheDir);
         return "cow";
