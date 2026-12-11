@@ -1021,3 +1021,100 @@ extension DemoCompanionSource {
         return RoadmapMutatedResponse(version: 1, ok: true, error: nil, message: nil, itemId: request.itemId, itemVersion: 2, seq: 10, affected: 1, replayed: false)
     }
 }
+
+// MARK: - Session & Request-Generation Guard (prevents cross-Mac and cross-filter response bleed)
+
+/// Tracks Roadmap session epoch and per-operation request generations so late successes or failures from a
+/// previous Mac, an unpaired session, or a superseded filter/query are discarded before touching cache,
+/// notices, or widget snapshots.
+public struct RoadmapRequestGuard: Sendable {
+    public struct BoardToken: Equatable, Sendable {
+        public let sessionEpoch: Int
+        public let boardGeneration: UInt64
+        public let request: CompanionRoadmapBoardRequest
+    }
+
+    public struct ItemToken: Equatable, Sendable {
+        public let sessionEpoch: Int
+        public let itemId: String
+        public let itemGeneration: UInt64
+    }
+
+    public struct SessionToken: Equatable, Sendable {
+        public let sessionEpoch: Int
+    }
+
+    public private(set) var sessionEpoch: Int = 0
+    public private(set) var boardGeneration: UInt64 = 0
+    private var itemGenerations: [String: UInt64] = [:]
+    public private(set) var activeBoardRequest: CompanionRoadmapBoardRequest?
+
+    public init() {}
+
+    /// Call on every Mac switch, unpair, terminal refusal, or demo mode toggle. Invalidates every in-flight
+    /// board load, pagination call, item read, and mutation follow-up.
+    public mutating func resetSession() {
+        sessionEpoch += 1
+        boardGeneration += 1
+        itemGenerations.removeAll()
+        activeBoardRequest = nil
+    }
+
+    /// Starts a board load for `request`, superseding any earlier board load or pagination in flight.
+    public mutating func beginBoardLoad(_ request: CompanionRoadmapBoardRequest) -> BoardToken {
+        boardGeneration += 1
+        activeBoardRequest = request
+        return BoardToken(sessionEpoch: sessionEpoch, boardGeneration: boardGeneration, request: request)
+    }
+
+    /// Binds a column/group pagination request to the current session, board generation, and active query.
+    /// Returns nil when `request` no longer matches the board on screen.
+    public func beginPagination(for request: CompanionRoadmapBoardRequest) -> BoardToken? {
+        guard activeBoardRequest == nil || activeBoardRequest == request else { return nil }
+        return BoardToken(sessionEpoch: sessionEpoch, boardGeneration: boardGeneration, request: request)
+    }
+
+    /// Starts an item detail read for `id`, superseding any earlier in-flight read for that item.
+    public mutating func beginItemLoad(id: String) -> ItemToken {
+        let next = (itemGenerations[id] ?? 0) + 1
+        itemGenerations[id] = next
+        return ItemToken(sessionEpoch: sessionEpoch, itemId: id, itemGeneration: next)
+    }
+
+    /// Captures the current session epoch for a Roadmap write or preview operation.
+    public func beginSessionOperation() -> SessionToken {
+        SessionToken(sessionEpoch: sessionEpoch)
+    }
+
+    public func isCurrent(_ token: BoardToken) -> Bool {
+        token.sessionEpoch == sessionEpoch
+            && token.boardGeneration == boardGeneration
+            && activeBoardRequest == token.request
+    }
+
+    public func isCurrent(_ token: ItemToken) -> Bool {
+        token.sessionEpoch == sessionEpoch
+            && itemGenerations[token.itemId] == token.itemGeneration
+    }
+
+    public func isCurrent(_ token: SessionToken) -> Bool {
+        token.sessionEpoch == sessionEpoch
+    }
+}
+
+public extension RoadmapBoardResponse {
+    /// Derives the Next-up widget snapshot only for an unfiltered board load.
+    func nextUpSnapshot(for request: CompanionRoadmapBoardRequest) -> CompanionSnapshot.RoadmapNextUpSnapshot? {
+        guard request.q == nil, request.repo == nil, request.columns == nil,
+              request.priorities == nil, request.whereLabels == nil,
+              let nextUp = columns.first(where: { $0.role == "next_up" }) else {
+            return nil
+        }
+        return CompanionSnapshot.RoadmapNextUpSnapshot(
+            count: nextUp.totalCount,
+            items: nextUp.items.prefix(CompanionGlance.maxItems).map {
+                .init(id: $0.id, title: $0.title, priority: $0.priority, project: $0.projectName, needsYou: $0.needsYou)
+            }
+        )
+    }
+}

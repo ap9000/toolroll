@@ -214,4 +214,132 @@ struct CompanionRoadmapTests {
         #expect(created.ok)
         #expect(created.itemId != nil)
     }
+
+    @Test("RoadmapRequestGuard discards late responses across Mac switch, unpair, and filter changes")
+    func requestGuardPreventsCrossMacUnpairAndFilterBleed() {
+        var guardState = RoadmapRequestGuard()
+        var boardTitle: String? = nil
+        var itemTitle: String? = nil
+        var notice: String? = nil
+        var widgetNextUp: CompanionSnapshot.RoadmapNextUpSnapshot? = nil
+
+        let unfiltered = CompanionRoadmapBoardRequest()
+        let filtered = CompanionRoadmapBoardRequest(repo: "/repos/alpha", q: "urgent")
+
+        func sampleBoard(title: String) -> RoadmapBoardResponse {
+            RoadmapBoardResponse(
+                version: 1,
+                board: RoadmapBoardSummary(id: "global", repo: nil, name: "Roadmap", agentInboxColumnId: "inbox", statusSync: false),
+                columns: [
+                    RoadmapColumnView(
+                        id: "next_up", name: "Next up", role: "next_up", wipLimit: nil, position: 2000,
+                        totalCount: 1, shownCount: 1, hasMore: false, nextCursor: nil,
+                        items: [
+                            RoadmapCard(
+                                id: "rm-1", version: 1, boardId: "global", columnId: "next_up",
+                                repo: "/repos/alpha", projectName: "alpha",
+                                schemaId: "idea", title: title, priority: 2,
+                                extraLabelsCount: 0, extraTasksCount: 0, needsYou: false,
+                                subItemsTotal: 0, subItemsDone: 0, blockedByCount: 0, commentsCount: 0,
+                                createdVia: "companion", contentProvenance: "person",
+                                actor: RoadmapActor(person: "alex", agent: nil),
+                                position: 1000, createdAt: "2026-12-10T00:00:00Z", updatedAt: "2026-12-10T00:00:00Z"
+                            )
+                        ]
+                    )
+                ],
+                groups: nil, projects: [], latestSeq: 1, canEdit: true, totalCount: 1, shownCount: 1
+            )
+        }
+
+        // 1. Mac switch: Mac A starts board load, pagination, item read, and a mutation.
+        let macABoard = guardState.beginBoardLoad(unfiltered)
+        let macAPage = guardState.beginPagination(for: unfiltered)
+        let macAItem = guardState.beginItemLoad(id: "rm-1")
+        let macAMutation = guardState.beginSessionOperation()
+        #expect(macAPage != nil)
+
+        // User switches from Mac A to Mac B -> session resets.
+        guardState.resetSession()
+        boardTitle = nil
+        itemTitle = nil
+        notice = nil
+        widgetNextUp = nil
+
+        // Mac B loads its own board and colliding item rm-1.
+        let macBBoard = guardState.beginBoardLoad(unfiltered)
+        let macBItem = guardState.beginItemLoad(id: "rm-1")
+        let bResponse = sampleBoard(title: "Mac B Secret")
+        if guardState.isCurrent(macBBoard) {
+            boardTitle = bResponse.columns.first?.items.first?.title
+            widgetNextUp = bResponse.nextUpSnapshot(for: unfiltered)
+        }
+        if guardState.isCurrent(macBItem) {
+            itemTitle = "Mac B Item rm-1"
+        }
+
+        // Mac A's delayed responses (success and failure) arrive now -> all must be discarded.
+        let aResponse = sampleBoard(title: "Mac A Leak")
+        if guardState.isCurrent(macABoard) {
+            boardTitle = aResponse.columns.first?.items.first?.title
+            widgetNextUp = aResponse.nextUpSnapshot(for: unfiltered)
+        }
+        if let macAPage, guardState.isCurrent(macAPage) {
+            notice = "Mac A pagination error"
+        }
+        if guardState.isCurrent(macAItem) {
+            itemTitle = "Mac A Item rm-1"
+        }
+        if guardState.isCurrent(macAMutation) {
+            notice = "Mac A mutation error"
+        }
+        #expect(boardTitle == "Mac B Secret")
+        #expect(widgetNextUp?.items.first?.title == "Mac B Secret")
+        #expect(itemTitle == "Mac B Item rm-1")
+        #expect(notice == nil)
+
+        // 2. Unpair while Mac B request is in flight: response arrives after unpair -> cache and widget stay scrubbed.
+        let beforeUnpair = guardState.beginBoardLoad(unfiltered)
+        let beforeUnpairItem = guardState.beginItemLoad(id: "rm-1")
+        guardState.resetSession()
+        boardTitle = nil
+        itemTitle = nil
+        notice = nil
+        widgetNextUp = nil
+
+        if guardState.isCurrent(beforeUnpair) {
+            boardTitle = bResponse.columns.first?.items.first?.title
+            widgetNextUp = bResponse.nextUpSnapshot(for: unfiltered)
+            notice = "Should never appear"
+        }
+        if guardState.isCurrent(beforeUnpairItem) {
+            itemTitle = "Should never appear"
+        }
+        #expect(boardTitle == nil)
+        #expect(widgetNextUp == nil)
+        #expect(itemTitle == nil)
+        #expect(notice == nil)
+
+        // 3. Filter change: unfiltered load + pagination superseded by filtered load; late unfiltered response & failure discarded.
+        let slowAll = guardState.beginBoardLoad(unfiltered)
+        let slowPage = guardState.beginPagination(for: unfiltered)
+        #expect(slowPage != nil)
+
+        let fastFiltered = guardState.beginBoardLoad(filtered)
+        // Filtered query should not overwrite the unfiltered Next-up widget snapshot.
+        let filteredResp = sampleBoard(title: "Filtered Match")
+        if guardState.isCurrent(fastFiltered) {
+            boardTitle = filteredResp.columns.first?.items.first?.title
+            if let snap = filteredResp.nextUpSnapshot(for: filtered) { widgetNextUp = snap }
+        }
+        #expect(boardTitle == "Filtered Match")
+        #expect(widgetNextUp == nil)
+
+        // Slow unfiltered response and its pagination fail/complete late -> both discarded.
+        #expect(!guardState.isCurrent(slowAll))
+        #expect(slowPage.map { guardState.isCurrent($0) } == false)
+        // Starting pagination for the old filter while the new filter is active is rejected immediately.
+        #expect(guardState.beginPagination(for: unfiltered) == nil)
+        #expect(guardState.beginPagination(for: filtered) != nil)
+    }
 }
