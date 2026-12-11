@@ -27,6 +27,7 @@ import { forgetSpendCache, type Store } from "./store.js";
 
 const COMMITTEE_PLAN_ARTIFACT = "plan-committee.json";
 const MAX_DISAGREEMENTS = 12;
+const MAX_RAW_DISAGREEMENTS = 64;
 
 type CommitteeRole = "drafter-a" | "drafter-b" | "synthesizer";
 
@@ -285,7 +286,7 @@ function extractDisagreements(raw: string): CommitteeDisagreement[] {
     const parsed = JSON.parse(unwrapJson(raw)) as { disagreements?: unknown };
     if (!Array.isArray(parsed?.disagreements)) return [];
     const out: CommitteeDisagreement[] = [];
-    for (const item of parsed.disagreements.slice(0, MAX_DISAGREEMENTS)) {
+    for (const item of parsed.disagreements.slice(0, MAX_RAW_DISAGREEMENTS)) {
       const checked = disagreementSchema.safeParse(item);
       if (checked.success) out.push(checked.data);
     }
@@ -395,33 +396,103 @@ function structuralDisagreements(draftA: ParsedPlan, draftB: ParsedPlan): Commit
   return out;
 }
 
+const isTokenChar = (ch: string | undefined): boolean => ch !== undefined && /[a-z0-9_./-]/.test(ch);
+
+function containsBounded(haystack: string, needle: string): boolean {
+  if (needle === "") return false;
+  let from = 0;
+  while (from <= haystack.length - needle.length) {
+    const idx = haystack.indexOf(needle, from);
+    if (idx === -1) return false;
+    if (!isTokenChar(haystack[idx - 1]) && !isTokenChar(haystack[idx + needle.length])) return true;
+    from = idx + 1;
+  }
+  return false;
+}
+
+function sideCoversContent(reportedSide: string, mechanicalSide: string): boolean {
+  const rep = normalizeComparableText(reportedSide).toLowerCase();
+  const mech = normalizeComparableText(mechanicalSide).toLowerCase();
+  if (mech === "" || mech === "(none)") return rep === mech;
+  if (rep === mech || containsBounded(rep, mech)) return true;
+  const mechParts = mech.split(/\s*[,;]\s*/).map(s => s.trim()).filter(Boolean);
+  if (mechParts.length > 1) {
+    return mechParts.every(part => containsBounded(rep, part));
+  }
+  return false;
+}
+
+function reportedCoversMechanical(reported: CommitteeDisagreement, mechanical: CommitteeDisagreement): boolean {
+  return sideCoversContent(reported.drafterA, mechanical.drafterA)
+    && sideCoversContent(reported.drafterB, mechanical.drafterB);
+}
+
+function topicKey(topic: string): string {
+  return normalizeComparableText(topic).toLowerCase();
+}
+
+function contentKey(item: CommitteeDisagreement): string {
+  return `${topicKey(item.topic)}\0${normalizeComparableText(item.drafterA).toLowerCase()}\0${normalizeComparableText(item.drafterB).toLowerCase()}`;
+}
+
 /**
  * Always merge mechanical structural disagreements with the synthesizer's reported list.
- * Mechanical differences cannot be hidden by a partial synthesizer report or crowded out by MAX_DISAGREEMENTS.
+ * Never trust synthesizer topic names: each mechanical finding (Goal, Acceptance criteria, Files touched,
+ * Out-of-scope boundary, Implementation approach) is kept unless a reported entry genuinely covers both
+ * sides' content. Covering entries and mechanical findings are protected from truncation, and remaining
+ * slots preserve at least one entry per distinct topic before keeping duplicate entries of any topic.
  */
 function mergeCommitteeDisagreements(
   reported: readonly CommitteeDisagreement[],
   structural: readonly CommitteeDisagreement[],
 ): CommitteeDisagreement[] {
-  const seenTopics = new Set<string>();
-  const dedupedReported: CommitteeDisagreement[] = [];
-  for (const item of reported) {
-    const key = normalizeComparableText(item.topic).toLowerCase();
-    if (seenTopics.has(key)) continue;
-    seenTopics.add(key);
-    dedupedReported.push(item);
+  const promotedIndices = new Set<number>();
+  const required: CommitteeDisagreement[] = [];
+  const requiredTopics = new Set<string>();
+  const seenContent = new Set<string>();
+
+  for (const mech of structural) {
+    const matchIdx = reported.findIndex((rep, idx) => !promotedIndices.has(idx) && reportedCoversMechanical(rep, mech));
+    const kept = matchIdx !== -1 ? reported[matchIdx]! : mech;
+    if (matchIdx !== -1) promotedIndices.add(matchIdx);
+    required.push(kept);
+    requiredTopics.add(topicKey(mech.topic));
+    requiredTopics.add(topicKey(kept.topic));
+    seenContent.add(contentKey(kept));
   }
-  const missingStructural: CommitteeDisagreement[] = [];
-  for (const item of structural) {
-    const key = normalizeComparableText(item.topic).toLowerCase();
-    if (seenTopics.has(key)) continue;
-    seenTopics.add(key);
-    missingStructural.push(item);
+
+  const optional: CommitteeDisagreement[] = [];
+  for (let i = 0; i < reported.length; i++) {
+    if (promotedIndices.has(i)) continue;
+    const item = reported[i]!;
+    const cKey = contentKey(item);
+    if (seenContent.has(cKey)) continue;
+    seenContent.add(cKey);
+    optional.push(item);
   }
-  const reportedSlots = Math.max(0, MAX_DISAGREEMENTS - missingStructural.length);
+
+  const pass1: CommitteeDisagreement[] = [];
+  const pass2: CommitteeDisagreement[] = [];
+  const seenTopics = new Set<string>(requiredTopics);
+  for (const item of optional) {
+    const tKey = topicKey(item.topic);
+    if (!seenTopics.has(tKey)) {
+      seenTopics.add(tKey);
+      pass1.push(item);
+    } else {
+      pass2.push(item);
+    }
+  }
+
+  const remainingSlots = Math.max(0, MAX_DISAGREEMENTS - required.length);
+  const keptPass1 = pass1.slice(0, remainingSlots);
+  const extraSlots = Math.max(0, remainingSlots - keptPass1.length);
+  const keptPass2 = pass2.slice(0, extraSlots);
+
   return [
-    ...dedupedReported.slice(0, reportedSlots),
-    ...missingStructural.slice(0, MAX_DISAGREEMENTS),
+    ...keptPass1,
+    ...required.slice(0, MAX_DISAGREEMENTS),
+    ...keptPass2,
   ];
 }
 

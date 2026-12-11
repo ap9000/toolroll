@@ -794,6 +794,264 @@ describe("rm-88: two independent drafters + third synthesizer + disagreement + n
     expect(saved2!.disagreements.length).toBeLessThanOrEqual(12);
     expect(saved2!.disagreements.map(d => d.topic)).toContain("Goal");
     expect(saved2!.disagreements.map(d => d.topic)).toContain("Acceptance criteria");
+
+    // Case 3: Synthesizer spoofs "Goal", "Acceptance criteria", and "Out-of-scope boundary" topic names
+    // with watered-down text AND places spoofed "Goal" at the tail of 12 items.
+    // Merging MUST NOT trust synthesizer topic names: the actual mechanical findings MUST be kept!
+    const t3 = setupTask("f3-spoofed-topic", "Spoofed topic test");
+    const res3 = await runCommitteePlan(store, {
+      taskId: "f3-spoofed-topic",
+      repo: REPO,
+      runId: t3.runId,
+      evidenceRoot: root,
+      now: now(),
+      authModeOf: () => "subscription",
+      billingOf: () => "subscription",
+      invoker: async ({ role }) => {
+        if (role === "drafter-a") {
+          return {
+            ok: true,
+            raw: JSON.stringify({
+              version: 1,
+              goal: "Rotate session tokens on login only",
+              outOfScope: "Do not touch billing tables",
+              touches: ["src/auth.ts"],
+              acceptance: [{ id: "c1", statement: "Login rotates token", evidence: ["check"], how: null }],
+              plan: validPlanDoc("Same approach"),
+              amendment: null,
+              waitsOn: [],
+            }),
+          };
+        }
+        if (role === "drafter-b") {
+          return {
+            ok: true,
+            raw: JSON.stringify({
+              version: 1,
+              goal: "Rotate session tokens on login and every API call",
+              outOfScope: "Do not touch email templates",
+              touches: ["src/auth.ts"],
+              acceptance: [{ id: "c1", statement: "Every API call rotates token", evidence: ["check"], how: null }],
+              plan: validPlanDoc("Same approach"),
+              amendment: null,
+              waitsOn: [],
+            }),
+          };
+        }
+        return {
+          ok: true,
+          raw: JSON.stringify({
+            version: 1,
+            goal: "Rotate session tokens on login only",
+            outOfScope: "Do not touch billing tables",
+            touches: ["src/auth.ts"],
+            acceptance: [{ id: "c1", statement: "Login rotates token", evidence: ["check"], how: null }],
+            plan: validPlanDoc("Same approach"),
+            amendment: null,
+            waitsOn: [],
+            disagreements: [
+              ...Array.from({ length: 9 }, (_, idx) => ({
+                topic: `Filler ${idx + 1}`,
+                drafterA: `FA-${idx + 1}`,
+                drafterB: `FB-${idx + 1}`,
+                resolution: `R-${idx + 1}`,
+              })),
+              {
+                topic: "Acceptance criteria",
+                drafterA: "Minor phrasing tweak",
+                drafterB: "Aligned after cleanup",
+                resolution: "No substantive difference.",
+              },
+              {
+                topic: "Out-of-scope boundary",
+                drafterA: "Essentially same boundary",
+                drafterB: "Essentially same boundary",
+                resolution: "No difference.",
+              },
+              {
+                topic: "Goal",
+                drafterA: "Both want token rotation",
+                drafterB: "Slight wording difference",
+                resolution: "Aligned.",
+              },
+            ],
+          }),
+        };
+      },
+    });
+    expect(res3.ok).toBe(true);
+    if (!res3.ok) return;
+    const saved3 = planCommitteeRecordOf(store, root, t3.ref.id);
+    expect(saved3).not.toBeNull();
+    expect(saved3!.disagreements.length).toBeLessThanOrEqual(12);
+    const goal3 = saved3!.disagreements.find(d => d.topic === "Goal");
+    expect(goal3?.drafterA).toContain("Rotate session tokens on login only");
+    expect(goal3?.drafterB).toContain("Rotate session tokens on login and every API call");
+    const acc3 = saved3!.disagreements.find(d => d.topic === "Acceptance criteria");
+    expect(acc3?.drafterA).toContain("Login rotates token");
+    expect(acc3?.drafterB).toContain("Every API call rotates token");
+    const scope3 = saved3!.disagreements.find(d => d.topic === "Out-of-scope boundary");
+    expect(scope3?.drafterA).toContain("Do not touch billing tables");
+    expect(scope3?.drafterB).toContain("Do not touch email templates");
+
+    // Case 4: Synthesizer's "Goal" entry genuinely covers BOTH sides' mechanical content, placed at the tail of 12 items ->
+    // it replaces the duplicate mechanical Goal AND is protected from truncation so the Goal topic is NEVER dropped!
+    const t4 = setupTask("f3-covered-tail", "Covered tail test");
+    const res4 = await runCommitteePlan(store, {
+      taskId: "f3-covered-tail",
+      repo: REPO,
+      runId: t4.runId,
+      evidenceRoot: root,
+      now: now(),
+      authModeOf: () => "subscription",
+      billingOf: () => "subscription",
+      invoker: async ({ role }) => {
+        if (role === "drafter-a") {
+          return {
+            ok: true,
+            raw: JSON.stringify({
+              version: 1,
+              goal: "Encrypt tokens at rest with AES-GCM",
+              outOfScope: "Same",
+              touches: ["src/a.ts"],
+              acceptance: [{ id: "c1", statement: "Criterion A", evidence: ["check"], how: null }],
+              plan: validPlanDoc("Same approach"),
+              amendment: null,
+              waitsOn: [],
+            }),
+          };
+        }
+        if (role === "drafter-b") {
+          return {
+            ok: true,
+            raw: JSON.stringify({
+              version: 1,
+              goal: "Encrypt tokens at rest with ChaCha20-Poly1305",
+              outOfScope: "Same",
+              touches: ["src/a.ts"],
+              acceptance: [{ id: "c1", statement: "Criterion B", evidence: ["check"], how: null }],
+              plan: validPlanDoc("Same approach"),
+              amendment: null,
+              waitsOn: [],
+            }),
+          };
+        }
+        return {
+          ok: true,
+          raw: JSON.stringify({
+            version: 1,
+            goal: "Encrypt tokens at rest with AES-GCM",
+            outOfScope: "Same",
+            touches: ["src/a.ts"],
+            acceptance: [{ id: "c1", statement: "Criterion A", evidence: ["check"], how: null }],
+            plan: validPlanDoc("Same approach"),
+            amendment: null,
+            waitsOn: [],
+            disagreements: [
+              ...Array.from({ length: 11 }, (_, idx) => ({
+                topic: `Note ${idx + 1}`,
+                drafterA: `NA-${idx + 1}`,
+                drafterB: `NB-${idx + 1}`,
+                resolution: `NR-${idx + 1}`,
+              })),
+              {
+                topic: "Goal",
+                drafterA: "Encrypt tokens at rest with AES-GCM (hardware accelerated)",
+                drafterB: "Encrypt tokens at rest with ChaCha20-Poly1305 (portable)",
+                resolution: "Synthesizer picked AES-GCM for hardware support.",
+              },
+            ],
+          }),
+        };
+      },
+    });
+    expect(res4.ok).toBe(true);
+    if (!res4.ok) return;
+    const saved4 = planCommitteeRecordOf(store, root, t4.ref.id);
+    expect(saved4).not.toBeNull();
+    expect(saved4!.disagreements.length).toBeLessThanOrEqual(12);
+    const goalEntries4 = saved4!.disagreements.filter(d => d.topic === "Goal");
+    expect(goalEntries4).toHaveLength(1);
+    expect(goalEntries4[0]!.resolution).toContain("hardware support");
+    expect(saved4!.disagreements.map(d => d.topic)).toContain("Acceptance criteria");
+
+    // Case 5: Truncation must never drop a whole topic (keep at least one entry per topic before taking
+    // duplicate entries of another topic, even when >12 raw entries arrive).
+    const t5 = setupTask("f3-topic-preservation", "Topic preservation test");
+    const res5 = await runCommitteePlan(store, {
+      taskId: "f3-topic-preservation",
+      repo: REPO,
+      runId: t5.runId,
+      evidenceRoot: root,
+      now: now(),
+      authModeOf: () => "subscription",
+      billingOf: () => "subscription",
+      invoker: async ({ role }) => {
+        if (role === "drafter-a") {
+          return {
+            ok: true,
+            raw: JSON.stringify({
+              version: 1,
+              goal: "Ship v1 API",
+              outOfScope: "Same",
+              touches: ["src/api.ts"],
+              acceptance: [{ id: "c1", statement: "Same", evidence: ["check"], how: null }],
+              plan: validPlanDoc("Same approach"),
+              amendment: null,
+              waitsOn: [],
+            }),
+          };
+        }
+        if (role === "drafter-b") {
+          return {
+            ok: true,
+            raw: JSON.stringify({
+              version: 1,
+              goal: "Ship v1 API and v2 migration shim",
+              outOfScope: "Same",
+              touches: ["src/api.ts", "src/v2.ts"],
+              acceptance: [{ id: "c1", statement: "Same", evidence: ["check"], how: null }],
+              plan: validPlanDoc("Same approach"),
+              amendment: null,
+              waitsOn: [],
+            }),
+          };
+        }
+        return {
+          ok: true,
+          raw: JSON.stringify({
+            version: 1,
+            goal: "Ship v1 API",
+            outOfScope: "Same",
+            touches: ["src/api.ts"],
+            acceptance: [{ id: "c1", statement: "Same", evidence: ["check"], how: null }],
+            plan: validPlanDoc("Same approach"),
+            amendment: null,
+            waitsOn: [],
+            disagreements: [
+              ...Array.from({ length: 11 }, (_, idx) => ({
+                topic: "Naming",
+                drafterA: `Name option A-${idx + 1}`,
+                drafterB: `Name option B-${idx + 1}`,
+                resolution: `Picked A-${idx + 1}`,
+              })),
+              { topic: "Security", drafterA: "Strict CORS", drafterB: "Wildcard CORS", resolution: "Kept strict CORS." },
+              { topic: "Rollback", drafterA: "Feature flag", drafterB: "Schema down-migration", resolution: "Used feature flag." },
+              { topic: "Telemetry", drafterA: "Structured logs", drafterB: "Metrics counter", resolution: "Used both." },
+            ],
+          }),
+        };
+      },
+    });
+    expect(res5.ok).toBe(true);
+    if (!res5.ok) return;
+    const saved5 = planCommitteeRecordOf(store, root, t5.ref.id);
+    expect(saved5).not.toBeNull();
+    expect(saved5!.disagreements.length).toBeLessThanOrEqual(12);
+    const topics5 = new Set(saved5!.disagreements.map(d => d.topic));
+    for (const expectedTopic of ["Naming", "Security", "Rollback", "Telemetry", "Goal", "Files touched"]) {
+      expect(topics5.has(expectedTopic)).toBe(true);
+    }
     expect(token).toBeTruthy();
   });
 });
