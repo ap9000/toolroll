@@ -821,7 +821,6 @@ describe("MEDIUM and LOW never block (c3)", () => {
   });
 
   test("recursion guard: automatic-review follow-up tasks (and their revisions) never auto-spawn grandchild follow-ups", async () => {
-    store.setPhaseTierAlternate("installation", "plan", "routine", "codex", "gpt-5.4", "alex", now());
     store.setReviewSwitch(REPO, true, "alex", now());
     fileTask("root-work");
     const rootRun = finishedBuild("root-work");
@@ -835,7 +834,6 @@ describe("MEDIUM and LOW never block (c3)", () => {
     expect(approve(store, followUp!, "alex", now(), scope.digest, token).ok).toBe(true);
     const childRun = finishedBuild(followUp!);
     maybeRequestAutoReview(store, REPO, childRun, true, false, now(), root);
-    await pass(reviewer([low]));
     const childReport = await pass(reviewer([low]));
     expect(childReport).toEqual([{ run: childRun, outcome: "reviewed", detail: "1 finding, 0 high" }]);
     expect(followUpTasks()).toEqual([followUp]);

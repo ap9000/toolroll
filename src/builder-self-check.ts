@@ -15,7 +15,7 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import type { Runner } from "./backend.js";
-import type { Store, VerifyCommand } from "./store.js";
+import { trustedRemoteIdentity, type Store, type VerifyCommand } from "./store.js";
 import type { HandoffSelfCheckRecord } from "./contracts/handoff.js";
 import type { HandoffSelfCheck } from "./decision.js";
 import { HANDOFF_ITEM_CAP, HANDOFF_REPORT_CAP, HEADLESS_RULE, SELF_CHECK_TEST_CAP } from "./decision.js";
@@ -43,7 +43,7 @@ export async function trustedMainFor(store: Store, taskId: string, repo: string 
   if (store.getScope(taskId)?.candidate != null || store.filedViaOf(taskId)?.startsWith("coding:") === true) {
     return { ok: false, state: "not-refreshed", reason: "a prepared result keeps the base it was checked against" };
   }
-  if (publishesThroughPullRequests(store, repo)) {
+  if (publishesThroughPullRequests(store, repo) || trustedRemoteIdentity(store, repo) !== null) {
     const main = trustedMainOf(store, repo, now, TRUSTED_MAIN_CLEAR_MS);
     return main === null
       ? { ok: false, state: "not-refreshed", reason: "Toolroll has no recent read of the project's main from its remote" }
@@ -53,7 +53,8 @@ export async function trustedMainFor(store: Store, taskId: string, repo: string 
   let branch = landingBranchOf(store, repo, null);
   if (branch === null) {
     const standing = await read(["symbolic-ref", "--short", "-q", "HEAD"]);
-    branch = standing.code === 0 ? standing.stdout.trim() : null;
+    const headBranch = standing.code === 0 ? standing.stdout.trim() : null;
+    branch = headBranch === "main" || headBranch === "master" ? headBranch : null;
   }
   if (branch === null || !PLAIN_BRANCH.test(branch)) return { ok: false, state: "unavailable", reason: "Toolroll couldn't tell which branch work lands on" };
   const head = await read(["rev-parse", "--verify", "-q", `refs/heads/${branch}^{commit}`]);

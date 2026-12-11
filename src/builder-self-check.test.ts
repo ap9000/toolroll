@@ -445,4 +445,52 @@ describe("builder self-check on current main", () => {
       store.close();
     }
   });
+
+  test("local-only repo without a landing branch or trunk HEAD records unavailable and continues without merging feature branches", async () => {
+    const { store, taskRef, runId, wt, evidence, sh, handoffOf } = makeFixture("t-sc-local-feature", {
+      checkLevel: "off",
+    });
+    const repo = store.getWorktree(wt)!.repo!;
+    const repoSh = gitIn(repo);
+    try {
+      repoSh("checkout", "-qb", "feature/wip");
+      writeFileSync(join(repo, "wip.ts"), "export const wip = true;\n");
+      repoSh("add", "wip.ts");
+      repoSh("commit", "-qm", "wip commit");
+      const startHead = sh("rev-parse", "HEAD");
+
+      const agent: Runner = async (_file, args) => {
+        const done = doneFrom(promptOf(args));
+        writeFileSync(join(wt, "names.ts"), "export const name = \"updated\";\n");
+        writeFileSync(join(wt, done), JSON.stringify({ version: 2, status: "completed", conclusion: "Updated names." }));
+        return { ...OK, stdout: JSON.stringify({ result: "Built.", session_id: "sess-local" }) };
+      };
+
+      const settled = await build(store, {
+        taskId: "t-sc-local-feature",
+        taskRef,
+        runner: "builder-1",
+        leaseId: "lease-sc",
+        worktree: wt,
+        branch: "feat/a",
+        now: T0,
+        clock: () => T0,
+        runId,
+        evidenceRoot: evidence,
+        agent,
+      });
+
+      expect(settled).toMatchObject({ ok: true, committed: true });
+      expect(sh("rev-parse", "HEAD^")).toBe(startHead);
+      expect(existsSync(join(wt, "wip.ts"))).toBe(false);
+      expect(handoffOf(runId).selfCheck).toMatchObject({
+        main: null,
+        baseState: "unavailable",
+        checkStatus: "not-run",
+        ran: false,
+      });
+    } finally {
+      store.close();
+    }
+  });
 });

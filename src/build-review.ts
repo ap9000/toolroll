@@ -2509,17 +2509,27 @@ function finalReviewPassNeed(
     changedFiles: number;
     changedLines: number;
     protectedPaths: readonly string[];
+    now: Date;
   },
 ): FinalReviewPassNeed {
   // Strictly bounded: never queue or block twice if a final pass already exists on this source run.
   if (store.handle.prepare("SELECT 1 FROM review_pass WHERE source_run = ? AND pass_kind = 'final' LIMIT 1").get(input.sourceRunId) !== undefined) {
     return { required: false };
   }
+  // Independent final review is opt-in: default attended single-model paths complete cleanly after the primary
+  // review pass. Automatic final passes require explicit opt-in (hands-off mode, protected paths, or committee
+  // planning); operators can also request one explicitly via `toolroll task review <run> --final`.
+  const handsOff = store.activeMode(input.repo, input.now)?.name === "hands-off";
+  const committee = store.isCommitteePlanTask(input.taskId);
+  if (!handsOff && !committee && input.protectedPaths.length === 0) {
+    return { required: false };
+  }
   const sealed = store.sealedRouteOf(input.taskId);
   const plannedWork = sealed.ok && sealed.route.size !== null && !makesNoPlan(sealed.route.size, sealed.route.risk);
   const convergedLoop = sendBacksUsed(store, input.taskId) >= 1;
   const required = (
-    convergedLoop
+    committee
+    || convergedLoop
     || plannedWork
     || input.changedFiles >= FINAL_PASS_CHANGED_FILES
     || input.changedLines >= FINAL_PASS_CHANGED_LINES
@@ -2740,6 +2750,7 @@ function settleReviewPass(
         changedFiles: input.changedFiles ?? 0,
         changedLines: input.changedLines ?? 0,
         protectedPaths: input.protectedPaths ?? [],
+        now: at,
       });
       if (need.required) {
         if (need.independent !== null) {

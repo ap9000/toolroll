@@ -413,6 +413,24 @@ describe("rm-86: independent final review pass", () => {
     });
   });
 
+  test("default attended single-model path completes without blocking on an unconfigured final reviewer", async () => {
+    store.clearPhaseTierAlternates("installation", "plan", "routine", null);
+    fileTask("default-single-model", { size: "medium" });
+    const run = finishedBuild("default-single-model", { head: HEAD_1 });
+    maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+
+    const reports = await runPass(scriptedReviewer(() => []));
+    expect(reports).toHaveLength(1);
+    expect(reports[0]?.outcome).toBe("reviewed");
+    expect(store.openReviewRequests()).toEqual([]);
+    expect(buildReviewOf(store, run)).toMatchObject({ state: "reviewed" });
+    expect(candidateReviewStanding(store, run, HEAD_1, store.getScope("default-single-model")!.digest)).toMatchObject({
+      passed: true,
+      reviewState: "reviewed",
+      finalPassBlocker: null,
+    });
+  });
+
   test("CLI `toolroll task review <run> --final` requires an independent model different from the rounds' reviewer", async () => {
     store.clearPhaseTierAlternates("installation", "plan", "routine", null);
     fileTask("cli-final");
