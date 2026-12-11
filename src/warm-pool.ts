@@ -623,12 +623,14 @@ export async function refreshWarmPool(
       const deps = prelinkVerifiedDeps(store, repo, slotPath, depsRoot);
       const slotSize = (await diskBytesAsync([slotPath])).get(slotPath);
       if (slotSize === undefined || totalBytes + slotSize > maxTotalBytes) {
-        // Roll back unpublished slot before writing metadata so `maxTotalBytes` can never overshoot.
-        const rolledBack = await pool.removeCleanWarmWorktree(repo, slotPath);
-        if (!rolledBack) {
-          try { rmSync(slotPath, { recursive: true, force: true }); } catch { /* best-effort */ }
-        }
-        break;
+        // Roll back the unpublished slot only through the same safe path as eviction: unoccupied, clean, and Git's own
+        // removal. When that refuses, the checkout is never force-deleted; it is published below and counted, so the
+        // next eviction pass handles it like any other slot.
+        const safeToRemove = (): boolean => !isSlotOccupied(slotPath, options.occupied);
+        const rolledBack = safeToRemove()
+          && await pool.inspect(slotPath) === "clean"
+          && await pool.removeCleanWarmWorktree(repo, slotPath, safeToRemove);
+        if (rolledBack) break;
       }
       const stamp = now().toISOString();
       writeWarmMeta(warmMetaPath(slotPath), {
@@ -643,8 +645,9 @@ export async function refreshWarmPool(
       });
       created.push(slotPath);
       totalSlots++;
-      totalBytes += slotSize;
-      estimatedSlotBytes = slotSize;
+      totalBytes += slotSize ?? 0;
+      estimatedSlotBytes = slotSize ?? estimatedSlotBytes;
+      if (slotSize === undefined || totalBytes > maxTotalBytes) break;
     } finally {
       await release();
     }

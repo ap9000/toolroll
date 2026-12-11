@@ -541,4 +541,33 @@ describe("warm worktree pool & .worktreeinclude", () => {
     expect(cappedAtOne.created).toEqual([]);
     expect(listWarmSlots(poolRoot, repo)).toHaveLength(1);
   });
+
+  test("an over-budget new slot that is in use or changed is never force-deleted: it is kept and counted for eviction", async () => {
+    await evictWarmPool(pool, at(2), { all: true, occupied: () => false });
+    expect(listWarmSlots(poolRoot, repo)).toHaveLength(0);
+    // A process is working inside the freshly created slot when the byte budget says it must roll back.
+    const inUse = await refreshWarmPool(store, pool, repo, () => at(2), {
+      targetPerRepo: 2,
+      maxTotalBytes: 1,
+      freeBytes: async () => 50 * GIB,
+      occupied: () => true,
+    });
+    expect(inUse.created).toHaveLength(1);
+    expect(existsSync(inUse.created[0]!)).toBe(true);
+    expect(listWarmSlots(poolRoot, repo)).toHaveLength(1);
+    // A file appears in the slot while its size is measured: Git refuses removal, and nothing forces it.
+    await evictWarmPool(pool, at(3), { all: true, occupied: () => false });
+    let wrote = false;
+    const changed = await refreshWarmPool(store, pool, repo, () => at(3), {
+      targetPerRepo: 1,
+      maxTotalBytes: 1,
+      freeBytes: async () => 50 * GIB,
+      occupied: path => {
+        if (!wrote && path.includes("warm-")) { writeFileSync(join(path, "unsaved.txt"), "work\n"); wrote = true; }
+        return false;
+      },
+    });
+    expect(changed.created).toHaveLength(1);
+    expect(existsSync(join(changed.created[0]!, "unsaved.txt"))).toBe(true);
+  });
 });
