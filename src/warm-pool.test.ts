@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -358,5 +358,132 @@ describe("warm worktree pool & .worktreeinclude", () => {
     expect(existsSync(join(slots[0]!.path, ".env.local"))).toBe(true);
     expect(existsSync(join(slots[1]!.path, "stray.txt"))).toBe(true);
     await pool.release(leased.worktree.path, T0);
+  });
+
+  test("fail-closed OS-process occupancy protects clean warm slots from refresh, eviction, and claim even without a lease marker", async () => {
+    await refreshWarmPool(store, pool, repo, () => T0, { targetPerRepo: 1, freeBytes: async () => 50 * GIB });
+    const slot = listWarmSlots(poolRoot, repo)[0]!;
+    expect(slot).toBeDefined();
+    const initialHead = gitIn(slot.path, "rev-parse", "HEAD");
+
+    // Spawn an unrecorded real OS process with cwd inside the clean warm slot (simulates a person's shell/editor).
+    const child = spawn(process.execPath, ["-e", "process.stdout.write('ready\\n'); process.stdin.resume();"], {
+      cwd: slot.path,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    try {
+      await new Promise<void>((resolveReady, rejectReady) => {
+        let out = "";
+        child.once("error", rejectReady);
+        child.once("exit", code => rejectReady(new Error(`helper exited early: ${code}`)));
+        child.stdout.on("data", chunk => {
+          out += String(chunk);
+          if (out.includes("ready")) resolveReady();
+        });
+      });
+
+      // Advance main: refreshWarmPool MUST NOT reset or touch the occupied slot.
+      writeFileSync(join(repo, "README.md"), "# app v-occupied\n");
+      gitIn(repo, "add", "README.md");
+      gitIn(repo, "commit", "-q", "-m", "v-occupied");
+      const refreshed = await refreshWarmPool(store, pool, repo, () => at(1), {
+        targetPerRepo: 1,
+        freeBytes: async () => 50 * GIB,
+      });
+      expect(refreshed.refreshed).not.toContain(slot.path);
+      expect(gitIn(slot.path, "rev-parse", "HEAD")).toBe(initialHead);
+
+      // Eviction without an explicit `occupied` callback (like housekeeping eviction) MUST NOT remove the occupied slot
+      // (while evicting any unoccupied extra slot so only the occupied slot remains in the pool).
+      const evicted = await evictWarmPool(pool, new Date(T0.getTime() + WARM_SLOT_MAX_IDLE_MS + 60_000), {
+        all: true,
+      });
+      expect(evicted.removed).not.toContain(slot.path);
+      expect(existsSync(slot.path)).toBe(true);
+      expect(listWarmSlots(poolRoot, repo).map(one => one.path)).toEqual([slot.path]);
+
+      // Claiming via pool.lease() MUST skip the occupied slot and fall back cleanly to a cold checkout.
+      const leased = await pool.lease({ repo, branch: "toolroll/skip-occupied", base: "main", runner: "builder-1", now: at(1) });
+      expect(leased.ok).toBe(true);
+      if (!leased.ok) return;
+      expect(leased.warmClaimed).toBeUndefined();
+      expect(existsSync(slot.path)).toBe(true);
+      expect(gitIn(slot.path, "rev-parse", "HEAD")).toBe(initialHead);
+      await pool.release(leased.worktree.path, at(1));
+    } finally {
+      child.kill("SIGKILL");
+      await new Promise<void>(resolveExit => child.once("close", () => resolveExit()));
+    }
+  });
+
+  test("unreadable OS occupancy fails closed and late-arriving processes are caught on recheck right before mutation", async () => {
+    await refreshWarmPool(store, pool, repo, () => T0, { targetPerRepo: 1, freeBytes: async () => 50 * GIB });
+    const slot = listWarmSlots(poolRoot, repo)[0]!;
+    const initialHead = gitIn(slot.path, "rev-parse", "HEAD");
+
+    // Advance main so refresh wants to reset the slot.
+    writeFileSync(join(repo, "README.md"), "# app v-recheck\n");
+    gitIn(repo, "add", "README.md");
+    gitIn(repo, "commit", "-q", "-m", "v-recheck");
+
+    // 1. Throwing occupancy probe fails closed on refresh, eviction, and claim.
+    const blindOccupied = () => { throw new Error("lsof unreadable"); };
+    const refreshedBlind = await refreshWarmPool(store, pool, repo, () => at(1), {
+      targetPerRepo: 1,
+      freeBytes: async () => 50 * GIB,
+      occupied: blindOccupied,
+    });
+    expect(refreshedBlind.refreshed).toEqual([]);
+    expect(gitIn(slot.path, "rev-parse", "HEAD")).toBe(initialHead);
+
+    const evictedBlind = await evictWarmPool(pool, at(1), { all: true, occupied: blindOccupied });
+    expect(evictedBlind.removed).toEqual([]);
+    expect(existsSync(slot.path)).toBe(true);
+
+    const blindPool = new WorktreePool(store, { root: poolRoot, warmOccupied: blindOccupied });
+    const blindLease = await blindPool.lease({ repo, branch: "toolroll/blind-occ", base: "main", runner: "builder-1", now: at(1) });
+    expect(blindLease.ok).toBe(true);
+    if (!blindLease.ok) return;
+    expect(blindLease.warmClaimed).toBeUndefined();
+    expect(existsSync(slot.path)).toBe(true);
+    await blindPool.release(blindLease.worktree.path, at(1));
+
+    // 2. Late-arriving process between initial check (false) and pre-mutation recheck (true) aborts refresh, eviction, and claim.
+    let refreshChecks = 0;
+    const lateRefresh = await refreshWarmPool(store, pool, repo, () => at(1), {
+      targetPerRepo: 1,
+      freeBytes: async () => 50 * GIB,
+      occupied: () => ++refreshChecks >= 2,
+    });
+    expect(lateRefresh.refreshed).toEqual([]);
+    expect(gitIn(slot.path, "rev-parse", "HEAD")).toBe(initialHead);
+
+    let evictChecks = 0;
+    const lateEvict = await evictWarmPool(pool, at(1), {
+      all: true,
+      occupied: () => ++evictChecks >= 2,
+    });
+    expect(lateEvict.removed).toEqual([]);
+    expect(existsSync(slot.path)).toBe(true);
+
+    let claimChecks = 0;
+    const latePool = new WorktreePool(store, { root: poolRoot, warmOccupied: () => ++claimChecks >= 2 });
+    const lateLease = await latePool.lease({ repo, branch: "toolroll/late-occ", base: "main", runner: "builder-1", now: at(1) });
+    expect(lateLease.ok).toBe(true);
+    if (!lateLease.ok) return;
+    expect(lateLease.warmClaimed).toBeUndefined();
+    expect(existsSync(slot.path)).toBe(true);
+    expect(gitIn(slot.path, "rev-parse", "HEAD")).toBe(initialHead);
+    await latePool.release(lateLease.worktree.path, at(1));
+
+    // Also test exact-HEAD late arrival (between initial reserve check and `git worktree move`).
+    let exactChecks = 0;
+    const lateExactPool = new WorktreePool(store, { root: poolRoot, warmOccupied: () => ++exactChecks >= 2 });
+    const lateExactLease = await lateExactPool.lease({ repo, branch: "toolroll/late-exact", base: initialHead, runner: "builder-1", now: at(1) });
+    expect(lateExactLease.ok).toBe(true);
+    if (!lateExactLease.ok) return;
+    expect(lateExactLease.warmClaimed).toBeUndefined();
+    expect(existsSync(slot.path)).toBe(true);
+    await lateExactPool.release(lateExactLease.worktree.path, at(1));
   });
 });

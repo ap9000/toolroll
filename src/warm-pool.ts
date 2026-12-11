@@ -54,6 +54,7 @@ import { markNeverIndex } from "./never-index.js";
 import { detachShared, linkInto, linkedKey, readyCopy, sharedDepsRoot, sharingFor } from "./shared-deps.js";
 import { GIB, IDLE_CHOICES, diskBytesAsync, volumeFreeBytes } from "./storage.js";
 import { checkoutIdle, checkoutLowDiskGb, type Store } from "./store.js";
+import { processesInStrict } from "./stop-proof.js";
 import type { Git } from "./teardown-git.js";
 import {
   branchCreatedMessage,
@@ -113,6 +114,8 @@ export type WarmPoolOptions = {
   budgetMs?: number;
   stopping?: () => boolean;
   depsRoot?: string | null;
+  /** OS-process occupancy check (defaults to fail-closed `processesInStrict`). */
+  occupied?: (path: string) => boolean;
 };
 
 export type WarmRefreshResult = {
@@ -337,6 +340,18 @@ function prelinkVerifiedDeps(
   return { depsKey: sharing.key, setupDigest: setup.digest };
 }
 
+/** Fail-closed OS-process occupancy check: true if any live process works inside `path` or the OS listing is unreadable. */
+function defaultSlotOccupied(path: string): boolean {
+  try { return processesInStrict([path]).size > 0; } catch { return true; }
+}
+
+/** Combined lease-marker and OS-process occupancy check; both fail closed on any read error. */
+function isSlotOccupied(path: string, occupied?: (path: string) => boolean): boolean {
+  try { if (worktreeProcessOccupancy(path).held) return true; } catch { return true; }
+  const check = occupied ?? defaultSlotOccupied;
+  try { return check(path); } catch { return true; }
+}
+
 async function removeCleanWarmSlot(
   pool: WorktreePool,
   slot: WarmSlotRecord,
@@ -345,16 +360,18 @@ async function removeCleanWarmSlot(
   if (!safePoolPath(pool.root, slot.path)) return false;
   if (options.spare?.(slot.path) === true) return false;
   try { if (worktreeProcessOccupancy(slot.path).held) return false; } catch { return false; }
-  if (options.occupied?.(slot.path) === true) return false;
   const release = await reserveCheckout(slot.path);
   if (release === null) return false;
   try {
     if (options.spare?.(slot.path) === true) return false;
-    try { if (worktreeProcessOccupancy(slot.path).held) return false; } catch { return false; }
-    if (options.occupied?.(slot.path) === true) return false;
+    if (isSlotOccupied(slot.path, options.occupied)) return false;
     const clean = await pool.inspect(slot.path);
     if (clean !== "clean") return false;
-    const removed = await pool.removeCleanWarmWorktree(slot.meta.repo, slot.path);
+    // Recheck occupancy immediately before removal (both here and synchronously inside teardownGit preflight).
+    const beforeRemove = (): boolean =>
+      options.spare?.(slot.path) !== true && !isSlotOccupied(slot.path, options.occupied);
+    if (!beforeRemove()) return false;
+    const removed = await pool.removeCleanWarmWorktree(slot.meta.repo, slot.path, beforeRemove);
     if (!removed) return false;
     try { rmSync(slot.metaPath, { force: true }); } catch { /* best-effort */ }
     return true;
@@ -443,18 +460,20 @@ export async function refreshWarmPool(
     return { created, refreshed, evicted, kept: 0, skippedReason: "unsafe-pool" };
   }
 
+  const occupiedOpt = options.occupied === undefined ? {} : { occupied: options.occupied };
+
   // 1. Always evict expired (> 2d / idle limit) warm slots first.
-  const expired = await evictWarmPool(pool, now(), { repo, maxAgeMs: maxIdleMs });
+  const expired = await evictWarmPool(pool, now(), { repo, maxAgeMs: maxIdleMs, ...occupiedOpt });
   evicted.push(...expired.removed);
 
   // 2. If disabled or the project itself has been idle past maxIdleMs, drain and stop.
   if (target === 0) {
-    const drained = await evictWarmPool(pool, now(), { repo, all: true });
+    const drained = await evictWarmPool(pool, now(), { repo, all: true, ...occupiedOpt });
     evicted.push(...drained.removed);
     return { created, refreshed, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "disabled" };
   }
   if (projectIdlePast(store, repo, now(), maxIdleMs)) {
-    const drained = await evictWarmPool(pool, now(), { repo, all: true });
+    const drained = await evictWarmPool(pool, now(), { repo, all: true, ...occupiedOpt });
     evicted.push(...drained.removed);
     return { created, refreshed, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "idle-project" };
   }
@@ -466,6 +485,7 @@ export async function refreshWarmPool(
       const drained = await evictWarmPool(pool, now(), {
         repo,
         lowDisk: { thresholdBytes: lowDiskThresholdBytes, freeBytes: readFreeBytes },
+        ...occupiedOpt,
       });
       evicted.push(...drained.removed);
     }
@@ -490,7 +510,7 @@ export async function refreshWarmPool(
     const excess = repoSlots.slice(target);
     for (const slot of excess) {
       if (outOfTime()) break;
-      if (await removeCleanWarmSlot(pool, slot)) evicted.push(slot.path);
+      if (await removeCleanWarmSlot(pool, slot, occupiedOpt)) evicted.push(slot.path);
     }
     repoSlots = listWarmSlots(pool.root, repo);
   }
@@ -502,15 +522,18 @@ export async function refreshWarmPool(
     const release = await reserveCheckout(slot.path);
     if (release === null) continue;
     try {
-      try { if (worktreeProcessOccupancy(slot.path).held) continue; } catch { continue; }
+      if (isSlotOccupied(slot.path, options.occupied)) continue;
       const state = await pool.inspect(slot.path);
       if (state !== "clean") continue; // NEVER reset or delete a dirty slot!
       if (slot.meta.baseCommit !== base.commit) {
+        // Recheck occupancy immediately before mutating the slot with `git reset --keep`.
+        if (isSlotOccupied(slot.path, options.occupied)) continue;
         const moved = await pool.runCheckoutGit(repo, slot.path, ["reset", "--keep", base.commit]);
         const headNow = await pool.runCheckoutGit(repo, slot.path, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], READ_ONLY);
         if (moved.code !== 0 || headNow.code !== 0 || headNow.stdout.trim() !== base.commit || await pool.inspect(slot.path) !== "clean") {
           continue;
         }
+        if (depsRoot !== null && isSlotOccupied(slot.path, options.occupied)) continue;
         const deps = prelinkVerifiedDeps(store, repo, slot.path, depsRoot);
         writeWarmMeta(slot.metaPath, {
           ...slot.meta,
@@ -521,8 +544,9 @@ export async function refreshWarmPool(
           setupDigest: deps.setupDigest,
         });
         refreshed.push(slot.path);
-      } else {
-        // Already at current main; opportunistically pre-link verified deps if newly available.
+      } else if (depsRoot !== null) {
+        // Already at current main; opportunistically pre-link verified deps if newly available (recheck occupancy first).
+        if (isSlotOccupied(slot.path, options.occupied)) continue;
         const deps = prelinkVerifiedDeps(store, repo, slot.path, depsRoot);
         if (deps.depsKey !== slot.meta.depsKey || deps.setupDigest !== slot.meta.setupDigest) {
           writeWarmMeta(slot.metaPath, {
@@ -666,6 +690,8 @@ export async function claimWarmSlot(args: {
   teardown: Git;
   inspect: (path: string) => Promise<"clean" | KeptWhy>;
   depsRoot: string | null;
+  /** OS-process occupancy check (defaults to fail-closed `processesInStrict`). */
+  occupied?: (path: string) => boolean;
 }): Promise<WarmClaimResult> {
   const slots = listWarmSlots(args.poolRoot, args.repo);
   if (slots.length === 0) return { ok: false, reason: "empty" };
@@ -684,7 +710,7 @@ export async function claimWarmSlot(args: {
     if (release === null) continue;
     let branchCreated = false;
     try {
-      try { if (worktreeProcessOccupancy(slot.path).held) continue; } catch { continue; }
+      if (isSlotOccupied(slot.path, args.occupied)) continue;
       const checked = await inspectWarmSlotFast(args.runCheckoutGit, args.repo, slot.path);
       if (checked === null) continue;
       const slotHead = checked.head;
@@ -692,6 +718,8 @@ export async function claimWarmSlot(args: {
       if (slotHead !== args.oid) {
         // When moving a slot's HEAD, run full inspect first (proves HEAD has no orphaned commits) before reset --keep.
         if (await args.inspect(slot.path) !== "clean") continue;
+        // Recheck OS-process occupancy immediately before `git reset --keep`.
+        if (isSlotOccupied(slot.path, args.occupied)) continue;
         const moved = await args.runCheckoutGit(args.repo, slot.path, ["reset", "--keep", args.oid]);
         const after = moved.code === 0 ? await inspectWarmSlotFast(args.runCheckoutGit, args.repo, slot.path) : null;
         if (after === null || after.head !== args.oid) {
@@ -709,7 +737,14 @@ export async function claimWarmSlot(args: {
 
       if (!safePoolPath(args.poolRoot, args.target)) {
         await args.teardown(args.repo, ["update-ref", "-d", `refs/heads/${args.branch}`, args.oid]);
+        branchCreated = false;
         return { ok: false, reason: "unsafe-target" };
+      }
+      // Recheck OS-process occupancy immediately before `git worktree move`.
+      if (isSlotOccupied(slot.path, args.occupied)) {
+        await args.teardown(args.repo, ["update-ref", "-d", `refs/heads/${args.branch}`, args.oid]);
+        branchCreated = false;
+        continue;
       }
 
       const moveRes = await args.runRepoGit(args.repo, ["worktree", "move", slot.path, args.target]);

@@ -68,6 +68,8 @@ export type PoolOptions = {
   /** Where worktrees are created. Outside the repo, and outside any sync root. */
   root: string;
   runner?: Runner;
+  /** Optional OS-process occupancy check for warm-slot claims (defaults to fail-closed `processesInStrict`). */
+  warmOccupied?: (path: string) => boolean;
 };
 
 export type LeaseRequest = {
@@ -666,6 +668,7 @@ export class WorktreePool {
           teardown: this.teardown,
           inspect: slotPath => this.inspect(slotPath),
           depsRoot,
+          ...(this.options.warmOccupied === undefined ? {} : { occupied: this.options.warmOccupied }),
         });
         if (claimed.ok) {
           warmClaimed = true;
@@ -1390,8 +1393,8 @@ export class WorktreePool {
   }
 
   /** Remove one clean warm standby worktree without `--force`, so git itself refuses any concurrent edit. */
-  async removeCleanWarmWorktree(repo: string, path: string): Promise<boolean> {
-    const gone = await this.teardown(repo, ["worktree", "remove", path]);
+  async removeCleanWarmWorktree(repo: string, path: string, beforeRemove?: () => boolean): Promise<boolean> {
+    const gone = await this.teardown(repo, ["worktree", "remove", path], beforeRemove);
     return gone.code === 0;
   }
 
