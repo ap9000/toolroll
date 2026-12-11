@@ -175,6 +175,26 @@ test("blocks worker event loop synchronously", () => {
     expect(res.output).toContain("deliberate-sync-hang.test.mjs");
   });
 
+  test("synchronously blocked worker during top-level collection (Atomics.wait) triggers main-process guard naming the file", async () => {
+    const dir = scratch();
+    const res = await runFixtureVitest(
+      dir,
+      "deliberate-collection-sync-hang.test.mjs",
+      `
+import { test } from "vitest";
+
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);
+
+test("never reaches test execution", () => {});
+`,
+      800,
+    );
+    expect(res.code, res.output).not.toBe(0);
+    expect(res.output).toContain("[test-hang-guard] Main-process watchdog");
+    expect(res.output).toContain("during collection");
+    expect(res.output).toContain("deliberate-collection-sync-hang.test.mjs");
+  });
+
   test("hang under vi.useFakeTimers() still triggers the guard and names the file", async () => {
     const dir = scratch();
     const res = await runFixtureVitest(

@@ -260,7 +260,7 @@ export function installMainHangGuard(vitest: unknown): () => void {
   if (installedVitest.has(instance)) return () => {};
   installedVitest.add(instance);
 
-  const active = new Map<string, { rel: string; limitMs: number; startedAt: number; timer: ReturnType<typeof setTimeout> }>();
+  const active = new Map<string, { rel: string; limitMs: number; startedAt: number; phase: "collection" | "execution"; timer: ReturnType<typeof setTimeout> }>();
   const ignore = new Set<unknown>();
 
   const clearModule = (moduleId: string): void => {
@@ -275,41 +275,58 @@ export function installMainHangGuard(vitest: unknown): () => void {
     for (const id of [...active.keys()]) clearModule(id);
   };
 
-  const reporter = {
-    onTestModuleStart(testModule: { moduleId?: unknown }): void {
-      const moduleId = typeof testModule?.moduleId === "string" ? testModule.moduleId : "";
-      if (moduleId === "") return;
-      clearModule(moduleId);
-      const rel = relative(process.cwd(), moduleId).replaceAll("\\", "/") || moduleId;
-      const limitMs = fileTimeoutMs(rel, process.env);
-      // Give the worker-side guard a short head start to report in-worker open handles first.
-      const graceMs = limitMs < 5_000 ? Math.max(500, Math.min(2_000, limitMs)) : 5_000;
-      const startedAt = Date.now();
-      const timer = nativeSetTimeout(() => {
-        active.delete(moduleId);
-        ignore.delete(timer);
-        const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
-        const report = [
-          "",
-          `[test-hang-guard] Main-process watchdog: test file exceeded ${formatDurationMs(limitMs)} limit (${elapsedSec}s elapsed, worker unresponsive): ${rel}`,
-          formatOpenHandles({ ignore }),
-          "",
-        ].join("\n");
-        writeStderrSync(`${report}\n`);
-        process.exitCode = 1;
+  const armModule = (testModule: { moduleId?: unknown }, phase: "collection" | "execution", resetExisting: boolean): void => {
+    const moduleId = typeof testModule?.moduleId === "string" ? testModule.moduleId : "";
+    if (moduleId === "") return;
+    const existing = active.get(moduleId);
+    if (existing !== undefined && !resetExisting) {
+      existing.phase = phase;
+      return;
+    }
+    clearModule(moduleId);
+    const rel = relative(process.cwd(), moduleId).replaceAll("\\", "/") || moduleId;
+    const limitMs = fileTimeoutMs(rel, process.env);
+    // Give the worker-side guard a short head start to report in-worker open handles first.
+    const graceMs = limitMs < 5_000 ? Math.max(500, Math.min(2_000, limitMs)) : 5_000;
+    const startedAt = Date.now();
+    const timer = nativeSetTimeout(() => {
+      const fired = active.get(moduleId);
+      active.delete(moduleId);
+      ignore.delete(timer);
+      const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+      const phaseNote = fired?.phase === "collection" ? "worker unresponsive during collection" : "worker unresponsive";
+      const report = [
+        "",
+        `[test-hang-guard] Main-process watchdog: test file exceeded ${formatDurationMs(limitMs)} limit (${elapsedSec}s elapsed, ${phaseNote}): ${rel}`,
+        formatOpenHandles({ ignore }),
+        "",
+      ].join("\n");
+      writeStderrSync(`${report}\n`);
+      process.exitCode = 1;
+      void Promise.resolve(instance.cancelCurrentRun?.("timeout")).catch(() => {});
+      // Vitest's first cancelCurrentRun waits gracefully for the worker to finish; a second call forces worker stop
+      // (SIGTERM -> SIGKILL) so a synchronously blocked fork terminates immediately and global teardown still runs.
+      const forceCancel = nativeSetTimeout(() => {
         void Promise.resolve(instance.cancelCurrentRun?.("timeout")).catch(() => {});
-        // Vitest's first cancelCurrentRun waits gracefully for the worker to finish; a second call forces worker stop
-        // (SIGTERM -> SIGKILL) so a synchronously blocked fork terminates immediately and global teardown still runs.
-        const forceCancel = nativeSetTimeout(() => {
-          void Promise.resolve(instance.cancelCurrentRun?.("timeout")).catch(() => {});
-        }, 100);
-        forceCancel.unref();
-        const forceExit = nativeSetTimeout(() => process.exit(1), 5_000);
-        forceExit.unref();
-      }, limitMs + graceMs);
-      timer.unref();
-      ignore.add(timer);
-      active.set(moduleId, { rel, limitMs, startedAt, timer });
+      }, 100);
+      forceCancel.unref();
+      const forceExit = nativeSetTimeout(() => process.exit(1), 5_000);
+      forceExit.unref();
+    }, limitMs + graceMs);
+    timer.unref();
+    ignore.add(timer);
+    active.set(moduleId, { rel, limitMs, startedAt, phase, timer });
+  };
+
+  const reporter = {
+    onTestModuleQueued(testModule: { moduleId?: unknown }): void {
+      armModule(testModule, "collection", true);
+    },
+
+    onTestModuleStart(testModule: { moduleId?: unknown }): void {
+      // Keep the deadline armed when collection started so collection + execution share one per-file budget;
+      // arm here only if a caller skipped onTestModuleQueued.
+      armModule(testModule, "execution", false);
     },
 
     onTestModuleEnd(testModule: { moduleId?: unknown }): void {
