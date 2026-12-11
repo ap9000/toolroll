@@ -8935,11 +8935,6 @@ export function brokenCause(lines: readonly string[]): { text: string; key: stri
   return { text: "empty pass output — no envelope written", key: hashBrokenKey({ kind: "empty" }) };
 }
 
-/** The failed, refused, or skipped entries (or top-level error/snippet) of a quiet tick, as one line. */
-export function brokenWords(lines: readonly string[]): string {
-  return brokenCause(lines).text;
-}
-
 async function watchCommand(
   flags: Map<string, string | true>,
   context: Context,
@@ -16544,17 +16539,6 @@ export async function upProveSavedDetailed(
   if (!answered.ok) return { kind: "unavailable", detail: answered.why };
   const line = answered.value.get(resolve(input)) ?? null, root = answered.value.get(top.stdout.trim()) ?? null;
   return line === null || root === null ? { kind: "unavailable", detail: "unreadable path" } : { kind: "ok", line, root };
-}
-
-/**
- * Whether a saved project's folder is a Git checkout now, read without blocking this thread: `git rev-parse
- * --show-toplevel` (bounded, its own process), then the real paths of the saved line and of the checkout, resolved off
- * the thread under a deadline (folder-look.ts). Null when it isn't one, or didn't answer.
- */
-export async function upProveSaved(gitRun: (file: string, args: readonly string[], opts?: { cwd?: string }) => Promise<{ code: number | null; stdout: string; stderr?: string }>,
-  input: string, look: FolderLookOptions = {}): Promise<{ line: string; root: string } | null> {
-  const probed = await upProveSavedDetailed(gitRun, input, look);
-  return probed.kind === "ok" ? { line: probed.line, root: probed.root } : null;
 }
 
 /** What `up` hands its next worker after the worker reports which saved projects it still holds start authority for:

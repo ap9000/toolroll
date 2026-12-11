@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
-import { BROKEN_LOG_WINDOW_MS, BrokenLogLimiter, brokenCause, brokenWords } from "./operate.js";
+import { BROKEN_LOG_WINDOW_MS, BrokenLogLimiter, brokenCause } from "./operate.js";
 
-describe("brokenWords", () => {
+describe("brokenCause text", () => {
   test("names refused entries with their reason and detail instead of the generic fallback", () => {
     const lines = [
       JSON.stringify({
@@ -12,7 +12,7 @@ describe("brokenWords", () => {
         ],
       }),
     ];
-    expect(brokenWords(lines)).toBe("task-1 refused (protected-storage: Safari could not be walked)");
+    expect(brokenCause(lines).text).toBe("task-1 refused (protected-storage: Safari could not be walked)");
   });
 
   test("includes both failed and refused entries and caps at 3 with a remainder count", () => {
@@ -28,7 +28,7 @@ describe("brokenWords", () => {
         ],
       }),
     ];
-    expect(brokenWords(lines)).toBe(
+    expect(brokenCause(lines).text).toBe(
       "t-1 failed (git: locked); t-2 refused (protected-storage); t-3 refused (stale-approval: route changed); and 1 more",
     );
   });
@@ -43,18 +43,18 @@ describe("brokenWords", () => {
       }),
       "",
     ];
-    expect(brokenWords(withSkipped)).toBe("t-9 skipped (protected-storage)");
+    expect(brokenCause(withSkipped).text).toBe("t-9 skipped (protected-storage)");
 
     const topLevel = [
       JSON.stringify({ ok: false, command: "tick", reason: "auth-failed", message: "runner token rejected", dispatched: [] }),
     ];
-    expect(brokenWords(topLevel)).toBe("auth-failed: runner token rejected");
+    expect(brokenCause(topLevel).text).toBe("auth-failed: runner token rejected");
   });
 
   test("names unparseable output or empty output instead of printing a blind generic line", () => {
-    expect(brokenWords(["fatal: SQLITE_BUSY: database is locked"])).toContain("SQLITE_BUSY: database is locked");
-    expect(brokenWords(["fatal: SQLITE_BUSY: database is locked"])).not.toContain("a pass broke something");
-    expect(brokenWords([])).not.toContain("a pass broke something");
+    expect(brokenCause(["fatal: SQLITE_BUSY: database is locked"]).text).toContain("SQLITE_BUSY: database is locked");
+    expect(brokenCause(["fatal: SQLITE_BUSY: database is locked"]).text).not.toContain("a pass broke something");
+    expect(brokenCause([]).text).not.toContain("a pass broke something");
   });
 });
 

@@ -91,7 +91,7 @@ export type MoveToRoadmapResult =
   | { ok: true; status: number; moved: MoveToRoadmapMoved[]; skipped: MoveToRoadmapSkipped[]; digest: string }
   | { ok: false; status: number; error: string; message: string; preview?: MoveToRoadmapPreview };
 
-export type PromotedFromRoadmapInfo = {
+type PromotedFromRoadmapInfo = {
   itemId: string;
   itemTitle: string | null;
   earlierTasks: { taskId: string; title: string }[];
@@ -586,50 +586,4 @@ export function taskRoadmapArchiveStateOf(
       }
     : null;
   return { archived, movedToRoadmap, promotedFromRoadmap };
-}
-
-/**
- * If a task was promoted from a Roadmap item that was originally moved from an earlier task,
- * returns the Roadmap item and any visible earlier 'moved-from' tasks so the fresh task links back.
- */
-export function promotedRoadmapLineageOf(
-  store: Store,
-  taskId: string,
-  canSeeRepo: (repo: string | null) => boolean,
-): PromotedFromRoadmapInfo | null {
-  const rows = store.handle.prepare(
-    `WITH latest_promoted AS (
-       SELECT lt.item_id, ri.title, ri.repo
-       FROM roadmap_item_task lt
-       JOIN roadmap_item ri ON ri.id = lt.item_id
-       WHERE lt.task_id = ? AND lt.relation = 'promoted'
-       ORDER BY lt.created_at DESC
-       LIMIT 1
-     )
-     SELECT lp.item_id, lp.title, lp.repo,
-            e.task_id AS earlier_task_id, t.title AS earlier_title, tr.repo AS earlier_repo
-     FROM latest_promoted lp
-     LEFT JOIN roadmap_item_task e ON e.item_id = lp.item_id AND e.relation = 'moved-from' AND e.task_id <> ?
-     LEFT JOIN task t ON t.id = e.task_id
-     LEFT JOIN task_ref tr ON tr.backend = 'built-in' AND tr.external_id = t.id
-     ORDER BY e.created_at DESC`,
-  ).all(taskId, taskId) as {
-    item_id: number;
-    title: string | null;
-    repo: string | null;
-    earlier_task_id: string | null;
-    earlier_title: string | null;
-    earlier_repo: string | null;
-  }[];
-  const first = rows[0];
-  if (first === undefined) return null;
-  if (!canSeeRepo(first.repo == null ? null : String(first.repo))) return null;
-  const earlierTasks = rows
-    .filter(r => r.earlier_task_id != null && r.earlier_title != null && canSeeRepo(r.earlier_repo == null ? null : String(r.earlier_repo)))
-    .map(r => ({ taskId: String(r.earlier_task_id), title: String(r.earlier_title) }));
-  return {
-    itemId: formatRoadmapItemId(Number(first.item_id)),
-    itemTitle: first.title == null ? null : String(first.title),
-    earlierTasks,
-  };
 }

@@ -239,14 +239,14 @@ export const REGENERABLE_IGNORED_DIRS: ReadonlySet<string> = new Set([
   ".dart_tool",
 ]);
 
-export const REGENERABLE_IGNORED_FILES: ReadonlySet<string> = new Set([
+const REGENERABLE_IGNORED_FILES: ReadonlySet<string> = new Set([
   ".DS_Store",
   "Thumbs.db",
   ".eslintcache",
   ".stylelintcache",
 ]);
 
-export const REGENERABLE_IGNORED_SUFFIXES: readonly string[] = [
+const REGENERABLE_IGNORED_SUFFIXES: readonly string[] = [
   ".tsbuildinfo",
   ".pyc",
   ".pyo",

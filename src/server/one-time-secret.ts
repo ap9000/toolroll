@@ -7,7 +7,6 @@ import type {
 import { html, reactMarkup, type Html } from "../html.js";
 import { groupTitle, type SettingsGroup } from "../settings-data.js";
 import { PROOF_INVENTORY, type ProofRow } from "../settings-proofs.js";
-import { focusDocument } from "./bare-document.js";
 import { screen, type Chrome, type Screen } from "./screen.js";
 import { requestContext } from "./request-context.js";
 // React comes from the server render's bundle: the installed package has no React of its own.
@@ -428,17 +427,6 @@ function renderSettingsForm(form: SettingsFormSpec, ctx: ReturnType<typeof resol
 /** Render static React markup wrapped in `reactMarkup(...)` with zero script tags. */
 export function renderOneTimeReactMarkup(element: ReactElement): Html {
   return html`${reactMarkup(renderToStaticMarkup(element))}`;
-}
-
-/**
- * Render a standalone focusDocument (no workspace.js) directly from static React SSR.
- */
-export function renderFocusDocument(
-  title: string,
-  element: ReactElement,
-  live?: { nonce: string; script: string },
-): Html {
-  return focusDocument(title, renderOneTimeReactMarkup(element), live);
 }
 
 /**

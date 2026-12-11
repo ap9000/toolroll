@@ -59,8 +59,6 @@ function connect(file: string, readOnly = false, accepts: SchemaAccepted = curre
 /** A finished run whose end Toolroll cannot show yet: in plain words, with the one command that clears it when a
  * person can. */
 export type LingeringRun = { run: number; on: string; action: string | null };
-/** How long an update waits on a finished run it cannot show has ended before it stops waiting and says why. */
-export const LINGERING_LIMIT_MS = 120_000;
 
 export function lingeringRun(db: DatabaseSync): LingeringRun | null {
   const store = new Store(db);
@@ -70,15 +68,6 @@ export function lingeringRun(db: DatabaseSync): LingeringRun | null {
   }
   return null;
 }
-export function lingeringWork(db: DatabaseSync): string | null {
-  const lingering = lingeringRun(db);
-  return lingering && lingeringWords(lingering);
-}
-export const lingeringWords = (l: LingeringRun) => l.action ? `${l.on}. To have Toolroll check again, run: ${l.action}` : `${l.on}.`;
-/** What an update says when it stops waiting on `l`: what is in the way, the command, and that new work resumed. */
-export const stoppedWaitingWords = (l: LingeringRun) => `Stopped waiting after 2 minutes. ${l.on}. ${clearWords(l)} New work resumed; nothing was changed.`;
-/** The next step once an update has stopped on `l`. */
-export const clearWords = (l: LingeringRun) => l.action ? `To have Toolroll check again, run ${l.action}, then update again.` : "Update again once it has stopped.";
 
 /** An update that is waiting or stopped, what on, and the one action that clears it: for `toolroll status` and the
  * console. */
@@ -301,8 +290,8 @@ export function recordWorkerAdoptionDone(
   }
 }
 
-export const ADOPTION_MARKER_RETRY_BASE_MS = 500;
-export const ADOPTION_MARKER_RETRY_MAX_MS = 10_000;
+const ADOPTION_MARKER_RETRY_BASE_MS = 500;
+const ADOPTION_MARKER_RETRY_MAX_MS = 10_000;
 
 /**
  * Bounded-backoff retry state for writing `worker-adoption.json`: a failed `durableJson` write is retried on later

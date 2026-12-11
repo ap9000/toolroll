@@ -855,22 +855,6 @@ export function splitReviewDiff(rawDiff: string, maxBytes = INLINE_DIFF_BYTES): 
   return { parts, skipped };
 }
 
-/**
- * Filter lockfiles, minified assets, and generated snapshot blobs out of the inlined reviewer diff before applying
- * the 256 KB cap (docs/plans/token-efficiency.md #9), returning the kept diff and the omitted filenames.
- */
-export function prepareReviewDiff(rawDiff: string, maxBytes = INLINE_DIFF_BYTES): { diff: string; cut: boolean; skipped: string[] } {
-  const { kept, skipped } = filterReviewDiffSections(rawDiff);
-  const joined = kept.map(one => one.section).join("");
-  const bytes = Buffer.from(joined, "utf8");
-  const cut = bytes.length > maxBytes;
-  return {
-    diff: cut ? truncateUtf8Bytes(joined, maxBytes) : joined,
-    cut,
-    skipped,
-  };
-}
-
 /** Break every run of 3+ backticks so diff content cannot close the markdown fence or grow on a second pass. */
 function escapeDiffFences(text: string): string {
   return text.replace(/`{3,}/g, match => match.split("").join(" "));
