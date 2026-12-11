@@ -515,7 +515,6 @@ export async function refreshWarmPool(
     repoSlots = listWarmSlots(pool.root, repo);
   }
 
-  let cleanCount = 0;
   for (const slot of repoSlots) {
     if (outOfTime()) return { created, refreshed, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "budget" };
     if (!safePoolPath(pool.root, slot.path)) continue;
@@ -556,29 +555,43 @@ export async function refreshWarmPool(
           });
         }
       }
-      cleanCount++;
     } finally {
       await release();
     }
   }
 
-  // 6. Create missing slots up to target while respecting disk headroom, total slot count, and total byte cap.
+  // 6. Create missing slots up to target while respecting disk headroom, ALL existing slots (including dirty/occupied),
+  //    global slot count, and total byte cap (checked before creation and rolled back if a new slot would overshoot).
   const minCreateFree = lowDiskThresholdBytes + WARM_POOL_DISK_HEADROOM;
   if (free < minCreateFree) {
     return { created, refreshed, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "low-disk" };
   }
 
+  const repoSlotsNow = listWarmSlots(pool.root, repo);
+  const needed = Math.max(0, target - repoSlotsNow.length);
+  if (needed === 0) {
+    return { created, refreshed, evicted, kept: repoSlotsNow.length };
+  }
+
   const allSlots = listWarmSlots(pool.root);
   let totalSlots = allSlots.length;
   let totalBytes = 0;
+  let estimatedSlotBytes = 0;
   if (allSlots.length > 0) {
     const measured = await diskBytesAsync(allSlots.map(one => one.path));
-    for (const bytes of measured.values()) totalBytes += bytes;
-  }
-
-  const needed = Math.max(0, target - cleanCount);
-  if (needed === 0) {
-    return { created, refreshed, evicted, kept: listWarmSlots(pool.root, repo).length };
+    for (const one of allSlots) {
+      const bytes = measured.get(one.path);
+      if (bytes === undefined) {
+        return { created, refreshed, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "low-disk" };
+      }
+      totalBytes += bytes;
+    }
+    const repoMeasured = repoSlotsNow
+      .map(one => measured.get(one.path))
+      .filter((n): n is number => n !== undefined && n > 0);
+    if (repoMeasured.length > 0) {
+      estimatedSlotBytes = Math.min(...repoMeasured);
+    }
   }
 
   mkdirSync(repoDir, { recursive: true });
@@ -591,6 +604,7 @@ export async function refreshWarmPool(
       return { created, refreshed, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "budget" };
     }
     if (totalSlots >= maxTotal || totalBytes >= maxTotalBytes) break;
+    if (estimatedSlotBytes > 0 && totalBytes + estimatedSlotBytes > maxTotalBytes) break;
     const freeNow = await readFreeBytes();
     if (freeNow === null || freeNow < minCreateFree) {
       return { created, refreshed, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "low-disk" };
@@ -607,6 +621,15 @@ export async function refreshWarmPool(
       const added = await pool.runRepoGit(repo, ["worktree", "add", "--detach", slotPath, base.commit]);
       if (added.code !== 0) break;
       const deps = prelinkVerifiedDeps(store, repo, slotPath, depsRoot);
+      const slotSize = (await diskBytesAsync([slotPath])).get(slotPath);
+      if (slotSize === undefined || totalBytes + slotSize > maxTotalBytes) {
+        // Roll back unpublished slot before writing metadata so `maxTotalBytes` can never overshoot.
+        const rolledBack = await pool.removeCleanWarmWorktree(repo, slotPath);
+        if (!rolledBack) {
+          try { rmSync(slotPath, { recursive: true, force: true }); } catch { /* best-effort */ }
+        }
+        break;
+      }
       const stamp = now().toISOString();
       writeWarmMeta(warmMetaPath(slotPath), {
         version: 1,
@@ -620,8 +643,8 @@ export async function refreshWarmPool(
       });
       created.push(slotPath);
       totalSlots++;
-      const slotSize = (await diskBytesAsync([slotPath])).get(slotPath) ?? 0;
       totalBytes += slotSize;
+      estimatedSlotBytes = slotSize;
     } finally {
       await release();
     }

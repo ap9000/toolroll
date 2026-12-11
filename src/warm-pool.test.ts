@@ -486,4 +486,59 @@ describe("warm worktree pool & .worktreeinclude", () => {
     expect(existsSync(slot.path)).toBe(true);
     await lateExactPool.release(lateExactLease.worktree.path, at(1));
   });
+
+  test("bounds count dirty slots toward per-repo maximum and never overshoot maxTotalBytes", async () => {
+    // Seed targetPerRepo = 2 slots, then dirty one of them: refresh MUST NOT create a 3rd slot.
+    await refreshWarmPool(store, pool, repo, () => T0, {
+      targetPerRepo: 2,
+      freeBytes: async () => 50 * GIB,
+      occupied: () => false,
+    });
+    const before = listWarmSlots(poolRoot, repo);
+    expect(before).toHaveLength(2);
+    writeFileSync(join(before[0]!.path, "dirty.txt"), "keep\n");
+
+    const afterDirty = await refreshWarmPool(store, pool, repo, () => at(1), {
+      targetPerRepo: 2,
+      freeBytes: async () => 50 * GIB,
+      occupied: () => false,
+    });
+    expect(afterDirty.created).toEqual([]);
+    expect(listWarmSlots(poolRoot, repo)).toHaveLength(2);
+    expect(existsSync(join(before[0]!.path, "dirty.txt"))).toBe(true);
+
+    // Clear slots, then enforce a tiny maxTotalBytes budget smaller than one checkout: MUST NOT overshoot!
+    rmSync(join(before[0]!.path, "dirty.txt"));
+    await evictWarmPool(pool, at(1), { all: true, occupied: () => false });
+    expect(listWarmSlots(poolRoot, repo)).toHaveLength(0);
+
+    const tinyBudget = await refreshWarmPool(store, pool, repo, () => at(1), {
+      targetPerRepo: 2,
+      maxTotalBytes: 1,
+      freeBytes: async () => 50 * GIB,
+      occupied: () => false,
+    });
+    expect(tinyBudget.created).toEqual([]);
+    expect(listWarmSlots(poolRoot, repo)).toHaveLength(0);
+
+    // Budget fitting 1 slot but not 2: creates exactly 1 slot and does not overshoot for the 2nd.
+    const oneSlot = await refreshWarmPool(store, pool, repo, () => at(1), {
+      targetPerRepo: 1,
+      freeBytes: async () => 50 * GIB,
+      occupied: () => false,
+    });
+    expect(oneSlot.created).toHaveLength(1);
+    const { diskBytesAsync } = await import("./storage.js");
+    const singleBytes = (await diskBytesAsync([oneSlot.created[0]!])).get(oneSlot.created[0]!) ?? 0;
+    expect(singleBytes).toBeGreaterThan(0);
+
+    const cappedAtOne = await refreshWarmPool(store, pool, repo, () => at(1), {
+      targetPerRepo: 2,
+      maxTotalBytes: Math.floor(singleBytes * 1.5),
+      freeBytes: async () => 50 * GIB,
+      occupied: () => false,
+    });
+    expect(cappedAtOne.created).toEqual([]);
+    expect(listWarmSlots(poolRoot, repo)).toHaveLength(1);
+  });
 });
