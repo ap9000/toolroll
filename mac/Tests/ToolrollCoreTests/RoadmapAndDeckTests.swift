@@ -401,17 +401,14 @@ struct RoadmapAndDeckTests {
         #expect(buffer.queue.map(\.card.id) == [cardA.id, cardB.id])
         #expect(buffer.takeAllDue(at: t0.addingTimeInterval(3.9)).isEmpty)
 
-        // At t0 + 4.1s, only A is due; B still has 0.9s of its own Undo window left.
         let due1 = buffer.takeAllDue(at: t0.addingTimeInterval(4.1))
         #expect(due1.map(\.card.id) == [cardA.id])
         #expect(buffer.queue.map(\.card.id) == [cardB.id])
 
-        // Undo restores B without sending.
         let undoneB = buffer.undo()
         #expect(undoneB?.card.id == cardB.id)
         #expect(buffer.isEmpty)
 
-        // Targeted undo removes the earlier card while preserving the newer card.
         let a2 = buffer.stage(card: cardA, choice: cardA.mainChoice!, direction: .right, now: t0, undoWindowSeconds: 4.0)!
         _ = buffer.stage(card: cardB, choice: cardB.mainChoice!, direction: .right, now: t0.addingTimeInterval(1.0), undoWindowSeconds: 4.0)!
         #expect(buffer.undo(id: a2.id)?.card.id == cardA.id)
@@ -469,13 +466,12 @@ struct RoadmapAndDeckTests {
         let decide = DecideDeckController(defaults: defaults)
         decide.configure(client: clientA, isDemo: false, viewerName: "alex", originURL: "http://127.0.0.1:\(portA)", workspaceId: "ws-a")
         await decide.reload()
-        decide.jumpTo(index: 1) // roadmap:rm-1
+        decide.jumpTo(index: 1)
         #expect(decide.triggerSwipe(.right, autoFlush: true).allowed == true)
         #expect(decide.pendingCommits.count == 1)
 
         let writesABeforeSwitch = serverA.requests.filter { $0.method != "GET" }.count
 
-        // Switch to Workspace B (different account + client + workspaceId) before the 500ms hold fires.
         roadmap.configure(client: clientB, isDemo: false, viewerName: "sam", originURL: "http://127.0.0.1:\(portB)", workspaceId: "ws-b")
         decide.configure(client: clientB, isDemo: false, viewerName: "sam", originURL: "http://127.0.0.1:\(portB)", workspaceId: "ws-b")
 
@@ -487,7 +483,6 @@ struct RoadmapAndDeckTests {
         #expect(decide.deck == nil)
         #expect(decide.cards.isEmpty)
 
-        // Wait past the cancelled 500ms timer window to verify Workspace A's queued swipe never fires on A or B.
         try await Task.sleep(for: .milliseconds(650))
         #expect(serverA.requests.filter { $0.method != "GET" }.count == writesABeforeSwitch)
         #expect(serverB.requests.filter { $0.method != "GET" }.isEmpty)
@@ -554,7 +549,6 @@ struct RoadmapAndDeckTests {
         let token = fields["request"] ?? ""
         #expect(token.count == 32 && token.allSatisfy { $0.isHexDigit && !$0.isUppercase })
 
-        // Non-empty waiting batch refuses without writing so saved notes are never dropped.
         let withBatch = DecideChoice(
             id: "send-back",
             label: "Send back",
@@ -625,7 +619,6 @@ struct RoadmapAndDeckTests {
         #expect(pres.visibleFacts == ["2 paths"])
         #expect(pres.visibleCaveats.isEmpty)
 
-        // Swiping right sets activeBanner to the same reason; presentation still yields one banner.
         let afterSwipe = DecideCardPresentation.resolve(card: gatedCard, activeBanner: pres.rightVerdict.reason)
         #expect(afterSwipe.topBanner == pres.topBanner)
         #expect(afterSwipe.visibleFacts == ["2 paths"])

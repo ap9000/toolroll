@@ -118,7 +118,6 @@ public enum BackgroundServiceBridge {
                 let errPipe = Pipe()
                 proc.standardOutput = outPipe
                 proc.standardError = errPipe
-                // Read while it runs (PipeDrain): waiting for exit first deadlocks once the output fills a pipe.
                 let outDrain = PipeDrain(outPipe)
                 let errDrain = PipeDrain(errPipe)
 

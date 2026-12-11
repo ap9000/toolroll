@@ -185,8 +185,6 @@ public final class RoadmapController: ObservableObject {
         }
     }
 
-    /// Clears cached Roadmap state, pending prompts, in-flight detail loads, and undo history
-    /// when switching workspaces or accounts so old undo entries and late responses never cross sessions.
     public func resetSessionState() {
         sessionGeneration &+= 1
         detailRequestSeq &+= 1
@@ -219,8 +217,6 @@ public final class RoadmapController: ObservableObject {
         filterHistory.removeAll()
     }
 
-    /// Active shortcut and command-palette target: always prefers board/list keyboard focus,
-    /// falling back to the inspected item only when the inspector pane is actually visible.
     public var activeTargetItemId: String? {
         if let focusedItemId {
             return focusedItemId
@@ -1267,8 +1263,6 @@ public final class RoadmapController: ObservableObject {
         }
     }
 
-    /// Runs a shortcut's work only if the workspace/account it was pressed in is still the one shown when it starts:
-    /// a switch between the key press and the task starting drops the action instead of sending it as the new account.
     private func bound(_ work: @escaping @MainActor () async -> Void) {
         let gen = sessionGeneration
         let pressedWith = client

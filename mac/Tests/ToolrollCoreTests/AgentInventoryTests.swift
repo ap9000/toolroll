@@ -3,7 +3,6 @@ import Testing
 import ToolrollShared
 @testable import ToolrollCore
 
-// Both modules name these; the app reads ToolrollCore's.
 private typealias AgentRow = ToolrollCore.AgentRow
 private typealias AgentsReadResponse = ToolrollCore.AgentsReadResponse
 private typealias DirectChatsListResponse = ToolrollCore.DirectChatsListResponse
@@ -15,7 +14,6 @@ private let fixtureURL = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()
     .appendingPathComponent("test/fixtures/engine-api/direct-chats-list.json")
 
-/// The Direct Chats list as the server sends it, with every thread and model on `provider`.
 private func listJSON(provider: String) throws -> Data {
     var root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: fixtureURL)) as? [String: Any])
     for key in ["threads", "models"] {
@@ -39,7 +37,6 @@ func unknownChatAgentRoundTrips() throws {
         let threads = try #require(again["threads"] as? [[String: Any]])
         #expect(threads.first?["provider"] as? String == id)
     }
-    // An unknown agent shows the server's label; the built-in four keep their own words.
     #expect(AgentChatProvider(rawValue: "futura").displayName(serverLabel: "Futura Agent") == "Futura Agent")
     #expect(AgentChatProvider.gemini.displayName(serverLabel: "Gemini CLI") == "Gemini")
     #expect(AgentChatProvider(rawValue: "futura").defaultModelId == "")
@@ -80,7 +77,6 @@ func geminiChatOverAcpIsGemini() throws {
     #expect(chat.provider.rawValue == "antigravity")
     #expect(chat.agentName == "Gemini")
     #expect(chat.pickerChoice == .gemini)
-    // From an older console without the fields: its own id, and this app's words for it.
     let plain = AgentChatThread(summary: try #require(list.threads.last))
     #expect(plain.pickerChoice.rawValue == "antigravity")
     #expect(plain.agentName == AgentChatProvider(rawValue: "antigravity").displayName)
@@ -100,6 +96,5 @@ func buildRolesComeFromTheInventory() {
     #expect(read.offersBuild(provider: "antigravity", roleKey: "build-strong"))
     #expect(!read.offersBuild(provider: "antigravity", roleKey: "plan"))
     #expect(!read.offersBuild(provider: "antigravity", roleKey: "review"))
-    // An agent the inventory doesn't describe (an older console) is left to the server's own choices.
     #expect(read.offersBuild(provider: "codex", roleKey: "plan"))
 }
