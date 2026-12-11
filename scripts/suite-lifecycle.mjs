@@ -20,6 +20,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
 import { join } from "node:path";
+import { LSOF } from "../src/lsof.ts";
 
 const OWNER_FILE = ".toolroll-temp-owner";
 export const NEVER_INDEX = ".metadata_never_index";
@@ -71,7 +72,7 @@ function runningInside(root) {
     for (const name of names) { try { if (inside(readlinkSync(`/proc/${name}/cwd`))) found.push(Number(name)); } catch { /* gone, or not ours */ } }
   } else {
     let text = "";
-    try { text = execFileSync("lsof", ["-nP", "-d", "cwd", "-Fpn"], { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] }); }
+    try { text = execFileSync(LSOF, ["-nP", "-d", "cwd", "-Fpn"], { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] }); }
     catch (error) { text = String(error.stdout ?? ""); }
     let pid = 0;
     for (const line of text.split("\n")) {

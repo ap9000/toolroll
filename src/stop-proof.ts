@@ -29,6 +29,7 @@ import { withoutLeadTokenEnv } from "./names.js";
 import { closeoutTargets, processCensus, protectedProcesses, stopProcesses, stoppedWords, type ProcessRow, type StopOptions, type Witness } from "./run-closeout.js";
 import { localWitnessSql, recordStopProofBlocked, settleRunStopByObservation, type Store, type StopProofCause } from "./store.js";
 import { worktreeProcessOccupancy } from "./worktree.js";
+import { LSOF } from "./lsof.js";
 
 /** How long after a run finished its processes have to go on their own before Toolroll looks. */
 const STOP_PROOF_GRACE_MS = 60_000;
@@ -101,7 +102,7 @@ function processFolders(): { pid: number; cwd: string }[] {
   }
   if (process.platform !== "darwin") throw new Error("this computer's process folders can't be listed");
   let text: string;
-  try { text = execFileSync("lsof", ["-nP", "-d", "cwd", "-Fpn"], { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"], env: withoutLeadTokenEnv(process.env) }); }
+  try { text = execFileSync(LSOF, ["-nP", "-d", "cwd", "-Fpn"], { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"], env: withoutLeadTokenEnv(process.env) }); }
   catch (error) {
     // lsof exits 1 when some process can't be inspected (another user's) yet still lists every one it can.
     // A timeout, a signal or an overflow leaves a partial listing, which is no answer at all.

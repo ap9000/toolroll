@@ -21,7 +21,8 @@ import { randomBytes } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Runner } from "./backend.js";
-import { buildCacheEnv, buildCacheFolder, checkLaunchRoot, fenceFor, linuxFenceAvailable, macosFenceAvailable, runFolders, taskBoundary, trustedWorktreeBinding, writeAllowlist, type FencePolicy, type LaunchFence } from "./agent-fence.js";
+import { buildCacheEnv, checkoutBuildCacheFolder, checkLaunchRoot, fenceFor, linuxFenceAvailable, macosFenceAvailable, runFolders, taskBoundary, trustedWorktreeBinding, writeAllowlist, type FencePolicy, type LaunchFence } from "./agent-fence.js";
+import { seedCheckoutCache, sharedDepsRoot, sharedRepoCacheDir } from "./shared-deps.js";
 import type { FlowScriptRow, Store } from "./store.js";
 import { readDenyPath } from "./project-sandbox.js";
 import { poolRootOf } from "./worktree.js";
@@ -205,8 +206,13 @@ export async function flowLaunch(store: Store, options: { repo: string; folder: 
       store,
     });
     const boundary = taskBoundary({ worktree: options.folder, provider: "command", home, binding, policy: options.policy ?? 1, storage });
-    const cache = buildCacheFolder(options.repo, home);
-    const allowed = store.projectWrites(options.repo) !== "workspace" ? null : writeAllowlist({ provider: "command", home, worktree: options.folder, binding, launchFolder: own, cache });
+    const cache = checkoutBuildCacheFolder(options.repo, options.folder, home);
+    const workspaceWrites = store.projectWrites(options.repo) === "workspace";
+    if (workspaceWrites) {
+      const depsRoot = databaseFile !== "" && databaseFile !== ":memory:" ? sharedDepsRoot(databaseFile) : null;
+      seedCheckoutCache(depsRoot === null ? "" : sharedRepoCacheDir(depsRoot, options.repo), cache);
+    }
+    const allowed = !workspaceWrites ? null : writeAllowlist({ provider: "command", home, worktree: options.folder, binding, launchFolder: own, cache });
     // The project's read denies apply to flows as to builds (read live: a flow seals no list, and these only narrow).
     const readDeny = store.projectSandbox(options.repo).readDeny.map(one => readDenyPath(one, home));
     const fence = fenceFor("flow", { databaseFile, worktree: options.folder, home, boundary, readDeny, storage, policy: options.policy ?? 1, scratchRoots: [options.scratch], binding, runFolders: runFolders(own), poolRoots, extra: allowed?.deny ?? [],
