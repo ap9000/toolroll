@@ -8,7 +8,9 @@ import {
   performLeadRequest,
   composeRequest,
   composeLeadRequest,
+  attachLeadStepBudget,
   supportsAnthropicDeferredTools,
+  type LeadHistoryMessage,
   ANTHROPIC_MID_CONVERSATION_TOOL_CHANGES_BETA,
   priceOf,
   worstCaseForPrice,
@@ -567,5 +569,100 @@ describe("direct Anthropic deferred tools and mid-conversation tool_addition", (
         { type: "text", text: "[Step 1/8 · 240s left · 09:30 PST]" },
       ],
     });
+  });
+
+  test("composeLeadRequest keeps earlier step stamps byte-identical across steps 1–3 on Anthropic and OpenRouter while preserving caching", () => {
+    const tools = [
+      { name: "find_tools", description: "find", inputSchema: { type: "object" } },
+      { name: "get_flows", description: "flows", inputSchema: { type: "object" } },
+    ];
+    type MsgBlock = Record<string, unknown>;
+    type ReqBody = {
+      system?: MsgBlock[];
+      tools: MsgBlock[];
+      messages: { role: string; content: MsgBlock[] | string }[];
+    };
+    const stripCache = (msgs: ReqBody["messages"]) =>
+      msgs.map(m => ({
+        role: m.role,
+        content: Array.isArray(m.content)
+          ? m.content.map(b => {
+              const copy = { ...b };
+              delete copy["cache_control"];
+              return copy;
+            })
+          : m.content,
+      }));
+
+    for (const provider of ["anthropic-api", "openrouter-api"] as const) {
+      const model = provider === "anthropic-api" ? "claude-opus-5-5" : "anthropic/claude-opus-5.5";
+      const history: LeadHistoryMessage[] = [{ role: "operator", text: "what flows?" }];
+      attachLeadStepBudget(history, "[Step 1/8 · 240s left · 09:30 PST]");
+      const step1 = JSON.parse(composeLeadRequest({
+        provider, model, key: "k", system: "sys", dataDocument: "{}",
+        tools, cache: { coreTools: 1 },
+        ...(provider === "anthropic-api" ? { deferredTools: new Set(["get_flows"]) } : {}),
+        history,
+      }).body) as ReqBody;
+
+      history.push(
+        {
+          role: "assistant",
+          text: "Looking.",
+          calls: [{ id: "c1", name: "find_tools", args: { query: "flows" } }],
+          blocks: [
+            { type: "thinking", thinking: "Find flow tools.", signature: "sig-1" },
+            { type: "text", text: "Looking." },
+            { type: "tool_use", id: "c1", name: "find_tools", input: { query: "flows" } },
+          ],
+        },
+        { role: "tool", callId: "c1", name: "find_tools", result: '{"found":["get_flows"]}' },
+        { role: "tool_addition", tools: ["get_flows"] },
+      );
+      attachLeadStepBudget(history, "[Step 2/8 · 200s left · 09:31 PST]");
+      const step2 = JSON.parse(composeLeadRequest({
+        provider, model, key: "k", system: "sys", dataDocument: "{}",
+        tools, cache: { coreTools: 1 },
+        ...(provider === "anthropic-api" ? { deferredTools: new Set(["get_flows"]) } : {}),
+        history,
+      }).body) as ReqBody;
+
+      history.push(
+        {
+          role: "assistant",
+          text: "",
+          calls: [{ id: "c2", name: "get_flows", args: {} }],
+          blocks: [
+            { type: "thinking", thinking: "Read flows.", signature: "sig-2" },
+            { type: "tool_use", id: "c2", name: "get_flows", input: {} },
+          ],
+        },
+        { role: "tool", callId: "c2", name: "get_flows", result: '{"flows":[]}' },
+      );
+      attachLeadStepBudget(history, "[Step 3/8 · 160s left · 09:32 PST]");
+      const step3 = JSON.parse(composeLeadRequest({
+        provider, model, key: "k", system: "sys", dataDocument: "{}",
+        tools, cache: { coreTools: 1 },
+        ...(provider === "anthropic-api" ? { deferredTools: new Set(["get_flows"]) } : {}),
+        history,
+      }).body) as ReqBody;
+
+      expect(JSON.stringify(stripCache(step2.messages.slice(0, step1.messages.length)))).toBe(JSON.stringify(stripCache(step1.messages)));
+      expect(JSON.stringify(stripCache(step3.messages.slice(0, step2.messages.length)))).toBe(JSON.stringify(stripCache(step2.messages)));
+      // Without caching, earlier messages are strictly byte-identical with zero fields stripped.
+      const uncached1 = JSON.parse(composeLeadRequest({ provider, model, key: "k", system: "sys", dataDocument: "{}", tools, history: history.slice(0, 1) }).body) as ReqBody;
+      const uncached2 = JSON.parse(composeLeadRequest({ provider, model, key: "k", system: "sys", dataDocument: "{}", tools, history: history.slice(0, 4) }).body) as ReqBody;
+      const uncached3 = JSON.parse(composeLeadRequest({ provider, model, key: "k", system: "sys", dataDocument: "{}", tools, history }).body) as ReqBody;
+      expect(JSON.stringify(uncached2.messages.slice(0, uncached1.messages.length))).toBe(JSON.stringify(uncached1.messages));
+      expect(JSON.stringify(uncached3.messages.slice(0, uncached2.messages.length))).toBe(JSON.stringify(uncached2.messages));
+
+      // Cache breakpoints stay at 4 per step on cached Anthropic/OpenRouter-Anthropic requests.
+      for (const req of [step1, step2, step3]) {
+        const systemBp = Array.isArray(req.system) ? req.system.filter(b => b["cache_control"] !== undefined) : [];
+        const toolBp = req.tools.filter(t => t["cache_control"] !== undefined);
+        const msgBp = req.messages.flatMap(m => (Array.isArray(m.content) ? m.content.filter(b => b["cache_control"] !== undefined) : []));
+        expect(systemBp.length + toolBp.length + msgBp.length).toBe(4);
+      }
+    }
   });
 });

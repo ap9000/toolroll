@@ -38,6 +38,7 @@ import {
   LEAD_THINKING_CAP_BYTES,
   LEAD_TOOL_RESULT_CAP_BYTES,
   TURN_WALL_CLOCK_MS,
+  attachLeadStepBudget,
   composeLeadRequest,
   credentialKeyOf,
   isDirectChatProvider,
@@ -432,6 +433,7 @@ function hasSecretInHistory(history: readonly LeadHistoryMessage[]): boolean {
   for (const entry of history) {
     if (entry.role === "operator") {
       if (scanForSecrets(entry.text).length > 0) return true;
+      if (entry.stepBudget !== undefined && scanForSecrets(entry.stepBudget).length > 0) return true;
     } else if (entry.role === "assistant") {
       if (scanForSecrets(entry.text).length > 0) return true;
       if (entry.thinking !== undefined) {
@@ -451,11 +453,13 @@ function hasSecretInHistory(history: readonly LeadHistoryMessage[]): boolean {
       }
     } else if (entry.role === "tool") {
       if (scanForSecrets(entry.result).length > 0) return true;
+      if (entry.stepBudget !== undefined && scanForSecrets(entry.stepBudget).length > 0) return true;
       try {
         if (hasSecretInDecodedValue(JSON.parse(entry.result))) return true;
       } catch { /* non-JSON tool result already scanned raw above */ }
     } else if (entry.role === "data_delta") {
       if (scanForSecrets(entry.document).length > 0) return true;
+      if (entry.stepBudget !== undefined && scanForSecrets(entry.stepBudget).length > 0) return true;
       try {
         if (hasSecretInDecodedValue(JSON.parse(entry.document))) return true;
       } catch { /* non-JSON attachment text already scanned raw above */ }
@@ -713,7 +717,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       || scanForSecrets(redactForLead(one.name, view)).length > 0
       || (one.text !== undefined && (scanForSecrets(one.text).length > 0 || scanForSecrets(redactForLead(one.text, view)).length > 0))))
     || scanForSecrets(document).length > 0;
-  const historyTextOnly = (): LeadHistoryMessage[] => history.map(one => (one.role === "operator" && "images" in one ? { role: one.role, text: one.text } : one));
+  const historyTextOnly = (): LeadHistoryMessage[] => history.map(one => (one.role === "operator" && "images" in one ? { role: one.role, text: one.text, ...(one.stepBudget === undefined ? {} : { stepBudget: one.stepBudget }) } : one));
   // Tools on demand (docs/plans/lead-deferred-tools.md): a request advertises the core tools, then the ones find_tools
   // found earlier in this reply, in that order (so the core prefix stays the same as tools are found).
   const findTools = { searches: 0, found: new Set<string>() };
@@ -1021,6 +1025,8 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       lastAdvertisedPrefix = advertisedPrefix;
     }
     const stepBudget = leadStepBudget(steps + 1, maxSteps, remainingMs, localTimeOf(now, contextData.you.timeZone));
+    // Pin each step's stamp onto the trailing history entry so later steps never edit earlier messages before thinking blocks.
+    if (direct) attachLeadStepBudget(history, stepBudget);
     const newToolsForSession = !direct ? wireTools.filter(one => !subSessionToolsSent.has(one.name)) : [];
     const stepFollowUp: SubscriptionFollowUpInput | undefined = !direct && steps > 0
       ? {
@@ -1037,9 +1043,9 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     if (hasSecretInData() || (standingDirections !== "" && scanForSecrets(standingDirections).length > 0) || hasSecretInHistory(history)) {
       return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
     }
-    const request = direct ? composeDirect(input.key as string, wireTools, true, stepBudget) : composeSubscription(wireTools, coreToolsCount, stepBudget);
+    const request = direct ? composeDirect(input.key as string, wireTools, true) : composeSubscription(wireTools, coreToolsCount, stepBudget);
     // Tool results join the outbound body: scanned again before every dispatch (text-only so base64 image pixels never false-positive).
-    const outboundForScan = direct ? composeDirect(input.key as string, wireTools, false, stepBudget).body : (request as string);
+    const outboundForScan = direct ? composeDirect(input.key as string, wireTools, false).body : (request as string);
     const outbound = typeof request === "string" ? request : request.body;
     if (scanForSecrets(outboundForScan).length > 0) {
       return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);

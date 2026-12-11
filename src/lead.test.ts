@@ -388,6 +388,82 @@ describe("the lead's turn", () => {
     expect(unfoundScript.bodies[1]).toContain("propose_flow isn't available in this step");
   });
 
+  test("per-step stamps stay pinned in history across steps 1–3 so earlier messages before replayed thinking blocks stay byte-identical and caching stays intact", async () => {
+    const redacted = { type: "redacted_thinking" as const, data: "EmwKAhgB_stamp_pin_blob" };
+    const thought1 = { type: "thinking" as const, thinking: "Step 1 reasoning.", signature: "sig-stamp-1" };
+    const thought2 = { type: "thinking" as const, thinking: "Step 2 reasoning.", signature: "sig-stamp-2" };
+    const bodies: string[] = [];
+    const responses = [
+      answer([redacted, thought1, { type: "text", text: "Checking tools." }, call("find_tools", { query: "read the flows" }, "toolu_s1")]),
+      answer([thought2, call("get_flows", {}, "toolu_s2")]),
+      text("All caught up."),
+    ];
+    const fetcher = (async (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(String(init?.body ?? ""));
+      clockAt += 40_000; // Advance wall clock so each step produces a distinct stamp.
+      return responses.shift()!;
+    }) as unknown as typeof fetch;
+    const opusConfig: ChatConfig = { ...CONFIG, model: "claude-opus-5", weeklyCeilingMicrousd: 200_000_000, priceInMicrousd: 15, priceOutMicrousd: 75 };
+    const outcome = await turn("what flows do I have?", fetcher, { config: opusConfig, session: session(200_000_000) });
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, steps: 3, reply: "All caught up." });
+    expect(bodies).toHaveLength(3);
+
+    type MsgBlock = Record<string, unknown>;
+    type ReqBody = {
+      system: MsgBlock[];
+      tools: MsgBlock[];
+      messages: { role: string; content: MsgBlock[] | string }[];
+    };
+    const stripCache = (msgs: ReqBody["messages"]) =>
+      msgs.map(m => ({
+        role: m.role,
+        content: Array.isArray(m.content)
+          ? m.content.map(b => {
+              const copy = { ...b };
+              delete copy["cache_control"];
+              return copy;
+            })
+          : m.content,
+      }));
+    const req1 = JSON.parse(bodies[0]!) as ReqBody;
+    const req2 = JSON.parse(bodies[1]!) as ReqBody;
+    const req3 = JSON.parse(bodies[2]!) as ReqBody;
+
+    // Every earlier message (and its exact order) must be byte-identical across steps 1 -> 2 -> 3 (modulo moved cache_control).
+    expect(JSON.stringify(stripCache(req2.messages.slice(0, req1.messages.length)))).toBe(JSON.stringify(stripCache(req1.messages)));
+    expect(JSON.stringify(stripCache(req3.messages.slice(0, req2.messages.length)))).toBe(JSON.stringify(stripCache(req2.messages)));
+    // Step 1's stamp stays on messages[0] in steps 2 and 3; step 2's stamp stays on its tool_result message in step 3.
+    const step1Stamp = (req1.messages[0]!.content as MsgBlock[]).at(-1)!["text"] as string;
+    const step2Stamp = (req2.messages[2]!.content as MsgBlock[]).at(-1)!["text"] as string;
+    const step3Stamp = (req3.messages.at(-1)!.content as MsgBlock[]).at(-1)!["text"] as string;
+    expect(step1Stamp).toMatch(/^\[Step 1\/8 · 240s left · /);
+    expect(step2Stamp).toMatch(/^\[Step 2\/8 · 200s left · /);
+    expect(step3Stamp).toMatch(/^\[Step 3\/8 · 160s left · /);
+    expect((req2.messages[0]!.content as MsgBlock[]).at(-1)).toEqual({ type: "text", text: step1Stamp });
+    expect((req3.messages[0]!.content as MsgBlock[]).at(-1)).toEqual({ type: "text", text: step1Stamp });
+    expect((req3.messages[2]!.content as MsgBlock[]).at(-1)).toEqual({ type: "text", text: step2Stamp });
+
+    // Caching stays intact: <= 4 breakpoints per step, never on thinking blocks, and the tail breakpoint sits before each step's stamp.
+    for (const req of [req1, req2, req3]) {
+      const breakpoints = [
+        ...req.system.filter(b => b["cache_control"] !== undefined),
+        ...req.tools.filter(t => t["cache_control"] !== undefined),
+        ...req.messages.flatMap(m => (Array.isArray(m.content) ? m.content.filter(b => b["cache_control"] !== undefined) : [])),
+      ];
+      expect(breakpoints).toHaveLength(4);
+      for (const m of req.messages) {
+        if (!Array.isArray(m.content)) continue;
+        for (const b of m.content) {
+          if (b["type"] === "thinking" || b["type"] === "redacted_thinking") {
+            expect(b["cache_control"]).toBeUndefined();
+          }
+        }
+      }
+    }
+    expect((req2.messages[2]!.content as MsgBlock[])[0]?.["cache_control"]).toEqual({ type: "ephemeral" });
+    expect((req3.messages.at(-1)!.content as MsgBlock[])[0]?.["cache_control"]).toEqual({ type: "ephemeral" });
+  });
+
   test("secret scan inspects decoded multiline thinking text before JSON escaping and refuses dispatch without mutating signed blocks", async () => {
     // In JSON, `\nAKIA...` serializes as `\\nAKIA...` where `n` destroys `\b` in AWS/GitHub/etc. patterns.
     const newlineScript = scripted([
@@ -658,8 +734,8 @@ describe("the lead's turn", () => {
     expect(script.bodies).toHaveLength(2);
     expect(script.bodies[0]).toMatch(/\[Step 1\/8 · 240s left · \d{2}:\d{2} [^\]]+\]/);
     expect(script.bodies[1]).toMatch(/\[Step 2\/8 · 205s left · \d{2}:\d{2} [^\]]+\]/);
-    // Step 1's opening operator message + DATA block stays byte-identical on step 2, with the step-1 stamp dropped
-    // after the DATA cache breakpoint so step 2 hits the cache entry written at DATA.
+    // Step 1's opening operator message, DATA block, and step-1 stamp stay byte-identical on step 2 (modulo moved
+    // cache_control) so step 2 hits the cache entry written at DATA without editing history before thinking blocks.
     type Block = { type: string; text?: string; cache_control?: unknown };
     const firstReq = JSON.parse(script.bodies[0]!) as { messages: { role: string; content: Block[] }[] };
     const secondReq = JSON.parse(script.bodies[1]!) as { messages: { role: string; content: Block[] }[] };
@@ -668,9 +744,10 @@ describe("the lead's turn", () => {
     expect(firstReq.messages[0]!.content[2]).toEqual({ type: "text", text: expect.stringMatching(/^\[Step 1\/8 · 240s left · \d{2}:\d{2} [^\]]+\]$/) });
     // DATA carries only the date (no minute clock), while current time sits in the volatile tail after the last breakpoint.
     expect(firstReq.messages[0]!.content[1]!.text).not.toMatch(/"today":"[^"]+\d{2}:\d{2}"/);
-    expect(secondReq.messages[0]!.content).toHaveLength(2);
+    expect(secondReq.messages[0]!.content).toHaveLength(3);
     expect(secondReq.messages[0]!.content[0]).toEqual(firstReq.messages[0]!.content[0]);
     expect(secondReq.messages[0]!.content[1]!.text).toBe(firstReq.messages[0]!.content[1]!.text);
+    expect(secondReq.messages[0]!.content[2]).toEqual(firstReq.messages[0]!.content[2]);
     expect(secondReq.messages.at(-1)!.content).toEqual([
       expect.objectContaining({ type: "tool_result", cache_control: { type: "ephemeral" } }),
       { type: "text", text: expect.stringMatching(/^\[Step 2\/8 · 205s left · \d{2}:\d{2} [^\]]+\]$/) },
