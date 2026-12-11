@@ -4,6 +4,14 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.165 — 2026-12-11
+
+A leaner Toolroll: about 2,400 lines of unused and duplicated code removed, with no change in behaviour.
+
+### Changed
+- Unused screens, presenters, queries and an unreachable experiment are gone, and code that existed twice now
+  lives in one place, so pages load a little less code. Nothing you use changes.
+
 ## 0.9.164 — 2026-12-11
 
 The console answers right away, work waits for what it depends on, and nothing stalls without telling you.
