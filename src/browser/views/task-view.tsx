@@ -7,7 +7,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type MouseEvent, type ReactNode, type SyntheticEvent } from "react";
 import type { MoveTaskRef } from "./move-to-roadmap-dialog.js";
 import { freshDraft, loadDraft, saveDraft, SteerNote, UnsentNote, type SteerDraft } from "./steer-composer.js";
-import { HEADLINE_TONE, HEADLINES, type Headline } from "../../task-status.js";
+import { HEADLINES, type Headline } from "../../task-status.js";
 import { PlanSheet, PostForm, StepUpContext } from "../ui/index.js";
 import { CheckProgressLine, CompletionReceiptCard, MilestoneProgress, TaskStatusFallbackCard } from "../ui/task-parts.js";
 import type { AssignmentCard } from "../../assignment-presentation.js";
@@ -33,8 +33,7 @@ import { ActivityLine, AlsoViewing, useLiveTask } from "../live-task.js";
 import { presenceSummary, useWorkspacePresence } from "../presence.js";
 import { TaskMultiplayerBar } from "../multiplayer-bar.js";
 import { cn } from "../ui/kit/utils.js";
-import { HEADLINE_GLYPH, RetryPinFields, statusWhyLines, type RetryPins } from "./status-summary.js";
-import type { GlyphKind } from "../ui/status-glyph.js";
+import { RetryPinFields, statusWhyLines, type RetryPins } from "./status-summary.js";
 import { clockWords, renderMatches, renderNow, renderZone, useBrowserState } from "../render-env.js";
 
 /** Bring an element of this page into view: open the step row or the Activity panel that holds it (bodies stay
@@ -559,14 +558,6 @@ function Thread({ items, chat, chatHref, footer = true }: { items: BrowserTaskTh
     {footer && (chat !== null ? chat.footer
       : chatHref !== null && <KNote><a className="k-link" href={chatHref}>Message the agent</a> from Chat.</KNote>)}
   </section>;
-}
-
-/** An attempt's glyph: its label ends with the task's headline ("Correction 1 · Needs you"), and a headline's glyph
- * is the one every list wears for it, so the timeline and every list agree. */
-export function attemptGlyph(label: string): GlyphKind {
-  const word = label.split(" · ").at(-1) ?? "";
-  const headline = HEADLINES.find(one => one === word);
-  return headline === undefined ? "idle" : HEADLINE_GLYPH[HEADLINE_TONE[headline]];
 }
 
 /** "More about this task": what the work is and what it waits on first, then its options, then the records. */

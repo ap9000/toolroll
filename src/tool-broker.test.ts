@@ -473,3 +473,57 @@ test("a server that may not start unwrapped answers with why, and nothing starts
     expect(existsSync(marker)).toBe(false);
   } finally { await broker.close(); }
 });
+
+test("enforces the exact 4 MiB HTTP request body limit (distinct from review broker's 512 KiB limit)", async () => {
+  let received = 0;
+  const upstream: Server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      received += 1;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { ok: true } }));
+    });
+  });
+  await new Promise<void>(resolve => upstream.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/mcp`;
+  const spec: ToolSpec = { name: "sized", transport: "http", command: null, args: [], url, secrets: [], bearer: null, headerSecrets: {}, about: "Sized" };
+  const broker = await startToolBroker([{ spec, values: {} }]);
+  try {
+    const postRaw = async (body: string): Promise<{ status: number | null }> => {
+      try {
+        const res = await fetch(broker.url("sized"), {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${broker.token}`,
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+          },
+          body,
+        });
+        await res.text();
+        return { status: res.status };
+      } catch {
+        // Overflow destroys the request socket immediately, so clients may observe either 413 or a closed connection.
+        return { status: null };
+      }
+    };
+    const base = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping", params: {} });
+    const aboveReviewLimit = base + " ".repeat(512 * 1024 + 1 - Buffer.byteLength(base));
+    expect((await postRaw(aboveReviewLimit)).status).toBe(200);
+    expect(received).toBe(1);
+
+    const atLimit = base + " ".repeat(4 * 1024 * 1024 - Buffer.byteLength(base));
+    expect(Buffer.byteLength(atLimit)).toBe(4 * 1024 * 1024);
+    expect((await postRaw(atLimit)).status).toBe(200);
+    expect(received).toBe(2);
+
+    const overLimit = `${atLimit} `;
+    expect(Buffer.byteLength(overLimit)).toBe(4 * 1024 * 1024 + 1);
+    const rejected = await postRaw(overLimit);
+    expect(rejected.status === null || rejected.status === 413).toBe(true);
+    expect(received).toBe(2);
+  } finally {
+    broker.close();
+    await new Promise(resolve => upstream.close(resolve));
+  }
+});

@@ -247,26 +247,6 @@ function checkWorkflowOnSha({ sha, workflowFile, workflowPath, exec, workflowTex
 }
 
 /**
- * @param {{ full?: boolean, git: (...args: string[]) => string, exec?: (file: string, args: string[], options?: object) => string | Buffer, workflow?: () => string, platform?: NodeJS.Platform }} options
- */
-export function passedCandidateCI({ full = false, git, exec = execFileSync, workflow = () => readFileSync(".github/workflows/ci.yml", "utf8"), platform = process.platform } = {}) {
-  if (full) return { passed: false, why: "--full runs units locally", covers: { ...EMPTY_COVERAGE } };
-  try {
-    const sha = git("rev-parse", "HEAD");
-    if (!SHA.test(sha ?? "") || git("status", "--porcelain", "--untracked-files=normal") !== "") throw Error("candidate is not a clean commit");
-    const workflowText = workflow();
-    const res = checkWorkflowOnSha({ sha, workflowFile: "ci.yml", workflowPath: ".github/workflows/ci.yml", exec, workflowText });
-    const covers = ciCoverage(workflowText, res.jobs, platform, { sha, runId: res.runId });
-    if (!Object.values(covers).some(Boolean)) {
-      throw Error(`ci.yml run ${res.runId} lacks required execution steps on ${sha}`);
-    }
-    return { passed: true, runId: res.runId, why: res.why, covers };
-  } catch (error) {
-    return { passed: false, why: `CI unknown or incomplete: ${error.message}`, covers: { ...EMPTY_COVERAGE } };
-  }
-}
-
-/**
  * Verify exact-commit green CI across `ci.yml` (typecheck, build, Linux + macOS units), `journeys.yml` (scripted flows,
  * app, and roadmap journeys), and `upgrade-path.yml` (default upgrade sample, never `--full` and never skipped). Every
  * workflow and part fails closed independently on actual job+step execution evidence: anything unknown, missing,

@@ -20,6 +20,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { readBoundedHttpBody } from "./broker-body.js";
 import type { AddressInfo } from "node:net";
 import { accessSync, constants, existsSync, realpathSync } from "node:fs";
 import { delimiter, isAbsolute, resolve, sep } from "node:path";
@@ -294,20 +295,6 @@ function withRefusals(answer: Answer, allowed: readonly Message[], refusals: rea
   return { ...answer, status: 200, type: "application/json", body: JSON.stringify([...upstream, ...unanswered, ...refusals]) };
 }
 
-function readBody(request: IncomingMessage): Promise<string | null> {
-  return new Promise(resolve => {
-    let size = 0;
-    const chunks: Buffer[] = [];
-    request.on("data", (chunk: Buffer) => {
-      size += chunk.length;
-      if (size > BODY_LIMIT) { resolve(null); request.destroy(); return; }
-      chunks.push(chunk);
-    });
-    request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    request.on("error", () => resolve(null));
-  });
-}
-
 /** Start one launch's broker on a loopback port. */
 export async function startToolBroker(tools: readonly BrokeredTool[], options: BrokerOptions = {}): Promise<ToolBroker> {
   const token = randomBytes(32).toString("base64url");
@@ -337,7 +324,7 @@ export async function startToolBroker(tools: readonly BrokeredTool[], options: B
       return reply(response, await relayWeb(tool, request, ""));
     }
     if (request.method !== "POST") return reply(response, { status: 405, type: "text/plain", body: "" });
-    const body = await readBody(request);
+    const body = await readBoundedHttpBody(request, BODY_LIMIT);
     if (body === null) return reply(response, json(413, rpcError(null, "The message is too large.")));
     let parsed: Message | Message[];
     try { parsed = JSON.parse(body) as Message | Message[]; } catch { return reply(response, json(400, rpcError(null, "Parse error", -32700))); }

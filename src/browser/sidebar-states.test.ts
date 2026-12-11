@@ -1,38 +1,16 @@
 // @vitest-environment happy-dom
-/** The sidebar's project states (docs/plans/agents-cockpit.md §2): each project with its state and counts in words, the
- * open project's live, asking, failed or unread tasks beneath it (and how many more), work with no project as its own
- * entry, one snapshot shared by every part of the page, and a summary snapshot read strictly. */
+/** Summary project states (docs/plans/agents-cockpit.md §2): one snapshot shared by every part of the page,
+ * live Needs-you count and title marks, and a summary snapshot read strictly. */
 import { act, createElement, Fragment } from "react";
 import { createRoot } from "react-dom/client";
-import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test, vi } from "vitest";
 import { NO_COUNTS } from "../agent-state-words.js";
 import type { BrowserProjectState, BrowserRailTask, BrowserWorkspace } from "../browser-workspace.js";
-import { ProjectStates, projectCountWords, readProjectStates, SUMMARY_REJOIN_MS, useProjectStates } from "./app.js";
+import { readProjectStates, SUMMARY_REJOIN_MS, useProjectStates } from "./app.js";
 
 const task = (id: string, state: BrowserRailTask["state"], line = "Ran tests"): BrowserRailTask => ({ id, title: `Task ${id}`, href: `/t/${id}`, state, line });
 const project = (path: string | null, over: Partial<BrowserProjectState["counts"]>, top: BrowserProjectState["state"], tasks: BrowserRailTask[] = [], more = 0): BrowserProjectState =>
   ({ path, name: path === null ? "No project" : path.split("/").pop()!, href: path === null ? "/tasks" : `/tasks?project=${encodeURIComponent(path)}`, state: top, counts: { ...NO_COUNTS, ...over }, tasks, more, asks: [] });
-
-test("counts read strongest first, zeros left out, and an idle project says nothing", () => {
-  expect(projectCountWords(project("/r/shop", { working: 2, "needs-you": 1, done: 1 }, "needs-you"))).toBe("1 needs you · 2 working · 1 done");
-  expect(projectCountWords(project("/r/shop", { "needs-you": 3 }, "needs-you"))).toBe("3 need you");
-  expect(projectCountWords(project("/r/ops", {}, "idle"))).toBe("");
-});
-
-test("each project shows its state; the open one lists its tasks, unread ones included, and how many more", () => {
-  const states = [project("/r/shop", { "needs-you": 1, working: 1, done: 1 }, "needs-you", [task("ask", "needs-you", "Needs you"), task("run", "working"), task("new", "done", "Done")], 4),
-    project("/r/ops", { working: 1 }, "working", [task("elsewhere", "working")]), project(null, { "needs-you": 1 }, "needs-you", [task("loose", "needs-you", "Needs you")])];
-  const page = renderToStaticMarkup(createElement(ProjectStates, { states, current: "/r/shop" }));
-  expect([...page.matchAll(/data-project-state="([a-z-]+)"/g)].map(m => m[1])).toEqual(["needs-you", "working", "needs-you"]);
-  expect(page).toContain("1 needs you · 1 working · 1 done");
-  // The open project's rows and the unplaced entry's; never another project's.
-  expect([...page.matchAll(/href="\/t\/([a-z]+)"/g)].map(m => m[1])).toEqual(["ask", "run", "new", "loose"]);
-  expect([...page.matchAll(/data-rail-task="([a-z-]+)"/g)].map(m => m[1])).toEqual(["needs-you", "working", "done", "needs-you"]);
-  expect(page).toContain("Ran tests");
-  expect(page).toContain(">4 more<");
-  expect(page).toContain("No project");
-});
 
 test("a summary snapshot is read strictly: anything malformed is no snapshot", () => {
   const good = [project("/r/shop", { working: 1 }, "working", [task("a", "working")], 2), { ...project(null, { failed: 1 }, "failed"), needsYou: 3 }];
@@ -167,13 +145,11 @@ test("after gone, the page joins the summary room again on its own", async () =>
 });
 
 test("the tab's title carries the count while something needs this person, and only then", async () => {
-  const { titleWithCount, needsYouTotal } = await import("./app.js");
+  const { titleWithCount } = await import("./app.js");
   expect(titleWithCount("Agents — Toolroll", 2)).toBe("(2) Agents — Toolroll");
   expect(titleWithCount("(2) Agents — Toolroll", 5)).toBe("(5) Agents — Toolroll");
   expect(titleWithCount("(5) Agents — Toolroll", 0)).toBe("Agents — Toolroll");
   expect(titleWithCount("Agents", 140)).toBe("(99+) Agents");
-  expect(needsYouTotal([project("/a", { "needs-you": 2 }, "needs-you"), project(null, { "needs-you": 1 }, "needs-you")])).toBe(3);
-  expect(needsYouTotal(null)).toBe(0);
 });
 
 test("a hidden tab keeps only the summary room: the count stays live, and nothing else is watched", async () => {

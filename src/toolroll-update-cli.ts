@@ -7,7 +7,6 @@
  */
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
-import { createRequire } from "node:module";
 import { installMethod } from "./install-method.js";
 import { isNewer, latestVersionNow } from "./releases.js";
 import { databasePath } from "./store.js";
@@ -17,16 +16,10 @@ import {
   cancelRuntimeUpdate, currentRuntime, driftFact, lastCompletedUpdate, machineSystem, serviceDrift, resumeRuntimeUpdate, retireUpdateJob,
   readRuntimeUpdate, replacedRuntime, requestRuntimeUpdateNow, runtimeUpdateEscalatable, startRuntimeRollback, startRuntimeUpdate, unitFormatForPath, unitNode, type RuntimeRef, type UpdateSystem, type When,
 } from "./toolroll-update.js";
+import { loadNodeSqlite } from "./update-primitives.js";
 import { updateStatus, updateStatusLines } from "./update-status.js";
 import { isPatchedNodeSqlite, nodeCandidates, nodeSqliteWarning, nodeSwitchRefusal, readNodeRuntime } from "./engine-sqlite-floor.js";
 import { readFileSync } from "node:fs";
-
-/** Loaded on first use (as backup.ts and store.ts do), so modules that only import this one (the console,
- * and tests that load it in a browser-like environment) never need `node:sqlite` itself. */
-function sqlite(): typeof import("node:sqlite") {
-  return createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
-}
-
 
 export const UPDATE_HELP = `toolroll update                 preview updating to the latest release
 toolroll update --yes           update: verify, snapshot, switch, restart, adopt running work, health check
@@ -233,7 +226,7 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
 
 function recordsSince(databaseFile: string, since: string): number {
   try {
-    const db = new (sqlite().DatabaseSync)(databaseFile, { readOnly: true });
+    const db = new (loadNodeSqlite().DatabaseSync)(databaseFile, { readOnly: true });
     try { return Number(db.prepare("SELECT count(*) n FROM action_ledger WHERE at > ? AND action NOT LIKE 'toolroll %'").get(since)?.["n"] ?? 0); } finally { db.close(); }
   } catch { return 0; }
 }

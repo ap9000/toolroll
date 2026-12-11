@@ -38,7 +38,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { objectsOf, readGit, treeOf } from "./deploy-git.mjs";
 import { docsPath } from "./ci-scope.mjs";
-import { parseRequired, proveRelease } from "./release-verify.mjs";
+import { fetchGitHubApi, fetchGitHubPages, parseRequired, proveRelease } from "./release-verify.mjs";
 import { VERSIONED } from "./upgrade-rule.mjs";
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -177,50 +177,6 @@ export function verifiedDiffEligible(root, base, head, env = { PATH: process.env
   }
 }
 
-/** One GitHub API read, sending GITHUB_TOKEN only to GitHub's API with no redirects. */
-async function fetchApi(path) {
-  const token = process.env.GITHUB_TOKEN;
-  if (typeof token !== "string" || token === "") throw new Error("no GITHUB_TOKEN");
-  const response = await fetch(`https://api.github.com/${path}`, {
-    headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" },
-    redirect: "error",
-  });
-  if (!response.ok) throw new Error(`GitHub answered ${response.status} for ${path.replace(/\?.*/, "")}`);
-  return response.json();
-}
-
-/** Paginate a GitHub API list whole, refusing truncation, changing totals or duplicate ids. */
-async function pages(api, path, key, identity) {
-  const all = [], seen = new Set();
-  let total;
-  for (let page = 1; page <= 100; page++) {
-    const body = await api(`${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`);
-    const rows = key === undefined ? body : body?.[key];
-    if (!Array.isArray(rows) || rows.length > 100) throw new Error(`${path}: unreadable page`);
-    if (key !== undefined) {
-      if (!Number.isSafeInteger(body.total_count) || body.total_count < 0 || (total !== undefined && total !== body.total_count)) {
-        throw new Error(`${path}: unreadable or changing total`);
-      }
-      total = body.total_count;
-    }
-    for (const row of rows) {
-      if (row === null || typeof row !== "object") throw new Error(`${path}: unreadable row`);
-      if (identity !== undefined) {
-        const id = row[identity];
-        if (!Number.isSafeInteger(id) || id < 1 || seen.has(id)) throw new Error(`${path}: missing or duplicate ${identity}`);
-        seen.add(id);
-      }
-      all.push(row);
-    }
-    if (total !== undefined && all.length > total) throw new Error(`${path}: too many rows`);
-    if (rows.length < 100 || all.length === total) {
-      if (total !== undefined && all.length !== total) throw new Error(`${path}: incomplete list`);
-      return all;
-    }
-  }
-  throw new Error(`${path}: pagination limit; no complete proof`);
-}
-
 function newestMainPushRun(runs, { repo, sha }) {
   return (Array.isArray(runs) ? runs : [])
     .filter(run => workflowIs(run?.path, MAIN_PUSH_WORKFLOW) && run?.head_sha === sha && run?.head_branch === "main"
@@ -235,7 +191,7 @@ function newestMainPushRun(runs, { repo, sha }) {
  * latest attempt every requested ci.yml check must appear as exactly one job `main · full CI / <check>` concluding
  * `success` (never `skipped`).
  */
-export async function proveMainPush({ repo, sha, required }, api = fetchApi) {
+export async function proveMainPush({ repo, sha, required }, api = fetchGitHubApi) {
   try {
     if (!REPO.test(repo ?? "") || !SHA.test(sha ?? "")) return { ok: false, why: "no repository or commit to prove" };
     if (parseRequired(JSON.stringify(required ?? null)) === null) return { ok: false, why: "invalid required checks" };
@@ -243,13 +199,13 @@ export async function proveMainPush({ repo, sha, required }, api = fetchApi) {
       return { ok: false, why: "main-push.yml only proves ci.yml checks" };
     }
     const runsPath = `repos/${repo}/actions/runs?head_sha=${sha}`;
-    const runs = await pages(api, runsPath, "workflow_runs", "id");
+    const runs = await fetchGitHubPages(api, runsPath, "workflow_runs", "id");
     const newest = newestMainPushRun(runs, { repo, sha });
     if (newest === undefined) return { ok: false, why: `no ${MAIN_PUSH_WORKFLOW} push run on main for ${sha.slice(0, 7)}` };
     if (!Number.isSafeInteger(newest.run_attempt) || newest.run_attempt < 1) return { ok: false, why: `main-push run ${newest.id}: no latest attempt` };
     if (newest.status !== "completed") return { ok: false, why: `main-push run ${newest.id} hasn't finished` };
-    const jobs = await pages(api, `repos/${repo}/actions/runs/${newest.id}/attempts/${newest.run_attempt}/jobs`, "jobs", "id");
-    const fresh = await pages(api, runsPath, "workflow_runs", "id");
+    const jobs = await fetchGitHubPages(api, `repos/${repo}/actions/runs/${newest.id}/attempts/${newest.run_attempt}/jobs`, "jobs", "id");
+    const fresh = await fetchGitHubPages(api, runsPath, "workflow_runs", "id");
     const after = newestMainPushRun(fresh, { repo, sha });
     if (after?.id !== newest.id || after?.run_attempt !== newest.run_attempt || after?.status !== newest.status) {
       return { ok: false, why: "main-push newest run or attempt changed during proof" };
@@ -274,7 +230,7 @@ export async function proveMainPush({ repo, sha, required }, api = fetchApi) {
  * Prove that `base` passed every check in `required` (exact check name -> workflow file), either on its squash-merged
  * pull request (`release-verify.mjs proveRelease`) or on a direct `main-push.yml` full CI run on `main`.
  */
-export async function proveBaseChecks({ repo, base, required }, api = fetchApi) {
+export async function proveBaseChecks({ repo, base, required }, api = fetchGitHubApi) {
   if (!REPO.test(repo ?? "") || !SHA.test(base ?? "")) return { ok: false, why: "repo and base commit are required" };
   if (parseRequired(JSON.stringify(required ?? null)) === null) return { ok: false, why: "invalid required checks" };
   const pr = await proveRelease({ repo, sha: base, required }, api);
@@ -288,7 +244,7 @@ export async function proveBaseChecks({ repo, base, required }, api = fetchApi) 
  * End-to-end reuse decision: checks event + target branch, hash-verified Git diff, and per-check GitHub API proof.
  * @param {{ event: string, baseRef: string, base: string, head: string, repo: string, root: string, required: Record<string, string>, env?: Record<string, string | undefined> }} pr
  */
-export async function evaluateReuse({ event, baseRef, base, head, repo, root, required, env }, api = fetchApi) {
+export async function evaluateReuse({ event, baseRef, base, head, repo, root, required, env }, api = fetchGitHubApi) {
   if (event !== "pull_request") return { ok: false, why: `event ${String(event)} cannot reuse CI` };
   if (baseRef !== "main") return { ok: false, why: `pull request targets ${String(baseRef || "unknown")}, not main` };
   const diff = verifiedDiffEligible(root, base, head, env);
