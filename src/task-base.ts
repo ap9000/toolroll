@@ -70,15 +70,20 @@ export function familyStartOf(store: Store, taskRef: number): string | null {
   // that version's first attempt after it started at exactly that merge commit (its recorded base): a merge whose branch
   // was never made at it, or an attempt that started elsewhere, is ignored.
   // A build's own self-check merge (builder-self-check.ts) counts the same way, on any version including the first.
-  for (const member of ancestry.chain) {
-    const memberRef = store.lookupRef(member);
-    if (memberRef === null) continue;
-    for (const branch of taskBranches(member)) {
-      const built = buildCatchUpOf(store, memberRef.id, branch);
-      if (built !== null) return built;
-      if (member === rootId) continue;
-      const moved = store.latestBranchBaseMove(memberRef.id, branch);
-      if (moved !== null && store.firstBuilderBase(memberRef.id, branch) === moved.from) return moved.to;
+  const members = ancestry.chain
+    .map(member => ({ member, ref: store.lookupRef(member) }))
+    .filter((entry): entry is { member: string; ref: NonNullable<ReturnType<Store["lookupRef"]>> } => entry.ref !== null);
+  const moves = store.latestBranchBaseMovesForRefs(members.map(entry => entry.ref.id));
+  if (moves.size > 0) {
+    for (const { member, ref: memberRef } of members) {
+      for (const branch of taskBranches(member)) {
+        const moved = moves.get(`${memberRef.id}\0${branch}`) ?? null;
+        if (moved === null) continue;
+        const built = buildCatchUpOf(store, memberRef.id, branch, moved);
+        if (built !== null) return built;
+        if (member === rootId) continue;
+        if (store.firstBuilderBase(memberRef.id, branch) === moved.from) return moved.to;
+      }
     }
   }
   const first = store.runsFor(root.id).filter(one => one.role === "builder" && one.branch !== null && one.baseRevision !== null).sort((a, b) => a.id - b.id)[0];

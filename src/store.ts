@@ -9500,6 +9500,30 @@ export class Store {
     return this.mapOne("SELECT from_rev, to_rev, after_run, moved_at FROM branch_base_move WHERE task_ref = ? AND branch = ? ORDER BY id DESC LIMIT 1", (row) => ({ from: String(row["from_rev"]), to: String(row["to_rev"]), afterRun: Number(row["after_run"]), movedAt: String(row["moved_at"]) }), taskRef, branch);
   }
 
+  /** Newest move per (task_ref, branch) across a family's task_refs in one query so familyStartOf avoids per-branch reads. */
+  latestBranchBaseMovesForRefs(taskRefs: readonly number[]): Map<string, { from: string; to: string; afterRun: number; movedAt: string }> {
+    const out = new Map<string, { from: string; to: string; afterRun: number; movedAt: string }>();
+    if (taskRefs.length === 0) return out;
+    const placeholders = taskRefs.map(() => "?").join(", ");
+    const rows = this.mapAll(
+      `SELECT task_ref, branch, from_rev, to_rev, after_run, moved_at FROM branch_base_move WHERE task_ref IN (${placeholders}) ORDER BY id DESC`,
+      (row) => ({
+        taskRef: Number(row["task_ref"]),
+        branch: String(row["branch"]),
+        from: String(row["from_rev"]),
+        to: String(row["to_rev"]),
+        afterRun: Number(row["after_run"]),
+        movedAt: String(row["moved_at"]),
+      }),
+      ...taskRefs,
+    );
+    for (const row of rows) {
+      const key = `${row.taskRef}\0${row.branch}`;
+      if (!out.has(key)) out.set(key, { from: row.from, to: row.to, afterRun: row.afterRun, movedAt: row.movedAt });
+    }
+    return out;
+  }
+
   finishRun(
     id: number,
     result: {
@@ -10279,6 +10303,22 @@ export class Store {
   latestPlanContractArtifact(taskRef: number): Artifact | null {
     return this.mapOne(`SELECT artifact.* FROM artifact JOIN run ON run.id = artifact.run WHERE run.task_ref = ? AND run.role = 'planner' AND artifact.kind = 'plan-contract' AND artifact.key LIKE '%/plan-contract.json'
                          AND run.planning_generation = (SELECT planning_generation FROM task_ref WHERE id = run.task_ref) ORDER BY artifact.id DESC LIMIT 1`, (row) => readArtifact(row as Record<string, unknown>), taskRef);
+  }
+
+  /** Both the newest plan-contract ingestion record and any committee plan record for this task's current planning
+   * generation, read in one query so task/result screens don't add a second artifact scan per render. */
+  latestPlanContractBundle(taskRef: number): { contract: Artifact | null; committee: Artifact | null } {
+    const rows = this.mapAll(`SELECT artifact.* FROM artifact JOIN run ON run.id = artifact.run WHERE run.task_ref = ? AND run.role = 'planner' AND artifact.kind = 'plan-contract'
+      AND (artifact.key LIKE '%/plan-contract.json' OR artifact.capture = 'plan-committee.json')
+      AND run.planning_generation = (SELECT planning_generation FROM task_ref WHERE id = run.task_ref) ORDER BY artifact.id DESC`, (row) => readArtifact(row as Record<string, unknown>), taskRef);
+    let contract: Artifact | null = null;
+    let committee: Artifact | null = null;
+    for (const one of rows) {
+      if (contract === null && one.key.endsWith("/plan-contract.json")) contract = one;
+      if (committee === null && one.capture === "plan-committee.json") committee = one;
+      if (contract !== null && committee !== null) break;
+    }
+    return { contract, committee };
   }
 
   /** The recorded planner SOURCE of one planner run — the exact filed

@@ -23,7 +23,7 @@ import { exactModelId, phaseBar, type RouteCandidate } from "./phase-routing.js"
 import { plannerSourceOf, type PlannerSource } from "./planner-source.js";
 import { validateSpec, type ProviderId } from "./provider.js";
 import { authorizeProviderSpend, budgetHoldWords, monthOf, resolveLiveBilling, type Billing } from "./spend.js";
-import { forgetSpendCache, type Store } from "./store.js";
+import { forgetSpendCache, type Artifact, type Store } from "./store.js";
 
 const COMMITTEE_PLAN_ARTIFACT = "plan-committee.json";
 const MAX_DISAGREEMENTS = 12;
@@ -709,17 +709,27 @@ export async function runCommitteePlan(
 }
 
 /** Read and hash-verify the latest committee plan record for `taskRef`'s current planning generation. */
-export function planCommitteeRecordOf(store: Store, evidenceRoot: string, taskRef: number): CommitteePlanRecord | null {
+export function planCommitteeRecordOf(
+  store: Store,
+  evidenceRoot: string,
+  taskRef: number,
+  preloaded?: Artifact | null,
+): CommitteePlanRecord | null {
   try {
-    const ref = store.refForId(taskRef);
-    const generation = ref?.planningGeneration ?? 0;
-    const row = store.handle.prepare(`SELECT a.id FROM artifact a
-      JOIN run r ON r.id = a.run
-      WHERE r.task_ref = ? AND r.role = 'planner' AND r.planning_generation = ?
-        AND a.kind = 'plan-contract' AND a.capture = ?
-      ORDER BY a.id DESC LIMIT 1`).get(taskRef, generation, COMMITTEE_PLAN_ARTIFACT);
-    if (row === undefined) return null;
-    const artifact = store.getArtifact(Number(row["id"]));
+    let artifact: Artifact | null;
+    if (preloaded !== undefined) {
+      artifact = preloaded;
+    } else {
+      const ref = store.refForId(taskRef);
+      const generation = ref?.planningGeneration ?? 0;
+      const row = store.handle.prepare(`SELECT a.id FROM artifact a
+        JOIN run r ON r.id = a.run
+        WHERE r.task_ref = ? AND r.role = 'planner' AND r.planning_generation = ?
+          AND a.kind = 'plan-contract' AND a.capture = ?
+        ORDER BY a.id DESC LIMIT 1`).get(taskRef, generation, COMMITTEE_PLAN_ARTIFACT);
+      if (row === undefined) return null;
+      artifact = store.getArtifact(Number(row["id"]));
+    }
     if (artifact === null) return null;
     const verified = readVerifiedArtifact(evidenceRoot, artifact);
     if (!verified.ok) return null;

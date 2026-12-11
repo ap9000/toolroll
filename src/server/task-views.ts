@@ -433,8 +433,14 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
         planBackoff: planBackoffFor(runtime.store, taskId, now),
         planDocument: planView?.document ?? null,
         planSha: planView?.sha256 ?? null,
-        planContract: ref === null || planView === null ? null : planContractViewOf(ref.id, scope),
-        planCommittee: ref === null || planView === null ? null : planCommitteeRecordOf(runtime.store, runtime.evidenceRoot, ref.id),
+        ...(() => {
+          if (ref === null || planView === null) return { planContract: null, planCommittee: null };
+          const bundle = runtime.store.latestPlanContractBundle(ref.id);
+          return {
+            planContract: planContractViewOf(ref.id, scope, bundle.contract),
+            planCommittee: planCommitteeRecordOf(runtime.store, runtime.evidenceRoot, ref.id, bundle.committee),
+          };
+        })(),
         deliverable: ref?.deliverable ?? "branch",
         report: ref === null ? null : readVerifiedReport(runtime.store, runtime.evidenceRoot, ref.id),
         revision,
@@ -1134,8 +1140,8 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
    * terms are still exactly the scope row (an operator's later edit turns
    * the record into history, never a claim about the row).
    */
-  function planContractViewOf(taskRef: number, scope: Scope | null): PlanContractView | null {
-    const artifact = runtime.store.latestPlanContractArtifact(taskRef);
+  function planContractViewOf(taskRef: number, scope: Scope | null, preloaded?: import("../store.js").Artifact | null): PlanContractView | null {
+    const artifact = preloaded !== undefined ? preloaded : runtime.store.latestPlanContractArtifact(taskRef);
     if (artifact === null) return null;
     try {
       const verified = readVerifiedArtifact(runtime.evidenceRoot, artifact);

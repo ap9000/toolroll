@@ -153,10 +153,16 @@ export function recordBuildCatchUp(store: Store, at: { repo: string; taskId: str
  * Main's commit, when `branch`'s newest base move is a build's self-check merge (recordBuildCatchUp): the commit its
  * whole change now runs from. Else null. Toolroll's own records only (the move and its ledger line must agree).
  */
-export function buildCatchUpOf(store: Store, taskRef: number, branch: string): string | null {
-  const moved = store.latestBranchBaseMove(taskRef, branch);
+export function buildCatchUpOf(
+  store: Store,
+  taskRef: number,
+  branch: string,
+  preloadedMove?: { from: string; to: string; afterRun: number; movedAt: string } | null,
+): string | null {
+  const moved = preloadedMove !== undefined ? preloadedMove : store.latestBranchBaseMove(taskRef, branch);
+  if (moved === null || !OID.test(moved.from) || !OID.test(moved.to)) return null;
   const taskId = store.externalIdFor(taskRef);
-  if (moved === null || taskId === null || !OID.test(moved.from) || !OID.test(moved.to)) return null;
+  if (taskId === null) return null;
   const rows = store.handle.prepare("SELECT detail FROM action_ledger WHERE action = ? AND task_id = ? AND outcome = 'merged' ORDER BY id DESC LIMIT 20").all(BUILD_CATCH_UP_ACTION, taskId);
   for (const row of rows) {
     try {
