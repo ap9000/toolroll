@@ -288,6 +288,8 @@ export const CODE_READING: Readonly<Record<string, CodeReading>> = {
   "signed-out": { stage: "needs-you", need: "sign-in", act: "sign-in" },
   // The agent it runs on isn't installed: its own sentence names the install command (agent-detect.ts notInstalledWords).
   "agent-not-installed": { stage: "needs-you", need: "other", act: "inspect-task" },
+  // The ACP agent it runs on has no recorded check on any free builder: its own sentence names `toolroll agents check <provider>`.
+  "agent-not-checked": { stage: "needs-you", need: "other", act: "repair-capability" },
   "needs-verification": { stage: "needs-you", need: "review-result" }, "proof-refuted": { stage: "needs-you", need: "review-result" },
   "no-build-record": { stage: "needs-you", need: "review-result" }, "verification-needed": { stage: "needs-you", need: "review-result" },
   "evidence-mismatch": { stage: "needs-you", need: "review-result" }, "record-incomplete": { stage: "needs-you", need: "review-result" },

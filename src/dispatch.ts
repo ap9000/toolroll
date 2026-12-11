@@ -29,6 +29,7 @@ import { BUILT_IN, PLANNER_INCIDENT_KINDS, refArchived, parseCapabilityKey, type
 import { shortWhen, viewerZone } from "./when.js";
 import { quietHolds, RELEASE_CHECK_WAIT_DETAIL, runningReleaseCheck } from "./release-quiet.js";
 import { notInstalledWords } from "./agent-detect.js";
+import { ACP_AGENTS, isAcpProvider } from "./acp-agents.js";
 import { INSTALLATION_SCOPE, reviewAgentName } from "./agentconfig.js";
 import { outOfQuota, peekDispatchEntryOf, QUOTA_HOLD_PREFIX, QUOTA_STALL_DETAIL, quotaStallWords } from "./fallback.js";
 
@@ -109,6 +110,8 @@ type DispatchDiagnosisCode =
   | "signed-out"
   /** The agent the task runs on isn't installed on any free builder (runner.ts PATH_PROBE); it starts once installed. */
   | "agent-not-installed"
+  /** The ACP agent the task runs on has no recorded check on any free builder (operate.ts provider-unattested); it starts once checked. */
+  | "agent-not-checked"
   | "planning-ready"
   | "planner-source"
   | "scouting-ready"
@@ -559,6 +562,11 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
   if (routed !== null && available.every(one => { const seen = store.runnerReadinessOf(one.name, routed); return seen !== null && notInstalled(seen); })) {
     const words = notInstalledWords(routed);
     if (words !== null) return answer("agent-not-installed", "waiting", words.title, words.sentence, { role });
+  }
+  if (routed !== null && isAcpProvider(routed) && available.every(one => store.acpAttestationFor(routed, one.name) === null)) {
+    const name = ACP_AGENTS[routed].name;
+    const where = available.length === 1 ? available[0]!.name : "any free builder";
+    return answer("agent-not-checked", "waiting", `${name} isn't checked`, `${name} isn't checked on ${where} — run \`toolroll agents check ${routed}\` there.`, { action: "repair-capability", role });
   }
 
   if (role === "planner") {

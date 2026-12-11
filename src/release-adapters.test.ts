@@ -34,6 +34,7 @@ describe("the release adapters", () => {
       exists: true, candidate: SHA, scopeDigest: "d1",
       approval: { by: "alex", at: "2026-10-08T09:00:00.000Z", digest: "d1", basis: "password", role: "approver", active: true },
       result: { run: 7, head: SHA, check: "passed", level: "full", receipt: "r1", worktree: "/w/7" }, failed: null, pending: false,
+      dispatch: null,
       completion: { actor: "lead:alex", at: "y", digest: "r1" },
     });
     // A follow-up check still running on that commit is not a result yet.
@@ -46,6 +47,28 @@ describe("the release adapters", () => {
     expect(gateStateOf({ ...show, task: { state: "running" } }).pending).toBe(true);
     expect(gateStateOf({ ...show, task: { state: "done" }, runs: [...show.runs, { id: 9, role: "builder", outcome: null, finishedAt: null }] }).pending).toBe(true);
     expect(gateStateOf({ ...show, task: { state: "done" } }).pending).toBe(false);
+  });
+
+  test("carries the task dispatch diagnosis into GateState", () => {
+    const show = {
+      ok: true,
+      command: "task show",
+      dispatch: {
+        code: "agent-not-checked",
+        condition: "waiting",
+        summary: "Antigravity isn't checked",
+        detail: "Antigravity isn't checked on mac — run `toolroll agents check antigravity` there.",
+        since: "2026-10-08T09:05:00.000Z",
+      },
+    };
+    expect(gateStateOf(show)).toMatchObject({
+      dispatch: {
+        code: "agent-not-checked",
+        summary: "Antigravity isn't checked",
+        detail: "Antigravity isn't checked on mac — run `toolroll agents check antigravity` there.",
+        since: "2026-10-08T09:05:00.000Z",
+      },
+    });
   });
 
   test("find which runtime the services and both CLI names run", () => {

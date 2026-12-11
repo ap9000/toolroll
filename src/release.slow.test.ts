@@ -3,7 +3,7 @@ import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { openStore, recordReleaseStep, releaseProgressFor } from "./store.js";
-import { ADVISORY_PR_CHECKS, checksVerdict, gateTaskId, journalFile, ownerApproval, prChecksVerdict, readJournal, writeJournal, PROTECTION_MINIMUM_CHECKS, PROTECTION_REPORT_ONLY_CHECKS, REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, RELEASE_TAG_CHECKS, runRelease, transientNetworkError, type CheckRun, type GateState, type ReleaseAdapters, type ReleaseJournal } from "./release.js";
+import { ADVISORY_PR_CHECKS, checksVerdict, gateTaskId, journalFile, ownerApproval, prChecksVerdict, PROGRESS_MS, readJournal, writeJournal, PROTECTION_MINIMUM_CHECKS, PROTECTION_REPORT_ONLY_CHECKS, REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, RELEASE_TAG_CHECKS, runRelease, transientNetworkError, type CheckRun, type GateState, type ReleaseAdapters, type ReleaseJournal } from "./release.js";
 import { SHA, MERGE, TREE, OTHER, OLD, NEW, DIGEST, RECEIPT, T0, passing, tagPassing, MUTATIONS, world, stateDir, options, NEXT, TREE2, DIGEST2, releaseWorld, moveTo, type World } from "../test/release-world.js";
 
 const state = <T>(s: T): T => s;
@@ -1981,5 +1981,101 @@ describe("one-tap release approval: what the coordinator tells the plane (truste
     expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: false, reason: "ci-failed" });
     expect(r.calls.filter(line => line.startsWith("stopped"))).toEqual(["stopped:gate:ci-failed"]);
     expect(r.calls.some(line => line.startsWith("asked"))).toBe(false);
+  });
+});
+
+describe("toolroll release: early stop on refused check dispatch", () => {
+  test("stops early with dispatch-blocked, actionable fix command, and waiting mark when check cannot start", async () => {
+    const dir = stateDir();
+    const { s, adapters } = world();
+    const marks: { step: string; state: string; detail: string | null }[] = [];
+    adapters.progress = input => { marks.push({ step: input.step, state: input.state, detail: input.detail ?? null }); };
+    s.onSleep = [state => {
+      if (state.gate.exists && state.gate.approval === null) {
+        state.gate.approval = { by: "alex", at: new Date(state.now).toISOString(), digest: DIGEST, basis: "password", role: "approver", active: true, person: { ok: true, method: "password-now" } };
+        state.gate.dispatch = {
+          code: "agent-not-checked",
+          summary: "Antigravity isn't checked",
+          detail: "Antigravity isn't checked on mac — run `toolroll agents check antigravity` there.",
+          since: new Date(state.now).toISOString(),
+        };
+      }
+    }];
+    const outcome = await runRelease(options(dir), adapters);
+    expect(outcome).toMatchObject({ ok: false, step: "check", reason: "dispatch-blocked" });
+    if (!outcome.ok) {
+      expect(outcome.message).toContain("toolroll agents check antigravity");
+      expect(outcome.message).toContain("Once fixed, rerun");
+    }
+    expect(s.now - T0).toBeLessThan(60_000);
+    // Preserves the check waiting mark rather than clobbering it with generic failed.
+    const checkMarks = marks.filter(m => m.step === "check");
+    expect(checkMarks.at(-1)).toMatchObject({ step: "check", state: "waiting", detail: expect.stringContaining("toolroll agents check antigravity") });
+    expect(checkMarks.some(m => m.state === "failed")).toBe(false);
+  });
+
+  test("unlisted dispatch skip code fails safe and stops early with task show fallback command", async () => {
+    const dir = stateDir();
+    const { s, adapters } = world();
+    s.onSleep = [state => {
+      if (state.gate.exists && state.gate.approval === null) {
+        state.gate.approval = { by: "alex", at: new Date(state.now).toISOString(), digest: DIGEST, basis: "password", role: "approver", active: true, person: { ok: true, method: "password-now" } };
+        state.gate.dispatch = { code: "custom-refusal", summary: "Builder refused", detail: "Missing credential.", since: new Date(state.now).toISOString() };
+      }
+    }];
+    const outcome = await runRelease(options(dir), adapters);
+    expect(outcome).toMatchObject({ ok: false, step: "check", reason: "dispatch-blocked" });
+    if (!outcome.ok) {
+      expect(outcome.message).toContain(`toolroll task show ${s.gateId}`);
+      expect(outcome.message).toContain("Builder refused: Missing credential");
+    }
+  });
+
+  test("self-clearing dispatch codes (worker-at-capacity, provider-quota) keep polling, print elapsed progress, and lift waiting once running", async () => {
+    const dir = stateDir();
+    const { s, adapters } = world();
+    const marks: { step: string; state: string; detail: string | null }[] = [];
+    adapters.progress = input => { marks.push({ step: input.step, state: input.state, detail: input.detail ?? null }); };
+    let sleeps = 0;
+    s.onSleep = [state => {
+      if (state.gate.exists && state.gate.approval === null) {
+        state.gate.approval = { by: "alex", at: new Date(state.now).toISOString(), digest: DIGEST, basis: "password", role: "approver", active: true, person: { ok: true, method: "password-now" } };
+        state.gate.dispatch = { code: "provider-quota", summary: "sonnet is out of 5-hour quota until it resets; add a fallback", detail: "It starts again by itself when the quota resets.", since: new Date(state.now).toISOString() };
+        return;
+      }
+      sleeps++;
+      // Advance past one PROGRESS_MS interval while still waiting on quota, then move to running, then pass.
+      if (sleeps === 1) {
+        state.now += PROGRESS_MS;
+      } else if (sleeps === 2) {
+        state.gate.dispatch = { code: "running", summary: "Running now", detail: "A builder is working on it now.", since: new Date(state.now).toISOString() };
+      } else if (sleeps === 3) {
+        state.gate.result = { run: 2757, head: state.gate.candidate, check: "passed", level: "full", receipt: RECEIPT, worktree: "/worktrees/release" };
+      }
+    }];
+    const outcome = await runRelease(options(dir), adapters);
+    expect(outcome).toMatchObject({ ok: true });
+    expect(s.said.some(line => line.includes("still waiting for the release check"))).toBe(true);
+    expect(s.said.filter(line => line.includes("out of 5-hour quota"))).toHaveLength(1);
+    expect(s.said.filter(line => line.includes("Running now"))).toHaveLength(1);
+    expect(marks.filter(m => m.step === "check").map(m => m.state)).toContain("running");
+  });
+
+  test("a running result is never stopped even if dispatch reports a blocking code", async () => {
+    const dir = stateDir();
+    const { s, adapters } = world();
+    let ticks = 0;
+    s.onSleep = [state => {
+      if (state.gate.exists && state.gate.approval === null) {
+        state.gate.approval = { by: "alex", at: new Date(state.now).toISOString(), digest: DIGEST, basis: "password", role: "approver", active: true, person: { ok: true, method: "password-now" } };
+        state.gate.result = { run: 2757, head: state.gate.candidate, check: "running", level: "full", receipt: RECEIPT, worktree: "/worktrees/release" };
+        state.gate.dispatch = { code: "signed-out", summary: "Signed out", detail: "Run `claude auth login`.", since: new Date(state.now).toISOString() };
+        return;
+      }
+      if (++ticks >= 2) {
+        state.gate.result = { run: 2757, head: state.gate.candidate, check: "passed", level: "full", receipt: RECEIPT, worktree: "/worktrees/release" };
+      }
+    }];
+    expect(await runRelease(options(dir), adapters)).toMatchObject({ ok: true });
   });
 });
