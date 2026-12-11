@@ -540,10 +540,7 @@ public actor ToolrollClient {
 
     public func fetchTerminals() async throws -> TermStateResponse {
         if transport.isLocalSession {
-            if let local = try? await send(try makeRequest(path: "/term/state"), as: TermStateResponse.self) {
-                return local
-            }
-            return TermStateResponse(available: true, problem: nil, programs: ["shell", "claude", "codex", "antigravity"], sessions: [])
+            return try await send(try makeRequest(path: "/term/state"), as: TermStateResponse.self)
         }
         return try await send(try makeRequest(path: "/api/handoff/terminals"), as: TermStateResponse.self)
     }
@@ -2186,8 +2183,11 @@ public actor ToolrollClient {
     ) async throws -> StartRemoteTerminalResponse {
         switch transport {
         case .localSession:
-            let state = try? await fetchTerminals()
-            if reuseExisting, !taskId.isEmpty, let existingForTask = state?.sessions.first(where: {
+            let state = try await fetchTerminals()
+            if !state.available {
+                throw ToolrollClientError.refused(state.problem ?? "Terminals aren't available on this install.")
+            }
+            if reuseExisting, !taskId.isEmpty, let existingForTask = state.sessions.first(where: {
                 $0.endedAt == nil && $0.program == program && $0.task == taskId
                     && (runId == nil || $0.run == nil || $0.run == runId)
             }) {
@@ -2202,10 +2202,7 @@ public actor ToolrollClient {
             }
 
             let resolvedRepo: String? = {
-                guard let projects = state?.projects else {
-                    if let p = project, p.hasPrefix("/") { return p }
-                    return nil
-                }
+                let projects = state.projects
                 if let p = project, !p.isEmpty {
                     let pLower = p.lowercased()
                     let pBase = URL(fileURLWithPath: p).lastPathComponent.lowercased()
@@ -2225,9 +2222,7 @@ public actor ToolrollClient {
             var takeOverRefusal: String?
             var verifiedStartAuth: (LocalSessionCredentials, String)?
             if !taskId.isEmpty, let runId {
-                if let sessions = state?.sessions {
-                    try TerminalSessionStore.validateTerminalCap(summaries: sessions)
-                }
+                try TerminalSessionStore.validateTerminalCap(summaries: state.sessions)
                 let auth = try await requireFreshPasswordForLocalTerminalStart(password: password)
                 verifiedStartAuth = auth
                 do {
@@ -2256,7 +2251,7 @@ public actor ToolrollClient {
             }
 
             let projectBase = project.map { URL(fileURLWithPath: $0).lastPathComponent.lowercased() }
-            if reuseExisting, let existingForProject = state?.sessions.first(where: {
+            if reuseExisting, let existingForProject = state.sessions.first(where: {
                 $0.endedAt == nil && $0.program == program && $0.task == nil && project != nil
                     && ($0.project.lowercased() == project!.lowercased()
                         || $0.project.lowercased() == projectBase)
@@ -2275,9 +2270,7 @@ public actor ToolrollClient {
             guard let repo = resolvedRepo else {
                 throw ToolrollClientError.refused("No project repository is registered with the local Toolroll engine yet.")
             }
-            if let sessions = state?.sessions {
-                try TerminalSessionStore.validateTerminalCap(summaries: sessions)
-            }
+            try TerminalSessionStore.validateTerminalCap(summaries: state.sessions)
             let auth: (LocalSessionCredentials, String)
             if let alreadyVerified = verifiedStartAuth {
                 auth = alreadyVerified

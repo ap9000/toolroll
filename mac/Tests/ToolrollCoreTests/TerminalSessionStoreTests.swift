@@ -1222,4 +1222,55 @@ struct TerminalSessionStoreTests {
             #expect(body.contains("validateCanStartOrReuseTerminal("), "\(signature) must preflight cap before starting")
         }
     }
+
+    @Test("Failures from /term/state surface instead of being swallowed before cap preflight and block /term/start")
+    func termStateFailureSurfacesAndBlocksTermStartBeforePreflight() async throws {
+        let failingServer = StubServer { req, _ in
+            if req.path == "/term/state" {
+                return .json(500, #"{"error":"terminal state unavailable"}"#)
+            }
+            if req.path == "/login" {
+                return .json(200, #"{"version":1,"account":"alice","cookie":{"name":"standing-orders_session","value":"s2"},"csrf":"c2","key":"k2","epoch":"e1","passwordSet":true}"#)
+            }
+            if req.path == "/term/start" {
+                return .json(200, #"{"ok":true,"id":"should-never-start"}"#)
+            }
+            return .json(404, #"{"error":"not found"}"#)
+        }
+        let failingPort = StubRegistry.register(failingServer)
+        let failingClient = ToolrollClient(
+            localSession: .stub(port: failingPort, authMethod: .localOwnerProver),
+            session: StubURLProtocol.session()
+        )
+
+        await #expect(throws: ToolrollClientError.self) {
+            _ = try await failingClient.fetchTerminals()
+        }
+        await #expect(throws: ToolrollClientError.self) {
+            _ = try await failingClient.startNewTerminal(project: "/tmp/demo", program: "shell", password: nil)
+        }
+        await #expect(throws: ToolrollClientError.self) {
+            _ = try await failingClient.startOrReuseTerminal(taskId: "t-1", project: "/tmp/demo", runId: 1, program: "shell", password: nil)
+        }
+        #expect(failingServer.requests.filter { $0.path == "/term/start" || $0.path == "/login" }.isEmpty)
+
+        let unavailableServer = StubServer { req, _ in
+            if req.path == "/term/state" {
+                return .json(200, #"{"available":false,"problem":"Terminals are disabled on this install.","programs":[],"projects":[{"path":"/tmp/demo","name":"demo"}],"sessions":[]}"#)
+            }
+            if req.path == "/term/start" {
+                return .json(200, #"{"ok":true,"id":"should-never-start"}"#)
+            }
+            return .json(404, #"{"error":"not found"}"#)
+        }
+        let unavailablePort = StubRegistry.register(unavailableServer)
+        let unavailableClient = ToolrollClient(
+            localSession: .stub(port: unavailablePort, authMethod: .localOwnerProver),
+            session: StubURLProtocol.session()
+        )
+        await #expect(throws: ToolrollClientError.refused("Terminals are disabled on this install.")) {
+            _ = try await unavailableClient.startNewTerminal(project: "/tmp/demo", program: "shell", password: nil)
+        }
+        #expect(unavailableServer.requests.filter { $0.path == "/term/start" }.isEmpty)
+    }
 }
