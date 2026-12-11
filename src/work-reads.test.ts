@@ -7,11 +7,15 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
-import { workCountsByProject, workIndexPage, workStateRows } from "./work-index.js";
+import { prefetchResultRuns, workCountsByProject, workIndexPage, workStateRows } from "./work-index.js";
 import { WORK_READ_REUSE_MS, outsideWorkReads, readerOf, withWorkReads, workReadsOf } from "./work-reads.js";
 import { addApprover } from "./scope.js";
 import type { WorkSummaryAccess } from "./work-summary.js";
 import { LEAD_CLAIMED } from "./lead-voice.js";
+import { runOwnerTag } from "./exec.js";
+import { REVIEW_FOLLOW_UP_ACTION, REVIEW_FOLLOW_UP_FOLDED_ACTION, reviewFollowUpFolded, reviewFollowUpOf } from "./review-switch.js";
+import { RUN_LEVEL_ACTION, runCheckLevel } from "./check-levels.js";
+import { followUpChecksOf } from "./result-follow-ups.js";
 
 const now = new Date("2026-11-13T12:00:00Z");
 const operator: WorkSummaryAccess = { principal: "operator", repos: null, includeUnplaced: true };
@@ -38,6 +42,38 @@ const temps = (store: Store) => store.handle.prepare("SELECT name FROM sqlite_te
   .filter(name => store.handle.prepare(`SELECT 1 AS hit FROM temp."${name}" LIMIT 1`).get() !== undefined);
 const tempSchema = (store: Store) => Number(store.handle.prepare("PRAGMA temp.schema_version").get()?.["schema_version"]);
 const page = (store: Store, access: WorkSummaryAccess = operator, at: Date = now) => workIndexPage(store, at, access, { view: "all", limit: 40 });
+
+test("a read wrapper shares its database's process owner and keeps other databases separate", () => {
+  const first = openStore(":memory:"), second = openStore(":memory:");
+  stores.push(first, second);
+  withWorkReads(() => {
+    const owner = runOwnerTag(readerOf(first), 1);
+    expect(owner).toBe(runOwnerTag(first, 1));
+    expect(owner).not.toBe(runOwnerTag(readerOf(second), 1));
+  });
+});
+
+test("the batched ledger keeps the first review follow-up, the folded flag and the project's own check separate", () => {
+  const store = world();
+  const run = store.startRun({ taskRef: store.refFor("built-in", "a").id, leaseId: "l", runner: "r", branch: "b", worktree: "/w",
+    route: { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" }, now });
+  const add = (action: string, outcome: string, repo = "/repo/one") =>
+    store.recordAction({ runId: run, taskId: "a", repo, action, outcome, source: "work", at: now.toISOString(), actor: "system" });
+  add(REVIEW_FOLLOW_UP_ACTION, "first");
+  add(REVIEW_FOLLOW_UP_ACTION, "second");
+  add(REVIEW_FOLLOW_UP_FOLDED_ACTION, "parent");
+  add(RUN_LEVEL_ACTION, "quick");
+  add(RUN_LEVEL_ACTION, "full", "/repo/two");
+  const read = (s: Store) => [reviewFollowUpOf(s, run), reviewFollowUpFolded(s, run), runCheckLevel(s, run), followUpChecksOf(s, run, now)];
+  expect(read(store)).toEqual(["first", true, "quick", []]);
+  withWorkReads(() => {
+    prefetchResultRuns(store, [run]);
+    const reader = readerOf(store);
+    expect(read(reader)).toEqual(read(store));
+    add(RUN_LEVEL_ACTION, "full");
+    expect(runCheckLevel(reader, run)).toBe("full");
+  });
+});
 
 test("outside a request nothing is kept; inside one the projection is read once and gone when it ends", () => {
   const store = world();
@@ -156,6 +192,8 @@ test("a read that only can't be saved (a change counter in it) keeps every saved
   withWorkReads(() => {
     const saving = workReadsOf(store)!.store;
     expect(saving.getTask("a")!.title).toBe("task a");
+    // The first custody check on a page used to evict even the saved facts read just above.
+    runOwnerTag(saving, 1);
     // Owner mode's own check (0.9.135) is such a read. It used to drop every saved answer, so each later read went to the
     // database again: a task page built its facts three times and the Result tab ran ~1,000 statements instead of ~630.
     expect(Number(saving.handle.prepare("SELECT total_changes() AS n").get()?.["n"])).toBeGreaterThanOrEqual(0);
