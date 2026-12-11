@@ -1,6 +1,11 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, test } from "vitest";
 import {
   ALLOWED_NPM_METADATA_HOSTS,
@@ -1000,6 +1005,84 @@ describe("rm-163: fresh npm version metadata read with CDN bypass and strict hos
         expect(outcome.message).toContain("does not match the registry's checksum");
         expect(npm.calls).toEqual([]);
       } finally { f.close(); }
+    }
+  });
+
+  test("P2 proxy: fresh metadata, normal metadata, latestVersionNow, and GitHub mirror downloads ignore NODE_USE_ENV_PROXY / HTTP(S)_PROXY", async () => {
+    const proxyHits: string[] = [];
+    let targetHits = 0;
+    const proxy = http.createServer((req, res) => {
+      proxyHits.push(`REQ ${req.url ?? ""}`);
+      res.writeHead(502);
+      res.end();
+    });
+    proxy.on("connect", (req, socket) => {
+      proxyHits.push(`CONNECT ${req.url ?? ""}`);
+      socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+    });
+    const target = net.createServer(socket => {
+      targetHits += 1;
+      socket.destroy();
+    });
+    const home = mkdtempSync(join(tmpdir(), "so-proxy-test-updater-"));
+    try {
+      await new Promise<void>(done => proxy.listen(0, "127.0.0.1", done));
+      await new Promise<void>(done => target.listen(0, "127.0.0.1", done));
+      const proxyPort = (proxy.address() as net.AddressInfo).port;
+      const targetPort = (target.address() as net.AddressInfo).port;
+      const tarballModUrl = pathToFileURL(resolve("src/release-tarball.ts")).href;
+      const releasesModUrl = pathToFileURL(resolve("src/releases.ts")).href;
+      const sharedModUrl = pathToFileURL(resolve("src/npm-release-shared.mjs")).href;
+
+      const script = [
+        `import { fetchNpmReleaseMetadata, fetchStrictTarball, githubReleaseTarballUrl, isAllowedGithubDownloadUrl } from ${JSON.stringify(tarballModUrl)};`,
+        `import { latestVersionNow } from ${JSON.stringify(releasesModUrl)};`,
+        `import { directNodeHttpsFetch } from ${JSON.stringify(sharedModUrl)};`,
+        `const targetBase = "https://127.0.0.1:${targetPort}";`,
+        // Control: plain fetch MUST route through the configured proxy so the test proves env proxy is active.
+        `try { await fetch(targetBase + "/control", { signal: AbortSignal.timeout(2000) }); } catch {}`,
+        `const rewriteToTarget = (input, init) => {`,
+        `  const rewritten = String(input).replace(/^https:\\/\\/(?:registry\\.npmjs\\.org|github\\.com)/, targetBase);`,
+        `  return fetch(rewritten, init);`,
+        `};`,
+        // 1. Fresh metadata + normal registry fallback (2 direct target attempts).
+        `await fetchNpmReleaseMetadata("0.9.167", { fetchImpl: rewriteToTarget, timeoutMs: 2000, cacheBust: () => "proxy-1" });`,
+        // 2. GitHub mirror download (1 direct target attempt).
+        `await fetchStrictTarball(githubReleaseTarballUrl("0.9.167"), { allowedUrl: isAllowedGithubDownloadUrl, allowRedirects: true, fetchImpl: rewriteToTarget, timeoutMs: 2000 });`,
+        // 3. latestVersionNow fresh + normal fallback (2 direct target attempts).
+        `try { await latestVersionNow({ fetch: rewriteToTarget, cacheBust: () => "proxy-2" }); } catch {}`,
+        // 4. Zero-node_modules directNodeHttpsFetch fallback (1 direct target attempt).
+        `try { await directNodeHttpsFetch(targetBase + "/node-https-direct", { signal: AbortSignal.timeout(2000) }); } catch {}`,
+      ].join("\n");
+
+      const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
+        cwd: resolve("."),
+        env: {
+          PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+          HOME: home,
+          NODE_USE_ENV_PROXY: "1",
+          HTTP_PROXY: `http://127.0.0.1:${proxyPort}`,
+          HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`,
+          http_proxy: `http://127.0.0.1:${proxyPort}`,
+          https_proxy: `http://127.0.0.1:${proxyPort}`,
+          ALL_PROXY: `http://127.0.0.1:${proxyPort}`,
+          all_proxy: `http://127.0.0.1:${proxyPort}`,
+          NO_PROXY: "",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stderr = "";
+      child.stderr.on("data", chunk => { stderr += String(chunk); });
+      const code = await new Promise<number | null>(done => child.once("exit", done));
+      expect(code, stderr).toBe(0);
+      // Exactly the 1 control fetch hit the proxy; ZERO updater requests hit the proxy.
+      expect(proxyHits).toEqual([`CONNECT 127.0.0.1:${targetPort}`]);
+      // Fresh + fallback metadata (2) + GitHub mirror (1) + latestVersionNow fresh + fallback (2) + directNodeHttpsFetch (1) = 6 direct connections.
+      expect(targetHits).toBe(6);
+    } finally {
+      proxy.close();
+      target.close();
+      rmSync(home, { recursive: true, force: true });
     }
   });
 });

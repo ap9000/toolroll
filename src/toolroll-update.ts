@@ -53,6 +53,7 @@ import { readRuntimeUpdateJournal, RUNTIME_PHASES, RUNTIME_UPDATE_STEPS, stagedS
 import { stageHasProtectedBackup } from "./staged-runtimes.js";
 import { sleep } from "./sleep.js";
 import { fetchNpmReleaseMetadata, fetchStrictTarball, isAllowedGithubDownloadUrl, isAllowedNpmTarballUrl, isStrictSha512Integrity, resolveReleaseWithIntegrity, resolveVerifiedTarball, sha512MatchesIntegrity, TarballUnavailableError } from "./release-tarball.js";
+import { directFetch } from "./npm-release-shared.mjs";
 
 /** Loaded on first use (as backup.ts and store.ts do), so modules that only import this one (the console,
  * and tests that load it in a browser-like environment) never need `node:sqlite` itself. */
@@ -2047,7 +2048,7 @@ export function driftWords(service: { version: string | null; dist: string }, cl
 }
 
 async function json(url: string, fetcher: typeof fetch = fetch): Promise<unknown> {
-  const response = await fetcher(url, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(30_000) });
+  const response = await directFetch(url, { headers: { accept: "application/json" }, redirect: "error", credentials: "omit", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(30_000) }, fetcher);
   if (!response.ok) throw new Refusal(`${url} answered ${response.status}. Nothing was changed.`);
   return response.json();
 }

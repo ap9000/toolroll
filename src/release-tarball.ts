@@ -21,35 +21,36 @@
  *   GitHub failure refuses the GitHub source, discards the bytes, and falls back to waiting
  *   for npm.
  */
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { NAME } from "./names.js";
+import {
+  ALLOWED_NPM_METADATA_HOSTS,
+  directFetch,
+  isAllowedGithubDownloadUrl,
+  isAllowedNpmMetadataUrl,
+  isAllowedNpmTarballUrl,
+  isStrictSha512Integrity,
+  sha512MatchesIntegrity,
+} from "./npm-release-shared.mjs";
 import { REGISTRY } from "./releases.js";
+
+export {
+  ALLOWED_NPM_METADATA_HOSTS,
+  isAllowedGithubDownloadUrl,
+  isAllowedNpmMetadataUrl,
+  isAllowedNpmTarballUrl,
+  isStrictSha512Integrity,
+  sha512MatchesIntegrity,
+};
 
 const GITHUB_RELEASE_BASE = "https://github.com/ap9000/toolroll/releases/download";
 const STRICT_VERSION = /^\d+\.\d+\.\d+$/;
-/** Exact 64-byte SHA-512 SRI integrity string (88 base64 characters ending in `==`). */
-const STRICT_SHA512_SRI = /^sha512-[A-Za-z0-9+/]{86}==$/;
 const MAX_TARBALL_BYTES = 256 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
 const DEFAULT_TIMEOUT_MS = 120_000;
 const METADATA_TIMEOUT_MS = 30_000;
 const UNAVAILABLE_STATUSES = new Set([404, 410, 502, 503, 504]);
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-/**
- * Exact allowlist of npm-owned HTTPS hosts trusted as metadata anchors.
- * npm's CouchDB replication endpoint (`replicate.npmjs.com/<pkg>`) is not documented in this
- * repo or the installed npm docs (and npm retired package-doc reads there), so only
- * `registry.npmjs.org` is trusted.
- */
-export const ALLOWED_NPM_METADATA_HOSTS: ReadonlySet<string> = new Set([
-  "registry.npmjs.org",
-]);
-const ALLOWED_GITHUB_DOWNLOAD_HOSTS = new Set([
-  "github.com",
-  "objects.githubusercontent.com",
-  "release-assets.githubusercontent.com",
-  "github-releases.githubusercontent.com",
-]);
 
 /** Thrown when npm's CDN does not serve a listed tarball yet (404/410/502/503/504). */
 export class TarballUnavailableError extends Error {
@@ -121,48 +122,6 @@ export async function resolveReleaseWithIntegrity<T extends ReleaseMetadata>(
     const step = Math.min(pollMs, remaining);
     await deps.sleep(step);
     sleptMs += step;
-  }
-}
-
-/** Whether `value` is a strict `sha512-<86 base64>==` SRI integrity string. */
-export function isStrictSha512Integrity(value: unknown): value is string {
-  return typeof value === "string" && STRICT_SHA512_SRI.test(value);
-}
-
-/** Constant-time check that `bytes` hash to `expectedIntegrity` (strict `sha512-...` SRI only). */
-export function sha512MatchesIntegrity(bytes: Uint8Array, expectedIntegrity: string): boolean {
-  if (!isStrictSha512Integrity(expectedIntegrity)) return false;
-  const expected = Buffer.from(expectedIntegrity.slice("sha512-".length), "base64");
-  if (expected.length !== 64) return false;
-  const actual = createHash("sha512").update(bytes).digest();
-  return actual.length === expected.length && timingSafeEqual(actual, expected);
-}
-
-/** Whether `url` is HTTPS with no embedded credentials or non-default port on an exact allowlisted npm metadata host. */
-export function isAllowedNpmMetadataUrl(url: string): boolean {
-  if (typeof url !== "string" || url === "") return false;
-  try {
-    const target = new URL(url);
-    return target.protocol === "https:"
-      && target.port === ""
-      && target.username === ""
-      && target.password === ""
-      && ALLOWED_NPM_METADATA_HOSTS.has(target.hostname.toLowerCase());
-  } catch {
-    return false;
-  }
-}
-
-/** Whether `url` is HTTPS with no embedded credentials on the exact allowlisted npm registry origin. */
-export function isAllowedNpmTarballUrl(url: string, registry = REGISTRY): boolean {
-  if (!isAllowedNpmMetadataUrl(registry)) return false;
-  try {
-    const target = new URL(url);
-    const base = new URL(registry);
-    return target.protocol === "https:" && base.protocol === "https:"
-      && target.origin === base.origin && target.username === "" && target.password === "";
-  } catch {
-    return false;
   }
 }
 
@@ -251,7 +210,7 @@ export async function fetchNpmReleaseMetadata(
   ): Promise<NpmMetadataFetchResult | { fallback: true }> => {
     let response: Response;
     try {
-      response = await fetcher(url, {
+      response = await directFetch(url, {
         headers: source === "bypass"
           ? { accept: "application/json", "cache-control": "no-cache", pragma: "no-cache" }
           : { accept: "application/json" },
@@ -259,7 +218,7 @@ export async function fetchNpmReleaseMetadata(
         credentials: "omit",
         referrerPolicy: "no-referrer",
         signal: AbortSignal.timeout(timeoutMs),
-      });
+      }, fetcher);
     } catch (error) {
       if (source === "bypass") return { fallback: true };
       const detail = error instanceof Error ? error.message : String(error);
@@ -361,18 +320,6 @@ export async function fetchNpmReleaseMetadata(
   return fallback;
 }
 
-/** Whether `url` is HTTPS with no embedded credentials on an allowlisted GitHub release asset host. */
-export function isAllowedGithubDownloadUrl(url: string): boolean {
-  try {
-    const target = new URL(url);
-    return target.protocol === "https:"
-      && target.username === "" && target.password === ""
-      && ALLOWED_GITHUB_DOWNLOAD_HOSTS.has(target.hostname.toLowerCase());
-  } catch {
-    return false;
-  }
-}
-
 /** Pinned GitHub release asset URL for a validated release version (`x.y.z`). */
 export function githubReleaseTarballUrl(version: string): string {
   if (!STRICT_VERSION.test(version)) throw new Error(`${version} is not a release version (x.y.z).`);
@@ -405,12 +352,12 @@ export async function fetchStrictTarball(
       return { ok: false, kind: "error", reason: `download URL rejected (${current.slice(0, 120)})` };
     }
     try {
-      response = await fetcher(current, {
+      response = await directFetch(current, {
         redirect: "manual",
         credentials: "omit",
         referrerPolicy: "no-referrer",
         signal: AbortSignal.timeout(timeoutMs),
-      });
+      }, fetcher);
     } catch (error) {
       return { ok: false, kind: "error", reason: error instanceof Error ? error.message : String(error) };
     }

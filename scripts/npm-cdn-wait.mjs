@@ -31,8 +31,21 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  ALLOWED_NPM_METADATA_HOSTS,
+  DEFAULT_NPM_REGISTRY,
+  directFetch,
+  isAllowedGithubDownloadUrl,
+  isAllowedNpmMetadataUrl,
+  isAllowedNpmTarballUrl,
+  isStrictSha512Integrity,
+  sha512MatchesIntegrity,
+} from "../src/npm-release-shared.mjs";
 
-const DEFAULT_REGISTRY = "https://registry.npmjs.org";
+export { ALLOWED_NPM_METADATA_HOSTS, isAllowedGithubDownloadUrl, isAllowedNpmMetadataUrl };
+export const isAllowedTarballUrl = isAllowedNpmTarballUrl;
+
+const DEFAULT_REGISTRY = DEFAULT_NPM_REGISTRY;
 const DEFAULT_GITHUB_REPO = "ap9000/toolroll";
 const DEFAULT_TIMEOUT_SECONDS = 720;
 const DEFAULT_INTERVAL_SECONDS = 10;
@@ -42,41 +55,11 @@ const MAX_REDIRECTS = 5;
 const SHA256 = /^[0-9a-f]{64}$/;
 const RELEASE_VERSION = /^\d+\.\d+\.\d+$/;
 const GITHUB_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const STRICT_SHA512_SRI = /^sha512-[A-Za-z0-9+/]{86}==$/;
 const UNAVAILABLE_STATUSES = new Set([404, 410, 502, 503, 504]);
-/**
- * Exact allowlist of npm-owned HTTPS hosts trusted as metadata anchors.
- * npm's CouchDB replication endpoint (`replicate.npmjs.com/<pkg>`) is not documented in this
- * repo or bundled npm docs (and npm retired package-doc reads there), so only
- * `registry.npmjs.org` is trusted.
- */
-export const ALLOWED_NPM_METADATA_HOSTS = new Set([
-  "registry.npmjs.org",
-]);
-const GITHUB_ASSET_HOSTS = new Set([
-  "github.com",
-  "objects.githubusercontent.com",
-  "release-assets.githubusercontent.com",
-  "github-releases.githubusercontent.com",
-]);
 
 /** Strip newlines and GitHub workflow-command markers from diagnostic strings. */
 function cleanMessage(text) {
   return String(text ?? "").replace(/[\r\n]+/g, " ").replace(/::/g, ": :").trim().slice(0, 240);
-}
-
-/** Strict single-algorithm SHA-512 SRI integrity (`sha512-<86 base64 chars>==`). */
-function isStrictSha512Integrity(integrity) {
-  return typeof integrity === "string" && STRICT_SHA512_SRI.test(integrity);
-}
-
-/** Constant-time SHA-512 comparison against an npm `dist.integrity` string. */
-function sha512MatchesIntegrity(bytes, expectedIntegrity) {
-  if (!isStrictSha512Integrity(expectedIntegrity)) return false;
-  const expected = Buffer.from(expectedIntegrity.slice("sha512-".length), "base64");
-  if (expected.length !== 64) return false;
-  const actual = createHash("sha512").update(bytes).digest();
-  return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
 /** Constant-time SHA-256 comparison against a 64-char hex digest. */
@@ -85,52 +68,6 @@ function sha256MatchesHex(bytes, expectedHex) {
   const expected = Buffer.from(expectedHex, "hex");
   const actual = createHash("sha256").update(bytes).digest();
   return actual.length === expected.length && timingSafeEqual(actual, expected);
-}
-
-/** Verify a metadata URL is HTTPS with no embedded credentials or non-default port on an exact allowlisted npm host. */
-export function isAllowedNpmMetadataUrl(url) {
-  if (typeof url !== "string" || url === "") return false;
-  let target;
-  try {
-    target = new URL(url);
-  } catch {
-    return false;
-  }
-  return target.protocol === "https:"
-    && target.port === ""
-    && target.username === ""
-    && target.password === ""
-    && ALLOWED_NPM_METADATA_HOSTS.has(target.hostname.toLowerCase());
-}
-
-/** Verify a tarball URL is HTTPS with no embedded credentials on the exact allowlisted registry origin. */
-export function isAllowedTarballUrl(tarballUrl, registryUrl = DEFAULT_REGISTRY) {
-  if (typeof tarballUrl !== "string" || tarballUrl === "") return false;
-  if (!isAllowedNpmMetadataUrl(registryUrl)) return false;
-  let target, base;
-  try {
-    target = new URL(tarballUrl);
-    base = new URL(registryUrl);
-  } catch {
-    return false;
-  }
-  return target.protocol === "https:" && base.protocol === "https:"
-    && target.origin === base.origin
-    && target.username === "" && target.password === "";
-}
-
-/** Verify a GitHub release download or redirect target is HTTPS with no credentials on an allowlisted host. */
-export function isAllowedGithubDownloadUrl(tarballUrl) {
-  if (typeof tarballUrl !== "string" || tarballUrl === "") return false;
-  let target;
-  try {
-    target = new URL(tarballUrl);
-  } catch {
-    return false;
-  }
-  return target.protocol === "https:"
-    && target.username === "" && target.password === ""
-    && GITHUB_ASSET_HOSTS.has(target.hostname);
 }
 
 function githubReleaseTarballUrl(version, pkg, repo) {
@@ -173,12 +110,12 @@ async function downloadTarballStrict(initialUrl, { fetchImpl, allowRedirects, is
       return { ok: false, unavailable: false, why: `${label} URL rejected (${cleanMessage(current)})` };
     }
     try {
-      res = await fetchImpl(current, {
+      res = await directFetch(current, {
         redirect: "manual",
         credentials: "omit",
         referrerPolicy: "no-referrer",
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
+      }, fetchImpl);
     } catch (error) {
       return { ok: false, unavailable: true, why: `${label} request failed (${cleanMessage(error?.message ?? error)})` };
     }
@@ -306,7 +243,7 @@ async function probeFreshMetadata({
   }
   let res;
   try {
-    res = await fetchImpl(freshUrl, {
+    res = await directFetch(freshUrl, {
       headers: {
         accept: "application/json",
         "cache-control": "no-cache",
@@ -316,7 +253,7 @@ async function probeFreshMetadata({
       credentials: "omit",
       referrerPolicy: "no-referrer",
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    }, fetchImpl);
   } catch (error) {
     return { ok: false, kind: "unavailable", why: `fresh metadata request failed (${cleanMessage(error?.message ?? error)})` };
   }
@@ -388,13 +325,13 @@ async function probeCdnMetadata({
   }
   let packRes;
   try {
-    packRes = await fetchImpl(packumentUrl, {
+    packRes = await directFetch(packumentUrl, {
       headers: { accept: "application/vnd.npm.install-v1+json" },
       redirect: "error",
       credentials: "omit",
       referrerPolicy: "no-referrer",
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    }, fetchImpl);
   } catch (error) {
     return { ok: false, kind: "network", why: `packument request failed (${cleanMessage(error?.message ?? error)})` };
   }

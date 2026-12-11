@@ -14,6 +14,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { envValue } from "./names.js";
+import { directFetch, isAllowedNpmMetadataUrl } from "./npm-release-shared.mjs";
 import type { Store } from "./store.js";
 
 export const RELEASE_CACHE_FILE = "latest-release.json";
@@ -237,19 +238,10 @@ function writeAtomic(file: string, content: string): void {
 export async function latestVersionNow(io: { fetch?: typeof fetch; cacheBust?: () => string } = {}): Promise<{ version: string }> {
   const fetcher = io.fetch ?? fetch;
   const bust = (io.cacheBust ?? (() => `${Date.now()}-${randomBytes(4).toString("hex")}`))();
-  const isRegistryHost = (url: string): boolean => {
-    try {
-      const parsed = new URL(url);
-      const base = new URL(REGISTRY);
-      return parsed.protocol === "https:" && parsed.port === "" && parsed.username === "" && parsed.password === "" && parsed.hostname.toLowerCase() === base.hostname.toLowerCase();
-    } catch {
-      return false;
-    }
-  };
   const read = async (url: string, cdnBypass: boolean): Promise<{ ok: true; version: string } | { ok: false; fatal?: true; error: Error }> => {
     let answer: Response;
     try {
-      answer = await fetcher(url, {
+      answer = await directFetch(url, {
         signal: AbortSignal.timeout(10_000),
         redirect: "error",
         credentials: "omit",
@@ -257,11 +249,11 @@ export async function latestVersionNow(io: { fetch?: typeof fetch; cacheBust?: (
         headers: cdnBypass
           ? { accept: "application/json", "cache-control": "no-cache", pragma: "no-cache" }
           : { accept: "application/json" },
-      });
+      }, fetcher);
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error : new Error(String(error)) };
     }
-    if (typeof answer.url === "string" && answer.url !== "" && !isRegistryHost(answer.url)) {
+    if (typeof answer.url === "string" && answer.url !== "" && !isAllowedNpmMetadataUrl(answer.url)) {
       await answer.body?.cancel().catch(() => {});
       return { ok: false, fatal: true, error: new Error(`npm metadata response came from an untrusted host (${answer.url.slice(0, 120)})`) };
     }
@@ -271,7 +263,7 @@ export async function latestVersionNow(io: { fetch?: typeof fetch; cacheBust?: (
       if (location !== null && location.trim() !== "") {
         try {
           const next = new URL(location, url).href;
-          if (!isRegistryHost(next)) return { ok: false, fatal: true, error: new Error(`npm metadata redirected to an untrusted host (${next.slice(0, 120)})`) };
+          if (!isAllowedNpmMetadataUrl(next)) return { ok: false, fatal: true, error: new Error(`npm metadata redirected to an untrusted host (${next.slice(0, 120)})`) };
         } catch {
           return { ok: false, fatal: true, error: new Error("npm metadata redirected to an invalid URL") };
         }

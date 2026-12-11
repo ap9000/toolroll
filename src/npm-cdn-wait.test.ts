@@ -1,8 +1,11 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import net from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, test } from "vitest";
 import { parseArgs as parseInstallSmokeArgs, verifyDownloadedTarball } from "../scripts/install-smoke.mjs";
 import { ALLOWED_NPM_METADATA_HOSTS, isAllowedGithubDownloadUrl, isAllowedNpmMetadataUrl, isAllowedTarballUrl, measureMetadataLag, probeNpmCdn, runCli, waitForNpmCdn } from "../scripts/npm-cdn-wait.mjs";
@@ -1151,5 +1154,86 @@ describe("scripts/npm-cdn-wait.mjs", () => {
         check: expect.stringContaining("sha512"),
       });
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test("P2 proxy: release gate fresh metadata, normal packument, and GitHub mirror downloads ignore NODE_USE_ENV_PROXY / HTTP(S)_PROXY", async () => {
+    const proxyHits: string[] = [];
+    let targetHits = 0;
+    const proxy = http.createServer((req, res) => {
+      proxyHits.push(`REQ ${req.url ?? ""}`);
+      res.writeHead(502);
+      res.end();
+    });
+    proxy.on("connect", (req, socket) => {
+      proxyHits.push(`CONNECT ${req.url ?? ""}`);
+      socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+    });
+    const target = net.createServer(socket => {
+      targetHits += 1;
+      socket.destroy();
+    });
+    const home = mkdtempSync(join(tmpdir(), "so-proxy-test-gate-"));
+    try {
+      await new Promise<void>(done => proxy.listen(0, "127.0.0.1", done));
+      await new Promise<void>(done => target.listen(0, "127.0.0.1", done));
+      const proxyPort = (proxy.address() as net.AddressInfo).port;
+      const targetPort = (target.address() as net.AddressInfo).port;
+      const gateModUrl = pathToFileURL(resolve("scripts/npm-cdn-wait.mjs")).href;
+      const integrity = sha512Sri(Buffer.from("proxy-gate-test"));
+
+      const script = [
+        `import { probeNpmCdn } from ${JSON.stringify(gateModUrl)};`,
+        `const targetBase = "https://127.0.0.1:${targetPort}";`,
+        // Control: plain fetch proves NODE_USE_ENV_PROXY + HTTPS_PROXY is active.
+        `try { await fetch(targetBase + "/control", { signal: AbortSignal.timeout(2000) }); } catch {}`,
+        `const rewriteToTarget = (input, init) => {`,
+        `  const rewritten = String(input).replace(/^https:\\/\\/(?:registry\\.npmjs\\.org|github\\.com)/, targetBase);`,
+        `  return fetch(rewritten, init);`,
+        `};`,
+        // 1. Fresh metadata + normal packument fallback (2 direct target connections).
+        `await probeNpmCdn({ pkg: "toolroll", version: "0.9.167", allowGithubMirror: true, fetchImpl: rewriteToTarget, cacheBust: () => "g-1" });`,
+        // 2. GitHub mirror download after mocked fresh metadata + npm 404 (1 direct target connection).
+        `await probeNpmCdn({`,
+        `  pkg: "toolroll", version: "0.9.167", allowGithubMirror: true, cacheBust: () => "g-2",`,
+        `  fetchImpl: (input, init) => {`,
+        `    const u = String(input);`,
+        `    if (u === "https://registry.npmjs.org/toolroll/0.9.167?_=g-2") {`,
+        `      return Promise.resolve(new Response(JSON.stringify({ name: "toolroll", version: "0.9.167", dist: { tarball: "https://registry.npmjs.org/toolroll/-/toolroll-0.9.167.tgz", integrity: ${JSON.stringify(integrity)} } }), { status: 200 }));`,
+        `    }`,
+        `    if (u === "https://registry.npmjs.org/toolroll/-/toolroll-0.9.167.tgz") return Promise.resolve(new Response("lag", { status: 404 }));`,
+        `    return rewriteToTarget(input, init);`,
+        `  },`,
+        `});`,
+      ].join("\n");
+
+      const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
+        cwd: resolve("."),
+        env: {
+          PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+          HOME: home,
+          NODE_USE_ENV_PROXY: "1",
+          HTTP_PROXY: `http://127.0.0.1:${proxyPort}`,
+          HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`,
+          http_proxy: `http://127.0.0.1:${proxyPort}`,
+          https_proxy: `http://127.0.0.1:${proxyPort}`,
+          ALL_PROXY: `http://127.0.0.1:${proxyPort}`,
+          all_proxy: `http://127.0.0.1:${proxyPort}`,
+          NO_PROXY: "",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stderr = "";
+      child.stderr.on("data", chunk => { stderr += String(chunk); });
+      const code = await new Promise<number | null>(done => child.once("exit", done));
+      expect(code, stderr).toBe(0);
+      // Only the 1 control fetch hit the proxy; ZERO release-gate requests hit the proxy.
+      expect(proxyHits).toEqual([`CONNECT 127.0.0.1:${targetPort}`]);
+      // Fresh metadata (1) + normal packument (1) + GitHub mirror (1) = 3 direct connections.
+      expect(targetHits).toBe(3);
+    } finally {
+      proxy.close();
+      target.close();
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
