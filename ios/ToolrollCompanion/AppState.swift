@@ -2006,20 +2006,24 @@ final class CompanionAppState {
     /// tapped (to highlight what changed if the Mac says it's stale).
     @discardableResult
     func perform(_ intent: ApprovalIntent, shownTerms: ApprovalTerms? = nil) async -> Bool {
-        guard !actionInFlight else { return false }
+        await performApprovalResult(intent, shownTerms: shownTerms) != nil
+    }
+
+    private func performApprovalResult(_ intent: ApprovalIntent, shownTerms: ApprovalTerms? = nil) async -> ApprovalResult? {
+        guard !actionInFlight else { return nil }
         let task = intent.task
         setNotice(nil, for: task)
         outcomeUnknownMessage = nil
         guard canRunActions else {
             setNotice(.init(kind: .failed, text: "Approvals are paused until your Mac is back. Nothing is queued."), for: task)
-            return false
+            return nil
         }
         let demo = isDemoMode || isDebugFrozen
         // The Mac on screen when the person tapped: its challenge, its passkey ceremony and its submission, all on its
         // own link, under its own keys.
         let ticket = sessions.ticket()
         let session = demo ? nil : sessions.current(ticket)
-        guard demo || session != nil else { return false }
+        guard demo || session != nil else { return nil }
         actionInFlight = true
         defer { actionInFlight = false }
         let source: any CompanionDataSource = session?.source ?? demoSource
@@ -2048,18 +2052,18 @@ final class CompanionAppState {
             approvalKeys.settle(intent, error: nil)
             if demo { demoDoneTasks.insert(task) }
             // Switched Macs while it ran: its confirmation belongs to the Mac it ran on, not this screen.
-            guard demo || isCurrent(ticket, session!) else { return true }
+            guard demo || isCurrent(ticket, session!) else { return result }
             setNotice(.init(kind: .confirmed, text: ApprovalCopy.confirmation(result), at: Date()), for: task, clearAfter: .seconds(8))
             if !demo { await refreshAfterAction(task) }
-            return true
+            return result
         } catch {
             approvalKeys.settle(intent, error: error)
-            guard demo || isCurrent(ticket, session!) else { return false }
+            guard demo || isCurrent(ticket, session!) else { return nil }
             // Whatever happened, show what the Mac says now (the action may have gone through).
             if !demo { await refreshAfterAction(task) }
             // Said only on the Mac it happened on, if that Mac is still the one on screen.
-            guard demo || isCurrent(ticket, session!) else { return false }
-            guard let failure = ApprovalCopy.failure(error, verb: intent.verb) else { return false }
+            guard demo || isCurrent(ticket, session!) else { return nil }
+            guard let failure = ApprovalCopy.failure(error, verb: intent.verb) else { return nil }
             switch failure.kind {
             case .changed:
                 setNotice(.init(kind: .changed, text: failure.message, shownTerms: shownTerms), for: task)
@@ -2068,7 +2072,7 @@ final class CompanionAppState {
             case .failed:
                 setNotice(.init(kind: .failed, text: failure.message), for: task)
             }
-            return false
+            return nil
         }
     }
 
@@ -2581,10 +2585,25 @@ final class CompanionAppState {
     func approveAndBuild(taskId: String, terms: ApprovalTerms, note: String?) async -> Bool {
         let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanNote = (trimmed?.isEmpty == false) ? trimmed : nil
-        let ok = await perform(.approve(task: taskId, digest: terms.key), shownTerms: terms)
-        guard ok else { return false }
-        if let cleanNote {
-            _ = try? await steerTask(taskId: taskId, run: nil, note: cleanNote)
+        guard let result = await performApprovalResult(.approve(task: taskId, digest: terms.key, note: cleanNote), shownTerms: terms) else {
+            return false
+        }
+        guard case .approved(let response, _) = result else { return true }
+        if response.secondApprover == true {
+            if cleanNote != nil {
+                setNotice(.init(kind: .failed, text: "Vote recorded. Your note wasn't saved: a note is filed once the task is approved."), for: taskId)
+                return false
+            }
+            return true
+        }
+        // Older Macs ignore the atomic `note` field and omit `noteSaved`; fall back to steering and surface any failure.
+        if let cleanNote, response.noteSaved != true {
+            do {
+                _ = try await steerTask(taskId: taskId, run: nil, note: cleanNote)
+            } catch {
+                setNotice(.init(kind: .failed, text: "Approved, but couldn't save your note: \(loadFailureMessage(error))"), for: taskId)
+                return false
+            }
         }
         return true
     }
@@ -2595,7 +2614,12 @@ final class CompanionAppState {
         let cleanNote = (trimmed?.isEmpty == false) ? trimmed : nil
         if let stopped = cards.planStopped {
             if let cleanNote, canRunActions {
-                _ = try? await steerTask(taskId: taskId, run: nil, note: cleanNote)
+                do {
+                    _ = try await steerTask(taskId: taskId, run: nil, note: cleanNote)
+                } catch {
+                    setNotice(.init(kind: .failed, text: "Couldn't save your note: \(loadFailureMessage(error))"), for: taskId)
+                    return false
+                }
             }
             return await planTaskAgain(taskId: taskId, incident: stopped.incident)
         }

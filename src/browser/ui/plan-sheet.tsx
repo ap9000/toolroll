@@ -41,8 +41,71 @@ function SheetPart({ title, attrs, children }: { title: string; attrs?: Record<s
   </section>;
 }
 
+/** Consent-critical terms from a `BrowserPlanSheet` (amendments, warnings, risky access, deviations, release terms,
+ * and what it may do/cost), shown directly above Approve on the Decision Card so nothing consent-critical is folded. */
+export function PlanConsentTerms({
+  sheet,
+  omitWarnings = [],
+  className,
+}: {
+  sheet: BrowserPlanSheet;
+  /** Exact warning strings already shown on the card above (e.g. `decision.unusual`), omitted here to say it once. */
+  omitWarnings?: readonly string[];
+  className?: string;
+}) {
+  const { before, mayDo } = sheet;
+  const hiddenWarnings = new Set(omitWarnings);
+  const summaryWarnings = before.summaryWarnings.filter(one => !hiddenWarnings.has(one));
+  const hasBefore = before.amendment !== null || summaryWarnings.length > 0 || before.revisionNotes.length > 0
+    || before.revisionChanges.length > 0 || before.warnings.length > 0 || before.riskyRows.length > 0
+    || before.contractNote !== null;
+  const hasContent = sheet.coordinator !== null || sheet.release !== null || hasBefore || mayDo.decisions.length > 0;
+  if (!hasContent) return null;
+
+  return <div className={className ? `so-decide-terms ${className}` : "so-decide-terms"} data-decide-terms="">
+    {sheet.coordinator !== null && <p className="approval-note">
+      An agent filed this: <span className="mono">{sheet.coordinator.label}</span>{sheet.coordinator.filedAgo === null ? "" : `, ${sheet.coordinator.filedAgo}`}. Nothing runs until you approve, and approving runs its request.
+    </p>}
+    {sheet.release !== null && <SheetPart title="Release" attrs={{ "data-plan-release": "" }}>
+      {sheet.release.texts.map((text, index) => <p key={`rt-${index}`}>{text}</p>)}
+      {sheet.release.ciRunningNote !== null && <p className="meta">{sheet.release.ciRunningNote}</p>}
+      {sheet.release.asksAgain.length > 0 && <>
+        <p className="plan-sheet-sub">What asks again</p>
+        <ul className="plan-sheet-list">{sheet.release.asksAgain.map((line, index) => <li key={index}>{line}</li>)}</ul>
+      </>}
+      {sheet.release.extraLines.map((line, index) => <p key={`re-${index}`}>{line}</p>)}
+    </SheetPart>}
+    {hasBefore && <section className="plan-group plan-group-before" data-plan-group="before">
+      <h3 className="plan-sheet-h">Before you approve</h3>
+      <div className="plan-notice">
+        {before.amendment !== null && <div className="approval-amendment" id="contract-amendment">
+          <p><strong>{before.amendment.heading}</strong></p>
+          <ul>{before.amendment.lines.map((line, index) => <li key={index}>{line.prefix}{line.mono !== null && <> <span className="mono">{line.mono}</span></>}</li>)}</ul>
+          {before.amendment.why !== null && <p className="meta">Why: {before.amendment.why}</p>}
+        </div>}
+        {summaryWarnings.map((one, index) => <p key={`sw-${index}`} className="plan-sheet-warn" data-terms-warning="">{one}</p>)}
+        {before.revisionNotes.map((one, index) => <p key={`rn-${index}`} data-plan-revision-note="">{one}</p>)}
+        {before.revisionChanges.length > 0 && <dl className="approval-rows" data-plan-revision-changes="">
+          {before.revisionChanges.map((row, index) => <TermRow key={index} row={row} />)}
+        </dl>}
+        {before.warnings.map((one, index) => <p key={`w-${index}`} className="plan-sheet-warn" data-plan-warning="">{one.charAt(0).toUpperCase()}{one.slice(1)}.</p>)}
+        {before.riskyRows.length > 0 && <dl className="approval-rows" data-terms-risky="">
+          {before.riskyRows.map((row, index) => <TermRow key={index} row={row} />)}
+        </dl>}
+        {before.contractNote !== null && <p className="meta">{before.contractNote.text}{before.contractNote.run !== null && <> · <a href={`/r/${before.contractNote.run}`}>Planner&apos;s record</a></>}</p>}
+      </div>
+    </section>}
+    {mayDo.decisions.length > 0 && <section className="plan-group" data-plan-group="may-do">
+      <h3 className="plan-sheet-h">What it may do</h3>
+      <dl className="approval-rows" data-terms-summary="">
+        {mayDo.decisions.map((row, index) => <TermRow key={index} row={row} />)}
+      </dl>
+    </section>}
+  </div>;
+}
+
 /** Read-only plan sheet rendered natively from `BrowserPlanSheet` (no form controls, no HTML injection). */
-export function PlanSheet({ sheet, className }: { sheet: BrowserPlanSheet; className?: string }) {
+export function PlanSheet({ sheet, className, omitConsentTerms = false }: { sheet: BrowserPlanSheet; className?: string; omitConsentTerms?: boolean }) {
   const leadNode = <>
     <p className={sheet.lead.length > 180 ? "plan-sheet-lead plan-sheet-lead-long" : "plan-sheet-lead"}>{sheet.lead}</p>
     {sheet.approachRest !== "" && <p className="plan-sheet-text">{sheet.approachRest}</p>}
@@ -53,12 +116,15 @@ export function PlanSheet({ sheet, className }: { sheet: BrowserPlanSheet; class
     </SheetPart>
   );
   const { before, mayDo } = sheet;
-  const hasBefore = before.amendment !== null || before.summaryWarnings.length > 0 || before.revisionNotes.length > 0
-    || before.revisionChanges.length > 0 || before.warnings.length > 0 || before.riskyRows.length > 0
-    || before.risks.length > 0 || before.dependencies.length > 0 || before.contractNote !== null;
+  const hasBefore = omitConsentTerms
+    ? (before.risks.length > 0 || before.dependencies.length > 0)
+    : (before.amendment !== null || before.summaryWarnings.length > 0 || before.revisionNotes.length > 0
+      || before.revisionChanges.length > 0 || before.warnings.length > 0 || before.riskyRows.length > 0
+      || before.risks.length > 0 || before.dependencies.length > 0 || before.contractNote !== null);
+  const hasRoutineDetails = mayDo.usual.length > 0 || mayDo.whyModel !== null || (mayDo.routingReason ?? null) !== null || mayDo.versionShort !== "" || mayDo.record !== null;
 
   return <article className={className ? `plan-sheet ${className}` : "plan-sheet"} data-plan-sheet="" aria-label={sheet.deliverable === "report" ? "The investigation" : "The plan"}>
-    {sheet.coordinator !== null && <p className="approval-note">
+    {!omitConsentTerms && sheet.coordinator !== null && <p className="approval-note">
       An agent filed this: <span className="mono">{sheet.coordinator.label}</span>{sheet.coordinator.filedAgo === null ? "" : `, ${sheet.coordinator.filedAgo}`}. Nothing runs until you approve, and approving runs its request.
     </p>}
     {sheet.reportNote && <p className="approval-note">Read-only: it reports back and changes nothing in the repository.</p>}
@@ -86,7 +152,7 @@ export function PlanSheet({ sheet, className }: { sheet: BrowserPlanSheet; class
           </ul>
         </div>
       </SheetPart>}
-      {sheet.release !== null && <SheetPart title="Release" attrs={{ "data-plan-release": "" }}>
+      {!omitConsentTerms && sheet.release !== null && <SheetPart title="Release" attrs={{ "data-plan-release": "" }}>
         {sheet.release.texts.map((text, index) => <p key={`rt-${index}`}>{text}</p>)}
         {sheet.release.ciRunningNote !== null && <p className="meta">{sheet.release.ciRunningNote}</p>}
         {sheet.release.asksAgain.length > 0 && <>
@@ -113,18 +179,18 @@ export function PlanSheet({ sheet, className }: { sheet: BrowserPlanSheet; class
     {hasBefore && <section className="plan-group plan-group-before" data-plan-group="before">
       <h3 className="plan-sheet-h">Before you approve</h3>
       <div className="plan-notice">
-        {before.amendment !== null && <div className="approval-amendment" id="contract-amendment">
+        {!omitConsentTerms && before.amendment !== null && <div className="approval-amendment" id="contract-amendment">
           <p><strong>{before.amendment.heading}</strong></p>
           <ul>{before.amendment.lines.map((line, index) => <li key={index}>{line.prefix}{line.mono !== null && <> <span className="mono">{line.mono}</span></>}</li>)}</ul>
           {before.amendment.why !== null && <p className="meta">Why: {before.amendment.why}</p>}
         </div>}
-        {before.summaryWarnings.map((one, index) => <p key={`sw-${index}`} className="plan-sheet-warn" data-terms-warning="">{one}</p>)}
-        {before.revisionNotes.map((one, index) => <p key={`rn-${index}`} data-plan-revision-note="">{one}</p>)}
-        {before.revisionChanges.length > 0 && <dl className="approval-rows" data-plan-revision-changes="">
+        {!omitConsentTerms && before.summaryWarnings.map((one, index) => <p key={`sw-${index}`} className="plan-sheet-warn" data-terms-warning="">{one}</p>)}
+        {!omitConsentTerms && before.revisionNotes.map((one, index) => <p key={`rn-${index}`} data-plan-revision-note="">{one}</p>)}
+        {!omitConsentTerms && before.revisionChanges.length > 0 && <dl className="approval-rows" data-plan-revision-changes="">
           {before.revisionChanges.map((row, index) => <TermRow key={index} row={row} />)}
         </dl>}
-        {before.warnings.map((one, index) => <p key={`w-${index}`} className="plan-sheet-warn" data-plan-warning="">{one.charAt(0).toUpperCase()}{one.slice(1)}.</p>)}
-        {before.riskyRows.length > 0 && <dl className="approval-rows" data-terms-risky="">
+        {!omitConsentTerms && before.warnings.map((one, index) => <p key={`w-${index}`} className="plan-sheet-warn" data-plan-warning="">{one.charAt(0).toUpperCase()}{one.slice(1)}.</p>)}
+        {!omitConsentTerms && before.riskyRows.length > 0 && <dl className="approval-rows" data-terms-risky="">
           {before.riskyRows.map((row, index) => <TermRow key={index} row={row} />)}
         </dl>}
         {before.risks.length > 0 && <ul className="plan-sheet-list">{before.risks.map((one, index) => <li key={index}>{one}</li>)}</ul>}
@@ -132,15 +198,17 @@ export function PlanSheet({ sheet, className }: { sheet: BrowserPlanSheet; class
           <p className="plan-sheet-sub">Depends on</p>
           <ul className="plan-sheet-list">{before.dependencies.map((one, index) => <li key={index}>{one}</li>)}</ul>
         </>}
-        {before.contractNote !== null && <p className="meta">{before.contractNote.text}{before.contractNote.run !== null && <> · <a href={`/r/${before.contractNote.run}`}>Planner&apos;s record</a></>}</p>}
+        {!omitConsentTerms && before.contractNote !== null && <p className="meta">{before.contractNote.text}{before.contractNote.run !== null && <> · <a href={`/r/${before.contractNote.run}`}>Planner&apos;s record</a></>}</p>}
       </div>
     </section>}
-    <section className="plan-group" data-plan-group="may-do">
-      <h3 className="plan-sheet-h">What it may do</h3>
-      <dl className="approval-rows" data-terms-summary="">
-        {mayDo.decisions.map((row, index) => <TermRow key={index} row={row} />)}
-      </dl>
-      {(mayDo.usual.length > 0 || mayDo.whyModel !== null || (mayDo.routingReason ?? null) !== null || mayDo.versionShort !== "" || mayDo.record !== null) && <details className="approval-details terms-usual" data-terms-usual="">
+    {(!omitConsentTerms || hasRoutineDetails) && <section className="plan-group" data-plan-group="may-do">
+      {!omitConsentTerms && <>
+        <h3 className="plan-sheet-h">What it may do</h3>
+        <dl className="approval-rows" data-terms-summary="">
+          {mayDo.decisions.map((row, index) => <TermRow key={index} row={row} />)}
+        </dl>
+      </>}
+      {hasRoutineDetails && <details className="approval-details terms-usual" data-terms-usual="" open={omitConsentTerms || undefined}>
         <summary>{mayDo.usualSummary !== "" ? `Details · ${mayDo.usualSummary}` : "Details"}</summary>
         {(mayDo.usual.length > 0 || mayDo.whyModel !== null || (mayDo.routingReason ?? null) !== null) && <dl className="approval-rows">
           {mayDo.whyModel !== null && <div className="approval-row"><dt>Why this model</dt><dd><p>{mayDo.whyModel}</p></dd></div>}
@@ -153,7 +221,7 @@ export function PlanSheet({ sheet, className }: { sheet: BrowserPlanSheet; class
           {mayDo.record !== null && <> · <a href={`/r/${mayDo.record.run}`}>Planner’s record</a></>}
         </p>}
       </details>}
-    </section>
+    </section>}
   </article>;
 }
 

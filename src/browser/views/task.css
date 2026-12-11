@@ -736,6 +736,9 @@ details.result-request-open.result-request-form>summary::-webkit-details-marker 
 .so-task-page [data-decision-card] .so-decide-unusual li { display: flex; align-items: flex-start; gap: var(--so-space-sm); padding: var(--so-space-sm) var(--so-space-md); color: var(--so-ink); font-size: 13px; font-weight: 500; line-height: 1.45; overflow-wrap: anywhere; }
 .so-task-page [data-decision-card] .so-decide-unusual li + li { border-top: 1px solid var(--so-line); }
 .so-decide-unusual .k-i { flex: none; margin-top: 2px; color: var(--so-ink); }
+.so-decide-terms { display: grid; gap: var(--so-space-sm); min-width: 0; }
+.so-decide-terms .plan-group { margin: 0; padding: 0; border: 0; }
+.so-decide-terms .plan-group + .plan-group { padding-top: var(--so-space-sm); border-top: 1px solid var(--so-line); }
 .so-task-page [data-decision-card] .so-decide-note .k-textarea { max-width: none; min-height: 52px; }
 .so-decide-details { padding-top: 2px; }
 .so-decide-details-body { display: grid; gap: var(--so-space-md); padding-top: var(--so-space-md); }

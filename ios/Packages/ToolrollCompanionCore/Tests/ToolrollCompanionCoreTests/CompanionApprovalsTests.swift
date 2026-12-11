@@ -369,10 +369,15 @@ func approveParamsEncoding() throws {
     #expect(key.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"#, options: .regularExpression) != nil)
     let fresh = try json(LiveCompanionSource.approveParams(task: "t", digest: "d", challenge: "", idempotencyKey: key, assertion: nil, useFreshSession: true))
     #expect(fresh["assertion"] == nil)
+    #expect(fresh["note"] == nil)
     #expect(fresh["useFreshSession"] as? Bool == true)
     #expect(fresh["idempotencyKey"] as? String == key)
-    let live = try json(LiveCompanionSource.approveParams(task: "t", digest: "d", challenge: "c", idempotencyKey: key, assertion: assertion, useFreshSession: false))
+    let live = try json(LiveCompanionSource.approveParams(task: "t", digest: "d", note: "Keep old route", challenge: "c", idempotencyKey: key, assertion: assertion, useFreshSession: false))
     #expect((live["assertion"] as? [String: Any])?["credentialId"] as? String == "Y3JlZA")
+    #expect(live["note"] as? String == "Keep old route")
+    let withNote = ApprovalIntent.approve(task: "t", digest: "d", note: "Note A")
+    let differentNote = ApprovalIntent.approve(task: "t", digest: "d", note: "Note B")
+    #expect(withNote != differentNote)
 }
 
 @Test("a refusal the Mac replays inside a success envelope is thrown as that refusal")

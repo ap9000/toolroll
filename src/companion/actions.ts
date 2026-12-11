@@ -20,6 +20,8 @@ import { readRuntimeUpdate } from "../toolroll-update.js";
 import { updateStatus } from "../update-status.js";
 import { PACKAGE_VERSION } from "../version.js";
 import { acceptAndCompleteAsOperator, acceptWindowCovers, assignmentOf } from "../assignment.js";
+import { validateNote } from "../decision.js";
+import { scanForSecrets } from "../evidence.js";
 import { land, landingWords, readLanding, type LandingPlan } from "../local-landing.js";
 import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
 import { completeAndOpenPullRequest, mergeAsPerson, pullRequestOnGitHub, pullRequestViewOf } from "../pull-request-flow.js";
@@ -111,6 +113,7 @@ export class CompanionActionError extends Error {
       | "idempotency_key_conflict"
       | "in_progress"
       | "outcome_unknown"
+      | "secret_in_message"
       | "refused"
       | "approvals_window_off"
       | "unavailable"
@@ -782,21 +785,77 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     taskApprove: async (principal, params) => {
       const taskId = requireString(params, "task");
       const sawDigest = requireString(params, "digest");
+      const rawNote = params["note"];
+      let note: string | null = null;
+      if (rawNote !== undefined && rawNote !== null) {
+        if (typeof rawNote !== "string") throw new CompanionActionError("invalid_params", "note must be a string");
+        const trimmed = rawNote.trim();
+        if (trimmed !== "") {
+          if (scanForSecrets(trimmed).length > 0) {
+            throw new CompanionActionError("secret_in_message", "That looks like it contains a password or key, so nothing was approved or saved. Remove it and try again.");
+          }
+          const checked = validateNote(trimmed);
+          if (!checked.ok) {
+            throw new CompanionActionError("invalid_params", `Not approved: your note couldn't be saved (${checked.problem}). Change or remove the note and approve again.`);
+          }
+          note = checked.note;
+        }
+      }
       const proof = proofOf(principal, params, true);
-      return perform(principal, params, "task.approve", { taskId, sawDigest }, ({ accountName }) => {
+      const target = note === null ? { taskId, sawDigest } : { taskId, sawDigest, note };
+      return perform(principal, params, "task.approve", target, ({ accountName }) => {
         const family = familyInView(runtime, accountName, taskId, false);
         // A release goes through its card (release.approve), never this road: said plainly, before approve() runs.
         if (releaseTaskOf(store, family.current.id) !== null) throw new CompanionActionError("refused", RELEASE_ON_MAC);
-        const res = approve(store, family.current.id, accountName, now(), sawDigest, "", {}, undefined, undefined, proof);
+        const at = now();
+        class ApprovalNoteFailure extends Error {
+          constructor(readonly problem: string) { super(problem); }
+        }
+        let res: ReturnType<typeof approve>;
+        try {
+          res = store.transact(() => {
+            const approved = approve(store, family.current.id, accountName, at, sawDigest, "", {}, undefined, undefined, proof);
+            if (approved.ok && note !== null) {
+              const filed = store.fileSteerNote(family.current.id, verifiedAuthor(accountName), note, at);
+              if (!filed.ok) {
+                const problem = filed.reason === "invalid-note" ? (filed.problem ?? "that note will not store")
+                  : filed.reason === "task-finished" ? "this task is already finished" : "no such task";
+                throw new ApprovalNoteFailure(problem);
+              }
+            }
+            return approved;
+          });
+        } catch (error) {
+          if (error instanceof ApprovalNoteFailure) {
+            throw new CompanionActionError("refused", `Not approved: your note couldn't be saved (${error.problem}). Change or remove the note and approve again.`);
+          }
+          throw error;
+        }
         if (!res.ok) {
           if (res.reason === "password-now") throw new CompanionActionError("passkey_step_up_required", "Confirm with your passkey to approve this task.");
           if (res.reason === "changed") throw new CompanionActionError("refused", "This plan changed. Refresh and review the latest terms.");
           if (res.reason === "policy") throw new CompanionActionError("refused", res.message);
           // A second approver's vote is recorded, and opens no approvals window.
-          if (res.reason === "second-approver") return { ok: true, approved: false, secondApprover: true, have: res.have, need: res.need };
+          if (res.reason === "second-approver") {
+            return {
+              ok: true,
+              approved: false,
+              secondApprover: true,
+              have: res.have,
+              need: res.need,
+              ...(note === null ? {} : { noteSaved: false }),
+            };
+          }
           throw new CompanionActionError("refused", `Couldn't approve this task (${res.reason}).`);
         }
-        return { ok: true, approved: true, task: family.current.id, digest: res.scope.digest, freshUntil: windowAfter(principal, proof) };
+        return {
+          ok: true,
+          approved: true,
+          task: family.current.id,
+          digest: res.scope.digest,
+          freshUntil: windowAfter(principal, proof),
+          ...(note === null ? {} : { noteSaved: true }),
+        };
       });
     },
 

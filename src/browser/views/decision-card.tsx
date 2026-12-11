@@ -9,7 +9,7 @@ import type { BrowserTaskView } from "../../browser-workspace.js";
 import { TEXT_LIMITS } from "../../text-limits.js";
 import { ACT_TIMEOUT_MS, sentence } from "../act.js";
 import { keyed } from "../mutation-key.js";
-import { PlanSheet, PostForm } from "../ui/index.js";
+import { PlanConsentTerms, PlanSheet, PostForm } from "../ui/index.js";
 import { KApprove, KButton, KChip, KDisclose, KIcon, KLinkButton, KSlots, KTextarea } from "../ui/kit/index.js";
 import { cn } from "../ui/kit/utils.js";
 import type { ApprovalController } from "./approval-form.js";
@@ -19,11 +19,11 @@ export type TaskDecideData = NonNullable<BrowserTaskView["decide"]>;
 const RISK_ROWS: readonly { key: keyof ApprovalDecision["risk"]; label: string }[] = [
   { key: "reach", label: "Reach" },
   { key: "undo", label: "Undo" },
-  { key: "proof", label: "Proof" },
+  { key: "proof", label: "Checks" },
   { key: "secrets", label: "Secrets" },
 ];
 
-/** Compact 4-row risk chart (Reach, Undo, Proof, Secrets), neutral ink and grey tokens only. */
+/** Compact 4-row risk chart (Reach, Undo, Checks, Secrets), neutral ink and grey tokens only. */
 function DecisionRiskChart({ risk }: { risk: ApprovalDecision["risk"] }) {
   return (
     <ul className="so-risk-chart" aria-label="Risk summary" data-risk-chart="">
@@ -136,8 +136,8 @@ export function DecisionCard({
   const [replanStale, setReplanStale] = useState(false);
   const [busyAct, setBusyAct] = useState<"replan" | "decline" | null>(null);
   const [confirmingDecline, setConfirmingDecline] = useState(false);
-  // Keep contract amendments visible before consent; routine plans fold Plan details on demand.
-  const [detailsOpen, setDetailsOpen] = useState(() => approve.sheet?.before.amendment != null);
+  // Consent-critical terms (amendments, deviations, costs, risky access) sit openly above Approve; Plan details folds only the routine settings and full plan prose.
+  const [detailsOpen, setDetailsOpen] = useState(false);
 
   const { formRef, csrf, answered, changed, rememberedNow, facts, terms, taskPage, approveNow } = controller;
   // Once this plan is answered, the next one waiting on this person is where the card goes: the deck advances in place.
@@ -235,6 +235,10 @@ export function DecisionCard({
         </ul>
       )}
 
+      {approve.sheet != null && (
+        <PlanConsentTerms sheet={approve.sheet} omitWarnings={decision.unusual} />
+      )}
+
       {live && (
         <div className="k-field so-decide-note">
           <label htmlFor={noteId} className="k-label">Anything to add?</label>
@@ -259,7 +263,7 @@ export function DecisionCard({
           <KDisclose summary="Plan details" open={detailsOpen} onToggle={setDetailsOpen}>
             <div className="so-decide-details-body">
               {detailsMeta !== null && <p className="k-note k-mono so-decide-meta" data-decide-plan-meta="">{detailsMeta}</p>}
-              <PlanSheet sheet={approve.sheet} className="so-task-plan" />
+              <PlanSheet sheet={approve.sheet} className="so-task-plan" omitConsentTerms />
             </div>
           </KDisclose>
         </div>

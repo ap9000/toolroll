@@ -67,6 +67,15 @@ public protocol CompanionDataSource: Sendable {
         assertion: WebAuthnAssertion?,
         useFreshSession: Bool
     ) async throws -> TaskApproveResponse
+    func approveTask(
+        task: String,
+        digest: String,
+        note: String?,
+        challenge: String,
+        idempotencyKey: String,
+        assertion: WebAuthnAssertion?,
+        useFreshSession: Bool
+    ) async throws -> TaskApproveResponse
     func acceptTask(
         task: String,
         runId: Int?,
@@ -211,6 +220,25 @@ public protocol CompanionDataSource: Sendable {
 
 /// A source that predates them (a test double, an older Mac's shape) says so.
 public extension CompanionDataSource {
+    func approveTask(
+        task: String,
+        digest: String,
+        note: String?,
+        challenge: String,
+        idempotencyKey: String,
+        assertion: WebAuthnAssertion?,
+        useFreshSession: Bool
+    ) async throws -> TaskApproveResponse {
+        try await approveTask(
+            task: task,
+            digest: digest,
+            challenge: challenge,
+            idempotencyKey: idempotencyKey,
+            assertion: assertion,
+            useFreshSession: useFreshSession
+        )
+    }
+
     /// A source with no order of its own (a fixture) lists its rows as they are.
     func workRows(view: WorkView, cursor: String?, order: NeedsOrder) async throws -> WorkRows {
         try await workRows(view: view, cursor: cursor)
@@ -554,6 +582,7 @@ public struct LiveCompanionSource: CompanionDataSource {
     private struct ApproveParams: Encodable, Sendable {
         let task: String
         let digest: String
+        let note: String?
         let challenge: String
         let idempotencyKey: String
         let assertion: WebAuthnAssertion?
@@ -659,17 +688,32 @@ public struct LiveCompanionSource: CompanionDataSource {
         assertion: WebAuthnAssertion?,
         useFreshSession: Bool
     ) async throws -> TaskApproveResponse {
+        try await approveTask(
+            task: task, digest: digest, note: nil, challenge: challenge, idempotencyKey: idempotencyKey,
+            assertion: assertion, useFreshSession: useFreshSession
+        )
+    }
+
+    public func approveTask(
+        task: String,
+        digest: String,
+        note: String?,
+        challenge: String,
+        idempotencyKey: String,
+        assertion: WebAuthnAssertion?,
+        useFreshSession: Bool
+    ) async throws -> TaskApproveResponse {
         try await client.call("task.approve", params: Self.approveParams(
-            task: task, digest: digest, challenge: challenge, idempotencyKey: idempotencyKey, assertion: assertion,
-            useFreshSession: useFreshSession
+            task: task, digest: digest, note: note, challenge: challenge, idempotencyKey: idempotencyKey,
+            assertion: assertion, useFreshSession: useFreshSession
         ))
     }
 
     /// The `task.approve` params exactly as sent.
     static func approveParams(
-        task: String, digest: String, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool
+        task: String, digest: String, note: String? = nil, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool
     ) -> some Encodable & Sendable {
-        ApproveParams(task: task, digest: digest, challenge: challenge, idempotencyKey: idempotencyKey, assertion: assertion, useFreshSession: useFreshSession)
+        ApproveParams(task: task, digest: digest, note: note, challenge: challenge, idempotencyKey: idempotencyKey, assertion: assertion, useFreshSession: useFreshSession)
     }
 
     public func acceptTask(
@@ -1246,8 +1290,16 @@ public struct DemoCompanionSource: CompanionDataSource {
     }
 
     public func approveTask(task: String, digest: String, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskApproveResponse {
+        try await approveTask(task: task, digest: digest, note: nil, challenge: challenge, idempotencyKey: idempotencyKey, assertion: assertion, useFreshSession: useFreshSession)
+    }
+
+    public func approveTask(task: String, digest: String, note: String?, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskApproveResponse {
         try await Task.sleep(for: latency)
-        return TaskApproveResponse(ok: true, approved: true, task: task, digest: digest, freshUntil: ISO8601DateFormatter().string(from: Date().addingTimeInterval(900)))
+        return TaskApproveResponse(
+            ok: true, approved: true, task: task, digest: digest,
+            freshUntil: ISO8601DateFormatter().string(from: Date().addingTimeInterval(900)),
+            noteSaved: note != nil ? true : nil
+        )
     }
 
     public func acceptTask(task: String, runId: Int?, receiptDigest: String, note: String?, publish: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskAcceptResponse {

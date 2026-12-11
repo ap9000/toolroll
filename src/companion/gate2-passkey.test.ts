@@ -14,7 +14,7 @@
  *   startup reconciliation (`in_flight -> unknown -> outcome_unknown`), and 24h / 1,000-row retention pruning.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, sign as cryptoSign, type KeyObject } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -595,6 +595,54 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
         idempotencyKey: randomUUID(),
         assertion: buildAssertionPayload(key, approveCh.challenge, userHandle),
       })).rejects.toMatchObject({ code: "refused" });
+    });
+
+    test("task.approve saves an optional note atomically and rolls back approval if the note fails", async () => {
+      const key = createSimulatedPasskey();
+      await enrollKey(key);
+      const userHandle = derivePasskeyUserHandle(store.workspaceIdentity().id, "alex");
+
+      // Secret in note is refused before approving anything.
+      const { digest: dSecret } = createTaskWithScope("t-approve-note-secret");
+      const chSecret = (await actions.approvalChallenge(principal, { verb: "approve", task: "t-approve-note-secret", digest: dSecret })) as { challenge: string };
+      await expect(actions.taskApprove(principal, {
+        task: "t-approve-note-secret",
+        digest: dSecret,
+        note: "Use token ghp_1234567890abcdef1234567890abcdef1234",
+        challenge: chSecret.challenge,
+        idempotencyKey: randomUUID(),
+        assertion: buildAssertionPayload(key, chSecret.challenge, userHandle),
+      })).rejects.toMatchObject({ code: "secret_in_message" });
+      expect(approvalOf(store.getScope("t-approve-note-secret")).approved).toBe(false);
+
+      // Failed steer storage rolls back the approval cleanly (nothing approved, nothing filed).
+      const { digest: dFail } = createTaskWithScope("t-approve-note-fail");
+      const chFail = (await actions.approvalChallenge(principal, { verb: "approve", task: "t-approve-note-fail", digest: dFail })) as { challenge: string };
+      const spy = vi.spyOn(store, "fileSteerNote").mockReturnValueOnce({ ok: false, reason: "invalid-note", problem: "cannot store" });
+      await expect(actions.taskApprove(principal, {
+        task: "t-approve-note-fail",
+        digest: dFail,
+        note: "Keep the old endpoint",
+        challenge: chFail.challenge,
+        idempotencyKey: randomUUID(),
+        assertion: buildAssertionPayload(key, chFail.challenge, userHandle),
+      })).rejects.toMatchObject({ code: "refused" });
+      spy.mockRestore();
+      expect(approvalOf(store.getScope("t-approve-note-fail")).approved).toBe(false);
+
+      // Clean note is saved atomically with the approval and returns noteSaved: true.
+      const chOk = (await actions.approvalChallenge(principal, { verb: "approve", task: "t-approve-note-fail", digest: dFail })) as { challenge: string };
+      const approved = (await actions.taskApprove(principal, {
+        task: "t-approve-note-fail",
+        digest: dFail,
+        note: "  Keep the old endpoint  ",
+        challenge: chOk.challenge,
+        idempotencyKey: randomUUID(),
+        assertion: buildAssertionPayload(key, chOk.challenge, userHandle),
+      })) as { ok: boolean; approved: boolean; noteSaved?: boolean };
+      expect(approved).toMatchObject({ ok: true, approved: true, noteSaved: true });
+      const ref = store.lookupRef("t-approve-note-fail")!;
+      expect(store.listSteerNotes(ref.id).map(one => one.note)).toEqual(["Keep the old endpoint"]);
     });
 
     test("passkey_required_approvals policy refuses chat-code approval while allowing passkey approval", async () => {

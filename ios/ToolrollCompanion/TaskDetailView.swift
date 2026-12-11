@@ -470,9 +470,16 @@ struct TaskDetailView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if !decision.unusual.isEmpty {
+            let consent = terms.consentSurface(decision: decision)
+            let changed = changedLabels(terms)
+
+            if let reason = cards.approveAlwaysAsks {
+                RiskBanner(reason: reason, paths: cards.passkey?.protectedPaths ?? [], verb: "Approving")
+            }
+
+            if !consent.warnings.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(decision.unusual.enumerated()), id: \.offset) { _, item in
+                    ForEach(Array(consent.warnings.enumerated()), id: \.offset) { _, item in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Image(systemName: "exclamationmark.circle")
                                 .font(.footnote)
@@ -489,6 +496,44 @@ struct TaskDetailView: View {
                         .accessibilityElement(children: .combine)
                     }
                 }
+            }
+
+            if consent.revision != nil || !consent.rows.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let revision = consent.revision {
+                        Text(verbatim: revision)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(ToolrollTheme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(Array(consent.rows.enumerated()), id: \.offset) { _, row in
+                        let valueText: String = matches(row.label, ["may cost", "budget", "cost"])
+                            ? compactCost(row.words)
+                            : sentenceCased(row.words)
+                        VStack(alignment: .leading, spacing: 4) {
+                            compactDetailRow(
+                                matches(row.label, ["may cost", "budget", "cost"]) ? "Budget" : row.label,
+                                valueText,
+                                changed: changed.contains(row.label.lowercased())
+                            )
+                            if !row.lines.isEmpty {
+                                ForEach(Array(row.lines.enumerated()), id: \.offset) { _, extra in
+                                    Text(verbatim: extra)
+                                        .font(.caption)
+                                        .foregroundStyle(ToolrollTheme.muted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(ToolrollTheme.hairline, lineWidth: 1)
+                )
             }
 
             if let notice {
@@ -679,13 +724,9 @@ struct TaskDetailView: View {
 
     @ViewBuilder
     private func fullPlanDetailRows(terms: ApprovalTerms, cards: StepCards) -> some View {
-        let goalRow = terms.rows.first { matches($0.label, ["goal"]) }
-        let doneRow = terms.rows.first { matches($0.label, ["done when", "done", "verify"]) }
-        let filesRow = terms.rows.first { matches($0.label, ["files"]) }
-        let costRow = terms.rows.first { matches($0.label, ["may cost", "budget", "cost"]) }
-        let networkRow = terms.rows.first { matches($0.label, ["network"]) }
-        let shown = Set([goalRow, doneRow, filesRow, costRow, networkRow].compactMap { $0?.label.lowercased() })
-        let detailRows = terms.rows.filter { !shown.contains($0.label.lowercased()) }
+        let goalRow = terms.rows.first { matches($0.label, ["goal"]) && !$0.words.lowercased().hasPrefix("was ") }
+        let doneRow = terms.rows.first { matches($0.label, ["done when", "done", "verify"]) && !$0.words.lowercased().hasPrefix("was ") }
+        let filesRow = terms.rows.first { matches($0.label, ["files"]) && !$0.words.lowercased().hasPrefix("was ") }
         let changed = changedLabels(terms)
         let plan = PlanSteps.after(approvalIn: cards)
 
@@ -722,13 +763,8 @@ struct TaskDetailView: View {
                 .accessibilityElement(children: .combine)
             }
         }
-        if costRow != nil || filesRow != nil || networkRow != nil {
+        if let filesRow, !filesRow.lines.isEmpty || filesRow.words.contains(",") {
             Divider().overlay(ToolrollTheme.hairline)
-        }
-        if let costRow {
-            compactDetailRow("Budget", compactCost(costRow.words), changed: changed.contains(costRow.label.lowercased()))
-        }
-        if let filesRow {
             DisclosureGroup(isExpanded: $showFiles) {
                 filesList(filesRow)
             } label: {
@@ -746,21 +782,9 @@ struct TaskDetailView: View {
             }
             .tint(ToolrollTheme.muted)
         }
-        if let networkRow {
-            compactDetailRow("Network", sentenceCased(networkRow.words), changed: changed.contains(networkRow.label.lowercased()))
-        }
-        if let revision = terms.revision {
-            Divider().overlay(ToolrollTheme.hairline)
-            Text(verbatim: revision).font(.caption).foregroundStyle(ToolrollTheme.muted)
-        }
-        if !detailRows.isEmpty {
-            Divider().overlay(ToolrollTheme.hairline)
-            ForEach(Array(detailRows.enumerated()), id: \.offset) { _, item in
-                compactDetailRow(item.label, sentenceCased(item.words), changed: changed.contains(item.label.lowercased()))
-            }
-        }
         if !terms.usual.isEmpty {
             Divider().overlay(ToolrollTheme.hairline)
+            SectionLabel(terms.usualLabel)
             ForEach(Array(terms.usual.enumerated()), id: \.offset) { _, item in
                 compactDetailRow(item.label, item.words, changed: false)
             }
@@ -2509,7 +2533,7 @@ private struct FileRow: View {
     private var isProtected: Bool { protectedPaths.contains(entry.path) }
 }
 
-/// 4-row compact risk chart (Reach, Undo, Proof, Secrets). Low, medium and high differ in both bar length and lightness.
+/// 4-row compact risk chart (Reach, Undo, Checks, Secrets). Low, medium and high differ in both bar length and lightness.
 private struct DecisionRiskChart: View {
     let risk: ApprovalDecision.Risk
 
@@ -2520,7 +2544,7 @@ private struct DecisionRiskChart: View {
         [
             ("Reach", risk.reach),
             ("Undo", risk.undo),
-            ("Proof", risk.proof),
+            ("Checks", risk.proof),
             ("Secrets", risk.secrets),
         ]
     }

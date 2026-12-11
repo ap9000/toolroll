@@ -554,22 +554,68 @@ test("decision card: Plan it differently sends the digest of the draft it showed
   expect([...card().querySelectorAll<HTMLButtonElement>("button")].map(one => one.textContent)).toEqual(["Reload"]);
 });
 
-test("decision card: Plan details starts closed for a routine plan, and open when the plan amends the contract", () => {
-  show(decideView(), "routine");
-  expect(card().querySelector<HTMLDetailsElement>("[data-decide-details] details")?.open).toBe(false);
+test("decision card: costs, amendments, deviations and risky access stay visible above Approve while routine settings fold in Plan details", () => {
   const view = decideView();
+  const routineSheet = {
+    ...sheetOf("Routine goal", D1),
+    mayDo: {
+      ...sheetOf("Routine goal", D1).mayDo,
+      decisions: [
+        { label: "Files", words: "only src/footer.ts", lines: [] },
+        { label: "Network", words: "provider only", lines: [] },
+        { label: "May cost", words: "up to $2.00 per attempt; the agent is stopped there", lines: [] },
+      ],
+      usual: [{ label: "Writes", words: "only its checkout" }],
+      usualSummary: "Your usual project settings: writes only its checkout",
+    },
+  };
+  const routineApprove = { ...view.decide!.approve, sheet: routineSheet };
+  show({ ...view, approve: routineApprove, decide: { ...view.decide!, approve: routineApprove } }, "routine");
+
+  // Plan details stays closed, holding only routine settings and full plan prose.
+  const details = card().querySelector<HTMLDetailsElement>("[data-decide-details] details")!;
+  expect(details.open).toBe(false);
+  expect(details.querySelector("[data-terms-usual]")?.textContent).toContain("only its checkout");
+
+  // Consent-critical decisions (cost, network, files) sit openly above Approve, never inside a closed <details>.
+  const visibleTerms = card().querySelector<HTMLElement>("[data-decide-terms]")!;
+  expect(visibleTerms.closest("details")).toBeNull();
+  expect(visibleTerms.textContent).toContain("up to $2.00 per attempt");
+  expect(visibleTerms.textContent).toContain("provider only");
+  expect(visibleTerms.textContent).toContain("only src/footer.ts");
+  expect(visibleTerms.compareDocumentPosition(card().querySelector("[data-decide-acts]")!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+
+  // Risk chart uses plain "Checks" (never banned "Proof").
+  expect(card().querySelector("[data-risk-key='proof'] .so-risk-label")?.textContent).toBe("Checks");
+
+  // Amendments, no spend cap, risky network/file access, and revision limit changes are all openly visible above Approve.
   const baseSheet = sheetOf("Amended goal", D1);
-  const amendedApprove = {
+  const riskyApprove = {
     ...view.decide!.approve,
     sheet: {
       ...baseSheet,
       before: {
         ...baseSheet.before,
         amendment: { heading: "The plan makes 1 change from your notes", lines: [{ prefix: "Adds a check:", mono: "multiply" }], why: "Asked for multiply." },
+        revisionChanges: [{ label: "Network", words: "was provider only, now any host", lines: [] }],
+        riskyRows: [
+          { label: "May cost", words: "No spend cap · stops at its time limit (20 min without progress)", lines: [] },
+          { label: "Network", words: "any host", lines: [] },
+          { label: "Writes", words: "anywhere on this computer", lines: [] },
+        ],
       },
     },
   };
-  show({ ...view, approve: amendedApprove, decide: { ...view.decide!, approve: amendedApprove } }, "amended");
-  expect(card().querySelector<HTMLDetailsElement>("[data-decide-details] details")?.open).toBe(true);
-  expect(card().querySelector("#contract-amendment")?.textContent).toContain("The plan makes 1 change from your notes");
+  show({ ...view, approve: riskyApprove, decide: { ...view.decide!, approve: riskyApprove } }, "risky");
+  expect(card().querySelector<HTMLDetailsElement>("[data-decide-details] details")?.open).toBe(false);
+  const amendment = card().querySelector<HTMLElement>("#contract-amendment")!;
+  expect(amendment.closest("details")).toBeNull();
+  expect(amendment.textContent).toContain("The plan makes 1 change from your notes");
+  expect(card().querySelectorAll("#contract-amendment")).toHaveLength(1);
+  const riskyEl = card().querySelector<HTMLElement>("[data-terms-risky]")!;
+  expect(riskyEl.closest("details")).toBeNull();
+  expect(riskyEl.textContent).toContain("No spend cap");
+  expect(riskyEl.textContent).toContain("any host");
+  expect(riskyEl.textContent).toContain("anywhere on this computer");
+  expect(card().querySelector<HTMLElement>("[data-plan-revision-changes]")?.closest("details")).toBeNull();
 });

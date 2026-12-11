@@ -442,10 +442,11 @@ public struct TaskApproveResponse: Codable, Equatable, Sendable {
     public let task: String?
     public let digest: String?
     public let freshUntil: String?
+    public let noteSaved: Bool?
 
     public init(
         ok: Bool, approved: Bool, secondApprover: Bool? = nil, have: Int? = nil, need: Int? = nil, task: String? = nil,
-        digest: String? = nil, freshUntil: String? = nil
+        digest: String? = nil, freshUntil: String? = nil, noteSaved: Bool? = nil
     ) {
         self.ok = ok
         self.approved = approved
@@ -455,6 +456,7 @@ public struct TaskApproveResponse: Codable, Equatable, Sendable {
         self.task = task
         self.digest = digest
         self.freshUntil = freshUntil
+        self.noteSaved = noteSaved
     }
 
     public init(from decoder: Decoder) throws {
@@ -468,6 +470,7 @@ public struct TaskApproveResponse: Codable, Equatable, Sendable {
         task = try c.decodeIfPresent(String.self, forKey: .task)
         digest = try c.decodeIfPresent(String.self, forKey: .digest)
         freshUntil = try c.decodeIfPresent(String.self, forKey: .freshUntil)
+        noteSaved = try c.decodeIfPresent(Bool.self, forKey: .noteSaved)
     }
 }
 

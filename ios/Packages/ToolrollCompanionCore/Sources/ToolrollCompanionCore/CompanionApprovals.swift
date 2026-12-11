@@ -6,7 +6,7 @@ import Foundation
 /// intent (so a retry reuses its idempotency key); anything that changes what is signed (a new plan digest, another
 /// result, another note, another landing plan, another pull request head) is a different intent.
 public enum ApprovalIntent: Hashable, Sendable {
-    case approve(task: String, digest: String)
+    case approve(task: String, digest: String, note: String? = nil)
     case accept(task: String, runId: Int?, receiptDigest: String, note: String?, publish: Bool)
     /// Land (or undo) exactly the plan the Mac's challenge bound: its key, destination and direction.
     case land(task: String, key: String, into: String?, undo: Bool)
@@ -28,7 +28,7 @@ public enum ApprovalIntent: Hashable, Sendable {
 
     public var task: String {
         switch self {
-        case .approve(let task, _), .accept(let task, _, _, _, _), .land(let task, _, _, _), .ship(let task, _, _, _, _, _, _), .resume(let task, _): return task
+        case .approve(let task, _, _), .accept(let task, _, _, _, _), .land(let task, _, _, _), .ship(let task, _, _, _, _, _, _), .resume(let task, _): return task
         }
     }
 
@@ -261,7 +261,7 @@ public enum ApprovalRunner {
 
     static func requestChallenge(_ intent: ApprovalIntent, source: any CompanionDataSource, forceFresh: Bool?) async throws -> ApprovalChallengeResponse {
         switch intent {
-        case .approve(let task, let digest):
+        case .approve(let task, let digest, _):
             return try await source.approvalChallenge(
                 verb: .approve, task: task, digest: digest, runId: nil, receiptDigest: nil, note: nil, publish: nil,
                 forceFresh: forceFresh
@@ -285,9 +285,9 @@ public enum ApprovalRunner {
     ) async throws -> ApprovalResult {
         let fresh = assertion == nil
         switch intent {
-        case .approve(let task, let digest):
+        case .approve(let task, let digest, let note):
             let result = try await source.approveTask(
-                task: task, digest: digest, challenge: challenge, idempotencyKey: key, assertion: assertion, useFreshSession: fresh
+                task: task, digest: digest, note: note, challenge: challenge, idempotencyKey: key, assertion: assertion, useFreshSession: fresh
             )
             return .approved(result, usedPasskey: !fresh)
         case .accept(let task, let runId, let receipt, let note, let publish):
