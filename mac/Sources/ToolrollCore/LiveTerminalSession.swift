@@ -90,7 +90,6 @@ public final class LiveTerminalSession {
     private var demoSelfAccount: String = "alex"
     private var demoController: String? = "sam"
     private var awaitingFirstFrame: Bool = false
-    private var isReplayingInitialSnapshot: Bool = false
     private let socketFactory: TerminalSocketFactory
 
     public init(
@@ -109,6 +108,7 @@ public final class LiveTerminalSession {
             }
         }
         bindSurfaceCallbacks()
+        syncSurfaceControlState()
     }
 
     public var currentSurface: any TerminalSurfaceProtocol {
@@ -173,8 +173,10 @@ public final class LiveTerminalSession {
 
     public func replaceSurface(_ nextSurface: any TerminalSurfaceProtocol) {
         surface.onUserInput = nil
+        surface.onBlockedObserverInput = nil
         surface.onProtocolResponse = nil
         surface.onResizeRequest = nil
+        surface.isControlling = false
         surface.suspendRendering()
         surface = nextSurface
         cols = nextSurface.cols
@@ -182,9 +184,11 @@ public final class LiveTerminalSession {
         bindSurfaceCallbacks()
         if isAttached && isRendering {
             surface.resumeRendering()
+            syncSurfaceControlState()
             syncSurface()
         } else {
             surface.suspendRendering()
+            syncSurfaceControlState()
             cursorRow = 0
             cursorCol = 0
             renderRevision += 1
@@ -235,6 +239,7 @@ public final class LiveTerminalSession {
             self.isAttached = false
             self.isRendering = false
             self.connectionState = .disconnected(error.localizedDescription)
+            self.syncSurfaceControlState()
         }
     }
 
@@ -270,6 +275,7 @@ public final class LiveTerminalSession {
         self.inputFullWarning = false
         self.statusNote = nil
         self.renderRevision += 1
+        self.syncSurfaceControlState()
 
         let conn = socketFactory(request)
         self.socketConnection = conn
@@ -311,6 +317,7 @@ public final class LiveTerminalSession {
         self.takeoverArmed = false
         self.inputFullWarning = false
         self.statusNote = nil
+        self.syncSurfaceControlState()
 
         let banner = """
         \u{1B}[2mtoolroll central live terminal · \(program) on \(branch)\u{1B}[0m\r\n\
@@ -349,6 +356,7 @@ public final class LiveTerminalSession {
         if !isExited && connectionState != .idle {
             connectionState = .detached
         }
+        syncSurfaceControlState()
     }
 
     public func markExited(code: Int?, signal: Int?) {
@@ -360,6 +368,7 @@ public final class LiveTerminalSession {
             isRendering = false
             surface.suspendRendering()
         }
+        syncSurfaceControlState()
     }
 
     public func disconnect(clearOutput: Bool = false) {
@@ -385,6 +394,7 @@ public final class LiveTerminalSession {
         controller = nil
         viewers = []
         statusNote = nil
+        syncSurfaceControlState()
     }
 
     @discardableResult
@@ -405,6 +415,7 @@ public final class LiveTerminalSession {
             controller = demoSelfAccount
             demoController = demoSelfAccount
             epoch += 1
+            syncSurfaceControlState()
             feedBytes(Data("\r\n\u{1B}[2m[lease] \(demoSelfAccount) took control\u{1B}[0m\r\n\u{1B}[1m$\u{1B}[0m ".utf8))
             return true
         }
@@ -425,6 +436,7 @@ public final class LiveTerminalSession {
             controller = nil
             demoController = nil
             epoch += 1
+            syncSurfaceControlState()
             feedBytes(Data("\r\n\u{1B}[2m[lease] control released (idle)\u{1B}[0m\r\n".utf8))
             return
         }
@@ -432,15 +444,10 @@ public final class LiveTerminalSession {
     }
 
     public func sendInput(_ text: String) {
-        guard isAttached, connectionState == .connected, !text.isEmpty else { return }
-        if role != .controller {
-            if !requiresTakeoverConfirm {
-                _ = requestTakeControl()
-            } else {
-                takeoverArmed = true
-                statusNote = "Observing \(controller ?? "teammate") — confirm takeover before typing."
-                return
-            }
+        guard isAttached, isRendering, connectionState == .connected, !text.isEmpty else { return }
+        guard role == .controller else {
+            noteBlockedObserverInput()
+            return
         }
         if isDemoMode {
             handleDemoInput(text)
@@ -450,16 +457,19 @@ public final class LiveTerminalSession {
     }
 
     public func sendProtocolResponse(_ text: String) {
-        guard isAttached,
-              isRendering,
-              connectionState == .connected,
-              role == .controller,
-              !isDemoMode,
-              !isReplayingInitialSnapshot,
-              !text.isEmpty,
-              SwiftTermSurface.isValidProtocolReply(Array(text.utf8)[...])
-        else { return }
-        sendJSON(["t": "in", "d": text])
+    }
+
+    private func noteBlockedObserverInput() {
+        guard isAttached, connectionState == .connected, role != .controller else { return }
+        if requiresTakeoverConfirm {
+            statusNote = "Observing \(controller ?? "teammate") — click Take Over to type."
+        } else {
+            statusNote = "Observing — click Take Control to type."
+        }
+    }
+
+    private func syncSurfaceControlState() {
+        surface.isControlling = isAttached && isRendering && connectionState == .connected && role == .controller
     }
 
     public func resize(cols newCols: Int, rows newRows: Int) {
@@ -513,6 +523,7 @@ public final class LiveTerminalSession {
             }
             if (obj["ended"] as? Bool) == true {
                 connectionState = .exited(code: nil, signal: nil)
+                syncSurfaceControlState()
             }
 
         case "control":
@@ -523,6 +534,7 @@ public final class LiveTerminalSession {
             viewers = obj["viewers"] as? [String] ?? []
             epoch = obj["epoch"] as? Int ?? epoch
             takeoverArmed = false
+            syncSurfaceControlState()
             if prevRole == .controller && nextRole == .observer, let nextCtrl = controller {
                 statusNote = "\(nextCtrl) took control — you are now observing."
             } else if nextRole == .controller {
@@ -538,6 +550,7 @@ public final class LiveTerminalSession {
             connectionState = .exited(code: code, signal: sig)
             role = .observer
             takeoverArmed = false
+            syncSurfaceControlState()
 
         case "input-full":
             inputFullWarning = true
@@ -551,18 +564,11 @@ public final class LiveTerminalSession {
     public func feedBytes(_ data: Data) {
         guard isAttached && isRendering else { return }
         guard !data.isEmpty else { return }
-        let isInitialSnapshot = awaitingFirstFrame
         if awaitingFirstFrame {
             surface.clear()
             awaitingFirstFrame = false
         }
-        if isInitialSnapshot {
-            isReplayingInitialSnapshot = true
-            defer { isReplayingInitialSnapshot = false }
-            surface.feed(data)
-        } else {
-            surface.feed(data)
-        }
+        surface.feed(data)
         syncSurface()
     }
 
@@ -570,9 +576,10 @@ public final class LiveTerminalSession {
         surface.onUserInput = { [weak self] text in
             self?.sendInput(text)
         }
-        surface.onProtocolResponse = { [weak self] text in
-            self?.sendProtocolResponse(text)
+        surface.onBlockedObserverInput = { [weak self] in
+            self?.noteBlockedObserverInput()
         }
+        surface.onProtocolResponse = nil
         surface.onResizeRequest = { [weak self] newCols, newRows in
             self?.resizeFromSurface(cols: newCols, rows: newRows)
         }
@@ -624,6 +631,7 @@ public final class LiveTerminalSession {
                         isRendering = false
                         surface.suspendRendering()
                         connectionState = .disconnected(error.localizedDescription)
+                        syncSurfaceControlState()
                         statusNote = "Terminal disconnected: \(error.localizedDescription)"
                     }
                 }

@@ -262,7 +262,17 @@ struct TerminalSurfaceProtocolTests {
             return
         }
         #expect(tv.optionAsMetaKey == true)
-        #expect(tv.allowMouseReporting == true)
+        #expect(tv.allowMouseReporting == false)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView?.addSubview(tv)
+        window.makeFirstResponder(tv)
+        surface.isControlling = true
 
         var copiedText: String? = nil
         tv.copyHandler = { copiedText = $0 }
@@ -301,7 +311,7 @@ struct TerminalSurfaceProtocolTests {
 
         capturedInputs.removeAll()
         let optB = makeKeyEvent(characters: "∫", charactersIgnoringModifiers: "b", modifiers: [.option], keyCode: 11)
-        tv.keyDown(with: optB)
+        tv.dispatchUserKeyDown(optB)
         #expect(capturedInputs.joined() == "\u{1B}b")
 
         let cmdT = makeKeyEvent(characters: "t", charactersIgnoringModifiers: "t", modifiers: [.command], keyCode: 17)
@@ -331,7 +341,7 @@ struct TerminalSurfaceProtocolTests {
         #expect(!surface.plainText().contains("ignored-while-detached"))
     }
 
-    @Test("SwiftTerm output-generated query replies are never treated as user input and never take control")
+    @Test("SwiftTerm output-generated query replies are never sent to the PTY and never take control")
     func outputGeneratedQueriesNeverBecomeUserInputOrTakeControl() async {
         let surface = SwiftTermSurface(cols: 80, rows: 24)
         var userInputs: [String] = []
@@ -339,26 +349,29 @@ struct TerminalSurfaceProtocolTests {
         surface.onUserInput = { userInputs.append($0) }
         surface.onProtocolResponse = { protocolReplies.append($0) }
 
-        surface.feed(Data("\u{1B}[6n\u{1B}[c".utf8))
-        #expect(userInputs.isEmpty)
-        #expect(protocolReplies.contains(where: { $0.hasPrefix("\u{1B}[") && $0.hasSuffix("R") }))
-        #expect(protocolReplies.contains(where: { $0.hasPrefix("\u{1B}[?") && $0.hasSuffix("c") }))
-
-        protocolReplies.removeAll()
-        if let tv = surface.swiftTermView {
-            surface.feed(Data("\u{1B}[?1004h".utf8))
-            protocolReplies.removeAll()
-            tv.getTerminal().setTerminalFocus(true)
-            tv.getTerminal().setTerminalFocus(false)
-            #expect(userInputs.isEmpty)
-            #expect(protocolReplies.isEmpty)
-
-            let optB = makeKeyEvent(characters: "∫", charactersIgnoringModifiers: "b", modifiers: [.option], keyCode: 11)
-            tv.keyDown(with: optB)
-            #expect(userInputs.joined() == "\u{1B}b")
-        } else {
+        guard let tv = surface.swiftTermView else {
             Issue.record("Expected ToolrollTerminalNSView")
+            return
         }
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView?.addSubview(tv)
+        window.makeFirstResponder(tv)
+        surface.isControlling = true
+
+        surface.feed(Data("\u{1B}[6n\u{1B}[c\u{1B}]10;?\u{07}\u{1B}[?1004h".utf8))
+        tv.getTerminal().setTerminalFocus(true)
+        tv.getTerminal().setTerminalFocus(false)
+        #expect(userInputs.isEmpty)
+        #expect(protocolReplies.isEmpty)
+
+        let optB = makeKeyEvent(characters: "∫", charactersIgnoringModifiers: "b", modifiers: [.option], keyCode: 11)
+        tv.dispatchUserKeyDown(optB)
+        #expect(userInputs.joined() == "\u{1B}b")
 
         let socket = SurfaceTestSocket()
         let req = URLRequest(url: URL(string: "ws://127.0.0.1:4180/term/query-iso/socket")!)
@@ -393,30 +406,97 @@ struct TerminalSurfaceProtocolTests {
 
         session.sendProtocolResponse("y\r")
         session.sendProtocolResponse("approve\n")
+        session.sendProtocolResponse("\u{1B}[1;1R")
+        session.feedBytes(Data("\u{1B}[6n\u{1B}[c\u{1B}]10;?\u{07}".utf8))
+        for _ in 0..<20 { await Task.yield() }
+        #expect(socket.sent.count == 1)
+        #expect(!socket.sent.contains(where: { $0.contains(#""t":"in""#) }))
+        #expect(!socket.sent.contains(where: { $0.contains("take-control") }))
+        #expect(!socket.sent.contains(where: { $0.contains("approve") }))
+    }
 
-        session.feedBytes(Data("\u{1B}[6n".utf8))
-        let afterReply = await socket.waitForSentCount(2)
-        let added = Array(afterReply.dropFirst(afterControl.count))
-        #expect(added.count == 1)
-        #expect(added[0].contains(#""t":"in""#) && added[0].contains("R"))
-        #expect(!afterReply.contains(where: { $0.contains("take-control") }))
-        #expect(!afterReply.contains(where: { $0.contains("approve") }))
+    @Test("Only typed keystrokes in the focused pane while holding control reach the PTY")
+    func onlyFocusedControllingTypedKeystrokesReachPTY() async {
+        let socket = SurfaceTestSocket()
+        let surface = SwiftTermSurface(cols: 80, rows: 24)
+        let session = LiveTerminalSession(surface: surface, socketFactory: { _ in socket })
+        let req = URLRequest(url: URL(string: "ws://127.0.0.1:4180/term/b2-strict/socket")!)
+        session.attach(request: req, terminalId: "b2-strict", taskId: nil, program: "claude", branch: "main")
 
-        let replaySocket = SurfaceTestSocket()
-        let replaySession = LiveTerminalSession(
-            surface: SwiftTermSurface(cols: 80, rows: 24),
-            socketFactory: { _ in replaySocket }
+        guard let tv = surface.swiftTermView else {
+            Issue.record("Expected ToolrollTerminalNSView")
+            return
+        }
+        tv.pasteHandler = { "echo poisoned\r" }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
         )
-        replaySession.attach(request: req, terminalId: "replay-iso", taskId: nil, program: "claude", branch: "main")
-        replaySession.applyControlFrame(text: #"{"t":"control","role":"controller","controller":"alex","viewers":["alex"],"epoch":1}"#)
-        let afterReplayControl = await replaySocket.waitForSentCount(1)
-        #expect(afterReplayControl.count == 1)
-        replaySession.feedBytes(Data("\u{1B}[6n".utf8))
-        replaySession.feedBytes(Data("\u{1B}[c".utf8))
-        let afterSecondFrame = await replaySocket.waitForSentCount(2)
-        let replayAdded = Array(afterSecondFrame.dropFirst(afterReplayControl.count))
-        #expect(replayAdded.count == 1)
-        #expect(replayAdded[0].contains(#""t":"in""#) && replayAdded[0].contains("c"))
-        #expect(!replayAdded.contains(where: { $0.contains("R") }))
+        let otherView = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+        window.contentView?.addSubview(tv)
+        window.contentView?.addSubview(otherView)
+        window.makeFirstResponder(tv)
+
+        let optB = makeKeyEvent(characters: "∫", charactersIgnoringModifiers: "b", modifiers: [.option], keyCode: 11)
+        let pasteEvent = makeKeyEvent(characters: "v", charactersIgnoringModifiers: "v", modifiers: [.command], keyCode: 9)
+
+        session.feedBytes(Data("ready\r\n".utf8))
+        session.feedBytes(Data("\u{1B}[6n\u{1B}[c".utf8))
+        tv.dispatchUserKeyDown(optB)
+        tv.keyDown(with: optB)
+        _ = tv.handleKeyEquivalent(pasteEvent)
+        tv.paste(tv)
+        tv.send(txt: "programmatic-observer\r")
+        session.sendInput("direct-observer\r")
+        for _ in 0..<20 { await Task.yield() }
+
+        #expect(session.role == .observer)
+        #expect(session.takeoverArmed == false)
+        #expect(socket.sent.isEmpty)
+
+        session.applyControlFrame(text: #"{"t":"control","role":"controller","controller":"alex","viewers":["alex"],"epoch":1}"#)
+        let afterControl = await socket.waitForSentCount(1)
+        #expect(afterControl.count == 1)
+        #expect(afterControl[0].contains(#""t":"resize""#))
+
+        window.makeFirstResponder(otherView)
+        session.feedBytes(Data("\u{1B}[6n\u{1B}[c".utf8))
+        tv.dispatchUserKeyDown(optB)
+        tv.keyDown(with: optB)
+        _ = tv.handleKeyEquivalent(pasteEvent)
+        tv.paste(tv)
+        tv.send(txt: "unfocused-send\r")
+        tv.insertText("unfocused-insert\r", replacementRange: NSRange(location: NSNotFound, length: 0))
+        session.sendProtocolResponse("\u{1B}[1;1R")
+        for _ in 0..<20 { await Task.yield() }
+        #expect(socket.sent.count == 1)
+
+        window.makeFirstResponder(tv)
+        session.feedBytes(Data("\u{1B}[6n\u{1B}[c\u{1B}[?1004h".utf8))
+        tv.getTerminal().setTerminalFocus(true)
+        tv.getTerminal().setTerminalFocus(false)
+        tv.keyDown(with: optB)
+        tv.paste(tv)
+        tv.send(txt: "programmatic-focused\r")
+        tv.insertText("programmatic-insert\r", replacementRange: NSRange(location: NSNotFound, length: 0))
+        session.sendProtocolResponse("\u{1B}[1;1R")
+        for _ in 0..<20 { await Task.yield() }
+        #expect(socket.sent.count == 1)
+
+        tv.dispatchUserKeyDown(optB)
+        let afterTyped = await socket.waitForSentCount(3)
+        #expect(afterTyped.count == 3)
+        #expect(afterTyped[1].contains(#""t":"in""#) && afterTyped[1].contains("\\u001b"))
+        #expect(afterTyped[2].contains(#""t":"in""#) && afterTyped[2].contains(#""d":"b""#))
+        #expect(!afterTyped.contains(where: { $0.contains("poisoned") || $0.contains("programmatic") || $0.contains("unfocused") || $0.contains("take-control") }))
+
+        let typedPasteHandled = tv.handleKeyEquivalent(pasteEvent)
+        #expect(typedPasteHandled == true)
+        let afterFocusedPaste = await socket.waitForSentCount(4)
+        #expect(afterFocusedPaste.count == 4)
+        #expect(afterFocusedPaste[3].contains(#""t":"in""#) && afterFocusedPaste[3].contains("echo poisoned"))
     }
 }

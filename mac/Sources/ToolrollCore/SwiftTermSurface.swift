@@ -10,12 +10,23 @@ public final class ToolrollTerminalNSView: TerminalView {
     public private(set) var currentFontSize: CGFloat
     public var copyHandler: ((String) -> Void)?
     public var pasteHandler: (() -> String?)?
-    public var onTerminalProtocolResponse: ((ArraySlice<UInt8>) -> Void)?
+    public var isControllingSession: Bool = false
+    public var onBlockedObserverInput: (() -> Void)?
     private var isFeedingOutput: Bool = false
-    private var isHandlingUserPointerEvent: Bool = false
+    private var isHandlingUserKeyEvent: Bool = false
+    nonisolated(unsafe) private var keyDownMonitor: Any?
 
     public var isCurrentlyFeedingOutput: Bool {
         isFeedingOutput
+    }
+
+    public var isCurrentlyHandlingUserKeyEvent: Bool {
+        isHandlingUserKeyEvent
+    }
+
+    public var isFocusedPane: Bool {
+        guard let win = window else { return false }
+        return win.firstResponder === self && win.attachedSheet == nil
     }
 
     public init(frame: CGRect, fontSize: CGFloat = 12.5, options: TerminalOptions) {
@@ -24,13 +35,82 @@ public final class ToolrollTerminalNSView: TerminalView {
         let initialFont = Self.preferredMonospaceFont(size: clamped)
         super.init(frame: frame, font: initialFont, options: options)
         self.optionAsMetaKey = true
-        self.allowMouseReporting = true
+        self.allowMouseReporting = false
         self.caretViewTracksFocus = true
     }
 
     @available(*, unavailable)
     public required init?(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
+    }
+
+    deinit {
+        if let monitor = keyDownMonitor {
+            keyDownMonitor = nil
+            DispatchQueue.main.async {
+                NSEvent.removeMonitor(monitor)
+            }
+        }
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            installKeyDownMonitorIfNeeded()
+        } else {
+            removeKeyDownMonitor()
+        }
+    }
+
+    public func installKeyDownMonitorIfNeeded() {
+        guard keyDownMonitor == nil else { return }
+        keyDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let consumed = MainActor.assumeIsolated { () -> Bool in
+                guard let self else { return false }
+                return self.interceptLocalKeyDown(event)
+            }
+            return consumed ? nil : event
+        }
+    }
+
+    public func removeKeyDownMonitor() {
+        if let monitor = keyDownMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyDownMonitor = nil
+        }
+    }
+
+    private func interceptLocalKeyDown(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, let win = window, win.isKeyWindow, isFocusedPane else {
+            return false
+        }
+        if let eventWindow = event.window, eventWindow !== win {
+            return false
+        }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags.contains(.command) {
+            return false
+        }
+        guard !isFeedingOutput else {
+            return true
+        }
+        guard isControllingSession else {
+            onBlockedObserverInput?()
+            return true
+        }
+        dispatchUserKeyDown(event)
+        return true
+    }
+
+    public func dispatchUserKeyDown(_ event: NSEvent) {
+        guard event.type == .keyDown, isFocusedPane, !isFeedingOutput else { return }
+        guard isControllingSession else {
+            onBlockedObserverInput?()
+            return
+        }
+        isHandlingUserKeyEvent = true
+        defer { isHandlingUserKeyEvent = false }
+        keyDown(with: event)
     }
 
     public static func preferredMonospaceFont(size: CGFloat) -> NSFont {
@@ -77,6 +157,11 @@ public final class ToolrollTerminalNSView: TerminalView {
     }
 
     public override func paste(_ sender: Any) {
+        guard isFocusedPane, isHandlingUserKeyEvent, !isFeedingOutput else { return }
+        guard isControllingSession else {
+            onBlockedObserverInput?()
+            return
+        }
         if let pasteHandler {
             let text = pasteHandler() ?? ""
             guard !text.isEmpty else { return }
@@ -90,14 +175,29 @@ public final class ToolrollTerminalNSView: TerminalView {
         super.paste(sender)
     }
 
+    public override func insertText(_ string: Any, replacementRange: NSRange) {
+        guard isFocusedPane, isHandlingUserKeyEvent, isControllingSession, !isFeedingOutput else { return }
+        super.insertText(string, replacementRange: replacementRange)
+    }
+
+    public override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)) {
+            return isFocusedPane && isControllingSession
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard window?.firstResponder === self else {
+        guard isFocusedPane else {
             return false
         }
         return handleKeyEquivalent(event)
     }
 
     public func handleKeyEquivalent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, isFocusedPane, !isFeedingOutput else {
+            return false
+        }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard flags.contains(.command) else {
             return false
@@ -114,6 +214,12 @@ public final class ToolrollTerminalNSView: TerminalView {
             return false
         }
         if onlyCommand && key == "v" {
+            guard isControllingSession else {
+                onBlockedObserverInput?()
+                return true
+            }
+            isHandlingUserKeyEvent = true
+            defer { isHandlingUserKeyEvent = false }
             paste(self)
             return true
         }
@@ -136,14 +242,32 @@ public final class ToolrollTerminalNSView: TerminalView {
             return true
         }
         if onlyCommand && event.keyCode == 51 {
+            guard isControllingSession else {
+                onBlockedObserverInput?()
+                return true
+            }
+            isHandlingUserKeyEvent = true
+            defer { isHandlingUserKeyEvent = false }
             send([0x15])
             return true
         }
         if onlyCommand && event.keyCode == 123 {
+            guard isControllingSession else {
+                onBlockedObserverInput?()
+                return true
+            }
+            isHandlingUserKeyEvent = true
+            defer { isHandlingUserKeyEvent = false }
             send([0x01])
             return true
         }
         if onlyCommand && event.keyCode == 124 {
+            guard isControllingSession else {
+                onBlockedObserverInput?()
+                return true
+            }
+            isHandlingUserKeyEvent = true
+            defer { isHandlingUserKeyEvent = false }
             send([0x05])
             return true
         }
@@ -157,29 +281,6 @@ public final class ToolrollTerminalNSView: TerminalView {
     }
 
     public override func send(source: Terminal, data: ArraySlice<UInt8>) {
-        guard !data.isEmpty else { return }
-        let isScrollWheelEvent = NSApp?.currentEvent?.type == .scrollWheel
-        guard isFeedingOutput || isHandlingUserPointerEvent || isScrollWheelEvent else { return }
-        guard SwiftTermSurface.isValidProtocolReply(data) else { return }
-        onTerminalProtocolResponse?(data)
-    }
-
-    public override func mouseDown(with event: NSEvent) {
-        isHandlingUserPointerEvent = true
-        defer { isHandlingUserPointerEvent = false }
-        super.mouseDown(with: event)
-    }
-
-    public override func mouseUp(with event: NSEvent) {
-        isHandlingUserPointerEvent = true
-        defer { isHandlingUserPointerEvent = false }
-        super.mouseUp(with: event)
-    }
-
-    public override func mouseDragged(with event: NSEvent) {
-        isHandlingUserPointerEvent = true
-        defer { isHandlingUserPointerEvent = false }
-        super.mouseDragged(with: event)
     }
 
     private static func nsColor(_ rgb: TerminalSurfaceRGB) -> NSColor {
@@ -200,7 +301,13 @@ public final class SwiftTermSurface: NSObject, TerminalSurfaceProtocol {
     private var isSuspended: Bool = false
     private var isApplyingProgrammaticResize: Bool = false
 
+    public var isControlling: Bool = false {
+        didSet {
+            terminalView?.isControllingSession = isControlling
+        }
+    }
     public var onUserInput: ((String) -> Void)?
+    public var onBlockedObserverInput: (() -> Void)?
     public var onProtocolResponse: ((String) -> Void)?
     public var onResizeRequest: ((Int, Int) -> Void)?
 
@@ -314,8 +421,10 @@ public final class SwiftTermSurface: NSObject, TerminalSurfaceProtocol {
     public func suspendRendering() {
         isSuspended = true
         if let tv = terminalView {
+            tv.removeKeyDownMonitor()
             tv.terminalDelegate = nil
-            tv.onTerminalProtocolResponse = nil
+            tv.isControllingSession = false
+            tv.onBlockedObserverInput = nil
             tv.removeFromSuperview()
             terminalView = nil
         }
@@ -411,12 +520,10 @@ public final class SwiftTermSurface: NSObject, TerminalSurfaceProtocol {
             options: options
         )
         tv.terminalDelegate = self
-        tv.onTerminalProtocolResponse = { [weak self] data in
-            guard let self, !self.isSuspended, !data.isEmpty, Self.isValidProtocolReply(data) else { return }
-            let text = String(decoding: data, as: UTF8.self)
-            if !text.isEmpty {
-                self.onProtocolResponse?(text)
-            }
+        tv.isControllingSession = isControlling
+        tv.onBlockedObserverInput = { [weak self] in
+            guard let self, !self.isSuspended else { return }
+            self.onBlockedObserverInput?()
         }
         tv.applySurfaceTheme(activeTheme)
         terminalView = tv
@@ -519,10 +626,14 @@ extension SwiftTermSurface: TerminalViewDelegate {
 
     nonisolated public func send(source: TerminalView, data: ArraySlice<UInt8>) {
         MainActor.assumeIsolated {
-            guard !isSuspended, !data.isEmpty else { return }
-            if let tv = source as? ToolrollTerminalNSView, tv.isCurrentlyFeedingOutput {
-                return
-            }
+            guard !isSuspended,
+                  !data.isEmpty,
+                  isControlling,
+                  let tv = source as? ToolrollTerminalNSView,
+                  !tv.isCurrentlyFeedingOutput,
+                  tv.isFocusedPane,
+                  tv.isCurrentlyHandlingUserKeyEvent
+            else { return }
             let text = String(decoding: data, as: UTF8.self)
             if !text.isEmpty {
                 onUserInput?(text)

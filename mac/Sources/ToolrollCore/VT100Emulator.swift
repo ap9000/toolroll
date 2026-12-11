@@ -169,7 +169,9 @@ public protocol TerminalSurfaceProtocol {
     var isAlternateScreen: Bool { get }
     var rendersDirectly: Bool { get }
     var hostView: NSView? { get }
+    var isControlling: Bool { get set }
     var onUserInput: ((String) -> Void)? { get set }
+    var onBlockedObserverInput: (() -> Void)? { get set }
     var onProtocolResponse: ((String) -> Void)? { get set }
     var onResizeRequest: ((Int, Int) -> Void)? { get set }
     mutating func feed(_ data: Data)
@@ -186,7 +188,15 @@ public extension TerminalSurfaceProtocol {
     var isAlternateScreen: Bool { false }
     var rendersDirectly: Bool { false }
     var hostView: NSView? { nil }
+    var isControlling: Bool {
+        get { false }
+        set {}
+    }
     var onUserInput: ((String) -> Void)? {
+        get { nil }
+        set {}
+    }
+    var onBlockedObserverInput: (() -> Void)? {
         get { nil }
         set {}
     }
