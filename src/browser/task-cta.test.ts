@@ -553,3 +553,23 @@ test("decision card: Plan it differently sends the digest of the draft it showed
   expect(postsOf(calls).map(one => [...new URLSearchParams(one.body)])).toEqual([[["csrf", "csrf"], ["note", "Split it."], ["digest", D1]]]);
   expect([...card().querySelectorAll<HTMLButtonElement>("button")].map(one => one.textContent)).toEqual(["Reload"]);
 });
+
+test("decision card: Plan details starts closed for a routine plan, and open when the plan amends the contract", () => {
+  show(decideView(), "routine");
+  expect(card().querySelector<HTMLDetailsElement>("[data-decide-details] details")?.open).toBe(false);
+  const view = decideView();
+  const baseSheet = sheetOf("Amended goal", D1);
+  const amendedApprove = {
+    ...view.decide!.approve,
+    sheet: {
+      ...baseSheet,
+      before: {
+        ...baseSheet.before,
+        amendment: { heading: "The plan makes 1 change from your notes", lines: [{ prefix: "Adds a check:", mono: "multiply" }], why: "Asked for multiply." },
+      },
+    },
+  };
+  show({ ...view, approve: amendedApprove, decide: { ...view.decide!, approve: amendedApprove } }, "amended");
+  expect(card().querySelector<HTMLDetailsElement>("[data-decide-details] details")?.open).toBe(true);
+  expect(card().querySelector("#contract-amendment")?.textContent).toContain("The plan makes 1 change from your notes");
+});

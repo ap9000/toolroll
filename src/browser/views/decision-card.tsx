@@ -136,6 +136,8 @@ export function DecisionCard({
   const [replanStale, setReplanStale] = useState(false);
   const [busyAct, setBusyAct] = useState<"replan" | "decline" | null>(null);
   const [confirmingDecline, setConfirmingDecline] = useState(false);
+  // Keep contract amendments visible before consent; routine plans fold Plan details on demand.
+  const [detailsOpen, setDetailsOpen] = useState(() => approve.sheet?.before.amendment != null);
 
   const { formRef, csrf, answered, changed, rememberedNow, facts, terms, taskPage, approveNow } = controller;
   // Once this plan is answered, the next one waiting on this person is where the card goes: the deck advances in place.
@@ -254,7 +256,7 @@ export function DecisionCard({
 
       {approve.sheet != null && (
         <div className="so-decide-details" data-decide-details="">
-          <KDisclose summary="Plan details">
+          <KDisclose summary="Plan details" open={detailsOpen} onToggle={setDetailsOpen}>
             <div className="so-decide-details-body">
               {detailsMeta !== null && <p className="k-note k-mono so-decide-meta" data-decide-plan-meta="">{detailsMeta}</p>}
               <PlanSheet sheet={approve.sheet} className="so-task-plan" />
