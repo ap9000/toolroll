@@ -2197,6 +2197,9 @@ public actor ToolrollClient {
 
             var takeOverRefusal: String?
             if !taskId.isEmpty, let runId {
+                if let sessions = state?.sessions {
+                    try TerminalSessionStore.validateTerminalCap(summaries: sessions)
+                }
                 do {
                     let started = try await postLocalTermStart(
                         csrf: s.csrf,
@@ -2208,6 +2211,8 @@ public actor ToolrollClient {
                     )
                     let branch = (try? await fetchTerminals().sessions.first(where: { $0.id == started })?.branch) ?? "tr/\(taskId)"
                     return StartRemoteTerminalResponse(ok: true, id: started, branch: branch, program: program, reused: false, scratch: false)
+                } catch let err as TerminalSessionStoreError {
+                    throw err
                 } catch let err as ToolrollClientError {
                     switch err {
                     case .passwordRequired, .passwordNotSet, .fullSignInNeeded, .unauthenticated:
@@ -2239,6 +2244,9 @@ public actor ToolrollClient {
 
             guard let repo = resolvedRepo else {
                 throw ToolrollClientError.refused("No project repository is registered with the local Toolroll engine yet.")
+            }
+            if let sessions = state?.sessions {
+                try TerminalSessionStore.validateTerminalCap(summaries: sessions)
             }
             let startedId = try await postLocalTermStart(
                 csrf: s.csrf,

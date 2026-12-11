@@ -84,8 +84,8 @@ public struct ThreadTerminalLiveState: Sendable, Equatable {
 @MainActor
 @Observable
 public final class TerminalSessionStore {
-    public static let defaultMaxLiveTerminals = 8
-    public static let defaultMaxKeptTerminals = 16
+    public nonisolated static let defaultMaxLiveTerminals = 8
+    public nonisolated static let defaultMaxKeptTerminals = 16
 
     public let maxLiveTerminals: Int
     public let maxKeptTerminals: Int
@@ -167,6 +167,20 @@ public final class TerminalSessionStore {
         sessions.values.contains { $0.isAttached && $0.isControlling }
     }
 
+    public nonisolated static func validateTerminalCap(
+        summaries: [TerminalSummary],
+        maxLive: Int = defaultMaxLiveTerminals,
+        maxKept: Int = defaultMaxKeptTerminals
+    ) throws {
+        let liveCount = summaries.filter { $0.endedAt == nil }.count
+        if liveCount >= maxLive {
+            throw TerminalSessionStoreError.liveLimitReached(limit: maxLive)
+        }
+        if summaries.count >= maxKept {
+            throw TerminalSessionStoreError.keptLimitReached(limit: maxKept)
+        }
+    }
+
     public func validateCanStartNewTerminal() throws {
         if liveTerminalCount >= maxLiveTerminals {
             throw TerminalSessionStoreError.liveLimitReached(limit: maxLiveTerminals)
@@ -174,6 +188,59 @@ public final class TerminalSessionStore {
         if keptTerminalCount >= maxKeptTerminals {
             throw TerminalSessionStoreError.keptLimitReached(limit: maxKeptTerminals)
         }
+    }
+
+    public func hasReusableLiveTerminal(
+        taskId: String?,
+        runId: Int?,
+        project: String?,
+        program: String,
+        reuseExisting: Bool
+    ) -> Bool {
+        guard reuseExisting else { return false }
+        let normalizedTask = taskId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !normalizedTask.isEmpty {
+            if summaries.contains(where: {
+                $0.endedAt == nil && $0.program == program && $0.task == normalizedTask
+                    && (runId == nil || $0.run == nil || $0.run == runId)
+            }) {
+                return true
+            }
+            if sessions.values.contains(where: {
+                $0.isLive && $0.program == program && $0.taskId == normalizedTask
+            }) {
+                return true
+            }
+            if runId != nil {
+                return false
+            }
+        }
+        guard let project, !project.isEmpty else { return false }
+        let projectLower = project.lowercased()
+        let projectBase = URL(fileURLWithPath: project).lastPathComponent.lowercased()
+        return summaries.contains(where: {
+            $0.endedAt == nil && $0.program == program && $0.task == nil
+                && ($0.project.lowercased() == projectLower || $0.project.lowercased() == projectBase)
+        })
+    }
+
+    public func validateCanStartOrReuseTerminal(
+        taskId: String?,
+        runId: Int?,
+        project: String?,
+        program: String,
+        reuseExisting: Bool
+    ) throws {
+        if hasReusableLiveTerminal(
+            taskId: taskId,
+            runId: runId,
+            project: project,
+            program: program,
+            reuseExisting: reuseExisting
+        ) {
+            return
+        }
+        try validateCanStartNewTerminal()
     }
 
     public func session(for terminalId: String) -> LiveTerminalSession? {

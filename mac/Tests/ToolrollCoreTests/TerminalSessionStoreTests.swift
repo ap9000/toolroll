@@ -933,4 +933,141 @@ struct TerminalSessionStoreTests {
         #expect(!signInBody.contains("if client == nil, let pending = pendingLocalConsole"))
         #expect(signInBody.contains("if let pending = pendingLocalConsole"))
     }
+
+    @Test("Client-side 8-live and 16-kept cap preflight blocks /term/start while still allowing reuse")
+    func clientSideCapPreflightBlocksTermStartBeforePost() async throws {
+        let eightLiveSessions = (1...8).map { idx -> String in
+            let taskField = idx == 1 ? #""task":"t-existing","run":1"# : #""task":null,"run":null"#
+            return #"{"id":"live-\#(idx)","repo":"/tmp/demo","project":"demo","program":"shell","branch":"b-\#(idx)","startedAt":"2026-12-10T20:00:00Z","endedAt":null,"exit":null,"cleanup":null,\#(taskField)}"#
+        }.joined(separator: ",")
+        let liveStateBody = #"{"available":true,"problem":null,"programs":["claude","codex","shell"],"projects":[{"path":"/tmp/demo","name":"demo"}],"sessions":[\#(eightLiveSessions)]}"#
+
+        let liveServer = StubServer { req, _ in
+            if req.path == "/term/state" {
+                return .json(200, liveStateBody)
+            }
+            if req.path == "/term/start" {
+                return .json(200, #"{"ok":true,"id":"should-never-start"}"#)
+            }
+            return .json(404, #"{"error":"not found"}"#)
+        }
+        let livePort = StubRegistry.register(liveServer)
+        let liveClient = ToolrollClient(localSession: .stub(port: livePort), session: StubURLProtocol.session())
+
+        await #expect(throws: TerminalSessionStoreError.liveLimitReached(limit: 8)) {
+            _ = try await liveClient.startOrReuseTerminal(
+                taskId: "t-new",
+                project: "/tmp/demo",
+                runId: 2,
+                program: "shell",
+                password: "pw"
+            )
+        }
+        await #expect(throws: TerminalSessionStoreError.liveLimitReached(limit: 8)) {
+            _ = try await liveClient.startNewTerminal(
+                project: "/tmp/demo",
+                program: "claude",
+                password: "pw"
+            )
+        }
+        let reused = try await liveClient.startOrReuseTerminal(
+            taskId: "t-existing",
+            project: "/tmp/demo",
+            runId: 1,
+            program: "shell",
+            password: "pw"
+        )
+        #expect(reused.id == "live-1")
+        #expect(reused.reused == true)
+        #expect(liveServer.requests.filter { $0.path == "/term/start" }.isEmpty)
+
+        let sixteenEndedSessions = (1...16).map { idx -> String in
+            #"{"id":"ended-\#(idx)","repo":"/tmp/demo","project":"demo","program":"shell","branch":"b-\#(idx)","startedAt":"2026-12-10T20:00:00Z","endedAt":"2026-12-10T20:10:00Z","exit":{"code":0,"signal":null},"cleanup":"clean","task":null,"run":null}"#
+        }.joined(separator: ",")
+        let keptStateBody = #"{"available":true,"problem":null,"programs":["claude","codex","shell"],"projects":[{"path":"/tmp/demo","name":"demo"}],"sessions":[\#(sixteenEndedSessions)]}"#
+
+        let keptServer = StubServer { req, _ in
+            if req.path == "/term/state" {
+                return .json(200, keptStateBody)
+            }
+            if req.path == "/term/start" {
+                return .json(200, #"{"ok":true,"id":"should-never-start"}"#)
+            }
+            return .json(404, #"{"error":"not found"}"#)
+        }
+        let keptPort = StubRegistry.register(keptServer)
+        let keptClient = ToolrollClient(localSession: .stub(port: keptPort), session: StubURLProtocol.session())
+
+        await #expect(throws: TerminalSessionStoreError.keptLimitReached(limit: 16)) {
+            _ = try await keptClient.startOrReuseTerminal(
+                taskId: "t-new",
+                project: "/tmp/demo",
+                runId: 1,
+                program: "shell",
+                password: "pw"
+            )
+        }
+        #expect(keptServer.requests.filter { $0.path == "/term/start" }.isEmpty)
+
+        let store = TerminalSessionStore(socketFactory: SocketRecorder().makeFactory())
+        store.syncSummaries((1...8).map { idx in
+            makeSummary(
+                id: "store-live-\(idx)",
+                program: "shell",
+                project: "demo",
+                branch: "b-\(idx)",
+                task: idx == 1 ? "t-existing" : nil
+            )
+        })
+        #expect(throws: TerminalSessionStoreError.liveLimitReached(limit: 8)) {
+            try store.validateCanStartOrReuseTerminal(
+                taskId: "t-new",
+                runId: 2,
+                project: "demo",
+                program: "shell",
+                reuseExisting: true
+            )
+        }
+        #expect(throws: TerminalSessionStoreError.liveLimitReached(limit: 8)) {
+            try store.validateCanStartOrReuseTerminal(
+                taskId: nil,
+                runId: nil,
+                project: "demo",
+                program: "shell",
+                reuseExisting: false
+            )
+        }
+        try store.validateCanStartOrReuseTerminal(
+            taskId: "t-existing",
+            runId: 1,
+            project: "demo",
+            program: "shell",
+            reuseExisting: true
+        )
+
+        let macRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let storeSource = try String(
+            contentsOf: macRoot.appendingPathComponent("Sources/ToolrollApp/WorkbenchStore.swift"),
+            encoding: .utf8
+        )
+        for signature in [
+            "public func attachOrStartTerminal(",
+            "public func startProjectTerminal(",
+            "public func submitPendingTerminalStart(",
+        ] {
+            guard let start = storeSource.range(of: signature) else {
+                Issue.record("Missing \(signature) in WorkbenchStore.swift")
+                continue
+            }
+            let tail = storeSource[start.upperBound...]
+            let nextFunc = tail.range(of: "\n    public func ")?.lowerBound
+                ?? tail.range(of: "\n    private func ")?.lowerBound
+                ?? tail.endIndex
+            let body = String(tail[..<nextFunc])
+            #expect(body.contains("validateCanStartOrReuseTerminal("), "\(signature) must preflight cap before starting")
+        }
+    }
 }

@@ -4607,6 +4607,13 @@ public final class WorkbenchStore {
         }
 
         do {
+            try terminalStore.validateCanStartOrReuseTerminal(
+                taskId: taskId,
+                runId: targetRun,
+                project: targetProjectName,
+                program: program,
+                reuseExisting: true
+            )
             let outcome = try await terminalStore.startAndAttach(
                 client: boundClient,
                 expectedGeneration: generation,
@@ -4728,9 +4735,13 @@ public final class WorkbenchStore {
         let generation = terminalStore.sessionGeneration
         let bound = connectionBinding
         do {
-            if !reuseExisting {
-                try terminalStore.validateCanStartNewTerminal()
-            }
+            try terminalStore.validateCanStartOrReuseTerminal(
+                taskId: nil,
+                runId: nil,
+                project: projectLabel,
+                program: program,
+                reuseExisting: reuseExisting
+            )
             let outcome = try await terminalStore.startAndAttach(
                 client: boundClient,
                 expectedGeneration: generation,
@@ -4822,9 +4833,14 @@ public final class WorkbenchStore {
         let resolvedPath = pending.project.flatMap { resolvedProjectPath(for: $0) } ?? pending.project
         let projectLabel = pending.project.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "workspace"
         do {
-            if pending.taskId == nil && !pending.reuseExisting {
-                try terminalStore.validateCanStartNewTerminal()
-            }
+            let canReuse = pending.reuseExisting || !(pending.taskId?.isEmpty ?? true)
+            try terminalStore.validateCanStartOrReuseTerminal(
+                taskId: pending.taskId,
+                runId: pending.runId,
+                project: projectLabel,
+                program: pending.program,
+                reuseExisting: canReuse
+            )
             let outcome = try await terminalStore.startAndAttach(
                 client: boundClient,
                 expectedGeneration: generation,
