@@ -447,19 +447,58 @@ pub fn eval_task_local_state(
         return Ok(Some(blocked(code, next_hold_expiry)));
     }
 
-    // Unfinished dependency?
-    let has_blocker: bool = conn
-        .query_row(
-            "SELECT EXISTS(
-                SELECT 1 FROM task_edge te
-                JOIN task blocker ON blocker.id = te.blocker
-                WHERE te.blocked = ?1 AND blocker.state <> 'done'
-             )",
-            [&task_id],
-            |r| r.get::<_, i64>(0),
-        )
-        .map(|v| v != 0)
-        .map_err(|e| format!("eval edges {task_ref}: {e}"))?;
+    // Unfinished dependency? Mirrors TS `unmetEdgeSql` (v216): ordinary edges clear when
+    // `blocker.state = 'done'`; `until_landed = 1` edges clear only once a trusted
+    // `landed_cleanup` row exists for the blocker or a revision descending from it.
+    let has_blocker: bool = match conn.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM task_edge te
+            JOIN task blocker ON blocker.id = te.blocker
+            WHERE te.blocked = ?1
+              AND (
+                (te.until_landed = 0 AND blocker.state <> 'done')
+                OR (te.until_landed = 1 AND NOT EXISTS (
+                    WITH RECURSIVE until_landed_ver(ref_id, id, repo) AS (
+                        SELECT ul_tr0.id, ul_tr0.external_id, ul_tr0.repo
+                        FROM task_ref ul_tr0
+                        WHERE ul_tr0.backend = 'built-in' AND ul_tr0.external_id = blocker.id
+                        UNION
+                        SELECT ul_tr.id, ul_tr.external_id, ul_tr.repo
+                        FROM task_ref ul_tr
+                        JOIN until_landed_ver ul_v
+                          ON ul_tr.backend = 'built-in'
+                         AND ul_tr.revision_of = ul_v.id
+                         AND ul_tr.repo IS ul_v.repo
+                    )
+                    SELECT 1
+                    FROM until_landed_ver ul_v
+                    JOIN run ul_r ON ul_r.task_ref = ul_v.ref_id
+                    JOIN landed_cleanup ul_lc ON ul_lc.run_id = ul_r.id AND ul_lc.trusted = 1
+                ))
+              )
+         )",
+        [&task_id],
+        |r| r.get::<_, i64>(0),
+    ) {
+        Ok(v) => v != 0,
+        Err(err)
+            if err.to_string().contains("no such column")
+                || err.to_string().contains("no such table") =>
+        {
+            conn.query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM task_edge te
+                    JOIN task blocker ON blocker.id = te.blocker
+                    WHERE te.blocked = ?1 AND blocker.state <> 'done'
+                 )",
+                [&task_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|v| v != 0)
+            .map_err(|e| format!("eval edges {task_ref}: {e}"))?
+        }
+        Err(e) => return Err(format!("eval edges {task_ref}: {e}")),
+    };
     if has_blocker {
         return Ok(Some(blocked("waiting-dependency", None)));
     }
@@ -1119,14 +1158,39 @@ pub async fn drain_engine_dirty(
         .read(Duration::from_secs(5), false, move |conn| {
             let mut refs = direct_refs;
             for blocker_id in &blocker_ids {
-                if let Ok(mut st) = conn.prepare("SELECT blocked FROM task_edge WHERE blocker = ?1")
-                {
-                    if let Ok(iter) = st.query_map([blocker_id], |r| r.get::<_, String>(0)) {
-                        for blocked in iter.flatten() {
-                            task_ids.insert(blocked);
+                // Walk revision_of upward so a trusted landing on a descending revision invalidates
+                // tasks waiting on an earlier version in the same family via `until_landed = 1`.
+                let prepared = conn.prepare(
+                    "WITH RECURSIVE anc(id, repo, rev_of, depth) AS (
+                         SELECT tr0.external_id, tr0.repo, tr0.revision_of, 0
+                         FROM task_ref tr0
+                         WHERE tr0.backend = 'built-in' AND tr0.external_id = ?1
+                         UNION
+                         SELECT tr.external_id, tr.repo, tr.revision_of, anc.depth + 1
+                         FROM task_ref tr
+                         JOIN anc
+                           ON tr.backend = 'built-in'
+                          AND tr.external_id = anc.rev_of
+                          AND tr.repo IS anc.repo
+                         WHERE anc.depth < 64
+                     )
+                     SELECT DISTINCT te.blocked FROM task_edge te
+                     WHERE te.blocker = ?1 OR te.blocker IN (SELECT id FROM anc)",
+                );
+                let mut stmt = match prepared {
+                    Ok(st) => st,
+                    Err(_) => {
+                        match conn.prepare("SELECT blocked FROM task_edge WHERE blocker = ?1") {
+                            Ok(st) => st,
+                            Err(_) => continue,
                         }
                     }
-                }
+                };
+                if let Ok(iter) = stmt.query_map([blocker_id], |r| r.get::<_, String>(0)) {
+                    for blocked in iter.flatten() {
+                        task_ids.insert(blocked);
+                    }
+                };
             }
             let mut deleted_task_ids = Vec::new();
             for tid in &task_ids {
@@ -1386,12 +1450,13 @@ mod tests {
     fn seed_minimal_schema(conn: &Connection) {
         conn.execute_batch(
             "CREATE TABLE task (id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0);
-             CREATE TABLE task_ref (id INTEGER PRIMARY KEY AUTOINCREMENT, backend TEXT NOT NULL, external_id TEXT NOT NULL, repo TEXT, assigned_runner TEXT, plan TEXT, deliverable TEXT);
+             CREATE TABLE task_ref (id INTEGER PRIMARY KEY AUTOINCREMENT, backend TEXT NOT NULL, external_id TEXT NOT NULL, repo TEXT, assigned_runner TEXT, plan TEXT, deliverable TEXT, revision_of TEXT);
              CREATE TABLE task_scope (task_id TEXT PRIMARY KEY, digest TEXT NOT NULL, approved_at TEXT, approved_digest TEXT, approved_route_json TEXT, proposed_route_json TEXT, approved_profile_json TEXT, approved_chain_json TEXT);
              CREATE TABLE task_archive (task_ref INTEGER PRIMARY KEY);
              CREATE TABLE hold (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, owner_kind TEXT NOT NULL, owner_id TEXT NOT NULL, reason TEXT NOT NULL, until TEXT, held_at TEXT NOT NULL);
              CREATE TABLE claim (lease_id TEXT PRIMARY KEY, task_ref INTEGER NOT NULL, lease_generation INTEGER NOT NULL, runner TEXT NOT NULL, acquired_at TEXT NOT NULL, expires_at TEXT NOT NULL, heartbeat_at TEXT NOT NULL, released_at TEXT);
-             CREATE TABLE task_edge (blocked TEXT NOT NULL, blocker TEXT NOT NULL, PRIMARY KEY (blocked, blocker));
+             CREATE TABLE task_edge (blocked TEXT NOT NULL, blocker TEXT NOT NULL, until_landed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (blocked, blocker));
+             CREATE TABLE landed_cleanup (id INTEGER PRIMARY KEY, repo TEXT NOT NULL, task_id TEXT, run_id INTEGER, receipt TEXT, head TEXT NOT NULL, how TEXT NOT NULL, reason TEXT NOT NULL, completed INTEGER NOT NULL DEFAULT 0, actor TEXT NOT NULL, created_at TEXT NOT NULL, finished_at TEXT, trusted INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE external_mirror (local_task_id TEXT PRIMARY KEY, remote_state TEXT NOT NULL, dispatch_ok INTEGER NOT NULL);
              CREATE TABLE fallback_walk (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, scope_digest TEXT NOT NULL, chain_digest TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0, tail_run INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open');
              CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, outcome TEXT);
@@ -1826,6 +1891,90 @@ mod tests {
             "concurrent overflow unarchive must be picked up by second rebuild pass"
         );
         assert_eq!(remaining_overflow, 0);
+
+        db.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn until_landed_edge_waits_for_trusted_landing_and_invalidates_on_trust_promotion() {
+        let dir = std::env::temp_dir().join(format!("tr-until-landed-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("orders.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch("PRAGMA journal_mode = WAL;").unwrap();
+            seed_minimal_schema(&conn);
+            conn.execute_batch(
+                "CREATE TRIGGER engine_dirty_landed_cleanup_upd AFTER UPDATE OF trusted, run_id ON landed_cleanup
+                 WHEN OLD.trusted IS NOT NEW.trusted OR OLD.run_id IS NOT NEW.run_id BEGIN
+                   INSERT INTO engine_dirty(kind, key_id, created_at)
+                     SELECT 'blocker_task', tr.external_id, '2026-12-07T00:02:00.000Z'
+                     FROM run r JOIN task_ref tr ON tr.id = r.task_ref
+                     WHERE r.id = NEW.run_id AND tr.backend = 'built-in';
+                 END;
+                 INSERT INTO task VALUES ('p-1', 'Parent v1', 'done', '2026-12-07T00:00:00.000Z', '2026-12-07T00:00:00.000Z', 0);
+                 INSERT INTO task_ref (id, backend, external_id, repo) VALUES (1, 'built-in', 'p-1', '/repo');
+                 INSERT INTO task VALUES ('p-2', 'Parent v2', 'done', '2026-12-07T00:00:01.000Z', '2026-12-07T00:00:01.000Z', 0);
+                 INSERT INTO task_ref (id, backend, external_id, repo, revision_of) VALUES (2, 'built-in', 'p-2', '/repo', 'p-1');
+                 INSERT INTO run (id, task_ref, outcome) VALUES (10, 2, 'built');
+                 INSERT INTO landed_cleanup (id, repo, task_id, run_id, head, how, reason, completed, actor, created_at, trusted)
+                   VALUES (1, '/repo', 'p-1', 10, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'in-main', 'local main', 0, 'landed', '2026-12-07T00:00:02.000Z', 0);
+                 INSERT INTO task VALUES ('c-1', 'Child', 'queued', '2026-12-07T00:00:03.000Z', '2026-12-07T00:00:03.000Z', 0);
+                 INSERT INTO task_ref (id, backend, external_id, repo) VALUES (3, 'built-in', 'c-1', '/repo');
+                 INSERT INTO task_scope (task_id, digest, approved_at, approved_digest) VALUES ('c-1', 'd1', '2026-12-07T00:00:03.000Z', 'd1');
+                 INSERT INTO task_edge (blocked, blocker, until_landed) VALUES ('c-1', 'p-1', 1);",
+            )
+            .unwrap();
+        }
+
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = EngineDb::open(&db_path, 2, metrics, false).unwrap();
+        let admission = AtomicBool::new(false);
+        rebuild_dispatch_projection(&db, &dir, &admission)
+            .await
+            .expect("initial rebuild");
+
+        let read_child = || {
+            let db_ref = db.clone();
+            async move {
+                db_ref
+                    .read(Duration::from_secs(2), false, |conn| {
+                        conn.query_row(
+                            "SELECT state, blocker_code FROM task_dispatch_state WHERE task_ref = 3",
+                            [],
+                            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+                        )
+                        .map_err(|e| e.to_string())
+                    })
+                    .await
+                    .expect("read child state")
+            }
+        };
+
+        // Parent is 'done' with only an untrusted cleanup: child MUST remain blocked on waiting-dependency.
+        assert_eq!(
+            read_child().await,
+            (
+                "blocked".to_string(),
+                Some("waiting-dependency".to_string())
+            ),
+            "done parent with trusted = 0 must not unblock until_landed waiter"
+        );
+
+        // Promote trusted = 1 on descending revision p-2: dirty trigger + ancestor walk must flip c-1 to ready.
+        {
+            let ext = Connection::open(&db_path).unwrap();
+            ext.execute("UPDATE landed_cleanup SET trusted = 1 WHERE id = 1", [])
+                .unwrap();
+        }
+        let drained = drain_engine_dirty(&db, &dir).await.expect("drain dirty");
+        assert!(drained.processed_dirty >= 1);
+        assert_eq!(
+            read_child().await,
+            ("ready".to_string(), None),
+            "trusted landing on descending revision must unblock until_landed waiter"
+        );
 
         db.shutdown();
         let _ = std::fs::remove_dir_all(&dir);

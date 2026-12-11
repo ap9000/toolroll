@@ -8,6 +8,7 @@
  */
 
 import { STORAGE_HOLD_PREFIX } from "./needs-you.js";
+import { followUpParentBlocker, PARENT_WAIT_OWNER, parentOfWaitReason, parentWaitWords } from "./follow-up-parent.js";
 import { LAUNCH_HOLD_PREFIX, launchHoldSentence } from "./launch-failures.js";
 import { authorityStandsSql } from "./approval-authority.js";
 import { leadPlanSealStillStands } from "./lead-plan-approval.js";
@@ -15,7 +16,7 @@ import { isAlive, type Runner } from "./runner.js";
 import { updateAdmissionPaused, UPDATE_PAUSED } from "./update-gate.js";
 import { approvalOf, type ExecutionProfile } from "./scope.js";
 import { plannerSourceProblemOf } from "./planner-source.js";
-import { authPauseOf, authWaitOf, messageCommand, providerName, signInReason, type AuthPause } from "./provider-auth.js";
+import { authPauseOf, authWaitOf, messageCommand, signInReason, type AuthPause } from "./provider-auth.js";
 import { signInCommandFor } from "./first-run.js";
 import { LOGIN_PROBE, PATH_PROBE } from "./phase-routing.js";
 import { REVIEW_TOKENS, resultStatusOf, reviewFactsOf } from "./workspace-projection.js";
@@ -25,17 +26,21 @@ import { buildReviewOf } from "./review-switch.js";
 import { vanishedStopOf, vanishedStopSentence } from "./vanished-retry.js";
 import { routeChangeOf } from "./route-change.js";
 import { wasInterrupted } from "./run-ending.js";
-import { BUILT_IN, PLANNER_INCIDENT_KINDS, refArchived, parseCapabilityKey, type ChatSnapshot, type ReviewRequestOrigin, type ReviewRetryState, type Store, type TaskState } from "./store.js";
+import { BUILT_IN, PLANNER_INCIDENT_KINDS, refArchived, parseCapabilityKey, unmetEdgeSql, type ChatSnapshot, type ReviewRequestOrigin, type ReviewRetryState, type Store, type TaskState } from "./store.js";
 import { shortWhen, viewerZone } from "./when.js";
 import { quietHolds, RELEASE_CHECK_WAIT_DETAIL, runningReleaseCheck } from "./release-quiet.js";
 import { notInstalledWords } from "./agent-detect.js";
+import { ACP_AGENTS, isAcpProvider } from "./acp-agents.js";
 import { INSTALLATION_SCOPE, reviewAgentName } from "./agentconfig.js";
+import { outOfQuota, peekDispatchEntryOf, QUOTA_HOLD_PREFIX, QUOTA_STALL_DETAIL, quotaStallWords, sealedBaseAuthModeOf } from "./fallback.js";
+import { readAuthModeStrict, type AuthMode } from "./keys.js";
 
 export type TaskReadinessBlocker =
   | { code: "unknown-task"; message: string }
   | { code: "state"; state: TaskState; message: string }
   | { code: "hold"; ownerKind: string; until: string | null; message: string; ownerId?: string }
-  | { code: "dependency"; blockerId: string; blockerState: TaskState; message: string }
+  | { code: "dependency"; blockerId: string; blockerState: TaskState; untilLanded?: true; message: string }
+  | { code: "follow-up-parent"; parentId: string; standing: "waiting" | "cancelled" | "archived" | "unresolved"; message: string }
   | { code: "archived"; message: string };
 
 export type DispatchAction =
@@ -108,6 +113,8 @@ type DispatchDiagnosisCode =
   | "signed-out"
   /** The agent the task runs on isn't installed on any free builder (runner.ts PATH_PROBE); it starts once installed. */
   | "agent-not-installed"
+  /** The ACP agent the task runs on has no recorded check on any free builder (operate.ts provider-unattested); it starts once checked. */
+  | "agent-not-checked"
   | "planning-ready"
   | "planner-source"
   | "scouting-ready"
@@ -193,22 +200,26 @@ export function taskReadinessBlocker(store: Store, taskRef: number, now: Date): 
 
   const blocker = db
     .prepare(
-      `SELECT blocker.id, blocker.state FROM task_edge
+      `SELECT blocker.id, blocker.state, task_edge.until_landed FROM task_edge
        JOIN task AS blocker ON blocker.id = task_edge.blocker
-       WHERE task_edge.blocked = ? AND blocker.state <> 'done'
+       WHERE task_edge.blocked = ? AND ${unmetEdgeSql("task_edge", "blocker")}
        ORDER BY blocker.id LIMIT 1`,
     )
     .get(String(task["id"]));
   if (blocker !== undefined) {
     const blockerId = String(blocker["id"]);
+    const untilLanded = Number(blocker["until_landed"]) === 1;
     return {
       code: "dependency",
       blockerId,
       blockerState: String(blocker["state"]) as TaskState,
-      message: `waiting on ${blockerId}`,
+      ...(untilLanded ? { untilLanded: true as const } : {}),
+      message: untilLanded ? `Waiting for ${blockerId} to land` : `waiting on ${blockerId}`,
     };
   }
-  return null;
+  // Recheck any retained follow-up parent relationship in the admission transaction so a parent cancelled, put away, or
+  // superseded after the hold was lifted can never let the follow-up claim against stale work.
+  return followUpParentBlocker(store, String(task["id"]), taskRef);
 }
 
 /** The exact live approval predicate used by both the scheduler survey and
@@ -443,9 +454,20 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
       if (local.until === null) return answer("launch-blocked", "waiting", "Can't start", said, { action: "unhold" });
       return answer("retry-scheduled", "retrying", "Retry scheduled", `${said.replace(/ Try again[^.]*\.$/, "")} It tries again ${retryWhenWords(local.until, now)}.`, { nextAt: local.until });
     }
+    // A follow-up waiting for its parent's work to land on main (follow-up-parent.ts): no question, it starts on its own.
+    const parent = local.ownerKind === "backoff" && (local.ownerId ?? "").startsWith(PARENT_WAIT_OWNER) ? parentOfWaitReason(local.message.replace(/^held: /, "")) : null;
+    if (parent !== null) {
+      const parentRepo = readableRepos === null ? null : store.lookupRef(parent)?.repo ?? null;
+      const hidden = readableRepos !== null && (parentRepo === null || !readableRepos.includes(parentRepo));
+      return answer("waiting-dependency", "waiting", "Waiting for another task", parentWaitWords(hidden ? "a task in another project" : parent), { blockerTaskId: hidden ? null : parent });
+    }
     // A planner's own backoff (claim.ts sealPlanFailure, owner plan:<ref>): the plan is tried again, never a build.
     if (local.ownerKind === "backoff" && (local.ownerId ?? "").startsWith("plan:")) {
       return answer("plan-retry", "retrying", "Retry scheduled", local.until === null ? "The plan is tried again soon." : `The plan is tried again ${retryWhenWords(local.until, now)}.`, { nextAt: local.until });
+    }
+    // Out of quota with no fallback and no reset time (claim.ts sealFailure): the stall sentence, never a retry count.
+    if (local.ownerKind === "backoff" && (local.ownerId ?? "").startsWith(QUOTA_HOLD_PREFIX)) {
+      return answer("provider-quota", "retrying", local.message.slice("held: ".length), QUOTA_STALL_DETAIL, { nextAt: local.until });
     }
     if (local.ownerKind === "backoff") {
       // Run 2085: an attempt that stopped before its handoff says so plainly.
@@ -469,9 +491,30 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
     const hidden = readableRepos !== null && (blockerRepo == null || !readableRepos.includes(blockerRepo));
     const blocker = hidden ? "A task in another project" : local.blockerId;
     const blockerTaskId = hidden ? null : local.blockerId;
-    return terminal
-      ? answer("terminal-dependency", "waiting", "A required task did not finish", `${blocker} ${local.blockerState === "cancelled" ? "was cancelled" : "failed"} before it finished.`, { action: "repair-dependency", blockerTaskId })
-      : answer("waiting-dependency", "waiting", "Waiting for another task", `${blocker} must finish before this task can start.`, { blockerTaskId });
+    if (terminal) {
+      return answer("terminal-dependency", "waiting", "A required task did not finish", `${blocker} ${local.blockerState === "cancelled" ? "was cancelled" : "failed"} before it finished.`, { action: "repair-dependency", blockerTaskId });
+    }
+    if (local.untilLanded === true) {
+      return answer("waiting-dependency", "waiting", hidden ? "Waiting for another task to land" : `Waiting for ${blocker} to land`, `${blocker} must land on main before this task can start.`, { blockerTaskId });
+    }
+    return answer("waiting-dependency", "waiting", "Waiting for another task", `${blocker} must finish before this task can start.`, { blockerTaskId });
+  }
+  if (local?.code === "follow-up-parent") {
+    const parentRepo = readableRepos === null ? null : store.lookupRef(local.parentId)?.repo ?? null;
+    const hidden = readableRepos !== null && (parentRepo === null || !readableRepos.includes(parentRepo));
+    const shown = hidden ? "a task in another project" : local.parentId;
+    const blockerTaskId = hidden ? null : local.parentId;
+    if (local.standing === "cancelled" || local.standing === "archived") {
+      const cap = hidden ? "A task in another project" : local.parentId;
+      return answer(
+        "terminal-dependency",
+        "waiting",
+        "A required task did not finish",
+        local.standing === "archived" ? `${cap} was put away, so this follow-up will close.` : `${cap} was cancelled with nothing replacing it.`,
+        { blockerTaskId },
+      );
+    }
+    return answer("waiting-dependency", "waiting", "Waiting for another task", parentWaitWords(shown), { blockerTaskId });
   }
 
   const role = dispatchRoleFor(store, ref.id, now);
@@ -511,18 +554,40 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
   if (available.length === 0) return answer("worker-at-capacity", "retrying", "Waiting its turn", "Builders are busy; it starts when one is free.", { role });
 
   const profile = approvedProfile(scope);
-  if (profile !== null) {
-    const exhausted = available.map(one => store.readQuotaState(one.name, profile.provider, profile.model, now)).filter(one => one?.state === "exhausted");
+  const runnerNames = available.map(one => one.name);
+  const fallback = role === "builder" && profile !== null ? peekDispatchEntryOf(store, ref.id, taskId, now, runnerNames) : null;
+  const activeFallback = fallback !== null && !("problem" in fallback) ? fallback : null;
+  const effectiveProfile = activeFallback !== null ? activeFallback.entry.profile : profile;
+  const resolvedBaseAuthMode = (): AuthMode => {
+    if (effectiveProfile === null) return "subscription";
+    if (role === "builder") {
+      const sealedAuth = sealedBaseAuthModeOf(store, taskId);
+      if (sealedAuth !== null) return sealedAuth;
+    }
+    const strict = readAuthModeStrict(effectiveProfile.provider);
+    return strict.ok ? strict.mode : "subscription";
+  };
+  const effectiveAuthMode: AuthMode = activeFallback !== null ? activeFallback.entry.authMode : resolvedBaseAuthMode();
+  if (effectiveProfile !== null && role === "builder") {
+    // The agents' own usage readings or runner quota rows say the build agent is out, and no approved fallback takes it.
+    const out = outOfQuota(store, { provider: effectiveProfile.provider, model: effectiveProfile.model, authMode: effectiveAuthMode }, now, { runners: runnerNames });
+    if (out !== null) {
+      return answer("provider-quota", "retrying", quotaStallWords(effectiveProfile.model, out, now), out.resetAt === null ? "It gave no reset time. Choose another agent, or wait for the limit to reset." : QUOTA_STALL_DETAIL, { action: out.resetAt === null ? "select-agent" : null, nextAt: out.resetAt, role });
+    }
+  }
+  if (effectiveProfile !== null) {
+    const exhausted = available.map(one => store.readQuotaState(one.name, effectiveProfile.provider, effectiveProfile.model, now, effectiveAuthMode)).filter(one => one?.state === "exhausted");
     if (exhausted.length === available.length) {
       const resets = exhausted.map(one => one?.resetAt ?? null).filter((one): one is string => one !== null).sort();
       const nextAt = resets[0] ?? null;
-      return answer("provider-quota", "retrying", `${providerName(profile.provider)}'s usage limit is reached`, nextAt === null ? "It gave no reset time. Choose another agent, or wait for the limit to reset." : `It resets ${resetWhenWords(nextAt, now)}, then the task starts again by itself.`, { action: nextAt === null ? "select-agent" : null, nextAt, role });
+      const window = nextAt === null ? null : Date.parse(nextAt) - now.getTime() > 5 * 3_600_000 ? "weekly" : "5-hour";
+      return answer("provider-quota", "retrying", quotaStallWords(effectiveProfile.model, { window, resetAt: nextAt }, now), nextAt === null ? "It gave no reset time. Choose another agent, or wait for the limit to reset." : QUOTA_STALL_DETAIL, { action: nextAt === null ? "select-agent" : null, nextAt, role });
     }
   }
 
   // The sign-in pause: the task's provider stopped working; nothing it would
   // run starts until someone signs in (or a run or check on it works again).
-  const provider = profile?.provider ?? (role === "planner" ? ref.planProvider : null) ?? null;
+  const provider = effectiveProfile?.provider ?? (role === "planner" ? ref.planProvider : null) ?? null;
   const signedOut = provider !== null ? authPauseOf(store, provider) : authWaitOf(store, ref.id);
   if (signedOut !== null) {
     return answer("signed-out", "waiting", signInReason(signedOut), signInAgainWords(signedOut), { role });
@@ -537,10 +602,15 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
   // once, with the exact install command. It starts by itself once a builder sees the agent (every two minutes).
   const routed = role === "planner"
     ? ref.planProvider ?? store.phaseConfig(ref.repo, "plan")?.provider ?? store.phaseConfig(INSTALLATION_SCOPE, "plan")?.provider ?? null
-    : profile?.provider ?? null;
+    : effectiveProfile?.provider ?? null;
   if (routed !== null && available.every(one => { const seen = store.runnerReadinessOf(one.name, routed); return seen !== null && notInstalled(seen); })) {
     const words = notInstalledWords(routed);
     if (words !== null) return answer("agent-not-installed", "waiting", words.title, words.sentence, { role });
+  }
+  if (routed !== null && isAcpProvider(routed) && available.every(one => store.acpAttestationFor(routed, one.name) === null)) {
+    const name = ACP_AGENTS[routed].name;
+    const where = available.length === 1 ? available[0]!.name : "any free builder";
+    return answer("agent-not-checked", "waiting", `${name} isn't checked`, `${name} isn't checked on ${where} — run \`toolroll agents check ${routed}\` there.`, { action: "repair-capability", role });
   }
 
   if (role === "planner") {

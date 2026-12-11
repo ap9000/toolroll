@@ -31,6 +31,8 @@ export type BuildReviewView = {
   sentBackAs: string | null;
   /** The one follow-up task filed for the MEDIUM/LOW findings on the revision of the family's automatic send-back. */
   followUpTask: string | null;
+  /** The reviewed work is itself a follow-up: its MEDIUM/LOW findings stay on this result, never a new task. */
+  followUpFolded?: boolean;
   finishedAt: string | null;
   /** Display name of the configured reviewer when pending (e.g. "Codex"). */
   reviewer?: string | null;
@@ -38,6 +40,14 @@ export type BuildReviewView = {
 
 /** The ledger action that records a revision review's one follow-up task (outcome: its id). */
 export const REVIEW_FOLLOW_UP_ACTION = "review-follow-up";
+
+/** The ledger action that records a review of a follow-up keeping its findings on the result (outcome: the chain's original parent). */
+export const REVIEW_FOLLOW_UP_FOLDED_ACTION = "review-follow-up-folded";
+
+/** Whether a review's findings were folded into its follow-up chain instead of filing a new task. */
+export function reviewFollowUpFolded(store: Pick<Store, "handle">, runId: number): boolean {
+  return store.handle.prepare("SELECT 1 FROM action_ledger WHERE run_id = ? AND action = ? LIMIT 1").get(runId, REVIEW_FOLLOW_UP_FOLDED_ACTION) !== undefined;
+}
 
 /** The follow-up task a review filed for its run, or null. */
 export function reviewFollowUpOf(store: Pick<Store, "handle">, runId: number): string | null {
@@ -60,7 +70,8 @@ export function buildReviewOf(store: Pick<Store, "handle">, runId: number): Buil
   } catch { /* An unreadable saved row shows no findings; its state stays. */ }
   // An older store without the ledger reads as no follow-up.
   let followUpTask: string | null = null;
-  try { followUpTask = reviewFollowUpOf(store, runId); }
+  let followUpFolded = false;
+  try { followUpTask = reviewFollowUpOf(store, runId); followUpFolded = followUpTask === null && reviewFollowUpFolded(store, runId); }
   catch (error) { if (!/no such table: action_ledger/.test(String(error))) throw error; }
   return {
     run: runId,
@@ -71,6 +82,7 @@ export function buildReviewOf(store: Pick<Store, "handle">, runId: number): Buil
     followUps: findings.filter(one => one.severity !== "HIGH"),
     sentBackAs: row["sent_back_as"] === null ? null : String(row["sent_back_as"]),
     followUpTask,
+    ...(followUpFolded ? { followUpFolded: true } : {}),
     finishedAt: row["finished_at"] === null ? null : String(row["finished_at"]),
   };
 }
@@ -84,7 +96,7 @@ function buildReviewHeadline(view: BuildReviewView | null): string | null {
   if (view.state === "not-reviewed") return `Not reviewed${view.reason === null ? "." : `: ${view.reason}`}`;
   if (view.sentBackAs !== null) return `Sent back as ${view.sentBackAs}: ${view.high.length} high finding${view.high.length === 1 ? "" : "s"}.`;
   const suggested = `${view.followUps.length} suggested follow-up${view.followUps.length === 1 ? "" : "s"}`;
-  const filed = view.followUpTask === null ? "" : `; ${suggested} filed as ${view.followUpTask}`;
+  const filed = view.followUpTask !== null ? `; ${suggested} filed as ${view.followUpTask}` : view.followUpFolded === true ? `; ${suggested} stay on this result` : "";
   if (view.high.length > 0) return `Reviewed: ${view.high.length} high finding${view.high.length === 1 ? "" : "s"} for you to decide${filed}.`;
   if (view.followUps.length === 0) return "Reviewed: no high findings.";
   return `Reviewed: no high findings${filed === "" ? `; ${suggested}` : filed}.`;

@@ -17,6 +17,7 @@ import { runLeadTurn, type LeadTurnInput, type LeadTurnOutcome } from './lead.js
 import { updateAdmissionPaused } from './update-gate.js';
 import { checkLeadCommitments, commitmentMetLine, getCommitment, type Commitment } from './lead-commitments.js';
 import { moveSweepCursor, OBSERVE_ROUNDS, OwnWrites, sweepIfMovedAsync, writeObserved } from './sweep-gate.js';
+import { openStalledNotification } from './dispatch-skip.js';
 import { WORKSPACE_REVISION_KEY } from './workspace-revision.js';
 import { loopSlicer } from './loop-yield.js';
 import { WakePoker, wakeHubFor } from './wake-hub.js';
@@ -213,7 +214,7 @@ function observation(store: Store, grant: Grant, now: Date, root: string, extern
   // A stall or skip is always news, even on work untouched since follow began: the lead must act on it.
   // The per-reader state digest still keeps it to one event per distinct status.
   const override = dispatchStallOverride(store, a, grant, now);
-  const action: typeof ASSIGNMENT_STATUS_ACTION | typeof ASSIGNMENT_STATUS_BASELINE = override !== undefined || seen || undelivered || changedSince(store, a, since) ? ASSIGNMENT_STATUS_ACTION : ASSIGNMENT_STATUS_BASELINE;
+  const action: typeof ASSIGNMENT_STATUS_ACTION | typeof ASSIGNMENT_STATUS_BASELINE = a.state === 'stalled' || override !== undefined || seen || undelivered || changedSince(store, a, since) ? ASSIGNMENT_STATUS_ACTION : ASSIGNMENT_STATUS_BASELINE;
   return { assignment: a, action, override };
 }
 
@@ -224,8 +225,10 @@ function changedSince(store: Store, a: AssignmentSnapshot, since: string): boole
   const scope = store.getScope(a.activeTaskId);
   const decision = a.primaryAction?.target.decisionId ?? null;
   const question = decision === null ? null : store.getDecision(decision);
+  const ref = store.lookupRef(a.activeTaskId);
+  const stalledAt = ref === null ? null : openStalledNotification(store, ref.id)?.createdAt ?? null;
   return [store.getTask(a.activeTaskId)?.updatedAt, scope?.proposedAt, scope?.approvedAt,
-    question?.createdAt, a.completion?.at, ...a.attempts.map(attempt => attempt.runId === null ? null : store.getRun(attempt.runId)?.finishedAt)]
+    question?.createdAt, a.completion?.at, stalledAt, ...a.attempts.map(attempt => attempt.runId === null ? null : store.getRun(attempt.runId)?.finishedAt)]
     .some(at => typeof at === 'string' && at >= since);
 }
 

@@ -110,8 +110,10 @@ export function noteAssignmentStatus(store: Store, snapshot: AssignmentSnapshot,
       try { repos = JSON.parse(String(credential?.["repos"] ?? "null")); } catch { return null; }
       if (!Array.isArray(repos) || !repos.includes(snapshot.repo)) return null;
     }
-    if (assignmentStatusBrief(snapshot).owner === null) return null;
-    return appendStatusEvent(store, `${owner.kind}:${owner.id}`, owner.id, ref.id, snapshot, now);
+    // Coordinator and team-lead events never carry stall or skip states (assignment-delivery.ts).
+    const eventSnapshot: AssignmentSnapshot = snapshot.state === "stalled" ? { ...snapshot, state: "working" } : snapshot;
+    if (assignmentStatusBrief(eventSnapshot).owner === null) return null;
+    return appendStatusEvent(store, `${owner.kind}:${owner.id}`, owner.id, ref.id, eventSnapshot, now);
   });
 }
 

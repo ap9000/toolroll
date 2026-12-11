@@ -249,3 +249,24 @@ test("probeSavedReposBounded probes saved repos concurrently up to its limit and
   const results = await pending;
   expect(results).toEqual(inputs.map(one => `probed:${one}`));
 });
+
+test("probeSavedReposBounded keeps draining all items even when every worker hits a rejection", async () => {
+  const inputs = Array.from({ length: 10 }, (_, i) => `/repo-${i + 1}`);
+  const visited: string[] = [];
+  const rejected = new Set(inputs.slice(0, 6));
+
+  await expect(
+    probeSavedReposBounded(
+      inputs,
+      async input => {
+        visited.push(input);
+        if (rejected.has(input)) throw new Error(`bind failed for ${input}`);
+        return input;
+      },
+      6,
+    ),
+  ).rejects.toThrow("bind failed for /repo-1");
+
+  // All 10 items must have been visited — failing 6 workers must never strand the last 4.
+  expect(visited.sort()).toEqual([...inputs].sort());
+});

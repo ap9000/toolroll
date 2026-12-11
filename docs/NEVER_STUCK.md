@@ -101,6 +101,7 @@ breaking automation that branches on the code.
     column named scope_digest" (run 1507) is not replayed by the machine:
     that source run's one review is spent, and the next build's review
     binds its own evidence on the repaired table.
+12. **A follow-up waits on its parent, never asks about it.** A follow-up whose parent's work isn't on main waits with no question (`waiting-dependency`, naming the parent), starts on its own when the parent lands, closes when the parent is put away or cancelled with no replacement, moves to the replacement otherwise, and never files a follow-up of itself (src/follow-up-parent.ts). An older follow-up's open questions close unanswered when its wait starts, a person's own Resume of their pause keeps the parent wait (only Start now, when the wait is all that holds it, lifts it), and Add tests chains fold their findings like review follow-ups. Each reconcile settles the next round of waits from where the last one stopped, so a newer wait is never starved by older ones; a parent put away closes its unstarted follow-ups whether they waited or not; and a move to a replacement re-points the follow-up's goal at the replacement and its build.
 
 ## Acceptance scenarios
 
@@ -117,6 +118,7 @@ paths:
 - question → waiting on a human → answer clears the hold;
 - failed dependency → repair card → retry blocker → edge preserved → claim still refused until the blocker completes;
 - cancelled/failed dependency → repair card → atomic replace or explicit unlink → immediate readiness re-evaluation;
+- follow-up filed on an unlanded parent → waits with no question → parent lands, is put away, cancelled or replaced → released, closed or moved by the next reconcile; a follow-up's own review folds its findings into the chain;
 - no registered or answering worker → one-command repair;
 - crashed worker with an open run → successor interrupts and recovers it → one
   evidence-backed completion → another dispatch proves no duplicate;

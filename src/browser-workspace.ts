@@ -896,6 +896,13 @@ export type BrowserBlockedProject = {
   checking: boolean;
   canAct: boolean;
 };
+export type BrowserCheckingProject = {
+  path: string;
+  name: string;
+  shortPath: string;
+  /** True after a completed probe found the folder unreachable (rendered as "Unavailable" instead of "checking…"). */
+  unavailable?: boolean;
+};
 
 export type BrowserProjectsView = {
   kind: 'projects';
@@ -910,6 +917,8 @@ export type BrowserProjectsView = {
   available: BrowserProjectRow[];
   /** Saved projects blocked from reading (e.g. macOS TCC refusal), shown once as needs-you with Try again / Remove. */
   blocked?: BrowserBlockedProject[];
+  /** Saved projects whose startup/reconnect probe has not confirmed them yet (shown as "checking…", never admitted). */
+  checking?: BrowserCheckingProject[];
   /** The add ways, the clone review a preview minted, and whether the drawer opens at once
    * (a refused GitHub link, shown next to its field). */
   add: {

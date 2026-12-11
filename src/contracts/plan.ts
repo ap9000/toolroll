@@ -13,6 +13,12 @@ import { isRecord } from "../is-record.js";
 /** How many paths a plan may say it touches. */
 export const PLAN_TOUCHES = 32;
 
+/** How many unlanded parent task ids a plan may wait on. */
+export const PLAN_WAITS_ON = 8;
+
+/** Strict task id syntax for waitsOn entries (never prose or control characters). */
+const PLAN_WAIT_TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
 /** One acceptance criterion: the scope's own shape (scope.ts `AcceptanceCriterion`), `how` advisory and unsigned. */
 export const acceptanceCriterionSchema = z.strictObject({
   id: limited("acceptance id", "acceptanceIdBytes").min(1),
@@ -30,6 +36,9 @@ export const planSchema = versioned(PLAN_VERSION, {
   acceptance: z.array(acceptanceCriterionSchema).min(1).max(ACCEPTANCE_LIMITS.criteria),
   plan: limited("plan", "planDocumentBytes").min(1),
   amendment: limited("amendment", "planAmendment").nullable().optional(),
+  waitsOn: z.array(
+    limited("waitsOn task id", "taskRef").min(1).regex(PLAN_WAIT_TASK_ID, { error: "must be a task id: letters, digits, ., _ or -, starting with a letter or digit" }),
+  ).max(PLAN_WAITS_ON).optional(),
 });
 
 export type PlanPayload = z.infer<typeof planSchema>;
@@ -37,7 +46,7 @@ export type PlanPayload = z.infer<typeof planSchema>;
 /** What the planner's `--json-schema` is: the plan schema, exactly. */
 export const PLAN_MODEL_SCHEMA: Readonly<Record<string, unknown>> = toModelSchema(planSchema);
 
-const PLAN_FIELDS = ["goal", "outOfScope", "touches", "acceptance", "plan", "amendment"] as const;
+const PLAN_FIELDS = ["goal", "outOfScope", "touches", "acceptance", "plan", "amendment", "waitsOn"] as const;
 const CRITERION_FIELDS = ["id", "statement", "how", "evidence"] as const;
 
 const pick = (body: Record<string, unknown>, fields: readonly string[]) => pickKnown(body, fields);
@@ -49,7 +58,7 @@ const pick = (body: Record<string, unknown>, fields: readonly string[]) => pickK
  */
 function upgradeUnversionedPlan(body: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { version: PLAN_VERSION, ...pick(body, PLAN_FIELDS) };
-  for (const field of ["goal", "plan", "touches", "acceptance"] as const) {
+  for (const field of ["goal", "plan", "touches", "acceptance", "waitsOn"] as const) {
     if (out[field] === null) delete out[field];
   }
   if (Array.isArray(out["acceptance"])) {

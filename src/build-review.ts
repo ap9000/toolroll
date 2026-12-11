@@ -52,7 +52,8 @@ import { TELEGRAM_TOKEN_ENVS } from "./names.js";
 import { CLAUDE_LIMITS, releaseCheckScope } from "./scope.js";
 import { renderStandingDirectionsPrompt } from "./standing-directions.js";
 
-import { REVIEW_FOLLOW_UP_ACTION, reviewFollowUpOf } from "./review-switch.js";
+import { REVIEW_FOLLOW_UP_ACTION, REVIEW_FOLLOW_UP_FOLDED_ACTION, reviewFollowUpFolded, reviewFollowUpOf } from "./review-switch.js";
+import { followUpParentOf, waitOnParent } from "./follow-up-parent.js";
 export { buildReviewOf } from "./review-switch.js";
 
 const AUTOMATIC_REVIEWER = "automatic review";
@@ -411,6 +412,27 @@ function followUpGoalOf(taskId: string, runId: number, findings: readonly BuildF
   return head;
 }
 
+/**
+ * The original parent of the follow-up chain `taskId` belongs to, or null when its family root is no follow-up (a review
+ * follow-up or an Add tests task).
+ * Walked up through follow-ups of follow-ups (filed before this rule), bounded and cycle-safe.
+ */
+function followUpChainOrigin(store: Store, taskId: string): string | null {
+  const seen = new Set<string>();
+  let cursor = taskId;
+  let origin: string | null = null;
+  while (seen.size < 64) {
+    const root = store.taskFamilyOf(cursor, null, true)?.root.id ?? cursor;
+    if (seen.has(root)) break;
+    seen.add(root);
+    const parent = followUpParentOf(store, root);
+    if (parent === null) break;
+    origin = parent;
+    cursor = parent;
+  }
+  return origin;
+}
+
 /** A follow-up filed by automatic review (or any revision in its family, including promoted Roadmap auto-review cards) never auto-spawns grandchild follow-ups. */
 export function isReviewFollowUpFamily(store: Store, taskId: string): boolean {
   const isAutoReviewTask = (id: string): boolean => {
@@ -448,11 +470,31 @@ export function isReviewFollowUpFamily(store: Store, taskId: string): boolean {
  */
 export function fileReviewFollowUp(store: Store, input: { run: number; taskId: string; repo: string; findings: readonly BuildFinding[] }, now: Date): string | null {
   const listed = input.findings.filter(one => one.severity !== "HIGH");
-  if (listed.length === 0 || input.repo === "" || isReviewFollowUpFamily(store, input.taskId)) return null;
+  if (listed.length === 0 || input.repo === "") return null;
   try {
     return store.transact(() => store.savepoint(() => {
       const earlier = reviewFollowUpOf(store, input.run);
       if (earlier !== null) return earlier;
+      // Never a follow-up of a follow-up: when the reviewed work is itself a follow-up (review, Add tests, or promoted
+      // Roadmap auto-review), its findings stay on this result and fold into the chain's original parent, recorded once per run.
+      const origin = followUpChainOrigin(store, input.taskId);
+      if (origin !== null || isReviewFollowUpFamily(store, input.taskId)) {
+        const foldedInto = origin ?? store.taskFamilyOf(input.taskId, null, true)?.root.id ?? input.taskId;
+        if (!reviewFollowUpFolded(store, input.run)) {
+          store.recordAction({
+            at: now.toISOString(),
+            actor: AUTOMATIC_REVIEWER,
+            repo: input.repo,
+            taskId: input.taskId,
+            runId: input.run,
+            action: REVIEW_FOLLOW_UP_FOLDED_ACTION,
+            outcome: foldedInto,
+            source: "work",
+            detail: `${listed.length} review finding${listed.length === 1 ? "" : "s"} stay on this result; ${input.taskId} is already a follow-up of ${foldedInto}`,
+          });
+        }
+        return null;
+      }
       const title = `Follow up review findings on ${store.getTask(input.taskId)?.title ?? input.taskId}`.slice(0, TASK_TEXT_LIMITS.title);
       const made = fileTaskProposal(store, {
         title, repo: input.repo, goal: followUpGoalOf(input.taskId, input.run, listed), planning: "required", filedVia: "automatic-review",
@@ -475,6 +517,8 @@ export function fileReviewFollowUp(store: Store, input: { run: number; taskId: s
           at: now.toISOString(),
         });
       }
+      // It waits, with no question, until the reviewed work is on main (follow-up-parent.ts).
+      waitOnParent(store, made.id, input.taskId, now);
       return made.id;
     }));
   } catch {

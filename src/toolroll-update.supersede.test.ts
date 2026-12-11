@@ -15,9 +15,10 @@ import { afterEach, expect, test } from "vitest";
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fixture, provenance, sha512, TARBALL } from "../test/toolroll-update-kit.js";
-import { pruneRuntimes, readRuntimeUpdate, resumeRuntimeUpdate, startRuntimeUpdate, type UpdateSystem } from "./toolroll-update.js";
+import { pruneRuntimes, readRuntimeUpdate, resumeRuntimeUpdate, startRuntimeUpdate, workerAdoptedIfApplicable, type RuntimeUpdateJournal, type UpdateSystem } from "./toolroll-update.js";
+import { openStore } from "./store.js";
 import { runUpdateCommand } from "./toolroll-update-cli.js";
-import { recordWorkerAdoptionDone, sqliteLock, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
+import { durableJson, recordWorkerAdoptionDone, sqliteLock, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
 import { cancelUpdate, requestUpdate } from "./update-actions.js";
 import { updateStatus, updateSummaryLine } from "./update-status.js";
 import { pruneStagedRuntimes, stagePlan } from "./staged-runtimes.js";
@@ -443,4 +444,150 @@ test("console updateStatus, cancelUpdate, and requestUpdate do NOT supersede or 
   expect(after.state).toBe("cancelled");
   expect(after.secondary).toContain("Still on 0.6.0");
   expect(updateSummaryLine(after)).toBeNull();
+});
+
+test("normal update health binds marker, heartbeat, registration, boot, and deferred repos to one worker incarnation (B155-5)", () => {
+  const f = scratch();
+  const targetDist = join(f.root, "target-070", "dist");
+  mkdirSync(targetDist, { recursive: true });
+  writeFileSync(join(targetDist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, custodyReceipts: true }));
+  const stoppedMs = Date.parse("2026-12-10T10:00:00.000Z");
+  const journal: RuntimeUpdateJournal = {
+    version: 1,
+    id: "upd-incarnation-bind",
+    stateDir: f.stateDir,
+    stageDir: join(f.stateDir, "stage"),
+    kind: "update",
+    databaseFile: f.databaseFile,
+    from: { version: "0.6.0", dist: f.oldDist },
+    to: { version: "0.7.0", dist: targetDist },
+    when: "now",
+    at: null,
+    actor: "ada",
+    phase: "health",
+    detail: "",
+    steps: [],
+    startedAt: new Date(stoppedMs - 1_000).toISOString(),
+    updatedAt: new Date(stoppedMs).toISOString(),
+    timing: { stoppedAt: new Date(stoppedMs).toISOString() },
+  };
+  const reg1 = new Date(stoppedMs + 1_000).toISOString();
+  const adopt1 = new Date(stoppedMs + 2_000).toISOString();
+  const reg2 = new Date(stoppedMs + 5_000).toISOString();
+  const beat2 = new Date(stoppedMs + 6_000).toISOString();
+
+  // 1. Stale marker from incarnation #1 + fresh registration & heartbeat from incarnation #2 cannot pass.
+  seedRunner(f, reg2, "worker-1");
+  {
+    const db = f.db();
+    try { db.prepare("UPDATE runner SET heartbeat_at = ? WHERE name = 'worker-1'").run(beat2); }
+    finally { db.close(); }
+  }
+  recordWorkerAdoptionDone(f.stateDir, {
+    version: "0.7.0",
+    runner: "worker-1",
+    boot: "boot-1",
+    carried: { adopted: 0, closedOut: 0, retired: 0 },
+  }, new Date(adopt1));
+  expect(workerAdoptedIfApplicable(journal)).toBe(false);
+
+  // 2. Marker carrying an earlier registration timestamp cannot pass even if its `at` is fresh.
+  durableJson(join(f.stateDir, "worker-adoption.json"), {
+    v: 1,
+    version: "0.7.0",
+    runner: "worker-1",
+    boot: "boot-1",
+    registeredAt: reg1,
+    at: beat2,
+    carried: { adopted: 0, closedOut: 0, retired: 0 },
+    repos: { "": { at: beat2, carried: { adopted: 0, closedOut: 0, retired: 0 } } },
+  });
+  expect(workerAdoptedIfApplicable(journal)).toBe(false);
+
+  // 3. Marker with empty boot cannot pass.
+  durableJson(join(f.stateDir, "worker-adoption.json"), {
+    v: 1,
+    version: "0.7.0",
+    runner: "worker-1",
+    boot: "",
+    registeredAt: reg2,
+    at: beat2,
+    carried: { adopted: 0, closedOut: 0, retired: 0 },
+    repos: { "": { at: beat2, carried: { adopted: 0, closedOut: 0, retired: 0 } } },
+  });
+  expect(workerAdoptedIfApplicable(journal)).toBe(false);
+
+  // 4. Fresh marker for incarnation #2 + stale heartbeat (older than registration or stop) cannot pass,
+  //    even while another runner has a fresh heartbeat.
+  seedRunner(f, beat2, "other-worker");
+  durableJson(join(f.stateDir, "worker-adoption.json"), {
+    v: 1,
+    version: "0.7.0",
+    runner: "worker-1",
+    boot: "boot-2",
+    registeredAt: reg2,
+    at: beat2,
+    carried: { adopted: 0, closedOut: 0, retired: 0 },
+    repos: { "": { at: beat2, carried: { adopted: 0, closedOut: 0, retired: 0 } } },
+  });
+  {
+    const db = f.db();
+    try { db.prepare("UPDATE runner SET heartbeat_at = ? WHERE name = 'worker-1'").run(new Date(stoppedMs + 4_000).toISOString()); }
+    finally { db.close(); }
+  }
+  expect(workerAdoptedIfApplicable(journal)).toBe(false);
+
+  // Restore worker-1's fresh heartbeat bound to reg2: now single-incarnation health passes.
+  {
+    const db = f.db();
+    try { db.prepare("UPDATE runner SET heartbeat_at = ? WHERE name = 'worker-1'").run(beat2); }
+    finally { db.close(); }
+  }
+  expect(workerAdoptedIfApplicable(journal)).toBe(true);
+
+  // 5. Corrupt deferred-repos row in installation_fact must fail closed (never silently return []).
+  const deferredRepo = "/repos/deferred-open";
+  {
+    const db = f.db();
+    try {
+      db.prepare("INSERT OR REPLACE INTO installation_fact(key, value, created_at) VALUES(?, ?, ?)")
+        .run("runner-deferred-repos:worker-1", "{not-json", reg2);
+    } finally { db.close(); }
+  }
+  expect(workerAdoptedIfApplicable(journal)).toBe(false);
+
+  {
+    const db = f.db();
+    try {
+      db.prepare("INSERT OR REPLACE INTO installation_fact(key, value, created_at) VALUES(?, ?, ?)")
+        .run("runner-deferred-repos:worker-1", JSON.stringify({ registeredAt: reg2, repos: [123] }), reg2);
+    } finally { db.close(); }
+  }
+  expect(workerAdoptedIfApplicable(journal)).toBe(false);
+
+  // 6. Valid deferred repo with an open run must be adopted by this exact incarnation before health passes.
+  {
+    const store = openStore(f.databaseFile);
+    try {
+      const ref = store.refFor("built-in", "T-1");
+      store.placeTask(ref.id, deferredRepo);
+      store.handle.prepare("INSERT OR REPLACE INTO installation_fact(key, value, created_at) VALUES(?, ?, ?)")
+        .run("runner-deferred-repos:worker-1", JSON.stringify({ registeredAt: reg2, repos: [deferredRepo] }), reg2);
+      store.handle.prepare("INSERT INTO run(task_ref, lease_id, runner, role, branch, worktree, started_at) VALUES(?, 'lease-def', 'worker-1', 'builder', 'b/def', ?, ?)")
+        .run(ref.id, deferredRepo, reg1);
+    } finally { store.close(); }
+  }
+  expect(workerAdoptedIfApplicable(journal)).toBe(false);
+
+  durableJson(join(f.stateDir, "worker-adoption.json"), {
+    v: 1,
+    version: "0.7.0",
+    runner: "worker-1",
+    boot: "boot-2",
+    registeredAt: reg2,
+    at: beat2,
+    carried: { adopted: 1, closedOut: 0, retired: 0 },
+    repos: { [deferredRepo]: { at: beat2, carried: { adopted: 1, closedOut: 0, retired: 0 } } },
+  });
+  expect(workerAdoptedIfApplicable(journal)).toBe(true);
 });

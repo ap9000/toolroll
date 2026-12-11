@@ -439,7 +439,8 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         if (done.reason === "already-answered") refuse("already_answered", "Already answered — somebody got there first.");
         if (done.reason === "bad-option") refuse("bad_option", "Choose one of the offered options.");
         if (done.reason === "bad-note") refuse("invalid_note", "That note couldn't be saved.");
-        refuse("not_found", "No such question.");
+        if (done.reason === "unknown-decision") refuse("not_found", "No such question.");
+        refuse("bad_option", done.reason);
       }
       return { decision: decisionId, choice, label: option.label, task: ref.externalId };
     });

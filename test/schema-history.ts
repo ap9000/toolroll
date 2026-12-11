@@ -15,6 +15,8 @@ import { V210_REVIEW_INDEXES, V212_ALL_ADDED_DDL, V212_FINDING_COLUMNS, V212_PAS
 import { V213_ALL_ADDED_DDL } from "../src/roadmap-schema.js";
 import { V214_LOW_DISK_COLUMN, V214_WIDENED } from "../src/storage-policy-schema.js";
 import { V215_WIDENED } from "../src/update-passkey-schema.js";
+import { V214_LANDED_CLEANUP_DDL, V214_TASK_EDGE_DDL, V216_LANDED_CLEANUP_DDL, V216_LANDED_CLEANUP_TASK_INDEX_DDL, V216_TASK_EDGE_DDL, V216_WAIT_UNTIL_LANDED_TRIGGERS } from "../src/wait-until-landed-schema.js";
+import { V217_ALL_ADDED_DDL } from "../src/dispatch-skip-schema.js";
 import { BASELINE_SCHEMA } from "../src/store-baseline.js";
 import { V203_CRASH_RECOVERIES_COLUMN } from "../src/run-host-schema.js";
 import { V195_WIDENED } from "../src/acp-providers-schema.js";
@@ -43,8 +45,20 @@ function withoutAdded(schema: string, added: string): string {
   return schema.replace(statement, "");
 }
 
+/** The v216 baseline, before v217 added dispatch_skip and its indexes. */
+export const v216Schema = (): string => withoutAdded(BASELINE_SCHEMA, V217_ALL_ADDED_DDL.join(";\n"));
+
+/** The v215 baseline, before v216 added task_edge.until_landed, landed_cleanup.trusted, landed_cleanup_by_task and its coexistence triggers. */
+export const v215Schema = (): string => {
+  let out = withoutAdded(withoutAdded(v216Schema(), V216_WAIT_UNTIL_LANDED_TRIGGERS.join(";\n")), V216_LANDED_CLEANUP_TASK_INDEX_DDL);
+  if (out.split(V216_TASK_EDGE_DDL).length !== 2) throw new Error("the schema does not hold v216's task_edge once");
+  out = out.replace(V216_TASK_EDGE_DDL, V214_TASK_EDGE_DDL);
+  if (out.split(V216_LANDED_CLEANUP_DDL).length !== 2) throw new Error("the schema does not hold v216's landed_cleanup once");
+  return out.replace(V216_LANDED_CLEANUP_DDL, V214_LANDED_CLEANUP_DDL);
+};
+
 /** The v214 baseline, before v215 widened passkey_challenges.kind to include 'update'. */
-export const v214Schema = (): string => narrowSchema(BASELINE_SCHEMA, V215_WIDENED);
+export const v214Schema = (): string => narrowSchema(v215Schema(), V215_WIDENED);
 
 /** The v213 baseline, before v214 widened checkout_cleanup_setting.idle and added low_disk_gb. */
 export const v213Schema = (): string => {
@@ -125,7 +139,9 @@ export const v197Schema = (): string => v198Schema().replace(V198_ACP_CHECK_REQU
 export const v196Schema = (): string => v197Schema().replace(V197_SKILL_BUNDLE_DDL, V196_SKILL_BUNDLE_DDL);
 export const v195Schema = (): string => narrowSchema(withoutAdded(withoutAdded(withoutAdded(withoutAdded(v196Schema(), V196_DIRECT_CHAT_SPEND_DDL), V196_DIRECT_CHAT_TOOLS_DDL), V196_PI_IMPORT_DDL), V196_DIRECT_CHAT_CUSTODY_DDL), V196_WIDENED);
 export const v194Schema = (): string => narrowSchema(v195Schema(), V195_WIDENED);
-/** schemaShape of each, as 0.9.132 (v194) through v214 shipped it. */
+/** schemaShape of each, as 0.9.132 (v194) through v216 shipped it. */
+export const V216_SHAPE_SHA256 = "669ce67a3ba40d0a34b7d1e12c9f4ba56ff1810f8e3b285e8c60e136e5f083f1";
+export const V215_SHAPE_SHA256 = "128511c71e63e0ccf236008f8fd73bcd1d1bc5d2d6271bc3311649a8cc1bb91a";
 export const V214_SHAPE_SHA256 = "dea5242a64b07796cb5754210d2ffefe8f52e1238a9ec9674b93b27a2943552c";
 export const V213_SHAPE_SHA256 = "1649334b96d0470c6a53226b9e337e3d55871f0e84e0cc032e4397f127cf1f5f";
 export const V212_SHAPE_SHA256 = "8d9facf351b540f20cbc94d89d3fe91721672a7bd9b2f89bb74d7bdf3c185ef0";

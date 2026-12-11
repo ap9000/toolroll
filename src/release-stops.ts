@@ -67,6 +67,8 @@ export const STOP_POLICY = {
   "conflict": "person",
   "deploy": "person",
   "deploy-recovery": "person",
+  /** The check task's dispatch diagnosis is a recorded skip or person-fixable block (e.g. unchecked/uninstalled agent, signed out). */
+  "dispatch-blocked": "person",
   "drift": "person",
   /** Anything this table can't name: never run again blindly. */
   "error": "person",

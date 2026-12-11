@@ -10,6 +10,7 @@ import { presetTerms, modeDigestOf, modeTermsJson } from "./modes.js";
 import { register } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { disposeBuildOutcome } from "./dispose.js";
+import { QUOTA_HOLD_PREFIX } from "./fallback.js";
 import {
   acquire,
   acquireIfReady,
@@ -1931,5 +1932,37 @@ describe("service-stop hand-back and person stop fence across builder, planner, 
       );
       expect(store.refForId(ref)).toMatchObject({ strikes: 0, planStrikes: 0 });
     }
+  });
+
+  test("sealFailure checks outOfQuota under the run's actual auth mode so API-key runs ignore subscription exhaustion", () => {
+    store.createTask({ id: "t-api-quota", title: "api key usage exhausted" }, T0);
+    placeAll(store, "t-api-quota");
+    approveScopeFor(store, "t-api-quota");
+    const ref = store.refFor("built-in", "t-api-quota").id;
+    const reset = new Date(T0.getTime() + 2 * 86_400_000);
+    // Subscription window is exhausted, but this run spent on an API key with no API-key quota reset.
+    store.recordProviderLimits({
+      provider: "claude", plan: "max",
+      windows: [{ window: "seven_day", usedPercent: 100, windowMinutes: 10_080, resetsAt: reset.toISOString(), reached: true }],
+    }, T0);
+    const claimed = acquireIfReady(store, ref, "runner-a", {
+      token: tok("runner-a"), now: T0, provider: "claude", model: "sonnet", authMode: "api-key", newLeaseId: ids("lease-api-quota"),
+    });
+    expect(claimed.ok).toBe(true);
+    const runId = store.startRun({
+      taskRef: ref, leaseId: "lease-api-quota", runner: "runner-a", role: "builder",
+      branch: "toolroll/t-api-quota", worktree: "/pool/t-api-quota", now: T0,
+      ...presented(store, ref, "builder"),
+    });
+    store.stampTerminalClass(runId, "api-key", "usage-exhausted");
+
+    const disposed = finalize(store, "lease-api-quota", {
+      kind: "failure", runId, taskId: "t-api-quota", failureClass: "agent-error", message: "usage exhausted", worktree: "/pool/t-api-quota", now: later(1_000),
+    });
+    expect(disposed).toEqual({ ok: true, disposition: "out-of-quota", provider: "claude" });
+    // Because no API-key reset is known (subscription window does not apply), sealFailure MUST place the 30-min quota hold.
+    expect(store.activeHolds(ref, later(2_000))).toEqual(
+      expect.arrayContaining([expect.objectContaining({ ownerKind: "backoff", ownerId: `${QUOTA_HOLD_PREFIX}${ref}` })]),
+    );
   });
 });

@@ -4,6 +4,24 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.164 — 2026-12-11
+
+The console answers right away, work waits for what it depends on, and nothing stalls without telling you.
+
+### New
+- A task can **wait until another task lands on main**, not just finish; the task page and CLI say what it waits for.
+- **Stalled tasks show in Needs you**: a task that could run but keeps being skipped tells you why, once.
+
+### Changed
+- The console answers within seconds of starting, before every project has been checked; projects still being
+  checked say so, and ones that couldn't be reached show Unavailable.
+- When the main agent is out of quota, work goes to your approved fallback straight away instead of waiting.
+- A release stops early with the reason when its check can't start.
+- Follow-ups wait until the work they follow is on main, and move to its replacement if it was redone.
+
+### Fixed
+- Update health only passes when the marker, heartbeat and registration all come from the same worker.
+
 ## 0.9.163 — 2026-12-11
 
 The Roadmap on iPhone and iPad, one clear action on every decision, and full control from your phone.

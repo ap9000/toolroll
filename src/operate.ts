@@ -48,6 +48,7 @@ import { idleStorageSweep, sweepSchedule, sweepScheduleWords } from "./storage-s
 import { lastSweep, saveSweep, sweepDetails, sweepWords as storageSweepWords, type SweepPart, type SweepRecord } from "./storage-sweep.js";
 import { removeShared, sharedDepsRoot, sharedUse, unusedShared, type SharedUse } from "./shared-deps.js";
 import { cleanLandedBacklog, deleteBranchHere, gitOf, landedBacklog, reconcileLanded, setBranchDeleter, BACKLOG_DAYS, type LandedPlan, type LandedStep } from "./landed-cleanup.js";
+import { reconcileFollowUpParentsAsync, redactParentWaitHold } from "./follow-up-parent.js";
 import { accessOf, applyTidy, approverStandsNow, withinLens, familyRepoOf, releaseFactsFor, runTidy, tidyDays, tidyDigest, tidyGroups, tidyPreview, TIDY_DEFAULT_DAYS, TIDY_PASS_LIMIT, type TidyItem } from "./tidy.js";
 import { personProof } from "./person-proof.js";
 import { NO_RECORDED_REMOTE, RemoteMains, sweepRemoteMainLeftovers } from "./remote-main.js";
@@ -249,6 +250,7 @@ import {
   NO_AGENT_TITLE,
   scopeApprovedForDispatch,
 } from "./dispatch.js";
+import { dispatchSkipsFor, newSkipLines, noteStalledDispatch, recordDispatchSkips, type NewDispatchSkip } from "./dispatch-skip.js";
 
 import { createDecisionServer, SIGN_IN_LINK_MS, type DecisionServer } from "./serve.js";
 import { warmWorkspaceRenderer } from "./workspace-ssr.js";
@@ -305,7 +307,7 @@ import { starterOf, startersFor, switchOnStarter } from "./flow-starters.js";
 
 type CapabilityKind = Capability["kind"];
 import {
-  acquire, acquireIfReady, heartbeat, release, reap, currentClaim, DEFAULT_LEASE_MS, SYNC_MAX_AGE_MS, finalize,
+  acquire, acquireIfReady, heartbeat, interruptIfStopped, release, reap, currentClaim, DEFAULT_LEASE_MS, SYNC_MAX_AGE_MS, finalize,
   type AcquireResult, type FenceResult,
 } from "./claim.js";
 import { moveTask } from "./task-moves.js";
@@ -357,7 +359,7 @@ import { mintCoordinator, revokeCoordinator, listCoordinators } from "./coordina
 import { serveMcp } from "./mcp.js";
 import { createInterface } from "node:readline";
 import { hashPassword } from "./scope.js";
-import { noticeDueOnce, CONTAINMENT_NOTICE_FACT, passwordResetRefusal, resetAccountPassword, runningAcpCheckForWatch, watchLeaseRow } from "./store.js";
+import { noticeDueOnce, CONTAINMENT_NOTICE_FACT, passwordResetRefusal, resetAccountPassword, runningAcpCheckForWatch, waitUntilLandedProblem, waitUntilLandedReason, watchLeaseRow } from "./store.js";
 import { propose, approve, addApprover, authenticateAccount, authenticateApprover as passwordApprover, approvalOf, hashToken as hashApproverToken, type ExecutionProfile, modeFilingCoverage, acceptanceLinesToInput, parseAcceptanceCriteria, splitAcceptanceRubric, rubricIsPlaceholder, isCommitSha, credentialProof, rememberedLogin, personApprovalOf } from "./scope.js";
 import { CHAT_APPROVE_ALL, presetTerms, modeTermsJson, modeDigestOf, modeTermsFromJson, modeWords, MODE_MAX_DAYS, type ModeName } from "./modes.js";
 import { WorktreePool, type BaseStanding } from "./worktree.js";
@@ -376,7 +378,7 @@ import { createScheduledFlow, describeSchedule, parseSchedule } from "./flow-sch
 import { fileTaskProposal, validateTaskText, type TaskProposalInput } from "./proposal.js";
 import { TEMPLATES, templateByName } from "./templates.js";
 import { isDirectChatProvider, isSubscriptionChatProvider, priceOf, PRICED_MODELS } from "./converse.js";
-import { clearFallbackChain, dispatchEntryOf, entryMovesOnWords, entryWords, fallbackSettingOf, parseEntry, reconcileWalks, setFallbackChain, setPaidGrant, type FallbackEntry } from "./fallback.js";
+import { clearFallbackChain, dispatchEntryOf, entryMovesOnWords, entryWords, fallbackSettingOf, outOfQuota, parseEntry, QUOTA_STALL_DETAIL, quotaStallWords, reconcileWalks, sealedBaseAuthModeOf, setFallbackChain, setPaidGrant, type FallbackEntry } from "./fallback.js";
 import { resolvePhaseAgent, resolveScopeProfile, resolveRouteCandidates, routeOfTask, validateTaskAgentChoice, INSTALLATION_SCOPE, type TaskRoute } from "./agentconfig.js";
 import { applyModelChoices, type ApplyResult, type ExtraWrite, type ModelChange, type Slot, type SlotPhase } from "./model-choices.js";
 import { isTaskSize, legEffort, legOf, projectRoute, readinessRefuses, routeDigestOf, routeWords, TASK_SIZES, PHASES as ROUTE_PHASES, type TaskSize, type ReadinessLookup, type ReadinessObservation, type RouteOverride, type RouteStamp } from "./phase-routing.js";
@@ -414,7 +416,7 @@ import { plan as planTask } from "./planner.js";
 import { attachTmux, elapsedWords, openInTmux, PEEK_TAIL_LINES, runPeek, snapshotLiveRuns } from "./peek-cli.js";
 import { scout as scoutTask } from "./scout.js";
 import { profileDigestOf } from "./scope.js";
-import { PROVIDER_KEY_ENV, clearProviderKey, keyStatus, readAuthMode, readAuthModeStrict, readProviderKey, saveProviderKey, setAuthMode, verifyProviderKey, verdictWords } from "./keys.js";
+import { PROVIDER_KEY_ENV, clearProviderKey, keyStatus, readAuthMode, readAuthModeStrict, readProviderKey, saveProviderKey, setAuthMode, verifyProviderKey, verdictWords, type AuthMode } from "./keys.js";
 import { OPENROUTER_MANAGEMENT, OPENROUTER_MANAGEMENT_ENV, forgetOpenRouterKey, forgetOpenRouterManagementKey, openRouterManagementKeyStatus, saveOpenRouterKey, saveOpenRouterManagementKey } from "./openrouter-key.js";
 import { attachSharedLiveProviders, attachSharedOwnedCounts, run, terminateLiveProviders, liveProviderCount, mirrorOwnedProcesses, readOwnedCounts, run as execRun } from "./exec.js";
 import { hardenedGit, lazyFetchSafeGit, noLazyFetch, PARTIAL_CLONE_REFUSAL, setActiveGitEngineClient } from "./teardown-git.js";
@@ -493,6 +495,8 @@ export type OperateOptions = {
   tempRoots?: readonly string[];
   openDatabase?: (file: string) => Store;
   now?: Date;
+  /** Injected by tests: a fake clock that may advance during the command (e.g. while a build runs). Wins over `now`. */
+  clock?: () => Date;
   /**
    * Injected by tests: the processes `tick` and `build` run. The agent runner
    * is what spends money, so a test that forgets to stub it fails loudly on a
@@ -1189,6 +1193,8 @@ export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "checked",
   // storage clean --landed: work already in main.
   "landed",
+  // task block --on <id> --until-landed: wait until the blocker lands on main.
+  "until-landed",
   // storage clean --finished: the one-time clean-up of finished tasks' leftover folders.
   "finished",
   // up: the exact start-up details (containment) in the terminal too.
@@ -1342,7 +1348,7 @@ async function runOperateLocal(
     return fail(write, json, command, "refused", "Set a password, or sign in with your password, to do this.", EXIT.refused);
   }
   const file = text(flags, "db") ?? options.databaseFile ?? databasePath(process.env, homedir());
-  const now = options.now ?? new Date();
+  const now = options.clock?.() ?? options.now ?? new Date();
   try { applyProjectProfile(command, positional, flags, file); }
   catch (error) { return fail(write, json, command, "configuration", describe(error), EXIT.refused); }
 
@@ -1480,7 +1486,7 @@ async function dispatchOn(
   // runs an agent for half an hour: leases granted, extended, and released
   // with the same stale stamp. Injected time stays frozen — a test's clock
   // must not advance under it — while real time is read again at each step.
-  const clock = options.now === undefined ? () => new Date() : () => now;
+  const clock = options.clock ?? (options.now === undefined ? () => new Date() : () => now);
 
   try {
     const run = (): Promise<number> => dispatch(command, positional, flags, {
@@ -2708,6 +2714,8 @@ async function tickCommand(
   context: Context,
 ): Promise<number> {
   const { store, write, json, clock } = context;
+  // When this pass began observing: a claim acquired since then outranks any skip it saw (recordDispatchSkips).
+  const passStartedAt = clock();
   const demoFence = refuseDemo(context, "tick");
   if (demoFence !== null) return demoFence;
   const runner = text(flags, "runner");
@@ -2903,6 +2911,8 @@ async function tickCommand(
   // - Single-task engine dispatch (`--task-ref`): O(1) lookup of the exact candidate popped by toolroll-engine.
   // - `--housekeeping-only`: skips queue scan completely (`max = 0`).
   // - One-shot CLI `toolroll tick`: scans ready queue for this runner.
+  // When this pass read the ready set: every task in it was queued and unclaimed then, so a skip's episode starts here.
+  const readyReadAt = clock();
   const ready = housekeepingOnly
     ? []
     : targetTaskRef !== null
@@ -2911,9 +2921,28 @@ async function tickCommand(
           const full = hit === null ? null : store.lookupRef(hit.externalId);
           return full === null ? [] : [full];
         })()
-      : store.listReady(clock(), runner);
+      : store.listReady(readyReadAt, runner);
   const considered = ready.length;
   const dispatched: TickOutcome[] = [];
+  const refById = new Map<string, number>();
+  for (const ref of ready) refById.set(ref.externalId, ref.id);
+  // Skips are persisted as they happen, not once after the loop: a skip seen before a long build must already be on
+  // record while that build runs, so the follow-up beat (its own timer) can see it and alert on time. The cursor writes
+  // each dispatched entry exactly once; the watch logs each new (task, reason) once from newSkips.
+  const newSkips: NewDispatchSkip[] = [];
+  let skipsFlushed = 0;
+  const flushSkips = (): void => {
+    const pending = dispatched.slice(skipsFlushed);
+    skipsFlushed = dispatched.length;
+    const entries = pending
+      .filter((one): one is TickOutcome & { reason: string } => one.outcome === "skipped" && typeof one.reason === "string" && one.reason !== "")
+      .flatMap(one => {
+        const taskRef = refById.get(one.id) ?? store.lookupRef(one.id)?.id;
+        return taskRef === undefined ? [] : [{ taskRef, taskId: one.id, reason: one.reason, ...(one.detail === undefined ? {} : { detail: one.detail }) }];
+      });
+    if (entries.length === 0) return;
+    newSkips.push(...recordDispatchSkips(store, entries, clock(), { observedSince: passStartedAt, firstSeenAt: readyReadAt }));
+  };
   // Launch failures never loop (launch-failures.ts): a launch that failed is noted against its task, with its words,
   // in the same transaction that hands its claim back (so no other builder takes it in between); the same kind of
   // failure again backs the task off, and after a few it waits on a person, once. The words go to the log.
@@ -2935,10 +2964,12 @@ async function tickCommand(
   };
   if (targetTaskRef === null) {
     for (const skippedMirror of store.ineligibleMirrors(repo, clock(), syncMaxAgeMs)) {
+      const mirrorRef = store.lookupRef(skippedMirror.taskId)?.id;
+      if (mirrorRef !== undefined) refById.set(skippedMirror.taskId, mirrorRef);
       dispatched.push({ id: skippedMirror.taskId, outcome: "skipped", reason: skippedMirror.why });
       store.enqueueNotification(
         {
-          source: { taskRef: store.lookupRef(skippedMirror.taskId)?.id ?? -1 },
+          source: { taskRef: mirrorRef ?? -1 },
           dedupeKey: `mirror:${skippedMirror.taskId}:${skippedMirror.why}`,
           kind: "external-skipped",
           subject: `${skippedMirror.taskId} cannot dispatch`,
@@ -2960,6 +2991,7 @@ async function tickCommand(
   let untakenTrial: SignInGate | null = null;
   for (const ref of ready) {
     settleFinished();
+    flushSkips();
     untakenTrial?.giveBack();
     untakenTrial = null;
     // The build budget: once it is spent, no further admission this pass.
@@ -3034,7 +3066,7 @@ async function tickCommand(
     }
     const planLeg = route === null ? null : legOf(route.route, "plan");
     // A task whose agent ran out runs as the next approved entry: every gate below is keyed to that entry (fallback.ts).
-    const fallback = route !== null && route.source === "approved" && !wantsPlan && !wantsScout ? dispatchEntryOf(store, ref.id, id, clock()) : null;
+    const fallback = route !== null && route.source === "approved" && !wantsPlan && !wantsScout ? dispatchEntryOf(store, ref.id, id, clock(), [runner]) : null;
     if (fallback !== null && "problem" in fallback) {
       dispatched.push({ id, outcome: "skipped", reason: "agent-config", detail: `${id}: ${fallback.problem}` });
       continue;
@@ -3104,6 +3136,17 @@ async function tickCommand(
     if (!brokenMode.ok) {
       dispatched.push({ id, outcome: "skipped", reason: "auth-mode", detail: brokenMode.problem });
       continue;
+    }
+    const baseAuthMode: AuthMode = (!wantsPlan && !wantsScout && route !== null && route.source === "approved" ? sealedBaseAuthModeOf(store, id) : null) ?? brokenMode.mode;
+    const effectiveAuthMode: AuthMode = fallback?.entry.authMode ?? baseAuthMode;
+    // OUT OF QUOTA with nothing to move to (fallback.ts outOfQuota): held before any claim, so no run and no strike.
+    // A chain with an entry that has quota was already chosen above; the build goes ahead once the reset passes.
+    if (!wantsPlan && !wantsScout && fallback === null) {
+      const out = outOfQuota(store, { ...spec, authMode: baseAuthMode }, clock(), { runners: [runner] });
+      if (out !== null && spec.model !== null) {
+        dispatched.push({ id, outcome: "skipped", reason: "provider-quota", detail: `${quotaStallWords(spec.model, out, clock())}. ${QUOTA_STALL_DETAIL}` });
+        continue;
+      }
     }
     // THE SIGN-IN PAUSE: a provider whose sign-in stopped working takes no
     // new work — no claim, no run, never a substitute — until a run or check on it works again or a
@@ -3176,9 +3219,9 @@ async function tickCommand(
     // second-best; the skip names the observation and the ways out.
     // Unknown readiness passes (every existing gate still applies).
     {
-      // Keyed to the credential this run spends under: a fallback entry's pinned mode, else the provider's own.
+      // Keyed to the credential this run spends under: a fallback entry's pinned mode, else the base entry's or provider's own.
       const unavailable = store.runnerReadinessOf(runner, spec.provider);
-      if (unavailable !== null && readinessRefuses(unavailable, fallback?.entry.authMode ?? (brokenMode.ok ? brokenMode.mode : "subscription"))) {
+      if (unavailable !== null && readinessRefuses(unavailable, effectiveAuthMode)) {
         const observed = `${unavailable.provider} is reported unavailable on ${runner} (${unavailable.reason}; observed ${unavailable.observedAt})`;
         dispatched.push({
           id,
@@ -3289,8 +3332,8 @@ async function tickCommand(
       provider: spec.provider,
       ...(spec.model === null ? {} : { model: spec.model }),
       // The credential this run spends under, for the claim's quota and readiness: a fallback entry's pinned mode, else
-      // the provider's own (an API-key Claude isn't stopped by a subscription login seen signed out).
-      ...(fallback !== null ? { authMode: fallback.entry.authMode } : brokenMode.ok && (brokenMode.mode === "api-key" || brokenMode.mode === "subscription") ? { authMode: brokenMode.mode } : {}),
+      // the base entry's or provider's own (an API-key Claude isn't stopped by a subscription login seen signed out).
+      authMode: effectiveAuthMode,
       ...(text(flags, "incarnation") === undefined ? {} : { incarnation: text(flags, "incarnation") as string }),
     });
     if (claimed.ok) untakenTrial = null;
@@ -3487,6 +3530,63 @@ async function tickCommand(
         } else {
           dispatched.push({ id, outcome: "failed", reason: "fenced" });
           broke++;
+        }
+        continue;
+      }
+      if (outcome.ok && "waiting" in outcome) {
+        const nowWait = clock();
+        const sealed = store.transact(() => {
+          const stopped = interruptIfStopped(store, { leaseId: lease, runId: planRunId, taskId: id, now: nowWait });
+          if (stopped !== null) {
+            if (outcome.waiting.repairRunId != null) {
+              store.finishRun(outcome.waiting.repairRunId, { outcome: "interrupted", reason: "stopped", now: nowWait });
+            }
+            return { ok: false as const, reason: "stopped" as const };
+          }
+          const released = release(store, lease, nowWait);
+          if (!released.ok) {
+            store.finishRun(planRunId, { outcome: "refused", reason: "fenced", now: nowWait });
+            if (outcome.waiting.repairRunId != null) {
+              store.finishRun(outcome.waiting.repairRunId, { outcome: "refused", reason: "fenced", now: nowWait });
+            }
+            return { ok: false as const, reason: "fenced" as const };
+          }
+          const waitProblems = outcome.waiting.parents.flatMap(parent => {
+            const issue = waitUntilLandedProblem(store, id, parent);
+            return issue === null ? [] : [waitUntilLandedReason(issue, parent, "waitsOn")];
+          });
+          if (waitProblems.length > 0) {
+            store.finishRun(planRunId, { outcome: "refused", reason: "invalid-wait-parent", now: nowWait });
+            if (outcome.waiting.repairRunId != null) {
+              store.finishRun(outcome.waiting.repairRunId, { outcome: "refused", reason: "invalid-wait-parent", now: nowWait });
+            }
+            return { ok: false as const, reason: "invalid-wait-parent" as const, detail: waitProblems.join("; ") };
+          }
+          for (const parent of outcome.waiting.parents) {
+            const added = store.addEdge(id, parent, { untilLanded: true });
+            if (!added.ok) throw new Error(`waitsOn edge refused after pre-check: ${added.reason}`);
+          }
+          store.finishRun(planRunId, { outcome: "refused", reason: "waiting-for-parent", now: nowWait });
+          if (outcome.waiting.repairRunId != null) {
+            store.finishRun(outcome.waiting.repairRunId, { outcome: "refused", reason: "waiting-for-parent", now: nowWait });
+          }
+          return { ok: true as const };
+        });
+        if (!sealed.ok && sealed.reason === "stopped") {
+          dispatched.push({ id, outcome: "stopped", reason: `stop:${planRunId}` });
+        } else if (!sealed.ok && sealed.reason === "invalid-wait-parent") {
+          dispatched.push({ id, outcome: "failed", reason: "invalid-wait-parent", detail: sealed.detail });
+          broke++;
+        } else if (!sealed.ok) {
+          dispatched.push({ id, outcome: "failed", reason: "fenced" });
+          broke++;
+        } else {
+          dispatched.push({
+            id,
+            outcome: "skipped",
+            reason: "waiting-for-parent",
+            detail: `Waiting for ${outcome.waiting.parents.join(", ")} to land`,
+          });
         }
         continue;
       }
@@ -4009,6 +4109,8 @@ async function tickCommand(
               ? "auth-expired — requeued, sign-in needed"
               : disposition.disposition === "fallback"
               ? `out of plan — moved to the next approved agent`
+              : disposition.disposition === "out-of-quota"
+              ? "out of quota — requeued, waits for the reset"
               : `${disposition.failureClass}${disposition.disposition === "backoff" ? ` — retry ${disposition.strikes}/3` : disposition.disposition === "stalled" ? " — stalled" : disposition.closedState !== null ? ` — the task was already ${disposition.closedState}, so it stays ${disposition.closedState}` : ""}`
             : "fenced",
           ...(result.ok ? {} : { detail: result.message.slice(0, 200) }),
@@ -4040,6 +4142,10 @@ async function tickCommand(
     if (disposition.kind !== "invariant" && disposition.kind !== "skipped") clearLaunchFailures(store, ref.id, clock());
   }
   untakenTrial?.giveBack();
+
+  // Skips the loop left unwritten (its last task, or a stop), so the watch can log each new (task, reason) once
+  // and the follow-up beat can alert when an approved task stays unclaimed past the stall threshold.
+  flushSkips();
 
   // The one automatic review each finished build gets when its project's
   // switch is on, before the result is handed on below. Other queued review
@@ -4097,20 +4203,22 @@ async function tickCommand(
     return fail(write, json, "tick", "build-failed", `${broke} of ${dispatched.length} dispatched tasks broke`, EXIT.failed, {
       considered,
       dispatched,
+      newSkips,
       ...startNote,
     });
   }
   if (built > 0 || parked > 0 || dispatched.some(one => one.outcome === "planned" || one.outcome === "reported" || one.outcome === "reviewed" || one.outcome === "not-reviewed")) {
-    return succeed(write, json, "tick", { considered, dispatched, ...flows, ...startNote }, summary);
+    return succeed(write, json, "tick", { considered, dispatched, newSkips, ...flows, ...startNote }, summary);
   }
   if (considered === 0) {
     return fail(write, json, "tick", "empty", "nothing is ready", EXIT.refused, {
       considered,
       dispatched,
+      newSkips,
       ...flows,
     });
   }
-  return fail(write, json, "tick", "nothing-dispatched", "everything ready is waiting on a person or held by somebody else", EXIT.refused, { considered, dispatched, ...flows, ...startNote });
+  return fail(write, json, "tick", "nothing-dispatched", "everything ready is waiting on a person or held by somebody else", EXIT.refused, { considered, dispatched, newSkips, ...flows, ...startNote });
   } finally {
     await remotes.close();
   }
@@ -4544,7 +4652,9 @@ async function decideCommand(
             ? `decision ${id}: ${closedQuestionWords(store.getDecision(id)?.supersededReason ?? "cancelled")} Nothing to answer.`
           : answered.reason === "bad-note"
             ? "the note is too long or carries control characters"
-            : `no decision ${id}`;
+            : answered.reason === "unknown-decision"
+              ? `no decision ${id}`
+              : answered.reason;
     return fail(write, json, "decide", answered.reason, why, EXIT.refused);
   }
 
@@ -4584,6 +4694,7 @@ export async function startConsole(options: {
   currentRepos?: () => readonly string[];
   admittedRepos?: () => readonly string[];
   deferredRepos?: () => readonly string[];
+  unavailableDeferredRepos?: () => readonly string[];
   publicUrl?: string;
   registryPath?: string;
   upConsole?: boolean;
@@ -4632,6 +4743,7 @@ export async function startConsole(options: {
     ...(options.currentRepos === undefined ? {} : { currentRepos: options.currentRepos }),
     ...(options.admittedRepos === undefined ? {} : { admittedRepos: options.admittedRepos }),
     ...(options.deferredRepos === undefined ? {} : { deferredRepos: options.deferredRepos }),
+    ...(options.unavailableDeferredRepos === undefined ? {} : { unavailableDeferredRepos: options.unavailableDeferredRepos }),
     ...(options.publicUrl === undefined ? {} : { publicUrl: options.publicUrl }),
     ...(options.registryPath === undefined ? {} : { registryPath: options.registryPath }),
     ...(options.upConsole === undefined ? {} : { upConsole: options.upConsole }),
@@ -7183,7 +7295,7 @@ async function heartbeatRunnerWithRetry(
   clock: () => Date,
   options: { budgetMs?: number; shouldStop?: () => boolean } = {},
 ): Promise<
-  | { ok: true }
+  | { ok: true; registeredAt: string }
   | { ok: false; kind: "auth"; reason: RunnerHeartbeatFailureReason }
   | { ok: false; kind: "error"; error: Error; busy: boolean }
 > {
@@ -7198,7 +7310,7 @@ async function heartbeatRunnerWithRetry(
     );
     if (!attempt.ok) return { ok: false, kind: "error", error: attempt.error, busy: true };
     if (!attempt.value.ok) return { ok: false, kind: "auth", reason: attempt.value.reason };
-    return { ok: true };
+    return { ok: true, registeredAt: attempt.value.runner.registeredAt };
   } catch (error) {
     return { ok: false, kind: "error", error: error instanceof Error ? error : new Error(describe(error)), busy: isDatabaseBusy(error) };
   }
@@ -7333,7 +7445,7 @@ async function runWatchLoop(args: {
   const drainBeatMs = Math.min(heartbeatEveryMs, 2_000);
   const shutdownLeaseTtlMs = Math.min(WATCH_LEASE_MS, Math.max(drainBeatMs * 4, 2_000));
   const stateDir = dirname(context.databaseFile);
-  let pendingAdoptionMarker: { version: string; runner: string; repo: string; carried: { adopted: number; closedOut: number; retired: number } } | null = null;
+  let pendingAdoptionMarker: { version: string; runner: string; repo: string; carried: { adopted: number; closedOut: number; retired: number }; registeredAt?: string } | null = null;
   const adoptionRetry = new AdoptionMarkerRetry();
   let draining = false;
   let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
@@ -7422,7 +7534,8 @@ async function runWatchLoop(args: {
           try {
             const runnerBeat = briefly(store, () => heartbeatRunner(store, runner, token, context.clock()), 25);
             if (runnerBeat.ok) {
-              if (!stopping() && adoptionRetry.tryRecord(stateDir, pendingAdoptionMarker, context.clock())) {
+              const stamped = { ...pendingAdoptionMarker, registeredAt: runnerBeat.runner.registeredAt };
+              if (!stopping() && adoptionRetry.tryRecord(stateDir, stamped, context.clock())) {
                 pendingAdoptionMarker = null;
               }
             } else {
@@ -7608,8 +7721,9 @@ async function runWatchLoop(args: {
         });
         if (beatRes.ok) {
           // One aggregated record for the whole worker: this repo adds its entry; the update checks every managed repo did.
-          if (!stopping() && !adoptionRetry.tryRecord(stateDir, marker, context.clock())) {
-            pendingAdoptionMarker = marker;
+          const stamped = { ...marker, registeredAt: beatRes.registeredAt };
+          if (!stopping() && !adoptionRetry.tryRecord(stateDir, stamped, context.clock())) {
+            pendingAdoptionMarker = stamped;
           }
         } else if (beatRes.kind === "auth") {
           leaseLostReason = beatRes.reason;
@@ -7798,6 +7912,10 @@ async function runWatchLoop(args: {
       if (!(await writerFree(store, WRITER_WAIT_MS)) || writerRecentlyBusy(store)) return;
       await loopLag.during("followUps", () => projectChecks(localFollowUps.mine, turn));
       await turn();
+      // Dispatch stall sweep: enqueue one attention notification per episode when an approved, queued, unclaimed task
+      // stays skipped >10 min with a free builder, and bump wake so leads observe `"stalled"`.
+      const stalled = noteStalledDispatch(store, runner, context.clock(), { repos: [canonicalRepo] });
+      if (stalled.length > 0) progress(`watch: ${stalled.length} stalled task(s) — ${stalled.map(one => `${one.taskId} (${one.reason})`).join(", ")}`);
       await followUpPart("orphans", FOLLOW_UP_EVERY_MS, () => projectChecks(localFollowUps.orphan, turn));
       await followUpPart("core", FOLLOW_UP_EVERY_MS, async () => {
         // A held release a person let go on resumes by itself, in the background of this pass (release-next.ts).
@@ -8043,6 +8161,9 @@ async function runWatchLoop(args: {
       const line = brokenLog.record("watch: build — ", broken.text, Date.now(), broken.key);
       if (line !== null) progress(line);
     },
+    onSkipped: lines => {
+      for (const line of newSkipLines(lines)) progress(`watch: build — ${line}`);
+    },
     ...(dispatchWorker !== null ? {} : {
       inProcessDispatch: async (taskRef, dispatchFlags) => {
         const lines: string[] = [];
@@ -8165,6 +8286,7 @@ async function runWatchLoop(args: {
         if (code !== null) {
           ticks++;
           lastPassAt = new Date().toISOString();
+          for (const line of newSkipLines(quiet)) progress(`watch: pass ${ticks} — ${line}`);
           if (code === EXIT.failed) {
             // A broken pass is NOT work (setup review): it must not re-spin
             // the loop — the next look waits for the tick cadence or a wake,
@@ -9083,9 +9205,6 @@ async function upCommand(
   // saved list for backwards compatibility. Starting elsewhere is valid as
   // soon as a projects folder or saved repository exists.
   const repos: string[] = [];
-  const knownPermissionBlocked = new Set<string>(
-    (() => { try { return listDeferredProjectBlocks(store).map(one => one.path); } catch { return []; } })(),
-  );
   const proveSavedAtStart = (input: string, deadlineMs: number = UP_STARTUP_REPO_PROBE_MS): Promise<SavedRepoProbe> =>
     context.gitRunner === undefined ? lookSavedRepo(input, { deadlineMs }) : upProveSavedDetailed(gitRun, input);
   const proveRepo = async (input: string): Promise<string | null> => {
@@ -9094,42 +9213,23 @@ async function upCommand(
     const probed = await proveSavedAtStart(input, 10_000);
     return probed.kind === "ok" ? probed.root : null;
   };
-  // A saved project that doesn't answer now (a drive not connected, a folder macOS is holding) is looked at again
-  // while this start runs, and connects once it answers (upDeferredRetry).
+  // Saved projects are not probed before binding and serving the console: unavailable or TCC-blocked folders must
+  // never delay first HTTP response. Each saved line starts in deferredRepos (shown as "checking…" until probed) and
+  // is probed concurrently by the worker as soon as surfaces are up.
   const deferredRepos: string[] = [];
   const deferredGenerations: Record<string, number> = {};
+  const startupProbeRepos: string[] = [];
   // The saved line(s) each project was proved from, so its removal is judged by its own line alone.
   const repoLines: Record<string, string[]> = {};
-  // Probe saved repositories concurrently under a tight per-repo startup budget so N TCC-protected or unmounted
-  // folders never stack N × 10 s serially before port binding, console startup, and worker adoption.
-  const startupProbes = await probeSavedReposBounded(
-    loadedRegistry.repos,
-    input => proveSavedAtStart(input, knownPermissionBlocked.has(input) ? UP_STARTUP_BLOCKED_PROBE_MS : UP_STARTUP_REPO_PROBE_MS),
-    UP_STARTUP_PROBE_CONCURRENCY,
-  );
-  for (let i = 0; i < loadedRegistry.repos.length; i++) {
-    const input = loadedRegistry.repos[i]!;
-    const probed = startupProbes[i]!;
-    if (probed.kind !== "ok") {
-      if (probed.kind === "permission") {
-        const noticed = recordDeferredProjectBlocked(store, { path: input, detail: probed.detail, now: clock() });
-        progress(noticed.message);
-      } else {
-        progress(`saved project unavailable — skipped ${input}; it connects when it's back`);
-      }
-      deferredRepos.push(input);
-      // An unreadable removal record leaves no count that could match later: the authority can't be used.
-      deferredGenerations[input] = removalsAtStart === null ? -1 : removalsAtStart[input] ?? 0;
-    } else {
-      clearDeferredProjectBlocked(store, input);
-      if (!repos.includes(probed.root)) repos.push(probed.root);
-      (repoLines[probed.root] ??= []).push(input);
-    }
-  }
   const explicitRepos = context.repoList ?? [];
   // Repositories this start was told to serve stay served while it runs: removing one from the saved list takes
   // effect at the next start, never under the process that was pinned to it.
   const pinnedRepos = new Set<string>();
+  let deferredCwdProbe: Promise<string | null> | null = null;
+  // Defer implicit CWD probing only when saved projects or project roots already exist: a fresh start inside a repo
+  // (including `--laptop` from bare `toolroll`) must admit the CWD repo before the console binds so the workbench can
+  // immediately file and view work in it.
+  const hasKnownScope = loadedRegistry.repos.length > 0 || projectRoots.length > 0;
   if (explicitRepos.length > 0) {
     for (const input of explicitRepos) {
       const root = await proveRepo(input);
@@ -9138,9 +9238,30 @@ async function upCommand(
       pinnedRepos.add(root);
     }
   } else if (context.inferProjectFromCwd !== false) {
-    const cwdRepo = await proveRepo(process.cwd());
-    if (cwdRepo !== null && !repos.includes(cwdRepo)) repos.push(cwdRepo);
-    if (cwdRepo !== null) pinnedRepos.add(cwdRepo);
+    if (!hasKnownScope) {
+      const cwdRepo = await proveRepo(process.cwd());
+      if (cwdRepo !== null && !repos.includes(cwdRepo)) repos.push(cwdRepo);
+      if (cwdRepo !== null) pinnedRepos.add(cwdRepo);
+    } else {
+      // Do not block port binding or first HTTP response on an unavailable/stalled implicit CWD when saved projects
+      // or project roots already exist: probe asynchronously and adopt once the console is serving.
+      const implicitCwd = process.cwd();
+      deferredCwdProbe = proveSavedAtStart(implicitCwd, UP_STARTUP_REPO_PROBE_MS).then(
+        probed => (probed.kind === "ok" ? probed.root : null),
+        () => null,
+      );
+    }
+  }
+  for (const input of loadedRegistry.repos) {
+    if (repos.includes(input)) {
+      clearDeferredProjectBlocked(store, input);
+      (repoLines[input] ??= []).push(input);
+    } else {
+      deferredRepos.push(input);
+      startupProbeRepos.push(input);
+      // An unreadable removal record leaves no count that could match later: the authority can't be used.
+      deferredGenerations[input] = removalsAtStart === null ? -1 : removalsAtStart[input] ?? 0;
+    }
   }
   // Saved projects that are only away for now still start the service: it serves an empty, restrictive set until they
   // answer (never the unscoped mode), and connects each as it comes back.
@@ -9320,6 +9441,7 @@ async function upCommand(
   const stopped = new Promise<void>(resolveStop => (resolveStopped = resolveStop));
   // What the worker serves now: relayed to the console (its project rail and chat), and a restarted worker's start.
   let currentRepos: string[] = [...repos];
+  const unavailableDeferred = new Set<string>();
   let consoleRole: UpRoleHandle | null = null;
   let workerRole: UpRoleHandle | null = null;
   // A stop that can't finish (a role that ignores its stop, a drain that hangs) still signs off: past the worker's own
@@ -9436,7 +9558,7 @@ async function upCommand(
       else if (message.type === "sign-in-link") { pendingLinks.get(message.id)?.(message.link); pendingLinks.delete(message.id); }
     },
     // A restarted console is told what the worker serves now.
-    onReady: (_, again) => { if (again) { roleLine("console")("started again"); consoleRole?.send({ type: "repos", repos: [...currentRepos] }); consoleRole?.send({ type: "deferred", repos: [...deferredRepos] }); } },
+    onReady: (_, again) => { if (again) { roleLine("console")("started again"); consoleRole?.send({ type: "repos", repos: [...currentRepos] }); consoleRole?.send({ type: "deferred", repos: [...deferredRepos], unavailable: [...unavailableDeferred] }); } },
     onEnded: (detail, restarting) => {
       if (restarting) roleLine("console")(`${detail}; starting it again`);
       else if (!stopping) { fatal = detail; stop(); }
@@ -9456,6 +9578,26 @@ async function upCommand(
     return fail(write, json, "up", "failed", `the console could not start (${consoleReady.detail}) — nothing was left running`, EXIT.failed);
   }
   const url = consoleReady.url;
+  if (deferredCwdProbe !== null && !stopping) {
+    void deferredCwdProbe.then(async cwdRepo => {
+      if (cwdRepo === null || stopping) return;
+      if (currentRepos.includes(cwdRepo) || deferredRepos.includes(cwdRepo)) return;
+      try {
+        briefly(store, () => {
+          if (!store.listProjects().some(one => one.path === cwdRepo)) {
+            store.upsertProject(cwdRepo, projectName(cwdRepo), clock());
+          }
+        });
+      } catch {
+        return;
+      }
+      if (stopping) return;
+      await updateProjectRegistry(registryPath, current => ({
+        ...current,
+        repos: addRepos(current.repos, [cwdRepo]),
+      })).catch(() => undefined);
+    });
+  }
   let runnerHeartbeat: ReturnType<typeof setInterval> | undefined;
   /** The greeting's sign-in page, while it is still there (eight k1). */
   let removeSignInPageNow = (): void => {};
@@ -9484,7 +9626,9 @@ async function upCommand(
             runner: runnerName, token: runnerToken, repos: generation === 1 ? [...repos] : [...currentRepos], pinnedRepos: [...pinnedRepos], projectRoots, registryPath, pool,
             // What this start still holds for its saved projects that were away: a restarted worker never gets back an
             // authority an earlier one gave up (connected, or removed from the saved list).
-            deferredRepos: [...deferredRepos], deferredGenerations: { ...deferredGenerations }, repoLines,
+            deferredRepos: [...deferredRepos], deferredGenerations: { ...deferredGenerations },
+            ...(generation === 1 && startupProbeRepos.length > 0 ? { startupProbeRepos: [...startupProbeRepos] } : {}),
+            repoLines,
             forMs: forGiven === undefined ? null : Number(forGiven), publicUrl: publicUrlFlag ?? null, stopGraceMs, verbose: flags.has("verbose"),
             terminal: context.upSeams?.terminal ?? process.stdout.isTTY === true,
             // A restart waits out a crashed predecessor's lease (at most a minute), then recovers it: as a fresh `up` after a crash.
@@ -9498,7 +9642,10 @@ async function upCommand(
             const narrowed = upNarrowDeferred(deferredRepos, message.repos);
             deferredRepos.length = 0;
             deferredRepos.push(...narrowed);
-            consoleRole?.send({ type: "deferred", repos: [...deferredRepos] });
+            const allowedDeferred = new Set(deferredRepos);
+            unavailableDeferred.clear();
+            for (const one of message.unavailable ?? []) if (allowedDeferred.has(one)) unavailableDeferred.add(one);
+            consoleRole?.send({ type: "deferred", repos: [...deferredRepos], unavailable: [...unavailableDeferred] });
           }
           else if (message.type === "repos") {
             // The console's admitted projects widen only to what the builder is bound to in the store (the worker binds
@@ -9575,7 +9722,7 @@ async function upCommand(
             ok: true,
             command: "up",
             url,
-            repos,
+            repos: [...currentRepos],
             runner: runnerName,
             approver: approverPlan2.approver,
             approvers: approverPlan2.approvers,
@@ -11442,11 +11589,14 @@ function showTask(positional: readonly string[], context: Context): number {
   const readiness = store.readinessLookupFor(ref.repo, ref.assignedRunner, now);
   const lens = context.principal?.lens ?? null;
   const access = { principal: "operator" as const, repos: lens, includeUnplaced: lens === null, dependencyRepos: lens };
-  const blockers = store.blockers(id);
-  const visibleBlockers = lens === null ? blockers : blockers.filter(blocker => {
-    const repo = store.lookupRef(blocker)?.repo;
+  const blockerEdges = store.blockerEdges(id);
+  const blockers = blockerEdges.map(one => one.blocker);
+  const visibleEdges = lens === null ? blockerEdges : blockerEdges.filter(one => {
+    const repo = store.lookupRef(one.blocker)?.repo;
     return repo != null && lens.includes(repo);
   });
+  const visibleBlockers = visibleEdges.map(one => one.blocker);
+  const waitingUntilLanded = visibleEdges.filter(one => one.untilLanded).map(one => one.blocker);
   const work = taskWorkSummaryOf(store, id, now, access);
   const current = assignmentOf(store, id, now, access, context.evidenceRoot);
   // Read the same saved facts and statusOf path as task list. File health remains
@@ -11466,9 +11616,13 @@ function showTask(positional: readonly string[], context: Context): number {
     ref: ref.id,
     // One phrase for every inaccessible blocker, so even their number stays private.
     blockedBy: visibleBlockers.length === blockers.length ? visibleBlockers : [...visibleBlockers, "a task in another project"],
+    ...(waitingUntilLanded.length > 0 ? { waitingUntilLanded } : {}),
     position: lens === null ? store.queuePosition(id) : null,
     reservedFor: ref.assignedRunner,
-    hold: store.activeHold(ref.id, now),
+    hold: (() => {
+      const active = store.activeHold(ref.id, now);
+      return active === null || lens === null ? active : redactParentWaitHold(store, active, repo => repo !== null && lens.includes(repo));
+    })(),
     claim: currentClaim(store, ref.id, now),
     scope,
     approval: approvalOf(scope),
@@ -11506,6 +11660,7 @@ function showTask(positional: readonly string[], context: Context): number {
     // follow-ups (MEDIUM/LOW), or why it was not reviewed.
     automaticReview: latestFinished === null ? null : buildReviewOf(store, latestFinished.id),
     dispatch: diagnoseTaskDispatch(store, id, now, lens),
+    ...(dispatchSkipsFor(store, ref.id).length > 0 ? { dispatchSkips: dispatchSkipsFor(store, ref.id) } : {}),
     // v52: the exact-run control the console shows — Stop, Stopping,
     // Paused (resume), or the review-retry door — and every stop on record.
     control: taskControlOf(store, ref.id, now),
@@ -11566,7 +11721,17 @@ function showTask(positional: readonly string[], context: Context): number {
         : [`  report: ${detail.report.problem} (build #${detail.report.run})`]),
     ...pullRequestLines(detail.pullRequest),
     ...(base === null ? [] : [`  base: ${baseStandingWords(base, landedNow !== null)}`]),
-    ...(detail.blockedBy.length > 0 ? [`  waits for ${detail.blockedBy.join(", ")}`] : []),
+    ...(detail.blockedBy.length > 0
+      ? (() => {
+          const untilLandedSet = new Set(waitingUntilLanded);
+          const landingWait = detail.blockedBy.filter(b => untilLandedSet.has(b));
+          const doneWait = detail.blockedBy.filter(b => !untilLandedSet.has(b));
+          return [
+            ...(landingWait.length > 0 ? [`  waiting for ${landingWait.join(", ")} to land`] : []),
+            ...(doneWait.length > 0 ? [`  waits for ${doneWait.join(", ")}`] : []),
+          ];
+        })()
+      : []),
     ...(detail.position === null
       ? []
       : [`  position  ${detail.position.position} of ${detail.position.total}${detail.position.column === null ? " in the shared queue" : ` in ${detail.position.column}'s queue`}`]),
@@ -11576,6 +11741,7 @@ function showTask(positional: readonly string[], context: Context): number {
     // A detail that already starts with its summary (a sign-in's own sentence) is said once.
     // Complete work dispatches nothing more: its dispatch reading (a proof diagnostic) would only contradict its status.
     ...(detail.dispatch === null || shared?.headline === "Complete" ? [] : [`  dispatch: ${detail.dispatch.detail.startsWith(detail.dispatch.summary) ? detail.dispatch.detail : `${detail.dispatch.summary} — ${detail.dispatch.detail}`}`]),
+    ...(detail.dispatchSkips === undefined || shared?.headline === "Complete" ? [] : detail.dispatchSkips.map(one => `  skipped: ${one.reason} (${one.count}x since ${one.firstSeen}${one.detail === null ? "" : ` — ${one.detail}`})`)),
     ...(detail.control.kind === "none"
       ? []
       : detail.control.kind === "stop"
@@ -11959,16 +12125,17 @@ function blockTask(
   const { store, write, json } = context;
   const id = positional[0];
   const on = text(flags, "on");
-  if (id === undefined || on === undefined) return fail(write, json, "task block", "usage", "`toolroll task block <id> --on <id>`", EXIT.usage);
+  const untilLanded = flags.get("until-landed") === true;
+  if (id === undefined || on === undefined) return fail(write, json, "task block", "usage", "`toolroll task block <id> --on <id> [--until-landed]`", EXIT.usage);
   for (const each of [id, on]) {
     if (store.getTask(each) === null) return fail(write, json, "task block", "unknown-task", `no task \`${each}\``, EXIT.refused);
   }
 
-  const result = store.addEdge(id, on, mutationFrom(flags, context.now));
+  const result = store.addEdge(id, on, { ...mutationFrom(flags, context.now), ...(untilLanded ? { untilLanded: true } : {}) });
   if (!result.ok) return fail(write, json, "task block", "rejected", result.reason, EXIT.refused);
 
-  return succeed(write, json, "task block", { blocked: id, blocker: on }, () => [
-    `${id} now waits for ${on}.`,
+  return succeed(write, json, "task block", { blocked: id, blocker: on, ...(untilLanded ? { untilLanded: true } : {}) }, () => [
+    untilLanded ? `${id} now waits for ${on} to land.` : `${id} now waits for ${on}.`,
   ]);
 }
 
@@ -14759,6 +14926,7 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
   // builder instead of freezing at process start.
   const activeRepos = new Set<string>(config.repos);
   const activeDeferred = new Set<string>(config.deferredRepos ?? []);
+  const unavailableDeferred = new Set<string>();
   // Cockpit B1: this start's instance secret, minted once it is listening; the console answers its challenges with it.
   let instanceSecret: string | null = null;
   // v137: this console's lifecycle (service_lifecycle "console:<port>"): started, a short heartbeat, draining once
@@ -14790,6 +14958,7 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
       currentRepos: () => [...activeRepos],
       admittedRepos: () => [...activeRepos],
       deferredRepos: () => [...activeDeferred],
+      unavailableDeferredRepos: () => [...unavailableDeferred],
       upConsole: true,
       registryPath: config.registryPath,
       // The machine registry is the source of truth (Settings → Projects saves there; `up` enrolled this start's folders
@@ -14831,6 +15000,8 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
           // Only ever narrows: a deferred line removed or connected never re-enters this console's scope.
           const keep = new Set(message.repos);
           for (const one of [...activeDeferred]) if (!keep.has(one)) activeDeferred.delete(one);
+          unavailableDeferred.clear();
+          for (const one of message.unavailable ?? []) if (activeDeferred.has(one)) unavailableDeferred.add(one);
         } else if (message.type === "stopping") {
           draining = true;
           try { reportLifecycle(store, lifecycleComponent, "draining", lifecycleHolder, clock(), { drainUntil: new Date(clock().getTime() + 60_000) }); } catch { /* the flag above still answers */ }
@@ -15145,13 +15316,13 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     relaunches.set(repo, pending);
   };
 
-  const launchRepo = async (repo: string, bind: boolean, drain = false, relaunching = false, exactRepo = false): Promise<void> => {
+  const launchRepo = async (repo: string, bind: boolean | "bound", drain = false, relaunching = false, exactRepo = false): Promise<void> => {
     if (stopping) return;
     let readyAt: number | null = null;
     // A predecessor's watch on a project this start doesn't name (it was being removed): take it over, recovering what
     // the predecessor held, and let it go (round 1, finding 2).
     if (drain) releasedRepos.add(repo);
-    if (bind) {
+    if (bind === true) {
       const bound = addRunnerReposAuthed(store, { name: runnerName, token: runnerToken, repos: [repo] }, clock());
       if (!bound.ok) {
         fatal = `the builder identity changed while adding ${repo} (${bound.reason})`;
@@ -15193,7 +15364,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       onReady: () => {
         readyAt = Date.now();
         markReady();
-        if (bind) progress(`${prefix(repo)}builder connected — queued work can start`);
+        if (bind !== false) progress(`${prefix(repo)}builder connected — queued work can start`);
         // Said only once the replacement holds its lease: recovery succeeded, not merely began.
         if (relaunching) progress(`${prefix(repo)}builder restarted automatically — ${activeRepos.has(repo) ? "queued work can start" : "waiting for its folder to return"}`);
         builderBack(repo, relaunching);
@@ -15330,6 +15501,9 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     const initialPermissionBlocked = (() => {
       try { return listDeferredProjectBlocks(store).map(one => one.path); } catch { return []; }
     })();
+    const initialPermissionBlockedSet = new Set(initialPermissionBlocked);
+    const proveSavedAtWorkerStart = (input: string, deadlineMs: number): Promise<SavedRepoProbe> =>
+      context.gitRunner === undefined ? lookSavedRepo(input, { deadlineMs }) : upProveSavedDetailed(gitRun, input);
     const releaseDeferredBinding = (repo: string): void => {
       if (stopping || activeRepos.has(repo)) return;
       deferredAdoptionRepos.delete(repo);
@@ -15339,11 +15513,22 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         if (!removed.ok) throw new Error(`could not remove ${repo} from the worker (${removed.reason})`);
       }
     };
+    const unavailableDeferred = new Set<string>();
     const deferred = upDeferredRetry(
       config.deferredRepos ?? [],
       async input => {
         const probed = await proveSavedOffLoop(input);
-        return probed.kind === "ok" ? { kind: "ok" as const, value: { line: probed.line, root: probed.root } } : probed;
+        if (probed.kind === "ok") {
+          unavailableDeferred.delete(input);
+          return { kind: "ok" as const, value: { line: probed.line, root: probed.root } };
+        }
+        if (probed.kind === "permission") {
+          if (unavailableDeferred.delete(input)) reportDeferred();
+        } else if (deferred.has(input) && !unavailableDeferred.has(input)) {
+          unavailableDeferred.add(input);
+          reportDeferred();
+        }
+        return probed;
       },
       5_000,
       Date.now,
@@ -15360,13 +15545,73 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         },
         onRemoved: input => {
           if (stopping) return;
+          unavailableDeferred.delete(input);
           releaseDeferredBinding(input);
           try { briefly(store, () => clearDeferredProjectBlocked(store, input)); } catch { /* advisory */ }
         },
       },
     );
     const deferredGenerations = config.deferredGenerations ?? {};
-    const reportDeferred = (): void => port.send({ type: "deferred", repos: deferred.list() });
+    const reportDeferred = (): void => {
+      const live = deferred.list();
+      const liveSet = new Set(live);
+      for (const one of [...unavailableDeferred]) if (!liveSet.has(one)) unavailableDeferred.delete(one);
+      port.send({ type: "deferred", repos: live, unavailable: [...unavailableDeferred] });
+    };
+    const startupProbeList = (config.startupProbeRepos ?? []).filter(one => deferred.has(one));
+    const inFlightStartupProbes = new Set<string>(startupProbeList);
+    // Probe saved repositories concurrently AFTER the console is already bound and serving, so unavailable or
+    // TCC-protected folders never block first HTTP response. Each repo fills in as soon as its probe finishes.
+    const startupProbeTask: Promise<void> = startupProbeList.length === 0
+      ? Promise.resolve()
+      : probeSavedReposBounded(
+          startupProbeList,
+          async input => {
+            try {
+              if (stopping || !deferred.has(input)) return;
+              const deadlineMs = initialPermissionBlockedSet.has(input) ? UP_STARTUP_BLOCKED_PROBE_MS : UP_STARTUP_REPO_PROBE_MS;
+              const probed = await proveSavedAtWorkerStart(input, deadlineMs);
+              if (stopping || !deferred.has(input)) return;
+              if (probed.kind === "ok") {
+                unavailableDeferred.delete(input);
+                await connectProvedDeferred(input, { line: probed.line, root: probed.root }, true);
+              } else if (probed.kind === "permission") {
+                unavailableDeferred.delete(input);
+                deferred.markPermissionBlocked(input);
+                try {
+                  const noticed = briefly(store, () => recordDeferredProjectBlocked(store, { path: input, detail: probed.detail, now: clock() }));
+                  progress(noticed.message);
+                } catch { /* advisory when database is busy */ }
+                reportDeferred();
+              } else {
+                unavailableDeferred.add(input);
+                reportDeferred();
+                progress(`saved project unavailable — skipped ${input}; it connects when it's back`);
+              }
+            } catch (error) {
+              if (!stopping) {
+                if (isDatabaseBusy(error)) {
+                  markWriterBusy(store);
+                  deferred.backoff(input, false);
+                  progress(`saved project connection delayed (database busy) — will retry ${input}`);
+                } else {
+                  fatal ??= `could not connect saved project ${input} (${describe(error)})`;
+                  stop();
+                }
+              }
+            } finally {
+              inFlightStartupProbes.delete(input);
+            }
+          },
+          UP_STARTUP_PROBE_CONCURRENCY,
+        ).then(() => undefined).catch(error => {
+          if (!stopping) {
+            fatal ??= `startup project probe failed (${describe(error)})`;
+            stop();
+          }
+        }).finally(() => {
+          for (const input of startupProbeList) inFlightStartupProbes.delete(input);
+        });
     // The saved-projects pass, named in the worker's event-loop monitor (loop-lag.ts) like every other pass.
     const registryLag = joinLoopLag("registry", line => progress(`watch: ${line}`));
     registrySupervisor = (async (): Promise<void> => {
@@ -15401,6 +15646,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
           if (stopping) break;
           // Skipped at start because it didn't answer: connected on the start's own authority once it does.
           if (deferred.has(candidate)) {
+            if (inFlightStartupProbes.has(candidate)) continue;
             try { if (briefly(store, () => consumeDeferredProjectRetry(store, candidate))) deferred.retryNow(candidate); } catch { /* busy: try next beat */ }
             if (deferred.isDue(candidate)) await registryLag.during("deferred", () => connectDeferred(candidate));
             continue;
@@ -15456,10 +15702,35 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     async function connectDeferred(candidate: string): Promise<void> {
       const proved = await deferred.retry(candidate);
       if (proved === null || stopping) return;
+      await connectProvedDeferred(candidate, proved, false);
+    }
+
+    let registryBindQueue: Promise<void> = Promise.resolve();
+    const withRegistryBindLock = async <T>(work: () => Promise<T>): Promise<T> => {
+      const prev = registryBindQueue;
+      let release: () => void = () => {};
+      registryBindQueue = new Promise<void>(done => { release = done; });
+      await prev;
+      try { return await work(); } finally { release(); }
+    };
+
+    async function connectProvedDeferred(candidate: string, proved: { line: string; root: string }, isStartup: boolean): Promise<void> {
+      if (stopping) return;
       // Only the very folder that was saved: the saved line must still resolve to itself, and git's checkout must be that
       // folder. A parent checkout, or the saved path now leading somewhere else, is another project needing admission.
       if (proved.line !== candidate || proved.root !== candidate) {
-        releaseDeferredBinding(candidate);
+        try {
+          releaseDeferredBinding(candidate);
+        } catch (error) {
+          if (isDatabaseBusy(error)) {
+            markWriterBusy(store);
+            deferred.backoff(candidate, !isStartup);
+            return;
+          }
+          fatal = `could not release deferred project ${candidate} (${describe(error)})`;
+          stop();
+          return;
+        }
         deferred.revoke(candidate);
         try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
         reportDeferred();
@@ -15477,22 +15748,44 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       }
       // Bound under the saved list's lock: the line is still saved AND has not been removed since this start read it
       // (its removal count unchanged, so a removal and a save again during the proof still counts as removed).
-      let launching: Promise<void> | null = null;
+      // Retain deferred authority until the authenticated runner binding write actually commits.
+      let boundNow = false;
       let removedSince = false;
-      await updateProjectRegistry(registryPath, current => {
+      let bindError: unknown = null;
+      let bindAuthFailure: string | null = null;
+      const regResult = await withRegistryBindLock(() => updateProjectRegistry(registryPath, current => {
         if (stopping || !deferred.has(candidate)) return current;
-        const count = registryRemovals(registryPath)?.[candidate] ?? (registryRemovals(registryPath) === null ? -2 : 0);
+        const removals = registryRemovals(registryPath);
+        const count = removals?.[candidate] ?? (removals === null ? -2 : 0);
         if (!current.repos.includes(candidate) || count !== deferredGenerations[candidate]) {
+          try {
+            releaseDeferredBinding(candidate);
+          } catch (error) {
+            bindError = error;
+            return current;
+          }
           deferred.revoke(candidate);
-          releaseDeferredBinding(candidate);
           removedSince = true;
+          return current;
+        }
+        let bound: ReturnType<typeof addRunnerReposAuthed>;
+        try {
+          bound = addRunnerReposAuthed(store, { name: runnerName, token: runnerToken, repos: [root] }, clock());
+        } catch (error) {
+          bindError = error;
+          return current;
+        }
+        if (!bound.ok) {
+          bindAuthFailure = bound.reason;
           return current;
         }
         deferred.revoke(candidate);
         admittedLines.set(root, [candidate]);
-        launching = launchRepo(root, true);
+        activeRepos.add(root);
+        deferredAdoptionRepos.delete(root);
+        boundNow = true;
         return current;
-      });
+      }));
       if (stopping) return;
       if (removedSince) {
         try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
@@ -15500,11 +15793,47 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         progress(`saved project not connected — ${candidate} was removed while it was away; add it again to connect it`);
         return;
       }
-      if (launching === null) return;
+      if (bindAuthFailure !== null) {
+        fatal = `the builder identity changed while adding ${root} (${bindAuthFailure})`;
+        stop();
+        return;
+      }
+      if (bindError !== null) {
+        if (isDatabaseBusy(bindError)) {
+          markWriterBusy(store);
+          deferred.backoff(candidate, !isStartup);
+          progress(`saved project connection delayed (database busy) — will retry ${candidate}`);
+          return;
+        }
+        fatal = `could not connect saved project ${root} (${describe(bindError)})`;
+        stop();
+        return;
+      }
+      if (!boundNow) {
+        if (!regResult.ok) {
+          if (regResult.reason === "registry") {
+            fatal = regResult.message;
+            stop();
+            return;
+          }
+          deferred.backoff(candidate, !isStartup);
+          progress(`saved project connection delayed (registry busy) — will retry ${candidate}`);
+        }
+        return;
+      }
       try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
+      reportRepos();
       reportDeferred();
-      progress(`saved project is back — connecting ${root}`);
-      await launching;
+      try {
+        if (!store.listProjects().some(one => one.path === root)) {
+          store.upsertProject(root, projectName(root), clock());
+        }
+      } catch (error) {
+        if (isDatabaseBusy(error)) markWriterBusy(store);
+        else throw error;
+      }
+      if (!isStartup) progress(`saved project is back — connecting ${root}`);
+      await launchRepo(root, "bound");
     }
 
     // Provider readiness (v47): this machine's non-spending observations, recorded under its own runner name at start
@@ -15550,10 +15879,25 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       ? startLiveBackups(store, context.databaseFile, () => [...new Set([...activeRepos, ...store.knownRepos(), pool])])
       : null;
 
+    // Let fast local saved-repo probes settle briefly after the console is already serving so healthy installs list
+    // their projects in the startup envelope, without ever waiting on slow or unavailable folders.
+    if (startupProbeList.length > 0 && !stopping && fatal === null) {
+      let settleTimer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        startupProbeTask,
+        stopped,
+        new Promise<void>(resolveSettle => {
+          settleTimer = setTimeout(resolveSettle, UP_STARTUP_PROBE_SETTLE_MS);
+          settleTimer.unref?.();
+        }),
+      ]);
+      if (settleTimer !== undefined) clearTimeout(settleTimer);
+    }
+
     // For startups with zero non-draining watch loops, write the empty-adoption health marker only after worker
     // initialization completes AND an authenticated runner heartbeat actually succeeds (never on a thrown error or auth refusal).
     // If the marker write itself fails transiently, keep retrying on subsequent heartbeats with bounded backoff.
-    if (needsEmptyAdoptionMarker && fatal === null && !stopping && context.databaseFile !== ":memory:") {
+    if (needsEmptyAdoptionMarker && loopResults.size === 0 && fatal === null && !stopping && context.databaseFile !== ":memory:") {
       const stateDir = dirname(context.databaseFile);
       const marker = { version: PACKAGE_VERSION, runner: runnerName, carried: { adopted: 0, closedOut: 0, retired: 0 } };
       const adoptionRetry = new AdoptionMarkerRetry();
@@ -15563,7 +15907,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         shouldStop: () => stopping,
       });
       if (beatRes.ok) {
-        if (!stopping && fatal === null && !adoptionRetry.tryRecord(stateDir, marker, clock())) {
+        if (!stopping && fatal === null && loopResults.size === 0 && !adoptionRetry.tryRecord(stateDir, { ...marker, registeredAt: beatRes.registeredAt }, clock())) {
           needRetry = true;
         }
       } else if (beatRes.kind === "auth") {
@@ -15575,10 +15919,10 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       } else if (!stopping) {
         needRetry = true;
       }
-      if (needRetry && !stopping && fatal === null) {
+      if (needRetry && !stopping && fatal === null && loopResults.size === 0) {
         let retryingBeat = false;
         zeroLoopMarkerTimer = setInterval(() => {
-          if (stopping || fatal !== null) {
+          if (stopping || fatal !== null || loopResults.size > 0) {
             if (zeroLoopMarkerTimer !== undefined) { clearInterval(zeroLoopMarkerTimer); zeroLoopMarkerTimer = undefined; }
             return;
           }
@@ -15587,7 +15931,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
           try {
             const beat = briefly(store, () => heartbeatRunner(store, runnerName, runnerToken, clock()), 25);
             if (beat.ok) {
-              if (!stopping && fatal === null && adoptionRetry.tryRecord(stateDir, marker, clock())) {
+              if (!stopping && fatal === null && (loopResults.size > 0 || adoptionRetry.tryRecord(stateDir, { ...marker, registeredAt: beat.runner.registeredAt }, clock()))) {
                 if (zeroLoopMarkerTimer !== undefined) { clearInterval(zeroLoopMarkerTimer); zeroLoopMarkerTimer = undefined; }
               }
             } else {
@@ -15836,6 +16180,8 @@ export function upDeferredRetry<T>(
   list: () => string[];
   isDue: (input: string) => boolean;
   retryNow: (input: string) => void;
+  backoff: (input: string, double?: boolean) => void;
+  markPermissionBlocked: (input: string) => void;
   retry: (input: string) => Promise<T | null>;
   revoke: (input: string) => void;
   keepOnly: (saved: readonly string[]) => boolean;
@@ -15855,6 +16201,18 @@ export function upDeferredRetry<T>(
     retryNow: input => {
       if (!nextAt.has(input)) return;
       nextAt.set(input, now());
+    },
+    backoff: (input, double = true) => {
+      if (!nextAt.has(input)) return;
+      const wait = waits.get(input) ?? everyMs;
+      const next = double ? Math.min(maxEveryMs, wait * 2) : wait;
+      waits.set(input, next);
+      nextAt.set(input, now() + next);
+    },
+    markPermissionBlocked: input => {
+      if (!nextAt.has(input)) return;
+      waits.set(input, permissionEveryMs);
+      nextAt.set(input, now() + permissionEveryMs);
     },
     retry: async input => {
       const due = nextAt.get(input);
@@ -18971,6 +19329,36 @@ export async function adoptStartupRunsForRepo(
             kind: "park", runId, taskId: row.task_id, decision: outcome.parked.decision,
             artifactIds: outcome.parked.artifactIds, repairRunId: outcome.parked.repairRunId, now: args.clock(),
           });
+        } else if (outcome.ok && "waiting" in outcome) {
+          const nowWait = args.clock();
+          store.transact(() => {
+            const stopped = interruptIfStopped(store, { leaseId: row.lease_id, runId, taskId: row.task_id, now: nowWait });
+            if (stopped !== null) {
+              if (outcome.waiting.repairRunId != null) store.finishRun(outcome.waiting.repairRunId, { outcome: "interrupted", reason: "stopped", now: nowWait });
+              return;
+            }
+            const released = release(store, row.lease_id, nowWait);
+            if (!released.ok) {
+              store.finishRun(runId, { outcome: "refused", reason: "fenced", now: nowWait });
+              if (outcome.waiting.repairRunId != null) store.finishRun(outcome.waiting.repairRunId, { outcome: "refused", reason: "fenced", now: nowWait });
+              return;
+            }
+            const waitProblems = outcome.waiting.parents.flatMap(parent => {
+              const issue = waitUntilLandedProblem(store, row.task_id, parent);
+              return issue === null ? [] : [waitUntilLandedReason(issue, parent, "waitsOn")];
+            });
+            if (waitProblems.length > 0) {
+              store.finishRun(runId, { outcome: "refused", reason: "invalid-wait-parent", now: nowWait });
+              if (outcome.waiting.repairRunId != null) store.finishRun(outcome.waiting.repairRunId, { outcome: "refused", reason: "invalid-wait-parent", now: nowWait });
+              return;
+            }
+            for (const parent of outcome.waiting.parents) {
+              const added = store.addEdge(row.task_id, parent, { untilLanded: true });
+              if (!added.ok) throw new Error(`waitsOn edge refused after pre-check: ${added.reason}`);
+            }
+            store.finishRun(runId, { outcome: "refused", reason: "waiting-for-parent", now: nowWait });
+            if (outcome.waiting.repairRunId != null) store.finishRun(outcome.waiting.repairRunId, { outcome: "refused", reason: "waiting-for-parent", now: nowWait });
+          });
         } else if (outcome.ok) {
           const sourceArtifact = store.artifactsFor(runId).find(a => a.kind === "plan-contract")?.id;
           finalize(store, row.lease_id, {
@@ -19718,6 +20106,11 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
   try { await ready(); landed = await step("reconcile:landed work", () => reconcileLanded(store, worktrees, gitOf(context.gitRunner), remotes, repo, context.evidenceRoot, clock)); } catch { /* the next pass tries again */ } finally { await remotes.close(); }
   const landedGone = landed.steps.filter(one => one.outcome === "removed");
 
+  // Follow-ups waiting for their parent's work to land (follow-up-parent.ts): released once it landed, closed when the
+  // parent was put away or cancelled with nothing replacing it, moved to the replacement otherwise. No question asked.
+  await ready();
+  try { await step("reconcile:follow-up parents", () => reconcileFollowUpParentsAsync(store, repo, clock())); } catch { /* the next pass tries again */ }
+
   // Tidy (task-tidy.md): old routine runs a newer run replaces, release tasks already published or replaced, and CI
   // notices main has fixed are put away, at most a bounded number a pass, each with its reason in the ledger.
   await ready();
@@ -20214,6 +20607,8 @@ export const UP_STARTUP_REPO_PROBE_MS = 3_000;
 const UP_STARTUP_BLOCKED_PROBE_MS = 1_000;
 /** Concurrent startup repo probes, kept safely below `FOLDER_LOOK_CHILDREN` (8) so healthy folders never starve. */
 const UP_STARTUP_PROBE_CONCURRENCY = 6;
+/** Bounded settle window (ms) after the console is already serving so fast healthy repos join before worker ready. */
+const UP_STARTUP_PROBE_SETTLE_MS = 500;
 /** Whole-store startup adoption sweeps (run-host pruning, processless claim settlement) run once per worker store. */
 const startupAdoptionSwept = new WeakSet<Store>();
 
@@ -20229,14 +20624,20 @@ export async function probeSavedReposBounded<T>(
   const results: T[] = [];
   if (inputs.length === 0) return results;
   let next = 0;
+  const errors: unknown[] = [];
   const workers = Math.max(1, Math.min(concurrency, inputs.length));
   await Promise.all(Array.from({ length: workers }, async () => {
     for (;;) {
       const idx = next++;
       if (idx >= inputs.length) return;
-      results[idx] = await probe(inputs[idx]!);
+      try {
+        results[idx] = await probe(inputs[idx]!);
+      } catch (error) {
+        errors.push(error);
+      }
     }
   }));
+  if (errors.length > 0) throw errors[0];
   return results;
 }
 

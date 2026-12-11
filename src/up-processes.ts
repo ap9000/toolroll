@@ -60,6 +60,8 @@ export type UpWorkerConfig = {
   /** Each of those lines' removal count when this start read the saved list: a different count at binding means it was
    * removed since (even if saved again), and the start's authority for it is gone. */
   deferredGenerations?: Record<string, number>;
+  /** Saved projects this start hasn't probed yet: probed concurrently after surfaces bind so the console answers first. */
+  startupProbeRepos?: string[];
   /** The saved line each of `repos` was proved from: a project stays while its line is saved, whatever else answers. */
   repoLines?: Record<string, string[]>;
 };
@@ -70,7 +72,7 @@ export type UpRoleStart =
 
 export type ParentToRole =
   | { type: "repos"; repos: string[] }
-  | { type: "deferred"; repos: string[] }
+  | { type: "deferred"; repos: string[]; unavailable?: string[] }
   | { type: "stopping" }
   | { type: "hard-stop" }
   /** A full link names its account; a local one names none (the console reads local mode's owner itself). */
@@ -82,7 +84,7 @@ export type RoleToParent =
   | { type: "log"; line: string }
   | { type: "repos"; repos: string[] }
   /** The saved projects the worker still holds start authority for (it only ever shrinks: connected or removed). */
-  | { type: "deferred"; repos: string[] }
+  | { type: "deferred"; repos: string[]; unavailable?: string[] }
   | { type: "failed"; reason: "port-busy" | "start"; detail: string }
   | { type: "fatal"; detail: string }
   | { type: "sign-in-link"; id: number; link: string | null }
@@ -119,7 +121,14 @@ export function parentMessage(value: unknown): ParentToRole | null {
   if (!isObject(value)) return null;
   switch (value["type"]) {
     case "repos": return texts(value["repos"]) ? { type: "repos", repos: [...value["repos"]] } : null;
-    case "deferred": return texts(value["repos"]) ? { type: "deferred", repos: [...value["repos"]] } : null;
+    case "deferred":
+      if (!texts(value["repos"])) return null;
+      if (value["unavailable"] !== undefined && !texts(value["unavailable"])) return null;
+      return {
+        type: "deferred",
+        repos: [...value["repos"]],
+        ...(value["unavailable"] === undefined ? {} : { unavailable: [...value["unavailable"]] }),
+      };
     case "stopping": return { type: "stopping" };
     case "hard-stop": return { type: "hard-stop" };
     case "sign-in-link": {
@@ -146,7 +155,14 @@ export function roleMessage(value: unknown, role: UpRoleName): RoleToParent | nu
       return { type: "ready", role, build: value["build"], pid: value["pid"], url: value["url"] as string | null, port: value["port"] as number | null };
     case "log": return text(value["line"]) ? { type: "log", line: value["line"] } : null;
     case "repos": return role === "worker" && texts(value["repos"]) ? { type: "repos", repos: [...value["repos"]] } : null;
-    case "deferred": return role === "worker" && texts(value["repos"]) ? { type: "deferred", repos: [...value["repos"]] } : null;
+    case "deferred":
+      if (role !== "worker" || !texts(value["repos"])) return null;
+      if (value["unavailable"] !== undefined && !texts(value["unavailable"])) return null;
+      return {
+        type: "deferred",
+        repos: [...value["repos"]],
+        ...(value["unavailable"] === undefined ? {} : { unavailable: [...value["unavailable"]] }),
+      };
     case "failed": return (value["reason"] === "port-busy" || value["reason"] === "start") && text(value["detail"]) ? { type: "failed", reason: value["reason"], detail: value["detail"] } : null;
     case "fatal": return text(value["detail"]) ? { type: "fatal", detail: value["detail"] } : null;
     case "sign-in-link": return role === "console" && whole(value["id"]) && orNull(value["link"], (one): one is string => nonEmpty(one, 2_048)) ? { type: "sign-in-link", id: value["id"], link: value["link"] as string | null } : null;
@@ -180,12 +196,13 @@ export function startMessage(value: unknown): UpRoleStart | null {
     return { ...base, role: "console", config: config as unknown as UpConsoleConfig };
   }
   if (value["role"] === "worker") {
-    const keys = ["runner", "token", "repos", "pinnedRepos", "projectRoots", "registryPath", "pool", "forMs", "publicUrl", "stopGraceMs", "verbose", "terminal", "leaseWaitMs", "deferredRepos", "deferredGenerations", "repoLines"];
+    const keys = ["runner", "token", "repos", "pinnedRepos", "projectRoots", "registryPath", "pool", "forMs", "publicUrl", "stopGraceMs", "verbose", "terminal", "leaseWaitMs", "deferredRepos", "deferredGenerations", "startupProbeRepos", "repoLines"];
     if (Object.keys(config).some(key => !keys.includes(key))) return null;
     if (!nonEmpty(config["runner"], 256) || !nonEmpty(config["token"], 1_024) || !texts(config["repos"]) || !texts(config["pinnedRepos"]) || !texts(config["projectRoots"]) ||
       !nonEmpty(config["registryPath"], 4_096) || !nonEmpty(config["pool"], 4_096) || !orNull(config["forMs"], (one): one is number => whole(one, 1)) ||
       !orNull(config["publicUrl"], (one): one is string => nonEmpty(one, 2_048)) || !whole(config["stopGraceMs"], 0) || typeof config["verbose"] !== "boolean" || typeof config["terminal"] !== "boolean" || !whole(config["leaseWaitMs"], 0) ||
       (config["deferredRepos"] !== undefined && !texts(config["deferredRepos"])) ||
+      (config["startupProbeRepos"] !== undefined && !texts(config["startupProbeRepos"])) ||
       (config["deferredGenerations"] !== undefined && !(isObject(config["deferredGenerations"]) && Object.values(config["deferredGenerations"]).every(one => whole(one, -1, Number.MAX_SAFE_INTEGER)))) ||
       (config["repoLines"] !== undefined && !(isObject(config["repoLines"]) && Object.values(config["repoLines"]).every(one => texts(one))))) return null;
     return { ...base, role: "worker", config: config as unknown as UpWorkerConfig };

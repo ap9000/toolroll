@@ -33,6 +33,7 @@ import { runWithIsolatedDatabase } from "./child-database.js";
 import { boundStreamHeadTail, readVerifiedArtifact, redactSecretLines, scanForSecrets, storeEvidence } from "./evidence.js";
 import { CHECK_LEVEL_WORDS, checkCommandFor, quickVerifyKey, repoClause, repoOfRun, runCheckLevel, type CheckLevel } from "./check-levels.js";
 import { fileTaskProposal } from "./proposal.js";
+import { waitOnParent } from "./follow-up-parent.js";
 
 export const CHECKS_REQUESTED = "checks requested";
 export const CHECKS_STARTED = "checks started";
@@ -539,6 +540,8 @@ export function fileAddTestsTask(store: Store, root: string | null, input: { run
     if (!made.ok) return made;
     store.recordAction({ at: now.toISOString(), actor: input.actor, repo: ref.repo, taskId: ref.externalId, runId: input.runId, action: ADD_TESTS_ACTION, outcome: made.id, source: "request",
       detail: `Filed ${made.id}` });
+    // It waits, with no question, until the result's work is on main (follow-up-parent.ts).
+    waitOnParent(store, made.id, ref.externalId, now);
     return made;
   });
   if (!filed.ok) return refuse(filed.reason, filed.message);

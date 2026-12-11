@@ -14,7 +14,7 @@ import type { ServerRuntime } from "./runtime.js";
 
 const SWEEP_PATH = /^\/sweeps\/([1-9][0-9]{0,9})(?:\/cancel-rest)?$/;
 const STATE_WORDS: Record<SweepRow["state"], string> = {
-  working: "Working", checking: "Checking", "needs-decision": "Needs you", "ready-to-check": "Ready", complete: "Complete", cancelled: "Cancelled", missing: "Gone",
+  working: "Working", checking: "Checking", "needs-decision": "Needs you", stalled: "Stalled", "ready-to-check": "Ready", complete: "Complete", cancelled: "Cancelled", missing: "Gone",
 };
 
 export function createSweepHandlers(runtime: ServerRuntime) {

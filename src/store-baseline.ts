@@ -10,6 +10,8 @@ import { V212_ALL_ADDED_DDL, V212_FINDING_COLUMNS, V212_PASS_KIND_COLUMN, V212_R
 import { V213_ALL_ADDED_DDL } from "./roadmap-schema.js";
 import { V214_IDLE_CHECK, V214_LOW_DISK_COLUMN } from "./storage-policy-schema.js";
 import { V215_PASSKEY_CHALLENGES_KIND_CHECK } from "./update-passkey-schema.js";
+import { V216_LANDED_CLEANUP_DDL, V216_LANDED_CLEANUP_TASK_INDEX_DDL, V216_TASK_EDGE_DDL, V216_WAIT_UNTIL_LANDED_TRIGGERS } from "./wait-until-landed-schema.js";
+import { V217_ALL_ADDED_DDL } from "./dispatch-skip-schema.js";
 import { createHash } from "node:crypto";
 import { V195_ACP_PROVIDER_CHECK } from "./acp-providers-schema.js";
 import { V196_CHAT_CHECK, V196_CHAT_CONFIG_DDL, V196_DIRECT_CHAT_CHECK, V196_DIRECT_CHAT_CUSTODY_DDL, V196_DIRECT_CHAT_SPEND_DDL, V196_DIRECT_CHAT_TOOLS_DDL, V196_PI_IMPORT_DDL, V196_PROVIDER_CHECK } from "./every-agent-schema.js";
@@ -23,10 +25,10 @@ import type { Database } from "./store.js";
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 215;
+export const BASELINE_SCHEMA_VERSION = 217;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "128511c71e63e0ccf236008f8fd73bcd1d1bc5d2d6271bc3311649a8cc1bb91a";
+export const BASELINE_SHAPE_SHA256 = "84f807742ec45fc91e1592d832c99cc0904e84baccee3b71592b3b731b8a355c";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -56,12 +58,7 @@ CREATE TABLE queue_state (
   id       INTEGER PRIMARY KEY CHECK (id = 1),
   revision INTEGER NOT NULL DEFAULT 0
 );
-CREATE TABLE task_edge (
-  blocked TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
-  blocker TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
-  PRIMARY KEY (blocked, blocker),
-  CHECK (blocked <> blocker)
-);
+${V216_TASK_EDGE_DDL};
 CREATE TABLE task_ref (
   id                      INTEGER PRIMARY KEY AUTOINCREMENT,
   backend                 TEXT NOT NULL,
@@ -2433,21 +2430,9 @@ CREATE TABLE storage_sweep (
   actor  TEXT NOT NULL,
   result TEXT NOT NULL
 );
-CREATE TABLE landed_cleanup (
-  id          INTEGER PRIMARY KEY,
-  repo        TEXT NOT NULL,
-  task_id     TEXT,
-  run_id      INTEGER,
-  receipt     TEXT,
-  head        TEXT NOT NULL,
-  how         TEXT NOT NULL CHECK (how IN ('merged', 'in-main', 'content-in-main')),
-  reason      TEXT NOT NULL,
-  completed   INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0, 1)),
-  actor       TEXT NOT NULL,
-  created_at  TEXT NOT NULL,
-  finished_at TEXT
-);
+${V216_LANDED_CLEANUP_DDL};
 CREATE UNIQUE INDEX landed_cleanup_result ON landed_cleanup(run_id) WHERE run_id IS NOT NULL;
+${V216_LANDED_CLEANUP_TASK_INDEX_DDL};
 CREATE TABLE landed_cleanup_item (
   id      INTEGER PRIMARY KEY,
   cleanup INTEGER NOT NULL REFERENCES landed_cleanup(id) ON DELETE CASCADE,
@@ -4918,6 +4903,8 @@ ${V206_ENGINE_DIRTY_TRIGGERS.join(";\n")};
 ${V210_ALL_ADDED_DDL.join(";\n")};
 ${V212_ALL_ADDED_DDL.join(";\n")};
 ${V213_ALL_ADDED_DDL.join(";\n")};
+${V216_WAIT_UNTIL_LANDED_TRIGGERS.join(";\n")};
+${V217_ALL_ADDED_DDL.join(";\n")};
 INSERT INTO queue_state (id, revision) VALUES (1, 0);
 INSERT INTO permission_default (id, mode, updated_at, updated_by) VALUES (1, 'auto', NULL, NULL);
 INSERT INTO quality_default (id, mode, updated_at, updated_by) VALUES (1, 'default', NULL, NULL);

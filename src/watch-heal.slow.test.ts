@@ -704,6 +704,133 @@ describe("self-healing: the watch survives a busy storm", () => {
     }
   });
 
+  test("startup deferred binding keeps deferred authority on busy failures, drains remaining queue items, retries busy repos, and stops visibly on fatal errors", async () => {
+    // 1. Exact reproduction: 10 saved deferred projects, concurrency 6, first 6 hit transient SQLITE_BUSY on initial bind.
+    const saved: string[] = [];
+    for (let i = 1; i <= 10; i++) {
+      const dir = join(base, `batch-${i}`);
+      await mkdir(dir, { recursive: true });
+      await initRepo(args => git(args, dir), dir, "README.md", `repo ${i}\n`);
+      saved.push(realpathSync(dir));
+    }
+    const registryPath = join(base, "repos-b1.json");
+    expect(await updateRepos(registryPath, () => saved)).toMatchObject({ ok: true });
+    const before = new Date(Date.now() - 1_000);
+    const store = openStore(db);
+    const reg = registerRunnerIfIdle(store, { name: "builder-b1", host: "here", repos: [], deferredRepos: saved, now: before });
+    expect(reg.ok).toBe(true);
+    if (!reg.ok) { store.close(); return; }
+    const deferredGenerations = Object.fromEntries(saved.map(one => [one, 0]));
+    const build = buildIdentity(PACKAGE_VERSION, fileURLToPath(new URL("./operate.ts", import.meta.url)));
+
+    const busyOnce = new Set(saved.slice(0, 6));
+    const reportedDeferred: string[][] = [];
+    const channel = memoryChannel("worker");
+    const readySeen = new Promise<void>(done => {
+      channel.parent.onMessage(m => {
+        if (m.type === "deferred") reportedDeferred.push([...m.repos]);
+        if (m.type === "ready") done();
+      });
+    });
+    const running = runOperate("up", [], line => lines.push(line), {
+      databaseFile: db, agentRunner: agent,
+      openDatabase: file => {
+        const opened = openStore(file);
+        const origBind = opened.bindRunnerRepos.bind(opened);
+        opened.bindRunnerRepos = (name, repos, now, deferredRepos) => {
+          const hit = repos.find(one => busyOnce.has(one));
+          if (hit !== undefined) {
+            busyOnce.delete(hit);
+            throw Object.assign(new Error(`database is locked binding ${hit}`), { errcode: 5 });
+          }
+          return origBind(name, repos, now, deferredRepos);
+        };
+        return opened;
+      },
+      upRole: {
+        port: channel.port,
+        start: {
+          type: "start", role: "worker", build, containment: null, databaseFile: db,
+          config: {
+            runner: "builder-b1", token: reg.token, repos: [], deferredRepos: saved, startupProbeRepos: saved, deferredGenerations,
+            pinnedRepos: [], projectRoots: [], registryPath, pool, forMs: null, publicUrl: null, stopGraceMs: 1_000, terminal: false, verbose: false, leaseWaitMs: 0,
+          },
+        },
+      },
+    });
+    try {
+      await Promise.race([readySeen, running.then(code => { throw new Error(`Worker exited early (${code}): ${lines.join("\n")}`); })]);
+      // Tail 4 projects (batch-7..10) MUST connect immediately without being stranded in inFlightStartupProbes.
+      await vi.waitFor(() => {
+        const bound = store.getRunner("builder-b1")?.runner.repos ?? [];
+        for (const tail of saved.slice(6)) expect(bound).toContain(tail);
+      }, { timeout: 10_000, interval: 50 });
+
+      // The 6 busy projects MUST still hold deferred authority until their retry succeeds (never silently dropped).
+      const whileRetrying = store.getRunner("builder-b1")?.runner;
+      expect(busyOnce.size).toBe(0);
+      const stillDeferred = whileRetrying?.deferredRepos ?? [];
+      const boundSoFar = whileRetrying?.repos ?? [];
+      for (const firstSix of saved.slice(0, 6)) {
+        expect(boundSoFar.includes(firstSix) || stillDeferred.includes(firstSix)).toBe(true);
+      }
+
+      // On the automatic retry (~5 s), all 6 busy projects connect cleanly and deferredRepos drains to empty.
+      await vi.waitFor(() => {
+        const bound = store.getRunner("builder-b1")?.runner.repos ?? [];
+        expect(bound).toHaveLength(10);
+      }, { timeout: 15_000, interval: 100 });
+      expect(store.getRunner("builder-b1")?.runner.deferredRepos ?? []).toEqual([]);
+      expect(reportedDeferred.at(-1)).toEqual([]);
+    } finally {
+      channel.parent.stop(false);
+      await running.catch(() => EXIT.failed);
+    }
+
+    // 2. Non-busy (fatal) binding failure during startup probe retains deferred state and visibly stops the worker.
+    const fatalRepos = saved.slice(0, 2);
+    const fatalRegPath = join(base, "repos-b1-fatal.json");
+    expect(await updateRepos(fatalRegPath, () => fatalRepos)).toMatchObject({ ok: true });
+    const reg2 = registerRunnerIfIdle(store, { name: "builder-b1-fatal", host: "here", repos: [], deferredRepos: fatalRepos, now: new Date() });
+    expect(reg2.ok).toBe(true);
+    if (!reg2.ok) { store.close(); return; }
+    const fatalCh = memoryChannel("worker");
+    const fatalMessages: string[] = [];
+    const fatalDeferred: string[][] = [];
+    fatalCh.parent.onMessage(m => {
+      if (m.type === "fatal") fatalMessages.push(m.detail);
+      if (m.type === "deferred") fatalDeferred.push([...m.repos]);
+    });
+    const fatalCode = await runOperate("up", [], line => lines.push(line), {
+      databaseFile: db, agentRunner: agent,
+      openDatabase: file => {
+        const opened = openStore(file);
+        opened.bindRunnerRepos = () => { throw new Error("disk I/O failure"); };
+        return opened;
+      },
+      upRole: {
+        port: fatalCh.port,
+        start: {
+          type: "start", role: "worker", build, containment: null, databaseFile: db,
+          config: {
+            runner: "builder-b1-fatal", token: reg2.token, repos: [], deferredRepos: fatalRepos, startupProbeRepos: fatalRepos,
+            deferredGenerations: Object.fromEntries(fatalRepos.map(one => [one, 0])),
+            pinnedRepos: [], projectRoots: [], registryPath: fatalRegPath, pool, forMs: null, publicUrl: null, stopGraceMs: 1_000, terminal: false, verbose: false, leaseWaitMs: 0,
+          },
+        },
+      },
+    });
+    try {
+      expect(fatalCode).toBe(EXIT.failed);
+      expect(fatalMessages.join("\n")).toContain("disk I/O failure");
+      // Deferred authority was never revoked when binding failed.
+      expect(store.getRunner("builder-b1-fatal")?.runner.deferredRepos).toEqual(fatalRepos);
+      expect(fatalDeferred).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
   test("D: watch startup errors and earlier cleanup failures still run stopHeartbeat and release the lease", async () => {
     const { runnerToken } = await setup();
     let heartbeatCalls = 0;
