@@ -191,14 +191,24 @@ struct LiveTerminalPaneView: View {
 
     private var leaseControlBar: some View {
         HStack(spacing: 8) {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(leaseDotColor)
-                    .frame(width: 6, height: 6)
-                Text(leaseSummary)
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(ToolrollPalette.ink)
-                    .lineLimit(1)
+            if isSplitSecondary {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(leaseDotColor)
+                        .frame(width: 6, height: 6)
+                    splitPickerMenu
+                }
+            } else {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(leaseDotColor)
+                        .frame(width: 6, height: 6)
+                    Text(leaseSummary)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(ToolrollPalette.ink)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
             }
 
             unfencedSandboxBadge
@@ -211,22 +221,23 @@ struct LiveTerminalPaneView: View {
                         session.releaseControl()
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                    .fixedSize()
                 } else if session.takeoverArmed {
                     Button("Confirm Takeover") {
                         _ = session.requestTakeControl()
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
+                    .fixedSize()
                 } else {
                     Button(session.requiresTakeoverConfirm ? "Take Over" : "Take Control") {
                         _ = session.requestTakeControl()
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                    .fixedSize()
                 }
             }
 
-            if isSplitSecondary {
-                splitPickerMenu
-            } else if inMainPane && store.selectedTerminalId != nil {
+            if !isSplitSecondary && inMainPane && store.selectedTerminalId != nil {
                 Button {
                     store.toggleThreadSplitMode()
                 } label: {
@@ -266,19 +277,28 @@ struct LiveTerminalPaneView: View {
     }
 
     private var unfencedSandboxBadge: some View {
+        ViewThatFits(in: .horizontal) {
+            sandboxBadgePill("Runs outside agent sandbox")
+            sandboxBadgePill("Outside sandbox")
+            sandboxBadgePill("Unfenced")
+        }
+        .help("Interactive terminals run unfenced with your Mac's permissions (see docs/PROCESS_CONTAINMENT.md).")
+    }
+
+    private func sandboxBadgePill(_ label: String) -> some View {
         HStack(spacing: 4) {
             Image(systemName: "exclamationmark.shield")
                 .font(.system(size: 9.5, weight: .medium))
-            Text("Runs outside agent sandbox")
+            Text(label)
                 .font(.system(size: 10.5, weight: .medium))
                 .lineLimit(1)
         }
+        .fixedSize(horizontal: true, vertical: false)
         .foregroundStyle(ToolrollPalette.muted)
         .padding(.horizontal, 7)
         .padding(.vertical, 2.5)
         .background(ToolrollPalette.paper, in: Capsule())
         .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
-        .help("Interactive terminals run unfenced with your Mac's permissions (see docs/PROCESS_CONTAINMENT.md).")
     }
 
     private var allTerminalCandidates: [TerminalSummary] {
@@ -408,7 +428,8 @@ struct LiveTerminalPaneView: View {
 
     private var leaseSummary: String {
         let name = Self.programDisplayName(resolvedProgram)
-        let suffix = resolvedBranch.isEmpty ? "" : " · \(resolvedBranch)"
+        let compact = store.isTerminalSplitOpen || !inMainPane
+        let suffix = (compact || resolvedBranch.isEmpty) ? "" : " · \(resolvedBranch)"
         if let session {
             switch session.connectionState {
             case .idle, .detached:
@@ -422,10 +443,10 @@ struct LiveTerminalPaneView: View {
             case .connected:
                 if session.isControlling {
                     let obs = session.otherViewersCount
-                    return obs > 0 ? "\(name)\(suffix) · Controlling · \(obs) observing" : "\(name)\(suffix) · Controlling"
+                    return obs > 0 ? "\(name)\(suffix) · \(obs) observing" : "\(name)\(suffix)"
                 }
                 if let ctrl = session.controller, !ctrl.isEmpty {
-                    return "\(name)\(suffix) · Observing · @\(ctrl)"
+                    return "\(name)\(suffix) · @\(ctrl)"
                 }
                 return "\(name)\(suffix) · Observing"
             }

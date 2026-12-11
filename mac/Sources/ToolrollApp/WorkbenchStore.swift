@@ -4751,6 +4751,9 @@ public final class WorkbenchStore {
         selectedTaskId = nil
         selectedTerminalId = terminalId
         terminalStore.activeTerminalId = terminalId
+        if notice?.kind == .info {
+            notice = nil
+        }
         if terminalStore.splitTerminalId == terminalId {
             terminalStore.splitTerminalId = nil
             isTerminalSplitOpen = false
