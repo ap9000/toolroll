@@ -1,4 +1,3 @@
-import { statSync } from 'node:fs';
 /**
  * `toolroll mcp` — the MCP stdio adapter (MCP gateway spec v6). What a
  * call means lives in the transport-free core (mcp-core.ts); this file owns
@@ -50,17 +49,6 @@ export type McpOutcome =
   | { ok: true }
   | { ok: false; reason: "unauthenticated" | "revoked" | "schema"; message: string };
 
-type FileIdentity = { path: string; dev: number; ino: number };
-function fileIdentity(path: string | null): FileIdentity | null {
-  if (path === null) return null;
-  try { const at = statSync(path); return { path, dev: at.dev, ino: at.ino }; } catch { return null; }
-}
-/** Still the same file at the same path: not moved aside, deleted, or replaced by a rename. */
-function sameFile(was: FileIdentity): boolean {
-  const now = fileIdentity(was.path);
-  return now !== null && now.dev === was.dev && now.ino === was.ino;
-}
-
 /** Serve until EOF. The store is already open through the non-migrating
  * door; the token was startup-verified by the caller (and dies here again
  * if it does not hold). */
@@ -71,11 +59,10 @@ export function serveMcp(
   clock: () => Date = () => new Date(),
   enrolled: readonly string[] | null = null,
   evidenceRoot?: string,
+  canvasRepos: () => readonly string[] | null = () => enrolled,
 ): McpOutcome {
   /** Per connection: which decisions this credential read in full (v3). */
   const readDecisions = new Set<number>();
-  /** The database file this server opened, by identity (null in memory). */
-  const database = fileIdentity(store.databaseFile());
   const auth = authenticateCoordinator(store, token);
   if (!auth.ok) {
     return {
@@ -115,13 +102,13 @@ export function serveMcp(
   const callTool = (id: Json, era: "modern" | "legacy", params: Record<string, unknown>): void => {
     // A restore or rollback puts a different file at the database's path: this server's connection still reads and
     // writes the one it replaced, so it answers nothing more and exits (the agent starts it again on the new one).
-    if (database !== null && !sameFile(database)) {
+    if (!store.databaseFileCurrent()) {
       error(id, -32000, "the database was replaced underneath this server (a Toolroll restore or rollback) — restart it");
       io.exit(0);
       return;
     }
     // A moved schema or a credential that no longer stands refuses in words and the server exits clean.
-    const outcome = callCoordinatorTool({ store, token, enrolled, clock, readDecisions, ...(evidenceRoot === undefined ? {} : { evidenceRoot }) }, params);
+    const outcome = callCoordinatorTool({ store, token, enrolled, canvasRepos, clock, readDecisions, ...(evidenceRoot === undefined ? {} : { evidenceRoot }) }, params);
     if (outcome.kind === "result") return respond(id, era, outcome.result, false);
     error(id, outcome.code, outcome.message);
     if (outcome.fatal) io.exit(0);

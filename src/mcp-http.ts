@@ -16,6 +16,7 @@ import { PACKAGE_VERSION } from "./version.js";
 import type { Store } from "./store.js";
 import { tokenLive, tokenProjects } from "./api-tokens.js";
 import { oauthProjects, oauthTokenAllowed, RESOURCE_PATH } from "./mcp-oauth.js";
+import { isCanvasTool } from "./contracts/canvas.js";
 import { authenticateCoordinator } from "./coordinator.js";
 import {
   LEGACY, MAX_REQUEST, META_CAPABILITIES, META_SERVER, META_VERSION, MODERN, TOOLS, UNSUPPORTED_VERSION,
@@ -29,6 +30,8 @@ export type McpHttpOptions = {
   clock: () => Date;
   /** The enrolled projects: a coordinator's list_repos answers allowlist ∩ enrolled. */
   enrolled: () => readonly string[] | null;
+  /** Live enrollment within this server's current project ceiling. */
+  canvasRepos?: () => readonly string[] | null;
   evidenceRoot?: string;
   /** The console's own sign-in for an `so_` bearer: the address's tries, expiry, revocation, a removed account. */
   signedIn: (request: IncomingMessage) => boolean;
@@ -116,12 +119,14 @@ export function createMcpHttp(options: McpHttpOptions): (request: IncomingMessag
   };
 
   const call = async (caller: Caller, params: Record<string, unknown>): Promise<CallOutcome> => {
+    const canvasRepos = isCanvasTool(params["name"]) ? options.canvasRepos ?? options.enrolled : undefined;
     if (caller.kind === "person") {
-      return callPersonTool(caller.person, store, await runAs(), params);
+      return callPersonTool(caller.person, store, await runAs(), params, canvasRepos);
     }
     let read = readDecisions.get(caller.cid);
     if (read === undefined) readDecisions.set(caller.cid, read = new Set());
-    const outcome = callCoordinatorTool({ store, token: caller.token, enrolled: options.enrolled(), clock: options.clock, readDecisions: read, ...(options.evidenceRoot === undefined ? {} : { evidenceRoot: options.evidenceRoot }) }, params);
+    const outcome = callCoordinatorTool({ store, token: caller.token, ...(canvasRepos === undefined ? { enrolled: options.enrolled() } : { enrolled: null, canvasRepos }),
+      clock: options.clock, readDecisions: read, ...(options.evidenceRoot === undefined ? {} : { evidenceRoot: options.evidenceRoot }) }, params);
     for (const id of read) if (read.size > READ_DECISIONS_KEPT) read.delete(id);
     return outcome;
   };

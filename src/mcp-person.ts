@@ -1,3 +1,4 @@
+import { CANVAS_DESCRIPTIONS } from "./contracts/canvas.js";
 import { adapterPolicy } from "./server/route-policy.js";
 /**
  * A person's tools on the HTTP gateway. A person signs in with their own API token (api-tokens.ts) and every tool call
@@ -47,6 +48,14 @@ const TOOLS: { [N in PersonToolName]: PersonTool<N> } = {
       ...(args.cursor === undefined ? [] : ["--cursor", String(args.cursor)]),
       ...(args.limit === undefined ? [] : ["--limit", String(args.limit)]),
     ],
+  },
+  canvas_list_screens: {
+    description: CANVAS_DESCRIPTIONS.canvas_list_screens, acts: false,
+    argv: args => ["canvas", "list", "--repo", args.repo],
+  },
+  canvas_read_pins: {
+    description: CANVAS_DESCRIPTIONS.canvas_read_pins, acts: false,
+    argv: args => ["canvas", "pins", "--repo", args.repo, "--screen", args.screen],
   },
   task_show: {
     description: "One task in full. A task outside your projects answers unknown-task.",
@@ -139,7 +148,7 @@ const mayCall = (person: Person, name: PersonToolName): boolean =>
   !TOOLS[name].acts || person.principal.scope === "act" && person.role === "approver";
 
 /** One person tools/call: read by its schema, checked against the person, then run as the command it names. */
-export async function callPersonTool(person: Person, store: Store, runAs: RunOperateAs, params: Record<string, unknown>): Promise<CallOutcome> {
+export async function callPersonTool(person: Person, store: Store, runAs: RunOperateAs, params: Record<string, unknown>, canvasRepos?: () => readonly string[] | null): Promise<CallOutcome> {
   const name = typeof params["name"] === "string" ? params["name"] : "";
   if (!(NAMES as string[]).includes(name)) return { kind: "error", code: -32602, message: `no tool \`${name}\``, fatal: false };
   const tool = name as PersonToolName;
@@ -155,7 +164,7 @@ export async function callPersonTool(person: Person, store: Store, runAs: RunOpe
   let written = "";
   let code: number;
   try {
-    code = await runAs(argv, { principal: person.principal, store, write: chunk => { written += chunk; }, source: "mcp", tool });
+    code = await runAs(argv, { principal: person.principal, store, write: chunk => { written += chunk; }, source: "mcp", tool, ...(canvasRepos === undefined ? {} : { canvasRepos }) });
   } catch (error) {
     return refused(`the command failed on the server: ${error instanceof Error ? error.message : String(error)}`);
   }

@@ -9,6 +9,7 @@
  * changes, reorders or refuses the bytes a command writes.
  */
 
+import { CANVAS_OUTPUTS } from "./canvas.js";
 import { z } from "zod";
 import { ENVELOPE_VERSION, envelopeJson, type EnvelopePayload } from "../envelope.js";
 import { parseContract } from "./contract.js";
@@ -219,6 +220,8 @@ export const COMMAND_OUTPUTS = {
     // Filed in an external backend: its id there, and the local mirror when one was made.
     answers("task add", { id: str, backend: str, mirror: str.optional() }),
   ]),
+  "canvas list": answers("canvas list", CANVAS_OUTPUTS.canvas_list_screens.shape),
+  "canvas pins": answers("canvas pins", CANVAS_OUTPUTS.canvas_read_pins.shape),
   "task list": taskListOutput,
   "task show": taskShowOutput,
   // The task's pull request checks (store.ts ci_check, v146): each with its state and seconds (null: not started).

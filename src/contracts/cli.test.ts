@@ -1,9 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openStore } from "../store.js";
+import { mintCoordinator } from "../coordinator.js";
+import { canvasWorld, dropCanvasWorld, writePin } from "../../test/canvas-fixture.js";
 import { main } from "../cli.js";
 import { ENVELOPE_VERSION, envelopeJson } from "../envelope.js";
 import { runOperate } from "../operate.js";
@@ -80,6 +83,53 @@ describe("the CLI's machine contract", () => {
       expect(schema.safeParse(refusal(name)).success, name).toBe(true);
       expect(schema.safeParse(refusal(name === "status" ? "ready" : "status")).success, name).toBe(false);
     }
+  });
+
+  it("reads Canvas by name or exact enrolled path with no console, migrations, pairing or created database", async () => {
+    const w = canvasWorld();
+    const databaseFile = join(w.base, "orders.db");
+    const run = async (...args: string[]) => {
+      const output: string[] = [];
+      const code = await main(["canvas", ...args], line => output.push(line), { operate: { databaseFile } });
+      const text = output.join("\n");
+      if (args.includes("--json")) expect(envelopeProblems(JSON.parse(text))).toEqual([]);
+      return { code, text };
+    };
+    try {
+      expect((await run("list", "--repo", "Studio", "--json")).code).toBe(3);
+      expect(existsSync(databaseFile)).toBe(false);
+      const store = openStore(databaseFile);
+      try {
+        store.upsertProject(w.repo, "Studio", T0);
+        store.upsertProject(w.home, "Studio", T0);
+        expect(JSON.parse((await run("list", "--repo", "Studio", "--json")).text)).toMatchObject({ ok: false, reason: "ambiguous" });
+        expect((await run("list", "--repo", w.repo)).text).toContain("web:work");
+        store.forgetProject(w.home);
+        writePin(w.repo, "r-0000000001", { route: "/work", body: "Check contrast", linkedTaskId: "t-missing" });
+        const list = await run("list", "--repo", "Studio", "--json");
+        expect(JSON.parse(list.text)).toMatchObject({ command: "canvas list", ok: true, screens: expect.arrayContaining([expect.objectContaining({ id: "web:work", pins: 1 })]) });
+        const pins = ["pins", "--repo", "Studio", "--screen", "web:work"];
+        expect(JSON.parse((await run(...pins, "--json")).text)).toMatchObject({ command: "canvas pins", ok: true, pins: [{ body: "| Check contrast", author: null }] });
+        expect((await run(...pins)).text).toContain("| Check contrast");
+        expect((await run(...pins, "--repo", w.repo, "--json")).code).toBe(2);
+        expect((await run(...pins, "--token-env", "MISSING_CANVAS_TOKEN", "--json")).code).toBe(3);
+        const scoped = mintCoordinator(store, { name: "canvas-reader", repos: [w.repo], by: "alex", now: new Date() });
+        if (!scoped.ok) throw new Error("mint");
+        const file = join(w.base, "canvas-token");
+        writeFileSync(file, scoped.token, { mode: 0o600 });
+        expect((await run(...pins, "--token-file", file, "--json")).code).toBe(0);
+        store.upsertProject(w.home, "Other", T0);
+        expect((await run("list", "--repo", "Other", "--token-file", file, "--json")).code).toBe(3);
+        expect((await run("pins", "--repo", w.repo, "--json")).code).toBe(2);
+        expect((await run("list", "--repo", w.base, "--json")).code).toBe(3);
+        store.forgetProject(w.repo);
+        writeFileSync(join(w.base, "repos.json"), JSON.stringify({ repos: [w.repo] }));
+        expect((await run("list", "--repo", w.repo, "--json")).code).toBe(0);
+        store.handle.exec("UPDATE schema_version SET version = 1");
+        expect((await run("list", "--repo", w.repo, "--json")).code).toBe(3);
+        expect(store.handle.prepare("SELECT version FROM schema_version").get()?.["version"]).toBe(1);
+      } finally { store.close(); }
+    } finally { dropCanvasWorld(w); }
   });
 
   it("declares repos add --remote, which can replace a trusted remote, as an unkeyed mutation", () => {

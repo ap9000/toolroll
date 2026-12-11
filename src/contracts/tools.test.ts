@@ -263,13 +263,16 @@ describe.each(TABLE)("$surface tool $tool", ({ surface, tool }) => {
 
   it("output: a well-formed result is accepted, a malformed one refused by path", () => {
     const json = toModelSchema(output);
-    const valid = sampleOf(json);
+    const valid = sampleOf(json) as Json;
+    // A screen ID in the response has the same grammar as the recorded request.
+    if (tool === "canvas_read_pins") valid["screen"] = calls[0]!["screen"];
     const required = ((json["required"] ?? []) as string[])[0];
     const invalid: InvalidSample[] = [{ name: "not an object", input: "x", paths: ["payload"] }];
     if (required !== undefined) {
-      const { [required]: _gone, ...rest } = valid as Json;
+      const { [required]: _gone, ...rest } = valid;
       invalid.push({ name: `missing ${required}`, input: rest, paths: [required] });
     }
+    if (tool === "canvas_read_pins") invalid.push({ name: "invalid screen ID", input: { ...valid, screen: "../work" }, paths: ["screen"] });
     assertContract({ schema: output, read: value => verdict(output, value), valid: [{ name: "a minimal result", input: valid }], invalid });
   });
 });

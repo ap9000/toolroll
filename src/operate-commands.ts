@@ -15,7 +15,7 @@ const OPERATE_COMMAND_NAMES = [
   // A person's own interactive agent threads (threads for everyday use, S8): list, show, end, remove, ship.
   "thread",
   "project", "ledger", "audit", "storage", "monitoring", "integrations", "check-progress", "spend", "budget", "retention", "notifications",
-  "backup", "restore", "export", "policy", "review", "assignment", "knowledge", "map", "memory", "flaky", "card",
+  "backup", "restore", "export", "policy", "review", "assignment", "knowledge", "canvas", "map", "memory", "flaky", "card",
   // Follow-through (follow-through-cli.ts): findings and saved provider failures.
   "finding", "captures",
   "models", "claim", "heartbeat", "worker", "reap", "enroll", "grants", "revoke", "runner", "approver", "coordinator", "mcp", "build", "tick",

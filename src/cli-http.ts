@@ -42,6 +42,7 @@ export type CliHttpOptions = {
   modeOf?: RemoteCommandLookup | undefined;
   /** The token's request budget (request-budget.ts), charged once per request before its body is read. */
   admit?: ((principal: Principal) => Admission) | undefined;
+  canvasRepos?: () => readonly string[] | null;
   store: Store;
 };
 /** What a missing or unusable token hears: how to get one, and how to save it. */
@@ -146,7 +147,8 @@ export async function handleCliHttp(request: IncomingMessage, response: ServerRe
   // Files stay in memory: runOperateAs reads them by their argument, so nothing is written to disk here.
   const out: string[] = [];
   let exitCode: number;
-  try { exitCode = await run([...parsed.argv], { principal, store: options.store, write: line => { out.push(`${line}\n`); }, files: parsed.files, source: 'api' }); }
+  try { exitCode = await run([...parsed.argv], { principal, store: options.store, write: line => { out.push(`${line}\n`); }, files: parsed.files, source: 'api',
+    ...(parsed.argv[0] === 'canvas' && options.canvasRepos !== undefined ? { canvasRepos: options.canvasRepos } : {}) }); }
   catch { return reject(500, 'command-failed', 'The command stopped unexpectedly on the server. Check its state before running it again.'); }
   send(response, 200, { exitCode, stdout: out.join(''), stderr: '' });
   return true;

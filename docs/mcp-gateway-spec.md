@@ -72,14 +72,16 @@ claude mcp add --transport http toolroll https://<host>/mcp --header "Authorizat
   carrying a browser `Origin` is refused; the console's Host check runs
   first.
 - A coordinator credential sees exactly the stdio tools above.
-- A person sees `status`, `list_tasks`, `task_show`, `task_review` (the
+- A person sees `status`, `list_tasks`, `canvas_list_screens`,
+  `canvas_read_pins`, `task_show`, `task_review` (the
   `--brief` packet), `review_findings`, and — with an act token on an
   account that acts — `file_task`, which files under them and waits for
   approval as usual. Each call is the `toolroll` command they could type,
   run on the server as them (`runOperateAs`, source `mcp`), so their
-  project grants and the token's scope apply and the ledger names the
-  person and the token. Approvals, answers, people and policy stay in
-  the console and chat. (`propose_decision` waits for a proposal-only
+  project grants and the token's scope apply. Canvas reads leave no action
+  record. The gateway still tracks token usage and enforces request limits.
+  For other calls the ledger names the person and the token.
+  Approvals, answers, people and policy stay in the console and chat. (`propose_decision` waits for a proposal-only
   decision command.)
 
 ## Coordinator credential
@@ -162,6 +164,8 @@ in the MCP module.
 | `list_tasks` | state-enum/repo filter (repo ∈ allowlist), rows: ref, title, state words, repo, chip words; cursor, `limit ≤ 50`. |
 | `get_task` | scope words incl. fallback chain + approval standing + filer provenance, attempt ledger (outcome words, provider/model, duration), current wait. Costs: integer micro-USD + coverage words, never floats, never lying sums. Evidence: opaque artifact id, content hash, byte size, capture status, media type — no paths, no bodies. |
 | `list_repos` | allowlist ∩ enrolled projects, scope/mode standing in words. |
+| `canvas_list_screens` | Existing screens, capture variants and dates, unknown freshness and published pin counts for one accessible, enrolled project. |
+| `canvas_read_pins` | Published pins for a screen ID, quoted feedback, version, visible task and source hints. Unverified authors are null. |
 | `get_contract` | a NEW narrow MCP-contract guide (tools, lifecycle, admission promise). The general agent guide is not served. |
 | `file_proposal` | the one write. Input: `repo` (REQUIRED, non-empty, ∈ allowlist), `title`, `intent`, `idempotency_key` (required, 8–64 chars), optional `deliverable` (`branch` \| `report` — a scout task, mate arc §10). Calls the door; **the door is also amended: an omitted or empty repo while a ceiling exists refuses** (`proposal.ts` today lets empty repo bypass the ceiling — closed in this arc, with its own test). Returns ref + admission road in words. |
 
@@ -285,9 +289,12 @@ Store opening (round 2 finding 5):
   protection covers this arc's and all future migrators (a
   pre-this-arc binary migrating the same live db is already outside
   the version contract, and an older binary seeing the newer schema
-  refuses on version alone). Every
-  MCP call runs its version+epoch check and its data reads in ONE
-  transaction/snapshot; the filing transaction is `BEGIN IMMEDIATE`.
+  refuses on version alone). Ordinary MCP calls check the version and epoch
+  and read their data in one transaction. Filing uses `BEGIN IMMEDIATE`.
+  Canvas checks the database, credential, arguments and project scope in a
+  short transaction, reads bounded files outside SQLite, then rechecks
+  access in a second transaction before resolving visible tasks. A change
+  of database or authorization discards the result.
   Epoch set or version moved → the call refuses in words and the
   server exits cleanly. The concurrency test pauses a migrator
   after its first DDL, before the version bump — and proves the MCP
