@@ -11,7 +11,7 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 
-export type Actor = { account: string; lead: boolean };
+export type Actor = { account: string; lead: boolean; grok?: boolean };
 
 /** The slot is mutable so a command can name its person after it has verified their password. */
 const slot = new AsyncLocalStorage<{ actor: Actor | null }>();
@@ -33,5 +33,6 @@ export function claimActor(account: string): void {
 
 /** How the ledger names an actor. */
 export function actorLabel(actor: Actor): string {
+  if (actor.grok === true) return `Grok Bot via ${actor.account}`;
   return actor.lead ? `lead for ${actor.account}` : actor.account;
 }

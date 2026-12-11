@@ -7,7 +7,7 @@ import { assignmentForCoordinator, coordinatorToken } from './assignment-adapter
 import { authenticateCoordinator } from './coordinator.js';
 import { reproveApprover, verifyApproverStanding, type VerifiedApprover } from './principal.js';
 import { authenticateApprover, localWorkEligible, machineActing, personProof } from './scope.js';
-import { currentActor } from './actor.js';
+import { actorLabel, currentActor } from './actor.js';
 import { requestResultChanges } from './result-actions.js';
 import { commentSourceKey, revisionSourceOf } from './result-review.js';
 import { envelopeJson } from './envelope.js';
@@ -34,6 +34,9 @@ export async function runTaskOutcomeCommand(action: 'complete' | 'revise', posit
     return result.ok ? 0 : result.reason === 'usage' ? 2 : 3;
   };
   const fail = (reason: string, message: string) => emit({ ok: false, reason, message });
+  if (currentActor()?.grok === true && action === 'complete') {
+    return fail('grok-forbidden', 'Grok Bot cannot accept or complete tasks. Open the console link to accept it yourself.');
+  }
   const allowed = new Set(['json', 'db', 'as', 'token', 'token-env', 'token-file', ...(action === 'complete' ? ['digest', 'pull-request'] : ['feedback', 'run', 'source', 'key'])]);
   for (const key of flags.keys()) if (!allowed.has(key)) return fail('usage', `--${key} is not a ${command} option.`);
   const task = positional[0];
@@ -108,21 +111,36 @@ export async function runTaskOutcomeCommand(action: 'complete' | 'revise', posit
     const family = runTask === null ? null : store.taskFamilyOf(runTask, repos, false);
     if (run === null || runTask === null || family?.root.id !== current.rootId || run.outcome === null) return fail('not-found', 'That finished result is unavailable for this task.');
     const source = typeof sourceFlag === 'string' ? sourceFlag : revisionSourceOf(store.getScope(runTask)?.digest ?? null);
-    const actor = coordinator?.ok ? `coordinator:${coordinator.who.cid}` : operator!.name;
+    const grok = currentActor()?.grok === true;
+    const actor = coordinator?.ok ? `coordinator:${coordinator.who.cid}` : grok ? actorLabel(currentActor()!) : operator!.name;
     const key = typeof keyFlag === 'string' ? keyFlag : createHash('sha256').update(JSON.stringify([actor, run.id, source, feedback])).digest('hex').slice(0, 32);
     const previous = store.diffCommentBySourceKey(commentSourceKey(actor, key)!);
     if ((family.current.id !== runTask || (current.receipt !== null && current.receipt.runId !== run.id)) && previous?.consumedBy == null) return fail('stale-result', 'A newer version is current. Read its result before requesting another revision.');
     // The shared action returns exact replays before stale-family checks. An
     // older result cannot create another child once a newer revision is current.
     const revised = requestResultChanges(store, evidenceRoot, { run: run.id, source, actor, repos,
-      batch: '', note: feedback, path: '', line: '', request: key, allowMode: operator !== null,
-      // A verified approver's own words; a scoped credential or the lead's token is the lead; a remote API run a machine.
-      origin: coordinator !== null || currentActor()?.lead === true ? 'lead' : machineActing() ? 'machine' : 'person' }, now);
+      batch: '', note: feedback, path: '', line: '', request: key, allowMode: operator !== null && !grok,
+      requestPlan: !grok,
+      // A verified approver's own words; a scoped credential, the lead's token or Grok Bot is not a person; a remote API run a machine.
+      origin: coordinator !== null || currentActor()?.lead === true || grok ? 'lead' : machineActing() ? 'machine' : 'person' }, now);
     if (!revised.ok) return fail(revised.status === 400 ? 'usage' : 'stale-result', revised.message);
+    if (grok) {
+      store.recordAction({
+        at: now.toISOString(),
+        actor,
+        repo: store.lookupRef(revised.id)?.repo ?? null,
+        taskId: revised.id,
+        runId: run.id,
+        action: 'task revision requested',
+        outcome: 'queued',
+        source: 'work',
+        detail: feedback.trim().slice(0, 200),
+      });
+    }
     const scope = store.getScope(revised.id);
     const approved = scope?.approvedDigest != null && scope.approvedDigest === scope.digest;
     const planning = store.lookupRef(revised.id)?.plan === 'requested';
-    return emit({ ok: true, result: { id: revised.id, rootId: current.rootId, sourceRun: run.id, source, key, approved, planning } },
+    return emit({ ok: true, result: { id: revised.id, rootId: current.rootId, sourceRun: run.id, source, key, approved, planning, ...(grok ? { actor } : {}) } },
       [`${current.rootId} · Revision created`, `Execution: ${revised.id}`, approved ? 'Covered by your existing operating mode.' : planning ? 'Updating the plan with your notes; approve it when it is ready.' : 'The revision is waiting for approval.']);
   });
 }
@@ -364,7 +382,7 @@ function shellCallerOf(json: boolean, seam?: () => ShellCaller): ShellCaller {
  * would be refused anyway (no account has a password to check), and never grants anything.
  */
 export function passwordFreeShell(store: Store): boolean {
-  return currentLocalOwner() === null && activeRemote() === null && currentActor()?.lead !== true && passwordFreeOwner(store);
+  return currentLocalOwner() === null && activeRemote() === null && currentActor()?.lead !== true && currentActor()?.grok !== true && passwordFreeOwner(store);
 }
 
 /** One line for a password-free owner's refused shell command: why it can't work from here (a coding agent ran it, it

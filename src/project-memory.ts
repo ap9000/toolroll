@@ -75,7 +75,7 @@ export function getDecision(store: Store, repo: string, actor: string, id: numbe
  * proved them is seen by the write.
  */
 export function refuseLeadMemoryWrite(): void {
-  if (currentActor()?.lead === true) throw Error('Project memory is changed by a person, not the lead.');
+  if (currentActor()?.lead === true || currentActor()?.grok === true) throw Error('Project memory is changed by a person, not an agent.');
   if (activeRemote() !== null) throw Error('Project memory is changed by a person with their own password, not an API token.');
 }
 

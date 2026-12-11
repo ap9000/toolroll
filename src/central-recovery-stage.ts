@@ -194,6 +194,8 @@ export function retireCentralRecoveryStage(handle: RecoveryStageHandle): Recover
       for (const token of stage.apiTokens(null)) if (token.revokedAt === null) stage.revokeApiToken(token.id, by, now, "isolated recovery stage");
       counts.set("lead-credentials", count(stage, "SELECT count(*) AS n FROM credential WHERE kind='lead' AND revoked_at IS NULL"));
       for (const row of stage.handle.prepare("SELECT DISTINCT account FROM credential WHERE kind='lead' AND revoked_at IS NULL").all()) stage.revokeLeadCredentials(String(row["account"]), by, now);
+      counts.set("grok-credentials", count(stage, "SELECT count(*) AS n FROM credential WHERE kind='grok' AND revoked_at IS NULL"));
+      for (const row of stage.handle.prepare("SELECT DISTINCT account FROM credential WHERE kind='grok' AND revoked_at IS NULL").all()) stage.revokeGrokCredentials(String(row["account"]), by, now);
       counts.set("coordinator-credentials", count(stage, "SELECT count(*) AS n FROM credential WHERE kind='coordinator' AND revoked_at IS NULL"));
       for (const row of stage.handle.prepare("SELECT id FROM credential WHERE kind='coordinator' AND revoked_at IS NULL").all()) {
         if (!revokeCoordinator(stage, String(row["id"]), by, now).ok) throw Error("Coordinator retirement failed");

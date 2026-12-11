@@ -99,6 +99,7 @@ describe("the machine envelope", () => {
       retention: ["show", "--json"],
       notifications: ["later", "--json"],
       lead: ["--json"],
+      grok: ["status", "--json"],
       policy: ["show", "--json"],
       review: ["show", "--repo", "/nope", "--json"],
       backup: ["list", "--json"],

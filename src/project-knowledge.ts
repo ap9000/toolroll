@@ -148,7 +148,7 @@ export function changeKnowledge(store: Store, args: { repo:string; actor:string;
  * Returns the new revision, or null when nothing was waiting.
  */
 export function applySavedKnowledge(store: Store, repo: string, actor: string, now = new Date()): number | null {
-  if (currentActor()?.lead === true) throw Error('Saved knowledge is applied by a person, not the lead.');
+  if (currentActor()?.lead === true || currentActor()?.grok === true) throw Error('Saved knowledge is applied by a person, not an agent.');
   const { identity } = admission(store,repo,actor,true);
   return store.transact(()=>{
     const row = store.handle.prepare('SELECT identity FROM project_knowledge WHERE repo=?').get(repo);

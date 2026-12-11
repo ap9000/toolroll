@@ -17,7 +17,7 @@ import { currentLocalOwner, LOCAL_PASSWORD_ACTS, localModeOn, localOwnerInFlight
 import { projectAuthority } from "./project-access.js";
 import { activeRemote } from "./remote-run.js";
 import { claimActor, currentActor } from "./actor.js";
-import { parseLeadToken } from "./api-tokens.js";
+import { parseGrokToken, parseLeadToken } from "./api-tokens.js";
 import { isAcpProfile, isAcpProvider, type AcpProviderId } from "./acp-agents.js";
 import { levelOfProfile } from "./policy.js";
 import { canonicalJson } from "./canonical-json.js";
@@ -1241,6 +1241,12 @@ export function authenticateAccount(
     if (lead === null || lead.owner !== by || acting.account !== by || account === null) return { ok: false, reason: "unknown" };
     return { ok: true, role: account.role, generation: account.generation };
   }
+  // A Grok Bot token signs in as its owner ONLY inside a Grok Bot CLI invocation (`--as grok` / `TOOLROLL_AS=grok`).
+  if (acting?.grok === true && parseGrokToken(secret) !== null) {
+    const grok = store.grokFor(secret), account = store.accountOf(by);
+    if (grok === null || grok.owner !== by || acting.account !== by || account === null || account.revokedAt !== null) return { ok: false, reason: "unknown" };
+    return { ok: true, role: account.role, generation: account.generation };
+  }
   // v99: wrong passwords in a row lock the name for a while from where they came, whatever road they came by. A
   // locked or held-back source is refused before the password is checked.
   const guard = passwordGuardOf(store), now = Date.now(), source = currentPasswordSource();
@@ -1293,7 +1299,7 @@ export type FreshOp = "approve-standard" | "chat-send" | "reply-question";
  * token) — fine for ordinary acts it is allowed, never for a credential act (it would mint a way in with no password). */
 /** "local-owner" (easy-start C1): the local owner of a laptop install, in an allowlisted act (local-owner.ts) — a person,
  * never a credential act, and its approvals stand only while local mode stays on at their generation. */
-export type AuthMethod = "password-now" | "sso-now" | "fresh-password" | "fresh-sso" | "session" | "cli-login" | "remote-token" | "lead-token" | "local-owner";
+export type AuthMethod = "password-now" | "sso-now" | "fresh-password" | "fresh-sso" | "session" | "cli-login" | "remote-token" | "lead-token" | "grok-token" | "local-owner";
 
 /**
  * The local CLI's remembered login, marked for the one command that read it (operate.ts credentialsFrom): with
@@ -1377,7 +1383,7 @@ export function proveAccountNow(store: Store, by: string, token: string, options
   // act of its own, still standing (re-read here, inside the caller's transaction), is "local-owner"; anything else —
   // a credential act, a read, another person, local mode moved — proves nothing. It never upgrades to a typed password.
   // A lead's token or a remote API token in that chain is never the local owner (it stays a machine's proof below).
-  const local = activeRemote() === null && currentActor()?.lead !== true ? currentLocalOwner() : null;
+  const local = activeRemote() === null && currentActor()?.lead !== true && currentActor()?.grok !== true ? currentLocalOwner() : null;
   // Threads-everyday S6 (the owner's D2): on the closed list of acts that take a password typed into the form, it is
   // checked here, before the local owner's own act could answer: the owner standing now at the bound generations, then
   // the account's real password through the sign-in lockouts. Empty or wrong proves nothing (and never falls back to the
@@ -1415,6 +1421,7 @@ export function proveAccountNow(store: Store, by: string, token: string, options
   // A machine credential named the person (authenticateAccount takes it as them): say so, never "a password typed now".
   if (activeRemote() !== null) return { ok: true, method: "remote-token", at: now };
   if (currentActor()?.lead === true && parseLeadToken(token) !== null) return { ok: true, method: "lead-token", at: now };
+  if (currentActor()?.grok === true && parseGrokToken(token) !== null) return { ok: true, method: "grok-token", at: now };
   const remembered = rememberedLogin.getStore()?.login;
   // The CLI's remembered login is the password itself: only Passwordless turns it into the weaker "cli-login" (the
   // installation's own choice that signing in is enough). A solo install leaves it a password typed for this command,
@@ -1993,8 +2000,8 @@ import { SUBSCRIPTION_CAPABLE } from "./keys.js";
 import { releaseCheckPurposeDigest, releaseTermsDigest, type ReleaseCheckPurpose, type ReleaseTerms } from "./contracts/release-terms.js";
 import { CHECK_ACCESS_WIDTH, autoEvidenceOf, belongsToRelease, carriesUnsandboxed, newestReleaseGeneration, releaseAuthorityOfTask, releaseAutoApproves, releaseSealProblem, releaseStateAt, type AutoEvidence, type ReleaseAuthority, type ReleaseCarry } from "./release-authority.js";
 
-/** Whether the command running now is a machine's: the lead (its token) or a remote API run. Trusted context only. */
-export const machineActing = (): boolean => currentActor()?.lead === true || activeRemote() !== null;
+/** Whether the command running now is a machine's: the lead (its token), Grok Bot (its token), or a remote API run. Trusted context only. */
+export const machineActing = (): boolean => currentActor()?.lead === true || currentActor()?.grok === true || activeRemote() !== null;
 
 /** A proof row's detail, either form: the legacy text (`<at> · generation <n> · digest <d>`) or the versioned record
  * (`{"v":1,"at":…,"digest":…}`, more fields allowed). Any other shape is no proof. */

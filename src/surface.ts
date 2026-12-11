@@ -312,6 +312,9 @@ const GUIDE_ROWS: readonly GuideRow[] = [
   })),
   operator("task state", "set a task's state by hand — an operator correction, not a workflow step (--replaced-by <id> with cancelled)"),
   operator("lead token", "mint the lead's credential behind your password (--revoke ends it): its own work pings nobody"),
+  operator("grok connect", "mint a scoped, revocable Grok Bot credential behind your password and save it to a private 0600 file (never printed)"),
+  operator("grok disconnect", "revoke your Grok Bot credential immediately behind your password and remove its private file"),
+  { invocation: "grok status", synopsis: "whether Grok Bot is connected, who it acts via, when it was last used, and its allowed/forbidden scope (never prints the credential)", audience: "agent", agentMayInvoke: true, mutation: "none", flags: [jsonFlag, dbFlag] },
   { invocation: "lead say", synopsis: "as the lead: one short message in its person's chat under the lead's name (Settings → Lead); several within two minutes are one message",
     audience: "agent", agentMayInvoke: true, mutation: "unkeyed",
     positionals: [{ name: "text", required: true, meaning: "one short line in plain words" }],
@@ -593,7 +596,7 @@ const REMOTE_NO: readonly string[] = [
   "", "pulls", "graph", "repos", "repos add", "repos remove", "repos add-from-github", "contract", "skills list", "skills get", "skills install",
   "link", "unlink", "update", "release", "demo", "chat",
   // This machine's checkout, saved profile, credentials and catch-up.
-  "project show", "project use", "brief", "lead token", "lead say", "health",
+  "project show", "project use", "brief", "lead token", "lead say", "grok connect", "grok disconnect", "grok status", "health",
   "assignment show", "assignment updates", "assignment claim", "assignment check", "assignment brief", "assignment inbox", "assignment ack",
   // Workers, the loop and the services that run here.
   "claim", "heartbeat", "worker release", "reap", "tick", "build", "reconcile",
@@ -689,7 +692,7 @@ const LOCAL_ALLOW: Readonly<Record<string, LocalOwnerAct>> = {
   "flaky list": "read", "flaky show": "read", card: "read", "memory review": "read", "memory status": "read", "memory decisions": "read", "memory show": "read",
   // Learning loops (D3): a lesson note or a clean-up, decided by a person at the laptop (the writers check the act).
   "memory apply": "memory-review", "memory tidy": "memory-review", "memory restore": "memory-review", "memory unmerge": "memory-review",
-  "task list": "read", "task show": "read", "task state": "read", "task wait": "read", "check-progress": "read", "review show": "read", welcome: "read",
+  "task list": "read", "task show": "read", "task state": "read", "task wait": "read", "check-progress": "read", "review show": "read", "grok status": "read", welcome: "read",
   // Acts (plan C1's list).
   "task add": "file-task",
   "task new": "build-now",

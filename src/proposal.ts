@@ -126,7 +126,7 @@ export function shouldPlanTask(
   // Remote coordinators only propose work. Keep their submissions quarantined
   // until an operator has restated the scope; automatic planning must not turn
   // an untrusted MCP filing into executable workflow state.
-  if (input.proposedVia === "coordinator" || input.filedVia?.startsWith("mcp:")) return false;
+  if (input.proposedVia === "coordinator" || input.filedVia?.startsWith("mcp:") || input.filedVia === "grok") return false;
   if (input.repo === undefined || input.repo.trim() === "") return false;
   if (input.planning === "required") return true;
   if (options?.fastPlanDefault === true) return true;
@@ -231,7 +231,7 @@ export function fileTaskProposal(
   // and re-files the still-unapproved scope with its size. Never for work
   // that builds nothing, or for an untrusted remote proposal.
   if (input.sizing === undefined && repo.repo !== undefined && input.goal !== undefined && input.deliverable !== "report" &&
-      input.proposedVia !== "coordinator" && !input.filedVia.startsWith("mcp:")) {
+      input.proposedVia !== "coordinator" && !input.filedVia.startsWith("mcp:") && input.filedVia !== "grok") {
     void refineFiledSizing(store, made.id, placed, !fastPlanDefault && (input.planning === undefined || input.planning === "auto"));
   }
   return { ok: true, id: made.id, planning, sizing };
