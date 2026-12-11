@@ -9,7 +9,7 @@
  * Extra broker tools (such as Slice 4's `run_review_check`) attach explicitly via `extraTools`;
  * unknown methods and tools fail closed with JSON-RPC `-32601`.
  */
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -62,6 +62,8 @@ export type ReviewBrokerOptions = {
   checkout: string;
   /** The candidate commit SHA bound to this review broker. */
   head: string;
+  /** Toolroll's verified, redacted full candidate diff (exposed read-only via `read_review_patch`). */
+  fullPatch?: string;
   /** Additional broker-authored tools (e.g. Slice 4's `run_review_check`). */
   extraTools?: readonly ReviewBrokerToolDef[];
 };
@@ -197,7 +199,7 @@ function redactAndFence(text: string): string {
 const okText = (text: string): ReviewBrokerToolResult => ({ content: [{ type: "text", text }] });
 const errText = (text: string): ReviewBrokerToolResult => ({ content: [{ type: "text", text }], isError: true });
 
-function builtInReadTools(realRoot: string): ReviewBrokerToolDef[] {
+function builtInReadTools(realRoot: string, fullPatch?: string): ReviewBrokerToolDef[] {
   let totalReadBytes = 0;
 
   const readRepoFile: ReviewBrokerToolDef = {
@@ -352,7 +354,54 @@ function builtInReadTools(realRoot: string): ReviewBrokerToolDef[] {
     },
   };
 
-  return [readRepoFile, listRepoFiles, searchRepo];
+  const tools: ReviewBrokerToolDef[] = [readRepoFile, listRepoFiles, searchRepo];
+  if (fullPatch !== undefined) {
+    const patchSha256 = createHash("sha256").update(fullPatch, "utf8").digest("hex");
+    const patchLines = fullPatch === "" ? [] : fullPatch.split("\n");
+    const readReviewPatch: ReviewBrokerToolDef = {
+      name: "read_review_patch",
+      description: "Read a bounded slice of Toolroll's verified full candidate diff (including sections omitted from the inlined brief).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          startLine: { type: "integer", minimum: 1, description: "1-based start line (default 1)." },
+          maxLines: { type: "integer", minimum: 1, maximum: MAX_READ_LINES, description: `Maximum lines to return (default 200, max ${MAX_READ_LINES}).` },
+        },
+        additionalProperties: false,
+      },
+      call: args => {
+        if (totalReadBytes >= MAX_TOTAL_READ_BYTES) return errText("Read budget exceeded for this review pass.");
+        const startLine = typeof args["startLine"] === "number" && Number.isInteger(args["startLine"]) && args["startLine"] >= 1
+          ? args["startLine"] : 1;
+        const maxLines = typeof args["maxLines"] === "number" && Number.isInteger(args["maxLines"]) && args["maxLines"] >= 1
+          ? Math.min(args["maxLines"], MAX_READ_LINES) : 200;
+        if (patchLines.length === 0) {
+          return okText(redactAndFence(`(empty diff)\n[sha256=${patchSha256}]`));
+        }
+        const budget = Math.min(MAX_READ_FILE_BYTES, MAX_TOTAL_READ_BYTES - totalReadBytes);
+        const slice = patchLines.slice(startLine - 1, startLine - 1 + maxLines);
+        const outLines: string[] = [];
+        let bytes = 0;
+        let truncated = false;
+        for (let idx = 0; idx < slice.length; idx++) {
+          const line = `${startLine + idx}: ${slice[idx]!}`;
+          const lineBytes = Buffer.byteLength(line, "utf8") + 1;
+          if (bytes + lineBytes > budget && outLines.length > 0) {
+            truncated = true;
+            break;
+          }
+          bytes += lineBytes;
+          outLines.push(line);
+        }
+        totalReadBytes += bytes;
+        const endLine = outLines.length === 0 ? startLine - 1 : startLine + outLines.length - 1;
+        const note = `\n[showing lines ${startLine}-${endLine} of ${patchLines.length}${truncated ? " (slice truncated at 64 KiB)" : ""}; sha256=${patchSha256}]`;
+        return okText(redactAndFence(`${outLines.join("\n")}${note}`));
+      },
+    };
+    tools.push(readReviewPatch);
+  }
+  return tools;
 }
 
 const rpcError = (id: unknown, message: string, code = -32000) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
@@ -379,7 +428,7 @@ export async function startReviewBroker(options: ReviewBrokerOptions): Promise<R
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
     throw new Error("Review broker checkout must be a real directory.");
   }
-  const allTools: ReviewBrokerToolDef[] = [...builtInReadTools(realRoot), ...(options.extraTools ?? [])];
+  const allTools: ReviewBrokerToolDef[] = [...builtInReadTools(realRoot, options.fullPatch), ...(options.extraTools ?? [])];
   const byName = new Map(allTools.map(tool => [tool.name, tool]));
   const token = randomBytes(32).toString("base64url");
   const expected = Buffer.from(`Bearer ${token}`);

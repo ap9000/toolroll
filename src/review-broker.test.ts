@@ -31,9 +31,11 @@ import {
 import { modeDigestOf, modeTermsJson, presetTerms } from "./modes.js";
 import { adapterFor } from "./provider.js";
 import { prepareReviewBrokerArgs, startReviewBroker } from "./review-broker.js";
+import { approveReviewCheck } from "./review-checks.js";
 import { parseBuildFindings } from "./reviewer.js";
 import { register } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
+import { addStandingDirection } from "./standing-directions.js";
 import { openStore, type Store } from "./store.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { fakePid } from "../test/fake-pid.js";
@@ -1097,5 +1099,197 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
     expect(mpViolCall).toBeGreaterThanOrEqual(2);
     expect(rMpViol[0]).toMatchObject({ outcome: "sent-back" });
     expect(rMpViol[0]!.run).toBe(mpViolRunId);
+  });
+
+  test("Follow-up 1 & 2: broker exposes verified fullPatch via read_review_patch, brief references it for skipped sections, and exact reuse checks complete policy/route", async () => {
+    // Part A: `read_review_patch` serves Toolroll's verified in-memory full patch (ignoring any planted REVIEW-DIFF.patch in checkout).
+    const repoPatch = makeGitRepo({
+      "REVIEW-DIFF.patch": "FAKE_PLANTED_PATCH\n",
+      "package-lock.json": '{"lockfileVersion":3}\n',
+      "src/app.ts": "export const v = 1;\n",
+    });
+    const baseSha = repoPatch.git("rev-parse", "HEAD");
+    const head1 = repoPatch.commit({
+      "package-lock.json": '{"lockfileVersion":3,"packages":{"foo":{"version":"1.0.0"}}}\n',
+      "src/app.ts": "export const v = 2;\n",
+    }, "update app and lockfile");
+    const fullPatch = repoPatch.gitRaw("diff", "--no-ext-diff", "--no-textconv", "--no-color", baseSha, head1);
+
+    const broker = await startReviewBroker({ checkout: repoPatch.dir, head: head1, fullPatch });
+    try {
+      expect(broker.toolNames).toContain("read_review_patch");
+      const codexTools = prepareReviewBrokerArgs(broker, "codex");
+      try {
+        expect(codexTools.argv.join(" ")).toContain("read_review_patch");
+      } finally {
+        codexTools.cleanup();
+      }
+      const patchResp = await rpc(broker.url, broker.token, "tools/call", {
+        name: "read_review_patch",
+        arguments: { startLine: 1, maxLines: 50 },
+      });
+      const text = ((patchResp.body as { result: { content: { text: string }[] } }).result.content[0]!.text);
+      expect(text).toContain("package-lock.json");
+      expect(text).toContain("export const v = 2;");
+      expect(text).not.toContain("FAKE_PLANTED_PATCH");
+    } finally {
+      broker.close();
+    }
+
+    // Part B: Dedicated review brief points skipped sections to `read_review_patch` (not REVIEW-DIFF.patch),
+    // and exact reuse invalidates whenever review policy changes (e.g. adding an approved review check or changing standing directions).
+    const dir = scratch("so-fu12-");
+    const dbPath = join(dir, "toolroll", "orders.db");
+    const evidenceRoot = join(dir, "toolroll", "evidence");
+    mkdirSync(join(dir, "toolroll"), { recursive: true });
+    mkdirSync(evidenceRoot, { recursive: true });
+    const store = openStore(dbPath);
+    stores.push(store);
+
+    const alex = addApprover(store, "alex", T0);
+    if (!alex.ok) throw new Error("approver");
+    const runnerToken = "tok-fu12";
+    register(store, { name: "worker-fu12", host: "test", capacity: 4, repos: [repoPatch.dir], now: T0, newToken: () => runnerToken });
+    const modeTerms = presetTerms("hands-off", new Date(T0.getTime() + 86_400_000).toISOString());
+    store.signMode({
+      repo: repoPatch.dir,
+      name: "hands-off",
+      termsJson: modeTermsJson(modeTerms),
+      digest: modeDigestOf(modeTerms),
+      signedBy: "alex",
+      absoluteExpiry: modeTerms.absoluteExpiry,
+      publication: modeTerms.publication,
+    }, T0);
+    store.setVerifyCommand({ repo: repoPatch.dir, command: "echo ok", timeoutMs: 60_000, approvedBy: "alex" }, T0);
+    store.setReviewSwitch(repoPatch.dir, true, "alex", T0);
+    for (const phase of ["plan", "build", "review"] as const) {
+      store.setPhaseConfig("installation", phase, "claude", "sonnet", "alex", T0);
+    }
+
+    store.createTask({ id: "t-fu", title: "Follow-up reuse" }, at(1));
+    const ref = store.lookupRef("t-fu")!;
+    store.placeTask(ref.id, repoPatch.dir);
+    propose(store, { taskId: "t-fu", goal: "Update v", acceptance: [{ id: "c1", statement: "v is 2", how: null, evidence: ["check"] }], now: at(1) });
+    const scopeDigest = store.getScope("t-fu")!.digest;
+    expect(approve(store, "t-fu", "alex", at(1), scopeDigest, alex.token).ok).toBe(true);
+    const auth = store.routeAuthorityFor(ref.id, "builder");
+    if (!auth?.ok) throw new Error("route");
+
+    const queueSameHeadRun = (lease: string, minute: number): number => {
+      const r = store.startRun({ taskRef: ref.id, leaseId: lease, runner: "worker-fu12", branch: "so/t-fu", worktree: repoPatch.dir, route: auth.stamp, now: at(minute) });
+      store.stampRun(r, { scopeDigest, baseRevision: baseSha });
+      storeEvidence(store, evidenceRoot, r, "terminal-diff", "terminal-diff.patch", Buffer.from(fullPatch), "git diff (exit 0)", at(minute), { captureStatus: "ok" });
+      storeEvidence(store, evidenceRoot, r, "check-log", "check.txt", Buffer.from("ok\n"), "echo ok", at(minute), { captureStatus: "ok" });
+      store.recordOutcomeFacts(r, { headRevision: head1, handoff: "Updated." });
+      store.finishRun(r, { outcome: "built", committed: true, now: at(minute) });
+      sealVerificationReceipt(store, evidenceRoot, r, head1, store.liveVerifyCommand(repoPatch.dir)!, { configured: true, ran: true, exitCode: 0 }, at(minute));
+      const ask = store.requestReview(r, "automatic review", at(minute), undefined, "automatic", "primary", true);
+      if (!ask.ok) throw new Error("ask");
+      store.handle.prepare("INSERT INTO review_pass (source_run, task_id, repo, pass_kind, pass_mode, request_id, state, base_head, reviewed_head, scope_digest, queued_at) VALUES (?, 't-fu', ?, 'primary', 'full', ?, 'pending', ?, ?, ?, ?)")
+        .run(r, repoPatch.dir, ask.id, baseSha, head1, scopeDigest, at(minute).toISOString());
+      store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, request, queued_at) VALUES (?, 't-fu', ?, 'pending', ?, ?)")
+        .run(r, repoPatch.dir, ask.id, at(minute).toISOString());
+      return r;
+    };
+
+    const cleanReply = (sid: string) => ({
+      ...OK,
+      stdout: JSON.stringify({
+        structured_output: {
+          version: 1,
+          findings: [],
+          invariants: [
+            { id: "acc:c1", status: "satisfied", note: "v is 2" },
+            { id: "check:verification", status: "satisfied", note: "Check passed." },
+          ],
+        },
+        session_id: sid,
+      }),
+    });
+
+    // Run 1: fresh review — verify brief points skipped lockfile to `read_review_patch`, not REVIEW-DIFF.patch.
+    queueSameHeadRun("lease-fu-1", 1);
+    let brief1 = "";
+    let calls = 0;
+    const rep1 = await buildReviewPass(store, {
+      runner: "worker-fu12",
+      token: runnerToken,
+      repos: [repoPatch.dir],
+      root: evidenceRoot,
+      clock: () => at(2),
+      remotes: remotesFor(fullPatch, baseSha),
+      agent: async (_f, args, opts) => {
+        calls++;
+        brief1 = args[1] ?? "";
+        opts?.onSpawn?.(fakePid(40 + calls));
+        return cleanReply(`rev-fu-${calls}`);
+      },
+    });
+    expect(rep1[0]).toMatchObject({ outcome: "reviewed" });
+    expect(calls).toBe(1);
+    expect(brief1).toContain("read_review_patch");
+    expect(brief1).not.toContain("REVIEW-DIFF.patch");
+
+    // Run 2: identical head, base, scope, check, route, and policy -> reuses verbatim (no agent call).
+    queueSameHeadRun("lease-fu-2", 3);
+    const rep2 = await buildReviewPass(store, {
+      runner: "worker-fu12",
+      token: runnerToken,
+      repos: [repoPatch.dir],
+      root: evidenceRoot,
+      clock: () => at(4),
+      remotes: remotesFor(fullPatch, baseSha),
+      agent: async (_f, _a, opts) => {
+        calls++;
+        opts?.onSpawn?.(fakePid(40 + calls));
+        return cleanReply(`rev-fu-${calls}`);
+      },
+    });
+    expect(rep2[0]).toMatchObject({ outcome: "reviewed" });
+    expect(calls).toBe(1);
+
+    // Run 3: approve a new review check on the project -> policy changed -> MUST NOT reuse!
+    expect(approveReviewCheck(store, {
+      repo: repoPatch.dir,
+      commandId: "quick",
+      kind: "shell",
+      command: "echo check",
+      approvedBy: "alex",
+    }, at(5)).ok).toBe(true);
+    queueSameHeadRun("lease-fu-3", 6);
+    const rep3 = await buildReviewPass(store, {
+      runner: "worker-fu12",
+      token: runnerToken,
+      repos: [repoPatch.dir],
+      root: evidenceRoot,
+      clock: () => at(7),
+      remotes: remotesFor(fullPatch, baseSha),
+      agent: async (_f, _a, opts) => {
+        calls++;
+        opts?.onSpawn?.(fakePid(40 + calls));
+        return cleanReply(`rev-fu-${calls}`);
+      },
+    });
+    expect(rep3[0]).toMatchObject({ outcome: "reviewed" });
+    expect(calls).toBe(2);
+
+    // Run 4: change standing directions -> policy changed -> MUST NOT reuse!
+    addStandingDirection(store, { text: "Always verify edge cases.", scope: repoPatch.dir }, at(8));
+    queueSameHeadRun("lease-fu-4", 9);
+    const rep4 = await buildReviewPass(store, {
+      runner: "worker-fu12",
+      token: runnerToken,
+      repos: [repoPatch.dir],
+      root: evidenceRoot,
+      clock: () => at(10),
+      remotes: remotesFor(fullPatch, baseSha),
+      agent: async (_f, _a, opts) => {
+        calls++;
+        opts?.onSpawn?.(fakePid(40 + calls));
+        return cleanReply(`rev-fu-${calls}`);
+      },
+    });
+    expect(rep4[0]).toMatchObject({ outcome: "reviewed" });
+    expect(calls).toBe(3);
   });
 });

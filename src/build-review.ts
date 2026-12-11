@@ -1048,8 +1048,11 @@ function reviewBrief(
   const diffSubject = context.base !== undefined
     ? `The build's own diff since its merge base with the fetched origin/main (${context.base.slice(0, 12)})`
     : "The build's own diff";
+  const fullDiffLocation = context.hasReviewBroker === true
+    ? "full diff is available via the read_review_patch broker tool"
+    : `full diff is in ${REVIEW_PATCH_NAME}`;
   const diffDetail = context.part !== undefined && context.part.total > 1
-    ? ` (part ${context.part.index} of ${context.part.total}; review the diff shown here; full diff is in ${REVIEW_PATCH_NAME})`
+    ? ` (part ${context.part.index} of ${context.part.total}; review the diff shown here; ${fullDiffLocation})`
     : "";
   const invariants = context.invariants ?? [];
   const openFindings = context.priorOpenFindings ?? [];
@@ -1096,8 +1099,8 @@ function reviewBrief(
   const brokerNote = context.hasReviewBroker === true
     ? [
         context.reviewCheckIds && context.reviewCheckIds.length > 0
-          ? `You have read-only repository tools via the review broker (read_repo_file, list_repo_files, search_repo) and approved offline review checks via run_review_check (configured commandIds: ${context.reviewCheckIds.join(", ")}). You cannot modify files or run arbitrary shell commands.`
-          : "You have read-only repository inspection tools via the review broker (read_repo_file, list_repo_files, search_repo). You cannot modify files or run arbitrary shell commands.",
+          ? `You have read-only repository tools via the review broker (read_repo_file, list_repo_files, search_repo, read_review_patch) and approved offline review checks via run_review_check (configured commandIds: ${context.reviewCheckIds.join(", ")}). You cannot modify files or run arbitrary shell commands.`
+          : "You have read-only repository inspection tools via the review broker (read_repo_file, list_repo_files, search_repo, read_review_patch). You cannot modify files or run arbitrary shell commands.",
       ]
     : [];
   return [
@@ -1128,7 +1131,7 @@ function reviewBrief(
     ...priorSection,
     "",
     ...(skipped.length === 0 ? [] : [
-      `Omitted from inlined diff (lockfiles, minified assets, or snapshots; full diff is in ${REVIEW_PATCH_NAME}): ${formatFileList(skipped)}`,
+      `Omitted from inlined diff (lockfiles, minified assets, or snapshots; ${fullDiffLocation}): ${formatFileList(skipped)}`,
       "",
     ]),
     `${diffSubject}${diffDetail}:`,
@@ -1247,7 +1250,39 @@ function verificationCommandDigestOf(store: Store, root: string, runId: number):
   }
 }
 
-/** Exact-reuse check (plan-v2 §2.4): reuse verbatim ONLY when head, baseHead, scopeDigest, approvedCheckDigest, and route match identically. */
+function reviewReusePolicyDigest(args: {
+  passKind: ReviewPassKind;
+  provider: string;
+  model: string | null;
+  effort: EffortLevel | null;
+  checkLevel: string | null;
+  verificationCommandDigest: string | null;
+  standingDirections: string;
+  derivedInvariants: readonly DerivedReviewInvariant[];
+  protectedPaths: readonly string[];
+  approvalRules: unknown;
+  reviewChecks: readonly { commandId: string; digest: string }[];
+  sandboxReadDeny: readonly string[];
+}): string {
+  return createHash("sha256").update(JSON.stringify({
+    version: 1,
+    passKind: args.passKind,
+    provider: args.provider,
+    model: args.model,
+    effort: args.effort,
+    checkLevel: args.checkLevel,
+    verificationCommandDigest: args.verificationCommandDigest,
+    standingDirectionsDigest: createHash("sha256").update(args.standingDirections, "utf8").digest("hex"),
+    derivedInvariants: args.derivedInvariants,
+    protectedPaths: [...args.protectedPaths].sort(),
+    approvalRules: args.approvalRules,
+    reviewChecks: [...args.reviewChecks].sort((a, b) => a.commandId.localeCompare(b.commandId)),
+    sandboxReadDeny: [...args.sandboxReadDeny].sort(),
+  })).digest("hex");
+}
+
+/** Exact-reuse check (plan-v2 §2.4): reuse verbatim ONLY when head, baseHead, scopeDigest, approvedCheckDigest,
+ * required invariants, and complete policy/route digest match identically. */
 function tryExactReviewReuse(
   store: Store,
   args: {
@@ -1258,6 +1293,7 @@ function tryExactReviewReuse(
     currentScopeDigest: string | null;
     provider: string;
     model: string | null;
+    policyDigest: string;
     requiredInvariants: readonly DerivedReviewInvariant[];
     root: string;
   },
@@ -1277,8 +1313,14 @@ function tryExactReviewReuse(
   const saved = readVerifiedArtifact(args.root, artifact);
   if (!saved.ok) return null;
   try {
-    const parsed = JSON.parse(saved.content.toString("utf8")) as { version?: unknown; findings?: unknown; invariants?: unknown };
+    const parsed = JSON.parse(saved.content.toString("utf8")) as {
+      version?: unknown;
+      findings?: unknown;
+      invariants?: unknown;
+      policyDigest?: unknown;
+    };
     if (parsed.version !== FINDINGS_VERSION || !Array.isArray(parsed.findings)) return null;
+    if (typeof parsed.policyDigest !== "string" || parsed.policyDigest !== args.policyDigest) return null;
     const savedInvariants = Array.isArray(parsed.invariants) ? (parsed.invariants as ReviewInvariantJudgement[]) : [];
     if (args.requiredInvariants.length > 0) {
       const evalReuse = evaluateReviewInvariants(args.requiredInvariants, savedInvariants, parsed.findings as BuildFinding[]);
@@ -1427,15 +1469,31 @@ async function runReviewer(store: Store, options: {
   const changedPaths = [...diffPathsOf(own.patch)];
   const approvalRules = repo === undefined ? null : store.approvalRules(repo);
   const protectedPaths = approvalRules === null ? [] : policyProtectedChanges(approvalRules, changedPaths);
-  const checkConfigured = runCheckLevel(store, options.sourceRunId) !== "off";
+  const checkLevel = runCheckLevel(store, options.sourceRunId);
+  const checkConfigured = checkLevel !== "off";
   const derivedInvariants = deriveReviewInvariants({
     scope,
     checkConfigured,
     changedPaths,
     protectedPaths,
   });
+  const activeReviewChecks = repo === undefined ? [] : listReviewChecks(store, repo);
+  const policyDigest = reviewReusePolicyDigest({
+    passKind,
+    provider: options.provider,
+    model: options.model,
+    effort: options.effort ?? null,
+    checkLevel,
+    verificationCommandDigest: verificationCommandDigestOf(store, options.root, options.sourceRunId),
+    standingDirections,
+    derivedInvariants,
+    protectedPaths,
+    approvalRules,
+    reviewChecks: activeReviewChecks.map(one => ({ commandId: one.commandId, digest: one.digest })),
+    sandboxReadDeny: repo === undefined ? [] : store.projectSandbox(repo).readDeny,
+  });
 
-  // Exact verbatim reuse (plan-v2 §2.4): ONLY when head, baseHead, scopeDigest, approvedCheckDigest, invariants, and route match verbatim.
+  // Exact verbatim reuse (plan-v2 §2.4): ONLY when head, baseHead, scopeDigest, approvedCheckDigest, invariants, and complete policy/route match verbatim.
   if (options.adoptRunHost === undefined) {
     const reused = tryExactReviewReuse(store, {
       prior: priorPass,
@@ -1445,6 +1503,7 @@ async function runReviewer(store: Store, options: {
       currentScopeDigest: sourceScopeDigest,
       provider: options.provider,
       model: options.model,
+      policyDigest,
       requiredInvariants: derivedInvariants,
       root: options.root,
     });
@@ -1455,7 +1514,8 @@ async function runReviewer(store: Store, options: {
             version: FINDINGS_VERSION,
             findings: reused.findings,
             ...(reused.invariants.length === 0 ? {} : { invariants: reused.invariants }),
-          } satisfies BuildFindings), "utf8"),
+            policyDigest,
+          }), "utf8"),
           "review-findings.json", options.clock(), { captureStatus: "ok" });
       } catch { /* best effort */ }
       return { ok: true, findings: reused.findings, resolutions: [], invariants: reused.invariants, requiredInvariants: derivedInvariants };
@@ -1569,7 +1629,7 @@ async function runReviewer(store: Store, options: {
           sourceRunId: options.sourceRunId,
         }) ?? []),
       ];
-      broker = await startReviewBroker({ checkout: dedicatedCheckout, head: sourceHead, extraTools });
+      broker = await startReviewBroker({ checkout: dedicatedCheckout, head: sourceHead, fullPatch: own.patch, extraTools });
     }
 
     // Incremental vs full-pass continuity (plan-v2 §2.4): SQLite continuity only, never reviewer chat resume.
@@ -1652,7 +1712,7 @@ async function runReviewer(store: Store, options: {
       priorOpenFindings,
       priorClosedCount,
       hasReviewBroker: broker !== null,
-      reviewCheckIds: repo === undefined ? [] : listReviewChecks(store, repo).map(one => one.commandId),
+      reviewCheckIds: activeReviewChecks.map(one => one.commandId),
     };
 
     const escapedDiff = escapeDiffFences(own.patch);
@@ -1969,7 +2029,8 @@ async function runReviewer(store: Store, options: {
           version: FINDINGS_VERSION,
           findings: finalFindings,
           ...(evaluated.settled.length === 0 ? {} : { invariants: evaluated.settled }),
-        } satisfies BuildFindings), "utf8"),
+          policyDigest,
+        }), "utf8"),
         "review-findings.json", options.clock(), { captureStatus: "ok" });
     } catch { /* best effort */ }
     return {
