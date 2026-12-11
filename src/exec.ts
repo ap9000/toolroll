@@ -1938,7 +1938,9 @@ export function runAcpSession(
             ...(acpBudget.timeoutMs !== undefined ? { remainingMs: Math.max(0, acpBudget.timeoutMs - elapsedMs) } : {}),
             ...(acpBudget.idleTimeoutMs !== undefined ? { idleTimeoutMs: acpBudget.idleTimeoutMs } : {}),
             ...(acpBudget.maxTurns !== undefined ? { maxSteps: acpBudget.maxTurns, stepLabel: "Turn" as const } : {}),
-            ...(acpBudget.maxBudgetUsd !== undefined ? { maxBudgetUsd: acpBudget.maxBudgetUsd } : {}),
+            ...(acpBudget.startingRemainingBudgetUsd !== undefined
+              ? { remainingBudgetUsd: acpBudget.startingRemainingBudgetUsd }
+              : acpBudget.maxBudgetUsd !== undefined ? { maxBudgetUsd: acpBudget.maxBudgetUsd } : {}),
           });
         };
     const conversation = createAcpConversation({ cwd: options.cwd ?? process.cwd(), prompt: acp.prompt, model: acp.model, ...(acp.effort == null ? {} : { effort: acp.effort }), ...(acp.allowedModels == null ? {} : { allowedModels: acp.allowedModels }), expect: acp.expect, authMethod: acp.authMethod ?? null, ...(acp.mcpOffer === undefined ? {} : { mcpOffer: acp.mcpOffer }), ...(acp.resumeSession == null ? {} : { resumeSession: acp.resumeSession }), ...(liveStatus === undefined ? {} : { liveStatus }) });

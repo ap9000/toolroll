@@ -69,6 +69,8 @@ export type LiveInputOptions = {
     startedAtMs: number;
     idleTimeoutMs?: number | undefined;
     maxBudgetUsd?: number | undefined;
+    /** Optional live settled remaining budget resolver (in USD), called with this session's observed settled spend. */
+    remainingBudgetUsd?: (observedRunSpendUsd: number) => number | undefined;
     now?: () => number;
   };
 };
@@ -101,6 +103,8 @@ export class LiveInput {
   #turnWrapUpSent = false;
   #timeWrapUpSent = false;
   #deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+  #settledCostUsd = 0;
+  #observedSettledCost = false;
   /** The brief's frame uuid, once begun. */
   briefUuid: string | null = null;
 
@@ -263,6 +267,11 @@ export class LiveInput {
       const requestId = typeof response?.["request_id"] === "string" ? response["request_id"] : null;
       if (requestId !== null && this.#interrupts.has(requestId) && response?.["subtype"] === "success" && this.#paused) this.#notifyPaused();
     } else if (type === "result" && primaryResultEvent(event)) {
+      const cost = event["total_cost_usd"];
+      if (typeof cost === "number" && Number.isFinite(cost) && cost >= 0) {
+        this.#settledCostUsd = Math.max(this.#settledCostUsd, cost);
+        this.#observedSettledCost = true;
+      }
       this.#turnActive = false;
       this.#interrupts.clear();
       if (this.#paused) {
@@ -312,12 +321,26 @@ export class LiveInput {
     if (budget === undefined) return null;
     const nowMs = (budget.now ?? Date.now)();
     const elapsedMs = Math.max(0, nowMs - budget.startedAtMs);
+    let remainingBudgetUsd: number | undefined;
+    try {
+      const liveRemaining = budget.remainingBudgetUsd?.(this.#settledCostUsd);
+      if (liveRemaining !== undefined && Number.isFinite(liveRemaining)) {
+        remainingBudgetUsd = Math.max(0, liveRemaining);
+      }
+    } catch {
+      // Advisory spend read never blocks live steering.
+    }
+    if (remainingBudgetUsd === undefined && this.#observedSettledCost && budget.maxBudgetUsd !== undefined && Number.isFinite(budget.maxBudgetUsd)) {
+      remainingBudgetUsd = Math.max(0, budget.maxBudgetUsd - this.#settledCostUsd);
+    }
     return formatLiveBudgetStatus({
       elapsedMs,
       ...(this.#hardDeadlineMs === null ? {} : { remainingMs: Math.max(0, this.#hardDeadlineMs - elapsedMs) }),
       ...(budget.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: budget.idleTimeoutMs }),
       ...(Number.isFinite(this.maxTurns) ? { step: this.#turns.size, maxSteps: this.maxTurns, stepLabel: "Turn" as const } : {}),
-      ...(budget.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: budget.maxBudgetUsd }),
+      ...(remainingBudgetUsd !== undefined
+        ? { remainingBudgetUsd }
+        : budget.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: budget.maxBudgetUsd }),
     });
   }
 

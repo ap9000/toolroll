@@ -64,6 +64,8 @@ export type AgentBudgetClock = {
   idleTimeoutMs?: number | undefined;
   maxTurns?: number | undefined;
   maxBudgetUsd?: number | undefined;
+  /** Remaining spend allowance in USD derived from settled store spend at run start (JSON-serializable). */
+  startingRemainingBudgetUsd?: number | undefined;
   /** Minimum seconds between Claude PostToolUse status emissions (default 60; 0 emits every tool call). */
   intervalSec?: number | undefined;
   /** Stable identifier for the rate-limit stamp file under $TMPDIR (alphanumeric/dash/underscore). */

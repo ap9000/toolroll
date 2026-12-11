@@ -1738,6 +1738,27 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   // The steering folder exists before the brief names it, and only on the
   // agent road: a prepared candidate or read-only investigate run spawns no writable worktree mailbox.
   steerBox = !investigateMode && steerable && (scope?.candidate ?? null) === null ? openSteerMailbox(worktree, steerFolder, request.runId, taskRef, randomBytes(8).toString("hex")) : null;
+  const builderRemainingBudgetUsd = (observedRunSpendUsd = 0): number | undefined => {
+    let remaining: number | undefined;
+    if (request.maxBudgetUsd !== undefined && Number.isFinite(request.maxBudgetUsd) && request.maxBudgetUsd > 0) {
+      remaining = Math.max(0, request.maxBudgetUsd - observedRunSpendUsd);
+    }
+    try {
+      const hold = store.budgetGate(clock())({
+        project: leased.repo,
+        person: null,
+        subagent: null,
+        agents: [store.agentFor(provider, effective.model, runner)],
+      });
+      if (hold.remainingMicrousd !== null) {
+        const storeRemaining = Math.max(0, hold.remainingMicrousd / 1_000_000 - observedRunSpendUsd);
+        remaining = remaining === undefined ? storeRemaining : Math.min(remaining, storeRemaining);
+      }
+    } catch {
+      // Advisory settled-spend lookup never blocks a build.
+    }
+    return remaining;
+  };
   if (steerBox !== null) {
     store.markSteerFolderOpened(request.runId, clock());
     // Only through a transport that keeps stdin open: an injected runner opts in (exec.ts STREAM_INPUT).
@@ -1751,6 +1772,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
           startedAtMs: buildStartedAtMs,
           ...(idleClock(effective.profile) ? { idleTimeoutMs: effective.timeoutMs } : {}),
           ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
+          remainingBudgetUsd: builderRemainingBudgetUsd,
           now: () => clock().getTime(),
         },
         finished: () => handoffFiles.some(name => existsSync(join(worktree, name))),
@@ -1951,15 +1973,19 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
         ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
         ...(steerBox === null ? {} : { steerFolder: { dir: steerBox.dir, name: steerFolder } }),
         ...(provider === "claude" || isAcpProvider(provider)
-          ? {
-              budgetClock: {
-                startedAtMs: clock().getTime(),
-                ...watchdogsOf(effective.profile, effective.timeoutMs),
-                ...(effective.profile.provider === "claude" ? { maxTurns: effective.maxTurns ?? maxTurns } : {}),
-                ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
-                stampId: String(request.runId),
-              },
-            }
+          ? (() => {
+              const startingRemaining = builderRemainingBudgetUsd(0);
+              return {
+                budgetClock: {
+                  startedAtMs: clock().getTime(),
+                  ...watchdogsOf(effective.profile, effective.timeoutMs),
+                  ...(effective.profile.provider === "claude" ? { maxTurns: effective.maxTurns ?? maxTurns } : {}),
+                  ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
+                  ...(startingRemaining === undefined ? {} : { startingRemainingBudgetUsd: startingRemaining }),
+                  stampId: String(request.runId),
+                },
+              };
+            })()
           : {}),
       },
       {
