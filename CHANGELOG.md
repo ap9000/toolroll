@@ -4,6 +4,23 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.170 — 2026-12-11
+
+New tasks start from a ready checkout, and agents can read your Canvas feedback.
+
+### New
+- **Agents read the Canvas:** `toolroll canvas list` and `toolroll canvas pins`, and the same reads for agents over MCP and
+  for the Lead, show captured screens and the pins left on them. Pin text is shown to agents as quoted, untrusted text;
+  drafts stay private. Read-only: agents can't add pins or start captures yet.
+
+### Changed
+- **Faster task starts:** Toolroll keeps two clean, up-to-date checkouts ready per project (at most eight and 2 GB),
+  so a new task skips creating its checkout. Ready checkouts unused for two days are removed. A checkout that has
+  changes, is in use, or was switched to a branch is never touched.
+
+### Fixed
+- **Process checks** call macOS's own `lsof`, so they no longer depend on PATH.
+
 ## 0.9.169 — 2026-12-11
 
 The background worker uses far less CPU, and stuck tests now fail fast.
