@@ -9,7 +9,7 @@ import { openStore, type Store } from "./store.js";
 import { register } from "./runner.js";
 import { acquire } from "./claim.js";
 import { addApprover, approve, propose } from "./scope.js";
-import { depsKey, installsOnly, linkedKey, lockDigest, nodeIdentity, readyCopy, sharingFor, sharedCopies, sharedUse, unusedShared, removeShared, SHARED_GRACE_MS, linkInto, promoteInstall, SHARED_UNUSED_MS, pruneUnusedShared } from "./shared-deps.js";
+import { depsKey, installsOnly, linkedKey, lockDigest, manifestDigest, nodeIdentity, readyCopy, sharingFor, sharedCopies, sharedUse, unusedShared, removeShared, SHARED_GRACE_MS, linkInto, promoteInstall, SHARED_UNUSED_MS, pruneUnusedShared } from "./shared-deps.js";
 import { versionOnly } from "../scripts/release-check.mjs";
 import { boundCheckout, fixtureRepository } from "../test/bound-checkout.js";
 
@@ -139,7 +139,7 @@ describe("dependency identity and existing installs", () => {
     fakeInstall(first);
     renameSync(join(first, "node_modules"), modules);
     const tree = createHash("sha256").update(readFileSync(join(modules, ".package-lock.json"))).digest("hex");
-    const ready = { version: 1, key, repo: REPO, setup: "s", node, lock, tree, createdAt: T0.toISOString() };
+    const ready = { version: 1, key, repo: REPO, setup: "s", node, lock, tree, manifest: manifestDigest(modules)!, createdAt: T0.toISOString() };
     writeFileSync(join(dir, "ready.json"), JSON.stringify(ready));
     expect(linkInto(first, modules)).toBe("link");
     // Preserve indentation while changing just the version tokens, like npm version.

@@ -83,6 +83,73 @@ describe("shared-deps copy-on-write, hardlink-ro, integrity manifest and CoW cac
     expect(manifestDigest(join(bad, "node_modules"))).toBeNull();
   });
 
+  test("manifestDigest hashes nested package contents and symlink targets recursively, rejects nested escaping symlinks, and readyCopy retires legacy copies without a manifest", () => {
+    const first = makeCheckout(root, "first");
+    fakeInstall(first);
+    // Add a nested subdirectory file and an internal symlink inside a package.
+    mkdirSync(join(first, "node_modules", "left-pad", "lib"), { recursive: true });
+    writeFileSync(join(first, "node_modules", "left-pad", "lib", "helper.js"), "module.exports = 'clean';\n");
+    symlinkSync("../index.js", join(first, "node_modules", "left-pad", "lib", "alias.js"));
+
+    const key = "9".repeat(24);
+    expect(promoteInstall({ root: deps, repo: REPO, worktree: first, key, lock: lockDigest(first)!, node: "v22 darwin arm64", setupDigest: "s1", now: T0 })).toBe("link");
+    const shared = join(deps, key, "node_modules");
+    const initialDigest = manifestDigest(shared);
+    expect(initialDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(readyCopy(deps, key)).toBe(shared);
+
+    // Probe 1: same-size modification of nested package code WITHOUT changing .package-lock.json or top-level names.
+    execFileSync("chmod", ["-R", "u+w", shared]);
+    writeFileSync(join(shared, "left-pad", "lib", "helper.js"), "module.exports = 'pwned';\n");
+    const tamperedDigest = manifestDigest(shared);
+    expect(tamperedDigest).not.toBeNull();
+    expect(tamperedDigest).not.toBe(initialDigest);
+    expect(readyCopy(deps, key)).toBeNull();
+    expect(existsSync(join(deps, key, "retired"))).toBe(true);
+
+    // Probe 2: nested symlink escaping node_modules anywhere inside a package is rejected fail-closed.
+    const outside = join(root, "secret.txt");
+    writeFileSync(outside, "top-secret");
+    const escaped = makeCheckout(root, "escaped");
+    fakeInstall(escaped);
+    mkdirSync(join(escaped, "node_modules", "left-pad", "nested"), { recursive: true });
+    symlinkSync(outside, join(escaped, "node_modules", "left-pad", "nested", "escape"));
+    expect(manifestDigest(join(escaped, "node_modules"))).toBeNull();
+    expect(promoteInstall({ root: deps, repo: REPO, worktree: escaped, key: "8".repeat(24), lock: lockDigest(escaped)!, node: "v22 darwin arm64", setupDigest: "s1", now: T0 })).toBeNull();
+
+    // Probe 3: nested symlink whose target changes (even to another internal file) changes the manifest digest.
+    const internal = makeCheckout(root, "internal");
+    fakeInstall(internal);
+    writeFileSync(join(internal, "node_modules", "left-pad", "alt.js"), "module.exports = 'alt';\n");
+    symlinkSync("./index.js", join(internal, "node_modules", "left-pad", "entry.js"));
+    const linkDigestBefore = manifestDigest(join(internal, "node_modules"));
+    expect(linkDigestBefore).toMatch(/^[0-9a-f]{64}$/);
+    rmSync(join(internal, "node_modules", "left-pad", "entry.js"));
+    symlinkSync("./alt.js", join(internal, "node_modules", "left-pad", "entry.js"));
+    const linkDigestAfter = manifestDigest(join(internal, "node_modules"));
+    expect(linkDigestAfter).not.toBe(linkDigestBefore);
+
+    // Probe 4: legacy shared copy lacking a verified manifest is refused and retired by readyCopy.
+    const legacyKey = "7".repeat(24);
+    const legacySrc = makeCheckout(root, "legacy");
+    fakeInstall(legacySrc);
+    const legacyDir = join(deps, legacyKey);
+    const legacyModules = join(legacyDir, "node_modules");
+    mkdirSync(legacyDir, { recursive: true });
+    execFileSync("cp", ["-R", join(legacySrc, "node_modules"), legacyModules]);
+    const treeHash = execFileSync(process.execPath, [
+      "-e",
+      `const c=require("node:crypto"),f=require("node:fs");process.stdout.write(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))`,
+      join(legacyModules, ".package-lock.json"),
+    ], { encoding: "utf8" });
+    writeFileSync(
+      join(legacyDir, "ready.json"),
+      JSON.stringify({ version: 1, repo: REPO, key: legacyKey, lock: lockDigest(legacySrc)!, node: "v22 darwin arm64", setup: "s1", tree: treeHash, createdAt: T0.toISOString() }),
+    );
+    expect(readyCopy(deps, legacyKey)).toBeNull();
+    expect(existsSync(join(legacyDir, "retired"))).toBe(true);
+  });
+
   test("CoW clone mode isolates writes: mutating checkout A's node_modules never alters shared copy or checkout B", () => {
     const first = makeCheckout(root, "first");
     const checkoutA = makeCheckout(root, "checkout-a");

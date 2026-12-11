@@ -28,6 +28,7 @@ import { symlinkSync } from "node:fs";
 import { claudeToolArgs } from "./project-tools.js";
 import { NOTES_SERVER } from "../test/notes-mcp-server.js";
 import { poolRootOf } from "./worktree.js";
+import { manifestDigest } from "./shared-deps.js";
 import { INSIDE_FENCE } from "../test/inside-fence.js";
 import { protectedStorageDenies } from "./protected-storage.js";
 
@@ -604,7 +605,7 @@ describe("what the fence gives back", () => {
       writeFileSync(join(pkg, "bin", "cli.js"), `#!/usr/bin/env node\nconsole.log("ran ${key}");\n`, { mode: 0o755 });
       mkdirSync(join(state, "deps", key, "node_modules", ".bin"));
       symlinkSync(join("..", "pkg", "bin", "cli.js"), join(state, "deps", key, "node_modules", ".bin", "pkg-cli"));
-      writeFileSync(join(state, "deps", key, "ready.json"), JSON.stringify({ version: 1, repo, key, lock: "lock", node: "node", setup: LINKED.setupDigest, tree: null, createdAt: "2026-10-12T00:00:00.000Z" }));
+      writeFileSync(join(state, "deps", key, "ready.json"), JSON.stringify({ version: 1, repo, key, lock: "lock", node: "node", setup: LINKED.setupDigest, tree: null, manifest: manifestDigest(join(state, "deps", key, "node_modules")), createdAt: "2026-10-12T00:00:00.000Z" }));
     }
     // The checkout's node_modules as linkInto makes it: one link per entry and a note naming the copy.
     const shared = join(state, "deps", LINKED_KEY, "node_modules");
@@ -1039,7 +1040,7 @@ describe("another project's checkouts are out of reach", () => {
     mkdirSync(join(shared, "pkg"), { recursive: true });
     writeFileSync(join(shared, "pkg", "package.json"), JSON.stringify({ name: "pkg", main: "index.js" }));
     writeFileSync(join(shared, "pkg", "index.js"), `module.exports = { value: ${JSON.stringify(LINKED_KEY)} };\n`);
-    writeFileSync(join(state, "deps", LINKED_KEY, "ready.json"), JSON.stringify({ version: 1, repo: LINKED.repo, key: LINKED_KEY, lock: "lock", node: "node", setup: LINKED.setupDigest, tree: null, createdAt: "2026-10-12T00:00:00.000Z" }));
+    writeFileSync(join(state, "deps", LINKED_KEY, "ready.json"), JSON.stringify({ version: 1, repo: LINKED.repo, key: LINKED_KEY, lock: "lock", node: "node", setup: LINKED.setupDigest, tree: null, manifest: manifestDigest(shared), createdAt: "2026-10-12T00:00:00.000Z" }));
     mkdirSync(join(active, "node_modules"));
     writeFileSync(join(active, "node_modules", ".toolroll-shared"), `${shared}\n`);
     symlinkSync(join(shared, "pkg"), join(active, "node_modules", "pkg"), "dir");

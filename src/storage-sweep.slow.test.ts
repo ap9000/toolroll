@@ -22,7 +22,7 @@ import type { CheckoutPlan } from "./checkout-cleanup.js";
 import { COMPLETION_ACTION } from "./result-completion.js";
 import type { Located } from "./orphan-sweep.js";
 import type { ProcessRow } from "./run-closeout.js";
-import { linkInto, sharedCopies } from "./shared-deps.js";
+import { linkInto, manifestDigest, sharedCopies } from "./shared-deps.js";
 import { runtimesInUse } from "./staged-runtimes.js";
 import { lastSweep, nextSweepAt, RETRY_MS, saveSweep, executeSweep as sweepStorage, sweepWords, SWEEP_EVERY_MS, type SweepDeps, type SweepPart, type SweepRecord } from "./storage-sweep.js";
 import { sweepStorage as childSweep, liveUse } from "./storage-sweep.js";
@@ -270,7 +270,7 @@ test("a production child sweep while a build runs leaves everything the build us
   // A shared install nobody linked for a week, linked from the folder the build's process works in.
   const depsDir = join(dir, "deps", "a".repeat(24));
   mkdirSync(join(depsDir, "node_modules", "left-pad"), { recursive: true });
-  writeFileSync(join(depsDir, "ready.json"), JSON.stringify({ version: 1, repo, key: "a".repeat(24), lock: "x", node: "v22", setup: "s", tree: null, createdAt: old.toISOString() }));
+  writeFileSync(join(depsDir, "ready.json"), JSON.stringify({ version: 1, repo, key: "a".repeat(24), lock: "x", node: "v22", setup: "s", tree: null, manifest: manifestDigest(join(depsDir, "node_modules")), createdAt: old.toISOString() }));
   const work = join(temp, "so-build-work");
   mkdirSync(work);
   expect(linkInto(work, join(depsDir, "node_modules"))).toBe("link");

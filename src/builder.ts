@@ -1164,7 +1164,10 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   } };
   const runApprovedSetup = async (force = false): Promise<BuildResult | null> => {
     const setupWanted = store.liveWorktreeSetup(leased.repo);
-    if (setupWanted !== null && (force || leased.setupDigest !== setupWanted.digest)) {
+    const depsRootForCheck = sharedDepsRootOf(store);
+    const linkedBefore = depsRootForCheck === null ? null : linkedKey(worktree, depsRootForCheck);
+    const linkedInvalid = linkedBefore !== null && depsRootForCheck !== null && readyCopy(depsRootForCheck, linkedBefore) === null;
+    if (setupWanted !== null && (force || leased.setupDigest !== setupWanted.digest || linkedInvalid)) {
       // Setup is a process spawn like any other (review finding 4): the
       // runner tuple is re-proven against LIVE rows immediately before it —
       // a takeover between the claim and this instant runs nothing here.

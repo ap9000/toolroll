@@ -19,7 +19,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { execFile, spawnSync } from "node:child_process";
 import { rm } from "node:fs/promises";
-import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, constants as fsConstants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { markNeverIndex } from "./never-index.js";
 import { withoutLeadTokenEnv } from "./names.js";
@@ -185,10 +185,20 @@ export function sharingFor(args: { repo: string; worktree: string; setup: { comm
 }
 
 function readReady(dir: string): Ready | null {
+  let fd: number | null = null;
   try {
-    const parsed = JSON.parse(readFileSync(join(dir, READY), "utf8")) as Ready;
+    const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+    fd = openSync(join(dir, READY), flags);
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > 64 * 1024) return null;
+    const parsed = JSON.parse(readFileSync(fd, "utf8")) as Ready;
     return parsed.version === 1 && typeof parsed.key === "string" && typeof parsed.lock === "string" ? parsed : null;
   } catch { return null; }
+  finally {
+    if (fd !== null) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
+  }
 }
 
 /** npm's record of what it installed: changes when anything installs or removes a package in the tree. */
@@ -201,73 +211,101 @@ function insideReal(child: string, parent: string): boolean {
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 }
 
-/**
- * Integrity manifest of a verified shared `node_modules`: hashes sorted top-level entries (name, kind, regular-file
- * size) plus every `.bin` entry (link target or regular-file bytes), and refuses any symlink escaping `node_modules`.
- * Returns null if `nodeModules` is missing, is a symlink, or contains an escaping link.
- */
-export function manifestDigest(nodeModules: string): string | null {
-  let rootReal: string;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const MANIFEST_HEADER = "toolroll-manifest-v2\0";
+const HASH_CHUNK_BYTES = 64 * 1024;
+const MAX_MANIFEST_DEPTH = 128;
+
+function hashRegularFile(fullPath: string, relPath: string, hash: ReturnType<typeof createHash>, buf: Buffer): boolean {
+  let fd: number | null = null;
   try {
-    const st = lstatSync(nodeModules);
-    if (!st.isDirectory() || st.isSymbolicLink()) return null;
-    rootReal = realpathSync(nodeModules);
-  } catch { return null; }
-  const hash = createHash("sha256");
-  let entries: string[];
-  try { entries = readdirSync(nodeModules).sort(); } catch { return null; }
-  for (const name of entries) {
-    if (name === ".metadata_never_index") continue;
-    const full = join(nodeModules, name);
-    let st: ReturnType<typeof lstatSync>;
-    try { st = lstatSync(full); } catch { return null; }
-    if (st.isSymbolicLink()) {
-      let targetReal: string;
-      try { targetReal = realpathSync(full); } catch { return null; }
-      if (!insideReal(targetReal, rootReal)) return null;
-      let rawLink: string;
-      try { rawLink = readlinkSync(full); } catch { return null; }
-      hash.update(`L\0${name}\0${rawLink}\0`);
-    } else if (st.isDirectory()) {
-      hash.update(`D\0${name}\0`);
-    } else if (st.isFile()) {
-      hash.update(`F\0${name}\0${st.size}\0`);
-    } else {
-      return null;
+    const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+    fd = openSync(fullPath, flags);
+    const st = fstatSync(fd);
+    if (!st.isFile()) return false;
+    const execBit = (st.mode & 0o111) !== 0 ? "x" : "-";
+    hash.update(`F\0${relPath}\0${st.size}\0${execBit}\0`);
+    let total = 0;
+    for (;;) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      total += n;
+      hash.update(buf.subarray(0, n));
+    }
+    if (total !== st.size) return false;
+    hash.update("\0");
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try { closeSync(fd); } catch { /* ignore */ }
     }
   }
-  const binDir = join(nodeModules, ".bin");
-  if (existsSync(binDir)) {
-    let binStat: ReturnType<typeof lstatSync>;
-    try { binStat = lstatSync(binDir); } catch { return null; }
-    if (!binStat.isDirectory() || binStat.isSymbolicLink()) return null;
-    let bins: string[];
-    try { bins = readdirSync(binDir).sort(); } catch { return null; }
-    for (const name of bins) {
-      const full = join(binDir, name);
-      let st: ReturnType<typeof lstatSync>;
-      try { st = lstatSync(full); } catch { return null; }
-      if (st.isSymbolicLink()) {
-        let targetReal: string;
-        try { targetReal = realpathSync(full); } catch { return null; }
-        if (!insideReal(targetReal, rootReal)) return null;
-        let rawLink: string;
-        try { rawLink = readlinkSync(full); } catch { return null; }
-        hash.update(`BL\0${name}\0${rawLink}\0`);
-      } else if (st.isFile()) {
-        try {
-          const digest = createHash("sha256").update(readFileSync(full)).digest("hex");
-          hash.update(`BF\0${name}\0${st.size}\0${digest}\0`);
-        } catch { return null; }
-      } else {
-        return null;
-      }
-    }
-  }
-  return hash.digest("hex");
 }
 
-/** The shared node_modules for a key, when one is ready and unchanged since it was made. A changed one is retired. */
+function treeManifestDigest(rootDir: string, options: { skipRootNames?: ReadonlySet<string> } = {}): string | null {
+  let rootReal: string;
+  try {
+    const st = lstatSync(rootDir);
+    if (!st.isDirectory() || st.isSymbolicLink()) return null;
+    rootReal = realpathSync(rootDir);
+  } catch { return null; }
+  const hash = createHash("sha256");
+  hash.update(MANIFEST_HEADER);
+  const buf = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
+  const skipRoot = options.skipRootNames;
+
+  const walk = (absDir: string, realDir: string, relDir: string, depth: number): boolean => {
+    if (depth > MAX_MANIFEST_DEPTH) return false;
+    let entries: string[];
+    try { entries = readdirSync(absDir).sort(); } catch { return false; }
+    for (const name of entries) {
+      const full = join(absDir, name);
+      let st: ReturnType<typeof lstatSync>;
+      try { st = lstatSync(full); } catch { return false; }
+      if (relDir === "" && name === ".metadata_never_index" && st.isFile() && st.size === 0) continue;
+      if (relDir === "" && skipRoot?.has(name) === true) continue;
+      const rel = relDir === "" ? name : `${relDir}/${name}`;
+      if (st.isSymbolicLink()) {
+        let rawLink: string;
+        let targetReal: string;
+        try {
+          rawLink = readlinkSync(full);
+          targetReal = realpathSync(full);
+        } catch { return false; }
+        // Both direct lexical target and resolved real path must stay strictly inside `rootReal`
+        // (rejects direct escapes, absolute escapes, dangling links, and bounce-back chains).
+        const directTarget = resolve(realDir, rawLink);
+        if (!insideReal(directTarget, rootReal) || !insideReal(targetReal, rootReal)) return false;
+        hash.update(`L\0${rel}\0${rawLink}\0`);
+      } else if (st.isDirectory()) {
+        hash.update(`D\0${rel}\0`);
+        if (!walk(full, join(realDir, name), rel, depth + 1)) return false;
+      } else if (st.isFile()) {
+        if (!hashRegularFile(full, rel, hash, buf)) return false;
+      } else {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  return walk(rootDir, rootReal, "", 0) ? hash.digest("hex") : null;
+}
+
+/**
+ * Recursive integrity manifest of a verified shared `node_modules`: walks the entire tree in deterministic sorted
+ * order, hashing every directory name, regular file's bytes and executable bit (`O_NOFOLLOW`), and every symlink's
+ * raw target while refusing any symlink anywhere in the tree that escapes `node_modules` (or any special file).
+ * Returns null if `nodeModules` is missing, is a symlink, cannot be read, or contains an escaping link.
+ */
+export function manifestDigest(nodeModules: string): string | null {
+  return treeManifestDigest(nodeModules);
+}
+
+/** The shared node_modules for a key, when one is ready and unchanged since it was made. Legacy copies without a
+ * verified recursive manifest, and any copy whose manifest or tree changed, are retired and refused. */
 export function readyCopy(root: string, key: string): string | null {
   if (!/^[0-9a-f]{24}$/.test(key)) return null;
   const dir = join(root, key);
@@ -280,7 +318,8 @@ export function readyCopy(root: string, key: string): string | null {
     if (!st.isDirectory() || st.isSymbolicLink()) { retire(dir); return null; }
   } catch { return null; }
   if (ready.tree !== treeDigest(modules)) { retire(dir); return null; }
-  if (typeof ready.manifest === "string" && manifestDigest(modules) !== ready.manifest) { retire(dir); return null; }
+  if (typeof ready.manifest !== "string" || !SHA256_HEX_RE.test(ready.manifest)) { retire(dir); return null; }
+  if (manifestDigest(modules) !== ready.manifest) { retire(dir); return null; }
   return modules;
 }
 

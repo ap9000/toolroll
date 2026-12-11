@@ -162,6 +162,32 @@ describe("warm worktree pool & .worktreeinclude", () => {
     expect(linkedKey(leased.worktree.path, depsRoot)).toBe(key);
     expect(store.getWorktree(leased.worktree.path)?.setupDigest).toBe(setup.digest);
     expect(readFileSync(join(leased.worktree.path, "node_modules", "left-pad", "index.js"), "utf8")).toBe("module.exports = 42;\n");
+
+    // Re-warm another slot, then poison package code inside the shared copy WITHOUT touching .package-lock.json.
+    await refreshWarmPool(store, pool, repo, () => T0, {
+      targetPerRepo: 1,
+      depsRoot,
+      freeBytes: async () => 50 * GIB,
+    });
+    const sharedModules = join(depsRoot, key, "node_modules");
+    execFileSync("chmod", ["-R", "u+w", sharedModules]);
+    writeFileSync(join(sharedModules, "left-pad", "index.js"), "module.exports = 99;\n");
+
+    // Warm claim MUST detect the tampered package code, detach the link, retire the copy, and NOT stamp setupDigest!
+    const poisonedClaim = await pool.lease({
+      repo,
+      branch: "toolroll/warm-deps-poisoned",
+      base: "main",
+      runner: "builder-1",
+      now: T0,
+    });
+    expect(poisonedClaim.ok).toBe(true);
+    if (!poisonedClaim.ok) return;
+    expect(poisonedClaim.warmClaimed).toBe(true);
+    expect(linkedKey(poisonedClaim.worktree.path, depsRoot)).toBeNull();
+    expect(existsSync(join(poisonedClaim.worktree.path, "node_modules"))).toBe(false);
+    expect(store.getWorktree(poisonedClaim.worktree.path)?.setupDigest ?? null).toBeNull();
+    expect(existsSync(join(depsRoot, key, "retired"))).toBe(true);
   });
 
   test("refreshWarmPool updates stale warm slots when main moves forward and never touches dirty or occupied slots", async () => {
