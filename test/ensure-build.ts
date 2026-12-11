@@ -5,6 +5,7 @@ import {
   closeSync,
   constants as fsConstants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -33,7 +34,6 @@ export const DIST_BUILD_TIMEOUT_MS = 3 * 60_000;
 export const FULL_BUILD_TIMEOUT_MS = 10 * 60_000;
 const HEARTBEAT_INTERVAL_MS = 30_000;
 const KILL_GRACE_MS = 500;
-const MAX_SIBLING_CANDIDATES = 25;
 
 /** CLI integration tests are required even on a fresh checkout. Build once,
  * before workers import tests, only when published runtime inputs changed. */
@@ -150,58 +150,18 @@ function isProtectedToolrollConfigPath(candidate: string): boolean {
   return normalized.includes("/.config/standing-orders/") || normalized.endsWith("/.config/standing-orders");
 }
 
-/** Resolve the shared `.git` common directory for a checkout or worktree via filesystem reads only. */
-function gitCommonDirOf(checkoutRoot: string): string | null {
-  const dotGit = join(checkoutRoot, ".git");
-  try {
-    const st = lstatSync(dotGit);
-    if (st.isDirectory() && !st.isSymbolicLink()) return dotGit;
-    if (!st.isFile() || st.isSymbolicLink()) return null;
-    const raw = readFileSync(dotGit, "utf8").trim();
-    const match = /^gitdir:\s*(.+)$/.exec(raw);
-    if (match === null || match[1] === undefined) return null;
-    const gitdir = resolve(checkoutRoot, match[1].trim());
-    const commondirFile = join(gitdir, "commondir");
-    if (existsSync(commondirFile)) {
-      const relCommon = readFileSync(commondirFile, "utf8").trim();
-      if (relCommon !== "") return resolve(gitdir, relCommon);
-    }
-    return gitdir;
-  } catch {
-    return null;
-  }
-}
-
-/** Discover sibling git worktrees and main checkout from `<commonDir>` without invoking git or touching ~/.config/standing-orders. */
-function siblingWorktreesOf(checkoutRoot: string, commonDir: string | null): string[] {
-  if (commonDir === null) return [];
-  const selfReal = safeReal(checkoutRoot);
-  const found = new Set<string>();
-  const add = (dir: string): void => {
-    if (isProtectedToolrollConfigPath(dir)) return;
-    const real = safeReal(dir);
-    if (real === selfReal || isProtectedToolrollConfigPath(real)) return;
-    found.add(real);
-  };
-  const mainCheckout = dirname(commonDir);
-  if (existsSync(join(mainCheckout, "tui", "Cargo.toml"))) add(mainCheckout);
-  const worktreesDir = join(commonDir, "worktrees");
-  let entries;
-  try { entries = readdirSync(worktreesDir, { withFileTypes: true }); } catch { return [...found]; }
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
+function isProtectedCachePath(cacheDir: string): boolean {
+  if (isProtectedToolrollConfigPath(cacheDir)) return true;
+  let probe = resolve(cacheDir);
+  for (;;) {
     try {
-      const pointer = readFileSync(join(worktreesDir, entry.name, "gitdir"), "utf8").trim();
-      if (pointer === "") continue;
-      const wtRoot = dirname(resolve(worktreesDir, entry.name, pointer));
-      add(wtRoot);
-    } catch { /* unreadable or pruned worktree */ }
+      return isProtectedToolrollConfigPath(realpathSync(probe));
+    } catch {
+      const parent = dirname(probe);
+      if (parent === probe) return false;
+      probe = parent;
+    }
   }
-  return [...found];
-}
-
-function safeReal(path: string): string {
-  try { return realpathSync(path); } catch { return resolve(path); }
 }
 
 function runEngineVersion(binary: string): string {
@@ -233,20 +193,36 @@ export function hostEngineIsFresh(packageRoot: string): boolean {
   }
 }
 
-function copyRegularFileNoFollow(from: string, to: string): boolean {
+function copyVerifiedSource(
+  from: string,
+  expectedSourceDirReal: string,
+  to: string,
+  expectedDestDirReal: string,
+  minMtimeMs?: number,
+): boolean {
   let fd: number | null = null;
+  let tmp: string | null = null;
   try {
+    if (realpathSync(dirname(from)) !== expectedSourceDirReal) return false;
     const st = lstatSync(from);
     if (!st.isFile() || st.isSymbolicLink()) return false;
-    fd = openSync(from, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    fd = openSync(from, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    const opened = fstatSync(fd);
+    if (!opened.isFile()) return false;
+    if (minMtimeMs !== undefined && opened.mtimeMs < minMtimeMs) return false;
     const bytes = readFileSync(fd);
-    mkdirSync(dirname(to), { recursive: true });
-    rmSync(to, { force: true });
-    writeFileSync(to, bytes, { mode: 0o755 });
-    chmodSync(to, 0o755);
+
+    const destDir = dirname(to);
+    mkdirSync(destDir, { recursive: true });
+    if (realpathSync(destDir) !== expectedDestDirReal) return false;
+    tmp = `${to}.tmp-${process.pid}-${Date.now()}`;
+    writeFileSync(tmp, bytes, { mode: 0o755, flag: "wx" });
+    chmodSync(tmp, 0o755);
+    renameSync(tmp, to);
+    tmp = null;
     return true;
   } catch {
-    rmSync(to, { force: true });
+    if (tmp !== null) rmSync(tmp, { force: true });
     return false;
   } finally {
     if (fd !== null) closeSync(fd);
@@ -254,16 +230,24 @@ function copyRegularFileNoFollow(from: string, to: string): boolean {
 }
 
 function saveEngineCache(cacheDir: string | null, host: string, hash: string, binaryPath: string): void {
-  if (cacheDir === null || isProtectedToolrollConfigPath(cacheDir)) return;
+  if (cacheDir === null || isProtectedCachePath(cacheDir)) return;
   const dest = join(cacheDir, host, hash, ENGINE_BINARY);
   if (existsSync(dest)) return;
   const tmp = `${dest}.tmp-${process.pid}-${Date.now()}`;
   try {
-    const fd = openSync(binaryPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    const fd = openSync(binaryPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
     let bytes: Buffer;
-    try { bytes = readFileSync(fd); } finally { closeSync(fd); }
-    mkdirSync(dirname(dest), { recursive: true });
-    writeFileSync(tmp, bytes, { mode: 0o755 });
+    try {
+      if (!fstatSync(fd).isFile()) return;
+      bytes = readFileSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    const destDir = dirname(dest);
+    mkdirSync(destDir, { recursive: true });
+    const cacheReal = realpathSync(cacheDir);
+    if (isProtectedToolrollConfigPath(cacheReal) || realpathSync(destDir) !== join(cacheReal, host, hash)) return;
+    writeFileSync(tmp, bytes, { mode: 0o755, flag: "wx" });
     chmodSync(tmp, 0o755);
     renameSync(tmp, dest);
   } catch {
@@ -277,15 +261,15 @@ export type LocalEngineReuseResult =
 
 export type LocalEngineReuseOptions = {
   cacheDir?: string | null;
-  siblingRoots?: readonly string[];
   allowInCi?: boolean;
   verify?: (dir: string, packageRoot: string) => boolean;
 };
 
 /**
- * Reuse an already-built, verified host `toolroll-engine` binary when one exists for the exact same
- * `KIND_SPECS.engine` source fingerprint (local cache, local `tui/target`, or sibling git worktrees).
- * Fails closed on any mismatch or verification error so `npm run build` compiles from source.
+ * Reuse an already-built, verified host `toolroll-engine` binary when one exists in an explicit
+ * `TOOLROLL_ENGINE_CACHE_DIR` (exact `KIND_SPECS.engine` fingerprint) or this worktree's own
+ * `tui/target/{ci,release}` directory (newer than local Rust sources).
+ * Fails closed on any mismatch, symlink redirection, or verification error so `npm run build` compiles from source.
  */
 export function tryReuseLocalEngine(packageRoot: string, options: LocalEngineReuseOptions = {}): LocalEngineReuseResult {
   if (!options.allowInCi && (process.env["CI"] === "true" || process.env["GITHUB_ACTIONS"] === "true")) {
@@ -296,17 +280,25 @@ export function tryReuseLocalEngine(packageRoot: string, options: LocalEngineReu
   const wantedHash = engineSourceFingerprint(packageRoot);
   if (wantedHash === null) return { reused: false };
 
+  let rootReal: string;
+  try { rootReal = realpathSync(packageRoot); } catch { return { reused: false }; }
   const engineDir = join(packageRoot, "dist", "engine");
   const targetPath = bundledEngine(engineDir, host);
-  const commonDir = gitCommonDirOf(packageRoot);
+  const expectedDestDirReal = join(rootReal, "dist", "engine", host);
   const envCacheDir = process.env["TOOLROLL_ENGINE_CACHE_DIR"];
   const cacheDir = options.cacheDir !== undefined
     ? options.cacheDir
     : envCacheDir !== undefined && envCacheDir !== "" ? resolve(envCacheDir) : null;
   const verify = options.verify ?? ((dir: string, rootDir: string) => verifyHostEngine({ dir, packageRoot: rootDir }) === 0);
 
-  const tryAdopt = (candidatePath: string, sourceLabel: string, shouldCache: boolean): LocalEngineReuseResult | null => {
-    if (!copyRegularFileNoFollow(candidatePath, targetPath)) return null;
+  const tryAdopt = (
+    candidatePath: string,
+    expectedSourceDirReal: string,
+    sourceLabel: string,
+    shouldCache: boolean,
+    minMtimeMs?: number,
+  ): LocalEngineReuseResult | null => {
+    if (!copyVerifiedSource(candidatePath, expectedSourceDirReal, targetPath, expectedDestDirReal, minMtimeMs)) return null;
     if (!verify(engineDir, packageRoot)) {
       rmSync(targetPath, { force: true });
       return null;
@@ -315,49 +307,26 @@ export function tryReuseLocalEngine(packageRoot: string, options: LocalEngineReu
     return { reused: true, source: sourceLabel, hash: wantedHash };
   };
 
-  // 1. Exact-fingerprint local cache (O(1) hit for fresh worktrees).
-  if (cacheDir !== null && !isProtectedToolrollConfigPath(cacheDir)) {
-    const cached = join(cacheDir, host, wantedHash, ENGINE_BINARY);
-    if (existsSync(cached)) {
-      const hit = tryAdopt(cached, "local engine cache", false);
-      if (hit !== null) return hit;
-    }
-  }
-
-  // 2. Existing cargo target in this checkout (if newer than local Rust sources).
-  const ownLatestMtime = latestEngineSourceMtimeMs(packageRoot);
-  const cargoTargetDir = process.env["CARGO_TARGET_DIR"] ? resolve(process.env["CARGO_TARGET_DIR"]) : join(packageRoot, "tui", "target");
-  for (const profile of ["ci", "release"]) {
-    const built = join(cargoTargetDir, profile, ENGINE_BINARY);
+  // 1. Explicit exact-fingerprint local cache (TOOLROLL_ENGINE_CACHE_DIR).
+  if (cacheDir !== null && !isProtectedCachePath(cacheDir)) {
     try {
-      const st = lstatSync(built);
-      if (st.isFile() && !st.isSymbolicLink() && st.mtimeMs >= ownLatestMtime) {
-        const hit = tryAdopt(built, `tui/target/${profile}`, true);
+      const cacheReal = realpathSync(cacheDir);
+      const cached = join(cacheDir, host, wantedHash, ENGINE_BINARY);
+      if (existsSync(cached)) {
+        const hit = tryAdopt(cached, join(cacheReal, host, wantedHash), "local engine cache", false);
         if (hit !== null) return hit;
       }
-    } catch { /* not built yet */ }
+    } catch { /* cache directory absent or unreadable */ }
   }
 
-  // 3. Sibling git worktrees (newest built binary first; exact source fingerprint + freshness required).
-  const siblings = options.siblingRoots ?? siblingWorktreesOf(packageRoot, commonDir);
-  const candidates: { wt: string; bin: string; mtimeMs: number }[] = [];
-  for (const wt of siblings) {
-    if (isProtectedToolrollConfigPath(wt)) continue;
-    const bin = bundledEngine(join(wt, "dist", "engine"), host);
-    try {
-      const st = lstatSync(bin);
-      if (st.isFile() && !st.isSymbolicLink()) candidates.push({ wt, bin, mtimeMs: st.mtimeMs });
-    } catch { /* no binary or unreadable */ }
-  }
-  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
-
-  for (const candidate of candidates.slice(0, MAX_SIBLING_CANDIDATES)) {
-    try {
-      if (candidate.mtimeMs < latestEngineSourceMtimeMs(candidate.wt)) continue;
-      if (engineSourceFingerprint(candidate.wt) !== wantedHash) continue;
-      const hit = tryAdopt(candidate.bin, candidate.wt, true);
-      if (hit !== null) return hit;
-    } catch { /* skip unreadable sibling */ }
+  // 2. This worktree's own cargo target literally (`tui/target/{ci,release}`, ignoring CARGO_TARGET_DIR).
+  const ownLatestMtime = latestEngineSourceMtimeMs(packageRoot);
+  const ownTargetDir = join(packageRoot, "tui", "target");
+  for (const profile of ["ci", "release"]) {
+    const built = join(ownTargetDir, profile, ENGINE_BINARY);
+    if (!existsSync(built)) continue;
+    const hit = tryAdopt(built, join(rootReal, "tui", "target", profile), `tui/target/${profile}`, true, ownLatestMtime);
+    if (hit !== null) return hit;
   }
 
   return { reused: false };

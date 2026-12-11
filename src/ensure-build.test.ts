@@ -2,8 +2,8 @@
  * Fresh-worktree build guard (test/ensure-build.ts, rm-164):
  * - Timeout resolution and invalid-env rejection.
  * - Bounded build kills hanging child process groups cleanly with a clear error message.
- * - Local engine binary reuse requires exact KIND_SPECS.engine source fingerprint, freshness,
- *   regular file (no symlinks), and passes native verification; refuses stale/mismatched/symlinked binaries.
+ * - Local engine binary reuse accepts only this worktree's own `tui/target/{ci,release}` binary
+ *   or an explicit `TOOLROLL_ENGINE_CACHE_DIR`, rejecting stale, symlinked, redirected, or unverified binaries.
  */
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -111,88 +111,128 @@ wait "$CHILD_PID"
 describe("test/ensure-build.ts verified local engine binary reuse", () => {
   const host = `${process.platform}-${process.arch}`;
 
-  test("reuses a matching sibling worktree engine binary, populates the cache, and rejects stale/mismatched/symlinked candidates", () => {
+  function placeBinary(path: string, content: string, ageOffsetMs: number): string {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, content);
+    chmodSync(path, 0o755);
+    const t = new Date(Date.now() + ageOffsetMs);
+    utimesSync(path, t, t);
+    return path;
+  }
+
+  test("reuses only this worktree's own tui/target/{ci,release} binary and rejects stale, symlinked, redirected, or unverified candidates", () => {
     const root = scratch();
-    const freshSibling = scratch();
-    const staleSibling = scratch();
-    const diffSibling = scratch();
-    const symSibling = scratch();
     const cacheDir = join(scratch(), "engine-cache");
-
     writeEngineCheckout(root, "pub fn version() -> u32 { 1 }\n");
-    writeEngineCheckout(freshSibling, "pub fn version() -> u32 { 1 }\n");
-    writeEngineCheckout(staleSibling, "pub fn version() -> u32 { 1 }\n");
-    writeEngineCheckout(diffSibling, "pub fn version() -> u32 { 2 }\n");
-    writeEngineCheckout(symSibling, "pub fn version() -> u32 { 1 }\n");
-
-    const hashA = engineSourceFingerprint(root);
-    const hashB = engineSourceFingerprint(diffSibling);
-    expect(hashA).toMatch(/^[0-9a-f]{64}$/);
-    expect(hashB).not.toBe(hashA);
+    const hash = engineSourceFingerprint(root);
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
     expect(hostEngineIsFresh(root)).toBe(false);
 
-    const placeBin = (wt: string, content: string, ageOffsetMs: number) => {
-      const bin = join(wt, "dist", "engine", host, "toolroll-engine");
-      mkdirSync(dirname(bin), { recursive: true });
-      writeFileSync(bin, content);
-      chmodSync(bin, 0o755);
-      const t = new Date(Date.now() + ageOffsetMs);
-      utimesSync(bin, t, t);
-      return bin;
-    };
+    // 1. CARGO_TARGET_DIR must NOT redirect reuse away from this worktree's own tui/target.
+    const externalCargoDir = scratch();
+    placeBinary(join(externalCargoDir, "ci", "toolroll-engine"), "external-cargo-bin", 60_000);
+    const prevCargoTarget = process.env["CARGO_TARGET_DIR"];
+    process.env["CARGO_TARGET_DIR"] = externalCargoDir;
+    try {
+      expect(tryReuseLocalEngine(root, { cacheDir, allowInCi: true, verify: () => true })).toEqual({ reused: false });
+    } finally {
+      if (prevCargoTarget === undefined) delete process.env["CARGO_TARGET_DIR"];
+      else process.env["CARGO_TARGET_DIR"] = prevCargoTarget;
+    }
 
-    // Stale binary (older than sources), different-source binary, and symlinked binary must all be rejected.
-    placeBin(staleSibling, "stale-binary", -60_000);
-    placeBin(diffSibling, "diff-binary", 60_000);
-    const realTarget = join(scratch(), "outside-bin");
-    writeFileSync(realTarget, "symlinked-binary");
-    chmodSync(realTarget, 0o755);
-    const symBin = join(symSibling, "dist", "engine", host, "toolroll-engine");
-    mkdirSync(dirname(symBin), { recursive: true });
-    symlinkSync(realTarget, symBin);
+    // 2. Stale binary in own tui/target/ci and symlinked binary in tui/target/release are rejected.
+    placeBinary(join(root, "tui", "target", "ci", "toolroll-engine"), "stale-ci-bin", -60_000);
+    const outsideTarget = placeBinary(join(scratch(), "outside-bin"), "outside-symlink-bin", 60_000);
+    const releaseBin = join(root, "tui", "target", "release", "toolroll-engine");
+    mkdirSync(dirname(releaseBin), { recursive: true });
+    symlinkSync(outsideTarget, releaseBin);
+    expect(tryReuseLocalEngine(root, { cacheDir, allowInCi: true, verify: () => true })).toEqual({ reused: false });
 
-    const rejected = tryReuseLocalEngine(root, {
-      cacheDir,
-      siblingRoots: [staleSibling, diffSibling, symSibling],
-      allowInCi: true,
-      verify: () => true,
-    });
-    expect(rejected).toEqual({ reused: false });
+    // 3. Symlinked parent directory (`tui/target` pointing outside worktree) is rejected.
+    const symRoot = scratch();
+    writeEngineCheckout(symRoot, "pub fn version() -> u32 { 1 }\n");
+    symlinkSync(externalCargoDir, join(symRoot, "tui", "target"));
+    expect(tryReuseLocalEngine(symRoot, { cacheDir, allowInCi: true, verify: () => true })).toEqual({ reused: false });
 
-    // Matching fresh sibling whose verification fails leaves no stray binary in dist/engine.
-    placeBin(freshSibling, "good-binary-bytes", 60_000);
-    const failedVerify = tryReuseLocalEngine(root, {
-      cacheDir,
-      siblingRoots: [freshSibling],
-      allowInCi: true,
-      verify: () => false,
-    });
-    expect(failedVerify).toEqual({ reused: false });
+    // 4. Fresh own tui/target/release binary whose verification fails leaves no stray binary in dist/engine.
+    rmSync(releaseBin, { force: true });
+    placeBinary(releaseBin, "own-release-bin", 60_000);
+    expect(tryReuseLocalEngine(root, { cacheDir, allowInCi: true, verify: () => false })).toEqual({ reused: false });
     expect(existsSync(join(root, "dist", "engine", host, "toolroll-engine"))).toBe(false);
 
-    // Matching fresh sibling passing verification is copied cleanly and cached for the next worktree.
-    const adopted = tryReuseLocalEngine(root, {
-      cacheDir,
-      siblingRoots: [staleSibling, diffSibling, symSibling, freshSibling],
-      allowInCi: true,
-      verify: () => true,
+    // 5. Fresh own tui/target/release binary passing verification is adopted and cached when cacheDir is given.
+    expect(tryReuseLocalEngine(root, { cacheDir, allowInCi: true, verify: () => true })).toEqual({
+      reused: true,
+      source: "tui/target/release",
+      hash,
     });
-    expect(adopted).toEqual({ reused: true, source: freshSibling, hash: hashA });
     const placed = join(root, "dist", "engine", host, "toolroll-engine");
     expect(lstatSync(placed).isFile()).toBe(true);
     expect(lstatSync(placed).isSymbolicLink()).toBe(false);
-    expect(readFileSync(placed, "utf8")).toBe("good-binary-bytes");
+    expect(readFileSync(placed, "utf8")).toBe("own-release-bin");
 
-    // A second fresh worktree hits the local engine cache directly without scanning siblings.
-    const nextWorktree = scratch();
-    writeEngineCheckout(nextWorktree, "pub fn version() -> u32 { 1 }\n");
-    const fromCache = tryReuseLocalEngine(nextWorktree, {
-      cacheDir,
-      siblingRoots: [],
-      allowInCi: true,
-      verify: () => true,
+    // 6. Fresh own tui/target/ci takes precedence over tui/target/release.
+    placeBinary(join(root, "tui", "target", "ci", "toolroll-engine"), "own-ci-bin", 60_000);
+    expect(tryReuseLocalEngine(root, { cacheDir: null, allowInCi: true, verify: () => true })).toEqual({
+      reused: true,
+      source: "tui/target/ci",
+      hash,
     });
-    expect(fromCache).toEqual({ reused: true, source: "local engine cache", hash: hashA });
-    expect(readFileSync(join(nextWorktree, "dist", "engine", host, "toolroll-engine"), "utf8")).toBe("good-binary-bytes");
+    expect(readFileSync(placed, "utf8")).toBe("own-ci-bin");
+  });
+
+  test("reuses an explicit TOOLROLL_ENGINE_CACHE_DIR only on exact source fingerprint match and rejects symlinks/protected paths", () => {
+    const producer = scratch();
+    const sameWorktree = scratch();
+    const diffWorktree = scratch();
+    const cacheDir = join(scratch(), "engine-cache");
+
+    writeEngineCheckout(producer, "pub fn version() -> u32 { 1 }\n");
+    writeEngineCheckout(sameWorktree, "pub fn version() -> u32 { 1 }\n");
+    writeEngineCheckout(diffWorktree, "pub fn version() -> u32 { 2 }\n");
+    const hashA = engineSourceFingerprint(producer);
+    const hashB = engineSourceFingerprint(diffWorktree);
+    expect(hashA).toMatch(/^[0-9a-f]{64}$/);
+    expect(hashB).not.toBe(hashA);
+
+    // Populate explicit cache from producer's own tui/target/ci binary.
+    placeBinary(join(producer, "tui", "target", "ci", "toolroll-engine"), "cached-engine-bytes", 60_000);
+    expect(tryReuseLocalEngine(producer, { cacheDir, allowInCi: true, verify: () => true })).toEqual({
+      reused: true,
+      source: "tui/target/ci",
+      hash: hashA,
+    });
+
+    // Different worktree with same source fingerprint hits explicit cache via TOOLROLL_ENGINE_CACHE_DIR.
+    const prevCacheEnv = process.env["TOOLROLL_ENGINE_CACHE_DIR"];
+    process.env["TOOLROLL_ENGINE_CACHE_DIR"] = cacheDir;
+    try {
+      expect(tryReuseLocalEngine(sameWorktree, { allowInCi: true, verify: () => true })).toEqual({
+        reused: true,
+        source: "local engine cache",
+        hash: hashA,
+      });
+      expect(readFileSync(join(sameWorktree, "dist", "engine", host, "toolroll-engine"), "utf8")).toBe("cached-engine-bytes");
+
+      // Different source fingerprint misses the cache cleanly.
+      expect(tryReuseLocalEngine(diffWorktree, { allowInCi: true, verify: () => true })).toEqual({ reused: false });
+    } finally {
+      if (prevCacheEnv === undefined) delete process.env["TOOLROLL_ENGINE_CACHE_DIR"];
+      else process.env["TOOLROLL_ENGINE_CACHE_DIR"] = prevCacheEnv;
+    }
+
+    // Protected standing-orders config path and symlinked cached binary are refused.
+    const protectedCache = join(scratch(), ".config", "standing-orders", "engine-cache");
+    placeBinary(join(protectedCache, host, hashA!, "toolroll-engine"), "protected-bin", 60_000);
+    const freshWorktree = scratch();
+    writeEngineCheckout(freshWorktree, "pub fn version() -> u32 { 1 }\n");
+    expect(tryReuseLocalEngine(freshWorktree, { cacheDir: protectedCache, allowInCi: true, verify: () => true })).toEqual({ reused: false });
+
+    const symCache = join(scratch(), "sym-cache");
+    const outside = placeBinary(join(scratch(), "outside-cache-bin"), "outside", 60_000);
+    const symEntry = join(symCache, host, hashA!, "toolroll-engine");
+    mkdirSync(dirname(symEntry), { recursive: true });
+    symlinkSync(outside, symEntry);
+    expect(tryReuseLocalEngine(freshWorktree, { cacheDir: symCache, allowInCi: true, verify: () => true })).toEqual({ reused: false });
   });
 });
