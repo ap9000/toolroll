@@ -1961,6 +1961,7 @@ async function reviewFence(
       launchFolder: ownTools,
       cache: null,
       readOnlyWorkspace: true,
+      privateOnly: true,
     });
     const launch = fenceFor("review", {
       databaseFile,
@@ -2325,6 +2326,7 @@ export function fencedReviewCheckRunner(config: ReviewCheckRunnerOptions): Runne
         launchFolder: own,
         cache: null,
         readOnlyWorkspace: true,
+        privateOnly: true,
       });
       const launch = fenceFor("review", {
         databaseFile,
@@ -2368,6 +2370,9 @@ export function fencedReviewCheckRunner(config: ReviewCheckRunnerOptions): Runne
           TMPDIR: temp,
           TMP: temp,
           TEMP: temp,
+          npm_config_cache: join(temp, "npm-cache"),
+          npm_config_logs_dir: join(temp, "npm-logs"),
+          XDG_CACHE_HOME: join(temp, "cache"),
           TOOLROLL_DB: isolatedDbFile,
         }),
       });
