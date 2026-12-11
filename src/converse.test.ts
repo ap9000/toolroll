@@ -10,6 +10,7 @@ import {
   composeLeadRequest,
   attachLeadStepBudget,
   supportsAnthropicDeferredTools,
+  supportsAnthropicEffort,
   type LeadHistoryMessage,
   ANTHROPIC_MID_CONVERSATION_TOOL_CHANGES_BETA,
   priceOf,
@@ -664,5 +665,36 @@ describe("direct Anthropic deferred tools and mid-conversation tool_addition", (
         expect(systemBp.length + toolBp.length + msgBp.length).toBe(4);
       }
     }
+  });
+
+  test("composeLeadRequest sends output_config.effort on supported direct Anthropic models and omits it elsewhere", () => {
+    expect(supportsAnthropicEffort("anthropic-api", "claude-opus-5-5")).toBe(true);
+    expect(supportsAnthropicEffort("anthropic-api", "claude-sonnet-5-5")).toBe(true);
+    expect(supportsAnthropicEffort("anthropic-api", "claude-haiku-5-5")).toBe(true);
+    expect(supportsAnthropicEffort("anthropic-api", "claude-fable-5-2")).toBe(true);
+    expect(supportsAnthropicEffort("anthropic-api", "claude-haiku-4-5")).toBe(false);
+    expect(supportsAnthropicEffort("anthropic-api", "claude-3-opus-20240229")).toBe(false);
+    expect(supportsAnthropicEffort("openrouter-api", "anthropic/claude-opus-5.5")).toBe(false);
+
+    const supported = composeLeadRequest({
+      provider: "anthropic-api", model: "claude-sonnet-5-5", key: "k", system: "s", dataDocument: "{}",
+      history: [{ role: "operator", text: "hi" }], tools: [], effort: "low",
+    });
+    expect(supported.effortSent).toBe("low");
+    expect((JSON.parse(supported.body) as { output_config?: unknown }).output_config).toEqual({ effort: "low" });
+
+    const unsupported = composeLeadRequest({
+      provider: "anthropic-api", model: "claude-haiku-4-5", key: "k", system: "s", dataDocument: "{}",
+      history: [{ role: "operator", text: "hi" }], tools: [], effort: "high",
+    });
+    expect(unsupported.effortSent).toBeNull();
+    expect((JSON.parse(unsupported.body) as { output_config?: unknown }).output_config).toBeUndefined();
+
+    const orReq = composeLeadRequest({
+      provider: "openrouter-api", model: "anthropic/claude-sonnet-5", key: "k", system: "s", dataDocument: "{}",
+      history: [{ role: "operator", text: "hi" }], tools: [], effort: "low",
+    });
+    expect(orReq.effortSent).toBeNull();
+    expect((JSON.parse(orReq.body) as { output_config?: unknown }).output_config).toBeUndefined();
   });
 });

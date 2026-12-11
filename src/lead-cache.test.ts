@@ -100,7 +100,9 @@ describe("lead_step per-step cache ledger recording", () => {
         output_tokens: 45,
       }),
     ];
-    const fetcher = (async () => {
+    const bodies: string[] = [];
+    const fetcher = (async (_url: unknown, init?: RequestInit) => {
+      bodies.push(String(init?.body ?? ""));
       tick += 250;
       return responses.shift()!;
     }) as unknown as typeof fetch;
@@ -128,7 +130,7 @@ describe("lead_step per-step cache ledger recording", () => {
       path: "direct",
       provider: "anthropic-api",
       model: "claude-opus-5",
-      effort: null,
+      effort: "medium",
       cacheRead: 0,
       cacheWrite: 4_000,
       uncachedIn: 120,
@@ -142,13 +144,17 @@ describe("lead_step per-step cache ledger recording", () => {
       path: "direct",
       provider: "anthropic-api",
       model: "claude-opus-5",
-      effort: null,
+      effort: "medium",
       cacheRead: 4_000,
       cacheWrite: 200,
       uncachedIn: 90,
       output: 45,
       ttl: "5m",
     });
+    expect(bodies.map(body => (JSON.parse(body) as { output_config?: { effort?: string } }).output_config)).toEqual([
+      { effort: "medium" },
+      { effort: "medium" },
+    ]);
     // Supported direct Anthropic keeps tools[] fixed, so prefix_sha is identical across steps.
     expect(rows[0]!.prefixSha).toMatch(/^[a-f0-9]{64}$/);
     expect(rows[1]!.prefixSha).toBe(rows[0]!.prefixSha);

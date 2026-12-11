@@ -50,6 +50,7 @@ import {
   settleWithCache,
   subscriptionCredentialKey,
   supportsAnthropicDeferredTools,
+  type LeadEffort,
   type LeadHistoryMessage,
   type LeadImageAttachment,
   type LeadProviderAnswer,
@@ -217,7 +218,7 @@ export type LeadTurnInput = {
   attachmentFiles?: readonly AttachmentDataEntry[];
   /** Where attachments are kept, for get_attachment (absent: it says it can't read them here). */
   attachments?: AttachmentFiles;
-  /** Thinking effort override for Claude subscription turns (`low` for wake/status turns, `medium` for operator turns). */
+  /** Thinking effort override for Claude subscription and direct Anthropic API turns (`low` for wake/status turns, `medium` for operator turns). */
   effort?: SubscriptionLeadEffort;
 };
 
@@ -738,7 +739,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const deferredToolNames: ReadonlySet<string> = useDeferredToolAdditions
     ? new Set(LEAD_TOOL_SCHEMAS.filter(one => !LEAD_CORE_TOOLS.has(one.name)).map(one => one.name))
     : new Set();
-  const composeDirect = (key: string, tools: readonly LeadToolSchema[], includeImages = true, stepBudget?: string): { url: string; headers: Record<string, string>; body: string; maxOutputTokens: number } => {
+  const composeDirect = (key: string, tools: readonly LeadToolSchema[], includeImages = true, stepBudget?: string): { url: string; headers: Record<string, string>; body: string; maxOutputTokens: number; effortSent: LeadEffort | null } => {
     if (!direct) throw new Error("not a direct chat provider");
     // Anthropic prompt caching (direct and via OpenRouter): core tools end the first breakpoint (or all tools on the
     // fixed-tools deferred path), system the second, history before DATA the third, and the growing tail the fourth.
@@ -755,6 +756,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       dataAnchor,
       ...(cache === undefined ? {} : { cache }),
       ...(useDeferredToolAdditions ? { deferredTools: deferredToolNames } : {}),
+      ...(replyEffort === null ? {} : { effort: replyEffort }),
       ...(stepBudget === undefined ? {} : { stepBudget }),
     });
   };
@@ -1044,6 +1046,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
     }
     const request = direct ? composeDirect(input.key as string, wireTools, true) : composeSubscription(wireTools, coreToolsCount, stepBudget);
+    const stepEffort = direct ? (request as { effortSent: LeadEffort | null }).effortSent : replyEffort;
     // Tool results join the outbound body: scanned again before every dispatch (text-only so base64 image pixels never false-positive).
     const outboundForScan = direct ? composeDirect(input.key as string, wireTools, false).body : (request as string);
     const outbound = typeof request === "string" ? request : request.body;
@@ -1086,7 +1089,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
           path: replyPlan.path,
           provider: config.provider,
           model: modelName,
-          effort: replyEffort,
+          effort: stepEffort,
           cacheRead: null,
           cacheWrite: null,
           uncachedIn: null,
@@ -1121,7 +1124,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         path: replyPlan.path,
         provider: config.provider,
         model: modelName,
-        effort: replyEffort,
+        effort: stepEffort,
         cacheRead,
         cacheWrite,
         uncachedIn,

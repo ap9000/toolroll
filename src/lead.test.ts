@@ -464,6 +464,65 @@ describe("the lead's turn", () => {
     expect((req3.messages.at(-1)!.content as MsgBlock[])[0]?.["cache_control"]).toEqual({ type: "ephemeral" });
   });
 
+  test("direct Anthropic API sends output_config.effort and records the exact sent effort in lead_step, while OpenRouter and legacy models omit it and record null", async () => {
+    const { listLeadSteps } = await import("./lead-cache.js");
+    // 1. Default direct Anthropic turn on a supported model sends output_config.effort = "medium" and records "medium".
+    const defaultScript = scripted([text("Ready.")]);
+    const defaultOut = await turn("what is running?", defaultScript.fetcher);
+    expect(defaultOut).toMatchObject({ ok: true });
+    if (!defaultOut.ok || defaultOut.replayed) throw new Error("expected answered turn");
+    expect((JSON.parse(defaultScript.bodies[0]!) as { output_config?: { effort?: string } }).output_config).toEqual({ effort: "medium" });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(listLeadSteps(store, defaultOut.turn)).toEqual([expect.objectContaining({ effort: "medium" })]);
+
+    // 2. Explicit effort ("low" for wakes, "high" for deep turns) reaches output_config.effort and lead_step.
+    const lowScript = scripted([text("Quiet.")]);
+    const lowOut = await turn("status check", lowScript.fetcher, { effort: "low" });
+    expect(lowOut).toMatchObject({ ok: true });
+    if (!lowOut.ok || lowOut.replayed) throw new Error("expected answered turn");
+    expect((JSON.parse(lowScript.bodies[0]!) as { output_config?: { effort?: string } }).output_config).toEqual({ effort: "low" });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(listLeadSteps(store, lowOut.turn)).toEqual([expect.objectContaining({ effort: "low" })]);
+
+    const highScript = scripted([text("Detailed plan.")]);
+    const highOut = await turn("plan the rollout", highScript.fetcher, { effort: "high" });
+    expect(highOut).toMatchObject({ ok: true });
+    if (!highOut.ok || highOut.replayed) throw new Error("expected answered turn");
+    expect((JSON.parse(highScript.bodies[0]!) as { output_config?: { effort?: string } }).output_config).toEqual({ effort: "high" });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(listLeadSteps(store, highOut.turn)).toEqual([expect.objectContaining({ effort: "high" })]);
+
+    // 3. OpenRouter (even with explicit effort) omits output_config and records effort: null in lead_step.
+    const orBodies: string[] = [];
+    const orFetcher = (async (_url: unknown, init?: RequestInit) => {
+      orBodies.push(String(init?.body ?? ""));
+      return json({ choices: [{ message: { content: "Hi." } }], usage: { prompt_tokens: 10, completion_tokens: 5 } });
+    }) as unknown as typeof fetch;
+    const orOut = await turn("hello", orFetcher, {
+      session: session(10_000_000, "alex", credentialKeyOf("openrouter-api", "sk-or-effort")),
+      config: { ...CONFIG, provider: "openrouter-api", model: "anthropic/claude-sonnet-5" },
+      key: "sk-or-effort",
+      effort: "low",
+    });
+    expect(orOut).toMatchObject({ ok: true });
+    if (!orOut.ok || orOut.replayed) throw new Error("expected answered turn");
+    expect((JSON.parse(orBodies[0]!) as { output_config?: unknown }).output_config).toBeUndefined();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(listLeadSteps(store, orOut.turn)).toEqual([expect.objectContaining({ effort: null })]);
+
+    // 4. Legacy Anthropic model without effort support omits output_config and records effort: null.
+    const legacyScript = scripted([text("Legacy ok.")]);
+    const legacyOut = await turn("check", legacyScript.fetcher, {
+      config: { ...CONFIG, model: "claude-haiku-4-5", priceInMicrousd: 1, priceOutMicrousd: 5 },
+      effort: "high",
+    });
+    expect(legacyOut).toMatchObject({ ok: true });
+    if (!legacyOut.ok || legacyOut.replayed) throw new Error("expected answered turn");
+    expect((JSON.parse(legacyScript.bodies[0]!) as { output_config?: unknown }).output_config).toBeUndefined();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(listLeadSteps(store, legacyOut.turn)).toEqual([expect.objectContaining({ effort: null })]);
+  });
+
   test("secret scan inspects decoded multiline thinking text before JSON escaping and refuses dispatch without mutating signed blocks", async () => {
     // In JSON, `\nAKIA...` serializes as `\\nAKIA...` where `n` destroys `\b` in AWS/GitHub/etc. patterns.
     const newlineScript = scripted([
