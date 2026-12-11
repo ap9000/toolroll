@@ -1271,7 +1271,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     }
     // The pinned math, or the provider's own reported charge when HIGHER.
     const stepSettled = direct
-      ? Math.max(settleWithCache(price as NonNullable<typeof price>, answer), answer.reportedCostMicrousd ?? 0)
+      ? Math.max(settleWithCache(price as NonNullable<typeof price>, answer, config.model), answer.reportedCostMicrousd ?? 0)
       : 0;
     // The reservation is the bound: a step whose reported usage would settle past what this reply reserved (the
     // estimate counts a token per three bytes; a provider may report more) ends the turn with its cost unknown, which

@@ -585,19 +585,50 @@ export type LeadProviderAnswer = { text: string; calls: LeadToolCall[]; tokensIn
   /** Normalized provider stop/finish reason (`max_tokens` and `refusal` are handled explicitly, never as finished text). */
   stopReason?: ProviderStopReason };
 
-/** Anthropic prices a cache write at 1.25x and a cache read at 0.1x the input price (5-minute cache). */
-const CACHE_WRITE_RATIO = 1.25;
-const CACHE_READ_RATIO = 0.1;
+/** Anthropic prompt-cache multipliers in thousandths of base input rate (1_000 = 1.0x),
+ * computed in integer nano-dollars and rounded up ONCE at the end of the step. */
+const CACHE_RATE_SCALE = 1_000;
+const CACHE_WRITE_5M_MILLI = 1_250; // 1.25x (5-minute cache write)
+const CACHE_WRITE_1H_MILLI = 2_000; // 2.0x (1-hour cache write)
+const CACHE_READ_DEFAULT_MILLI = 100; // 0.1x (standard cache read)
+
+/** Published Anthropic cache read multiplier in thousandths of base input rate:
+ * Fable/Mythos 5.1+ read at 0.025x, Opus/Sonnet 5.5+ read at 0.05x, all others at 0.1x. */
+function cacheReadMilliForModel(model?: string): number {
+  if (model === undefined) return CACHE_READ_DEFAULT_MILLI;
+  const normalized = model.trim().toLowerCase().replace(/^[^/]+\//, "");
+  if (/^claude-(?:fable|mythos)-(?:5[.-][1-9]\d?(?:$|[.-])|(?:[6-9]|\d{2,})(?:$|[.-]))/.test(normalized)) return 25;
+  if (/^claude-(?:opus|sonnet)-(?:5[.-](?:[5-9]|[1-9]\d)(?:$|[.-])|(?:[6-9]|\d{2,})(?:$|[.-]))/.test(normalized)) return 50;
+  return CACHE_READ_DEFAULT_MILLI;
+}
+
+function ceilNanoToMicro(nano: number): number {
+  if (nano <= 0) return 0;
+  if (Number.isSafeInteger(nano)) {
+    const rem = nano % CACHE_RATE_SCALE;
+    return (nano - rem) / CACHE_RATE_SCALE + (rem > 0 ? 1 : 0);
+  }
+  return Math.ceil(nano / CACHE_RATE_SCALE);
+}
+
 /** The price a worst case reserves at while prompt caching is on: every input token as a cache write (the dearest). */
 export function cacheWorstPrice(price: ModelPrice): ModelPrice {
-  return { inMicrousd: Math.ceil(price.inMicrousd * CACHE_WRITE_RATIO), outMicrousd: price.outMicrousd };
+  return { inMicrousd: ceilNanoToMicro(price.inMicrousd * CACHE_WRITE_5M_MILLI), outMicrousd: price.outMicrousd };
 }
-/** A step's settlement with its cache categories: plain input, cache writes and cache reads each at their own rate. */
-export function settleWithCache(price: ModelPrice, answer: Pick<LeadProviderAnswer, "tokensIn" | "tokensOut" | "cacheWriteTokens" | "cacheReadTokens">): number {
-  const write = answer.cacheWriteTokens ?? 0, read = answer.cacheReadTokens ?? 0;
-  const plain = answer.tokensIn - write - read;
-  return plain * price.inMicrousd + write * Math.ceil(price.inMicrousd * CACHE_WRITE_RATIO) + read * Math.ceil(price.inMicrousd * CACHE_READ_RATIO)
-    + answer.tokensOut * price.outMicrousd;
+/** A step's settlement with its cache categories: plain input, cache writes and cache reads each at their exact
+ * published multiplier (computed in integer nano-dollars and rounded up once at the end, never per token). */
+export function settleWithCache(
+  price: ModelPrice,
+  answer: Pick<LeadProviderAnswer, "tokensIn" | "tokensOut" | "cacheWriteTokens" | "cacheReadTokens" | "cacheTtl">,
+  model?: string,
+): number {
+  const write = answer.cacheWriteTokens ?? 0;
+  const read = answer.cacheReadTokens ?? 0;
+  const plain = Math.max(0, answer.tokensIn - write - read);
+  const writeMilli = answer.cacheTtl === "1h" ? CACHE_WRITE_1H_MILLI : CACHE_WRITE_5M_MILLI;
+  const readMilli = cacheReadMilliForModel(model);
+  const cacheNano = write * price.inMicrousd * writeMilli + read * price.inMicrousd * readMilli;
+  return plain * price.inMicrousd + ceilNanoToMicro(cacheNano) + answer.tokensOut * price.outMicrousd;
 }
 /** One message of the lead's own history, provider-neutral. */
 export type LeadImageMediaType = "image/png" | "image/jpeg" | "image/webp" | "image/gif";

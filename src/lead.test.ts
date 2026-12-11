@@ -1523,10 +1523,19 @@ describe("the lead's turn", () => {
       const outcome = await turn("hello", script.fetcher, { session: live });
       expect(outcome).toMatchObject({ ok: true });
       if (!outcome.ok || outcome.replayed) throw new Error("unreachable");
-      const expected = settleWithCache(PRICE, { tokensIn: 3_010, tokensOut: 20, cacheWriteTokens: 1_000, cacheReadTokens: 2_000 });
-      expect(expected).toBe(10 * PRICE.inMicrousd + 1_000 * Math.ceil(PRICE.inMicrousd * 1.25) + 2_000 * Math.ceil(PRICE.inMicrousd * 0.1) + 20 * PRICE.outMicrousd);
+      const expected = settleWithCache(PRICE, { tokensIn: 3_010, tokensOut: 20, cacheWriteTokens: 1_000, cacheReadTokens: 2_000 }, CONFIG.model);
+      // Exact aggregate math: 10*2 + (1_000*2*1.25 + 2_000*2*0.1) + 20*10 = 20 + 2_900 + 200 = 3_120 (not per-token ceil 5_220).
+      expect(expected).toBe(10 * PRICE.inMicrousd + Math.ceil(1_000 * PRICE.inMicrousd * 1.25 + 2_000 * PRICE.inMicrousd * 0.1) + 20 * PRICE.outMicrousd);
+      expect(expected).toBe(3_120);
       expect(outcome.settledMicrousd).toBe(expected);
-      expect(store.getLeadTurn(outcome.turn)!.reservedMicrousd).toBeGreaterThanOrEqual(settleWithCache(PRICE, { tokensIn: 3_010, tokensOut: 20, cacheWriteTokens: 3_010 }));
+      expect(store.getLeadTurn(outcome.turn)!.reservedMicrousd).toBeGreaterThanOrEqual(settleWithCache(PRICE, { tokensIn: 3_010, tokensOut: 20, cacheWriteTokens: 3_010 }, CONFIG.model));
+      // Newer models apply their model-specific cache read multiplier (Opus 5.5 reads at 0.05x: 2_000 * $4 * 0.05 = 400 µ$).
+      const opus55: ChatConfig = { ...CONFIG, model: "claude-opus-5-5", weeklyCeilingMicrousd: 200_000_000, priceInMicrousd: 4, priceOutMicrousd: 20 };
+      const opus55Out = await turn("hello", scripted([answer([{ type: "text", text: "hi" }], { input_tokens: 10, cache_creation_input_tokens: 1_000, cache_read_input_tokens: 2_000, output_tokens: 20 })]).fetcher, {
+        config: opus55,
+        session: session(200_000_000),
+      });
+      expect(opus55Out).toMatchObject({ ok: true, settledMicrousd: 10 * 4 + (1_000 * 5 + 2_000 * 0.2) + 20 * 20 });
       // A cache count that isn't a token count is malformed usage: unknown cost, never a guess.
       const bad = scripted([answer([{ type: "text", text: "hi" }], { ...cached, cache_read_input_tokens: "2000" })]);
       expect(await turn("hello", bad.fetcher, { session: session() })).toMatchObject({ ok: false, unknownSpend: true });

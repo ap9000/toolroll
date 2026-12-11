@@ -17,6 +17,7 @@ import {
   priceForConfig,
   worstCaseForPrice,
   settleForPrice,
+  settleWithCache,
   credentialKeyOf,
   fetchOpenRouterCatalog,
   leadWorstCaseForPrice,
@@ -361,6 +362,27 @@ describe("money — pinned prices, integer micro-dollars, fail closed", () => {
     // Non-stale pins (e.g. from a live catalog) stay intact.
     expect(priceForConfig({ model: "claude-opus-5", priceInMicrousd: 4, priceOutMicrousd: 20 })).toEqual({ inMicrousd: 4, outMicrousd: 20 });
     expect(priceForConfig({ model: "claude-opus-5-5", priceInMicrousd: 4, priceOutMicrousd: 20 })).toEqual({ inMicrousd: 4, outMicrousd: 20 });
+  });
+
+  test("settleWithCache computes exact cache read/write cost and rounds once at the end", () => {
+    const sonnet5 = priceOf("claude-sonnet-5")!;
+    // 1M cached reads at Sonnet 5 ($2/MTok * 0.1) = $0.20 (200_000 microusd), not $1.00.
+    expect(settleWithCache(sonnet5, { tokensIn: 1_000_000, tokensOut: 0, cacheReadTokens: 1_000_000 }, "claude-sonnet-5")).toBe(200_000);
+    // 1M cached writes at Sonnet 5 ($2/MTok * 1.25) = $2.50 (2_500_000 microusd), not $3.00.
+    expect(settleWithCache(sonnet5, { tokensIn: 1_000_000, tokensOut: 0, cacheWriteTokens: 1_000_000 }, "claude-sonnet-5")).toBe(2_500_000);
+    // 1M 1h cached writes at Sonnet 5 ($2/MTok * 2.0) = $4.00 (4_000_000 microusd).
+    expect(settleWithCache(sonnet5, { tokensIn: 1_000_000, tokensOut: 0, cacheWriteTokens: 1_000_000, cacheTtl: "1h" }, "claude-sonnet-5")).toBe(4_000_000);
+    // Fractional micro-dollars combine before rounding up once at the end (2.5 + 0.2 = 2.7 -> 3, not 3 + 1 = 4).
+    expect(settleWithCache(sonnet5, { tokensIn: 2, tokensOut: 0, cacheWriteTokens: 1, cacheReadTokens: 1 })).toBe(3);
+    expect(settleWithCache(sonnet5, { tokensIn: 1, tokensOut: 0, cacheReadTokens: 1 })).toBe(1);
+    // Model-specific published cache read multipliers: Opus/Sonnet 5.5 -> 0.05x, Fable/Mythos 5.1+ -> 0.025x, others (incl. dated Opus 5 and Haiku 5.5) -> 0.1x.
+    expect(settleWithCache({ inMicrousd: 5, outMicrousd: 25 }, { tokensIn: 1_000_000, tokensOut: 0, cacheReadTokens: 1_000_000 }, "claude-opus-5-20260501")).toBe(500_000);
+    expect(settleWithCache({ inMicrousd: 4, outMicrousd: 20 }, { tokensIn: 1_000_000, tokensOut: 0, cacheReadTokens: 1_000_000 }, "claude-opus-5-5")).toBe(200_000);
+    expect(settleWithCache({ inMicrousd: 4, outMicrousd: 20 }, { tokensIn: 1_000_000, tokensOut: 0, cacheReadTokens: 1_000_000 }, "anthropic/claude-opus-5.5")).toBe(200_000);
+    expect(settleWithCache({ inMicrousd: 2, outMicrousd: 10 }, { tokensIn: 1_000_000, tokensOut: 0, cacheReadTokens: 1_000_000 }, "claude-sonnet-5-5")).toBe(100_000);
+    expect(settleWithCache({ inMicrousd: 1, outMicrousd: 5 }, { tokensIn: 1_000_000, tokensOut: 0, cacheReadTokens: 1_000_000 }, "claude-haiku-5-5")).toBe(100_000);
+    expect(settleWithCache({ inMicrousd: 4, outMicrousd: 20 }, { tokensIn: 1_000_000, tokensOut: 0, cacheReadTokens: 1_000_000 }, "claude-fable-5-2")).toBe(100_000);
+    expect(settleWithCache({ inMicrousd: 4, outMicrousd: 20 }, { tokensIn: 1_000_000, tokensOut: 0, cacheReadTokens: 1_000_000 }, "anthropic/claude-mythos-5.1")).toBe(100_000);
   });
 
   test("the credential identity is full-width and domain-separated", () => {
