@@ -1,5 +1,5 @@
 /**
- * Move to Roadmap (v219) unit tests:
+ * Move to Roadmap (v220) unit tests:
  * - Move creates new Inbox item carrying title, goal/notes, link back OR links to existing item
  * - Task leaves Needs you and every active list, stays OUT of Archive (Archived ≠ moved)
  * - Full history, runs, scope and approvals preserved; reads "Moved to Roadmap → rm-N"
@@ -7,7 +7,7 @@
  * - Restore / unmove brings task back to Work while keeping the Roadmap item intact
  * - Strictly a person's act: agents may propose (not instant-execute), never perform directly
  * - Bulk preview digest binding refuses stale/changed selections atomically
- * - v217 -> v219 schema migration preserves existing archive and roadmap link rows
+ * - v217 and v219 -> v220 schema migration preserves existing archive and roadmap link rows
  */
 import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -33,8 +33,12 @@ import {
   archiveTaskFamily,
   movedToRoadmapOf,
   openStore,
+  readSchemaVersion,
   restoreTaskFamily,
+  SCHEMA_VERSION,
   unmoveTaskFromRoadmap,
+  UPDATE_SAFE_MIGRATIONS,
+  updateSafeSchema,
   type Store,
 } from "./store.js";
 import { BASELINE_SHAPE_SHA256, schemaShape } from "./store-baseline.js";
@@ -534,30 +538,39 @@ describe("Move to Roadmap core behaviour", () => {
     expect(movedToRoadmapOf(store, "bulk-b")?.roadmapItemId).toBe("rm-2");
   });
 
-  test("v217 database migrates cleanly to v219 keeping existing task_archive and roadmap_item_task rows", () => {
-    const dir = scratch();
-    const file = join(dir, "v217.db");
-    const raw = new DatabaseSync(file);
-    try {
-      raw.exec(v217Schema());
-      expect(schemaShape(raw as never)).toBe(V217_SHAPE_SHA256);
-      raw.prepare("INSERT INTO schema_version (version) VALUES (217)").run();
-      raw.prepare("INSERT INTO workspace_identity (singleton, workspace_id, recovery_generation, created_at) VALUES (1, '11111111-1111-4111-8111-111111111111', '0123456789abcdef0123456789abcdef', ?)").run(T0.toISOString());
-      raw.prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES ('t-old', 'Old archived', 'done', ?, ?)").run(T0.toISOString(), T0.toISOString());
-      raw.prepare("INSERT INTO task_ref (backend, external_id, origin) VALUES ('built-in', 't-old', 'ours')").run();
-      const refId = Number((raw.prepare("SELECT id FROM task_ref WHERE external_id = 't-old'").get() as { id: number }).id);
-      raw.prepare("INSERT INTO task_archive (task_ref, by, by_kind, rule, reason, at) VALUES (?, 'alex', 'person', NULL, 'Done with it', ?)").run(refId, T0.toISOString());
-    } finally {
-      raw.close();
-    }
+  test("v217 and v219 databases migrate cleanly to v220 keeping existing task_archive and roadmap_item_task rows", () => {
+    expect(SCHEMA_VERSION).toBe(220);
+    expect(UPDATE_SAFE_MIGRATIONS).toContain(218);
+    expect(UPDATE_SAFE_MIGRATIONS).toContain(219);
+    expect(UPDATE_SAFE_MIGRATIONS).toContain(220);
+    expect(updateSafeSchema(219)).toBe(true);
 
-    const upgraded = openStore(file);
-    try {
-      expect(schemaShape(upgraded.handle)).toBe(BASELINE_SHAPE_SHA256);
-      expect(archiveOf(upgraded, "t-old")).toMatchObject({ by: "alex", reason: "Done with it" });
-      expect(movedToRoadmapOf(upgraded, "t-old")).toBeNull();
-    } finally {
-      upgraded.close();
+    for (const startVersion of [217, 219] as const) {
+      const dir = scratch();
+      const file = join(dir, `v${startVersion}.db`);
+      const raw = new DatabaseSync(file);
+      try {
+        raw.exec(v217Schema());
+        expect(schemaShape(raw as never)).toBe(V217_SHAPE_SHA256);
+        raw.prepare("INSERT INTO schema_version (version) VALUES (?)").run(startVersion);
+        raw.prepare("INSERT INTO workspace_identity (singleton, workspace_id, recovery_generation, created_at) VALUES (1, '11111111-1111-4111-8111-111111111111', '0123456789abcdef0123456789abcdef', ?)").run(T0.toISOString());
+        raw.prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES ('t-old', 'Old archived', 'done', ?, ?)").run(T0.toISOString(), T0.toISOString());
+        raw.prepare("INSERT INTO task_ref (backend, external_id, origin) VALUES ('built-in', 't-old', 'ours')").run();
+        const refId = Number((raw.prepare("SELECT id FROM task_ref WHERE external_id = 't-old'").get() as { id: number }).id);
+        raw.prepare("INSERT INTO task_archive (task_ref, by, by_kind, rule, reason, at) VALUES (?, 'alex', 'person', NULL, 'Done with it', ?)").run(refId, T0.toISOString());
+      } finally {
+        raw.close();
+      }
+
+      const upgraded = openStore(file);
+      try {
+        expect(readSchemaVersion(upgraded.handle)).toEqual({ ok: true, version: 220 });
+        expect(schemaShape(upgraded.handle)).toBe(BASELINE_SHAPE_SHA256);
+        expect(archiveOf(upgraded, "t-old")).toMatchObject({ by: "alex", reason: "Done with it" });
+        expect(movedToRoadmapOf(upgraded, "t-old")).toBeNull();
+      } finally {
+        upgraded.close();
+      }
     }
   });
 });

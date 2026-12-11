@@ -17,7 +17,7 @@ import { V214_LOW_DISK_COLUMN, V214_WIDENED } from "../src/storage-policy-schema
 import { V215_WIDENED } from "../src/update-passkey-schema.js";
 import { V214_LANDED_CLEANUP_DDL, V214_TASK_EDGE_DDL, V216_LANDED_CLEANUP_DDL, V216_LANDED_CLEANUP_TASK_INDEX_DDL, V216_TASK_EDGE_DDL, V216_WAIT_UNTIL_LANDED_TRIGGERS } from "../src/wait-until-landed-schema.js";
 import { V217_ALL_ADDED_DDL } from "../src/dispatch-skip-schema.js";
-import { V217_TASK_ARCHIVE_DDL, V219_TASK_ARCHIVE_DDL, V219_WIDENED } from "../src/move-to-roadmap-schema.js";
+import { V217_TASK_ARCHIVE_DDL, V220_TASK_ARCHIVE_DDL, V220_WIDENED } from "../src/move-to-roadmap-schema.js";
 import { BASELINE_SCHEMA } from "../src/store-baseline.js";
 import { V203_CRASH_RECOVERIES_COLUMN } from "../src/run-host-schema.js";
 import { V195_WIDENED } from "../src/acp-providers-schema.js";
@@ -46,11 +46,11 @@ function withoutAdded(schema: string, added: string): string {
   return schema.replace(statement, "");
 }
 
-/** The v217 baseline, before v219 widened roadmap_item_task.relation and added task_archive.roadmap_item_id (v218 belongs to another branch). */
+/** The v217 baseline, before v220 widened roadmap_item_task.relation and added task_archive.roadmap_item_id (v218 and v219 belong to other branches). */
 export const v217Schema = (): string => {
-  const out = narrowSchema(BASELINE_SCHEMA, V219_WIDENED);
-  if (out.split(V219_TASK_ARCHIVE_DDL).length !== 2) throw new Error("the schema does not hold v219's task_archive once");
-  return out.replace(V219_TASK_ARCHIVE_DDL, V217_TASK_ARCHIVE_DDL);
+  const out = narrowSchema(BASELINE_SCHEMA, V220_WIDENED);
+  if (out.split(V220_TASK_ARCHIVE_DDL).length !== 2) throw new Error("the schema does not hold v220's task_archive once");
+  return out.replace(V220_TASK_ARCHIVE_DDL, V217_TASK_ARCHIVE_DDL);
 };
 
 /** The v216 baseline, before v217 added dispatch_skip and its indexes. */

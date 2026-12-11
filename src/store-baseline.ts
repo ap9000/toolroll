@@ -12,7 +12,7 @@ import { V214_IDLE_CHECK, V214_LOW_DISK_COLUMN } from "./storage-policy-schema.j
 import { V215_PASSKEY_CHALLENGES_KIND_CHECK } from "./update-passkey-schema.js";
 import { V216_LANDED_CLEANUP_DDL, V216_LANDED_CLEANUP_TASK_INDEX_DDL, V216_TASK_EDGE_DDL, V216_WAIT_UNTIL_LANDED_TRIGGERS } from "./wait-until-landed-schema.js";
 import { V217_ALL_ADDED_DDL } from "./dispatch-skip-schema.js";
-import { V213_ROADMAP_ITEM_TASK_RELATION_CHECK, V219_ROADMAP_ITEM_TASK_RELATION_CHECK, V219_TASK_ARCHIVE_DDL } from "./move-to-roadmap-schema.js";
+import { V213_ROADMAP_ITEM_TASK_RELATION_CHECK, V220_ROADMAP_ITEM_TASK_RELATION_CHECK, V220_TASK_ARCHIVE_DDL } from "./move-to-roadmap-schema.js";
 import { createHash } from "node:crypto";
 import { V195_ACP_PROVIDER_CHECK } from "./acp-providers-schema.js";
 import { V196_CHAT_CHECK, V196_CHAT_CONFIG_DDL, V196_DIRECT_CHAT_CHECK, V196_DIRECT_CHAT_CUSTODY_DDL, V196_DIRECT_CHAT_SPEND_DDL, V196_DIRECT_CHAT_TOOLS_DDL, V196_PI_IMPORT_DDL, V196_PROVIDER_CHECK } from "./every-agent-schema.js";
@@ -26,7 +26,7 @@ import type { Database } from "./store.js";
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 219;
+export const BASELINE_SCHEMA_VERSION = 220;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
 export const BASELINE_SHAPE_SHA256 = "ab28d379a1179f27082dfa4d9786a3f583c33cb4b6ef38de4b0d18d03f3420a9";
@@ -3171,7 +3171,7 @@ CREATE TABLE flow_browser_grant (
   revoked_by    TEXT
 );
 CREATE UNIQUE INDEX flow_browser_live ON flow_browser_grant (flow) WHERE revoked_at IS NULL;
-${V219_TASK_ARCHIVE_DDL};
+${V220_TASK_ARCHIVE_DDL};
 CREATE TABLE branch_check_run (
   repo           TEXT NOT NULL,
   run_id         INTEGER NOT NULL,
@@ -4896,7 +4896,7 @@ ${V205_ALL_ADDED_DDL.join(";\n")};
 ${V206_ENGINE_DIRTY_TRIGGERS.join(";\n")};
 ${V210_ALL_ADDED_DDL.join(";\n")};
 ${V212_ALL_ADDED_DDL.join(";\n")};
-${V213_ALL_ADDED_DDL.map(s => s.replace(V213_ROADMAP_ITEM_TASK_RELATION_CHECK, V219_ROADMAP_ITEM_TASK_RELATION_CHECK)).join(";\n")};
+${V213_ALL_ADDED_DDL.map(s => s.replace(V213_ROADMAP_ITEM_TASK_RELATION_CHECK, V220_ROADMAP_ITEM_TASK_RELATION_CHECK)).join(";\n")};
 ${V216_WAIT_UNTIL_LANDED_TRIGGERS.join(";\n")};
 ${V217_ALL_ADDED_DDL.join(";\n")};
 INSERT INTO queue_state (id, revision) VALUES (1, 0);

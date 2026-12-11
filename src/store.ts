@@ -30,7 +30,7 @@ import { adoptStoragePolicy, storagePolicyShapeProblem, V214_STEPS } from "./sto
 import { adoptPasskeyUpdateVerb, passkeyUpdateVerbShapeProblem, V215_STEPS } from "./update-passkey-schema.js";
 import { adoptWaitUntilLanded, V216_STEPS, waitUntilLandedShapeProblem } from "./wait-until-landed-schema.js";
 import { adoptDispatchSkip, dispatchSkipShapeProblem, V217_STEPS } from "./dispatch-skip-schema.js";
-import { adoptMoveToRoadmap, moveToRoadmapShapeProblem, V219_STEPS } from "./move-to-roadmap-schema.js";
+import { adoptMoveToRoadmap, moveToRoadmapShapeProblem, V220_STEPS } from "./move-to-roadmap-schema.js";
 import { runHostPointerPath, runHostsRoot } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
 import { adoptLimitSamples, limitSampleShapeProblem, V200_STEPS } from "./limit-sample-schema.js";
@@ -304,17 +304,17 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 219;
+export const SCHEMA_VERSION = 220;
 /** The ledger action recorded when a person explicitly releases a follow-up parent wait (Start now / store.unhold). */
 export const PARENT_WAIT_OVERRIDDEN_ACTION = "follow-up parent wait overridden";
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
 /** v200: an unchanged usage-window reading this soon after the last is not sampled again; samples are kept 90 days. */
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219]);
-/** v201, v202, v204, v207, v208, v211 and v218 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V219_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V219_STEPS)[number];
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220]);
+/** v201, v202, v204, v207, v208, v211, v218 and v219 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V220_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V220_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -16482,7 +16482,7 @@ export function dropFeedbackImage(store: Store, runId: number, commentId: number
 
 /** A put-away task version (v145, docs/plans/task-tidy.md). */
 export type TaskArchive = { taskRef: number; taskId: string; by: string; byKind: "person" | "tidy"; rule: string | null; reason: string; at: string };
-/** A task moved to Roadmap (v219): distinct from Archive (still wanted, tracked on Roadmap as rm-N). */
+/** A task moved to Roadmap (v220): distinct from Archive (still wanted, tracked on Roadmap as rm-N). */
 export type TaskMovedToRoadmap = { taskRef: number; taskId: string; roadmapItemId: string; roadmapItemNum: number; roadmapItemTitle: string | null; by: string; reason: string; at: string };
 /** Who put a task away, and why: a person by name, or tidy by its rule. */
 export type ArchiveBy = { by: string; byKind: "person" | "tidy"; rule: string | null; reason: string };
@@ -16579,7 +16579,7 @@ export function archiveTaskFamily(store: Store, taskId: string, by: ArchiveBy, n
   });
 }
 
-/** Brings a put-away or moved-to-Roadmap task back (v145/v219): every version of its family, with a ledger row.
+/** Brings a put-away or moved-to-Roadmap task back (v145/v220): every version of its family, with a ledger row.
  * When the task was moved to Roadmap, the Roadmap item stays intact on the Roadmap while the active 'moved-from'
  * link is removed and a roadmap_event records the unmove. Tidy never puts a restored task away again.
  * Revalidates approver standing for BOTH every task family project and every linked Roadmap item's project inside

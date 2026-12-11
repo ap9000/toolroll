@@ -716,7 +716,7 @@ export type BrowserTaskView = {
   version: { label: string; current: BrowserLink } | null;
   /** Put away (task-tidy.md): "Archived by tidy: <why>", when, and Restore for an approver. */
   archived?: { words: string; at: string; restore: { action: string; returnTo: string } | null } | null;
-  /** Moved to Roadmap (v219): link to the Roadmap item, who/when/reason, and Restore for an approver. */
+  /** Moved to Roadmap (v220): link to the Roadmap item, who/when/reason, and Restore for an approver. */
   movedToRoadmap?: { itemId: string; itemTitle: string | null; itemHref: string; label: string; words: string; at: string; restore: { action: string; returnTo: string } | null } | null;
   /** Non-running task an approver can move to the Roadmap (opens the Move to Roadmap dialog). */
   moveToRoadmap?: { taskId: string; title: string; repo: string | null } | null;

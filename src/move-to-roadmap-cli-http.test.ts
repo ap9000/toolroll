@@ -1,5 +1,5 @@
 /**
- * CLI and console HTTP contracts for Move to Roadmap and the Archive third place (v219):
+ * CLI and console HTTP contracts for Move to Roadmap and the Archive third place (v220):
  * - CLI `task move-to-roadmap`: preview-first, `--yes --digest`, bulk digest binding,
  *   `--item rm-N` linking, `task show` moved label, `task restore` unmove, and lead/agent refusal.
  * - HTTP: `GET /archive` (listing, `?q=` search, Restore, exclusion of moved tasks),

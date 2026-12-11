@@ -86,7 +86,7 @@ export type WorkIndexItem = {
   lead?: string;
   /** Put away (v145, task-tidy.md): by whom (a person's name, or tidy), why and when. Only the Archived view lists it. */
   archived?: { by: string; byKind: 'person' | 'tidy'; reason: string; at: string };
-  /** Moved to Roadmap (v219): distinct from Archive — still wanted, tracked on Roadmap as rm-N. */
+  /** Moved to Roadmap (v220): distinct from Archive — still wanted, tracked on Roadmap as rm-N. */
   movedToRoadmap?: { itemId: string; by: string; reason: string; at: string };
 };
 /** `root`: the evidence root, so a result whose checks were Off can read the release check that covers it.

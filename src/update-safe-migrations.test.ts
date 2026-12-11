@@ -80,15 +80,16 @@ describe("update-safe migrations", () => {
     // v215 widens passkey_challenges.kind CHECK to include 'update' for paired-device Toolroll updates.
     // v216 adds task_edge.until_landed, landed_cleanup.trusted, and landed_cleanup_by_task, strictly additive.
     // v217 adds dispatch_skip for durable per-task skip recording and stall alerting, strictly additive.
-    // v218 is claimed by another open branch; this build has no step for it.
-    // v219 widens roadmap_item_task.relation to include 'moved-from' and adds nullable task_archive.roadmap_item_id.
+    // v218 and v219 are claimed by other open branches; this build has no step for them.
+    // v220 widens roadmap_item_task.relation to include 'moved-from' and adds nullable task_archive.roadmap_item_id.
     expect(MIN_COMPAT_SCHEMA_VERSION).toBe(190);
-    expect(SCHEMA_VERSION).toBe(219);
-    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219]);
+    expect(SCHEMA_VERSION).toBe(220);
+    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220]);
   });
 
   test("a settled database reaches this build through update-safe migrations alone, or is refused", () => {
     expect(updateSafeSchema(SCHEMA_VERSION)).toBe(true);
+    expect(updateSafeSchema(219)).toBe(true);
     expect(updateSafeSchema(195)).toBe(true);
     expect(updateSafeSchema(194)).toBe(true);
     expect(updateSafeSchema(193)).toBe(true);

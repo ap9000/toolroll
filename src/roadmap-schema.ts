@@ -2,7 +2,7 @@
  * idempotency, quotas, and ingest receipts). Strictly additive: older builds never read them, and zero engine_dirty
  * triggers are installed on roadmap edits. */
 import { tableSql } from "./acp-providers-schema.js";
-import { V213_ROADMAP_ITEM_TASK_RELATION_CHECK, V219_ROADMAP_ITEM_TASK_RELATION_CHECK } from "./move-to-roadmap-schema.js";
+import { V213_ROADMAP_ITEM_TASK_RELATION_CHECK, V220_ROADMAP_ITEM_TASK_RELATION_CHECK } from "./move-to-roadmap-schema.js";
 import type { Database } from "./store.js";
 
 export const V213_STEPS = Object.freeze(["roadmap"] as const);
@@ -204,7 +204,7 @@ const matchesTable = (name: string, actual: string, ddl: string): boolean => {
   const c = canonical(actual);
   if (c === canonical(ddl)) return true;
   if (name === "roadmap_item_task") {
-    return c === canonical(ddl.replace(V213_ROADMAP_ITEM_TASK_RELATION_CHECK, V219_ROADMAP_ITEM_TASK_RELATION_CHECK));
+    return c === canonical(ddl.replace(V213_ROADMAP_ITEM_TASK_RELATION_CHECK, V220_ROADMAP_ITEM_TASK_RELATION_CHECK));
   }
   return false;
 };
