@@ -2015,6 +2015,7 @@ export function browserNavigationOf(path: string, needsYou = 0, needsYouLabel?: 
     { label: 'Work', href: '/', active: pathname === '/' || under('/tasks', '/t', '/r', '/review', '/d', '/activity', '/morning'),
       ...(needsYou > 0 ? { count: needsYou, ...(needsYouLabel === undefined ? {} : { countLabel: needsYouLabel }) } : {}) },
     { label: 'Roadmap', href: '/roadmap', active: under('/roadmap') },
+    { label: 'Archive', href: '/archive', active: under('/archive') },
     { label: 'Chat', href: '/chat', active: under('/chat') },
     { label: 'Settings', href: '/settings', active: under('/settings', '/spend', '/mode', '/people', '/ledger', '/menu',
       '/flows', '/recipes', '/kits', '/routines', '/agents', '/peek', '/term', '/fleet', '/system', '/runs') },
