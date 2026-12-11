@@ -347,7 +347,7 @@ struct TaskDetailView: View {
     private var statusLine: some View {
         HStack(spacing: 8) {
             if let moved = steps.value?.movedToRoadmap {
-                StatusDotLabel(word: "Moved to Roadmap → \(moved.itemId)", tone: .muted, size: .footnote)
+                StatusDotLabel(word: "Moved to Roadmap → \(moved.itemId)", tone: .neutral, size: .footnote)
             } else if let cards = steps.value, case .watchLive = next {
                 LiveDot()
                 Text(PlanSteps.progress(cards)?.label ?? "Running")

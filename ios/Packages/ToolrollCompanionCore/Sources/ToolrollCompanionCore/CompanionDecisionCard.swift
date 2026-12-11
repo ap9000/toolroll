@@ -372,6 +372,8 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let findings: [StepFinding]?
     /// The stopped attempt Resume names (nil: nothing stopped waits, or an older Mac).
     public let stopped: StepStopped?
+    /// Present when this task was moved to the Roadmap (read-only on Mac/iOS). Absent otherwise.
+    public let movedToRoadmap: StepMovedToRoadmap?
     public let room: String?
     public let passkey: StepPasskeyHints?
     public let finish: StepFinish?
@@ -407,6 +409,7 @@ public struct StepCards: Codable, Equatable, Sendable {
         behindMain: BehindMain? = nil,
         findings: [StepFinding]? = nil,
         stopped: StepStopped? = nil,
+        movedToRoadmap: StepMovedToRoadmap? = nil,
         room: String? = nil,
         passkey: StepPasskeyHints? = nil,
         finish: StepFinish? = nil,
@@ -441,6 +444,7 @@ public struct StepCards: Codable, Equatable, Sendable {
         self.behindMain = behindMain
         self.findings = findings
         self.stopped = stopped
+        self.movedToRoadmap = movedToRoadmap
         self.room = room
         self.passkey = passkey
         self.finish = finish
