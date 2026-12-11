@@ -290,8 +290,8 @@ export function recordWorkerAdoptionDone(
   }
 }
 
-export const ADOPTION_MARKER_RETRY_BASE_MS = 500;
-export const ADOPTION_MARKER_RETRY_MAX_MS = 10_000;
+const ADOPTION_MARKER_RETRY_BASE_MS = 500;
+const ADOPTION_MARKER_RETRY_MAX_MS = 10_000;
 
 /**
  * Bounded-backoff retry state for writing `worker-adoption.json`: a failed `durableJson` write is retried on later

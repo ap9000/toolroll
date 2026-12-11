@@ -50,10 +50,6 @@ export type DispatchSkipRow = {
   count: number;
 };
 
-type DispatchSkipHistoryRow = DispatchSkipRow & {
-  endedAt: string | null;
-};
-
 export type OpenStalledNotification = {
   id: number;
   dedupeKey: string;
@@ -163,32 +159,6 @@ export function dispatchSkipsFor(store: Store, taskRef: number): DispatchSkipRow
     lastSeen: String(row["last_seen"]),
     count: Number(row["count"]),
   }));
-}
-
-/** Full skip episode history (closed and currently open) for one task reference, oldest first. */
-export function dispatchSkipHistoryFor(store: Store, taskRef: number): DispatchSkipHistoryRow[] {
-  const rows = store.handle
-    .prepare(
-      "SELECT task_ref, reason, detail, first_seen, last_seen, ended_at, count FROM dispatch_skip WHERE task_ref = ? ORDER BY first_seen ASC, id ASC",
-    )
-    .all(taskRef);
-  return rows.map(row => ({
-    taskRef: Number(row["task_ref"]),
-    reason: String(row["reason"]),
-    detail: row["detail"] == null ? null : String(row["detail"]),
-    firstSeen: String(row["first_seen"]),
-    lastSeen: String(row["last_seen"]),
-    endedAt: row["ended_at"] == null ? null : String(row["ended_at"]),
-    count: Number(row["count"]),
-  }));
-}
-
-/** Start timestamp (`MIN(first_seen)`) of a task's active skip episode, or null when none. */
-export function dispatchSkipEpisodeStart(store: Store, taskRef: number): string | null {
-  const row = store.handle
-    .prepare("SELECT MIN(first_seen) AS first_seen FROM dispatch_skip WHERE task_ref = ? AND ended_at IS NULL")
-    .get(taskRef);
-  return row?.["first_seen"] == null ? null : String(row["first_seen"]);
 }
 
 /** Start timestamp (`MIN(first_seen)`) of a task's active stall-eligible skip episode, or null when none. */

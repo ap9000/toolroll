@@ -8935,11 +8935,6 @@ export function brokenCause(lines: readonly string[]): { text: string; key: stri
   return { text: "empty pass output — no envelope written", key: hashBrokenKey({ kind: "empty" }) };
 }
 
-/** The failed, refused, or skipped entries (or top-level error/snippet) of a quiet tick, as one line. */
-export function brokenWords(lines: readonly string[]): string {
-  return brokenCause(lines).text;
-}
-
 async function watchCommand(
   flags: Map<string, string | true>,
   context: Context,

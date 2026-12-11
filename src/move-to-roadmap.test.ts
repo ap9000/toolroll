@@ -21,7 +21,7 @@ import { isSafeInstantLocalProposal } from "./lead-doors.js";
 import {
   moveTasksToRoadmap,
   previewMoveToRoadmap,
-  promotedRoadmapLineageOf,
+  taskRoadmapArchiveStateOf,
 } from "./move-to-roadmap.js";
 import { verifyApproverStanding } from "./principal.js";
 import { createRoadmapItem, linkRoadmapTask, previewRoadmapPromote, promoteRoadmapItem, type RoadmapWriteContext } from "./roadmap.js";
@@ -247,7 +247,7 @@ describe("Move to Roadmap core behaviour", () => {
       expect.arrayContaining([[promoted.taskId, "promoted"], ["old-task", "moved-from"]]),
     );
     // And the fresh task exposes lineage back to the Roadmap item and earlier moved task.
-    const lineage = promotedRoadmapLineageOf(store, promoted.taskId, () => true);
+    const lineage = taskRoadmapArchiveStateOf(store, store.refFor("built-in", promoted.taskId).id, promoted.taskId, () => true).promotedFromRoadmap;
     expect(lineage).toEqual({
       itemId,
       itemTitle: "Rebuild index faster",
