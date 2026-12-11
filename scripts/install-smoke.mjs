@@ -278,8 +278,13 @@ async function main() {
   const installSpec = options.published ?? verifiedCopy ?? tarball;
   const installLabel = options.published ?? (options.verifiedTarball !== null ? "<verified-tarball>" : "<tarball>");
   const npmEnv = envFor(dirs.prefixNpm);
+  // A by-name install of the published version must come from npm's public registry, never one the environment picked.
+  const registryArgs = options.published !== null ? ["--registry", "https://registry.npmjs.org/"] : [];
+  if (options.published !== null) {
+    for (const key of Object.keys(npmEnv)) if (/^npm_config_(registry|@[^:]+:registry)$/i.test(key)) delete npmEnv[key];
+  }
   let at = Date.now();
-  const installed = run("npm", ["install", "--global", installSpec, "--no-audit", "--no-fund"], { env: npmEnv, timeout: 300_000 });
+  const installed = run("npm", ["install", "--global", installSpec, ...registryArgs, "--no-audit", "--no-fund"], { env: npmEnv, timeout: 300_000 });
   check(`npm i -g ${installLabel}`, installed.code === 0, installed.code === 0 ? "" : tail(installed.stderr || installed.stdout), at);
   const bin = join(dirs.prefixNpm, "bin", "toolroll");
   const packedCli = sha256(spawnSync("tar", ["-xzOf", tarball, "package/dist/cli.js"], { maxBuffer: 256 * 1024 * 1024 }).stdout ?? "");
