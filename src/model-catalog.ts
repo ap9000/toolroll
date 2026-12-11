@@ -225,28 +225,37 @@ export function modelOptions(store: Store, provider: ProviderId, now: Date, home
 }
 
 /** Chat reserves worst-case spend: price per token in whole micro-dollars,
- * rounded UP from the live list price. null = no live price. */
+ * rounded UP from the live list price. null = no live price or stale superseded rate. */
 export function livePin(store: Store, chatProvider: string, model: string): { inMicrousd: number; outMicrousd: number } | null {
   const seen = chatProvider === "anthropic-api" ? seenModel(store, "claude", model) : chatProvider === "openrouter-api" ? seenModel(store, "openrouter", model) : null;
   if (seen === null || seen.inputUsd === null || seen.outputUsd === null) return null;
   // USD per million tokens is micro-dollars per token.
   const pin = (usd: number) => usd === 0 ? 0 : Math.ceil(usd - 1e-9);
-  return { inMicrousd: pin(seen.inputUsd), outMicrousd: pin(seen.outputUsd) };
+  const inMicrousd = pin(seen.inputUsd);
+  const outMicrousd = pin(seen.outputUsd);
+  // A cached catalog entry repeating a known-superseded price is treated as stale so it cannot defeat correction.
+  if (isSupersededFallbackPrice(model, inMicrousd, outMicrousd)) return null;
+  return { inMicrousd, outMicrousd };
 }
 
 /**
  * Reconcile a saved `chat_config` pin matching a known-superseded wrong fallback value
  * (e.g. `claude-opus-5` $15/$75 or `claude-sonnet-5` $3/$15) to the cached live catalog
- * price when present, else the corrected compiled fallback (or NULL when no verified
- * fallback exists). Writes at most once per stale pin (idempotent) and records one
- * policy ledger entry.
+ * price when present and non-superseded, else the corrected compiled fallback (or NULL
+ * when no verified fallback exists). Writes at most once per stale pin (idempotent) and
+ * records one policy ledger entry.
  */
 export function reconcileStaleChatPricePin(store: Store, now: Date): boolean {
   return store.transact(() => {
     const cur = store.getChatConfig();
     if (cur === null || !isDirectChatProvider(cur.provider)) return false;
     if (!isSupersededFallbackPrice(cur.model, cur.priceInMicrousd, cur.priceOutMicrousd)) return false;
-    const replacement = livePin(store, cur.provider, cur.model) ?? priceOf(cur.model);
+    const live = livePin(store, cur.provider, cur.model);
+    const usableLive =
+      live !== null && !isSupersededFallbackPrice(cur.model, live.inMicrousd, live.outMicrousd)
+        ? live
+        : null;
+    const replacement = usableLive ?? priceOf(cur.model);
     const nextIn = replacement?.inMicrousd ?? null;
     const nextOut = replacement?.outMicrousd ?? null;
     if (nextIn === cur.priceInMicrousd && nextOut === cur.priceOutMicrousd) return false;

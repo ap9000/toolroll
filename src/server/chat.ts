@@ -40,6 +40,7 @@ import {
 buildDataDocument,
 composeRequest,
 isSubscriptionChatProvider,
+isSupersededFallbackPrice,
 LEAD_MAX_IMAGES_PER_MESSAGE,
 parseAssistantEnvelope,
 parseLeadImagesField,
@@ -763,7 +764,7 @@ export function createChatHandlers(
     if (provider === "openrouter-api") {
       const catalog = await chatCatalog();
       const hit = catalog?.find(one => one.id === model);
-      if (hit !== undefined) pin = hit.price;
+      if (hit !== undefined && !isSupersededFallbackPrice(model, hit.price.inMicrousd, hit.price.outMicrousd)) pin = hit.price;
     }
     if (!subscription && pin === null) {
       return redirect(response, chatRefusal(back, provider === "openrouter-api" ? "that model is not in OpenRouter's catalog (or the catalog is unreachable) — chat cannot reserve spend it cannot bound" : "that model has no pinned price — chat cannot reserve spend it cannot bound"));

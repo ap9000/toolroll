@@ -95,7 +95,11 @@ export function isSupersededFallbackPrice(
 ): boolean {
   if (priceInMicrousd === null || priceOutMicrousd === null) return false;
   const superseded = SUPERSEDED_FALLBACK_PRICES[model];
-  return superseded !== undefined && superseded.inMicrousd === priceInMicrousd && superseded.outMicrousd === priceOutMicrousd;
+  return (
+    superseded !== undefined
+    && Math.abs(superseded.inMicrousd - priceInMicrousd) < 1e-9
+    && Math.abs(superseded.outMicrousd - priceOutMicrousd) < 1e-9
+  );
 }
 
 /** For the config error message: what CAN be configured today. */
@@ -167,8 +171,9 @@ export async function fetchOpenRouterCatalog(
 }
 
 /** The price a configured chat actually runs on: the pin when present (unless it
- * matches a known-superseded wrong fallback, in which case the cached live price or
- * corrected compiled fallback replaces it), otherwise the live price or compiled table. */
+ * matches a known-superseded wrong fallback, in which case a non-superseded cached live price or
+ * corrected compiled fallback replaces it), otherwise a non-superseded live price or compiled table.
+ * Known-superseded values are treated as stale wherever they come from (saved pin or cached catalog). */
 export function priceForConfig(
   config: {
     model: string;
@@ -177,13 +182,17 @@ export function priceForConfig(
   },
   livePrice?: ModelPrice | null,
 ): ModelPrice | null {
+  const usableLive =
+    livePrice != null && !isSupersededFallbackPrice(config.model, livePrice.inMicrousd, livePrice.outMicrousd)
+      ? livePrice
+      : null;
   if (config.priceInMicrousd !== null && config.priceOutMicrousd !== null) {
     if (isSupersededFallbackPrice(config.model, config.priceInMicrousd, config.priceOutMicrousd)) {
-      return livePrice ?? priceOf(config.model);
+      return usableLive ?? priceOf(config.model);
     }
     return { inMicrousd: config.priceInMicrousd, outMicrousd: config.priceOutMicrousd };
   }
-  return livePrice ?? priceOf(config.model);
+  return usableLive ?? priceOf(config.model);
 }
 
 export function worstCaseForPrice(price: ModelPrice, promptBytes: number, maxOutputTokens = MAX_OUTPUT_TOKENS): number {

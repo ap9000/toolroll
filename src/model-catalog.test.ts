@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { configHelp } from "./cli-help.js";
-import { checkModels, modelOptions, parseAgyCatalog, reconcileStaleChatPricePin, recordCatalog } from "./model-catalog.js";
+import { checkModels, livePin, modelOptions, parseAgyCatalog, reconcileStaleChatPricePin, recordCatalog } from "./model-catalog.js";
 import { PROVIDER_IDS } from "./provider.js";
 import { register } from "./runner.js";
 import { openStore } from "./store.js";
@@ -198,6 +198,36 @@ describe("ACP and Antigravity model catalog options", () => {
       recordCatalog(s4, [{ source: "openrouter", id: "openai/gpt-5.2", name: "OpenAI: GPT-5.2", inputUsd: 1.75, outputUsd: 14, context: 400_000, tools: true, releasedAt: T0.toISOString() }], T0);
       expect(s4.getChatConfig()).toMatchObject({ provider: "openrouter-api", model: "openai/gpt-5.2", priceInMicrousd: 2, priceOutMicrousd: 14 });
     } finally { s4.close(); }
+
+    // 5. A cached catalog entry that repeats a known-superseded price is treated as stale and must not defeat correction.
+    const s5 = openStore(":memory:");
+    try {
+      const stamp = T0.toISOString();
+      s5.handle.prepare(
+        `INSERT INTO model_seen (source, id, name, input_usd, output_usd, context, tools, released_at, first_seen_at, last_seen_at)
+         VALUES ('claude', 'claude-opus-5', 'Claude Opus 5', 15, 75, 200000, 1, ?, ?, ?)`,
+      ).run(stamp, stamp, stamp);
+      s5.setChatConfig({ provider: "anthropic-api", model: "claude-opus-5", dailyTurns: 50, weeklyCeilingMicrousd: 100_000_000, priceInMicrousd: 15, priceOutMicrousd: 75 }, "alex", T0);
+      expect(livePin(s5, "anthropic-api", "claude-opus-5")).toBeNull();
+      expect(reconcileStaleChatPricePin(s5, T0)).toBe(true);
+      expect(s5.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-opus-5", priceInMicrousd: 5, priceOutMicrousd: 25, updatedBy: "system" });
+      expect(reconcileStaleChatPricePin(s5, T0)).toBe(false);
+      // Repeating a stale catalog write keeps the corrected pin and records no duplicate ledger entry.
+      recordCatalog(s5, [{ source: "claude", id: "claude-opus-5", name: "Claude Opus 5", inputUsd: 15, outputUsd: 75, context: 200_000, tools: true, releasedAt: stamp }], T0);
+      expect(s5.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-opus-5", priceInMicrousd: 5, priceOutMicrousd: 25 });
+      expect(s5.actionLedger({ repos: null, instance: true, source: "policy" }).filter(e => e.action === "lead price pin corrected")).toHaveLength(1);
+
+      // Same for removed fallback openai/gpt-5.2 ($2/$8): stale catalog repeating $2/$8 clears pin (fail closed) once.
+      s5.handle.prepare(
+        `INSERT INTO model_seen (source, id, name, input_usd, output_usd, context, tools, released_at, first_seen_at, last_seen_at)
+         VALUES ('openrouter', 'openai/gpt-5.2', 'OpenAI: GPT-5.2', 2, 8, 400000, 1, ?, ?, ?)`,
+      ).run(stamp, stamp, stamp);
+      s5.setChatConfig({ provider: "openrouter-api", model: "openai/gpt-5.2", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 2, priceOutMicrousd: 8 }, "alex", T0);
+      expect(livePin(s5, "openrouter-api", "openai/gpt-5.2")).toBeNull();
+      expect(reconcileStaleChatPricePin(s5, T0)).toBe(true);
+      expect(s5.getChatConfig()).toMatchObject({ provider: "openrouter-api", model: "openai/gpt-5.2", priceInMicrousd: null, priceOutMicrousd: null });
+      expect(reconcileStaleChatPricePin(s5, T0)).toBe(false);
+    } finally { s5.close(); }
   });
 });
 

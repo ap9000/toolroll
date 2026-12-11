@@ -643,7 +643,13 @@ describe("the lead's turn", () => {
   });
 
   test("stale saved pins matching superseded fallbacks settle at live catalog price when cached, else corrected fallback, and reconcile chat_config once", async () => {
-    // 1. No cached live price: saved claude-opus-5 $15/$75 pin settles at corrected $5/$25 and updates chat_config once.
+    // 1. No cached live price (and even when cached model_seen repeats the superseded $15/$75 rate):
+    // saved claude-opus-5 $15/$75 pin settles at corrected $5/$25 and updates chat_config once.
+    const stamp = T0.toISOString();
+    store.handle.prepare(
+      `INSERT INTO model_seen (source, id, name, input_usd, output_usd, context, tools, released_at, first_seen_at, last_seen_at)
+       VALUES ('claude', 'claude-opus-5', 'Claude Opus 5', 15, 75, 200000, 1, ?, ?, ?)`,
+    ).run(stamp, stamp, stamp);
     store.setChatConfig({ provider: "anthropic-api", model: "claude-opus-5", dailyTurns: 50, weeklyCeilingMicrousd: 200_000_000, priceInMicrousd: 15, priceOutMicrousd: 75 }, "alex", T0);
     const staleOpus = store.getChatConfig()!;
     const opusOut = await turn("summarize", scripted([answer([{ type: "text", text: "Done." }], { input_tokens: 1_000, output_tokens: 200 })]).fetcher, {
@@ -654,7 +660,6 @@ describe("the lead's turn", () => {
     expect(store.getChatConfig()).toMatchObject({ model: "claude-opus-5", priceInMicrousd: 5, priceOutMicrousd: 25 });
 
     // 2. Cached live price present: saved claude-sonnet-5 $3/$15 pin uses cached live price ($2/$8) instead of $3/$15 or $2/$10.
-    const stamp = T0.toISOString();
     store.handle.prepare(
       `INSERT INTO model_seen (source, id, name, input_usd, output_usd, context, tools, released_at, first_seen_at, last_seen_at)
        VALUES ('claude', 'claude-sonnet-5', 'Claude Sonnet 5', 2, 8, 200000, 1, ?, ?, ?)`,
