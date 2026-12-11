@@ -1166,6 +1166,8 @@ export const OPERATE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "builder", "reviewer",
   // finding close --round <n> --run <id> --head <sha> --scope-digest <digest>: exact candidate binding.
   "round", "head", "scope-digest",
+  // evals compare: comma-separated arms (lead,claude,codex,neon).
+  "arms",
   // roadmap: board/item filtering, fields, dependencies, links, and promotion options.
   "board", "column", "priority", "due", "parent", "schema", "where", "q", "before", "add", "blocks", "relates", "relation", "planning", "deliverable", "inbox", "status-sync", "field", "fields-json",
 ]);
@@ -1175,8 +1177,8 @@ export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "finish",
   // task new --preview: the terminal UI's own, the exact terms with nothing started.
   "preview",
-  // evals run: a report-only campaign; keep each attempt's world for a look afterwards.
-  "diagnostic", "keep",
+  // evals run / compare: a report-only campaign; keep worlds; opt-in real provider calls.
+  "diagnostic", "keep", "real",
   // task scope --release ... --no-carry: every later commit asks again.
   "no-carry",
   // task scope --release ... --from-main [--full-check]: a release from main (release-from-main.md).
@@ -16324,7 +16326,68 @@ export async function evalsCommand(positional: readonly string[], flags: Map<str
   const { evalCliEntry, runEvalWorld } = await import("./eval-world.js");
   const action = positional[0];
   const command = `evals${action === undefined ? "" : ` ${action}`}`;
-  const usage = "Use: toolroll evals run [--diagnostic] [--case <ids>] [--k <n>] --as <you> --token <password> | toolroll evals cases | toolroll evals recover [--abandon <campaign> --as <you> --token <password>]";
+  const usage = "Use: toolroll evals compare [--saved] [--real --as <you> --token <password>] [--case <ids>] [--arms lead,claude,codex,neon] [--k <n>] [--out <file>] [--json] | toolroll evals run [--diagnostic] [--case <ids>] [--k <n>] --as <you> --token <password> | toolroll evals cases | toolroll evals recover [--abandon <campaign> --as <you> --token <password>]";
+  if (action === "compare") {
+    const {
+      compareReportsPath,
+      compareTasks,
+      loadCompareReports,
+      parseCompareArms,
+      renderCompareReportLines,
+      runLeadCompareEval,
+      saveCompareReport,
+    } = await import("./lead-compare-eval.js");
+    const savedPath = compareReportsPath(context.databaseFile);
+    if (flags.has("saved")) {
+      const reports = loadCompareReports(savedPath);
+      const latest = reports[0] ?? null;
+      return succeed(
+        write,
+        json,
+        command,
+        { savedPath, count: reports.length, latest, reports },
+        () => latest === null ? ["No saved head-to-head eval reports yet. Run `toolroll evals compare`."] : renderCompareReportLines(latest),
+      );
+    }
+    const real = flags.has("real");
+    if (real) {
+      if (inEvalWorld()) return fail(write, json, command, "refused", "An eval world doesn't run real comparisons.", EXIT.refused);
+      if (currentActor()?.grok === true) return fail(write, json, command, "grok-forbidden", "Grok Bot cannot run real evals; real mode spends model tokens and requires a person.", EXIT.refused);
+      if (machineActing() || process.env["TOOLROLL_LEAD_TOKEN"] !== undefined) {
+        return fail(write, json, command, "person-only", "Only a person starts a real head-to-head eval: it spends model tokens.", EXIT.refused);
+      }
+      const acting = await askCredentials(flags, context);
+      if (acting === null || !authenticateApprover(context.store, acting.name, acting.token).ok) {
+        return fail(write, json, command, "unauthenticated", "Real head-to-head evals require your approver password: add --as <you> --token <password>.", EXIT.refused);
+      }
+    }
+    const arms = parseCompareArms(text(flags, "arms"));
+    if (arms === null) return fail(write, json, command, "usage", "Invalid --arms value. Use a comma list of: lead,claude,codex,neon.", EXIT.usage);
+    const kRaw = text(flags, "k");
+    const kVal = kRaw === undefined ? 1 : Number(kRaw);
+    if (!Number.isInteger(kVal) || kVal < 1 || kVal > 10) return fail(write, json, command, "usage", "--k must be a whole number from 1 to 10.", EXIT.usage);
+    const caseIds = text(flags, "case")?.split(",").map(s => s.trim()).filter(Boolean);
+    if (caseIds !== undefined && compareTasks(caseIds).length === 0) {
+      return fail(write, json, command, "usage", `No compare eval task matches --case ${text(flags, "case")}.`, EXIT.usage);
+    }
+    const report = await runLeadCompareEval({
+      mode: real ? "real" : "scripted",
+      arms,
+      ...(caseIds === undefined ? {} : { cases: caseIds }),
+      k: kVal,
+      now: context.clock,
+    });
+    if (savedPath !== null) saveCompareReport(savedPath, report);
+    const out = text(flags, "out");
+    if (out !== undefined) writeFileSync(out, JSON.stringify(report, null, 2), { mode: 0o600 });
+    return succeed(
+      write,
+      json,
+      command,
+      { mode: report.mode, savedPath, report },
+      () => renderCompareReportLines(report),
+    );
+  }
   if (action === "recover" && flags.has("abandon")) return evalsAbandonCommand(flags, context);
   if (action === "recover") {
     // A campaign whose runner stopped: its unfinished attempts recorded as interrupted, then it ends incomplete.

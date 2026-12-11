@@ -679,6 +679,28 @@ export type CapsViewData = {
   }>;
 };
 
+export type LeadCompareViewData = {
+  id: string;
+  createdAt: string;
+  mode: "scripted" | "real";
+  k: number;
+  taskCount: number;
+  arms: ReadonlyArray<{
+    arm: string;
+    label: string;
+    passed: number;
+    runs: number;
+    checksSummary: string;
+    findingsSummary: string;
+    costSummary: string;
+    medianTime: string;
+  }>;
+  tasks: ReadonlyArray<{
+    taskId: string;
+    outcomes: string;
+  }>;
+};
+
 export type LeadViewData = {
   facts: LeadFormFacts;
   current: {
@@ -713,6 +735,8 @@ export type LeadViewData = {
   about?: readonly string[];
   /** Quick answers: on, the faster model's name, and whether this person may change it (an instance operator). */
   quick?: { on: boolean; model: string; canChange: boolean };
+  /** Latest saved head-to-head Lead vs single-model comparison eval (rm-87, read-only). */
+  compareEval?: LeadCompareViewData | null;
 };
 
 /** A suggestion or rule on Spend, with its words drawn by the server (route-savings.ts). */
