@@ -30,9 +30,11 @@ import { storeEvidence } from "./evidence.js";
 import {
   COMPARE_ARMS,
   compareReportsPath,
+  compareTaskDigest,
   compareTasks,
   compareViewDataOf,
   loadCompareReports,
+  renderCompareReportLines,
   runLeadCompareEval,
   saveCompareReport,
   type CompareArmRunner,
@@ -513,5 +515,53 @@ describe("rm-87: Lead head-to-head compare eval suite", () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+
+  test("F2: reports bind a deterministic task-definition digest and tested build identity (version + git SHA)", async () => {
+    const tasks = compareTasks(["paginate-cursor", "csv-quoting"]);
+    const report = await runLeadCompareEval({
+      mode: "scripted",
+      arms: ["lead"],
+      cases: ["paginate-cursor", "csv-quoting"],
+      k: 1,
+      now,
+    });
+
+    // Task-definition digest binds every selected task's exact definition (title, goal, verifyCmd, fixture bytes).
+    expect(report.taskDefinitionDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(report.taskDigests).toEqual({
+      "paginate-cursor": compareTaskDigest(tasks[0]!),
+      "csv-quoting": compareTaskDigest(tasks[1]!),
+    });
+    // Changing a task's goal or fixture changes its digest deterministically.
+    const mutated = { ...tasks[0]!, goal: `${tasks[0]!.goal} (changed)` };
+    expect(compareTaskDigest(mutated)).not.toBe(compareTaskDigest(tasks[0]!));
+
+    // Selecting a different subset produces a different overall taskDefinitionDigest.
+    const singleReport = await runLeadCompareEval({
+      mode: "scripted",
+      arms: ["lead"],
+      cases: ["paginate-cursor"],
+      k: 1,
+      now,
+    });
+    expect(singleReport.taskDefinitionDigest).not.toBe(report.taskDefinitionDigest);
+
+    // Build identity carries package version and tested git SHA (from checkout or explicit override).
+    expect(report.buildIdentity.version).toMatch(/^\d+\.\d+\.\d+/);
+    expect(report.buildIdentity.gitSha).toMatch(/^[0-9a-f]{40,64}$/);
+
+    // Persisted report round-trips both bindings cleanly, and CLI output surfaces them.
+    const file = compareReportsPath(db)!;
+    saveCompareReport(file, report);
+    const [loaded] = loadCompareReports(file);
+    expect(loaded?.taskDefinitionDigest).toBe(report.taskDefinitionDigest);
+    expect(loaded?.taskDigests).toEqual(report.taskDigests);
+    expect(loaded?.buildIdentity).toEqual(report.buildIdentity);
+
+    const rendered = renderCompareReportLines(report).join("\n");
+    expect(rendered).toContain(report.buildIdentity.version);
+    expect(rendered).toContain(report.buildIdentity.gitSha!.slice(0, 8));
+    expect(rendered).toContain(report.taskDefinitionDigest.slice(0, 12));
   });
 });

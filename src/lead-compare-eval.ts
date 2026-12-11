@@ -17,6 +17,7 @@ import { closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { resolveRouteCandidates } from "./agentconfig.js";
 import type { LeadCompareViewData } from "./browser/views/settings-types.js";
 import { buildReviewOf } from "./build-review.js";
@@ -34,6 +35,7 @@ import { addApprover, approve, propose } from "./scope.js";
 import { billingOf, budgetHoldWords, monthOf, priceWork, type Billing } from "./spend.js";
 import { chatTurnAccounting, forgetSpendCache, openStore, runAccounting, type Store } from "./store.js";
 import { verificationEvidence } from "./verification-evidence.js";
+import { PACKAGE_VERSION } from "./version.js";
 
 export const COMPARE_ARMS = ["lead", "claude", "codex", "neon"] as const;
 export type CompareArm = (typeof COMPARE_ARMS)[number];
@@ -99,6 +101,13 @@ type CompareArmSummary = {
   };
 };
 
+export type CompareBuildIdentity = {
+  version: string;
+  gitSha: string | null;
+  dirty: boolean | null;
+  buildDigest?: string;
+};
+
 export type LeadCompareReport = {
   version: 1;
   id: string;
@@ -108,6 +117,9 @@ export type LeadCompareReport = {
   k: number;
   arms: CompareArm[];
   tasks: string[];
+  taskDefinitionDigest: string;
+  taskDigests: Record<string, string>;
+  buildIdentity: CompareBuildIdentity;
   summary: Record<CompareArm, CompareArmSummary>;
   trials: CompareTrialResult[];
 };
@@ -300,7 +312,8 @@ const scriptedCompareRunner: CompareArmRunner = async ({ arm, task, n }) => {
   };
 };
 
-function compareTaskFingerprint(task: CompareTask): string {
+/** Deterministic SHA-256 digest of a single compare task's exact definition (metadata + sorted fixture files). */
+export function compareTaskDigest(task: CompareTask): string {
   const sortedFixture = Object.entries(task.fixture).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
   return createHash("sha256")
     .update(JSON.stringify({ id: task.id, title: task.title, goal: task.goal, verifyCmd: task.verifyCmd, fixture: sortedFixture }))
@@ -308,9 +321,47 @@ function compareTaskFingerprint(task: CompareTask): string {
 }
 
 function compareManifestDigest(tasks: readonly CompareTask[]): string {
+  const ordered = [...tasks].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   return createHash("sha256")
-    .update(JSON.stringify(tasks.map(t => [t.id, compareTaskFingerprint(t)])))
+    .update(JSON.stringify(ordered.map(t => [t.id, compareTaskDigest(t)])))
     .digest("hex");
+}
+
+function resolveCompareBuildIdentity(override?: Partial<CompareBuildIdentity>): CompareBuildIdentity {
+  const version = override?.version ?? PACKAGE_VERSION;
+  let gitSha: string | null = override?.gitSha ?? null;
+  let dirty: boolean | null = override?.dirty ?? null;
+  if (override?.gitSha === undefined) {
+    try {
+      const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+      const gitEnv = { PATH: process.env["PATH"] ?? "/usr/bin:/bin", ...HARDENED_EVAL_GIT_ENV };
+      const head = execFileSync("git", ["-C", repoRoot, ...HARDENED_EVAL_GIT_ARGS, "rev-parse", "--verify", "HEAD"], {
+        encoding: "utf8",
+        env: gitEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      }).trim();
+      if (/^[0-9a-f]{40,64}$/.test(head)) {
+        gitSha = head;
+        if (override?.dirty === undefined) {
+          const status = execFileSync("git", ["-C", repoRoot, ...HARDENED_EVAL_GIT_ARGS, "status", "--porcelain"], {
+            encoding: "utf8",
+            env: gitEnv,
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+          dirty = status.trim().length > 0;
+        }
+      }
+    } catch {
+      gitSha = null;
+      dirty = null;
+    }
+  }
+  return {
+    version,
+    gitSha,
+    dirty,
+    ...(override?.buildDigest === undefined ? {} : { buildDigest: override.buildDigest }),
+  };
 }
 
 function armProvidersFor(store: Store, arm: CompareArm): { provider: string; model: string }[] {
@@ -945,16 +996,26 @@ export async function runLeadCompareEval(options: {
   runner?: CompareArmRunner;
   real?: RealCompareAuth;
   leadWorldDriver?: LeadWorldDriver;
+  buildIdentity?: Partial<CompareBuildIdentity>;
 } = {}): Promise<LeadCompareReport> {
   const mode: CompareMode = options.mode ?? "scripted";
   const arms: CompareArm[] = options.arms && options.arms.length > 0 ? [...options.arms] : [...COMPARE_ARMS];
   const tasks = compareTasks(options.cases);
+  const taskDefinitionDigest = compareManifestDigest(tasks);
+  const taskDigests: Record<string, string> = Object.fromEntries(tasks.map(t => [t.id, compareTaskDigest(t)]));
   const k = Math.max(1, Math.min(10, Math.trunc(options.k ?? 1)));
   const clock = options.now ?? (() => new Date());
   const exec = options.runner ?? (mode === "real" ? realCompareRunner : scriptedCompareRunner);
 
   let campaignId: string | undefined;
   const realAuth = options.real;
+  const effectiveVersion = options.buildIdentity?.version ?? realAuth?.version ?? PACKAGE_VERSION;
+  const effectiveBuildDigest = options.buildIdentity?.buildDigest ?? realAuth?.buildDigest;
+  const buildIdentity = resolveCompareBuildIdentity({
+    ...options.buildIdentity,
+    version: effectiveVersion,
+    ...(effectiveBuildDigest === undefined ? {} : { buildDigest: effectiveBuildDigest }),
+  });
   if (mode === "real") {
     if (realAuth === undefined) {
       throw new CompareEvalRefusedError(
@@ -962,18 +1023,20 @@ export async function runLeadCompareEval(options: {
         "Real head-to-head evals require an authorized person session (store, approver name, and password) via `toolroll evals compare --real --as <you> --token <password>`.",
       );
     }
-    const version = realAuth.version ?? "0.0.0";
+    const version = buildIdentity.version;
     const admitted = admitEvalCampaign(realAuth.store, {
       kind: "eval",
       canonical: false,
-      manifestDigest: compareManifestDigest(tasks),
-      buildDigest: realAuth.buildDigest ?? installedBuildDigest(version),
+      manifestDigest: taskDefinitionDigest,
+      buildDigest: buildIdentity.buildDigest ?? installedBuildDigest(version),
       version,
       k,
       sealed: {
         kind: "lead-compare",
         arms,
-        tasks: tasks.map(t => ({ id: t.id, digest: compareTaskFingerprint(t) })),
+        tasks: tasks.map(t => ({ id: t.id, digest: taskDigests[t.id] })),
+        taskDefinitionDigest,
+        buildIdentity,
         k,
         paidApproved: realAuth.paidApproved === true,
       },
@@ -1048,7 +1111,7 @@ export async function runLeadCompareEval(options: {
             const startedAttempt = startEvalAttempt(realAuth.store, {
               campaign: campaignId,
               caseId: `${task.id}:${arm}`,
-              caseVersion: compareTaskFingerprint(task),
+              caseVersion: taskDigests[task.id]!,
               n,
               replaces: 0,
               modelPinned: providers[0]?.model ?? meta.defaultModel,
@@ -1192,6 +1255,9 @@ export async function runLeadCompareEval(options: {
     k,
     arms,
     tasks: tasks.map(t => t.id),
+    taskDefinitionDigest,
+    taskDigests,
+    buildIdentity,
     summary,
     trials,
   };
@@ -1250,8 +1316,12 @@ function formatDurationMs(ms: number): string {
 }
 
 export function renderCompareReportLines(report: LeadCompareReport): string[] {
+  const buildTag = report.buildIdentity
+    ? `, v${report.buildIdentity.version}${report.buildIdentity.gitSha ? `@${report.buildIdentity.gitSha.slice(0, 8)}${report.buildIdentity.dirty ? "-dirty" : ""}` : ""}`
+    : "";
+  const taskTag = report.taskDefinitionDigest ? `, tasks:${report.taskDefinitionDigest.slice(0, 12)}` : "";
   const lines: string[] = [
-    `Lead head-to-head eval (${report.mode}, ${report.tasks.length} tasks, k=${report.k}, ${report.id}):`,
+    `Lead head-to-head eval (${report.mode}, ${report.tasks.length} tasks, k=${report.k}${buildTag}${taskTag}, ${report.id}):`,
   ];
   for (const arm of report.arms) {
     const s = report.summary[arm];
