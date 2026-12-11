@@ -610,7 +610,11 @@ export type LeadProviderAnswer = { text: string; calls: LeadToolCall[]; tokensIn
   thinking?: readonly LeadThinkingBlock[];
   /** Exact ordered content blocks returned by Anthropic when thinking/redacted_thinking blocks are present. */
   assistantBlocks?: readonly LeadAssistantBlock[];
-  cacheWriteTokens?: number; cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  /** Separate 5-minute and 1-hour cache write token counts when reported by the provider (e.g. Anthropic `usage.cache_creation`). */
+  cacheWrite5mTokens?: number;
+  cacheWrite1hTokens?: number;
+  cacheReadTokens?: number;
   /** Uncached input tokens reported by the provider (null/absent when unreported). */
   uncachedInputTokens?: number | null;
   /** Whether the provider/harness actually reported usage for this request (`false` keeps token columns NULL in `lead_step`). */
@@ -650,23 +654,48 @@ function cacheReadMilliForModel(model?: string): number {
 export function cacheWorstPrice(price: ModelPrice): ModelPrice {
   return { inMicrousd: (price.inMicrousd * CACHE_WRITE_5M_MILLI) / CACHE_RATE_SCALE, outMicrousd: price.outMicrousd };
 }
-/** A step's settlement with its cache categories: plain input, cache writes, cache reads, and output each at their exact
- * rates and published multipliers, rounded up once at the end to integer micro-dollars. */
+/** A step's settlement with its cache categories: plain input, 5m and 1h cache writes, cache reads, and output each at
+ * their exact rates and published multipliers, rounded up once at the end to integer micro-dollars.
+ * When usage reports 5m and 1h cache writes separately (`cacheWrite5mTokens` / `cacheWrite1hTokens`), each bucket is
+ * billed at its own multiplier (1.25x for 5m, 2.0x for 1h). Only when the split isn't reported (or leaves unclassified
+ * write tokens) do we fall back to the conservative single-TTL rate (2.0x for 1h/unclassified remainder, 1.25x for 5m/default). */
 export function settleWithCache(
   price: ModelPrice,
-  answer: Pick<LeadProviderAnswer, "tokensIn" | "tokensOut" | "cacheWriteTokens" | "cacheReadTokens" | "cacheTtl">,
+  answer: Pick<
+    LeadProviderAnswer,
+    "tokensIn" | "tokensOut" | "cacheWriteTokens" | "cacheWrite5mTokens" | "cacheWrite1hTokens" | "cacheReadTokens" | "cacheTtl"
+  >,
   model?: string,
 ): number {
-  const write = answer.cacheWriteTokens ?? 0;
-  const read = answer.cacheReadTokens ?? 0;
+  const hasSplit = answer.cacheWrite5mTokens !== undefined || answer.cacheWrite1hTokens !== undefined;
+  const raw5m = Math.max(0, answer.cacheWrite5mTokens ?? 0);
+  const raw1h = Math.max(0, answer.cacheWrite1hTokens ?? 0);
+  const splitTotal = raw5m + raw1h;
+  const write = Math.max(0, answer.cacheWriteTokens ?? (hasSplit ? splitTotal : 0));
+  const read = Math.max(0, answer.cacheReadTokens ?? 0);
   const plain = Math.max(0, answer.tokensIn - write - read);
-  const writeMilli = answer.cacheTtl === "1h" ? CACHE_WRITE_1H_MILLI : CACHE_WRITE_5M_MILLI;
+  let write5m = 0;
+  let write1h = 0;
+  let unsplitWrite = write;
+  let fallbackWriteMilli = answer.cacheTtl === "1h" ? CACHE_WRITE_1H_MILLI : CACHE_WRITE_5M_MILLI;
+  if (hasSplit && splitTotal <= write) {
+    write5m = raw5m;
+    write1h = raw1h;
+    unsplitWrite = write - splitTotal;
+    // Any write tokens omitted from a partial split have an unknown TTL, so bill that remainder conservatively at 1h (2.0x).
+    if (unsplitWrite > 0 && splitTotal > 0) fallbackWriteMilli = CACHE_WRITE_1H_MILLI;
+  } else if (hasSplit && raw1h > 0) {
+    // Contradictory split exceeding total writes: fall back conservatively to 1h (2.0x).
+    fallbackWriteMilli = CACHE_WRITE_1H_MILLI;
+  }
   const readMilli = cacheReadMilliForModel(model);
   const inPico = priceToPicousd(price.inMicrousd);
   const outPico = priceToPicousd(price.outMicrousd);
   const totalScaled =
     toTokenBigInt(plain) * inPico * CACHE_RATE_SCALE_BIG
-    + toTokenBigInt(write) * inPico * BigInt(writeMilli)
+    + toTokenBigInt(write5m) * inPico * BigInt(CACHE_WRITE_5M_MILLI)
+    + toTokenBigInt(write1h) * inPico * BigInt(CACHE_WRITE_1H_MILLI)
+    + toTokenBigInt(unsplitWrite) * inPico * BigInt(fallbackWriteMilli)
     + toTokenBigInt(read) * inPico * BigInt(readMilli)
     + toTokenBigInt(answer.tokensOut) * outPico * CACHE_RATE_SCALE_BIG;
   return ceilDivBigInt(totalScaled, PRICE_SCALE_BIG * CACHE_RATE_SCALE_BIG);
@@ -844,19 +873,42 @@ export function parseLeadProviderWrapper(
     if (write === null || read === null) return { ok: false, problem: "no-usage" };
     const creation = (body["usage"] as Record<string, unknown>)["cache_creation"];
     let cacheTtl: "5m" | "1h" | null = null;
+    let cacheWrite5mTokens: number | undefined;
+    let cacheWrite1hTokens: number | undefined;
     if (typeof creation === "object" && creation !== null && !Array.isArray(creation)) {
       const rec = creation as Record<string, unknown>;
-      const t1h = typeof rec["ephemeral_1h_input_tokens"] === "number" && tokenCount(rec["ephemeral_1h_input_tokens"]) ? rec["ephemeral_1h_input_tokens"] : 0;
-      const t5m = typeof rec["ephemeral_5m_input_tokens"] === "number" && tokenCount(rec["ephemeral_5m_input_tokens"]) ? rec["ephemeral_5m_input_tokens"] : 0;
+      const raw1h = rec["ephemeral_1h_input_tokens"];
+      const raw5m = rec["ephemeral_5m_input_tokens"];
+      const valid1h = raw1h === undefined ? undefined : typeof raw1h === "number" && tokenCount(raw1h) ? raw1h : null;
+      const valid5m = raw5m === undefined ? undefined : typeof raw5m === "number" && tokenCount(raw5m) ? raw5m : null;
+      const t1h = typeof valid1h === "number" ? valid1h : 0;
+      const t5m = typeof valid5m === "number" ? valid5m : 0;
+      // Summary TTL label for lead_step (conservative 1h when any 1h tokens were written).
       if (t1h > 0) cacheTtl = "1h";
       else if (t5m > 0) cacheTtl = "5m";
+      // Keep the separate 5m/1h write counts whenever valid and consistent with cache_creation_input_tokens;
+      // omit them when absent or contradictory so settleWithCache falls back to the conservative single-TTL rate.
+      if (
+        valid1h !== null
+        && valid5m !== null
+        && (valid1h !== undefined || valid5m !== undefined)
+        && write !== undefined
+        && t5m + t1h <= write
+        && (t5m > 0 || t1h > 0 || write === 0)
+      ) {
+        cacheWrite5mTokens = t5m;
+        cacheWrite1hTokens = t1h;
+      }
     }
     const safeText = stopReason === "refusal" ? "" : (Buffer.byteLength(text, "utf8") <= LEAD_STEP_TEXT_CAP_BYTES ? text : "");
     return { ok: true, answer: { text: safeText, calls: halted ? [] : calls, tokensIn: usage.tokensIn + (write ?? 0) + (read ?? 0), tokensOut: usage.tokensOut, reportedCostMicrousd: null,
       uncachedInputTokens: usage.tokensIn, usageReported: true, ...(cacheTtl === null ? {} : { cacheTtl }),
       modelReported: reportedModelOf(body["model"]), providerTurns: null, reportedCostUsd: null, stopReason,
       ...(!halted && thinking.length > 0 ? { thinking, assistantBlocks: orderedBlocks } : {}),
-      ...(write === undefined ? {} : { cacheWriteTokens: write }), ...(read === undefined ? {} : { cacheReadTokens: read }) } };
+      ...(write === undefined ? {} : { cacheWriteTokens: write }),
+      ...(cacheWrite5mTokens === undefined ? {} : { cacheWrite5mTokens }),
+      ...(cacheWrite1hTokens === undefined ? {} : { cacheWrite1hTokens }),
+      ...(read === undefined ? {} : { cacheReadTokens: read }) } };
   }
   const choices = body["choices"];
   if (!Array.isArray(choices) || choices.length !== 1) return { ok: false, problem: "not-one-choice" };

@@ -1574,6 +1574,16 @@ describe("the lead's turn", () => {
         session: session(200_000_000),
       });
       expect(opus55Out).toMatchObject({ ok: true, settledMicrousd: 10 * 4 + (1_000 * 5 + 2_000 * 0.2) + 20 * 20 });
+      // Mixed-TTL Anthropic cache writes (500 5m @ 1.25x + 500 1h @ 2.0x) settle each bucket at its own multiplier
+      // (10*2 + 500*2*1.25 + 500*2*2.0 + 2_000*2*0.1 + 20*10 = 3_870 µ$, not 4_620 µ$ from collapsing all writes to 1h).
+      const mixedOut = await turn("hello", scripted([answer([{ type: "text", text: "hi" }], {
+        input_tokens: 10,
+        cache_creation_input_tokens: 1_000,
+        cache_creation: { ephemeral_5m_input_tokens: 500, ephemeral_1h_input_tokens: 500 },
+        cache_read_input_tokens: 2_000,
+        output_tokens: 20,
+      })]).fetcher, { session: session() });
+      expect(mixedOut).toMatchObject({ ok: true, settledMicrousd: 3_870 });
       // A cache count that isn't a token count is malformed usage: unknown cost, never a guess.
       const bad = scripted([answer([{ type: "text", text: "hi" }], { ...cached, cache_read_input_tokens: "2000" })]);
       expect(await turn("hello", bad.fetcher, { session: session() })).toMatchObject({ ok: false, unknownSpend: true });

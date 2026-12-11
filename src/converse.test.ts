@@ -391,6 +391,49 @@ describe("money — pinned prices, integer micro-dollars, fail closed", () => {
     expect(settleWithCache(sonnet5, { tokensIn: 1_000_000, tokensOut: 0, cacheWriteTokens: 1_000_000 }, "claude-sonnet-5")).toBe(2_500_000);
     // 1M 1h cached writes at Sonnet 5 ($2/MTok * 2.0) = $4.00 (4_000_000 microusd).
     expect(settleWithCache(sonnet5, { tokensIn: 1_000_000, tokensOut: 0, cacheWriteTokens: 1_000_000, cacheTtl: "1h" }, "claude-sonnet-5")).toBe(4_000_000);
+    // Mixed-TTL cache writes (500k 5m @ 1.25x + 500k 1h @ 2.0x) at Sonnet 5 ($2/MTok) = $1.25 + $2.00 = $3.25 (3_250_000 µ$), not $4.00.
+    const mixedParsed = parseLeadProviderWrapper("anthropic-api", Buffer.from(JSON.stringify({
+      type: "message",
+      model: "claude-sonnet-5",
+      stop_reason: "end_turn",
+      content: [{ type: "text", text: "ok" }],
+      usage: {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_creation_input_tokens: 1_000_000,
+        cache_creation: { ephemeral_5m_input_tokens: 500_000, ephemeral_1h_input_tokens: 500_000 },
+      },
+    })));
+    expect(mixedParsed.ok).toBe(true);
+    if (!mixedParsed.ok) throw new Error(mixedParsed.problem);
+    expect(mixedParsed.answer).toMatchObject({
+      tokensIn: 1_000_000,
+      cacheWriteTokens: 1_000_000,
+      cacheWrite5mTokens: 500_000,
+      cacheWrite1hTokens: 500_000,
+      cacheTtl: "1h",
+    });
+    expect(settleWithCache(sonnet5, mixedParsed.answer, "claude-sonnet-5")).toBe(3_250_000);
+    // Partial split (500k 5m reported out of 1M total writes): unclassified remainder falls back to conservative 2.0x rate.
+    expect(settleWithCache(sonnet5, { tokensIn: 1_000_000, tokensOut: 0, cacheWriteTokens: 1_000_000, cacheWrite5mTokens: 500_000 }, "claude-sonnet-5")).toBe(3_250_000);
+    // Contradictory split (5m + 1h > cache_creation_input_tokens): wrapper omits split and settles conservatively at 1h rate.
+    const contradictory = parseLeadProviderWrapper("anthropic-api", Buffer.from(JSON.stringify({
+      type: "message",
+      model: "claude-sonnet-5",
+      stop_reason: "end_turn",
+      content: [{ type: "text", text: "ok" }],
+      usage: {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_creation_input_tokens: 500_000,
+        cache_creation: { ephemeral_5m_input_tokens: 400_000, ephemeral_1h_input_tokens: 400_000 },
+      },
+    })));
+    expect(contradictory.ok).toBe(true);
+    if (!contradictory.ok) throw new Error(contradictory.problem);
+    expect(contradictory.answer.cacheWrite5mTokens).toBeUndefined();
+    expect(contradictory.answer.cacheWrite1hTokens).toBeUndefined();
+    expect(settleWithCache(sonnet5, contradictory.answer, "claude-sonnet-5")).toBe(2_000_000);
     // Fractional micro-dollars combine before rounding up once at the end (2.5 + 0.2 = 2.7 -> 3, not 3 + 1 = 4).
     expect(settleWithCache(sonnet5, { tokensIn: 2, tokensOut: 0, cacheWriteTokens: 1, cacheReadTokens: 1 })).toBe(3);
     expect(settleWithCache(sonnet5, { tokensIn: 1, tokensOut: 0, cacheReadTokens: 1 })).toBe(1);
