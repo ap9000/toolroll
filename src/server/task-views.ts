@@ -384,6 +384,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       : approvalDecisionWithNext(runtime.store, taskId, scope, now, {
           evidenceRoot: runtime.evidenceRoot, access: runtime.workAccess(), viewer: who.name, canSee: repo => runtime.visible(repo),
         });
+    const planBundle = ref === null || planView === null ? null : runtime.store.latestPlanContractBundle(ref.id);
     return {
         guide: guided(family?.root.id ?? taskId, now),
         assignment,
@@ -433,14 +434,8 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
         planBackoff: planBackoffFor(runtime.store, taskId, now),
         planDocument: planView?.document ?? null,
         planSha: planView?.sha256 ?? null,
-        ...(() => {
-          if (ref === null || planView === null) return { planContract: null, planCommittee: null };
-          const bundle = runtime.store.latestPlanContractBundle(ref.id);
-          return {
-            planContract: planContractViewOf(ref.id, scope, bundle.contract),
-            planCommittee: planCommitteeRecordOf(runtime.store, runtime.evidenceRoot, ref.id, bundle.committee),
-          };
-        })(),
+        planContract: ref === null || planBundle === null ? null : planContractViewOf(ref.id, scope, planBundle.contract),
+        planCommittee: ref === null || planBundle === null ? null : planCommitteeRecordOf(runtime.store, runtime.evidenceRoot, ref.id, planBundle.committee),
         deliverable: ref?.deliverable ?? "branch",
         report: ref === null ? null : readVerifiedReport(runtime.store, runtime.evidenceRoot, ref.id),
         revision,
