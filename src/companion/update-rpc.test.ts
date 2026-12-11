@@ -125,7 +125,7 @@ async function makeHarness(): Promise<Harness> {
       updates: {
         get current() { return currentVersion; },
         dist: f.oldDist,
-        method: { kind: "managed" as const },
+        method: { kind: "managed" as const, updateCommand: "toolroll update --yes" },
         launch: async ({ id }: { databaseFile: string; id: string }) => { launched.push(id); },
       },
     },
@@ -471,7 +471,7 @@ describe("iPhone update RPCs and exact-attempt passkey binding (A51)", () => {
       stateDir: h.f.stateDir,
       databaseFile: h.f.databaseFile,
       current: h.f.current,
-      method: { kind: "managed" as const },
+      method: { kind: "managed" as const, updateCommand: "toolroll update --yes" },
       actor: "alex",
       now: h.now,
       launch: async () => { h.launched.push("unexpected"); },

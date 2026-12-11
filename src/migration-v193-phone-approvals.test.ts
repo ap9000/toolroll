@@ -15,7 +15,7 @@ const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 const T0 = new Date("2026-11-29T00:00:00.000Z");
 const fileIn = (name: string) => { const dir = mkdtempSync(join(tmpdir(), "toolroll-v193-")); dirs.push(dir); return join(dir, name); };
-const [TABLE, BEFORE, AFTER] = V193_WIDENED[0]!;
+const [TABLE, BEFORE] = V193_WIDENED[0]!;
 const objects = (db: DatabaseSync) => db.prepare("SELECT type, name, sql FROM sqlite_master WHERE tbl_name = ? AND type <> 'table' ORDER BY name").all(TABLE);
 const insert = (db: Pick<Database, "prepare">, id: string, kind: string) => db.prepare(`INSERT INTO passkey_challenges (challenge, kind, workspace_id, account_name, device_id, recovery_generation, binding_json, expires_at)
   VALUES (?, ?, 'w', 'alex', 'd', 'g', '{}', ?)`).run(id, kind, T0.toISOString());

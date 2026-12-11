@@ -35,7 +35,7 @@ import {
   type WebAuthnAssertionPayload,
 } from "./webauthn.js";
 
-export type CompanionUpdateErrorCode =
+type CompanionUpdateErrorCode =
   | "not_operator"
   | "standing_revoked"
   | "passkey_required"
@@ -43,7 +43,7 @@ export type CompanionUpdateErrorCode =
   | "invalid_params"
   | "unavailable";
 
-export class CompanionUpdateError extends Error {
+class CompanionUpdateError extends Error {
   constructor(readonly code: CompanionUpdateErrorCode, message: string) {
     super(message);
   }
@@ -56,7 +56,7 @@ export interface CompanionUpdateHandlers {
   rollback: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<UpdateActed>;
 }
 
-export type CompanionUpdateRuntime = Pick<ServerRuntime, "store" | "clock" | "options">;
+type CompanionUpdateRuntime = Pick<ServerRuntime, "store" | "clock" | "options">;
 
 export interface CompanionUpdateDeps {
   runtime: CompanionUpdateRuntime;

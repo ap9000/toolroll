@@ -222,7 +222,7 @@ export const WORK_FEATURE = "work.v1";
 const WORK_V2_FEATURE = "work.v2";
 const DECIDE_FEATURE = "decide.v1";
 export const ROADMAP_FEATURE = "roadmap.v1";
-export const PAIRED_DEVICE_ROADMAP_READ_ROUTES = new Set<string>([
+const PAIRED_DEVICE_ROADMAP_READ_ROUTES = new Set<string>([
   "roadmap.board",
   "roadmap.column",
   "roadmap.item",
@@ -230,7 +230,7 @@ export const PAIRED_DEVICE_ROADMAP_READ_ROUTES = new Set<string>([
   "roadmap.schema",
   "roadmap.views",
 ]);
-export const PAIRED_DEVICE_ROADMAP_WRITE_ROUTES = new Set<string>([
+const PAIRED_DEVICE_ROADMAP_WRITE_ROUTES = new Set<string>([
   "roadmap.item.create",
   "roadmap.item.update",
   "roadmap.move",
@@ -243,7 +243,7 @@ export const PAIRED_DEVICE_ROADMAP_WRITE_ROUTES = new Set<string>([
 ]);
 export const BROWSER_FEATURE = "browser.v1";
 export const PUSH_REGISTER_FEATURE = "push.register.v1";
-export const UPDATE_FEATURE = "update.v1";
+const UPDATE_FEATURE = "update.v1";
 /** The phone shows a result's screenshots and check output (task.result, task.result.image). */
 const RESULT_FEATURE = "work.result.v1";
 const PAIRED_DEVICE_PUSH_ROUTES = new Set<string>([

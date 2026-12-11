@@ -440,8 +440,9 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     const cookie = await login();
     await openProject(cookie, alpha);
     // One standing as a page draws it: its status box (the shared token, and the list's own headline beside its own
-    // words), else, on a task page that draws no box (the plan waits for approval, or stopped at it), its current step,
-    // which says the headline; and at most one visible primary act, said once.
+    // words), else, on a task page that draws no box (the plan waits for approval — Decision Card by default — or
+    // stopped at it), the Decision Card's status chip or the current step's headline; and at most one visible primary
+    // act, said once.
     const readStanding = async (html: string): Promise<{ label: string; token: string | null; action: string | null; href: string | null }> => {
       const window = new Window();
       try {
@@ -456,12 +457,17 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
           }
           return false;
         };
-        const actions = [...region.querySelectorAll('[data-primary-action], form[data-task-approval] [data-ink-approve].k-docked')].filter(el => !hidden(el));
+        const actions = [...region.querySelectorAll('[data-primary-action], form[data-task-approval]:not([data-decision-card]) [data-ink-approve].k-docked, form[data-decision-card] [data-ink-approve]')].filter(el => !hidden(el));
         expect(actions.length).toBeLessThanOrEqual(1);
         const status = region.querySelector('[data-task-status]');
-        const step = status === null ? region.querySelector('li.k-steprow[aria-current="step"]') : null;
-        expect(status ?? step).not.toBeNull();
-        const label = status !== null ? status.getAttribute('data-headline') ?? status.querySelector('h2')!.textContent! : step!.querySelector('.k-steprow-say')!.textContent!;
+        const decide = status === null ? region.querySelector('[data-decision-card]') : null;
+        const step = status === null && decide === null ? region.querySelector('li.k-steprow[aria-current="step"]') : null;
+        expect(status ?? decide ?? step).not.toBeNull();
+        const label = status !== null
+          ? status.getAttribute('data-headline') ?? status.querySelector('h2')!.textContent!
+          : decide !== null
+            ? decide.querySelector('.so-decide-top .k-chip')!.textContent!
+            : step!.querySelector('.k-steprow-say')!.textContent!;
         // The headline is said at most once as a heading (a box's own heading may be its more exact words).
         expect([...region.querySelectorAll('h2')].filter(el => !hidden(el) && el.textContent === label).length).toBeLessThanOrEqual(1);
         const act = actions[0] ?? null;
@@ -490,11 +496,11 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
       const chat = await readStanding(await page(cookie, `/chat?task=${taskId}`));
       expect([chat.token, chat.label, chat.action], "chat").toEqual([`assignment-${assignmentState}`, work.label, act ?? action]);
       const task = await readStanding(await page(cookie, `/t/${taskId}`));
-      if (task.token === null) expect(task.label, "task: its current step").toBe(work.label);
+      if (task.token === null) expect(task.label, "task: its current step or decision card").toBe(work.label);
       else expect({ token: task.token, label: task.label }, "task").toEqual(work);
       expect(task.action, "task").toBe(["ready", "waiting-dependency", "running"].includes(token) ? null : here !== undefined ? here : act ?? action);
     };
-    await agree(id, "needs-approval", "Review plan", "Approve");
+    await agree(id, "needs-approval", "Review plan", "Approve", "Approve and build");
     approve(store, id, "alex", now, store.getScope(id)!.digest, approverToken);
     await agree(id, "no-worker-registered", "Connect a builder");
     // Connect a builder leads to Settings → Computers' Connect a builder and its command, never back to the task's own page.
@@ -564,7 +570,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     const signed = store.getScope('t-scope-status')!;
     propose(store, { taskId: 't-scope-status', goal: 'Changed request', touches: signed.touches, acceptance: signed.acceptance, now });
     store.unhold(heldRef);
-    await agree('t-scope-status', 'needs-approval', 'Review plan', 'Approve');
+    await agree('t-scope-status', 'needs-approval', 'Review plan', 'Approve', 'Approve and build');
     expect(store.getScope('t-scope-status')!.approvedDigest).toBe(signed.approvedDigest);
     store.setTaskState('t-scope-status', 'failed', now);
     // Failed leads over the changed plan's approval (the shared status: a failure never yields to an approval).
@@ -578,7 +584,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     const oldResultScope = store.getScope('t-status-check')!;
     propose(store, { taskId: 't-status-check', goal: 'A new scope after the failed check', touches: oldResultScope.touches, acceptance: oldResultScope.acceptance, now });
     store.setTaskState('t-status-check', 'queued', now);
-    await agree('t-status-check', 'needs-approval', 'Review plan', 'Approve');
+    await agree('t-status-check', 'needs-approval', 'Review plan', 'Approve', 'Approve and build');
   });
 
   test("a held task shows its reason on Work, chat, and task details; viewing keeps the hold and only Remove hold releases it", async () => {

@@ -43,7 +43,7 @@ export type UpdateStatus = {
   notesUrl: string | null;
   rollbackTo: string | null;
   /** Exact completed update journal id that `--rollback` would return from; omitted when rollback is unavailable. */
-  rollbackAttemptId?: string | null;
+  rollbackAttemptId?: string | null | undefined;
   cancellable: boolean;
   canEscalateNow: boolean;
   /** The canonical primary and secondary lines (section A), the same words on every surface. */
@@ -216,8 +216,6 @@ export function updateStatusLines(s: UpdateStatus): string[] {
 }
 
 /** What makes an update status change worth notifying or pushing: the parts a person sees (never the clock alone). */
-export function updateChangeKey(
-  status: Pick<UpdateStatus, "state" | "id" | "to" | "primary" | "secondary" | "steps" | "waitingOn" | "carryingOver" | "cancellable" | "canEscalateNow">,
-): string {
+export function updateChangeKey(status: UpdateStatus): string {
   return JSON.stringify([status.state, status.id, status.to, status.primary, status.secondary, status.steps.map(one => one.status), status.waitingOn, status.carryingOver, status.cancellable, status.canEscalateNow]);
 }

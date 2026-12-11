@@ -58,9 +58,9 @@ let clockAt = T0.getTime();
 const clock = () => new Date(clockAt);
 
 function startRun(id: string, repo: string, worktree: string, role: "builder" | "scout" = "builder"): number {
-  store.createTask({ id, title: `Task ${id}` }, T0);
+  store.createTask({ id, title: `Task ${id}`, ...(role === "scout" ? { deliverable: "report" } : {}) }, T0);
   const ref = store.refFor("built-in", id, "ours").id;
-  store.placeTask(ref, repo, role === "scout" ? { deliverable: "report" } : {});
+  store.placeTask(ref, repo);
   const took = acquire(store, ref, "mac-runner", { now: clock(), token: "tok-mac", ttlMs: 3_600_000 });
   if (!took.ok) throw new Error(took.reason);
   return store.startRun({
@@ -355,6 +355,7 @@ describe("Companion task.pause & task.resume + daemon dispatch", () => {
     });
     expect(activatePendingDevice(store, "dev_alex_proj", T0)).toBe("activated");
     const alexPrincipal: PairedDevicePrincipal = {
+      kind: "paired-device",
       deviceId: "dev_alex_proj",
       accountName: "alex",
       workspaceId: id.id,

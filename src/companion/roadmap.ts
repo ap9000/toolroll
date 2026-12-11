@@ -32,7 +32,6 @@ import {
   ActLimits,
   deviceActors,
   deviceReceipts,
-  EngineError,
   idempotencyKeyOf as keyOf,
   idOf,
   onlyKeys,
@@ -84,14 +83,11 @@ import type { Store } from "../store.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import { DURABLE_RECEIPTS_PER_DEVICE } from "./store.js";
 
-export const CompanionRoadmapError = EngineError;
-export type CompanionRoadmapError = EngineError;
-
 export interface CompanionRoadmapHandlers {
   call: (principal: PairedDevicePrincipal, method: string, params: Record<string, unknown>) => Promise<unknown>;
 }
 
-export type CompanionRoadmapRuntime = Pick<
+type CompanionRoadmapRuntime = Pick<
   ServerRuntime,
   "store" | "clock" | "visible" | "managedRepos"
 >;
