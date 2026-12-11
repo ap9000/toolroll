@@ -802,9 +802,12 @@ export async function invokeAgent(
   // The run's containment, fixed before any tool is prepared: this platform and the OS fence its run gets (a build
   // has one wherever the plane has a database to fence). It decides which tools may hold secrets in a process the
   // build could otherwise read; nothing the launch or the checkout writes feeds it.
+  const isDedicatedReview = invocation.phase === "review" && launchReview !== undefined;
   const containment: ToolContainment = {
     platform: process.platform,
-    fence: invocation.phase === "review" && launchReview === undefined ? "none" : fenceMethod(spec.provider, store.databaseFile() !== null || launchReview !== undefined),
+    fence: invocation.phase === "review" && launchReview === undefined
+      ? "none"
+      : fenceMethod(spec.provider, store.databaseFile() !== null || launchReview !== undefined, { requireOsFence: isDedicatedReview }),
   };
   // The project's tools (v80): exactly its MCP servers, and none of the
   // operator's global or a repository's own, served by this launch's broker
@@ -839,7 +842,8 @@ export async function invokeAgent(
   const codexHarness = spec.provider === "codex" || spec.provider === "openrouter";
   // Codex in its own permission profile (no OS fence here): its harness runs outside the command sandbox, its commands
   // offline. On a Mac it runs inside the OS fence instead, its own sandbox off, like every other agent (codex-os-fence.md).
-  const codexProfile = codexHarness && containment.fence !== "macos-sandbox";
+  // Dedicated reviews NEVER use codex-profile: they always run inside an outer OS fence (macOS sandbox or Linux bubblewrap).
+  const codexProfile = codexHarness && containment.fence === "codex-profile";
   // A Codex build's own CODEX_HOME (provider-home.ts): a copy of the operator's sign-in and this task's own sessions,
   // nothing that leads back to the operator's Codex folder or another task's sessions.
   // Reviews ALWAYS use an empty isolated Codex home (`sessions: null`, zero carry-back; never `keptCodexSessions`).
@@ -956,7 +960,7 @@ export async function invokeAgent(
     ...(inherited === undefined ? {} : { inherited }),
   };
   const acpEffort = isAcpProvider(spec.provider) ? resolvedEffort(buildInvocation, spec.provider) : null;
-  const fenced = fenceLaunch(spec.provider, fence);
+  const fenced = fenceLaunch(spec.provider, fence, { requireOsFence: isDedicatedReview });
   // A Claude fence too long for the command line (spawn E2BIG) rides a launch-private settings file holding the same
   // JSON, write-denied to the agent (launch-settings.ts). Removed with the launch folder, and by name after the run.
   let settingsFile: string | null = null;
@@ -1012,15 +1016,18 @@ export async function invokeAgent(
   // rules, Gemini to nothing — doesn't start unless the instance operator allowed unconfined agents here. An injected
   // runner (tests) starts no real agent.
   const unconfined = fence.length > 0 && (fenced.method === "claude-rules" || fenced.method === "none");
-  // Dedicated review launches ALWAYS require real confinement and NEVER honor `unfencedAgentsAllowed`.
-  const reviewRequiresFence = invocation.phase === "review" && launchReview !== undefined && runner === undefined && (fenced.method !== "macos-sandbox" && fenced.method !== "linux-bubblewrap" && !codexProfile);
+  // Dedicated review launches ALWAYS require an outer OS fence (macOS sandbox or Linux bubblewrap) and NEVER honor `unfencedAgentsAllowed`.
+  const reviewRequiresFence = isDedicatedReview && runner === undefined
+    && ((fenced.method !== "macos-sandbox" && fenced.method !== "linux-bubblewrap") || fenced.wrap.length === 0);
   if ((unconfined && runner === undefined && !store.unfencedAgentsAllowed()) || reviewRequiresFence) {
     tools?.cleanup();
     codexHome?.cleanup();
     piHome?.cleanup();
     removeAgentDatabase(isolatedDb.dir);
     return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null,
-      diagnostic: noConfinementWords(invocation.phase === "review" ? "a reviewer" : "an agent", "nothing was started") };
+      diagnostic: reviewRequiresFence
+        ? "This machine can't confine a dedicated reviewer at the OS (macOS sandbox or Linux bubblewrap required), so nothing was started."
+        : noConfinementWords("an agent", "nothing was started") };
   }
   let egress: EgressProxy | null = null;
   let hostNetworkSpec: RunHostNetworkSpec | null = null;
@@ -1135,8 +1142,8 @@ export async function invokeAgent(
   // The one omit list (childAuthEnv): the live plan proof read with this same list.
   const childOmitEnv = childAuth.omitEnv;
   const launchOptions: RunOptions = {
-    ...(fenced.wrap.length === 0 ? {} : { fence: fenced.wrap, fenceGrants: settingsFile === null ? grants : launchSettingsGrants(grants, settingsFile), confinement: "required" as const }),
     ...runOptions,
+    ...(fenced.wrap.length === 0 ? {} : { fence: fenced.wrap, fenceGrants: settingsFile === null ? grants : launchSettingsGrants(grants, settingsFile), confinement: "required" as const }),
     // A provider that keeps only listed variables of Toolroll's environment (Pi) gets exactly those, whatever a caller passed;
     // in fast mode (owner decision 7), also forward GitHub/git-push credentials while keeping lead tokens stripped.
     ...(adapter.inheritEnv === undefined ? {} : { envAllowlist: fastMode && invocation.phase !== "review" ? [...new Set([...adapter.inheritEnv, ...FAST_BUILD_GITHUB_ENV])] : adapter.inheritEnv }),
@@ -1938,7 +1945,7 @@ async function reviewFence(
       ...store.listWorktrees().map(record => poolRootOf(record.path, record.repo)),
     ];
     const binding = trustedWorktreeBinding(reviewLaunch.repo, reviewLaunch.checkout, poolRoots);
-    const storageMethod = fenceMethod(provider, true);
+    const storageMethod = fenceMethod(provider, true, { requireOsFence: true });
     const storage = await prepareProtectedStorage(homeDir, process.env, process.platform, undefined, undefined, {
       sandboxEnforced: storageMethod === "macos-sandbox" || storageMethod === "linux-bubblewrap",
       ...(databaseFile === null ? {} : { databaseFile }),
@@ -2388,14 +2395,19 @@ function inheritedDefaults(provider: AgentSpec["provider"], env: Readonly<Record
  * (already in its argv; wrapping it would nest sandboxes), Claude and
  * Gemini inside the macOS sandbox the spawn road applies (`wrap`), Claude
  * elsewhere through its own file-tool rules only. */
-function fenceLaunch(provider: AgentSpec["provider"], fence: readonly string[]): { wrap: readonly string[]; method: FenceMethod } {
-  const method = fenceMethod(provider, fence.length > 0);
+function fenceLaunch(provider: AgentSpec["provider"], fence: readonly string[], options: { requireOsFence?: boolean } = {}): { wrap: readonly string[]; method: FenceMethod } {
+  const method = fenceMethod(provider, fence.length > 0, options);
   return { wrap: method === "macos-sandbox" || method === "linux-bubblewrap" ? fence : [], method };
 }
 
 /** The fence a launch gets, from its provider, whether it has anything to fence, and what this platform supports. */
-function fenceMethod(provider: AgentSpec["provider"], fenced: boolean): FenceMethod {
+function fenceMethod(provider: AgentSpec["provider"], fenced: boolean, options: { requireOsFence?: boolean } = {}): FenceMethod {
   if (!fenced) return "none";
+  if (options.requireOsFence === true) {
+    if (macosFenceAvailable()) return "macos-sandbox";
+    if (linuxFenceAvailable()) return "linux-bubblewrap";
+    return "none";
+  }
   // Codex and OpenRouter run inside the OS fence on a Mac (their own sandbox off); elsewhere in Codex's own profile.
   if (provider === "codex" || provider === "openrouter") return macosFenceAvailable() ? "macos-sandbox" : "codex-profile";
   if (macosFenceAvailable()) return "macos-sandbox";
