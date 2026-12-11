@@ -52,7 +52,7 @@ import { protectTree } from "./trust-repair.js";
 import { readRuntimeUpdateJournal, RUNTIME_PHASES, RUNTIME_UPDATE_STEPS, stagedStartedAt, updaterStartingOf, type RuntimeUpdateJournalRecord } from "./contracts/update-journal.js";
 import { stageHasProtectedBackup } from "./staged-runtimes.js";
 import { sleep } from "./sleep.js";
-import { fetchStrictTarball, isAllowedGithubDownloadUrl, isAllowedNpmTarballUrl, isStrictSha512Integrity, resolveVerifiedTarball, sha512MatchesIntegrity, TarballUnavailableError } from "./release-tarball.js";
+import { fetchStrictTarball, isAllowedGithubDownloadUrl, isAllowedNpmTarballUrl, isStrictSha512Integrity, resolveReleaseWithIntegrity, resolveVerifiedTarball, sha512MatchesIntegrity, TarballUnavailableError } from "./release-tarball.js";
 
 /** Loaded on first use (as backup.ts and store.ts do), so modules that only import this one (the console,
  * and tests that load it in a browser-like environment) never need `node:sqlite` itself. */
@@ -1752,18 +1752,34 @@ async function restore(j: RuntimeUpdateJournal, system: UpdateSystem, finish: Fi
 }
 
 async function verify(j: RuntimeUpdateJournal, system: UpdateSystem): Promise<void> {
-  const release = await system.release(j.to.version);
-  if (release.version !== j.to.version) throw new Refusal(`The registry answered with ${release.version}, not ${j.to.version}. Nothing was changed.`);
-  if (!release.attestations) throw new Refusal(`Toolroll ${j.to.version} has no npm provenance, so it cannot be verified. Nothing was changed.`);
-  if (!onRegistry(release.attestations)) throw new Refusal(`Toolroll ${j.to.version}'s provenance is not served by the npm registry (${release.attestations.slice(0, 120)}). Nothing was changed.`);
-  if (!isStrictSha512Integrity(release.integrity)) throw new Refusal(`Toolroll ${j.to.version} has no valid sha512 integrity in the npm registry metadata. Nothing was changed.`);
+  const waitMs = Math.max(0, system.npmTarballWaitMs ?? 0);
+  const pollMs = Math.max(10, system.npmTarballPollMs ?? 5_000);
+  const metadata = await resolveReleaseWithIntegrity(j.to.version, {
+    fetchRelease: system.release,
+    validateRelease: candidate => {
+      if (candidate.version !== j.to.version) throw new Refusal(`The registry answered with ${candidate.version}, not ${j.to.version}. Nothing was changed.`);
+      if (!candidate.attestations) throw new Refusal(`Toolroll ${j.to.version} has no npm provenance, so it cannot be verified. Nothing was changed.`);
+      if (!onRegistry(candidate.attestations)) throw new Refusal(`Toolroll ${j.to.version}'s provenance is not served by the npm registry (${candidate.attestations.slice(0, 120)}). Nothing was changed.`);
+    },
+    now: system.now,
+    sleep: system.sleep,
+    waitMs,
+    pollMs,
+    cancelled: () => cancelRequested(j),
+  });
+  if (!metadata.ok) {
+    if (metadata.cancelled === true) return;
+    throw new Refusal(metadata.reason);
+  }
+  const release = metadata.release;
+  if (!release.attestations || !onRegistry(release.attestations)) throw new Refusal(`Toolroll ${j.to.version} has no npm provenance, so it cannot be verified. Nothing was changed.`);
   const resolved = await resolveVerifiedTarball(release, {
     downloadNpm: system.download,
     ...(system.downloadGithub === undefined ? {} : { downloadGithub: system.downloadGithub }),
     now: system.now,
     sleep: system.sleep,
-    waitMs: system.npmTarballWaitMs ?? 0,
-    pollMs: system.npmTarballPollMs ?? 5_000,
+    waitMs: metadata.remainingWaitMs,
+    pollMs,
     cancelled: () => cancelRequested(j),
   });
   if (!resolved.ok) {

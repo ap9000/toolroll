@@ -321,4 +321,152 @@ describe("scripts/npm-cdn-wait.mjs", () => {
       expect(logs[3]).toContain("truncated");
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
+
+  test("when npm metadata lacks dist.integrity, --allow-github-mirror never uses GitHub and retries npm on schedule (with and without --sha256)", async () => {
+    const version = "0.9.166";
+    const goodBytes = Buffer.from("npm-only-retry-tarball-0.9.166");
+    const goodSha256 = sha256(goodBytes);
+    const integrity = sha512Sri(goodBytes);
+    const npmTarballUrl = `https://registry.npmjs.org/toolroll/-/toolroll-${version}.tgz`;
+    const ghUrl = `https://github.com/ap9000/toolroll/releases/download/v${version}/toolroll-${version}.tgz`;
+
+    // 1. With --sha256 (verify-install.yml mode): packument omits dist.integrity while npm CDN is 404 on attempts 1-2;
+    //    never calls GitHub, keeps retrying npm on intervalMs, succeeds from npm when attempt 3 serves matching sha256.
+    {
+      let attempt = 0;
+      let clock = 0;
+      const sleeps: number[] = [];
+      const seenUrls: string[] = [];
+      const logs: string[] = [];
+      const res = await waitForNpmCdn({
+        pkg: "toolroll",
+        version,
+        sha256: goodSha256,
+        allowGithubMirror: true,
+        timeoutMs: 30_000,
+        intervalMs: 5_000,
+        fetchImpl: (async (url: string | URL) => {
+          const target = String(url);
+          seenUrls.push(target);
+          if (target === "https://registry.npmjs.org/toolroll") {
+            attempt += 1;
+            return new Response(JSON.stringify({
+              "dist-tags": { latest: version },
+              versions: { [version]: { dist: { tarball: npmTarballUrl } } },
+            }), { status: 200 });
+          }
+          if (target === npmTarballUrl) {
+            if (attempt < 3) return new Response("CDN lag", { status: 404 });
+            return new Response(goodBytes, { status: 200, headers: { "content-length": String(goodBytes.length) } });
+          }
+          if (target === ghUrl) {
+            return new Response(goodBytes, { status: 200, headers: { "content-length": String(goodBytes.length) } });
+          }
+          throw new Error(`unexpected URL: ${target}`);
+        }) as typeof fetch,
+        now: () => clock,
+        sleep: async ms => { sleeps.push(ms); clock += ms; },
+        log: line => logs.push(line),
+      });
+
+      expect(res).toEqual({
+        ready: true,
+        elapsedSeconds: 10,
+        attempts: 3,
+        bytes: goodBytes.length,
+        tarballUrl: npmTarballUrl,
+        source: "npm",
+      });
+      expect(sleeps).toEqual([5_000, 5_000]);
+      expect(seenUrls.some(u => u.includes("github.com"))).toBe(false);
+      expect(logs[0]).toContain("missing valid sha512 dist.integrity");
+      expect(logs[0]).toContain("GitHub mirror refused");
+    }
+
+    // 2. Without --sha256: packument omits dist.integrity on attempts 1-2, recovers on attempt 3 with npm serving 200;
+    //    never calls GitHub, keeps retrying npm on schedule.
+    {
+      let attempt = 0;
+      let clock = 0;
+      const sleeps: number[] = [];
+      const seenUrls: string[] = [];
+      const res = await waitForNpmCdn({
+        pkg: "toolroll",
+        version,
+        allowGithubMirror: true,
+        timeoutMs: 30_000,
+        intervalMs: 5_000,
+        fetchImpl: (async (url: string | URL) => {
+          const target = String(url);
+          seenUrls.push(target);
+          if (target === "https://registry.npmjs.org/toolroll") {
+            attempt += 1;
+            return new Response(JSON.stringify({
+              "dist-tags": { latest: version },
+              versions: {
+                [version]: {
+                  dist: {
+                    tarball: npmTarballUrl,
+                    ...(attempt >= 3 ? { integrity } : {}),
+                  },
+                },
+              },
+            }), { status: 200 });
+          }
+          if (target === npmTarballUrl) {
+            return new Response(goodBytes, { status: 200, headers: { "content-length": String(goodBytes.length) } });
+          }
+          throw new Error(`unexpected URL: ${target}`);
+        }) as typeof fetch,
+        now: () => clock,
+        sleep: async ms => { sleeps.push(ms); clock += ms; },
+        log: () => {},
+      });
+
+      expect(res).toEqual({
+        ready: true,
+        elapsedSeconds: 10,
+        attempts: 3,
+        bytes: goodBytes.length,
+        tarballUrl: npmTarballUrl,
+        source: "npm",
+        integrity,
+      });
+      expect(sleeps).toEqual([5_000, 5_000]);
+      expect(seenUrls.some(u => u.includes("github.com"))).toBe(false);
+    }
+
+    // 3. Downgraded non-sha512 integrity with --sha256: never uses GitHub and refuses until valid sha512 appears.
+    {
+      let clock = 0;
+      const seenUrls: string[] = [];
+      const res = await waitForNpmCdn({
+        pkg: "toolroll",
+        version,
+        sha256: goodSha256,
+        allowGithubMirror: true,
+        timeoutMs: 10_000,
+        intervalMs: 5_000,
+        fetchImpl: (async (url: string | URL) => {
+          const target = String(url);
+          seenUrls.push(target);
+          return new Response(JSON.stringify({
+            "dist-tags": { latest: version },
+            versions: { [version]: { dist: { tarball: npmTarballUrl, integrity: "sha256-downgraded" } } },
+          }), { status: 200 });
+        }) as typeof fetch,
+        now: () => clock,
+        sleep: async ms => { clock += ms; },
+        log: () => {},
+      });
+
+      expect(res).toMatchObject({
+        ready: false,
+        elapsedSeconds: 10,
+        attempts: 3,
+        why: expect.stringContaining("missing valid sha512 dist.integrity"),
+      });
+      expect(seenUrls.some(u => u.includes("github.com"))).toBe(false);
+    }
+  });
 });

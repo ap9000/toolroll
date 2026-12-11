@@ -9,6 +9,7 @@ import {
   isAllowedGithubDownloadUrl,
   isAllowedNpmTarballUrl,
   isStrictSha512Integrity,
+  resolveReleaseWithIntegrity,
   resolveVerifiedTarball,
   sha512MatchesIntegrity,
 } from "./release-tarball.js";
@@ -564,5 +565,133 @@ describe("toolroll update fast-install via npm-integrity-verified GitHub release
         expect(npm.calls).toEqual([]);
       } finally { f.close(); }
     }
+  });
+
+  test("when npm metadata lacks dist.integrity, updater never uses GitHub mirror and retries npm on schedule until it recovers or times out", async () => {
+    const version = "0.7.0";
+    const npmTarballUrl = `${REGISTRY}/toolroll/-/toolroll-${version}.tgz`;
+    const ghUrl = githubReleaseTarballUrl(version);
+    const attestUrl = `${REGISTRY}/-/npm/v1/attestations/toolroll@${version}`;
+
+    // 1. Attempts 1-2 lack dist.integrity; attempt 3 recovers valid sha512 integrity + npm tarball -> installs from npm without ever calling GitHub.
+    const fRecover = fixture();
+    try {
+      const npm = scriptedDualNpm();
+      let metadataCalls = 0;
+      const requestedUrls: string[] = [];
+      const sleeps: number[] = [];
+      const fakeFetch = (async (input: string | URL | Request) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url === `${REGISTRY}/toolroll/${version}`) {
+          metadataCalls += 1;
+          return new Response(JSON.stringify({
+            version,
+            dist: {
+              tarball: npmTarballUrl,
+              ...(metadataCalls >= 3 ? { integrity: sriOf(TARBALL) } : {}),
+              attestations: { url: attestUrl },
+            },
+          }), { status: 200 });
+        }
+        if (url === npmTarballUrl) {
+          return new Response(Buffer.from(TARBALL), { status: 200, headers: { "content-length": String(TARBALL.byteLength) } });
+        }
+        if (url === ghUrl) {
+          return new Response(Buffer.from(TARBALL), { status: 200, headers: { "content-length": String(TARBALL.byteLength) } });
+        }
+        if (url === attestUrl) return new Response(JSON.stringify(provenance()), { status: 200 });
+        throw new Error(`unexpected URL: ${url}`);
+      }) as typeof fetch;
+
+      let clock = Date.parse("2026-12-11T00:00:00Z");
+      const sleepSpy = async (ms: number) => { sleeps.push(ms); clock += ms; };
+      const machine = machineSystem(join(fRecover.root, "home"), {}, {
+        exec: npm.exec,
+        fetch: fakeFetch,
+        now: () => new Date(clock),
+        sleep: sleepSpy,
+        npmTarballWaitMs: 500,
+        npmTarballPollMs: 100,
+      });
+
+      const outcome = await fRecover.start({
+        now: () => new Date(clock),
+        sleep: sleepSpy,
+        ...machineOverrides(machine),
+      });
+
+      expect(outcome.ok).toBe(true);
+      expect(outcome.phase).toBe("complete");
+      expect(metadataCalls).toBe(3);
+      expect(sleeps).toEqual([100, 100]);
+      expect(requestedUrls.some(u => u.includes("github.com"))).toBe(false);
+      expect(npm.calls[0]?.spec).toEqual({ toolroll: "0.7.0" });
+    } finally { fRecover.close(); }
+
+    // 2. When dist.integrity never recovers before waitMs elapses, retries on schedule, never calls GitHub, and refuses.
+    const fTimeout = fixture();
+    try {
+      const npm = scriptedDualNpm();
+      let metadataCalls = 0;
+      const requestedUrls: string[] = [];
+      const sleeps: number[] = [];
+      const fakeFetch = (async (input: string | URL | Request) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url === `${REGISTRY}/toolroll/${version}`) {
+          metadataCalls += 1;
+          return new Response(JSON.stringify({
+            version,
+            dist: { tarball: npmTarballUrl, attestations: { url: attestUrl } },
+          }), { status: 200 });
+        }
+        throw new Error(`should not have requested ${url}`);
+      }) as typeof fetch;
+
+      let clock = Date.parse("2026-12-11T00:00:00Z");
+      const sleepSpy = async (ms: number) => { sleeps.push(ms); clock += ms; };
+      const machine = machineSystem(join(fTimeout.root, "home"), {}, {
+        exec: npm.exec,
+        fetch: fakeFetch,
+        now: () => new Date(clock),
+        sleep: sleepSpy,
+        npmTarballWaitMs: 300,
+        npmTarballPollMs: 100,
+      });
+
+      const outcome = await fTimeout.start({
+        now: () => new Date(clock),
+        sleep: sleepSpy,
+        ...machineOverrides(machine),
+      });
+
+      expect(outcome.ok).toBe(false);
+      expect(outcome.phase).toBe("refused");
+      expect(outcome.message).toContain("has no valid sha512 integrity in the npm registry metadata");
+      expect(metadataCalls).toBe(4);
+      expect(sleeps).toEqual([100, 100, 100]);
+      expect(requestedUrls.some(u => u.includes("github.com"))).toBe(false);
+      expect(npm.calls).toEqual([]);
+    } finally { fTimeout.close(); }
+
+    // 3. Cancellation mid-wait stops retrying immediately.
+    let clock = 0;
+    let calls = 0;
+    let cancelled = false;
+    const cancelledRes = await resolveReleaseWithIntegrity(version, {
+      fetchRelease: async v => {
+        calls += 1;
+        return { version: v, tarball: npmTarballUrl, integrity: "" };
+      },
+      validateRelease: () => {},
+      now: () => new Date(clock),
+      sleep: async ms => { clock += ms; cancelled = true; },
+      waitMs: 500,
+      pollMs: 100,
+      cancelled: () => cancelled,
+    });
+    expect(cancelledRes).toEqual({ ok: false, cancelled: true, reason: "cancelled" });
+    expect(calls).toBe(1);
   });
 });

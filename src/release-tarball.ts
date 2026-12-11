@@ -53,6 +53,61 @@ type VerifiedTarballResolution =
   | { ok: true; bytes: Uint8Array; source: "npm" | "github" }
   | { ok: false; cancelled?: true; reason: string };
 
+type ReleaseMetadata = {
+  version: string;
+  tarball: string;
+  integrity: string;
+};
+
+type ReleaseWithIntegrityResolution<T extends ReleaseMetadata> =
+  | { ok: true; release: T; remainingWaitMs: number }
+  | { ok: false; cancelled?: true; reason: string };
+
+/**
+ * Read npm registry metadata for `version` and validate shape/provenance via `validateRelease`.
+ *
+ * When npm metadata lists `version` but lacks a valid strict `sha512-...` `dist.integrity`,
+ * NEVER use the GitHub mirror: keep retrying npm metadata on the existing schedule (`pollMs`
+ * up to `waitMs`, respecting `cancelled`) until valid integrity appears or the deadline expires.
+ */
+export async function resolveReleaseWithIntegrity<T extends ReleaseMetadata>(
+  version: string,
+  deps: {
+    fetchRelease: (version: string) => Promise<T>;
+    validateRelease: (release: T) => void;
+    now: () => Date;
+    sleep: (ms: number) => Promise<void>;
+    waitMs: number;
+    pollMs: number;
+    cancelled?: () => boolean;
+  },
+): Promise<ReleaseWithIntegrityResolution<T>> {
+  const started = deps.now().getTime();
+  const maxWaitMs = Math.max(0, deps.waitMs);
+  const pollMs = Math.max(10, deps.pollMs);
+  let sleptMs = 0;
+
+  for (;;) {
+    if (deps.cancelled?.() === true) return { ok: false, cancelled: true, reason: "cancelled" };
+    const release = await deps.fetchRelease(version);
+    deps.validateRelease(release);
+    const elapsed = Math.max(deps.now().getTime() - started, sleptMs);
+    if (isStrictSha512Integrity(release.integrity)) {
+      return { ok: true, release, remainingWaitMs: Math.max(0, maxWaitMs - elapsed) };
+    }
+    const remaining = maxWaitMs - elapsed;
+    if (remaining <= 0) {
+      return {
+        ok: false,
+        reason: `Toolroll ${version} has no valid sha512 integrity in the npm registry metadata. Nothing was changed.`,
+      };
+    }
+    const step = Math.min(pollMs, remaining);
+    await deps.sleep(step);
+    sleptMs += step;
+  }
+}
+
 /** Whether `value` is a strict `sha512-<86 base64>==` SRI integrity string. */
 export function isStrictSha512Integrity(value: unknown): value is string {
   return typeof value === "string" && STRICT_SHA512_SRI.test(value);
@@ -297,13 +352,18 @@ export async function resolveVerifiedTarball(
   }
 
   // GitHub mirror was refused or unavailable: fall back to waiting for npm.
-  const deadline = deps.now().getTime() + Math.max(0, deps.waitMs);
+  const started = deps.now().getTime();
+  const maxWaitMs = Math.max(0, deps.waitMs);
   const pollMs = Math.max(10, deps.pollMs);
-  while (deps.now().getTime() < deadline) {
+  let sleptMs = 0;
+  for (;;) {
     if (deps.cancelled?.() === true) return { ok: false, cancelled: true, reason: "cancelled" };
-    const remaining = deadline - deps.now().getTime();
+    const elapsed = Math.max(deps.now().getTime() - started, sleptMs);
+    const remaining = maxWaitMs - elapsed;
     if (remaining <= 0) break;
-    await deps.sleep(Math.min(pollMs, remaining));
+    const step = Math.min(pollMs, remaining);
+    await deps.sleep(step);
+    sleptMs += step;
     if (deps.cancelled?.() === true) return { ok: false, cancelled: true, reason: "cancelled" };
     try {
       return verifyNpmBytes(await deps.downloadNpm(release.tarball));

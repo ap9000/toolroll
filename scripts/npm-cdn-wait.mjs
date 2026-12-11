@@ -285,10 +285,14 @@ export async function probeNpmCdn({
 
   const npmIntegrity = versionEntry?.dist?.integrity;
   const hasSha256 = typeof sha256 === "string" && sha256 !== "";
-  if (allowGithubMirror || !hasSha256) {
-    if (!isStrictSha512Integrity(npmIntegrity)) {
-      return { ready: false, why: `versions[${version}] missing valid sha512 dist.integrity in packument` };
-    }
+  const hasStrictSha512 = isStrictSha512Integrity(npmIntegrity);
+  if (npmIntegrity !== undefined && npmIntegrity !== null && npmIntegrity !== "" && !hasStrictSha512) {
+    // Non-empty non-sha512 / malformed integrity in npm metadata: never use the mirror; keep retrying npm.
+    return { ready: false, why: `versions[${version}] missing valid sha512 dist.integrity in packument` };
+  }
+  if (!hasSha256 && !hasStrictSha512) {
+    // Without --sha256, dist.integrity is also the only npm digest anchor: never use the mirror; keep retrying npm.
+    return { ready: false, why: `versions[${version}] missing valid sha512 dist.integrity in packument` };
   }
 
   const npmDownload = await downloadTarballStrict(tarballUrl, {
@@ -304,21 +308,28 @@ export async function probeNpmCdn({
       const actualSha = createHash("sha256").update(bytes).digest("hex");
       return { ready: false, why: `tarball sha256 ${actualSha.slice(0, 12)}… != expected ${sha256.slice(0, 12)}…` };
     }
-    if (npmIntegrity !== undefined && npmIntegrity !== null && npmIntegrity !== "") {
-      if (!sha512MatchesIntegrity(bytes, npmIntegrity)) {
-        return { ready: false, why: "tarball sha512 integrity does not match npm dist.integrity" };
-      }
+    if (hasStrictSha512 && !sha512MatchesIntegrity(bytes, npmIntegrity)) {
+      return { ready: false, why: "tarball sha512 integrity does not match npm dist.integrity" };
     }
     if (downloadPath !== undefined && downloadPath !== "") {
       writeVerifiedFile(downloadPath, bytes);
     }
     return allowGithubMirror
-      ? { ready: true, tarballUrl, bytes: bytes.length, source: "npm", integrity: npmIntegrity }
+      ? { ready: true, tarballUrl, bytes: bytes.length, source: "npm", ...(hasStrictSha512 ? { integrity: npmIntegrity } : {}) }
       : { ready: true, tarballUrl, bytes: bytes.length };
   }
 
   if (!allowGithubMirror || !npmDownload.unavailable) {
     return { ready: false, why: npmDownload.why };
+  }
+
+  // Non-negotiable trust rule: when npm metadata lacks strict sha512 dist.integrity for the version,
+  // never use the GitHub mirror; keep retrying npm on the existing schedule.
+  if (!hasStrictSha512) {
+    return {
+      ready: false,
+      why: `${npmDownload.why}; versions[${version}] missing valid sha512 dist.integrity in packument (GitHub mirror refused; waiting for npm)`,
+    };
   }
 
   const githubUrl = githubReleaseTarballUrl(version, pkg, githubRepo);
@@ -390,7 +401,7 @@ export async function waitForNpmCdn({
     const elapsedSeconds = Math.max(0, Math.round((now() - started) / 1000));
     if (probe.ready) {
       return allowGithubMirror
-        ? { ready: true, elapsedSeconds, attempts, bytes: probe.bytes, tarballUrl: probe.tarballUrl, source: probe.source, integrity: probe.integrity }
+        ? { ready: true, elapsedSeconds, attempts, bytes: probe.bytes, tarballUrl: probe.tarballUrl, source: probe.source, ...(probe.integrity ? { integrity: probe.integrity } : {}) }
         : { ready: true, elapsedSeconds, attempts, bytes: probe.bytes, tarballUrl: probe.tarballUrl };
     }
     lastWhy = probe.why;
