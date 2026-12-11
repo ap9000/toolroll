@@ -13,19 +13,27 @@
  *    checks; guarded to person-only execution from the CLI.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { resolveRouteCandidates } from "./agentconfig.js";
 import type { LeadCompareViewData } from "./browser/views/settings-types.js";
-import { EVAL_GATE_ENV, openEvalGate, takeEvalDispatch } from "./eval-gate.js";
-import { admitEvalCampaign, finishEvalCampaign, installedBuildDigest, recordEvalAttempt, startEvalAttempt, type EvalDispatchRecord } from "./evals.js";
+import { buildReviewOf } from "./build-review.js";
+import { EVAL_GATE_ENV, evalGateOverLimit, evalGateSlots, openEvalGate, takeEvalDispatch } from "./eval-gate.js";
+import { evalCliEntry } from "./eval-world.js";
+import { admitEvalCampaign, EVALS_ROOT, finishEvalCampaign, installedBuildDigest, recordEvalAttempt, startEvalAttempt, type EvalDispatchRecord } from "./evals.js";
 import { run as execRun } from "./exec.js";
+import { candidateReviewStanding } from "./findings.js";
 import { readAuthModeStrict, SUBSCRIPTION_CAPABLE, type AuthMode } from "./keys.js";
+import { modeDigestOf, modeTermsJson, presetTerms } from "./modes.js";
+import { withoutLeadTokenEnv } from "./names.js";
 import { ALL_CREDENTIAL_ENV, type ProviderId } from "./provider.js";
+import { register } from "./runner.js";
+import { addApprover, approve, propose } from "./scope.js";
 import { billingOf, budgetHoldWords, monthOf, priceWork, type Billing } from "./spend.js";
-import { forgetSpendCache, type Store } from "./store.js";
+import { chatTurnAccounting, forgetSpendCache, openStore, runAccounting, type Store } from "./store.js";
+import { verificationEvidence } from "./verification-evidence.js";
 
 export const COMPARE_ARMS = ["lead", "claude", "codex", "neon"] as const;
 export type CompareArm = (typeof COMPARE_ARMS)[number];
@@ -104,6 +112,21 @@ export type LeadCompareReport = {
   trials: CompareTrialResult[];
 };
 
+export type LeadWorldContext = {
+  worldDir: string;
+  worldDb: string;
+  evidenceRoot: string;
+  repo: string;
+  pool: string;
+  gateDir: string;
+  workerName: string;
+  workerToken: string;
+  task: CompareTask;
+  now: () => Date;
+};
+
+export type LeadWorldDriver = (context: LeadWorldContext) => Promise<void>;
+
 export type CompareArmRunner = (input: {
   arm: CompareArm;
   task: CompareTask;
@@ -112,7 +135,12 @@ export type CompareArmRunner = (input: {
   store?: Store;
   gateDir?: string;
   billingByProvider?: ReadonlyMap<string, Billing>;
-}) => Promise<Omit<CompareTrialResult, "arm" | "taskId" | "n" | "outcome"> & { outcome?: CompareTrialResult["outcome"] }>;
+  clock?: () => Date;
+  leadWorldDriver?: LeadWorldDriver;
+}) => Promise<Omit<CompareTrialResult, "arm" | "taskId" | "n" | "outcome"> & {
+  outcome?: CompareTrialResult["outcome"];
+  invocations?: EvalDispatchRecord[];
+}>;
 
 export type RealCompareAuth = {
   store: Store;
@@ -372,8 +400,390 @@ function parseProviderUsage(arm: CompareArm, stdout: string): { costUsd: number 
   }
 }
 
-/** Opt-in real runner: runs a single isolated throwaway repo trial under the authorized eval dispatch gate and prices actual spend. */
-const realCompareRunner: CompareArmRunner = async ({ arm, task, store, gateDir, billingByProvider }) => {
+const HARDENED_EVAL_GIT_ARGS = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
+const HARDENED_EVAL_GIT_ENV = {
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_TERMINAL_PROMPT: "0",
+};
+
+function copyHostPhaseRouting(hostStore: Store | undefined, world: Store, at: Date): void {
+  const cand = hostStore === undefined ? null : resolveRouteCandidates(hostStore, null);
+  if (cand !== null && cand.ok) {
+    const { plan, build, repair, review } = cand.candidates;
+    world.setPhaseConfig("installation", "plan", plan.routine.provider, plan.routine.model, "eval", at);
+    world.setPhaseConfig("installation", "build", build.routine.provider, build.routine.model, "eval", at);
+    world.setPhaseConfig("installation", "review", review.routine.provider, review.routine.model, "eval", at);
+    if (repair.routine !== null && (repair.routine.provider !== build.routine.provider || repair.routine.model !== build.routine.model)) {
+      world.setPhaseConfig("installation", "repair", repair.routine.provider, repair.routine.model, "eval", at);
+    }
+    if (plan.strong !== null) world.setPhaseTierConfig("installation", "plan", "strong", plan.strong.provider, plan.strong.model, "eval", at);
+    if (build.strong !== null) world.setPhaseTierConfig("installation", "build", "strong", build.strong.provider, build.strong.model, "eval", at);
+    if (build.light != null) world.setPhaseTierConfig("installation", "build", "light", build.light.provider, build.light.model, "eval", at);
+    if (review.strong !== null) world.setPhaseTierConfig("installation", "review", "strong", review.strong.provider, review.strong.model, "eval", at);
+    for (const alt of plan.alternates?.routine ?? []) {
+      world.setPhaseTierAlternate("installation", "plan", "routine", alt.provider, alt.model, "eval", at);
+    }
+    for (const alt of plan.alternates?.strong ?? []) {
+      world.setPhaseTierAlternate("installation", "plan", "strong", alt.provider, alt.model, "eval", at);
+    }
+    return;
+  }
+  world.setPhaseConfig("installation", "plan", "claude", COMPARE_ARM_META.claude.defaultModel, "eval", at);
+  world.setPhaseConfig("installation", "build", "claude", COMPARE_ARM_META.claude.defaultModel, "eval", at);
+  world.setPhaseConfig("installation", "review", "claude", "claude-opus-5-5", "eval", at);
+}
+
+function seedLeadCompareWorld(
+  hostStore: Store | undefined,
+  task: CompareTask,
+  worldDir: string,
+  at: Date,
+): { repo: string; pool: string; worldDb: string; evidenceRoot: string; workerName: string; workerToken: string; workerTokenFile: string } {
+  const repo = join(worldDir, "repo");
+  const pool = join(worldDir, "pool");
+  const stateDir = join(worldDir, "toolroll");
+  const worldDb = join(stateDir, "orders.db");
+  const evidenceRoot = join(stateDir, "evidence");
+  const workerTokenFile = join(stateDir, "worker-token");
+  mkdirSync(repo, { recursive: true, mode: 0o700 });
+  mkdirSync(pool, { recursive: true, mode: 0o700 });
+  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+
+  for (const [rel, content] of Object.entries(task.fixture)) {
+    const full = join(repo, rel);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, content, { mode: 0o600 });
+  }
+  const gitEnv = { PATH: process.env["PATH"] ?? "/usr/bin:/bin", ...HARDENED_EVAL_GIT_ENV };
+  for (const args of [
+    ["init", "-q", "-b", "main"],
+    ["config", "user.name", "Toolroll eval"],
+    ["config", "user.email", "eval@toolroll.invalid"],
+    ["config", "user.useConfigOnly", "true"],
+    ["add", "."],
+    ["commit", "-q", "-m", `Compare eval fixture ${task.id}`],
+  ]) {
+    execFileSync("git", [...HARDENED_EVAL_GIT_ARGS, ...args], { cwd: repo, env: gitEnv });
+  }
+
+  const world = openStore(worldDb);
+  try {
+    const added = addApprover(world, "eval", at);
+    if (!added.ok) throw new Error(`failed to seed eval approver: ${added.reason}`);
+    const workerName = "worker";
+    const reg = register(world, { name: workerName, host: "eval", capacity: 4, repos: [repo], now: at });
+    copyHostPhaseRouting(hostStore, world, at);
+
+    // Hands-off mode + automatic review switch so Lead orchestration runs builds, real automatic reviews,
+    // send-back revisions, and final reviews end-to-end inside this isolated world.
+    const terms = presetTerms("hands-off", new Date(at.getTime() + 86_400_000).toISOString());
+    world.signMode({
+      repo,
+      name: "hands-off",
+      termsJson: modeTermsJson(terms),
+      digest: modeDigestOf(terms),
+      signedBy: "eval",
+      absoluteExpiry: terms.absoluteExpiry,
+      publication: terms.publication,
+    }, at);
+    world.setReviewSwitch(repo, true, "eval", at);
+    world.setVerifyCommand({ repo, command: task.verifyCmd, timeoutMs: 120_000, approvedBy: "eval" }, new Date(at.getTime() - 60_000));
+
+    const hostDbFile = hostStore?.databaseFile() ?? null;
+    const denyPaths = [
+      EVALS_ROOT.replace(/\/$/, ""),
+      ...(hostDbFile !== null && hostDbFile !== "" && hostDbFile !== ":memory:" ? [dirname(hostDbFile)] : []),
+    ];
+    world.setProjectSandbox(repo, { readDeny: denyPaths, machLookup: [] }, "eval", at);
+
+    // File and approve the task under an active Lead owner.
+    world.createTask({ id: "work", title: task.title }, at);
+    const ref = world.lookupRef("work")!;
+    world.placeTask(ref.id, repo);
+    world.handle.prepare("INSERT INTO team_lead (id, name, instructions, status, created_by, created_at) VALUES ('lead-eval', 'Lead', 'Orchestrate task delivery and review.', 'active', 'eval', ?)").run(at.toISOString());
+    world.handle.prepare("INSERT INTO team_task_owner (task_ref, lead, changed_by, changed_at) VALUES (?, 'lead-eval', 'eval', ?)").run(ref.id, at.toISOString());
+    propose(world, {
+      taskId: "work",
+      goal: task.goal,
+      touches: Object.keys(task.fixture),
+      acceptance: [{ id: "c1", statement: task.goal, how: null, evidence: ["check"] }],
+      now: at,
+    });
+    const scope = world.getScope("work");
+    if (scope === null) throw new Error("failed to create eval world scope");
+    const approved = approve(world, "work", "eval", at, scope.digest, added.token);
+    if (!approved.ok) throw new Error(`failed to approve eval world task: ${approved.reason}`);
+
+    writeFileSync(workerTokenFile, reg.token, { mode: 0o600 });
+    return { repo, pool, worldDb, evidenceRoot, workerName, workerToken: reg.token, workerTokenFile };
+  } finally {
+    world.close();
+  }
+}
+
+async function defaultLeadWorldDriver(ctx: LeadWorldContext, workerTokenFile: string): Promise<void> {
+  const cli = evalCliEntry();
+  const keep = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "SHELL", "TMPDIR"];
+  const childEnv = withoutLeadTokenEnv({
+    ...Object.fromEntries(keep.flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]!]])),
+    XDG_CONFIG_HOME: join(ctx.worldDir, "config"),
+    [EVAL_GATE_ENV]: ctx.gateDir,
+  });
+  const deadline = Date.now() + 8 * 60_000;
+  for (let round = 0; round < 6 && Date.now() < deadline; round++) {
+    const remainingMs = Math.max(10_000, deadline - Date.now());
+    await execRun(
+      cli.file,
+      [
+        ...cli.args, "watch",
+        "--runner", ctx.workerName,
+        "--token-file", workerTokenFile,
+        "--repo", ctx.repo,
+        "--pool", ctx.pool,
+        "--for", "2000",
+        "--tick-every", "200",
+        "--reconcile-every", "1000",
+        "--bridge-every", "3600000",
+        "--db", ctx.worldDb,
+        "--json",
+      ],
+      { cwd: ctx.worldDir, env: childEnv, timeoutMs: remainingMs, maxBuffer: 4 * 1024 * 1024 },
+    );
+    if (evalGateOverLimit(ctx.gateDir)) break;
+    const world = openStore(ctx.worldDb);
+    try {
+      const openTasks = Number(world.handle.prepare("SELECT COUNT(*) AS n FROM task WHERE state IN ('queued','running')").get()?.["n"] ?? 0);
+      const openReviews = world.openReviewRequests().length;
+      if (openTasks === 0 && openReviews === 0) break;
+    } finally {
+      world.close();
+    }
+  }
+}
+
+function collectLeadWorldTrial(
+  worldDb: string,
+  evidenceRoot: string,
+  gateDir: string,
+  task: CompareTask,
+  n: number,
+  startedMs: number,
+): Omit<CompareTrialResult, "arm" | "taskId" | "n" | "outcome"> & {
+  outcome: CompareTrialResult["outcome"];
+  invocations: EvalDispatchRecord[];
+} {
+  const meta = COMPARE_ARM_META.lead;
+  const world = openStore(worldDb);
+  try {
+    const slots = evalGateSlots(gateDir);
+    const runs = world.handle.prepare(
+      "SELECT id, task_ref, role, provider, model, outcome, head_revision, base_revision, scope_digest FROM run WHERE provider_started_at IS NOT NULL ORDER BY id ASC",
+    ).all() as {
+      id: number; task_ref: number; role: string; provider: string; model: string | null;
+      outcome: string | null; head_revision: string | null; base_revision: string | null; scope_digest: string | null;
+    }[];
+    const runSlots = new Set((slots ?? []).filter(s => s.kind.startsWith("run:")).map(s => s.kind));
+    const chatSlots = (slots ?? []).filter(s => !s.kind.startsWith("run:"));
+
+    const invocations: EvalDispatchRecord[] = [];
+    let unaccounted = slots === null;
+    for (const run of runs) {
+      const read = runAccounting(world, Number(run.id));
+      if (!runSlots.has(`run:${Number(run.id)}`)) unaccounted = true;
+      invocations.push({
+        kind: `${String(run.provider)}:${String(run.role)}`,
+        worldRef: `compare:lead:${task.id}:${n}:run:${Number(run.id)}`,
+        recorded: true,
+        amount: read?.amount ?? { kind: "unknown" },
+        modelReported: read?.modelReported ?? run.model,
+      });
+    }
+    const chats = world.handle.prepare(
+      "SELECT id FROM chat_turn WHERE state IN ('running','answered','failed') ORDER BY id ASC",
+    ).all().map(r => Number(r["id"]));
+    for (const id of chats) {
+      const read = chatTurnAccounting(world, id);
+      invocations.push({
+        kind: "claude:lead",
+        worldRef: `compare:lead:${task.id}:${n}:chat:${id}`,
+        recorded: true,
+        amount: read?.amount ?? { kind: "unknown" },
+        modelReported: read?.modelReported ?? null,
+      });
+    }
+    if (chats.length > chatSlots.length) unaccounted = true;
+    for (const slot of slots ?? []) {
+      if (!slot.kind.startsWith("run:")) continue;
+      const runId = Number(slot.kind.slice(4));
+      if (Number.isSafeInteger(runId) && world.handle.prepare("SELECT 1 FROM run WHERE id = ?").get(runId) !== undefined) continue;
+      invocations.push({ kind: "unrecorded", worldRef: `compare:lead:${task.id}:${n}:slot:${slot.n}`, recorded: false, amount: { kind: "unknown" }, modelReported: null });
+      unaccounted = true;
+    }
+    for (const slot of chatSlots.slice(chats.length)) {
+      invocations.push({ kind: "unrecorded", worldRef: `compare:lead:${task.id}:${n}:slot:${slot.n}`, recorded: false, amount: { kind: "unknown" }, modelReported: null });
+      unaccounted = true;
+    }
+
+    const dispatches = slots === null ? invocations.length : Math.max(invocations.length, slots.length);
+    const overLimit = evalGateOverLimit(gateDir);
+    const moneyUnknown = unaccounted || invocations.some(i => i.amount.kind === "unknown");
+    const subUnknown = invocations.some(i => i.amount.kind === "subscription" && i.amount.reportedUsd === null);
+    const apiMicrousd = moneyUnknown
+      ? null
+      : invocations.reduce((sum, i) => sum + (i.amount.kind === "api" ? i.amount.microusd : 0), 0);
+    const subscriptionMicrousd = moneyUnknown || subUnknown
+      ? null
+      : invocations.reduce((sum, i) => sum + (i.amount.kind === "subscription" && i.amount.reportedUsd !== null ? Math.round(i.amount.reportedUsd * 1_000_000) : 0), 0);
+    const cost: CompareTrialCost = {
+      apiMicrousd,
+      subscriptionMicrousd,
+      unknown: moneyUnknown || subUnknown,
+    };
+
+    const latestBuild = world.handle.prepare(
+      "SELECT id, task_ref, head_revision, base_revision, scope_digest FROM run WHERE role IN ('builder','repair') AND outcome = 'built' ORDER BY id DESC LIMIT 1",
+    ).get() as { id: number; task_ref: number; head_revision: string | null; base_revision: string | null; scope_digest: string | null } | undefined;
+
+    if (latestBuild === undefined) {
+      return {
+        provider: meta.provider,
+        model: meta.defaultModel,
+        checksPassed: false,
+        reviewFindings: { high: 0, medium: 0, low: 0, total: 0 },
+        cost,
+        wallMs: Math.max(1, Date.now() - startedMs),
+        dispatches,
+        outcome: dispatches === 0 ? "error" : "fail",
+        why: dispatches === 0 ? "Lead orchestration did not start any run" : "Lead orchestration ended without a built commit",
+        invocations,
+      };
+    }
+
+    const buildRunId = Number(latestBuild.id);
+    let checksPassed = false;
+    try {
+      const gate = verificationEvidence(world, evidenceRoot, buildRunId);
+      if (gate.ok && gate.bytes !== null) {
+        const receipt = JSON.parse(gate.bytes) as { result?: { ran?: unknown; exitCode?: unknown } };
+        checksPassed = receipt.result?.ran === true && receipt.result.exitCode === 0;
+      }
+    } catch {
+      checksPassed = false;
+    }
+
+    const latestTaskId = world.externalIdFor(Number(latestBuild.task_ref));
+    const head = latestBuild.head_revision ?? latestBuild.base_revision ?? null;
+    const scopeDigest = latestBuild.scope_digest ?? (latestTaskId === null ? null : world.getScope(latestTaskId)?.digest ?? null);
+    const review = buildReviewOf(world, buildRunId);
+    const standing = candidateReviewStanding(world, buildRunId, head, scopeDigest);
+    const high = Math.max(review?.high.length ?? 0, standing.unresolvedBlockers.length);
+    const medium = (review?.followUps ?? []).filter(f => f.severity === "MEDIUM").length;
+    const low = (review?.followUps ?? []).filter(f => f.severity === "LOW").length;
+    const reviewFindings: CompareFindings = { high, medium, low, total: high + medium + low };
+
+    let outcome: CompareTrialResult["outcome"];
+    let why: string | null = null;
+    if (unaccounted) {
+      outcome = "error";
+      why = "a provider dispatch and the Lead world's records did not agree";
+    } else if (overLimit) {
+      outcome = "fail";
+      why = "Lead orchestration exceeded its dispatch limit";
+    } else if (!checksPassed) {
+      outcome = "fail";
+      why = "verification checks did not pass";
+    } else if (high > 0) {
+      outcome = "fail";
+      why = `${high} unresolved high review finding${high === 1 ? "" : "s"}`;
+    } else if (!standing.passed) {
+      outcome = "fail";
+      why = standing.final?.reason ?? review?.reason ?? `review standing ${standing.reviewState}`;
+    } else {
+      outcome = "pass";
+      why = null;
+    }
+
+    const modelsUsed = [...new Set(runs.map(r => r.model).filter((m): m is string => m !== null && m !== ""))];
+    return {
+      provider: meta.provider,
+      model: modelsUsed.length > 0 ? modelsUsed.join("+") : meta.defaultModel,
+      checksPassed,
+      reviewFindings,
+      cost,
+      wallMs: Math.max(1, Date.now() - startedMs),
+      dispatches,
+      outcome,
+      why,
+      invocations,
+    };
+  } finally {
+    world.close();
+  }
+}
+
+async function runLeadOrchestratedTrial(input: {
+  task: CompareTask;
+  n: number;
+  store?: Store;
+  gateDir: string;
+  clock: () => Date;
+  leadWorldDriver?: LeadWorldDriver;
+}): Promise<Omit<CompareTrialResult, "arm" | "taskId" | "n" | "outcome"> & {
+  outcome: CompareTrialResult["outcome"];
+  invocations: EvalDispatchRecord[];
+}> {
+  const started = Date.now();
+  const rawWorldDir = join(tmpdir(), `toolroll-compare-lead-${input.task.id}-${randomUUID().slice(0, 8)}`);
+  mkdirSync(rawWorldDir, { recursive: true, mode: 0o700 });
+  const worldDir = realpathSync(rawWorldDir);
+  try {
+    const seeded = seedLeadCompareWorld(input.store, input.task, worldDir, input.clock());
+    const ctx: LeadWorldContext = {
+      worldDir,
+      worldDb: seeded.worldDb,
+      evidenceRoot: seeded.evidenceRoot,
+      repo: seeded.repo,
+      pool: seeded.pool,
+      gateDir: input.gateDir,
+      workerName: seeded.workerName,
+      workerToken: seeded.workerToken,
+      task: input.task,
+      now: input.clock,
+    };
+    if (input.leadWorldDriver !== undefined) {
+      await input.leadWorldDriver(ctx);
+    } else {
+      await defaultLeadWorldDriver(ctx, seeded.workerTokenFile);
+    }
+    return collectLeadWorldTrial(seeded.worldDb, seeded.evidenceRoot, input.gateDir, input.task, input.n, started);
+  } finally {
+    rmSync(worldDir, { recursive: true, force: true });
+  }
+}
+
+/** Opt-in real runner: Lead arm runs Toolroll's real orchestration + review world; standalone arms run their CLI in an isolated repo under the eval dispatch gate. */
+const realCompareRunner: CompareArmRunner = async ({ arm, task, n, store, gateDir, billingByProvider, clock, leadWorldDriver }) => {
+  if (arm === "lead") {
+    const effectiveGate = gateDir ?? join(tmpdir(), `toolroll-cmp-lead-gate-${randomUUID().slice(0, 8)}`);
+    const ownedGate = gateDir === undefined;
+    if (ownedGate) {
+      mkdirSync(effectiveGate, { recursive: true, mode: 0o700 });
+      openEvalGate(effectiveGate, { v: 2, max: 10 });
+    }
+    try {
+      return await runLeadOrchestratedTrial({
+        task,
+        n,
+        ...(store === undefined ? {} : { store }),
+        gateDir: effectiveGate,
+        clock: clock ?? (() => new Date()),
+        ...(leadWorldDriver === undefined ? {} : { leadWorldDriver }),
+      });
+    } finally {
+      if (ownedGate) rmSync(effectiveGate, { recursive: true, force: true });
+    }
+  }
   const meta = COMPARE_ARM_META[arm];
   const started = Date.now();
   const work = join(tmpdir(), `toolroll-compare-${arm}-${task.id}-${randomUUID().slice(0, 8)}`);
@@ -384,12 +794,13 @@ const realCompareRunner: CompareArmRunner = async ({ arm, task, store, gateDir, 
       mkdirSync(dirname(full), { recursive: true });
       writeFileSync(full, content, { mode: 0o600 });
     }
-    execFileSync("git", ["init", "-q"], { cwd: work, env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" } });
-    execFileSync("git", ["add", "."], { cwd: work, env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" } });
-    execFileSync("git", ["commit", "-qm", "fixture"], {
+    execFileSync("git", [...HARDENED_EVAL_GIT_ARGS, "init", "-q"], { cwd: work, env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", ...HARDENED_EVAL_GIT_ENV } });
+    execFileSync("git", [...HARDENED_EVAL_GIT_ARGS, "add", "."], { cwd: work, env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", ...HARDENED_EVAL_GIT_ENV } });
+    execFileSync("git", [...HARDENED_EVAL_GIT_ARGS, "commit", "-qm", "fixture"], {
       cwd: work,
       env: {
         PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+        ...HARDENED_EVAL_GIT_ENV,
         GIT_AUTHOR_NAME: "eval",
         GIT_AUTHOR_EMAIL: "eval@example.com",
         GIT_COMMITTER_NAME: "eval",
@@ -398,7 +809,7 @@ const realCompareRunner: CompareArmRunner = async ({ arm, task, store, gateDir, 
     });
     const prompt = `Task: ${task.title}\nGoal: ${task.goal}\nRun ${task.verifyCmd} after editing.`;
     const binary = arm === "codex" ? "codex" : arm === "neon" ? "agy" : "claude";
-    const provider = arm === "lead" ? "claude" : meta.provider;
+    const provider = meta.provider;
     if (gateDir !== undefined) {
       const slot = takeEvalDispatch(`${provider}:compare`, { [EVAL_GATE_ENV]: gateDir });
       if (slot.active && !slot.ok) {
@@ -533,6 +944,7 @@ export async function runLeadCompareEval(options: {
   now?: () => Date;
   runner?: CompareArmRunner;
   real?: RealCompareAuth;
+  leadWorldDriver?: LeadWorldDriver;
 } = {}): Promise<LeadCompareReport> {
   const mode: CompareMode = options.mode ?? "scripted";
   const arms: CompareArm[] = options.arms && options.arms.length > 0 ? [...options.arms] : [...COMPARE_ARMS];
@@ -686,9 +1098,21 @@ export async function runLeadCompareEval(options: {
             mkdirSync(gateRoot, { recursive: true, mode: 0o700 });
             openEvalGate(gateRoot, { v: 2, max: arm === "lead" ? 10 : 1 });
             let trial: CompareTrialResult;
+            let trialInvocations: EvalDispatchRecord[] | undefined;
             try {
-              const res = await exec({ arm, task, n, mode, store: realAuth.store, gateDir: gateRoot, billingByProvider });
+              const res = await exec({
+                arm,
+                task,
+                n,
+                mode,
+                store: realAuth.store,
+                gateDir: gateRoot,
+                billingByProvider,
+                clock,
+                ...(options.leadWorldDriver === undefined ? {} : { leadWorldDriver: options.leadWorldDriver }),
+              });
               const outcome: CompareTrialResult["outcome"] = res.outcome ?? (res.checksPassed && res.reviewFindings.high === 0 ? "pass" : "fail");
+              trialInvocations = res.invocations;
               trial = {
                 arm,
                 taskId: task.id,
@@ -707,7 +1131,7 @@ export async function runLeadCompareEval(options: {
               rmSync(gateRoot, { recursive: true, force: true });
             }
 
-            const invocations = invocationsForTrial(arm, trial, billingByProvider);
+            const invocations = trialInvocations ?? invocationsForTrial(arm, trial, billingByProvider);
             recordEvalAttempt(realAuth.store, startedAttempt.attempt, {
               outcome: trial.outcome,
               why: trial.why,

@@ -10,15 +10,23 @@
  *  4. `/settings/lead` renders the simple Head-to-head evals section (empty state and populated 4-arm comparison).
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { fakePid } from "../test/fake-pid.js";
+import { stubReviewRemote } from "../test/review-remotes.js";
 import { LeadPageView } from "./browser/views/settings-pages-view.js";
 import type { LeadViewData } from "./browser/views/settings-types.js";
+import { buildReviewOf, buildReviewPass } from "./build-review.js";
+import type { Runner } from "./builder.js";
+import type { BuildFinding } from "./contracts/review-findings.js";
+import { maybeRequestAutoReview } from "./dispose.js";
+import { EVAL_GATE_ENV, takeEvalDispatch } from "./eval-gate.js";
 import { campaignSpending } from "./evals.js";
+import { storeEvidence } from "./evidence.js";
 import {
   COMPARE_ARMS,
   compareReportsPath,
@@ -28,11 +36,13 @@ import {
   runLeadCompareEval,
   saveCompareReport,
   type CompareArmRunner,
+  type LeadWorldDriver,
 } from "./lead-compare-eval.js";
 import { runOperate } from "./operate.js";
 import { addApprover } from "./scope.js";
 import { monthOf, spendItems } from "./spend.js";
-import { openStore, type Store } from "./store.js";
+import { openStore, recordRunBillingBasis, type Store } from "./store.js";
+import { sealVerificationReceipt } from "./verification-evidence.js";
 
 let dir: string;
 let db: string;
@@ -318,5 +328,190 @@ describe("rm-87: Lead head-to-head compare eval suite", () => {
     const month = monthOf(now());
     const recordedSpend = spendItems(store.raw(), month.from, month.to).filter(i => i.kind === "eval");
     expect(recordedSpend.reduce((s, i) => s + (i.microusd ?? 0), 0)).toBe(500_000);
+  });
+
+  test("F1: real Lead arm runs Toolroll orchestration + real review in an isolated world and reports true dispatches and findings", async () => {
+    // Configure distinct primary + final review models on the host store so Lead world inherits real multi-model routing.
+    store.setPhaseConfig("installation", "plan", "claude", "claude-sonnet-5-5", "alex", now());
+    store.setPhaseConfig("installation", "build", "claude", "claude-sonnet-5-5", "alex", now());
+    store.setPhaseConfig("installation", "review", "claude", "claude-opus-5-5", "alex", now());
+    store.setPhaseTierConfig("installation", "review", "strong", "codex", "gpt-5.4", "alex", now());
+
+    let latestPatch = "";
+    stubReviewRemote(() => latestPatch);
+
+    const makeReviewAgent = (replies: BuildFinding[][]): Runner => {
+      let idx = 0;
+      return async (file, args, options) => {
+        const prompt = options?.stdin ?? (args.includes("-p") ? args[args.indexOf("-p") + 1] ?? "" : "");
+        const invariants = [...new Set([...prompt.matchAll(/^\| ([^\s:]+:[^\s[]+) \[/gm)].map(m => m[1]!))]
+          .map(id => ({ id, status: "satisfied" as const, note: "Verified." }));
+        const findings = replies[Math.min(idx, replies.length - 1)] ?? [];
+        idx++;
+        options?.onSpawn?.(fakePid(idx + 20));
+        const payload = { version: 1, findings, ...(invariants.length === 0 ? {} : { invariants }) };
+        if (file === "codex" || args.includes("exec")) {
+          return { code: 0, stdout: `${JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify(payload) } })}\n`, stderr: "", timedOut: false, notFound: false };
+        }
+        return { code: 0, stdout: JSON.stringify({ structured_output: payload, session_id: `lead-eval-rev-${idx}`, total_cost_usd: 0.05 }), stderr: "", timedOut: false, notFound: false };
+      };
+    };
+
+    const driveLeadWorld = (reviewReplies: BuildFinding[][]): LeadWorldDriver => async (ctx) => {
+      const world = openStore(ctx.worldDb);
+      const prevGate = process.env[EVAL_GATE_ENV];
+      process.env[EVAL_GATE_ENV] = ctx.gateDir;
+      try {
+        const gitRaw = (...args: string[]) => execFileSync("git", args, {
+          cwd: ctx.repo,
+          encoding: "utf8",
+          env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+        });
+        const git = (...args: string[]) => gitRaw(...args).trim();
+        const revAgent = makeReviewAgent(reviewReplies);
+        const initialBase = git("rev-parse", "HEAD");
+        const simulatedBuild = (taskId: string, step: number): number => {
+          const ref = world.lookupRef(taskId)!;
+          writeFileSync(join(ctx.repo, "index.mjs"), `export function paginate(items, limit) { return { items: items.slice(0, limit), next: items.length > limit ? String(limit) : null }; } // r${step}\n`);
+          git("add", "index.mjs");
+          git("commit", "-qm", `round ${step}`);
+          const head = git("rev-parse", "HEAD");
+          const realPatch = gitRaw("diff", initialBase, head);
+          latestPatch = realPatch;
+          const authority = world.routeAuthorityFor(ref.id, "builder");
+          if (!authority?.ok) throw new Error("world builder route");
+          const runId = world.startRun({
+            taskRef: ref.id,
+            leaseId: `lease-${taskId}-${step}`,
+            runner: ctx.workerName,
+            branch: `so/${taskId}`,
+            worktree: ctx.repo,
+            route: authority.stamp,
+            now: now(),
+          });
+          takeEvalDispatch(`run:${runId}`, { [EVAL_GATE_ENV]: ctx.gateDir }, now());
+          world.stampProviderStart(runId, now());
+          recordRunBillingBasis(world, runId, "evidence");
+          world.recordUsage(runId, { tokensIn: 1000, tokensOut: 400, costUsd: 0.12 });
+          world.settleRunSpend(runId, now());
+          world.stampRun(runId, { scopeDigest: world.getScope(taskId)!.digest, baseRevision: initialBase });
+          storeEvidence(world, ctx.evidenceRoot, runId, "terminal-diff", "terminal-diff.patch", Buffer.from(realPatch), "git diff", now(), { captureStatus: "ok" });
+          storeEvidence(world, ctx.evidenceRoot, runId, "check-log", "check.txt", Buffer.from("ok"), ctx.task.verifyCmd, now(), { captureStatus: "ok" });
+          world.recordOutcomeFacts(runId, { headRevision: head, handoff: `Built round ${step}.` });
+          world.finishRun(runId, { outcome: "built", committed: true, now: now() });
+          world.setTaskState(taskId, "done", now());
+          sealVerificationReceipt(world, ctx.evidenceRoot, runId, head, world.liveVerifyCommand(ctx.repo)!, { configured: true, ran: true, exitCode: 0 }, now());
+          maybeRequestAutoReview(world, ctx.repo, runId, true, false, now(), ctx.evidenceRoot);
+          return runId;
+        };
+
+        // Round 1 build + real Toolroll buildReviewPass
+        const run1 = simulatedBuild("work", 1);
+        const r1 = await buildReviewPass(world, {
+          runner: ctx.workerName,
+          token: ctx.workerToken,
+          repos: [ctx.repo],
+          root: ctx.evidenceRoot,
+          clock: now,
+          agent: revAgent,
+        });
+        if (reviewReplies.length > 1) expect(r1[0]).toEqual({ run: run1, outcome: "sent-back", detail: expect.any(String) });
+        const rev1 = buildReviewOf(world, run1)?.sentBackAs ?? null;
+        if (rev1 !== null) {
+          // Round 2 revision build + primary incremental review + independent final review!
+          const run2 = simulatedBuild(rev1, 2);
+          // Close the round-1 finding as verified/waived or let review settle clean on functional finding.
+          await buildReviewPass(world, {
+            runner: ctx.workerName,
+            token: ctx.workerToken,
+            repos: [ctx.repo],
+            root: ctx.evidenceRoot,
+            clock: now,
+            agent: revAgent,
+          });
+          if (world.openReviewRequests().length > 0) {
+            await buildReviewPass(world, {
+              runner: ctx.workerName,
+              token: ctx.workerToken,
+              repos: [ctx.repo],
+              root: ctx.evidenceRoot,
+              clock: now,
+              agent: revAgent,
+            });
+          }
+          void run2;
+        }
+      } finally {
+        if (prevGate === undefined) delete process.env[EVAL_GATE_ENV];
+        else process.env[EVAL_GATE_ENV] = prevGate;
+        world.close();
+      }
+    };
+
+    try {
+      // Scenario 1: Round 1 HIGH -> sent back -> Round 2 clean primary + final review with 1 MEDIUM + 1 LOW!
+      // Total true dispatches = 5 (2 builds + 2 primary reviews + 1 final review), NOT hardcoded 3!
+      // Total true findings = 0H / 1M / 1L (total 2), NOT hardcoded 0!
+      const report1 = await runLeadCompareEval({
+        mode: "real",
+        arms: ["lead"],
+        cases: ["paginate-cursor"],
+        now,
+        real: {
+          store,
+          as: "alex",
+          token,
+          paidApproved: true,
+          version: "0.9.166",
+          buildDigest: "b".repeat(64),
+          billingOf: () => "subscription",
+        },
+        leadWorldDriver: driveLeadWorld([
+          [{ severity: "HIGH", file: "index.mjs", line: 1, scenario: "Duplicate timestamps skip rows.", invariantClass: "functional" }],
+          [
+            { severity: "MEDIUM", file: "index.mjs", line: 1, scenario: "Cursor should reject negative limit." },
+            { severity: "LOW", file: "index.mjs", line: 1, scenario: "Document cursor format." },
+          ],
+          [
+            { severity: "MEDIUM", file: "index.mjs", line: 1, scenario: "Cursor should reject negative limit." },
+            { severity: "LOW", file: "index.mjs", line: 1, scenario: "Document cursor format." },
+          ],
+        ]),
+      });
+
+      const trial1 = report1.trials[0]!;
+      expect(trial1.arm).toBe("lead");
+      expect(trial1.checksPassed).toBe(true);
+      expect(trial1.dispatches).toBe(5);
+      // Round 1's HIGH stays tracked as 1 unresolved blocker alongside Round 2's 1 MEDIUM + 1 LOW (real review findings, never hardcoded 0!).
+      expect(trial1.reviewFindings).toEqual({ high: 1, medium: 1, low: 1, total: 3 });
+      expect(trial1.outcome).toBe("fail");
+
+      // Scenario 2: Single build + single review with 1 MEDIUM (no send-back, no final pass trigger) -> true dispatches = 2, findings = 0H/1M/0L!
+      const report2 = await runLeadCompareEval({
+        mode: "real",
+        arms: ["lead"],
+        cases: ["paginate-cursor"],
+        now,
+        real: {
+          store,
+          as: "alex",
+          token,
+          paidApproved: true,
+          version: "0.9.166",
+          buildDigest: "b".repeat(64),
+          billingOf: () => "subscription",
+        },
+        leadWorldDriver: driveLeadWorld([
+          [{ severity: "MEDIUM", file: "index.mjs", line: 1, scenario: "Handle empty array explicitly." }],
+        ]),
+      });
+      const trial2 = report2.trials[0]!;
+      expect(trial2.dispatches).toBe(2);
+      expect(trial2.reviewFindings).toEqual({ high: 0, medium: 1, low: 0, total: 1 });
+      expect(trial2.outcome).toBe("pass");
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });
