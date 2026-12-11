@@ -1315,4 +1315,39 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
     expect(rep4[0]).toMatchObject({ outcome: "reviewed" });
     expect(calls).toBe(3);
   });
+
+  test("enforces the exact 512 KiB HTTP request body limit", async () => {
+    const checkout = scratch("so-s3-body-limit-");
+    const broker = await startReviewBroker({ checkout, head: "a".repeat(40) });
+    try {
+      const postRaw = async (body: string): Promise<{ status: number | null }> => {
+        try {
+          const res = await fetch(broker.url, {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${broker.token}`,
+              "content-type": "application/json",
+            },
+            body,
+          });
+          await res.text();
+          return { status: res.status };
+        } catch {
+          // Overflow destroys the request socket immediately, so clients may observe either 413 or a closed connection.
+          return { status: null };
+        }
+      };
+      const base = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping", params: {} });
+      const atLimit = base + " ".repeat(512 * 1024 - Buffer.byteLength(base));
+      expect(Buffer.byteLength(atLimit)).toBe(512 * 1024);
+      expect((await postRaw(atLimit)).status).toBe(200);
+
+      const overLimit = `${atLimit} `;
+      expect(Buffer.byteLength(overLimit)).toBe(512 * 1024 + 1);
+      const rejected = await postRaw(overLimit);
+      expect(rejected.status === null || rejected.status === 413).toBe(true);
+    } finally {
+      broker.close();
+    }
+  });
 });

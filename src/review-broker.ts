@@ -29,6 +29,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fence } from "./brief-fence.js";
+import { readBoundedHttpBody } from "./broker-body.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import type { ToolSpec } from "./contracts/integration-metadata.js";
 import { toolLauncherPath, type ToolLaunchArgs } from "./project-tools.js";
@@ -407,20 +408,6 @@ function builtInReadTools(realRoot: string, fullPatch?: string): ReviewBrokerToo
 const rpcError = (id: unknown, message: string, code = -32000) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
 const isRequest = (m: RpcMessage) => typeof m.method === "string" && m.id !== undefined && m.id !== null;
 
-function readBody(request: IncomingMessage): Promise<string | null> {
-  return new Promise(resolve => {
-    let size = 0;
-    const chunks: Buffer[] = [];
-    request.on("data", (chunk: Buffer) => {
-      size += chunk.length;
-      if (size > BODY_LIMIT) { resolve(null); request.destroy(); return; }
-      chunks.push(chunk);
-    });
-    request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    request.on("error", () => resolve(null));
-  });
-}
-
 /** Start a dedicated, revocable, read-only review MCP broker bound to one canonical checkout + head. */
 export async function startReviewBroker(options: ReviewBrokerOptions): Promise<ReviewBroker> {
   const realRoot = realpathSync(options.checkout);
@@ -517,7 +504,7 @@ export async function startReviewBroker(options: ReviewBrokerOptions): Promise<R
         response.end("");
         return;
       }
-      const body = await readBody(request);
+      const body = await readBoundedHttpBody(request, BODY_LIMIT);
       if (body === null) {
         sendJson(response, 413, rpcError(null, "Request body too large."));
         return;
