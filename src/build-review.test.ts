@@ -51,7 +51,7 @@ const now = () => new Date();
 /** Extract required derived invariant IDs quoted in a review brief so mock reviewers answer them faithfully. */
 function invariantsFromBrief(args: readonly string[], stdin?: string): { id: string; status: "satisfied"; note: string }[] {
   const prompt = stdin ?? (args.includes("-p") ? args[args.indexOf("-p") + 1] ?? "" : "");
-  const ids = [...new Set([...prompt.matchAll(/^\| ([^\s:]+:[^\s\[]+) \[/gm)].map(m => m[1]!))];
+  const ids = [...new Set([...prompt.matchAll(/^\| ([^\s:]+:[^\s[]+) \[/gm)].map(m => m[1]!))];
   return ids.map(id => ({ id, status: "satisfied" as const, note: "Verified." }));
 }
 

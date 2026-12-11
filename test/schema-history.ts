@@ -15,6 +15,7 @@ import { V210_REVIEW_INDEXES, V212_ALL_ADDED_DDL, V212_FINDING_COLUMNS, V212_PAS
 import { V213_ALL_ADDED_DDL } from "../src/roadmap-schema.js";
 import { V214_LOW_DISK_COLUMN, V214_WIDENED } from "../src/storage-policy-schema.js";
 import { V215_WIDENED } from "../src/update-passkey-schema.js";
+import { V218_ALL_ADDED_DDL } from "../src/review-check-schema.js";
 import { BASELINE_SCHEMA } from "../src/store-baseline.js";
 import { V203_CRASH_RECOVERIES_COLUMN } from "../src/run-host-schema.js";
 import { V195_WIDENED } from "../src/acp-providers-schema.js";
@@ -43,8 +44,15 @@ function withoutAdded(schema: string, added: string): string {
   return schema.replace(statement, "");
 }
 
+/** The v215 baseline, before v218 added project_review_check (v216 and v217 belong to another branch). */
+export const v215Schema = (): string => {
+  let out = BASELINE_SCHEMA;
+  for (const added of V218_ALL_ADDED_DDL) out = withoutAdded(out, added);
+  return out;
+};
+
 /** The v214 baseline, before v215 widened passkey_challenges.kind to include 'update'. */
-export const v214Schema = (): string => narrowSchema(BASELINE_SCHEMA, V215_WIDENED);
+export const v214Schema = (): string => narrowSchema(v215Schema(), V215_WIDENED);
 
 /** The v213 baseline, before v214 widened checkout_cleanup_setting.idle and added low_disk_gb. */
 export const v213Schema = (): string => {

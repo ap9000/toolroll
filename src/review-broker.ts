@@ -44,12 +44,12 @@ const MAX_SEARCH_FILE_BYTES = 512 * 1024;
 const MAX_SEARCH_OUTPUT_BYTES = 24 * 1024;
 const MAX_SEARCH_FILES_SCANNED = 2_000;
 
-export const REVIEW_BROKER_SERVER_NAME = "toolroll-review";
+const REVIEW_BROKER_SERVER_NAME = "toolroll-review";
 const REVIEW_BROKER_TOKEN_ENV = "TOOLROLL_TOOL_TOKEN";
 
 type RpcMessage = { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown };
 type ToolContent = { type: "text"; text: string };
-export type ReviewBrokerToolResult = { content: ToolContent[]; isError?: boolean };
+type ReviewBrokerToolResult = { content: ToolContent[]; isError?: boolean };
 export type ReviewBrokerToolDef = {
   name: string;
   description: string;
@@ -110,7 +110,7 @@ function insideRoot(child: string, root: string): boolean {
  * when every component is real and stays strictly inside `realRoot` (or equals `realRoot`
  * when `rel === "."`).
  */
-export function resolveConfinedPath(
+function resolveConfinedPath(
   realRoot: string,
   rel: string,
   expect: "file" | "dir",

@@ -50,6 +50,7 @@ import { requestResultChanges } from "./result-actions.js";
 import { fileTaskProposal } from "./proposal.js";
 import { revisionSourceOf } from "./result-review.js";
 import { prepareReviewBrokerArgs, startReviewBroker, type ReviewBroker, type ReviewBrokerToolDef } from "./review-broker.js";
+import { createRunReviewCheckTool, listReviewChecks } from "./review-checks.js";
 import { diffPathsOf, parseBuildFindings, REVIEW_PATCH_NAME } from "./reviewer.js";
 import { FINDINGS_MAX, FINDINGS_VERSION, type BuildFinding, type BuildFindings, type InvariantClass, type ReviewFindingResolution, type ReviewInvariantJudgement } from "./contracts/review-findings.js";
 import { heartbeat as runnerHeartbeat } from "./runner.js";
@@ -907,6 +908,7 @@ type ReviewBriefContext = {
   priorOpenFindings?: readonly Finding[];
   priorClosedCount?: number;
   hasReviewBroker?: boolean;
+  reviewCheckIds?: readonly string[];
 };
 
 function reviewBrief(
@@ -969,7 +971,11 @@ function reviewBrief(
     ...invariants.map(inv => quote(`${inv.id} [${inv.invariantClass}]: ${inv.statement}`, 400)),
   ];
   const brokerNote = context.hasReviewBroker === true
-    ? ["You have read-only repository inspection tools via the review broker (read_repo_file, list_repo_files, search_repo). You cannot modify files or run arbitrary shell commands."]
+    ? [
+        context.reviewCheckIds && context.reviewCheckIds.length > 0
+          ? `You have read-only repository tools via the review broker (read_repo_file, list_repo_files, search_repo) and approved offline review checks via run_review_check (configured commandIds: ${context.reviewCheckIds.join(", ")}). You cannot modify files or run arbitrary shell commands.`
+          : "You have read-only repository inspection tools via the review broker (read_repo_file, list_repo_files, search_repo). You cannot modify files or run arbitrary shell commands.",
+      ]
     : [];
   return [
     ...(standingDirections.trim() === "" ? [] : [standingDirections.trim(), ""]),
@@ -1397,13 +1403,27 @@ async function runReviewer(store: Store, options: {
         }
         ignoredBefore = snap;
       }
-      const extraTools = options.extraBrokerTools?.({
-        checkout: dedicatedCheckout,
-        head: sourceHead,
+      const reviewCheckTool = createRunReviewCheckTool({
+        store,
         repo,
+        checkout: dedicatedCheckout,
+        poolRoot: dedicatedPoolRoot!,
+        head: sourceHead,
         reviewerRunId: options.reviewerRunId,
         sourceRunId: options.sourceRunId,
-      }) ?? [];
+        clock: options.clock,
+        evidenceRoot: options.root,
+      });
+      const extraTools = [
+        reviewCheckTool,
+        ...(options.extraBrokerTools?.({
+          checkout: dedicatedCheckout,
+          head: sourceHead,
+          repo,
+          reviewerRunId: options.reviewerRunId,
+          sourceRunId: options.sourceRunId,
+        }) ?? []),
+      ];
       broker = await startReviewBroker({ checkout: dedicatedCheckout, head: sourceHead, extraTools });
       brokerTools = prepareReviewBrokerArgs(broker, options.provider as ProviderId);
     }
@@ -1487,6 +1507,7 @@ async function runReviewer(store: Store, options: {
       priorOpenFindings,
       priorClosedCount,
       hasReviewBroker: broker !== null,
+      reviewCheckIds: repo === undefined ? [] : listReviewChecks(store, repo).map(one => one.commandId),
     };
 
     const escapedDiff = escapeDiffFences(own.patch);

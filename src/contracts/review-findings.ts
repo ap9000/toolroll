@@ -33,8 +33,7 @@ const buildFindingSchema = z.object({
 
 export type BuildFinding = z.infer<typeof buildFindingSchema>;
 
-export const INVARIANT_STATUSES = ["satisfied", "violated", "cannot-tell"] as const;
-export type InvariantStatus = (typeof INVARIANT_STATUSES)[number];
+const INVARIANT_STATUSES = ["satisfied", "violated", "cannot-tell"] as const;
 
 const reviewInvariantSchema = z.object({
   id: limited("id", "reviewPath", { shorten: false }).min(1).describe(`id: derived invariant identifier, at most ${TEXT_LIMITS.reviewPath} characters.`),
@@ -45,8 +44,7 @@ const reviewInvariantSchema = z.object({
 
 export type ReviewInvariantJudgement = z.infer<typeof reviewInvariantSchema>;
 
-export const RESOLUTION_PROPOSALS = ["propose-close", "keep-open"] as const;
-export type ResolutionProposal = (typeof RESOLUTION_PROPOSALS)[number];
+const RESOLUTION_PROPOSALS = ["propose-close", "keep-open"] as const;
 
 const findingResolutionSchema = z.object({
   findingId: z.number().int().min(1),

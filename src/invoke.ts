@@ -18,7 +18,7 @@
  */
 
 import { takeEvalDispatch } from "./eval-gate.js";
-import { leadTokenEnvNames, withoutLeadTokenEnv } from "./names.js";
+import { leadTokenEnvNames, TELEGRAM_TOKEN_ENVS, withoutLeadTokenEnv } from "./names.js";
 import { launchSettingsGrants, removeLaunchSettings, settingsNeedFile, writeLaunchSettings } from "./launch-settings.js";
 import { adapterFor, auditOf, claudePluginEnv, claudeSettingsCarryFence, claudeSettingsJson, isolationUnsupported, resolvedEffort, ALL_CREDENTIAL_ENV, type AgentSpec, type Invocation, type ProviderRunner, type AgentEnding } from "./provider.js";
 import { readProviderKey, readAuthModeStrict, PROVIDER_KEY_ENV, OWN_KEY_ENV, type AuthMode } from "./keys.js";
@@ -2221,6 +2221,149 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
       } finally {
         await signIns?.close();
       }
+    } finally {
+      rmSync(own, { recursive: true, force: true });
+    }
+  };
+}
+
+const REVIEW_CHECK_DEFAULT_ENV_ALLOWLIST: readonly string[] = [
+  "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "USER", "LOGNAME", "SHELL",
+  "LANG", "LC_ALL", "TERM", "TZ", "CI", "NODE_ENV", "NO_COLOR", "FORCE_COLOR",
+];
+
+export type ReviewCheckRunnerOptions = {
+  store: Store;
+  repo: string;
+  checkout: string;
+  poolRoot: string;
+  evidenceRoot?: string | null;
+  setupPolicy?: "none" | "readonly-deps";
+  available?: () => boolean;
+};
+
+/**
+ * Non-overridable OS-fenced runner for approved review checks (`run_review_check`, plan-v2 §2.3 Slice 4).
+ *
+ * Always invokes `runCommand` directly (never accepts an injected `inner` runner, never uses `checkoutRunner`):
+ * - refuses unconditionally if OS confinement is unavailable (ignores `unfencedAgentsAllowed` and `unsandboxed`),
+ * - binds `checkout` to `repo` inside `poolRoot` via `trustedWorktreeBinding`,
+ * - holds checkout, `.git`, primary repo, and linked deps strictly read-only (`FenceKind = "review"`),
+ * - grants writes ONLY to a private temp dir (`TMPDIR`) and isolated `TOOLROLL_DB` dir,
+ * - strictly offline (`proxyPort: 0, brokerPorts: [], loopback: "proxy-only"`, no external or loopback access),
+ * - zero credentials (no `sign-ins`, no `fastGh`, no keychain, strips `ALL_CREDENTIAL_ENV`, Telegram & lead tokens).
+ */
+export function fencedReviewCheckRunner(config: ReviewCheckRunnerOptions): Runner {
+  const { store, repo, checkout, poolRoot, evidenceRoot = null, setupPolicy = "none" } = config;
+  const available = config.available ?? (() => macosFenceAvailable() || linuxFenceAvailable());
+  return async (file, args, options) => {
+    if (!available()) {
+      return {
+        code: 1,
+        stdout: "",
+        stderr: `${noConfinementWords("review checks", "they didn't run")} (OS fence unavailable).\n`,
+        timedOut: false,
+        notFound: false,
+      };
+    }
+    const databaseFile = store.databaseFile();
+    const own = realpathSync(mkdtempSync(join(checkLaunchRoot(), "so-revchk-")));
+    try {
+      const temp = join(own, "tmp");
+      const dbDir = join(own, "db");
+      mkdirSync(temp, { mode: 0o700 });
+      mkdirSync(dbDir, { mode: 0o700 });
+      const isolatedDbFile = join(dbDir, "orders.db");
+      const poolRoots = [
+        poolRoot,
+        ...(databaseFile === null ? [] : [join(dirname(databaseFile), "worktrees"), join(dirname(databaseFile), "review-worktrees")]),
+        ...store.listWorktrees().map(record => poolRootOf(record.path, record.repo)),
+      ];
+      let binding: WorktreeBinding;
+      try {
+        binding = trustedWorktreeBinding(repo, checkout, poolRoots);
+      } catch (error) {
+        return {
+          code: 1,
+          stdout: "",
+          stderr: `${error instanceof Error ? error.message : "The review check checkout couldn't be bound to its project, so nothing ran."}\n`,
+          timedOut: false,
+          notFound: false,
+        };
+      }
+      let storage: ProtectedStorage;
+      try {
+        storage = await prepareProtectedStorage(homedir(), process.env, process.platform, undefined, undefined, {
+          sandboxEnforced: true,
+          ...(databaseFile === null ? {} : { databaseFile }),
+          store,
+        });
+      } catch (error) {
+        return {
+          code: 1,
+          stdout: "",
+          stderr: `${storageRefusalOf(error)?.message ?? "The review check's fence could not be prepared, so nothing ran."}\n`,
+          timedOut: false,
+          notFound: false,
+        };
+      }
+      const homeDir = homedir();
+      const boundary = taskBoundary({ worktree: checkout, provider: "command", binding, policy: 1, storage });
+      const folders = runFolders(own);
+      const allowed = writeAllowlist({
+        provider: "command",
+        home: homeDir,
+        worktree: checkout,
+        binding,
+        launchFolder: own,
+        cache: null,
+        readOnlyWorkspace: true,
+      });
+      const launch = fenceFor("review", {
+        databaseFile,
+        worktree: checkout,
+        boundary,
+        binding,
+        runFolders: folders,
+        poolRoots,
+        storage,
+        evidenceRoot,
+        extra: allowed.deny,
+        linked: setupPolicy === "readonly-deps" ? linkedFor(store, checkout) : null,
+        writes: { writes: allowed.writes, readOnly: allowed.readOnly },
+        readDeny: store.projectSandbox(repo).readDeny.map(one => readDenyPath(one, homeDir)),
+        policy: 1,
+        provider: "command",
+      });
+      // Strictly offline: zero external egress and zero loopback access to the review broker or console.
+      const grants: FenceGrants = {
+        ...launch.fenceGrants,
+        network: { mode: "allowlist", proxyPort: 0, brokerPorts: [], loopback: "proxy-only", socketRoots: [temp] },
+      };
+      const omitEnv = [
+        ...(options?.omitEnv ?? []),
+        ...ALL_CREDENTIAL_ENV,
+        ...TELEGRAM_TOKEN_ENVS,
+        ...leadTokenEnvNames(process.env),
+      ];
+      const envAllowlist = options?.envAllowlist ?? REVIEW_CHECK_DEFAULT_ENV_ALLOWLIST;
+      return await runCommand(file, args, {
+        ...options,
+        cwd: checkout,
+        fence: launch.fence,
+        fenceGrants: grants,
+        confinement: "required",
+        processGroup: true,
+        envAllowlist,
+        omitEnv,
+        env: withoutLeadTokenEnv({
+          ...options?.env,
+          TMPDIR: temp,
+          TMP: temp,
+          TEMP: temp,
+          TOOLROLL_DB: isolatedDbFile,
+        }),
+      });
     } finally {
       rmSync(own, { recursive: true, force: true });
     }

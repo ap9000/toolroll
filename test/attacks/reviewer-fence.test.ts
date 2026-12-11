@@ -11,7 +11,7 @@
  *   4. The review broker refuses symlink escapes, symlinked parent directories, `.git` paths,
  *      and traversal outside the canonical checkout.
  */
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import {

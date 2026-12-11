@@ -301,6 +301,7 @@ import {
   describePublicationGrant, observeChecks, publishPass, type PublishExec, sweepMerges,
 } from "./publish.js";
 import { checkPublishing, publishingOf, savePublishing, followPullRequests, newestPullRequestOf } from "./pull-request-flow.js";
+import { approveReviewCheck, listReviewChecks, revokeReviewCheck } from "./review-checks.js";
 import { starterOf, startersFor, switchOnStarter } from "./flow-starters.js";
 
 type CapabilityKind = Capability["kind"];
@@ -6277,18 +6278,65 @@ async function verifyCommand(
     ]);
   }
 
-  if (action !== "set" && action !== "clear") return fail(write, json, "verify", "usage", "`toolroll verify [show|level quick|full|off|set --command <cmd>|--quick <cmd> [--timeout-seconds <n>] [--self-heal --setup-digest <shown>] --yes|clear [--level quick]] --repo <path> --as <you> --token <t>`", EXIT.usage);
+  // Approved per-project read-only review checks (Slice 4, `project_review_check`).
+  // `list` needs no approver credential; `set` and `revoke` share `verifyCommand`'s approver gate below.
+  const reviewCheckSub = action === "review-check" ? (positional[1] ?? "list") : null;
+  if (action === "review-check" && reviewCheckSub === "list") {
+    if (repo === undefined) return fail(write, json, "verify review-check list", "usage", "which repo? --repo <path>", EXIT.usage);
+    const checks = listReviewChecks(store, repo);
+    return succeed(write, json, "verify review-check list", { repo, checks }, () =>
+      checks.length === 0
+        ? [`No approved review checks for ${repo}.`]
+        : checks.map(one => one.kind === "shell"
+          ? `${one.commandId} (shell, ${Math.round(one.timeoutMs / 1000)}s, ${one.setupPolicy}): ${one.command} · digest ${one.digest.slice(0, 12)}`
+          : `${one.commandId} (files, ${Math.round(one.timeoutMs / 1000)}s, ${one.setupPolicy}): ${[one.binary, ...one.baseArgs].join(" ")} [${one.targetGlobs.join(", ")}, max ${one.maxFiles}] · digest ${one.digest.slice(0, 12)}`),
+    );
+  }
+  if (action === "review-check" && reviewCheckSub !== "set" && reviewCheckSub !== "revoke") {
+    return fail(write, json, "verify review-check", "usage", "`toolroll verify review-check [list|set --id <id> (--command <cmd> | --kind files --binary <bin> [--base-args <a,b>] --target-globs <g1,g2> [--max-files <n>]) [--setup-policy none|readonly-deps] [--timeout-seconds <n>]|revoke --id <id>] --repo <path> --as <you> --token <t>`", EXIT.usage);
+  }
+
+  if (action !== "set" && action !== "clear" && action !== "review-check") return fail(write, json, "verify", "usage", "`toolroll verify [show|level quick|full|off|set --command <cmd>|--quick <cmd> [--timeout-seconds <n>] [--self-heal --setup-digest <shown>] --yes|clear [--level quick]|review-check list|set|revoke] --repo <path> --as <you> --token <t>`", EXIT.usage);
   // The quick command is its own approved grant beside the full one.
   const quickValue = text(flags, "quick");
   const quickClear = action === "clear" && text(flags, "level") === "quick";
   const grantKey = repo === undefined ? undefined : quickValue !== undefined || quickClear ? quickVerifyKey(repo) : repo;
   if (repo === undefined) return fail(write, json, `verify ${action}`, "usage", "which repo? --repo <path>", EXIT.usage);
   // A password-free install has no password to give: say so as the browser does, before any prompt.
-  if (passwordFreeInstall(store, flags, context.principal !== undefined)) return fail(write, json, `verify ${action}`, "local-owner", `${action === "set" ? "Setting" : "Clearing"} a check needs a password. Run \`toolroll password set\` first.`, EXIT.refused);
+  if (passwordFreeInstall(store, flags, context.principal !== undefined)) return fail(write, json, `verify ${action}`, "local-owner", `${action === "set" ? "Setting" : action === "review-check" ? "Changing" : "Clearing"} a check needs a password. Run \`toolroll password set\` first.`, EXIT.refused);
 
   const acting = await askCredentials(flags, context);
   const verified = acting === null ? null : authenticateApprover(store, acting.name, acting.token);
   if (acting === null || !verified?.ok) return refuseApprover(context, `verify ${action}`, verified, "an approved verification command runs unattended after every future build — changing it takes `--as <you> --token <t>`", repo);
+
+  if (action === "review-check") {
+    const commandId = text(flags, "id") ?? "";
+    if (reviewCheckSub === "revoke") {
+      const revoked = revokeReviewCheck(store, repo, commandId, acting.name, clock());
+      return succeed(write, json, "verify review-check revoke", { repo, commandId, revoked }, () => [
+        revoked ? `Revoked review check "${commandId}" for ${repo}.` : `No active review check "${commandId}" for ${repo}.`,
+      ]);
+    }
+    const kind = text(flags, "kind") === "files" || text(flags, "binary") !== undefined ? "files" : "shell";
+    const timeoutSeconds = Number(text(flags, "timeout-seconds") ?? "90");
+    const setupPolicy = text(flags, "setup-policy") === "readonly-deps" ? "readonly-deps" : "none";
+    const baseArgs = (text(flags, "base-args") ?? "").split(",").map(s => s.trim()).filter(Boolean);
+    const targetGlobs = (text(flags, "target-globs") ?? "").split(",").map(s => s.trim()).filter(Boolean);
+    const maxFiles = Number(text(flags, "max-files") ?? "10");
+    const saved = approveReviewCheck(store, {
+      repo,
+      commandId,
+      kind,
+      ...(kind === "shell" ? { command: text(flags, "command") ?? "" } : { binary: text(flags, "binary") ?? "", baseArgs, targetGlobs, maxFiles }),
+      setupPolicy,
+      timeoutMs: Math.round(timeoutSeconds) * 1000,
+      approvedBy: acting.name,
+    }, clock());
+    if (!saved.ok) return fail(write, json, "verify review-check set", "invalid", saved.problem, EXIT.usage);
+    return succeed(write, json, "verify review-check set", { repo, check: saved.check }, () => [
+      `Approved review check "${saved.check.commandId}" (${saved.check.kind}) for ${repo} · digest ${saved.check.digest.slice(0, 12)}.`,
+    ]);
+  }
 
   if (action === "clear") {
     // Clearing only narrows: the old literal-named command goes with this project's.

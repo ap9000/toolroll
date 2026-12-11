@@ -116,7 +116,7 @@ function setupWorld(reviewProvider: "codex" | "claude" = "codex") {
 const cleanReviewer = (): Runner => async (_file, args, options) => {
   options?.onSpawn?.(fakePid(1));
   const prompt = options?.stdin ?? (args.includes("-p") ? args[args.indexOf("-p") + 1] ?? "" : "");
-  const invariants = [...new Set([...prompt.matchAll(/^\| ([^\s:]+:[^\s\[]+) \[/gm)].map(m => m[1]!))]
+  const invariants = [...new Set([...prompt.matchAll(/^\| ([^\s:]+:[^\s[]+) \[/gm)].map(m => m[1]!))]
     .map(id => ({ id, status: "satisfied" as const, note: "Verified." }));
   return {
     code: 0,

@@ -448,8 +448,8 @@ export function srtMacosCommand(file: string, args: readonly string[], terms: Sr
     binShell: "/bin/bash",
     needsNetworkRestriction: network.kind === "proxy",
     ...(network.kind === "proxy" ? {
-      httpProxyPort: network.httpPort,
-      ...(network.socksPort === undefined ? {} : { socksProxyPort: network.socksPort }),
+      ...(network.httpPort > 0 ? { httpProxyPort: network.httpPort } : {}),
+      ...(network.socksPort !== undefined && network.socksPort > 0 ? { socksProxyPort: network.socksPort } : {}),
       ...(network.token === undefined ? {} : { proxyAuthToken: network.token }),
       allowLocalBinding: network.localServices,
       ...(network.unixSockets.length === 0 ? {} : { allowUnixSockets: network.unixSockets }),
