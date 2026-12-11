@@ -172,6 +172,48 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     expect(html).not.toContain("<script>alert");
   });
 
+  test("fleet chat handles stop_reason max_tokens and refusal explicitly without showing partial text or latching", async () => {
+    fetcherResult = async () =>
+      new Response(
+        JSON.stringify({
+          type: "message",
+          content: [{ type: "text", text: envelope("truncated reply that looks valid") }],
+          stop_reason: "max_tokens",
+          usage: { input_tokens: 200, output_tokens: 1_000 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    await boot();
+    const cookie = await login();
+    const csrf = await csrfFrom(cookie);
+    await w.post("/chat", cookie, { csrf, message: "give a long report", token: approverToken });
+    await settle();
+    const cutTurn = store.recentChatTurns("alex", 1)[0];
+    expect(cutTurn).toMatchObject({ state: "failed", failureReason: "over-cap", unknownSpend: false });
+    let html = await (await fetch(url("/chat"), { headers: { cookie } })).text();
+    expect(html).toMatch(/cut off/i);
+    expect(html).not.toContain("truncated reply that looks valid");
+
+    fetcherResult = async () =>
+      new Response(
+        JSON.stringify({
+          type: "message",
+          content: [{ type: "text", text: envelope("refused partial text") }],
+          stop_reason: "refusal",
+          usage: { input_tokens: 120, output_tokens: 20 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    const csrf2 = await csrfFrom(cookie);
+    await w.post("/chat", cookie, { csrf: csrf2, message: "declined ask", token: approverToken });
+    await settle();
+    const refTurn = store.recentChatTurns("alex", 1)[0];
+    expect(refTurn).toMatchObject({ state: "failed", failureReason: "provider-error", unknownSpend: false });
+    html = await (await fetch(url("/chat"), { headers: { cookie } })).text();
+    expect(html).toMatch(/declined/i);
+    expect(html).not.toContain("refused partial text");
+  });
+
   test("a network failure after dispatch LATCHES the credential; the nonce ceremony lifts it", async () => {
     fetcherResult = async () => {
       throw new Error("connection reset");

@@ -158,10 +158,15 @@ describe("the provider wrapper — layer one", () => {
     const reqFor = (provider: "anthropic-api" | "openrouter-api", model: string) =>
       JSON.parse(composeLeadRequest({ provider, model, key: "k", system: "s", dataDocument: "{}", history: [{ role: "operator", text: "hi" }], tools: [] }).body) as { max_tokens: number };
     expect(reqFor("anthropic-api", "claude-opus-5-5").max_tokens).toBe(32_000);
-    expect(reqFor("anthropic-api", "claude-sonnet-5").max_tokens).toBe(16_384);
+    expect(reqFor("anthropic-api", "claude-sonnet-5").max_tokens).toBe(32_000);
+    expect(reqFor("anthropic-api", "claude-sonnet-5-5").max_tokens).toBe(32_000);
+    expect(reqFor("anthropic-api", "claude-fable-5-1").max_tokens).toBe(32_000);
+    expect(reqFor("anthropic-api", "claude-fable-5-2").max_tokens).toBe(32_000);
+    expect(reqFor("anthropic-api", "claude-haiku-5-5").max_tokens).toBe(16_384);
     expect(reqFor("anthropic-api", "claude-haiku-4-5").max_tokens).toBe(8_192);
     expect(reqFor("anthropic-api", "claude-3-opus-20240229").max_tokens).toBe(4_096);
     expect(reqFor("openrouter-api", "anthropic/claude-opus-5.5").max_tokens).toBe(32_000);
+    expect(reqFor("openrouter-api", "anthropic/claude-haiku-5.5").max_tokens).toBe(16_384);
     expect(reqFor("openrouter-api", "openai/gpt-5.2").max_tokens).toBe(16_384);
     expect(reqFor("openrouter-api", "openai/gpt-4-turbo").max_tokens).toBe(4_096);
     expect(maxOutputTokensForModel("unknown-custom-model")).toBe(MAX_OUTPUT_TOKENS);
@@ -334,7 +339,7 @@ describe("money — pinned prices, integer micro-dollars, fail closed", () => {
   test("worst case covers every prompt byte and the whole output allowance", () => {
     const price = priceOf("claude-sonnet-5")!;
     expect(worstCaseForPrice(price, 3_000)).toBe(1_000 * 3 + MAX_OUTPUT_TOKENS * 15);
-    expect(worstCaseForPrice(price, 3_000, maxOutputTokensForModel("claude-sonnet-5"))).toBe(1_000 * 3 + 16_384 * 15);
+    expect(worstCaseForPrice(price, 3_000, maxOutputTokensForModel("claude-sonnet-5"))).toBe(1_000 * 3 + 32_000 * 15);
     expect(leadWorstCaseForPrice(price, 3_000, { steps: 1, maxOutputTokens: 32_000, thinkingCap: 0 })).toBe(1_000 * 3 + 32_000 * 15);
     expect(priceOf("some-unpriced-model")).toBeNull();
     expect(settleForPrice(price, 100, 10)).toBe(300 + 150);
@@ -696,5 +701,63 @@ describe("direct Anthropic deferred tools and mid-conversation tool_addition", (
     });
     expect(orReq.effortSent).toBeNull();
     expect((JSON.parse(orReq.body) as { output_config?: unknown }).output_config).toBeUndefined();
+  });
+
+  test("parseLeadProviderWrapper and parseProviderWrapper read stop_reason / finish_reason for max_tokens and refusal without losing usage", () => {
+    // Lead wrapper (Anthropic): max_tokens with thinking-only or partial text or truncated tool_use; refusal with [] or partial text.
+    expect(parseLeadProviderWrapper("anthropic-api", Buffer.from(JSON.stringify({
+      type: "message", stop_reason: "max_tokens",
+      content: [{ type: "thinking", thinking: "long thought", signature: "sig" }],
+      usage: { input_tokens: 100, output_tokens: 8_192 },
+    })))).toMatchObject({ ok: true, answer: { stopReason: "max_tokens", text: "", calls: [], tokensIn: 100, tokensOut: 8_192 } });
+    expect(parseLeadProviderWrapper("anthropic-api", Buffer.from(JSON.stringify({
+      type: "message", stop_reason: "refusal",
+      content: [],
+      usage: { input_tokens: 80, output_tokens: 0 },
+    })))).toMatchObject({ ok: true, answer: { stopReason: "refusal", text: "", calls: [], tokensIn: 80, tokensOut: 0 } });
+    expect(parseLeadProviderWrapper("anthropic-api", Buffer.from(JSON.stringify({
+      type: "message", stop_reason: "refusal",
+      content: [{ type: "text", text: "partial refusal text" }],
+      usage: { input_tokens: 80, output_tokens: 12 },
+    })))).toMatchObject({ ok: true, answer: { stopReason: "refusal", text: "", calls: [], tokensIn: 80, tokensOut: 12 } });
+    expect(parseLeadProviderWrapper("anthropic-api", Buffer.from(JSON.stringify({
+      type: "message", stop_reason: 42,
+      content: [{ type: "text", text: "ok" }],
+      usage: { input_tokens: 10, output_tokens: 1 },
+    })))).toMatchObject({ ok: false, problem: "bad-stop-reason" });
+
+    // Lead wrapper (OpenRouter): length -> max_tokens; content_filter / message.refusal -> refusal.
+    expect(parseLeadProviderWrapper("openrouter-api", Buffer.from(JSON.stringify({
+      choices: [{ finish_reason: "length", message: { content: "cut off", tool_calls: [{ id: "c1", function: { name: "recap", arguments: "{broken" } }] } }],
+      usage: { prompt_tokens: 50, completion_tokens: 500 },
+    })))).toMatchObject({ ok: true, answer: { stopReason: "max_tokens", calls: [], tokensIn: 50, tokensOut: 500 } });
+    expect(parseLeadProviderWrapper("openrouter-api", Buffer.from(JSON.stringify({
+      choices: [{ finish_reason: "content_filter", message: { content: "partial" } }],
+      usage: { prompt_tokens: 50, completion_tokens: 10 },
+    })))).toMatchObject({ ok: true, answer: { stopReason: "refusal", text: "", calls: [] } });
+    expect(parseLeadProviderWrapper("openrouter-api", Buffer.from(JSON.stringify({
+      choices: [{ finish_reason: "stop", message: { content: null, refusal: "Policy declined." } }],
+      usage: { prompt_tokens: 50, completion_tokens: 10 },
+    })))).toMatchObject({ ok: true, answer: { stopReason: "refusal", text: "", calls: [] } });
+
+    // Fleet chat wrapper (Anthropic + OpenRouter): max_tokens & refusal parsed cleanly with usage while tool_use stays refused.
+    expect(parseProviderWrapper("anthropic-api", Buffer.from(JSON.stringify({
+      type: "message", stop_reason: "max_tokens",
+      content: [{ type: "text", text: "{\"chatEnvelope\":1,\"reply\":\"cut" }],
+      usage: { input_tokens: 40, output_tokens: 8_192 },
+    })))).toMatchObject({ ok: true, answer: { stopReason: "max_tokens", tokensIn: 40, tokensOut: 8_192 } });
+    expect(parseProviderWrapper("anthropic-api", Buffer.from(JSON.stringify({
+      type: "message", stop_reason: "refusal",
+      content: [],
+      usage: { input_tokens: 40, output_tokens: 0 },
+    })))).toMatchObject({ ok: true, answer: { stopReason: "refusal", text: "", tokensIn: 40, tokensOut: 0 } });
+    expect(parseProviderWrapper("openrouter-api", Buffer.from(JSON.stringify({
+      choices: [{ finish_reason: "length", message: { content: "cut" } }],
+      usage: { prompt_tokens: 30, completion_tokens: 500 },
+    })))).toMatchObject({ ok: true, answer: { stopReason: "max_tokens", tokensIn: 30, tokensOut: 500 } });
+    expect(parseProviderWrapper("openrouter-api", Buffer.from(JSON.stringify({
+      choices: [{ finish_reason: "content_filter", message: { content: "partial" } }],
+      usage: { prompt_tokens: 30, completion_tokens: 5 },
+    })))).toMatchObject({ ok: true, answer: { stopReason: "refusal", text: "" } });
   });
 });

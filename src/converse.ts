@@ -49,9 +49,9 @@ export function maxOutputTokensForModel(model: string): number {
   const normalized = model.trim().toLowerCase().replace(/^[^/]+\//, "");
   if (/^(?:claude-3-(?:opus|sonnet|haiku)\b|gpt-3\.5\b|gpt-4(?:-(?!o)|$))/.test(normalized)) return 4_096;
   if (/^claude-3[.-]5-/.test(normalized)) return 8_192;
-  if (/^claude-opus-(?:[4-9]|\d{2,})\b/.test(normalized)) return 32_000;
-  if (/^claude-(?:3[.-]7-|sonnet-(?:[4-9]|\d{2,})|fable)\b/.test(normalized)) return 16_384;
-  if (/^claude-haiku-(?:[4-9]|\d{2,})\b/.test(normalized)) return 8_192;
+  if (/^claude-(?:(?:opus|sonnet)-(?:[4-9]|\d{2,})|fable|mythos)\b/.test(normalized)) return 32_000;
+  if (/^claude-(?:3[.-]7-|haiku-(?:[5-9]|\d{2,}))\b/.test(normalized)) return 16_384;
+  if (/^claude-haiku-4\b/.test(normalized)) return 8_192;
   if (/^(?:o[134](?:[-.]|$)|gpt-(?:[5-9]|\d{2,})|gemini-(?:2\.5|[3-9]|\d{2,})|deepseek-r1|qwq)/.test(normalized)) return 16_384;
   return MAX_OUTPUT_TOKENS;
 }
@@ -395,6 +395,28 @@ export function parseAssistantEnvelope(
 
 // ---------------------------------------------------------------- provider wrapper
 
+type ProviderStopReason = "end_turn" | "tool_use" | "max_tokens" | "refusal" | "other";
+
+function parseAnthropicStopReason(raw: unknown): ProviderStopReason | null {
+  if (raw === undefined || raw === null) return "end_turn";
+  if (typeof raw !== "string") return null;
+  if (raw === "end_turn" || raw === "stop_sequence" || raw === "pause_turn") return "end_turn";
+  if (raw === "tool_use") return "tool_use";
+  if (raw === "max_tokens" || raw === "model_context_window_exceeded") return "max_tokens";
+  if (raw === "refusal") return "refusal";
+  return "other";
+}
+
+function parseOpenRouterStopReason(rawFinish: unknown, rawRefusal: unknown): ProviderStopReason | null {
+  if (rawFinish !== undefined && rawFinish !== null && typeof rawFinish !== "string") return null;
+  if (typeof rawRefusal === "string" && rawRefusal.trim() !== "") return "refusal";
+  if (rawFinish === undefined || rawFinish === null || rawFinish === "stop") return "end_turn";
+  if (rawFinish === "tool_calls") return "tool_use";
+  if (rawFinish === "length") return "max_tokens";
+  if (rawFinish === "content_filter") return "refusal";
+  return "other";
+}
+
 export type ProviderAnswer = {
   text: string;
   tokensIn: number;
@@ -405,6 +427,8 @@ export type ProviderAnswer = {
   /** v140: the exact model the response body names, and the cost it reported in dollars (absent or null: unreported). */
   modelReported?: string | null;
   reportedCostUsd?: number | null;
+  /** Normalized provider stop/finish reason (`max_tokens` and `refusal` are handled explicitly, never as finished text). */
+  stopReason?: ProviderStopReason;
 };
 
 /** Strict parse of the PROVIDER response body (layer one). */
@@ -528,7 +552,9 @@ export type LeadProviderAnswer = { text: string; calls: LeadToolCall[]; tokensIn
   modelReported?: string | null; providerTurns?: number | null; reportedCostUsd?: number | null;
   /** v141: how a subscription harness's own events said this request was billed (its init's key source); null or
    * absent when they didn't say (unknown money, never assumed to be the plan). */
-  billingReported?: "subscription" | "api-key" | null };
+  billingReported?: "subscription" | "api-key" | null;
+  /** Normalized provider stop/finish reason (`max_tokens` and `refusal` are handled explicitly, never as finished text). */
+  stopReason?: ProviderStopReason };
 
 /** Anthropic prices a cache write at 1.25x and a cache read at 0.1x the input price (5-minute cache). */
 const CACHE_WRITE_RATIO = 1.25;
@@ -668,8 +694,11 @@ export function parseLeadProviderWrapper(
   };
   if (provider === "anthropic-api") {
     if (body["type"] !== "message") return { ok: false, problem: "wrong-type" };
+    const stopReason = parseAnthropicStopReason(body["stop_reason"]);
+    if (stopReason === null) return { ok: false, problem: "bad-stop-reason" };
+    const halted = stopReason === "refusal" || stopReason === "max_tokens";
     const content = body["content"];
-    if (!Array.isArray(content) || content.length === 0 || content.length > LEAD_MAX_CONTENT_BLOCKS) return { ok: false, problem: "bad-content" };
+    if (!Array.isArray(content) || (!halted && content.length === 0) || content.length > LEAD_MAX_CONTENT_BLOCKS) return { ok: false, problem: "bad-content" };
     let text = "";
     const calls: LeadToolCall[] = [];
     const thinking: LeadThinkingBlock[] = [];
@@ -681,11 +710,13 @@ export function parseLeadProviderWrapper(
         text += block["text"];
         if (block["text"] !== "") orderedBlocks.push({ type: "text", text: block["text"] });
       } else if (block["type"] === "tool_use") {
+        if (halted) continue;
         const call = readCall(block["id"], block["name"], block["input"]);
         if (call === null) return { ok: false, problem: "bad-tool-call" };
         calls.push(call);
         orderedBlocks.push({ type: "tool_use", id: call.id, name: call.name, input: call.args });
       } else if (block["type"] === "thinking" || block["type"] === "redacted_thinking") {
+        if (halted) continue;
         const thought = readThinkingBlock(block);
         if (thought === null) return { ok: false, problem: "bad-block" };
         thinking.push(thought);
@@ -694,9 +725,9 @@ export function parseLeadProviderWrapper(
         return { ok: false, problem: "bad-block" };
       }
     }
-    if (calls.length > LEAD_MAX_CALLS_PER_STEP) return { ok: false, problem: "too-many-calls" };
-    if (Buffer.byteLength(text, "utf8") > LEAD_STEP_TEXT_CAP_BYTES) return { ok: false, problem: "text-over-cap" };
-    if (thinking.length > 0 && Buffer.byteLength(JSON.stringify(thinking), "utf8") > LEAD_THINKING_CAP_BYTES) {
+    if (!halted && calls.length > LEAD_MAX_CALLS_PER_STEP) return { ok: false, problem: "too-many-calls" };
+    if (!halted && Buffer.byteLength(text, "utf8") > LEAD_STEP_TEXT_CAP_BYTES) return { ok: false, problem: "text-over-cap" };
+    if (!halted && thinking.length > 0 && Buffer.byteLength(JSON.stringify(thinking), "utf8") > LEAD_THINKING_CAP_BYTES) {
       return { ok: false, problem: "thinking-over-cap" };
     }
     const usage = usageOf(body["usage"], "input_tokens", "output_tokens");
@@ -719,10 +750,11 @@ export function parseLeadProviderWrapper(
       if (t1h > 0) cacheTtl = "1h";
       else if (t5m > 0) cacheTtl = "5m";
     }
-    return { ok: true, answer: { text, calls, tokensIn: usage.tokensIn + (write ?? 0) + (read ?? 0), tokensOut: usage.tokensOut, reportedCostMicrousd: null,
+    const safeText = stopReason === "refusal" ? "" : (Buffer.byteLength(text, "utf8") <= LEAD_STEP_TEXT_CAP_BYTES ? text : "");
+    return { ok: true, answer: { text: safeText, calls: halted ? [] : calls, tokensIn: usage.tokensIn + (write ?? 0) + (read ?? 0), tokensOut: usage.tokensOut, reportedCostMicrousd: null,
       uncachedInputTokens: usage.tokensIn, usageReported: true, ...(cacheTtl === null ? {} : { cacheTtl }),
-      modelReported: reportedModelOf(body["model"]), providerTurns: null, reportedCostUsd: null,
-      ...(thinking.length === 0 ? {} : { thinking, assistantBlocks: orderedBlocks }),
+      modelReported: reportedModelOf(body["model"]), providerTurns: null, reportedCostUsd: null, stopReason,
+      ...(!halted && thinking.length > 0 ? { thinking, assistantBlocks: orderedBlocks } : {}),
       ...(write === undefined ? {} : { cacheWriteTokens: write }), ...(read === undefined ? {} : { cacheReadTokens: read }) } };
   }
   const choices = body["choices"];
@@ -730,11 +762,16 @@ export function parseLeadProviderWrapper(
   const choice = choices[0] as Record<string, unknown>;
   const message = choice?.["message"] as Record<string, unknown> | undefined;
   if (message === undefined) return { ok: false, problem: "not-text" };
-  const text = typeof message["content"] === "string" ? message["content"] : message["content"] === null ? "" : null;
+  const stopReason = parseOpenRouterStopReason(choice["finish_reason"], message["refusal"]);
+  if (stopReason === null) return { ok: false, problem: "bad-stop-reason" };
+  const halted = stopReason === "refusal" || stopReason === "max_tokens";
+  const text = typeof message["content"] === "string"
+    ? message["content"]
+    : (message["content"] === null || (halted && message["content"] === undefined)) ? "" : null;
   if (text === null) return { ok: false, problem: "not-text" };
   const calls: LeadToolCall[] = [];
   const rawCalls = message["tool_calls"];
-  if (rawCalls !== undefined) {
+  if (!halted && rawCalls !== undefined) {
     if (!Array.isArray(rawCalls) || rawCalls.length > LEAD_MAX_CALLS_PER_STEP) return { ok: false, problem: "too-many-calls" };
     for (const raw of rawCalls) {
       const one = raw as Record<string, unknown>;
@@ -745,7 +782,7 @@ export function parseLeadProviderWrapper(
       calls.push(call);
     }
   }
-  if (Buffer.byteLength(text, "utf8") > LEAD_STEP_TEXT_CAP_BYTES) return { ok: false, problem: "text-over-cap" };
+  if (!halted && Buffer.byteLength(text, "utf8") > LEAD_STEP_TEXT_CAP_BYTES) return { ok: false, problem: "text-over-cap" };
   const usage = usageOf(body["usage"], "prompt_tokens", "completion_tokens");
   if (usage === null) return { ok: false, problem: "no-usage" };
   // A reported cost is absent, or a finite non-negative number whose
@@ -774,8 +811,9 @@ export function parseLeadProviderWrapper(
     }
   }
   const orUncached = usage.tokensIn - (orCacheRead ?? 0) - (orCacheWrite ?? 0);
-  return { ok: true, answer: { text, calls, tokensIn: usage.tokensIn, tokensOut: usage.tokensOut, reportedCostMicrousd,
-    uncachedInputTokens: orUncached, usageReported: true,
+  const safeText = stopReason === "refusal" ? "" : (Buffer.byteLength(text, "utf8") <= LEAD_STEP_TEXT_CAP_BYTES ? text : "");
+  return { ok: true, answer: { text: safeText, calls: halted ? [] : calls, tokensIn: usage.tokensIn, tokensOut: usage.tokensOut, reportedCostMicrousd,
+    uncachedInputTokens: orUncached, usageReported: true, stopReason,
     ...(orCacheRead === undefined ? {} : { cacheReadTokens: orCacheRead }),
     ...(orCacheWrite === undefined ? {} : { cacheWriteTokens: orCacheWrite }),
     modelReported: reportedModelOf(body["model"]), providerTurns: null, reportedCostUsd: reportedCostUsdOf(rawCost) } };
@@ -1099,16 +1137,19 @@ export function parseProviderWrapper(
 
   if (provider === "anthropic-api") {
     if (body["type"] !== "message") return { ok: false, problem: "wrong-type" };
-    if (body["stop_reason"] === "tool_use") return { ok: false, problem: "tool-call" };
+    const stopReason = parseAnthropicStopReason(body["stop_reason"]);
+    if (stopReason === null) return { ok: false, problem: "bad-stop-reason" };
+    if (stopReason === "tool_use") return { ok: false, problem: "tool-call" };
+    const halted = stopReason === "refusal" || stopReason === "max_tokens";
     const content = body["content"];
-    if (!Array.isArray(content) || content.length === 0 || content.length > LEAD_MAX_CONTENT_BLOCKS) return { ok: false, problem: "not-one-block" };
+    if (!Array.isArray(content) || (!halted && content.length === 0) || content.length > LEAD_MAX_CONTENT_BLOCKS) return { ok: false, problem: "not-one-block" };
     const texts: string[] = [];
     for (const raw of content) {
       const block = raw as Record<string, unknown>;
       if (typeof block !== "object" || block === null) return { ok: false, problem: "not-text" };
       if (block["type"] === "tool_use") return { ok: false, problem: "tool-call" };
       if (block["type"] === "thinking" || block["type"] === "redacted_thinking") {
-        if (readThinkingBlock(block) === null) return { ok: false, problem: "not-text" };
+        if (!halted && readThinkingBlock(block) === null) return { ok: false, problem: "not-text" };
         continue;
       }
       if (block["type"] === "text" && typeof block["text"] === "string") {
@@ -1117,13 +1158,14 @@ export function parseProviderWrapper(
       }
       return { ok: false, problem: "not-text" };
     }
-    if (texts.length === 0) return { ok: false, problem: "not-text" };
-    if (texts.length !== 1) return { ok: false, problem: "not-one-block" };
+    if (!halted && texts.length === 0) return { ok: false, problem: "not-text" };
+    if (!halted && texts.length !== 1) return { ok: false, problem: "not-one-block" };
     const usage = body["usage"] as Record<string, unknown> | undefined;
     const tokensIn = usage === undefined ? NaN : Number(usage["input_tokens"]);
     const tokensOut = usage === undefined ? NaN : Number(usage["output_tokens"]);
     if (!tokenCount(tokensIn) || !tokenCount(tokensOut) || tokensOut > maxOutputTokens) return { ok: false, problem: "no-usage" };
-    return { ok: true, answer: { text: texts[0]!, tokensIn, tokensOut, reportedCostMicrousd: null, modelReported: reportedModelOf(body["model"]), reportedCostUsd: null } };
+    const text = stopReason === "refusal" ? "" : texts.join("");
+    return { ok: true, answer: { text, tokensIn, tokensOut, reportedCostMicrousd: null, modelReported: reportedModelOf(body["model"]), reportedCostUsd: null, stopReason } };
   }
 
   // openrouter-api (OpenAI-compatible)
@@ -1131,10 +1173,14 @@ export function parseProviderWrapper(
   if (!Array.isArray(choices) || choices.length !== 1) return { ok: false, problem: "not-one-choice" };
   const choice = choices[0] as Record<string, unknown>;
   const message = choice?.["message"] as Record<string, unknown> | undefined;
-  if (message === undefined || typeof message["content"] !== "string") return { ok: false, problem: "not-text" };
-  if (message["tool_calls"] !== undefined || choice["finish_reason"] === "tool_calls") {
+  if (message === undefined) return { ok: false, problem: "not-text" };
+  const stopReason = parseOpenRouterStopReason(choice["finish_reason"], message["refusal"]);
+  if (stopReason === null) return { ok: false, problem: "bad-stop-reason" };
+  if (message["tool_calls"] !== undefined || stopReason === "tool_use") {
     return { ok: false, problem: "tool-call" };
   }
+  const halted = stopReason === "refusal" || stopReason === "max_tokens";
+  if (!halted && typeof message["content"] !== "string") return { ok: false, problem: "not-text" };
   const usage = body["usage"] as Record<string, unknown> | undefined;
   const tokensIn = usage === undefined ? NaN : Number(usage["prompt_tokens"]);
   const tokensOut = usage === undefined ? NaN : Number(usage["completion_tokens"]);
@@ -1143,13 +1189,14 @@ export function parseProviderWrapper(
   return {
     ok: true,
     answer: {
-      text: message["content"],
+      text: stopReason === "refusal" ? "" : (typeof message["content"] === "string" ? message["content"] : ""),
       tokensIn,
       tokensOut,
       reportedCostMicrousd: Number.isFinite(reportedCost) && reportedCost >= 0 ? Math.ceil(reportedCost * 1_000_000) : null,
       modelReported: reportedModelOf(body["model"]),
       // The body's own number only: Number(null) would read an unreported cost as 0.
       reportedCostUsd: usage === undefined ? null : reportedCostUsdOf(usage["cost"]),
+      stopReason,
     },
   };
 }

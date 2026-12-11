@@ -247,7 +247,7 @@ export type LeadRefusal =
   | "request-changed"
   | "channel";
 
-export type LeadFailure = "provider-error" | "timeout" | "malformed-reply" | "secret-refused" | "latched" | "revoked" | "superseded" | "over-reservation";
+export type LeadFailure = "provider-error" | "timeout" | "malformed-reply" | "secret-refused" | "latched" | "revoked" | "superseded" | "over-reservation" | "max-tokens" | "refusal";
 
 export type LeadTurnOutcome =
   | { ok: true; replayed?: false; turn: number; reply: string; activity: string; proposals: number; steps: number; stoppedAtCap: boolean; settledMicrousd: number }
@@ -308,6 +308,8 @@ export const LEAD_FAILURE_COPY = {
   overReserved: "This reply reported more use than was set aside for it, so its cost is counted as unknown and chat is paused. Nothing it proposed was kept. Confirm the cost on the Chat page to turn chat back on.",
   empty: "The lead sent back an empty answer. Nothing was kept. Send your message again.",
   unusable: "The lead's answer couldn't be used, so it was thrown away. Nothing was kept. Send your message again.",
+  cutOff: "The reply was cut off before it finished (output limit reached). Nothing it proposed was kept. Ask me to continue or retry with a narrower request.",
+  declined: "The chat provider declined to answer that request. Nothing was kept. Rephrase your message and try again.",
 } as const;
 
 /** A failed turn's saved reason as plain words, for a surface that reads the turn back later (a restart, a delivery retry).
@@ -333,6 +335,8 @@ export function leadFailureText(reason: string | null, unknownSpend = false, det
     case "revoked": return LEAD_FAILURE_COPY.ended;
     case "superseded": return LEAD_FAILURE_COPY.stopped;
     case "provider-error": return LEAD_FAILURE_COPY.refused;
+    case "max-tokens": return LEAD_FAILURE_COPY.cutOff;
+    case "refusal": return LEAD_FAILURE_COPY.declined;
     default: return "The lead's reply didn't finish. Nothing it proposed was kept. Send your message again.";
   }
 }
@@ -1252,7 +1256,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     }
     const answer = result.answer;
     // The streamed reply's finished text, once, secret-checked whole: only now may its last word show live.
-    if (!direct && input.onProgress !== undefined && !controller.signal.aborted && answer.text !== "") {
+    if (!direct && input.onProgress !== undefined && !controller.signal.aborted && answer.text !== "" && answer.stopReason !== "refusal" && answer.stopReason !== "max_tokens") {
       if (scanForSecrets(answer.text).length === 0) progress({ kind: "text", turn: turnId, step: steps, text: answer.text, final: true });
       else blockPreview();
     }
@@ -1275,6 +1279,29 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       finishStep({ state: "failed", failureReason: "over-budget", settledMicrousd: null, unknownSpend: true });
       queueStepLedger(answer);
       return fail("over-reservation", LEAD_FAILURE_COPY.overReserved, true);
+    }
+    if (answer.stopReason === "refusal" || answer.stopReason === "max_tokens") {
+      finishStep({
+        state: "failed",
+        failureReason: answer.stopReason === "max_tokens" ? "over-cap" : "provider-error",
+        ...(answer.stopReason === "refusal" ? { failureDetail: "refused" as const } : {}),
+        tokensIn: answer.tokensIn,
+        tokensOut: answer.tokensOut,
+        settledMicrousd: stepSettled,
+        cacheReadTokens: answer.cacheReadTokens ?? null,
+        cacheWriteTokens: answer.cacheWriteTokens ?? null,
+        modelReported: answer.modelReported ?? null,
+        providerTurns: answer.providerTurns ?? null,
+        reportedCostUsd: answer.reportedCostUsd ?? null,
+        billingReported: answer.billingReported ?? null,
+      });
+      queueStepLedger(answer);
+      tokensIn += answer.tokensIn;
+      tokensOut += answer.tokensOut;
+      settled += stepSettled;
+      return answer.stopReason === "refusal"
+        ? fail("refusal", LEAD_FAILURE_COPY.declined, false)
+        : fail("max-tokens", LEAD_FAILURE_COPY.cutOff, false);
     }
     finishStep({ state: "answered", tokensIn: answer.tokensIn, tokensOut: answer.tokensOut, settledMicrousd: stepSettled, replyBytes: Buffer.byteLength(answer.text, "utf8"),
       cacheReadTokens: answer.cacheReadTokens ?? null, cacheWriteTokens: answer.cacheWriteTokens ?? null,

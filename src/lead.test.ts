@@ -258,7 +258,7 @@ describe("the lead's turn", () => {
     const outcome = await turn("what is in r1?", script.fetcher, { session: live });
     expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, steps: 2, reply: "Three tasks are queued in r1." });
     const req1 = JSON.parse(script.bodies[0]!) as { max_tokens: number };
-    expect(req1.max_tokens).toBe(16_384);
+    expect(req1.max_tokens).toBe(32_000);
     const req2 = JSON.parse(script.bodies[1]!) as { messages: { role: string; content: unknown }[] };
     const assistantMsg = req2.messages.find(m => m.role === "assistant")!;
     expect(assistantMsg.content).toEqual([
@@ -521,6 +521,109 @@ describe("the lead's turn", () => {
     expect((JSON.parse(legacyScript.bodies[0]!) as { output_config?: unknown }).output_config).toBeUndefined();
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(listLeadSteps(store, legacyOut.turn)).toEqual([expect.objectContaining({ effort: null })]);
+  });
+
+  test("stop_reason max_tokens and refusal fail with explicit plain outcomes, settle usage cleanly, and never treat truncated or refused text as a finished answer", async () => {
+    // 1. max_tokens cut-off with partial text: never treated as finished; reports cut-off and offers continue/retry; settles spend cleanly.
+    const cutoffScript = scripted([
+      json({
+        type: "message",
+        stop_reason: "max_tokens",
+        content: [
+          { type: "thinking", thinking: "Thinking through the full plan...", signature: "sig-cut" },
+          { type: "text", text: "Here is part one of the answer that cuts off mid-" },
+        ],
+        usage: { input_tokens: 150, output_tokens: 8_000 },
+      }),
+    ]);
+    const cutoffThread = thread();
+    const cutoffOut = await turn("give me a full breakdown", cutoffScript.fetcher, { thread: cutoffThread });
+    expect(cutoffOut).toMatchObject({
+      ok: false,
+      failed: "max-tokens",
+      unknownSpend: false,
+      message: expect.stringMatching(/cut off.*(continue|retry)/i),
+    });
+    if (cutoffOut.ok || "refused" in cutoffOut) throw new Error("expected failed turn");
+    expect(store.getLeadTurn(cutoffOut.turn)).toMatchObject({ state: "failed", failureReason: "max-tokens", tokensIn: 150, tokensOut: 8_000 });
+    expect(store.latchedChatTurns(CREDENTIAL)).toEqual([]);
+    expect(store.listLeadMessages(cutoffThread.id, 10).filter(m => m.role === "assistant")).toEqual([]);
+    expect(leadFailureText("max-tokens")).toMatch(/cut off.*(continue|retry)/i);
+
+    // 2. max_tokens with a truncated tool_use must NOT run the tool.
+    const cutoffToolScript = scripted([
+      json({
+        type: "message",
+        stop_reason: "max_tokens",
+        content: [
+          { type: "tool_use", id: "toolu_cut", name: "propose_task", input: { repo: "r1", title: "truncated" } },
+        ],
+        usage: { input_tokens: 100, output_tokens: 4_000 },
+      }),
+    ]);
+    const cutoffToolOut = await turn("file a task", cutoffToolScript.fetcher);
+    expect(cutoffToolOut).toMatchObject({ ok: false, failed: "max-tokens", unknownSpend: false });
+    expect(cutoffToolScript.bodies).toHaveLength(1);
+
+    // 3. refusal with partial text: tells person it was declined, never returns partial text as a normal answer, settles usage cleanly.
+    const refusalPartialScript = scripted([
+      json({
+        type: "message",
+        stop_reason: "refusal",
+        content: [{ type: "text", text: "Partial sensitive text that must never be shown" }],
+        usage: { input_tokens: 120, output_tokens: 30 },
+      }),
+    ]);
+    const refusalThread = thread();
+    const refusalOut = await turn("something declined", refusalPartialScript.fetcher, { thread: refusalThread });
+    expect(refusalOut).toMatchObject({
+      ok: false,
+      failed: "refusal",
+      unknownSpend: false,
+      message: expect.stringMatching(/declined/i),
+    });
+    if (refusalOut.ok || "refused" in refusalOut) throw new Error("expected failed turn");
+    expect(refusalOut.message).not.toContain("Partial sensitive text");
+    expect(store.getLeadTurn(refusalOut.turn)).toMatchObject({ state: "failed", failureReason: "refusal", tokensIn: 120, tokensOut: 30 });
+    expect(store.latchedChatTurns(CREDENTIAL)).toEqual([]);
+    expect(store.listLeadMessages(refusalThread.id, 10).filter(m => m.role === "assistant")).toEqual([]);
+    expect(leadFailureText("refusal")).toMatch(/declined/i);
+
+    // 4. refusal with empty content array ([]): must NOT fail as bad-content / unknownSpend latch.
+    const refusalEmptyScript = scripted([
+      json({
+        type: "message",
+        stop_reason: "refusal",
+        content: [],
+        usage: { input_tokens: 90, output_tokens: 0 },
+      }),
+    ]);
+    const refusalEmptyOut = await turn("empty refusal", refusalEmptyScript.fetcher);
+    expect(refusalEmptyOut).toMatchObject({
+      ok: false,
+      failed: "refusal",
+      unknownSpend: false,
+      message: expect.stringMatching(/declined/i),
+    });
+    expect(store.latchedChatTurns(CREDENTIAL)).toEqual([]);
+
+    // 5. OpenRouter finish_reason "length" and "content_filter" map to the same cut-off / declined outcomes.
+    const orCutoff = await turn("long answer", scripted([
+      json({ choices: [{ finish_reason: "length", message: { content: "truncated" } }], usage: { prompt_tokens: 50, completion_tokens: 500 } }),
+    ]).fetcher, {
+      session: session(10_000_000, "alex", credentialKeyOf("openrouter-api", "sk-or-stop")),
+      config: { ...CONFIG, provider: "openrouter-api", model: "anthropic/claude-sonnet-5" },
+      key: "sk-or-stop",
+    });
+    expect(orCutoff).toMatchObject({ ok: false, failed: "max-tokens", unknownSpend: false });
+    const orRefusal = await turn("declined", scripted([
+      json({ choices: [{ finish_reason: "content_filter", message: { content: "hidden" } }], usage: { prompt_tokens: 50, completion_tokens: 10 } }),
+    ]).fetcher, {
+      session: session(10_000_000, "alex", credentialKeyOf("openrouter-api", "sk-or-stop")),
+      config: { ...CONFIG, provider: "openrouter-api", model: "anthropic/claude-sonnet-5" },
+      key: "sk-or-stop",
+    });
+    expect(orRefusal).toMatchObject({ ok: false, failed: "refusal", unknownSpend: false });
   });
 
   test("secret scan inspects decoded multiline thinking text before JSON escaping and refuses dispatch without mutating signed blocks", async () => {
@@ -1367,7 +1470,7 @@ describe("the lead's turn", () => {
       expect(orBody.messages.at(-1)!.content).toEqual([
         expect.objectContaining({ type: "text", text: "hello", cache_control: { type: "ephemeral" } }),
         expect.objectContaining({ type: "text", text: expect.stringContaining("DATA:\n"), cache_control: { type: "ephemeral" } }),
-        { type: "text", text: expect.stringMatching(/^\[Step 1\/7 \(budget-reduced\) · 240s left · \d{2}:\d{2} [^\]]+\]$/) },
+        { type: "text", text: expect.stringMatching(/^\[Step 1\/6 \(budget-reduced\) · 240s left · \d{2}:\d{2} [^\]]+\]$/) },
       ]);
     });
     test("cache usage is read and settled per category; the reservation (at the cache-write rate) covers the worst settlement", async () => {
@@ -1388,7 +1491,7 @@ describe("the lead's turn", () => {
     test("a reply is never charged past its reservation: usage reported beyond it ends the turn with its cost unknown", async () => {
       // Every byte reported as a token and as a cache write: more than the reservation's estimate allows.
       // A tight ceiling leaves room for one step, so the reservation is one step's worst case (as in Codex's probe).
-      const live = session(500_000);
+      const live = session(700_000);
       const script = overReporting();
       const outcome = await turn("hello", script.fetcher, { session: live });
       expect(script.bodies).toHaveLength(1);
@@ -1414,7 +1517,7 @@ describe("the lead's turn", () => {
       expect(findLeadTools("sweeps").map(one => one.name)).toEqual(expect.arrayContaining(["propose_sweep", "get_sweep", "propose_sweep_cancel"]));
     });
     test("the person paused by an unknown cost is told to confirm it, and the confirmation names the reply's real charge", async () => {
-      const live = session(500_000);
+      const live = session(700_000);
       const outcome = await turn("hello", overReporting().fetcher, { session: live });
       if (outcome.ok || !("failed" in outcome) || outcome.failed !== "over-reservation") throw new Error("expected the over-reservation path: " + JSON.stringify(outcome));
       expect(store.leadTurnCostUnconfirmed(outcome.turn)).toBe(true);

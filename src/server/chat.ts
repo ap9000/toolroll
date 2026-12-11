@@ -1736,9 +1736,33 @@ export function createChatHandlers(
     // HIGHER — the ledger never undercounts what actually left the wallet.
     const pinnedSettle = settleForPrice(enabled.price, result.answer.tokensIn, result.answer.tokensOut);
     const settled = Math.max(pinnedSettle, result.answer.reportedCostMicrousd ?? 0);
-    const envelope = parseAssistantEnvelope(result.answer.text);
     // v140: what the provider's response body itself reported (absent: unreported, kept NULL).
     const reported = { modelReported: result.answer.modelReported ?? null, reportedCostUsd: result.answer.reportedCostUsd ?? null };
+    if (result.answer.stopReason === "refusal") {
+      finish({
+        state: "failed",
+        failureReason: "provider-error",
+        tokensIn: result.answer.tokensIn,
+        tokensOut: result.answer.tokensOut,
+        settledMicrousd: settled,
+        ...reported,
+      });
+      tell(null, "The chat provider declined to answer that request. Nothing was kept. Rephrase your message and try again.");
+      return;
+    }
+    if (result.answer.stopReason === "max_tokens") {
+      finish({
+        state: "failed",
+        failureReason: "over-cap",
+        tokensIn: result.answer.tokensIn,
+        tokensOut: result.answer.tokensOut,
+        settledMicrousd: settled,
+        ...reported,
+      });
+      tell(null, "The reply was cut off before it finished (output limit reached). Ask to continue or retry with a narrower request.");
+      return;
+    }
+    const envelope = parseAssistantEnvelope(result.answer.text);
     if (!envelope.ok) {
       finish({
         state: "failed",
