@@ -9,7 +9,7 @@ import { openStore, type Store } from "./store.js";
 import { register } from "./runner.js";
 import { acquire } from "./claim.js";
 import { addApprover, approve, propose } from "./scope.js";
-import { depsKey, installsOnly, linkedKey, lockDigest, manifestDigest, nodeIdentity, readyCopy, sharingFor, sharedCopies, sharedUse, unusedShared, removeShared, SHARED_GRACE_MS, linkInto, promoteInstall, SHARED_UNUSED_MS, pruneUnusedShared } from "./shared-deps.js";
+import { depsKey, installsOnly, linkedKey, lockDigest, manifestDigest, matchesSharedLinks, nodeIdentity, readyCopy, sharingFor, sharedCopies, sharedUse, unusedShared, removeShared, SHARED_GRACE_MS, linkInto, promoteInstall, SHARED_UNUSED_MS, pruneUnusedShared } from "./shared-deps.js";
 import { versionOnly } from "../scripts/release-check.mjs";
 import { boundCheckout, fixtureRepository } from "../test/bound-checkout.js";
 
@@ -124,6 +124,24 @@ describe("dependency identity and existing installs", () => {
       expect(depsKey(REPO, "s", "lock", node)).not.toBe(key);
     expect(depsKey("/code/other", "s", "lock", "v22.13.0 darwin arm64")).not.toBe(key);
     expect(depsKey(REPO, "other setup", "lock", "v22.13.0 darwin arm64")).not.toBe(key);
+  });
+
+  test("a standby link set must match the shared entries exactly, even with an intact link note", () => {
+    const first = checkout(root, "linked");
+    const deps = join(root, "deps");
+    const key = "a".repeat(24);
+    fakeInstall(first);
+    expect(promoteInstall({ root: deps, repo: REPO, worktree: first, key, lock: lockDigest(first)!, node: "node", setupDigest: "s", now: T0 })).toBe("link");
+    const modules = join(first, "node_modules");
+    expect(matchesSharedLinks(first, deps, key)).toBe(true);
+    writeFileSync(join(modules, ".extra"), "stale");
+    expect(matchesSharedLinks(first, deps, key)).toBe(false);
+    rmSync(join(modules, ".extra"));
+    rmSync(join(modules, "left-pad"));
+    expect(matchesSharedLinks(first, deps, key)).toBe(false);
+    mkdirSync(join(modules, "left-pad"));
+    expect(matchesSharedLinks(first, deps, key)).toBe(false);
+    expect(linkedKey(first, deps)).toBe(key);
   });
 
   test.each([false, true])("reuse an old raw-key install across a bump, without moving its files (indented: %s)", indented => {

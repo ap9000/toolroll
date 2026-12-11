@@ -21,7 +21,7 @@ import { execFile, spawnSync } from "node:child_process";
 import { rm } from "node:fs/promises";
 import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { markNeverIndex } from "./never-index.js";
+import { markNeverIndex, NEVER_INDEX } from "./never-index.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { QUARANTINE_NOTE, quarantine, quarantineEntries, claimQuarantine, releaseQuarantine, restoreQuarantine, deleteQuarantine, type Quarantine } from "./sweep-quarantine.js";
 
@@ -343,6 +343,33 @@ export function linkedKey(worktree: string, root: string): string | null {
   if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) return null;
   const [key, folder, ...rest] = inside.split(/[\\/]/);
   return key !== undefined && folder === NODE_MODULES && rest.length === 0 ? key : null;
+}
+
+/** A standby checkout must have exactly the links linkInto published. The checkout's own
+ * note is untrusted. The key comes from the pool record and the source is verified by readyCopy
+ * before accepting setup. No local caches, extra packages, redirected links or missing entries. */
+export function matchesSharedLinks(worktree: string, root: string, key: string): boolean {
+  if (!/^[0-9a-f]{24}$/.test(key)) return false;
+  const shared = join(root, key, NODE_MODULES);
+  if (!isAbsolute(shared)) return false;
+  const local = join(worktree, NODE_MODULES);
+  let fd: number | null = null;
+  try {
+    if (!lstatSync(local).isDirectory() || realpathSync(shared) !== join(realpathSync(root), key, NODE_MODULES)) return false;
+    fd = openSync(join(local, LINK_NOTE), fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size !== Buffer.byteLength(shared) + 1 || readFileSync(fd, "utf8") !== `${shared}\n`) return false;
+    const names = new Set(readdirSync(local));
+    if (!names.delete(LINK_NOTE)) return false;
+    for (const name of readdirSync(shared)) {
+      if (!names.delete(name) || readlinkSync(join(local, name)) !== join(shared, name)) return false;
+    }
+    if (names.size === 0) return true;
+    if (names.size !== 1 || !names.has(NEVER_INDEX)) return false;
+    const marker = lstatSync(join(local, NEVER_INDEX));
+    return marker.isFile() && marker.size === 0;
+  } catch { return false; }
+  finally { if (fd !== null) closeSync(fd); }
 }
 
 /** Remove a checkout's linked node_modules (its links and caches, never what they point to). True when there was one. */
