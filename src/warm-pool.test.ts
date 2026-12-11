@@ -1,3 +1,4 @@
+import { gitIn, makeRepo, standby } from "../test/warm-pool.js";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,36 +25,19 @@ import { WorktreePool } from "./worktree.js";
 const T0 = new Date("2026-12-10T10:00:00.000Z");
 const at = (hours: number) => new Date(T0.getTime() + hours * 3_600_000);
 
-function gitIn(dir: string, ...args: string[]): string {
-  return execFileSync("git", ["-C", dir, ...args], {
-    encoding: "utf8",
-    env: {
-      PATH: process.env["PATH"] ?? "/usr/bin:/bin",
-      HOME: dir,
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_AUTHOR_NAME: "Test",
-      GIT_AUTHOR_EMAIL: "test@example.com",
-      GIT_COMMITTER_NAME: "Test",
-      GIT_COMMITTER_EMAIL: "test@example.com",
-    },
-  }).trim();
-}
-
-function makeRepo(root: string, name = "app"): string {
-  const repo = join(root, name);
-  mkdirSync(repo, { recursive: true });
-  gitIn(repo, "init", "-q", "-b", "main");
-  writeFileSync(join(repo, ".gitignore"), "node_modules/\n.env\n.env.local\nconfig/*.local.json\n");
-  writeFileSync(join(repo, "README.md"), "# app\n");
-  writeFileSync(join(repo, "package.json"), '{"name":"app","version":"1.0.0","dependencies":{"left-pad":"1.3.0"}}\n');
-  writeFileSync(
-    join(repo, "package-lock.json"),
-    '{"name":"app","version":"1.0.0","lockfileVersion":3,"packages":{"":{"version":"1.0.0"},"node_modules/left-pad":{"version":"1.3.0"}}}\n',
-  );
-  gitIn(repo, "add", ".");
-  gitIn(repo, "commit", "-q", "-m", "initial");
-  return realpathSync(repo);
-}
+test("refresh reports and preserves an attached slot even when main advances", async () => {
+  const { pool, store, repo, slot, options } = await standby();
+  gitIn(slot, "switch", "-qc", "personal");
+  gitIn(slot, "commit", "--allow-empty", "-qm", "local work");
+  const original = gitIn(slot, "rev-parse", "HEAD");
+  gitIn(repo, "commit", "--allow-empty", "-qm", "new main");
+  const result = await refreshWarmPool(store, pool, repo, () => at(1), options);
+  expect(gitIn(repo, "rev-parse", "personal")).toBe(original);
+  expect(gitIn(slot, "branch", "--show-current")).toBe("personal");
+  expect(result.refreshed).toEqual([]);
+  expect(result).toMatchObject({ attached: [slot] });
+  expect((await evictWarmPool(pool, at(2), { all: true, occupied: options.occupied })).kept).toEqual([slot]);
+});
 
 describe("warm worktree pool & .worktreeinclude", () => {
   let root: string;
@@ -162,6 +146,38 @@ describe("warm worktree pool & .worktreeinclude", () => {
     expect(linkedKey(leased.worktree.path, depsRoot)).toBe(key);
     expect(store.getWorktree(leased.worktree.path)?.setupDigest).toBe(setup.digest);
     expect(readFileSync(join(leased.worktree.path, "node_modules", "left-pad", "index.js"), "utf8")).toBe("module.exports = 42;\n");
+
+    // The note and shared installation are intact, but the checkout now loads another package.
+    const [changed] = (await refreshWarmPool(store, pool, repo, () => T0, {
+      targetPerRepo: 1, depsRoot, freeBytes: async () => 50 * GIB,
+    })).created;
+    const link = join(changed!, "node_modules", "left-pad");
+    rmSync(link);
+    symlinkSync(seed, link);
+    const swapped = await pool.lease({ repo, branch: "toolroll/swapped", base: "main", runner: "builder-1", now: T0 });
+    expect(swapped.ok).toBe(true);
+    if (!swapped.ok) return;
+    expect(swapped.warmClaimed).toBeUndefined();
+    expect(store.getWorktree(swapped.worktree.path)?.setupDigest ?? null).toBeNull();
+    expect(existsSync(join(swapped.worktree.path, "node_modules"))).toBe(false);
+    expect(realpathSync(link)).toBe(seed);
+    rmSync(link);
+    symlinkSync(join(depsRoot, key, "node_modules", "left-pad"), link);
+
+    // A fresh-base move between attachment and saving the lease can change the install.
+    gitIn(repo, "switch", "-qc", "new-base");
+    writeFileSync(join(repo, "package-lock.json"), '{"lockfileVersion":3,"packages":{}}\n');
+    gitIn(repo, "commit", "-qam", "change dependencies");
+    gitIn(repo, "switch", "-q", "main");
+    store.createTask({ id: "fresh-deps", title: "Update dependencies" }, T0);
+    const fresh = await pool.lease({
+      repo, branch: "toolroll/fresh-deps", base: "main", runner: "builder-1", now: T0,
+      taskRef: store.refFor("built-in", "fresh-deps").id, freshBase: { main: "new-base", recordedBase: null },
+    });
+    expect(fresh).toMatchObject({ ok: true, warmClaimed: true, base: { head: gitIn(repo, "rev-parse", "new-base") } });
+    if (!fresh.ok) return;
+    expect(store.getWorktree(fresh.worktree.path)?.setupDigest ?? null).toBeNull();
+    expect(existsSync(join(fresh.worktree.path, "node_modules"))).toBe(false);
 
     // Re-warm another slot, then poison package code inside the shared copy WITHOUT touching .package-lock.json.
     await refreshWarmPool(store, pool, repo, () => T0, {
