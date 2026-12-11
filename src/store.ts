@@ -2070,6 +2070,7 @@ export class Store {
   readonly telemetry: ServerTelemetry;
   private readonly db: Database;
   private readonly cachedDatabaseFile: string | null;
+  private readonly openedFileIdentity: string | null;
   constructor(db: Database) {
     this.telemetry = new ServerTelemetry();
     // Every connection's settings (db-tuning.ts), before anything runs on it.
@@ -2079,6 +2080,7 @@ export class Store {
     const mainDb = (db.prepare("PRAGMA database_list").all() as Record<string, unknown>[]).find(row => row["name"] === "main");
     const mainFile = mainDb === undefined ? "" : String(mainDb["file"] ?? "");
     this.cachedDatabaseFile = mainFile === "" ? null : mainFile;
+    this.openedFileIdentity = this.fileIdentity();
     // Outside in: telemetry (with the connection's statement cache), then the workspace revision (one bump per
     // committed meaningful write), then SQLite.
     this.db = instrumentDatabase(trackWorkspaceWrites(db), this.telemetry, { cacheStatements: true });
@@ -2097,6 +2099,19 @@ export class Store {
 
   /** The database's own file (null in memory): where the agent fence begins. */
   databaseFile(): string | null { return this.cachedDatabaseFile; }
+
+  private fileIdentity(): string | null {
+    if (this.cachedDatabaseFile === null) return null;
+    try {
+      const file = statSync(this.cachedDatabaseFile, { bigint: true });
+      return file.isFile() ? `${file.dev}:${file.ino}` : null;
+    } catch { return null; }
+  }
+
+  /** A restore can leave this connection reading the file that was moved aside. */
+  databaseFileCurrent(): boolean {
+    return this.cachedDatabaseFile === null || this.openedFileIdentity !== null && this.fileIdentity() === this.openedFileIdentity;
+  }
 
   private closed = false;
   get isClosed(): boolean { return this.closed; }
