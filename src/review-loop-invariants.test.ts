@@ -117,12 +117,15 @@ function makeGitRepo(files: Record<string, string>): {
 
 function reviewerAgent(findings: BuildFinding[]): Runner {
   let seq = 0;
-  return async (_file, _args, options) => {
+  return async (_file, args, options) => {
     seq++;
     options?.onSpawn?.(fakePid(seq));
+    const prompt = options?.stdin ?? (args.includes("-p") ? args[args.indexOf("-p") + 1] ?? "" : "");
+    const invariants = [...new Set([...prompt.matchAll(/^\| ([^\s:]+:[^\s\[]+) \[/gm)].map(m => m[1]!))]
+      .map(id => ({ id, status: "satisfied" as const, note: "Verified." }));
     return {
       ...OK,
-      stdout: JSON.stringify({ structured_output: { version: 1, findings }, session_id: `rev-${seq}` }),
+      stdout: JSON.stringify({ structured_output: { version: 1, findings, ...(invariants.length === 0 ? {} : { invariants }) }, session_id: `rev-${seq}` }),
     };
   };
 }

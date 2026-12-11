@@ -4,7 +4,7 @@
 import type { CriterionJudgementWord } from "./proof.js";
 import { citesSuppliedProvenance } from "./review-context.js";
 import { normalizeStructuredJson, REVIEW_OUTPUT_LIMITS } from "./structured-output.js";
-import { readBuildFindings, type BuildFinding } from "./contracts/review-findings.js";
+import { readBuildFindings, type BuildFinding, type ReviewFindingResolution, type ReviewInvariantJudgement } from "./contracts/review-findings.js";
 
 /** The files the pass writes INTO the scratch directory for the agent —
  * the patch always; the rubric, re-serialized proof, check log, and
@@ -243,7 +243,15 @@ export type { BuildFinding } from "./contracts/review-findings.js";
  * (provider.ts), so only its version and findings are read, as always. Text is kept to one line so it can travel in a
  * revision note and a terminal; its limits are checked after whitespace collapses, as before.
  */
-export function parseBuildFindings(raw: string): { ok: true; findings: BuildFinding[] } | { ok: false; problem: string } {
+export function parseBuildFindings(
+  raw: string,
+  options: { requiredInvariantIds?: ReadonlySet<string> } = {},
+): {
+  ok: true;
+  findings: BuildFinding[];
+  invariants?: ReviewInvariantJudgement[];
+  resolutions?: ReviewFindingResolution[];
+} | { ok: false; problem: string } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(normalizeStructuredJson(raw).text);
@@ -253,5 +261,26 @@ export function parseBuildFindings(raw: string): { ok: true; findings: BuildFind
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return { ok: false, problem: "the reply is not an object" };
   const read = readBuildFindings(parsed);
   if (!read.ok) return { ok: false, problem: read.issues.map(issue => issue.line).join("; ") };
-  return { ok: true, findings: read.value.findings };
+  const invariants = read.value.invariants;
+  const resolutions = read.value.resolutions;
+  const seenInv = new Set<string>();
+  for (const inv of invariants ?? []) {
+    if (seenInv.has(inv.id)) {
+      return { ok: false, problem: `duplicate invariant judgement for "${inv.id}"` };
+    }
+    seenInv.add(inv.id);
+  }
+  const required = options.requiredInvariantIds;
+  if (required !== undefined && required.size > 0) {
+    const missing = [...required].filter(id => !seenInv.has(id));
+    if (missing.length > 0) {
+      return { ok: false, problem: `missing required derived invariant judgement(s): ${missing.join(", ")}` };
+    }
+  }
+  return {
+    ok: true,
+    findings: read.value.findings,
+    ...(invariants === undefined ? {} : { invariants }),
+    ...(resolutions === undefined ? {} : { resolutions }),
+  };
 }

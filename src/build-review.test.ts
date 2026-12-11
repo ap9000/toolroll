@@ -48,6 +48,13 @@ let remoteCommands: string[][] = [];
 let dir: string, db: string, root: string, store: Store, token: string;
 const now = () => new Date();
 
+/** Extract required derived invariant IDs quoted in a review brief so mock reviewers answer them faithfully. */
+function invariantsFromBrief(args: readonly string[], stdin?: string): { id: string; status: "satisfied"; note: string }[] {
+  const prompt = stdin ?? (args.includes("-p") ? args[args.indexOf("-p") + 1] ?? "" : "");
+  const ids = [...new Set([...prompt.matchAll(/^\| ([^\s:]+:[^\s\[]+) \[/gm)].map(m => m[1]!))];
+  return ids.map(id => ({ id, status: "satisfied" as const, note: "Verified." }));
+}
+
 /** A reviewer that replies with these findings and records what it was given. */
 function reviewer(findings: BuildFinding[] | (() => Partial<typeof OK>), calls: { args: string[] }[] = []): Runner {
   return async (_file, args, options) => {
@@ -55,7 +62,8 @@ function reviewer(findings: BuildFinding[] | (() => Partial<typeof OK>), calls: 
     // A fake provider pid that is not running, as the real transport records one.
     options?.onSpawn?.(fakePid(calls.length));
     if (typeof findings === "function") return { ...OK, ...findings() };
-    return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings }, session_id: `review-${calls.length}` }) };
+    const invariants = invariantsFromBrief(args, options?.stdin);
+    return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings, ...(invariants.length === 0 ? {} : { invariants }) }, session_id: `review-${calls.length}` }) };
   };
 }
 
@@ -890,7 +898,8 @@ describe("reviewer diff hygiene (#9)", () => {
       options?.onSpawn?.(fakePid(99));
       seenBrief = args[args.indexOf("-p") + 1] ?? "";
       seenEnv = options?.env;
-      return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [] }, session_id: "review-hygiene" }) };
+      const invariants = invariantsFromBrief(args, options?.stdin);
+      return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [], invariants }, session_id: "review-hygiene" }) };
     });
     expect(reports).toEqual([{ run, outcome: "reviewed", detail: "0 findings, 0 high" }]);
     expect(seenBrief).toContain("Omitted from inlined diff");
@@ -924,7 +933,7 @@ describe("review slot budget (startReviewSlots)", () => {
       waitingForCount = count;
       return new Promise<void>(resolve => { notifyCount = resolve; });
     };
-    const agent: Runner = async (_file, _args, options) => {
+    const agent: Runner = async (_file, args, options) => {
       options?.onSpawn?.(fakePid(gates.length + 1));
       await new Promise<void>(resolve => {
         gates.push({ resolve });
@@ -934,7 +943,8 @@ describe("review slot budget (startReviewSlots)", () => {
           wake();
         }
       });
-      return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [] }, session_id: `slot-${gates.length}` }) };
+      const invariants = invariantsFromBrief(args, options?.stdin);
+      return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [], invariants }, session_id: `slot-${gates.length}` }) };
     };
 
     const reports: BuildReviewReport[] = [];
@@ -1009,10 +1019,11 @@ describe("a review whose outcome can't be written", () => {
     }) as typeof store.transact);
     try {
       // The reviewer finishes, but every write after it (the finishing write and the fallback) fails.
-      const agent: Runner = async (_file, _args, options) => {
+      const agent: Runner = async (_file, args, options) => {
         options?.onSpawn?.(fakePid(1));
         failWrites = true;
-        return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [] }, session_id: "owed-1" }) };
+        const invariants = invariantsFromBrief(args, options?.stdin);
+        return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [], invariants }, session_id: "owed-1" }) };
       };
       let freed = 0;
       const slots = startReviewSlots(store, { slots: 2, onSlotFree: () => { freed++; } });
@@ -1158,9 +1169,10 @@ describe("BLOCKER 7 — bounded explicit retry for failed automatic reviews", ()
         redirect: "manual",
       });
       expect(okRetry.status).toBe(303);
-      const recovered = await pass(async (_file, _args, options) => {
+      const recovered = await pass(async (_file, args, options) => {
         options?.onSpawn?.(fakePid(5));
-        return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [] }, session_id: "rev-ok" }) };
+        const invariants = invariantsFromBrief(args, options?.stdin);
+        return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [], invariants }, session_id: "rev-ok" }) };
       });
       expect(recovered).toEqual([{ run: run2, outcome: "reviewed", detail: "0 findings, 0 high" }]);
       expect(candidateReviewStanding(store, run2, HEAD, store.getScope("retry-recovers")!.digest).passed).toBe(true);
@@ -1246,7 +1258,8 @@ test("A47 large diffs run across machine-enforced parts and fail as incomplete w
     const prompt = args[args.indexOf("-p") + 1] ?? "";
     expect(prompt).toContain(`part ${call} of 2`);
     if (call === 1) {
-      return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [] }, session_id: "part-1" }) };
+      const invariants = invariantsFromBrief(args, options?.stdin);
+      return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [], invariants }, session_id: "part-1" }) };
     }
     return { ...OK, code: 1, stdout: "", stderr: "provider crashed on part 2" };
   });
@@ -1292,7 +1305,8 @@ test("A47 complete multi-part review delivers UTF-8/hunk-safe parts inline, pres
       : brief.includes("export const bypass = true;")
         ? [{ severity: "HIGH", file: "src/auth.ts", line: 2, scenario: "Authentication bypass flag is unconditionally enabled." }]
         : [];
-    return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings }, session_id: `covered-part-${idx}` }) };
+    const invariants = invariantsFromBrief(args, options?.stdin);
+    return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings, invariants }, session_id: `covered-part-${idx}` }) };
   });
   expect(seenBriefs.length).toBeGreaterThanOrEqual(2);
   expect(seenBriefs.some(brief => brief.includes("export const bypass = true;"))).toBe(true);

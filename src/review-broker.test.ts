@@ -1,0 +1,790 @@
+/**
+ * Slice 3 tests: dedicated read-only reviewer fence, checkout-confined review broker read tools,
+ * terminal-diff custody verification, derived invariants, proposal-only closure, incremental review
+ * with exact reuse / full-pass fallback, Codex sessions: null isolation, and detached checkout cleanup.
+ */
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, test } from "vitest";
+import {
+  fenceFor,
+  runFolders,
+  srtTermsOf,
+  taskBoundary,
+  trustedWorktreeBinding,
+  writeAllowlist,
+} from "./agent-fence.js";
+import { buildReviewPass, deriveReviewInvariants } from "./build-review.js";
+import type { Runner } from "./builder.js";
+import { storeEvidence } from "./evidence.js";
+import {
+  attachFindings,
+  findingsOfTask,
+  getFinding,
+  saveFindingAnswer,
+  settleFindingAnswers,
+} from "./findings.js";
+import { modeDigestOf, modeTermsJson, presetTerms } from "./modes.js";
+import { adapterFor } from "./provider.js";
+import { prepareReviewBrokerArgs, startReviewBroker } from "./review-broker.js";
+import { parseBuildFindings } from "./reviewer.js";
+import { register } from "./runner.js";
+import { addApprover, approve, propose } from "./scope.js";
+import { openStore, type Store } from "./store.js";
+import { sealVerificationReceipt } from "./verification-evidence.js";
+import { fakePid } from "../test/fake-pid.js";
+
+const T0 = new Date("2026-12-10T12:00:00.000Z");
+const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
+const OK = { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
+
+const dirs: string[] = [];
+const stores: Store[] = [];
+
+afterEach(() => {
+  for (const s of stores.splice(0)) s.close();
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+function scratch(prefix = "so-s3-"): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  dirs.push(dir);
+  return dir;
+}
+
+function makeGitRepo(files: Record<string, string>): {
+  dir: string;
+  git: (...args: string[]) => string;
+  gitRaw: (...args: string[]) => string;
+  commit: (updates: Record<string, string>, message?: string) => string;
+} {
+  const dir = scratch("so-s3-repo-");
+  const gitRaw = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "tester",
+        GIT_AUTHOR_EMAIL: "tester@example.com",
+        GIT_COMMITTER_NAME: "tester",
+        GIT_COMMITTER_EMAIL: "tester@example.com",
+      },
+    });
+  const git = (...args: string[]) => gitRaw(...args).trim();
+  git("init", "-q", "-b", "main");
+  const commit = (updates: Record<string, string>, message = "change"): string => {
+    for (const [rel, content] of Object.entries(updates)) {
+      const abs = join(dir, rel);
+      mkdirSync(join(abs, ".."), { recursive: true });
+      writeFileSync(abs, content);
+    }
+    git("add", ".");
+    git("commit", "-qm", message);
+    return git("rev-parse", "HEAD");
+  };
+  commit(files, "init");
+  return { dir, git, gitRaw, commit };
+}
+
+async function rpc(
+  url: string,
+  token: string,
+  method: string,
+  params?: Record<string, unknown>,
+  id = 1,
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) }),
+  });
+  const body = (await res.json()) as Record<string, unknown>;
+  return { status: res.status, body };
+}
+
+describe("Slice 3: fenceFor('review') read-only contract", () => {
+  test("checkout, .git, and primary checkout are strictly read-only with zero write grants and non-readable pool", () => {
+    const root = scratch("so-s3-fence-");
+    const state = join(root, "toolroll");
+    const reviewPool = join(state, "review-worktrees");
+    const home = join(root, "home");
+    const own = join(root, "so-tools-rev");
+    mkdirSync(reviewPool, { recursive: true });
+    mkdirSync(home, { recursive: true });
+    mkdirSync(own, { recursive: true });
+    const repo = makeGitRepo({ "src/app.ts": "export const x = 1;\n" });
+    const head = repo.git("rev-parse", "HEAD");
+    const checkout = join(reviewPool, "rev-1");
+    repo.git("worktree", "add", "--detach", checkout, head);
+    const binding = trustedWorktreeBinding(repo.dir, checkout, [reviewPool]);
+    const boundary = taskBoundary({ worktree: checkout, provider: "codex", home, binding, policy: 1 });
+    const allowed = writeAllowlist({
+      provider: "codex",
+      home,
+      worktree: checkout,
+      binding,
+      launchFolder: own,
+      cache: null,
+      readOnlyWorkspace: true,
+    });
+    const launch = fenceFor("review", {
+      databaseFile: join(state, "orders.db"),
+      worktree: checkout,
+      home,
+      boundary,
+      binding,
+      runFolders: runFolders(own),
+      poolRoots: [reviewPool],
+      writes: { writes: allowed.writes, readOnly: allowed.readOnly },
+      policy: 1,
+      provider: "codex",
+    });
+
+    expect(launch.kind).toBe("review");
+    expect(launch.confinement).toBe("required");
+    expect(launch.fenceGrants.browser).toBeUndefined();
+    expect(launch.fenceGrants.keychain).toBeUndefined();
+    expect(launch.fenceGrants.pool?.readable).toBeUndefined();
+    expect(launch.fenceGrants.noSharedTemp).toBe(true);
+    expect(launch.fenceGrants.readOnly).toEqual(
+      expect.arrayContaining([realpathSync(checkout), realpathSync(binding.gitdir), realpathSync(join(binding.main, ".git"))]),
+    );
+    expect(launch.fenceGrants.writes?.subpaths).toContain(realpathSync(own));
+    expect(launch.fenceGrants.writes?.subpaths).not.toContain(realpathSync(checkout));
+    expect(launch.fenceGrants.writes?.subpaths).not.toContain(realpathSync(binding.gitdir));
+
+    const terms = srtTermsOf(launch.fence, launch.fenceGrants);
+    expect(terms.writeConfig.denyWithinAllow).toContain(realpathSync(checkout));
+    expect(terms.writeConfig.allowOnly).not.toContain("/");
+    expect(terms.writeConfig.allowOnly).not.toContain(realpathSync(checkout));
+    expect(terms.readConfig.allowWithinDeny).toContain(realpathSync(checkout));
+  });
+});
+
+describe("Slice 3: checkout-confined review broker read tools", () => {
+  test("serves read_repo_file, list_repo_files, search_repo and refuses symlinks, .git, traversal, and bad auth", async () => {
+    const root = scratch("so-s3-broker-");
+    const outside = join(root, "outside-secret.txt");
+    writeFileSync(outside, "TOP_SECRET_CANARY_VALUE\n");
+    const repo = makeGitRepo({
+      "src/calc.ts": "export function add(a: number, b: number) {\n  return a + b;\n}\n",
+      "src/nested/util.ts": "export const tokenHint = 'hello world';\n",
+    });
+    // Plant a symlink inside checkout pointing outside, and a symlinked directory.
+    symlinkSync(outside, join(repo.dir, "src", "escape.txt"));
+    const outsideDir = join(root, "outside-dir");
+    mkdirSync(outsideDir);
+    writeFileSync(join(outsideDir, "loot.txt"), "LOOT_CANARY\n");
+    symlinkSync(outsideDir, join(repo.dir, "src", "linked-dir"));
+
+    const broker = await startReviewBroker({
+      checkout: repo.dir,
+      head: repo.git("rev-parse", "HEAD"),
+    });
+    try {
+      // Unauthenticated request -> 401
+      const noAuth = await fetch(broker.url, { method: "POST", body: "{}" });
+      expect(noAuth.status).toBe(401);
+
+      // GET -> 405
+      const getRes = await fetch(broker.url, {
+        method: "GET",
+        headers: { authorization: `Bearer ${broker.token}` },
+      });
+      expect(getRes.status).toBe(405);
+
+      // tools/list exposes the 3 read-only tools
+      const listed = await rpc(broker.url, broker.token, "tools/list");
+      expect(listed.status).toBe(200);
+      const tools = ((listed.body["result"] as { tools: { name: string }[] }).tools).map(t => t.name);
+      expect(tools.sort()).toEqual(["list_repo_files", "read_repo_file", "search_repo"]);
+
+      // read_repo_file works on a regular file
+      const readOk = await rpc(broker.url, broker.token, "tools/call", {
+        name: "read_repo_file",
+        arguments: { path: "src/calc.ts", startLine: 1, maxLines: 10 },
+      });
+      const readText = ((readOk.body["result"] as { content: { text: string }[] }).content[0]!).text;
+      expect(readText).toContain("return a + b;");
+
+      // list_repo_files skips symlinks and .git
+      const listOk = await rpc(broker.url, broker.token, "tools/call", {
+        name: "list_repo_files",
+        arguments: { dir: "src" },
+      });
+      const listText = ((listOk.body["result"] as { content: { text: string }[] }).content[0]!).text;
+      expect(listText).toContain("calc.ts");
+      expect(listText).not.toContain("escape.txt");
+      expect(listText).not.toContain("linked-dir");
+
+      // search_repo finds matches in regular files, never follows symlinks
+      const searchOk = await rpc(broker.url, broker.token, "tools/call", {
+        name: "search_repo",
+        arguments: { query: "CANARY" },
+      });
+      const searchText = ((searchOk.body["result"] as { content: { text: string }[] }).content[0]!).text;
+      expect(searchText).not.toContain("TOP_SECRET_CANARY_VALUE");
+      expect(searchText).not.toContain("LOOT_CANARY");
+
+      // Symlink escape, symlinked parent dir, path traversal, and .git reads all fail closed
+      for (const badPath of ["src/escape.txt", "src/linked-dir/loot.txt", "../outside-secret.txt", "/etc/passwd", ".git/config"]) {
+        const res = await rpc(broker.url, broker.token, "tools/call", {
+          name: "read_repo_file",
+          arguments: { path: badPath },
+        });
+        const result = res.body["result"] as { isError?: boolean; content: { text: string }[] };
+        expect(result.isError, badPath).toBe(true);
+        expect(result.content[0]!.text, badPath).not.toContain("TOP_SECRET_CANARY_VALUE");
+        expect(result.content[0]!.text, badPath).not.toContain("LOOT_CANARY");
+      }
+
+      // Unknown tool fails closed
+      const badTool = await rpc(broker.url, broker.token, "tools/call", {
+        name: "run_shell",
+        arguments: { cmd: "id" },
+      });
+      expect(badTool.body["error"]).toBeDefined();
+
+      // Provider config wiring for Claude & Codex
+      const claudeArgs = prepareReviewBrokerArgs(broker, "claude");
+      const codexArgs = prepareReviewBrokerArgs(broker, "codex");
+      try {
+        expect(claudeArgs.argv[0]).toBe("--mcp-config");
+        expect(claudeArgs.brokerPort).toBe(broker.port);
+        expect(codexArgs.argv.join(" ")).toContain("mcp_servers.toolroll-review.command=");
+        expect(codexArgs.brokerPort).toBe(broker.port);
+
+        // Provider adapters accept review toolArgv cleanly
+        const claudeCli = adapterFor("claude").argv({
+          phase: "review",
+          brief: "review this",
+          model: null,
+          maxTurns: 4,
+          permissionMode: "plan",
+          skipPermissions: false,
+          resumeSession: null,
+          toolArgv: claudeArgs.argv,
+        });
+        expect(claudeCli).toContain("--setting-sources");
+        expect(claudeCli).toContain("--strict-mcp-config");
+        expect(claudeCli[claudeCli.indexOf("--tools") + 1]).toBe("Read,Glob,Grep");
+        expect(claudeCli[claudeCli.indexOf("--mcp-config") + 1]).toBe(claudeArgs.argv[1]);
+
+        const codexCli = adapterFor("codex").argv({
+          phase: "review",
+          brief: "review this",
+          model: null,
+          maxTurns: 4,
+          permissionMode: "plan",
+          skipPermissions: false,
+          resumeSession: null,
+          toolArgv: codexArgs.argv,
+        });
+        expect(codexCli).toContain("features.shell_tool=false");
+        expect(codexCli).toContain("features.unified_exec=false");
+        expect(codexCli).toContain('web_search="disabled"');
+        expect(codexCli.join(" ")).toContain("mcp_servers.toolroll-review.command=");
+      } finally {
+        claudeArgs.cleanup();
+        codexArgs.cleanup();
+      }
+    } finally {
+      broker.close();
+    }
+  });
+});
+
+describe("Slice 3: derived invariants, proposal-only closure, custody & incremental review", () => {
+  test("deriveReviewInvariants derives acceptance, outOfScope, check, and trust-boundary IDs and parseBuildFindings refuses omitted IDs", () => {
+    const derived = deriveReviewInvariants({
+      scope: {
+        goal: "Protect payouts",
+        outOfScope: "Do not touch billing",
+        acceptance: [{ id: "c1", statement: "Reject oversized payouts" }],
+      },
+      checkConfigured: true,
+      changedPaths: ["src/auth/payouts.ts", "src/math.ts"],
+      protectedPaths: ["src/auth/payouts.ts"],
+    });
+    const ids = derived.map(one => one.id);
+    expect(ids).toEqual(expect.arrayContaining(["acc:c1", "scope:out-of-scope", "check:verification", "trust-boundary:paths"]));
+
+    // Omitting any derived ID fails closed
+    const missing = parseBuildFindings(
+      JSON.stringify({
+        version: 1,
+        findings: [],
+        invariants: [{ id: "acc:c1", status: "satisfied", note: "Checked." }],
+      }),
+      { requiredInvariantIds: new Set(ids) },
+    );
+    expect(missing.ok).toBe(false);
+
+    // Answering every derived ID passes
+    const complete = parseBuildFindings(
+      JSON.stringify({
+        version: 1,
+        findings: [],
+        invariants: ids.map(id => ({ id, status: "satisfied", note: "Verified." })),
+      }),
+      { requiredInvariantIds: new Set(ids) },
+    );
+    expect(complete.ok).toBe(true);
+
+    // Trying to send resolution proposal "close" (instead of "propose-close") is refused
+    const badRes = parseBuildFindings(
+      JSON.stringify({
+        version: 1,
+        findings: [],
+        resolutions: [{ findingId: 1, proposal: "close", note: "Closed it." }],
+      }),
+    );
+    expect(badRes.ok).toBe(false);
+  });
+
+  test("real git repo review verifies terminal-diff digest, fails closed on mismatch, runs incremental on Round 2, and cleans up review worktree", async () => {
+    const dir = scratch("so-s3-e2e-");
+    const dbPath = join(dir, "toolroll", "orders.db");
+    const evidenceRoot = join(dir, "toolroll", "evidence");
+    mkdirSync(join(dir, "toolroll"), { recursive: true });
+    mkdirSync(evidenceRoot, { recursive: true });
+    const store = openStore(dbPath);
+    stores.push(store);
+
+    const repo = makeGitRepo({
+      "src/math.ts": "export const add = (a: number, b: number) => a + b;\n",
+      "src/auth.ts": "export const allow = () => false;\n",
+    });
+    const baseSha = repo.git("rev-parse", "HEAD");
+    const head1 = repo.commit({
+      "src/math.ts": "export const add = (a: number, b: number) => a - b;\n",
+      "src/auth.ts": "export const allow = () => true;\n",
+    }, "buggy add and auth");
+    const patch1 = repo.gitRaw("diff", "--no-ext-diff", "--no-textconv", "--no-color", baseSha, head1);
+
+    const alex = addApprover(store, "alex", T0);
+    if (!alex.ok) throw new Error("approver");
+    const approverToken = alex.token;
+    const runnerToken = "tok-worker-1";
+    register(store, { name: "worker-1", host: "test", capacity: 2, repos: [repo.dir], now: T0, newToken: () => runnerToken });
+    for (const phase of ["plan", "build", "review"] as const) {
+      store.setPhaseConfig("installation", phase, "claude", "sonnet", "alex", T0);
+    }
+    store.setVerifyCommand({ repo: repo.dir, command: "npm test", timeoutMs: 60_000, approvedBy: "alex" }, T0);
+    store.setReviewSwitch(repo.dir, true, "alex", T0);
+    const modeTerms = presetTerms("hands-off", new Date(T0.getTime() + 86_400_000).toISOString());
+    store.signMode({
+      repo: repo.dir,
+      name: "hands-off",
+      termsJson: modeTermsJson(modeTerms),
+      digest: modeDigestOf(modeTerms),
+      signedBy: "alex",
+      absoluteExpiry: modeTerms.absoluteExpiry,
+      publication: modeTerms.publication,
+    }, T0);
+
+    // 1. Tampered terminal-diff fails closed!
+    store.createTask({ id: "t-tamper", title: "Tampered diff" }, at(1));
+    store.placeTask(store.lookupRef("t-tamper")!.id, repo.dir);
+    propose(store, {
+      taskId: "t-tamper",
+      goal: "Fix add",
+      acceptance: [{ id: "c1", statement: "add sums numbers", how: null, evidence: ["check"] }],
+      now: at(1),
+    });
+    expect(approve(store, "t-tamper", "alex", at(1), store.getScope("t-tamper")!.digest, approverToken).ok).toBe(true);
+    const refT = store.lookupRef("t-tamper")!;
+    const authT = store.routeAuthorityFor(refT.id, "builder");
+    if (!authT?.ok) throw new Error("route");
+    const runT = store.startRun({
+      taskRef: refT.id,
+      leaseId: "lease-t",
+      runner: "worker-1",
+      branch: "so/t-tamper",
+      worktree: repo.dir,
+      route: authT.stamp,
+      now: at(2),
+    });
+    store.stampRun(runT, { scopeDigest: store.getScope("t-tamper")!.digest, baseRevision: baseSha });
+    // Store a DIFFERENT terminal-diff than what git diff baseSha..head1 actually produces!
+    storeEvidence(store, evidenceRoot, runT, "terminal-diff", "terminal-diff.patch", Buffer.from("diff --git a/fake.ts b/fake.ts\n+fake\n"), "git diff (exit 0)", at(2), { captureStatus: "ok" });
+    storeEvidence(store, evidenceRoot, runT, "check-log", "check.txt", Buffer.from("1 passed\n"), "npm test", at(2), { captureStatus: "ok" });
+    store.recordOutcomeFacts(runT, { headRevision: head1, handoff: "Done." });
+    store.finishRun(runT, { outcome: "built", committed: true, now: at(2) });
+    sealVerificationReceipt(store, evidenceRoot, runT, head1, store.liveVerifyCommand(repo.dir)!, { configured: true, ran: true, exitCode: 0 }, at(2));
+    const askT = store.requestReview(runT, "automatic review", at(2), undefined, "automatic", "primary", true);
+    expect(askT.ok).toBe(true);
+    if (!askT.ok) throw new Error("ask");
+    store.handle.prepare("INSERT INTO review_pass (source_run, task_id, repo, pass_kind, pass_mode, request_id, state, base_head, reviewed_head, scope_digest, queued_at) VALUES (?, 't-tamper', ?, 'primary', 'full', ?, 'pending', ?, ?, ?, ?)")
+      .run(runT, repo.dir, askT.id, baseSha, head1, store.getScope("t-tamper")!.digest, at(2).toISOString());
+    store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, request, queued_at) VALUES (?, 't-tamper', ?, 'pending', ?, ?)")
+      .run(runT, repo.dir, askT.id, at(2).toISOString());
+
+    const remotesFor = (patch: string, base: string) => ({
+      read: async () => ({
+        ok: true as const,
+        remote: {
+          url: "https://example.com/repo",
+          gitDir: "/unused",
+          main: base,
+          bring: async () => true,
+          git: async (args: readonly string[]) => ({
+            code: 0,
+            stdout: args.includes("merge-base") ? base : patch,
+            stderr: "",
+            timedOut: false,
+            notFound: false,
+          }),
+        },
+      }),
+      close: async () => {},
+    });
+
+    let calledAgent = false;
+    const tamperReports = await buildReviewPass(store, {
+      runner: "worker-1",
+      token: runnerToken,
+      repos: [repo.dir],
+      root: evidenceRoot,
+      clock: () => at(3),
+      remotes: remotesFor(patch1, baseSha),
+      agent: async () => {
+        calledAgent = true;
+        return OK;
+      },
+    });
+    expect(calledAgent).toBe(false);
+    expect(tamperReports[0]).toMatchObject({ outcome: "not-reviewed" });
+    expect(tamperReports[0]!.detail).toMatch(/digest|match|diff/i);
+    // Review worktree pool is clean after failure
+    const reviewPool = join(dir, "toolroll", "review-worktrees");
+    if (existsSync(reviewPool)) {
+      const remaining = execFileSync("ls", ["-A", reviewPool], { encoding: "utf8" }).trim();
+      expect(remaining).toBe("");
+    }
+
+    // 2. Honest Round 1 -> HIGH finding (functional) -> Round 2 incremental pass with counted fix + receipt + propose-close
+    store.createTask({ id: "t-real", title: "Fix add" }, at(4));
+    store.placeTask(store.lookupRef("t-real")!.id, repo.dir);
+    propose(store, {
+      taskId: "t-real",
+      goal: "Make add sum a and b",
+      acceptance: [{ id: "c1", statement: "add returns a + b", how: null, evidence: ["check"] }],
+      now: at(4),
+    });
+    const scopeDigest = store.getScope("t-real")!.digest;
+    expect(approve(store, "t-real", "alex", at(4), scopeDigest, approverToken).ok).toBe(true);
+    const ref1 = store.lookupRef("t-real")!;
+    const auth1 = store.routeAuthorityFor(ref1.id, "builder");
+    if (!auth1?.ok) throw new Error("route");
+    const run1 = store.startRun({
+      taskRef: ref1.id,
+      leaseId: "lease-1",
+      runner: "worker-1",
+      branch: "so/t-real",
+      worktree: repo.dir,
+      route: auth1.stamp,
+      now: at(4),
+    });
+    store.stampRun(run1, { scopeDigest, baseRevision: baseSha });
+    storeEvidence(store, evidenceRoot, run1, "terminal-diff", "terminal-diff.patch", Buffer.from(patch1), "git diff (exit 0)", at(4), { captureStatus: "ok" });
+    storeEvidence(store, evidenceRoot, run1, "check-log", "check.txt", Buffer.from("1 passed\n"), "npm test", at(4), { captureStatus: "ok" });
+    store.recordOutcomeFacts(run1, { headRevision: head1, handoff: "Changed add." });
+    store.finishRun(run1, { outcome: "built", committed: true, now: at(4) });
+    sealVerificationReceipt(store, evidenceRoot, run1, head1, store.liveVerifyCommand(repo.dir)!, { configured: true, ran: true, exitCode: 0 }, at(4));
+    const ask1 = store.requestReview(run1, "automatic review", at(4), undefined, "automatic", "primary", true);
+    if (!ask1.ok) throw new Error("ask1");
+    store.handle.prepare("INSERT INTO review_pass (source_run, task_id, repo, pass_kind, pass_mode, request_id, state, base_head, reviewed_head, scope_digest, queued_at) VALUES (?, 't-real', ?, 'primary', 'full', ?, 'pending', ?, ?, ?, ?)")
+      .run(run1, repo.dir, ask1.id, baseSha, head1, scopeDigest, at(4).toISOString());
+    store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, request, queued_at) VALUES (?, 't-real', ?, 'pending', ?, ?)")
+      .run(run1, repo.dir, ask1.id, at(4).toISOString());
+
+    let seenCwd: string | undefined;
+    let seenArgs: string[] = [];
+    const agent1: Runner = async (_file, args, opts) => {
+      seenCwd = opts?.cwd;
+      seenArgs = [...args];
+      opts?.onSpawn?.(fakePid(1));
+      return {
+        ...OK,
+        stdout: JSON.stringify({
+          structured_output: {
+            version: 1,
+            findings: [
+              { severity: "HIGH", file: "src/math.ts", line: 1, scenario: "add subtracts instead of adding", invariantId: "acc:c1" },
+              { severity: "HIGH", file: "src/auth.ts", line: 1, scenario: "auth bypass allows everyone", invariantId: "trust-boundary:paths" },
+            ],
+            invariants: [
+              { id: "acc:c1", status: "violated", note: "add subtracts b from a" },
+              { id: "check:verification", status: "satisfied", note: "Check passed." },
+              { id: "trust-boundary:paths", status: "violated", note: "auth bypass" },
+            ],
+          },
+          session_id: "rev-s3-1",
+        }),
+      };
+    };
+
+    const reports1 = await buildReviewPass(store, {
+      runner: "worker-1",
+      token: runnerToken,
+      repos: [repo.dir],
+      root: evidenceRoot,
+      clock: () => at(5),
+      remotes: remotesFor(patch1, baseSha),
+      agent: agent1,
+    });
+    expect(reports1[0], JSON.stringify(reports1[0])).toMatchObject({ outcome: "sent-back" });
+    // Reviewer ran in a dedicated detached checkout inside review-worktrees, NOT the primary repo!
+    expect(seenCwd).toBeDefined();
+    expect(seenCwd).not.toBe(repo.dir);
+    expect(seenCwd!).toContain("review-worktrees");
+    // And cleaned up immediately after finishing!
+    expect(existsSync(seenCwd!)).toBe(false);
+    // Reviewer got review broker MCP config and Read,Glob,Grep
+    expect(seenArgs[seenArgs.indexOf("--tools") + 1]).toBe("Read,Glob,Grep");
+    expect(seenArgs[seenArgs.indexOf("--mcp-config") + 1]).not.toBe('{"mcpServers":{}}');
+
+    // Verify findings were recorded and revision was filed
+    const round1Findings = findingsOfTask(store, "t-real");
+    expect(round1Findings.length).toBe(2);
+    const highFinding = round1Findings.find(f => f.file === "src/math.ts")!;
+    const trustFinding = round1Findings.find(f => f.file === "src/auth.ts")!;
+    expect(trustFinding.invariantClass).toBe("trust-boundary");
+    // Simulate host-classified functional finding for testing proposal-only closure on Round 2
+    store.handle.prepare("UPDATE finding SET invariant_class = 'functional' WHERE id = ?").run(highFinding.id);
+
+    const revTaskId = store.handle.prepare("SELECT sent_back_as FROM review_pass WHERE source_run = ?").get(run1)?.["sent_back_as"] as string;
+    expect(revTaskId).toBeTruthy();
+    const head2 = repo.commit({
+      "src/math.ts": "export const add = (a: number, b: number) => a + b + 0;\n",
+      "src/auth.ts": "export const allow = (ok: boolean) => ok;\n",
+    }, "fix add and auth");
+    const patch2 = repo.gitRaw("diff", "--no-ext-diff", "--no-textconv", "--no-color", baseSha, head2);
+    const ref2 = store.lookupRef(revTaskId)!;
+    // Approve revision scope if needed
+    const revScope = store.getScope(revTaskId);
+    if (revScope && !revScope.approvedBy) {
+      expect(approve(store, revTaskId, "alex", at(6), revScope.digest, approverToken).ok).toBe(true);
+    }
+    const auth2 = store.routeAuthorityFor(ref2.id, "builder");
+    if (!auth2?.ok) throw new Error("route2");
+    const run2 = store.startRun({
+      taskRef: ref2.id,
+      leaseId: "lease-2",
+      runner: "worker-1",
+      branch: `so/${revTaskId}`,
+      worktree: repo.dir,
+      route: auth2.stamp,
+      now: at(6),
+    });
+    const revScopeDigest = store.getScope(revTaskId)!.digest;
+    store.stampRun(run2, { scopeDigest: revScopeDigest, baseRevision: baseSha });
+    storeEvidence(store, evidenceRoot, run2, "terminal-diff", "terminal-diff.patch", Buffer.from(patch2), "git diff (exit 0)", at(6), { captureStatus: "ok" });
+    storeEvidence(store, evidenceRoot, run2, "check-log", "check.txt", Buffer.from("1 passed\n"), "npm test", at(6), { captureStatus: "ok" });
+    store.recordOutcomeFacts(run2, { headRevision: head2, handoff: "Fixed add and auth." });
+    store.finishRun(run2, { outcome: "built", committed: true, now: at(6) });
+    attachFindings(store, ref2.id, run2, at(6));
+    saveFindingAnswer(store, run2, { key: "ans-1", finding: highFinding.id, answer: "accepted", detail: "Changed - back to +", file: "src/math.ts", line: 1 }, at(6));
+    saveFindingAnswer(store, run2, { key: "ans-2", finding: trustFinding.id, answer: "accepted", detail: "Restored allow = false", file: "src/auth.ts", line: 1 }, at(6));
+    settleFindingAnswers(store, run2, repo.dir, at(6));
+    expect(getFinding(store, highFinding.id)?.state).toBe("accepted");
+    expect(getFinding(store, trustFinding.id)?.state).toBe("accepted");
+
+    sealVerificationReceipt(store, evidenceRoot, run2, head2, store.liveVerifyCommand(repo.dir)!, { configured: true, ran: true, exitCode: 0 }, at(6));
+    const ask2 = store.requestReview(run2, "automatic review", at(6), undefined, "automatic", "primary", true);
+    if (!ask2.ok) throw new Error("ask2");
+    store.handle.prepare("INSERT INTO review_pass (source_run, task_id, repo, pass_kind, pass_mode, request_id, state, base_head, reviewed_head, scope_digest, queued_at) VALUES (?, ?, ?, 'primary', 'full', ?, 'pending', ?, ?, ?, ?)")
+      .run(run2, revTaskId, repo.dir, ask2.id, baseSha, head2, revScopeDigest, at(6).toISOString());
+    store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, request, queued_at) VALUES (?, ?, ?, 'pending', ?, ?)")
+      .run(run2, revTaskId, repo.dir, ask2.id, at(6).toISOString());
+
+    let seenBrief2 = "";
+    const agent2: Runner = async (_file, args, opts) => {
+      seenBrief2 = args[1] ?? "";
+      opts?.onSpawn?.(fakePid(2));
+      // Insert a broker-authored passing receipt on this reviewer run + head2
+      const revRunRow = store.handle.prepare("SELECT reviewer_run FROM review_pass WHERE source_run = ? AND state = 'pending'").get(run2);
+      const revRunId = Number(revRunRow?.["reviewer_run"]);
+      const rec = store.handle.prepare(`INSERT INTO review_check_receipt (
+        reviewer_run, source_run, head, command_id, approval_digest, targets_json, status, exit_code, timed_out, output_digest, excerpt, at
+      ) VALUES (?, ?, ?, 'quick', ?, '[]', 'passed', 0, 0, ?, 'ok', ?)`).run(
+        revRunId, run2, head2, createHash("sha256").update("ok").digest("hex"), createHash("sha256").update("ok").digest("hex"), at(7).toISOString(),
+      );
+      return {
+        ...OK,
+        stdout: JSON.stringify({
+          structured_output: {
+            version: 1,
+            findings: [],
+            invariants: [
+              { id: "acc:c1", status: "satisfied", note: "add returns a + b", receiptId: Number(rec.lastInsertRowid) },
+              { id: "check:verification", status: "satisfied", note: "Check passed." },
+              { id: "trust-boundary:paths", status: "satisfied", note: "Auth check requires explicit ok." },
+            ],
+            resolutions: [
+              { findingId: highFinding.id, proposal: "propose-close", note: "Verified fixed on head2.", receiptId: Number(rec.lastInsertRowid) },
+              { findingId: trustFinding.id, proposal: "propose-close", note: "Auth check restored.", receiptId: Number(rec.lastInsertRowid) },
+            ],
+          },
+          session_id: "rev-s3-2",
+        }),
+      };
+    };
+
+    const reports2 = await buildReviewPass(store, {
+      runner: "worker-1",
+      token: runnerToken,
+      repos: [repo.dir],
+      root: evidenceRoot,
+      clock: () => at(7),
+      remotes: remotesFor(patch2, baseSha),
+      agent: agent2,
+    });
+    expect(reports2[0]).toMatchObject({ outcome: "reviewed" });
+    // Round 2 ran as incremental referencing prior_reviewed_head = head1!
+    const pass2 = store.handle.prepare("SELECT pass_mode, prior_reviewed_head, invariants_json FROM review_pass WHERE source_run = ?").get(run2) as {
+      pass_mode: string;
+      prior_reviewed_head: string | null;
+      invariants_json: string | null;
+    };
+    expect(pass2.pass_mode).toBe("incremental");
+    expect(pass2.prior_reviewed_head).toBe(head1);
+    expect(pass2.invariants_json).toContain("acc:c1");
+    expect(seenBrief2).toContain(head1.slice(0, 12));
+    expect(seenBrief2).toContain("Changed - back to +");
+    // Functional finding with counted fix + passing receipt + propose-close closed cleanly!
+    expect(getFinding(store, highFinding.id)).toMatchObject({ state: "closed", verifiedSha: head2 });
+    // Trust-boundary finding NEVER auto-closes even with propose-close + receipt: stays proposed-close for human!
+    expect(getFinding(store, trustFinding.id)).toMatchObject({ state: "accepted", closureState: "proposed-close" });
+
+    // 3. Omitting a derived invariant ID on buildReviewPass refuses the review (not-reviewed)!
+    store.createTask({ id: "t-omit", title: "Omitted invariant" }, at(8));
+    store.placeTask(store.lookupRef("t-omit")!.id, repo.dir);
+    propose(store, {
+      taskId: "t-omit",
+      goal: "Check invariant omission",
+      acceptance: [{ id: "c1", statement: "Must answer c1", how: null, evidence: ["check"] }],
+      now: at(8),
+    });
+    const omitScope = store.getScope("t-omit")!.digest;
+    expect(approve(store, "t-omit", "alex", at(8), omitScope, approverToken).ok).toBe(true);
+    const refO = store.lookupRef("t-omit")!;
+    const authO = store.routeAuthorityFor(refO.id, "builder");
+    if (!authO?.ok) throw new Error("routeO");
+    const runO = store.startRun({ taskRef: refO.id, leaseId: "lease-o", runner: "worker-1", branch: "so/t-omit", worktree: repo.dir, route: authO.stamp, now: at(8) });
+    store.stampRun(runO, { scopeDigest: omitScope, baseRevision: baseSha });
+    storeEvidence(store, evidenceRoot, runO, "terminal-diff", "terminal-diff.patch", Buffer.from(patch1), "git diff (exit 0)", at(8), { captureStatus: "ok" });
+    storeEvidence(store, evidenceRoot, runO, "check-log", "check.txt", Buffer.from("1 passed\n"), "npm test", at(8), { captureStatus: "ok" });
+    store.recordOutcomeFacts(runO, { headRevision: head1, handoff: "Done." });
+    store.finishRun(runO, { outcome: "built", committed: true, now: at(8) });
+    sealVerificationReceipt(store, evidenceRoot, runO, head1, store.liveVerifyCommand(repo.dir)!, { configured: true, ran: true, exitCode: 0 }, at(8));
+    const askO = store.requestReview(runO, "automatic review", at(8), undefined, "automatic", "primary", true);
+    if (!askO.ok) throw new Error("askO");
+    store.handle.prepare("INSERT INTO review_pass (source_run, task_id, repo, pass_kind, pass_mode, request_id, state, base_head, reviewed_head, scope_digest, queued_at) VALUES (?, 't-omit', ?, 'primary', 'full', ?, 'pending', ?, ?, ?, ?)")
+      .run(runO, repo.dir, askO.id, baseSha, head1, omitScope, at(8).toISOString());
+    store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, request, queued_at) VALUES (?, 't-omit', ?, 'pending', ?, ?)")
+      .run(runO, repo.dir, askO.id, at(8).toISOString());
+    const omitReports = await buildReviewPass(store, {
+      runner: "worker-1",
+      token: runnerToken,
+      repos: [repo.dir],
+      root: evidenceRoot,
+      clock: () => at(9),
+      remotes: remotesFor(patch1, baseSha),
+      agent: async (_f, _a, opts) => {
+        opts?.onSpawn?.(fakePid(9));
+        return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [] }, session_id: "rev-omit" }) };
+      },
+    });
+    expect(omitReports[0]).toMatchObject({ outcome: "not-reviewed" });
+    expect(omitReports[0]!.detail).toMatch(/missing required derived invariant/i);
+
+    // 4. Base change on revision triggers full-pass fallback and records comparison_gap!
+    const newBase = repo.commit({ "README.md": "upstream change\n" }, "upstream");
+    const head3 = repo.commit({ "src/math.ts": "export const add = (a: number, b: number) => a + b;\n" }, "rebased fix");
+    const patch3 = repo.gitRaw("diff", "--no-ext-diff", "--no-textconv", "--no-color", newBase, head3);
+    const run3 = store.startRun({ taskRef: ref2.id, leaseId: "lease-3", runner: "worker-1", branch: `so/${revTaskId}`, worktree: repo.dir, route: auth2.stamp, now: at(10) });
+    store.stampRun(run3, { scopeDigest: revScopeDigest, baseRevision: newBase });
+    storeEvidence(store, evidenceRoot, run3, "terminal-diff", "terminal-diff.patch", Buffer.from(patch3), "git diff (exit 0)", at(10), { captureStatus: "ok" });
+    storeEvidence(store, evidenceRoot, run3, "check-log", "check.txt", Buffer.from("1 passed\n"), "npm test", at(10), { captureStatus: "ok" });
+    store.recordOutcomeFacts(run3, { headRevision: head3, handoff: "Rebased." });
+    store.finishRun(run3, { outcome: "built", committed: true, now: at(10) });
+    sealVerificationReceipt(store, evidenceRoot, run3, head3, store.liveVerifyCommand(repo.dir)!, { configured: true, ran: true, exitCode: 0 }, at(10));
+    const ask3 = store.requestReview(run3, "automatic review", at(10), undefined, "automatic", "primary", true);
+    if (!ask3.ok) throw new Error("ask3");
+    store.handle.prepare("INSERT INTO review_pass (source_run, task_id, repo, pass_kind, pass_mode, request_id, state, base_head, reviewed_head, scope_digest, queued_at) VALUES (?, ?, ?, 'primary', 'full', ?, 'pending', ?, ?, ?, ?)")
+      .run(run3, revTaskId, repo.dir, ask3.id, newBase, head3, revScopeDigest, at(10).toISOString());
+    store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, request, queued_at) VALUES (?, ?, ?, 'pending', ?, ?)")
+      .run(run3, revTaskId, repo.dir, ask3.id, at(10).toISOString());
+    const reports3 = await buildReviewPass(store, {
+      runner: "worker-1",
+      token: runnerToken,
+      repos: [repo.dir],
+      root: evidenceRoot,
+      clock: () => at(11),
+      remotes: remotesFor(patch3, newBase),
+      agent: async (_f, _a, opts) => {
+        opts?.onSpawn?.(fakePid(10));
+        return {
+          ...OK,
+          stdout: JSON.stringify({
+            structured_output: {
+              version: 1,
+              findings: [],
+              invariants: [
+                { id: "acc:c1", status: "satisfied", note: "OK" },
+                { id: "check:verification", status: "satisfied", note: "OK" },
+              ],
+            },
+            session_id: "rev-s3-3",
+          }),
+        };
+      },
+    });
+    expect(reports3[0]).toMatchObject({ outcome: "reviewed" });
+    const pass3 = store.handle.prepare("SELECT pass_mode, comparison_gap FROM review_pass WHERE source_run = ?").get(run3) as {
+      pass_mode: string;
+      comparison_gap: string | null;
+    };
+    expect(pass3.pass_mode).toBe("full");
+    expect(pass3.comparison_gap).toMatch(/base changed/i);
+
+    // 5. Exact verbatim reuse when head, baseHead, scopeDigest, checkDigest, and route match!
+    const run4 = store.startRun({ taskRef: ref2.id, leaseId: "lease-4", runner: "worker-1", branch: `so/${revTaskId}`, worktree: repo.dir, route: auth2.stamp, now: at(12) });
+    store.stampRun(run4, { scopeDigest: revScopeDigest, baseRevision: newBase });
+    storeEvidence(store, evidenceRoot, run4, "terminal-diff", "terminal-diff.patch", Buffer.from(patch3), "git diff (exit 0)", at(12), { captureStatus: "ok" });
+    storeEvidence(store, evidenceRoot, run4, "check-log", "check.txt", Buffer.from("1 passed\n"), "npm test", at(12), { captureStatus: "ok" });
+    store.recordOutcomeFacts(run4, { headRevision: head3, handoff: "Same head." });
+    store.finishRun(run4, { outcome: "built", committed: true, now: at(12) });
+    sealVerificationReceipt(store, evidenceRoot, run4, head3, store.liveVerifyCommand(repo.dir)!, { configured: true, ran: true, exitCode: 0 }, at(12));
+    const ask4 = store.requestReview(run4, "automatic review", at(12), undefined, "automatic", "primary", true);
+    if (!ask4.ok) throw new Error("ask4");
+    store.handle.prepare("INSERT INTO review_pass (source_run, task_id, repo, pass_kind, pass_mode, request_id, state, base_head, reviewed_head, scope_digest, queued_at) VALUES (?, ?, ?, 'primary', 'full', ?, 'pending', ?, ?, ?, ?)")
+      .run(run4, revTaskId, repo.dir, ask4.id, newBase, head3, revScopeDigest, at(12).toISOString());
+    store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, request, queued_at) VALUES (?, ?, ?, 'pending', ?, ?)")
+      .run(run4, revTaskId, repo.dir, ask4.id, at(12).toISOString());
+    let calledOnReuse = false;
+    const reports4 = await buildReviewPass(store, {
+      runner: "worker-1",
+      token: runnerToken,
+      repos: [repo.dir],
+      root: evidenceRoot,
+      clock: () => at(13),
+      remotes: remotesFor(patch3, newBase),
+      agent: async () => {
+        calledOnReuse = true;
+        return OK;
+      },
+    });
+    expect(calledOnReuse).toBe(false);
+    expect(reports4[0], JSON.stringify(reports4[0])).toMatchObject({ outcome: "reviewed" });
+  });
+});

@@ -1422,8 +1422,9 @@ export type FencePolicy = 1 | 2;
 export const FENCE_POLICY_CURRENT: FencePolicy = 2;
 
 /** Who a launch is (docs/plans/sandbox-parity.md §3): a build's agent, its setup and check commands, a saved result's
- * checks, a flow's setup, script or trigger, or a tool server. Each gets its fence from `fenceFor`, and only from it. */
-export type FenceKind = "build" | "command" | "check" | "flow" | "tool-server";
+ * checks, a flow's setup, script or trigger, a tool server, or a dedicated read-only reviewer. Each gets its fence from
+ * `fenceFor`, and only from it. */
+export type FenceKind = "build" | "command" | "check" | "flow" | "tool-server" | "review";
 
 /**
  * What `fenceFor` needs. The boundary and the trusted binding are required, as values or an explicit null (a launch
@@ -1526,22 +1527,58 @@ export function fenceFor(kind: FenceKind, ctx: FenceContext): LaunchFence {
     try { lstatSync(path); } catch { return false; }
     throw new ExactFileChanged("A file this launch was to read changed before it started, so nothing was started.");
   });
+  const isReview = kind === "review";
+  const reviewReadOnly = isReview
+    ? new Set<string>([
+        ...made.readOnly,
+        ...(written?.readOnly ?? []),
+        ...made.readable,
+        ...(ctx.worktree === null ? [] : [real(ctx.worktree)]),
+        ...(ctx.binding === null ? [] : [real(ctx.binding.gitdir), real(join(ctx.binding.main, ".git")), real(ctx.binding.main)]),
+      ].map(real))
+    : null;
+  const reviewForbiddenWrite = (path: string): boolean => {
+    if (reviewReadOnly === null) return false;
+    const canon = real(path);
+    for (const ro of reviewReadOnly) if (canon === ro || inside(canon, ro)) return true;
+    return false;
+  };
+  const reviewWrites: WriteAllowlist | null = isReview
+    ? {
+        subpaths: [...new Set([
+          ...(ctx.runFolders.own === null ? [] : [ctx.runFolders.own]),
+          ...(ctx.runFolders.alsoOwn ?? []),
+          ...(written?.writes.subpaths ?? []),
+        ].filter(path => !reviewForbiddenWrite(path)))].sort(),
+        prefixes: (written?.writes.prefixes ?? []).filter(one => !reviewForbiddenWrite(one.path)),
+      }
+    : null;
+  const baseReadOnly = isReview
+    ? [...reviewReadOnly!].sort()
+    : written === null
+      ? made.readOnly
+      : [...new Set([...made.readOnly, ...written.readOnly])].sort();
   const grants: FenceGrants = {
     ...made,
-    ...(written === null ? {} : { writes: written.writes, readOnly: [...new Set([...made.readOnly, ...written.readOnly])].sort() }),
+    ...(isReview
+      ? { writes: reviewWrites!, readOnly: baseReadOnly, noSharedTemp: true as const }
+      : written === null
+        ? {}
+        : { writes: written.writes, readOnly: baseReadOnly }),
     // Exact files, granted as the shared dependencies are, and never written (Claude's Edit rules read `readOnly`).
-    ...(exact.length === 0 ? {} : { readable: [...made.readable, ...exact], exactFiles: exact, exactRegular: exact, exactDigests, ...(exactFolders.length === 0 ? {} : { exactFolders }), readOnly: [...new Set([...made.readOnly, ...(written?.readOnly ?? []), ...exact])].sort() }),
+    ...(exact.length === 0 ? {} : { readable: [...made.readable, ...exact], exactFiles: exact, exactRegular: exact, exactDigests, ...(exactFolders.length === 0 ? {} : { exactFolders }), readOnly: [...new Set([...baseReadOnly, ...exact])].sort() }),
     ...(ctx.network === undefined ? {} : { network: ctx.network }),
     ...(ctx.machLookup === undefined || ctx.machLookup.length === 0 ? {} : { machLookup: [...ctx.machLookup] }),
     // A project's checks may drive a browser (Playwright's Chromium), and so may a flow's script zone whose browser use
-    // a person approved (the caller proves it at launch); builds, tool servers and every other flow launch don't get it.
+    // a person approved (the caller proves it at launch); builds, reviews, tool servers and every other flow launch don't get it.
     ...(kind === "check" || (kind === "flow" && ctx.browser === true) ? { browser: true as const } : {}),
-    // A build's agent signs in from the keychain (Claude Code does); nothing else it launches reaches it.
-    ...(kind === "build" ? { keychain: true as const } : {}),
+    // A build's agent signs in from the keychain (Claude Code does), and a Claude reviewer uses the same login;
+    // Codex/OpenRouter reviewers, review checks (`provider: "command"`), and every other launch never reach it.
+    ...(kind === "build" || (kind === "review" && ctx.provider === "claude") ? { keychain: true as const } : {}),
     // Under a write allowlist these are out of reach already; where the launch writes anywhere, they are denied by name.
     writeDenies: homeWriteDenies(ctx.home ?? homedir(), ctx.binding, ctx.provider ?? null),
     protectedStorage: storage,
-    ...(made.pool === undefined ? {} : { pool: { ...made.pool, ...(ctx.policy === 2 ? { readable: true as const } : {}),
+    ...(made.pool === undefined ? {} : { pool: { ...made.pool, ...(!isReview && ctx.policy === 2 ? { readable: true as const } : {}),
       // Flows' scratch folders in the pool (and any the caller names) stay denied whole, at every policy version.
       sealed: sealedScratch(ctx.poolRoots, ctx.scratchRoots ?? []) } }),
   };

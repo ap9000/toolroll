@@ -33,32 +33,82 @@ const buildFindingSchema = z.object({
 
 export type BuildFinding = z.infer<typeof buildFindingSchema>;
 
+export const INVARIANT_STATUSES = ["satisfied", "violated", "cannot-tell"] as const;
+export type InvariantStatus = (typeof INVARIANT_STATUSES)[number];
+
+const reviewInvariantSchema = z.object({
+  id: limited("id", "reviewPath", { shorten: false }).min(1).describe(`id: derived invariant identifier, at most ${TEXT_LIMITS.reviewPath} characters.`),
+  status: z.enum(INVARIANT_STATUSES),
+  note: limited("note", "reviewNote").min(1).describe(`note: concise justification, at most ${TEXT_LIMITS.reviewNote} characters, on one line.`),
+  receiptId: z.number().int().min(1).nullable().optional(),
+});
+
+export type ReviewInvariantJudgement = z.infer<typeof reviewInvariantSchema>;
+
+export const RESOLUTION_PROPOSALS = ["propose-close", "keep-open"] as const;
+export type ResolutionProposal = (typeof RESOLUTION_PROPOSALS)[number];
+
+const findingResolutionSchema = z.object({
+  findingId: z.number().int().min(1),
+  proposal: z.enum(RESOLUTION_PROPOSALS),
+  note: limited("note", "reviewNote").min(1).describe(`note: concise reason, at most ${TEXT_LIMITS.reviewNote} characters, on one line.`),
+  receiptId: z.number().int().min(1).nullable().optional(),
+});
+
+export type ReviewFindingResolution = z.infer<typeof findingResolutionSchema>;
+
 export const FINDINGS_VERSION = 1;
 
 export const buildFindingsSchema = versioned(FINDINGS_VERSION, {
   findings: z.array(buildFindingSchema).max(FINDINGS_MAX),
+  invariants: z.array(reviewInvariantSchema).max(64).optional(),
+  resolutions: z.array(findingResolutionSchema).max(FINDINGS_MAX).optional(),
 }).strip();
 
 export type BuildFindings = z.infer<typeof buildFindingsSchema>;
 
 /** The `findings` a reviewer's structured reply may carry (provider.ts's review channel), from the same schema. */
 export const FINDINGS_MODEL_SCHEMA: Readonly<Record<string, unknown>> = toModelSchema(buildFindingsSchema.shape.findings);
+export const INVARIANTS_MODEL_SCHEMA: Readonly<Record<string, unknown>> = toModelSchema(z.array(reviewInvariantSchema).max(64));
+export const RESOLUTIONS_MODEL_SCHEMA: Readonly<Record<string, unknown>> = toModelSchema(z.array(findingResolutionSchema).max(FINDINGS_MAX));
 
 /** Read a findings payload: version 1 as itself, a newer one refused plainly, anything else by path. */
 export function readBuildFindings(input: unknown): ContractResult<BuildFindings> {
+  const cleanLine = (text: string): string =>
+    text.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, " ").replace(/\s+/g, " ").trim();
   if (typeof input === "object" && input !== null && !Array.isArray(input)) {
-    const body = input as Record<string, unknown>;
+    const body = { ...(input as Record<string, unknown>) };
     if (Array.isArray(body["findings"])) {
-      input = { ...body, findings: body["findings"].map(entry => {
+      body["findings"] = body["findings"].map(entry => {
         if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return entry;
         const finding = { ...entry } as Record<string, unknown>;
         for (const key of ["file", "scenario", "invariantId"] as const) {
           const text = finding[key];
-          if (typeof text === "string") finding[key] = text.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, " ").replace(/\s+/g, " ").trim();
+          if (typeof text === "string") finding[key] = cleanLine(text);
         }
         return finding;
-      }) };
+      });
     }
+    if (Array.isArray(body["invariants"])) {
+      body["invariants"] = body["invariants"].map(entry => {
+        if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return entry;
+        const item = { ...entry } as Record<string, unknown>;
+        for (const key of ["id", "note"] as const) {
+          const text = item[key];
+          if (typeof text === "string") item[key] = cleanLine(text);
+        }
+        return item;
+      });
+    }
+    if (Array.isArray(body["resolutions"])) {
+      body["resolutions"] = body["resolutions"].map(entry => {
+        if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return entry;
+        const item = { ...entry } as Record<string, unknown>;
+        if (typeof item["note"] === "string") item["note"] = cleanLine(item["note"]);
+        return item;
+      });
+    }
+    input = body;
   }
   return readVersioned(buildFindingsSchema, input);
 }

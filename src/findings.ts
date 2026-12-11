@@ -22,7 +22,7 @@ import { buildReviewOf } from "./review-switch.js";
 import { failedVerificationEvidence } from "./verification-evidence.js";
 import { parseHandoffResult } from "./result-evidence-readers.js";
 import { viewedGitSync } from "./teardown-git.js";
-import { FINDINGS_MAX, type BuildFinding, type InvariantClass } from "./contracts/review-findings.js";
+import { FINDINGS_MAX, type BuildFinding, type InvariantClass, type ReviewFindingResolution } from "./contracts/review-findings.js";
 import { briefly, REVIEW_ROOT_ATTEMPTS, type Store } from "./store.js";
 
 /** A first send and one more: then a person decides. */
@@ -177,6 +177,10 @@ export const findingFromWords = (finding: Pick<Finding, "source" | "sentBy">): s
 
 /** Paths that inherently sit on a security, approval, permission, billing, custody, or data-access trust boundary. */
 const TRUST_BOUNDARY_PATH_RE = /(?:^|\/)(?:\.github\/workflows\/|scripts\/(?:gate-|deploy-|isolated-env|release-verify)|test\/attacks\/|.*(?:auth|approv|fence|sandbox|cred|secret|token|password|session|csrf|xss|cors|oauth|oidc|saml|sso|passkey|webauthn|mfa|otp|permis|grant|policy|trust|security|sigstore|deploy-gate|deploy-candidate|teardown-git|local-owner|crypto|cipher|keychain|vault|kms|rbac|acl|iam|signing|quarantine|confinement|billing|payment|invoice|payout|refund|checkout|subscription|wallet|balance|ledger|charge|stripe|credit|debit|order|pricing|api|route|endpoint|controller|handler|middleware|guard|gate|admin|owner|tenant|org|organization|customer|account|user|member|profile|database|db|sql|query|store|repo|dao|prisma|drizzle|orm|storage|bucket|upload|download|export|import|audit|privacy|pii|webhook|proxy|egress))/i;
+
+export function isTrustBoundaryPath(filePath: string): boolean {
+  return TRUST_BOUNDARY_PATH_RE.test(filePath.replaceAll("\\", "/"));
+}
 
 /** Scenario language indicating a security, access-control, approval, permission, billing, or data-access defect. */
 const TRUST_BOUNDARY_TEXT_RE = /\b(?:auth(?:entic\w*|oriz\w*)?|unauthenticat\w*|unauthoriz\w*|forbidden|approv(?:al|er|ed|e)?|bypass\w*|privilege\w*|escalat\w*|credential\w*|token\w*|secret\w*|password\w*|passkey\w*|session\w*|csrf|xss|ssrf|sqli|idor|bola|bfla|rce|xxe|redos|injection|sandbox\w*|fence\w*|confinement|escape\w*|symlink\w*|traversal|grant\w*|permission\w*|role\s+check|admin|non[\s-]?admin|scope\s+widen\w*|widen\w*\s+(?:scope|grant|access|permission)|tamper\w*|forg(?:e|ery|ed)|signature\w*|impersonat\w*|spoof\w*|trust[\s-]boundar\w*|untrusted|cross[\s-]?(?:tenant|family|project|customer|user|account|org|organization|team|workspace|owner|session|site|origin)|(?:another|other)\s+(?:customer|user|account|tenant|org|organization|team|workspace|person|owner|member|client|caller|buyer|seller|project)(?:'s|s'|s)?|(?:customer|user|account|tenant|org|organization|team|workspace|owner|member|session|order|invoice|payment|billing|subscription|profile|record|document|file)[\s_-]?ids?|outside\s+(?:their|your|its)\s+(?:access|project|scope)|access\s+control|tenant\s+isolation|ownership\s+check|belonging\s+to\s+(?:another|other)|owned\s+by\s+(?:another|other)|billing|invoice\w*|payment\w*|payout\w*|refund\w*|charge\w*|credit\w*|debit\w*|balance\w*|subscription\w*|checkout|stripe|wallet|entitlement\w*|quota\w*|rate[\s-]?limit\w*|pii|gdpr|hipaa|pci|data\s+(?:access|leak\w*|expos\w*|exfiltrat\w*|breach)|leak(?:s|ed|ing)?\s+(?:data|record\w*|invoice\w*|secret\w*|token\w*|key\w*|info\w*|pii|email\w*|address\w*|private)|expos(?:e|es|ed|ing)\s+(?:private|other|another|sensitive|internal|secret|data|record\w*|invoice\w*)|private\s+(?:data|record\w*|file\w*|key\w*|note\w*|message\w*|invoice\w*|order\w*)|sensitive\s+(?:data|info\w*|field\w*|header\w*)|unrestricted|world[\s-]readable|open\s+redirect|prototype\s+pollution|deserializ\w*|without\s+(?:a\s+)?(?:person|human|approval|auth|permission|consent|password))\b/i;
@@ -1160,6 +1164,7 @@ export function reconcileVerifiedBlockersOnCleanReview(
     reviewedHead: string | null;
     scopeDigest?: string | null;
     currentHigh: readonly BuildFinding[];
+    resolutions?: readonly ReviewFindingResolution[];
   },
   now: Date,
 ): void {
@@ -1182,12 +1187,15 @@ export function reconcileVerifiedBlockersOnCleanReview(
       ORDER BY id DESC LIMIT 1`).get(input.reviewerRunId, input.sourceRunId, reviewedHead, actualScope);
     const hasMatchingPass = matchingPassRow !== undefined;
 
-    const receiptRow = store.handle.prepare(`SELECT id FROM review_check_receipt
+    const passingReceiptRows = store.handle.prepare(`SELECT id FROM review_check_receipt
       WHERE reviewer_run = ? AND source_run = ? AND head = ?
         AND status = 'passed' AND exit_code = 0 AND timed_out = 0
         AND approval_digest <> ''
-      ORDER BY id DESC LIMIT 1`).get(input.reviewerRunId, input.sourceRunId, reviewedHead);
-    const passingReceiptId = optNumber(receiptRow?.["id"]);
+      ORDER BY id DESC`).all(input.reviewerRunId, input.sourceRunId, reviewedHead) as { id?: unknown }[];
+    const passingReceiptIds = new Set(passingReceiptRows.map(r => Number(r.id)).filter(n => Number.isSafeInteger(n)));
+    const defaultPassingReceiptId = passingReceiptRows.length > 0 ? optNumber(passingReceiptRows[0]?.id) : null;
+    const resolutionByFinding = new Map<number, ReviewFindingResolution>();
+    for (const res of input.resolutions ?? []) resolutionByFinding.set(res.findingId, res);
 
     const ancestry = provenAncestryOf(store, sourceTask);
     const root = ancestry.familyRoot;
@@ -1214,7 +1222,7 @@ export function reconcileVerifiedBlockersOnCleanReview(
 
       if (f.state === "closed" && f.verifiedSha !== null) {
         // Verified closure NEVER carries onto a new head/scope without a fresh passing receipt on THIS exact candidate.
-        if (effectiveClass === "functional" && f.invariantClass === "functional" && hasMatchingPass && passingReceiptId !== null) {
+        if (effectiveClass === "functional" && f.invariantClass === "functional" && hasMatchingPass && defaultPassingReceiptId !== null) {
           store.handle.prepare("UPDATE finding SET verified_sha = ?, verified_by_run = ? WHERE id = ? AND state = 'closed' AND invariant_class = 'functional' AND verified_sha IS NOT NULL")
             .run(reviewedHead, input.reviewerRunId, f.id);
           appendFindingEvent(store, {
@@ -1224,14 +1232,21 @@ export function reconcileVerifiedBlockersOnCleanReview(
             round: f.rounds,
             kind: "closed",
             sha: reviewedHead,
-            receiptId: passingReceiptId,
+            receiptId: defaultPassingReceiptId,
             verdict: actualScope,
-            detail: `Re-verified resolved on ${reviewedHead.slice(0, 7)} with receipt #${passingReceiptId}.`,
+            detail: `Re-verified resolved on ${reviewedHead.slice(0, 7)} with receipt #${defaultPassingReceiptId}.`,
             at: now.toISOString(),
           });
         }
         continue;
       }
+
+      const resolution = resolutionByFinding.get(f.id);
+      if (resolution?.proposal === "keep-open") continue;
+      // When the reviewer cites a specific receiptId, verify that exact broker receipt belongs to this run+head and passed.
+      const passingReceiptId = resolution?.receiptId != null
+        ? (passingReceiptIds.has(resolution.receiptId) ? resolution.receiptId : null)
+        : defaultPassingReceiptId;
 
       // Require an accepted, code-verified builder answer for the current round before any proposal or close.
       const anyVerifiedAnswer = store.handle.prepare(`SELECT id, revision FROM finding_answer
