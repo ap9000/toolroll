@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { parseArgs as parseInstallSmokeArgs, verifyDownloadedTarball } from "../scripts/install-smoke.mjs";
-import { isAllowedGithubDownloadUrl, isAllowedTarballUrl, probeNpmCdn, runCli, waitForNpmCdn } from "../scripts/npm-cdn-wait.mjs";
+import { ALLOWED_NPM_METADATA_HOSTS, isAllowedGithubDownloadUrl, isAllowedNpmMetadataUrl, isAllowedTarballUrl, measureMetadataLag, probeNpmCdn, runCli, waitForNpmCdn } from "../scripts/npm-cdn-wait.mjs";
 
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const sha512Sri = (bytes: Buffer) => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
@@ -627,5 +627,376 @@ describe("scripts/npm-cdn-wait.mjs", () => {
       expect(tamperedRun.stdout).toContain("FAIL  verified tarball matches the assembled package digest");
       expect(tamperedRun.stdout).not.toContain("npm i -g");
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test("rm-163: fresh exact-version metadata read accepted (0.9.167 fixture), wrong host refused, integrity mismatch refused, and fresh unavailable falls back to CDN packument", async () => {
+    const version = "0.9.167";
+    const goodBytes = Buffer.from("verified-release-tarball-0.9.167");
+    const goodSha256 = sha256(goodBytes);
+    const integrity = sha512Sri(goodBytes);
+    const npmTarballUrl = `https://registry.npmjs.org/toolroll/-/toolroll-${version}.tgz`;
+    const ghUrl = `https://github.com/ap9000/toolroll/releases/download/v${version}/toolroll-${version}.tgz`;
+    const attestUrl = `https://registry.npmjs.org/-/npm/v1/attestations/toolroll@${version}`;
+
+    // 1. Exact npm metadata host allowlist check.
+    expect([...ALLOWED_NPM_METADATA_HOSTS]).toEqual(["registry.npmjs.org"]);
+    expect(isAllowedNpmMetadataUrl(`https://registry.npmjs.org/toolroll/${version}?_=bust`)).toBe(true);
+    for (const bad of [
+      "",
+      `http://registry.npmjs.org/toolroll/${version}`,
+      `https://registry.npmjs.org:8443/toolroll/${version}`,
+      `https://user:pass@registry.npmjs.org/toolroll/${version}`,
+      `https://registry.npmjs.org.evil.example/toolroll/${version}`,
+      `https://evil.example/toolroll/${version}`,
+      "https://replicate.npmjs.com/toolroll",
+    ]) {
+      expect(isAllowedNpmMetadataUrl(bad), bad).toBe(false);
+    }
+
+    const root = mkdtempSync(join(tmpdir(), "so-fresh-meta-gate-"));
+    try {
+      // 2. Fresh read accepted while CDN packument is still stale (0.9.166) and npm tarball is 404 -> uses verified GitHub mirror.
+      const ghDownloadPath = join(root, "gh", `toolroll-${version}.tgz`);
+      const ghOutputPath = join(root, "gh-out.txt");
+      const seenFresh: { url: string; headers: Headers; init: RequestInit | undefined }[] = [];
+      const ghLogs: string[] = [];
+      const ghCode = await runCli(
+        [
+          "--package", "toolroll",
+          "--version", version,
+          "--sha256", goodSha256,
+          "--allow-github-mirror",
+          "--download", ghDownloadPath,
+          "--output", ghOutputPath,
+          "--timeout-seconds", "10",
+          "--interval-seconds", "5",
+        ],
+        {
+          cacheBust: () => "bust-gh",
+          fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+            const target = String(input);
+            seenFresh.push({ url: target, headers: new Headers(init?.headers), init });
+            if (target === `https://registry.npmjs.org/toolroll/${version}?_=bust-gh`) {
+              return new Response(JSON.stringify({
+                name: "toolroll",
+                version,
+                dist: { tarball: npmTarballUrl, integrity, attestations: { url: attestUrl } },
+              }), { status: 200 });
+            }
+            if (target === "https://registry.npmjs.org/toolroll") {
+              return new Response(JSON.stringify({ "dist-tags": { latest: "0.9.166" }, versions: {} }), { status: 200 });
+            }
+            if (target === npmTarballUrl) return new Response("CDN tarball lag", { status: 404 });
+            if (target === ghUrl) {
+              return new Response(goodBytes, { status: 200, headers: { "content-length": String(goodBytes.length) } });
+            }
+            throw new Error(`unexpected URL: ${target}`);
+          }) as typeof fetch,
+          now: () => 0,
+          sleep: async () => {},
+          log: (line: string) => ghLogs.push(line),
+        },
+      );
+      expect(ghCode).toBe(0);
+      expect(readFileSync(ghOutputPath, "utf8")).toBe("source=github\n");
+      expect(readFileSync(ghDownloadPath)).toEqual(goodBytes);
+      expect(seenFresh[0]!.url).toBe(`https://registry.npmjs.org/toolroll/${version}?_=bust-gh`);
+      expect(seenFresh[0]!.headers.get("cache-control")).toBe("no-cache");
+      expect(seenFresh[0]!.headers.get("pragma")).toBe("no-cache");
+      expect(seenFresh[0]!.headers.get("accept")).toBe("application/json");
+      expect(seenFresh[0]!.init?.redirect).toBe("error");
+      expect(seenFresh.some(s => s.url === "https://registry.npmjs.org/toolroll")).toBe(false);
+      expect(ghLogs.some(line => line.includes("fresh metadata"))).toBe(true);
+
+      // 3. Fresh read + npm tarball 200 while CDN packument is stale -> writes verified tarball + `source=npm-fresh`.
+      const npmFreshPath = join(root, "npm-fresh", `toolroll-${version}.tgz`);
+      const npmFreshOut = join(root, "npm-fresh-out.txt");
+      const npmFreshCode = await runCli(
+        [
+          "--package", "toolroll",
+          "--version", version,
+          "--sha256", goodSha256,
+          "--allow-github-mirror",
+          "--download", npmFreshPath,
+          "--output", npmFreshOut,
+          "--timeout-seconds", "10",
+          "--interval-seconds", "5",
+        ],
+        {
+          cacheBust: () => "bust-npm",
+          fetchImpl: (async (input: string | URL | Request) => {
+            const target = String(input);
+            if (target === `https://registry.npmjs.org/toolroll/${version}?_=bust-npm`) {
+              return new Response(JSON.stringify({
+                name: "toolroll",
+                version,
+                dist: { tarball: npmTarballUrl, integrity },
+              }), { status: 200 });
+            }
+            if (target === npmTarballUrl) {
+              return new Response(goodBytes, { status: 200, headers: { "content-length": String(goodBytes.length) } });
+            }
+            throw new Error(`unexpected URL: ${target}`);
+          }) as typeof fetch,
+          now: () => 0,
+          sleep: async () => {},
+          log: () => {},
+        },
+      );
+      expect(npmFreshCode).toBe(0);
+      expect(readFileSync(npmFreshOut, "utf8")).toBe("source=npm-fresh\n");
+      expect(readFileSync(npmFreshPath)).toEqual(goodBytes);
+
+      // 4. Wrong host refused (registry option, untrusted redirect, untrusted response.url, untrusted dist.tarball) without calling GitHub or falling back.
+      for (const badRegistry of ["https://evil.example", "http://registry.npmjs.org", "https://replicate.npmjs.com"]) {
+        let called = false;
+        const probe = await probeNpmCdn({
+          pkg: "toolroll",
+          version,
+          sha256: goodSha256,
+          registry: badRegistry,
+          allowGithubMirror: true,
+          fetchImpl: (async () => { called = true; return new Response("{}", { status: 200 }); }) as typeof fetch,
+        });
+        expect(probe.ready, badRegistry).toBe(false);
+        expect(probe.why, badRegistry).toContain("metadata URL rejected");
+        expect(called, badRegistry).toBe(false);
+      }
+
+      {
+        const urls: string[] = [];
+        const probe = await probeNpmCdn({
+          pkg: "toolroll",
+          version,
+          sha256: goodSha256,
+          allowGithubMirror: true,
+          cacheBust: () => "bad-redir",
+          fetchImpl: (async (input: string | URL | Request) => {
+            urls.push(String(input));
+            return new Response(null, { status: 302, headers: { location: "https://evil.example/toolroll/0.9.167" } });
+          }) as typeof fetch,
+        });
+        expect(probe.ready).toBe(false);
+        expect(probe.why).toContain("untrusted host");
+        expect(urls).toEqual([`https://registry.npmjs.org/toolroll/${version}?_=bad-redir`]);
+      }
+
+      // 5. Integrity mismatch against fresh npm dist.integrity refused (both npm tarball and GitHub mirror), nothing written.
+      const mismatchPath = join(root, "mismatch", `toolroll-${version}.tgz`);
+      const mismatchProbe = await probeNpmCdn({
+        pkg: "toolroll",
+        version,
+        allowGithubMirror: true,
+        downloadPath: mismatchPath,
+        cacheBust: () => "mismatch",
+        fetchImpl: (async (input: string | URL | Request) => {
+          const target = String(input);
+          if (target === `https://registry.npmjs.org/toolroll/${version}?_=mismatch`) {
+            return new Response(JSON.stringify({
+              name: "toolroll",
+              version,
+              dist: { tarball: npmTarballUrl, integrity },
+            }), { status: 200 });
+          }
+          if (target === npmTarballUrl) return new Response("lag", { status: 404 });
+          if (target === ghUrl) return new Response(Buffer.from("tampered-gh"), { status: 200 });
+          throw new Error(`unexpected URL: ${target}`);
+        }) as typeof fetch,
+      });
+      expect(mismatchProbe.ready).toBe(false);
+      expect(mismatchProbe.why).toContain("does not match npm dist.integrity");
+      expect(existsSync(mismatchPath)).toBe(false);
+
+      // 6. Fresh endpoint unavailable (503 / network error / 404) -> falls back to normal CDN packument path.
+      for (const freshErr of [
+        () => Promise.reject(new TypeError("ECONNRESET")),
+        () => Promise.resolve(new Response("Service Unavailable", { status: 503 })),
+        () => Promise.resolve(new Response("Not Found", { status: 404 })),
+      ]) {
+        const seen: string[] = [];
+        const fallbackProbe = await probeNpmCdn({
+          pkg: "toolroll",
+          version,
+          sha256: goodSha256,
+          allowGithubMirror: true,
+          cacheBust: () => "fb",
+          fetchImpl: (async (input: string | URL | Request) => {
+            const target = String(input);
+            seen.push(target);
+            if (target === `https://registry.npmjs.org/toolroll/${version}?_=fb`) return freshErr();
+            if (target === "https://registry.npmjs.org/toolroll") {
+              return new Response(JSON.stringify({
+                "dist-tags": { latest: version },
+                versions: { [version]: { dist: { tarball: npmTarballUrl, integrity } } },
+              }), { status: 200 });
+            }
+            if (target === npmTarballUrl) {
+              return new Response(goodBytes, { status: 200, headers: { "content-length": String(goodBytes.length) } });
+            }
+            throw new Error(`unexpected URL: ${target}`);
+          }) as typeof fetch,
+        });
+        expect(fallbackProbe).toEqual({
+          ready: true,
+          tarballUrl: npmTarballUrl,
+          bytes: goodBytes.length,
+          source: "npm",
+          integrity,
+        });
+        expect(seen).toEqual([
+          `https://registry.npmjs.org/toolroll/${version}?_=fb`,
+          "https://registry.npmjs.org/toolroll",
+          npmTarballUrl,
+        ]);
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test("rm-163: --measure prints when fresh metadata first lists 0.9.167 vs CDN packument, refuses wrong hosts and integrity disagreements", async () => {
+    const version = "0.9.167";
+    const goodBytes = Buffer.from("published-0.9.167-fixture");
+    const integrity = sha512Sri(goodBytes);
+    const npmTarballUrl = `https://registry.npmjs.org/toolroll/-/toolroll-${version}.tgz`;
+
+    // 1. Offline 0.9.167 lag scenario: fresh lists at 0s (attempt 1), CDN packument lags at 0.9.166 until 30s (attempt 4).
+    {
+      let clock = 1_000_000;
+      let cdnCalls = 0;
+      let freshCalls = 0;
+      const logs: string[] = [];
+      const code = await runCli(
+        ["--measure", "--package", "toolroll", "--version", version, "--timeout-seconds", "120", "--interval-seconds", "10"],
+        {
+          cacheBust: () => `b-${freshCalls + 1}`,
+          fetchImpl: (async (input: string | URL | Request) => {
+            const target = String(input);
+            if (target.startsWith(`https://registry.npmjs.org/toolroll/${version}?_=`)) {
+              freshCalls += 1;
+              return new Response(JSON.stringify({
+                name: "toolroll",
+                version,
+                dist: { tarball: npmTarballUrl, integrity },
+              }), { status: 200 });
+            }
+            if (target === "https://registry.npmjs.org/toolroll") {
+              cdnCalls += 1;
+              if (cdnCalls < 4) {
+                return new Response(JSON.stringify({
+                  "dist-tags": { latest: "0.9.166" },
+                  versions: { "0.9.166": { dist: { tarball: "https://registry.npmjs.org/toolroll/-/toolroll-0.9.166.tgz", integrity } } },
+                }), { status: 200 });
+              }
+              return new Response(JSON.stringify({
+                "dist-tags": { latest: version },
+                versions: { [version]: { dist: { tarball: npmTarballUrl, integrity } } },
+              }), { status: 200 });
+            }
+            throw new Error(`unexpected URL: ${target}`);
+          }) as typeof fetch,
+          now: () => clock,
+          sleep: async (ms: number) => { clock += ms; },
+          log: (line: string) => logs.push(line),
+        },
+      );
+      expect(code).toBe(0);
+      expect(freshCalls).toBe(1);
+      expect(cdnCalls).toBe(4);
+      expect(logs.some(line => line.includes("fresh listed toolroll@0.9.167"))).toBe(true);
+      expect(logs.some(line => line.includes("CDN packument listed toolroll@0.9.167"))).toBe(true);
+      expect(logs.at(-1)).toContain("fresh listed at 0s (attempt 1), CDN listed at 30s (attempt 4), fresh lead 30s");
+    }
+
+    // 2. Already-published 0.9.167 offline fixture with --json: both list on attempt 1 (lead 0s).
+    {
+      const logs: string[] = [];
+      const code = await runCli(
+        ["--measure", "--json", "--package", "toolroll", "--version", version, "--timeout-seconds", "10", "--interval-seconds", "5"],
+        {
+          cacheBust: () => "json-1",
+          fetchImpl: (async (input: string | URL | Request) => {
+            const target = String(input);
+            if (target === `https://registry.npmjs.org/toolroll/${version}?_=json-1`) {
+              return new Response(JSON.stringify({
+                name: "toolroll",
+                version,
+                dist: { tarball: npmTarballUrl, integrity },
+              }), { status: 200 });
+            }
+            if (target === "https://registry.npmjs.org/toolroll") {
+              return new Response(JSON.stringify({
+                "dist-tags": { latest: version },
+                versions: { [version]: { dist: { tarball: npmTarballUrl, integrity } } },
+              }), { status: 200 });
+            }
+            throw new Error(`unexpected URL: ${target}`);
+          }) as typeof fetch,
+          now: () => 5_000,
+          sleep: async () => {},
+          log: (line: string) => logs.push(line),
+        },
+      );
+      expect(code).toBe(0);
+      expect(logs).toHaveLength(1);
+      const parsed = JSON.parse(logs[0]!);
+      expect(parsed).toMatchObject({
+        ok: true,
+        pkg: "toolroll",
+        version,
+        leadSeconds: 0,
+        fresh: { listed: true, elapsedSeconds: 0, attempts: 1, integrity },
+        cdn: { listed: true, elapsedSeconds: 0, attempts: 1, integrity },
+      });
+    }
+
+    // 3. Wrong host refused without ever calling fetch.
+    {
+      let called = false;
+      const res = await measureMetadataLag({
+        pkg: "toolroll",
+        version,
+        registry: "https://evil.example",
+        timeoutMs: 0,
+        intervalMs: 1_000,
+        fetchImpl: (async () => { called = true; return new Response("{}", { status: 200 }); }) as typeof fetch,
+        log: () => {},
+      });
+      expect(res.ok).toBe(false);
+      expect(res.why).toContain("metadata URL rejected");
+      expect(called).toBe(false);
+    }
+
+    // 4. Integrity disagreement between fresh and CDN fails closed.
+    {
+      const otherIntegrity = sha512Sri(Buffer.from("different-tarball-bytes"));
+      const res = await measureMetadataLag({
+        pkg: "toolroll",
+        version,
+        timeoutMs: 0,
+        intervalMs: 1_000,
+        cacheBust: () => "disagree",
+        fetchImpl: (async (input: string | URL | Request) => {
+          const target = String(input);
+          if (target === `https://registry.npmjs.org/toolroll/${version}?_=disagree`) {
+            return new Response(JSON.stringify({
+              name: "toolroll",
+              version,
+              dist: { tarball: npmTarballUrl, integrity },
+            }), { status: 200 });
+          }
+          if (target === "https://registry.npmjs.org/toolroll") {
+            return new Response(JSON.stringify({
+              "dist-tags": { latest: version },
+              versions: { [version]: { dist: { tarball: npmTarballUrl, integrity: otherIntegrity } } },
+            }), { status: 200 });
+          }
+          throw new Error(`unexpected URL: ${target}`);
+        }) as typeof fetch,
+        now: () => 0,
+        sleep: async () => {},
+        log: () => {},
+      });
+      expect(res.ok).toBe(false);
+      expect(res.why).toContain("disagree on dist.integrity");
+    }
   });
 });

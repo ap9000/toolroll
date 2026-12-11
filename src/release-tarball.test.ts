@@ -930,7 +930,7 @@ describe("rm-163: fresh npm version metadata read with CDN bypass and strict hos
       try {
         const dual = scriptedDualNpm({ includeRegistryDep: true });
         let installCount = 0;
-        const exec: Parameters<typeof machineSystem>[2]["exec"] = (cmd, args, opts) => {
+        const exec: NonNullable<Parameters<typeof machineSystem>[2]>["exec"] = (cmd, args, opts) => {
           if (args[0] === "install") {
             installCount += 1;
             if (installCount === 1) {

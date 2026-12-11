@@ -651,6 +651,13 @@ describe("the CI workflows", () => {
         "--tarball", join(smokeScratch, "runner-temp", "package", "toolroll-0.9.166.tgz"),
         "--verified-tarball", join(smokeScratch, "runner-temp", "verified", "toolroll-0.9.166.tgz"),
       ]);
+      const npmFreshRun = runSmokeStep("npm-fresh");
+      expect(npmFreshRun.status, npmFreshRun.stderr).toBe(0);
+      expect(readFileSync(argvLog, "utf8").trim().split("\n")).toEqual([
+        "scripts/install-smoke.mjs",
+        "--tarball", join(smokeScratch, "runner-temp", "package", "toolroll-0.9.166.tgz"),
+        "--verified-tarball", join(smokeScratch, "runner-temp", "verified", "toolroll-0.9.166.tgz"),
+      ]);
       const npmRun = runSmokeStep("npm");
       expect(npmRun.status, npmRun.stderr).toBe(0);
       expect(readFileSync(argvLog, "utf8").trim().split("\n")).toEqual([

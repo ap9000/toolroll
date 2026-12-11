@@ -3,11 +3,12 @@ name: Verify install
 # Post-publish readiness and fresh install smoke (fail-closed, zero write permissions, never mints OIDC or publishes).
 # Triggered automatically when Publish completes successfully, so npm CDN propagation waits (up to 30 min) never hold
 # Publish's critical path. Downloads the exact `package` artifact from the triggering Publish run, verifies the tag sits
-# on origin/main and matches package.json's version, polls npm's packument + tarball up to 30 minutes (falling back to
-# the GitHub release asset ONLY when npm metadata already carries strict sha512 dist.integrity and the downloaded bytes
-# match BOTH npm's dist.integrity and the exact Publish tarball SHA-256), and runs a fresh global install smoke of the
-# verified published release. Any mismatch, timeout, or smoke failure fails this workflow loudly (non-zero exit,
-# ::error:: annotation, step summary). Re-running resumes verification without republishing.
+# on origin/main and matches package.json's version, polls npm's exact-version metadata with CDN bypass first (falling
+# back to the normal packument) + tarball up to 30 minutes (falling back to the GitHub release asset ONLY when npm
+# metadata already carries strict sha512 dist.integrity and the downloaded bytes match BOTH npm's dist.integrity and the
+# exact Publish tarball SHA-256), and runs a fresh global install smoke of the verified published release. Any mismatch,
+# timeout, or smoke failure fails this workflow loudly (non-zero exit, ::error:: annotation, step summary). Re-running
+# resumes verification without republishing.
 
 on:
   workflow_run:
@@ -102,7 +103,7 @@ jobs:
           TARBALL: ${{ steps.tarball.outputs.tarball }}
           VERIFIED_SOURCE: ${{ steps.wait.outputs.source }}
         run: |
-          if [ "$VERIFIED_SOURCE" = "github" ]; then
+          if [ "$VERIFIED_SOURCE" = "github" ] || [ "$VERIFIED_SOURCE" = "npm-fresh" ]; then
             node scripts/install-smoke.mjs --tarball "$RUNNER_TEMP/package/$TARBALL" --verified-tarball "$RUNNER_TEMP/verified/$TARBALL"
           elif [ "$VERIFIED_SOURCE" = "npm" ]; then
             node scripts/install-smoke.mjs --tarball "$RUNNER_TEMP/package/$TARBALL" --published "toolroll@$VERSION"
