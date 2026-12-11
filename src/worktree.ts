@@ -41,7 +41,16 @@ import { slimBytes, storageSizes } from "./storage.js";
 import { loopSlicer } from "./loop-yield.js";
 import { markNeverIndex } from "./never-index.js";
 import { endedInterrupted } from "./run-ending.js";
+import { sharedDepsRoot } from "./shared-deps.js";
 import { checkoutBusy, checkoutGit, gitIncidentRecord, teardownGit, type Git } from "./teardown-git.js";
+import {
+  applyWorktreeInclude,
+  claimWarmSlot,
+  forgetIncludedRecord,
+  isUnmodifiedIncludedPath,
+  isWarmPath,
+  WORKTREE_INCLUDE_FILE,
+} from "./warm-pool.js";
 
 export type Runner = (
   file: string,
@@ -103,6 +112,10 @@ export type LeaseResult =
       ok: true;
       worktree: WorktreeRow;
       created: boolean;
+      /** True when this checkout was claimed from the warm standby pool via `git worktree move`. */
+      warmClaimed?: boolean;
+      /** Files copied from the project's `.worktreeinclude` into this newly created checkout. */
+      includedFiles?: string[];
       reclaimed?: string;
       resumedFromRun?: number;
       recoveryKind?: "completed" | "partial";
@@ -165,7 +178,7 @@ const RESERVATION_RELEASE_LOCK_MS = 60_000;
  * (git-views.ts lockCheckout: dropped the moment its process dies), never by a SQLite write transaction: a stalled
  * filesystem then holds this checkout's reservation, never every other process's database writes. Never git, a scan or
  * deletion. Atomic rename publishes a complete owner; a crash cannot leave a half-written reservation. */
-async function reserveCheckout(path: string, cannotWrite?: (why: string) => void): Promise<(() => Promise<void>) | null> {
+export async function reserveCheckout(path: string, cannotWrite?: (why: string) => void): Promise<(() => Promise<void>) | null> {
   const note: Reservation = { pid: process.pid, host: hostname(), bootId: currentBootId(), token: randomBytes(12).toString("hex"), machineId: currentMachineId() };
   const file = reservationPath(path), temp = `${file}.${note.token}`;
   const key = `reservation:${path}`;
@@ -296,7 +309,7 @@ export function poolRootOf(path: string, repo: string): string | null {
 }
 
 /** Inspect names, not their destinations, before the plane writes into a pool. */
-function safePoolPath(root: string, target: string): boolean {
+export function safePoolPath(root: string, target: string): boolean {
   const base = resolve(root);
   const rel = relative(base, resolve(target));
   if (rel.startsWith("..") || rel.startsWith(sep)) return false;
@@ -610,6 +623,9 @@ export class WorktreePool {
     }
 
     const created = existing === null;
+    let warmClaimed = false;
+    let prelinkedSetupDigest: string | null = null;
+    let includedFiles: string[] = [];
     if (created) {
       // A branch that already exists (its checkout removed by storage retention) is checked out as it stands, just
       // as its kept checkout would have been reused; `base` only starts a branch that doesn't exist yet.
@@ -628,15 +644,41 @@ export class WorktreePool {
         const base = await this.git(request.repo, ["rev-parse", "--verify", "--quiet", `${request.base as string}^{commit}`], READ_ONLY);
         const oid = base.stdout.trim();
         if (base.code !== 0 || !/^[0-9a-f]{40,64}$/.test(oid)) return { ok: false, reason: "git", message: `git couldn't find ${request.base as string}` };
-        const branch = await this.git(request.repo, ["update-ref", "--create-reflog", "-m", branchCreatedMessage(request.branch), `refs/heads/${request.branch}`, oid, "0".repeat(oid.length)]);
-        if (branch.code !== 0) return { ok: false, reason: "git", message: firstLine(branch.stderr) };
-        made = oid;
+        const dbFile = this.store.databaseFile();
+        const depsRoot = dbFile !== null && dbFile !== "" && dbFile !== ":memory:" ? sharedDepsRoot(dbFile) : null;
+        const claimed = await claimWarmSlot({
+          store: this.store,
+          poolRoot: this.options.root,
+          repo: request.repo,
+          target: path,
+          branch: request.branch,
+          oid,
+          runRepoGit: (repo, args, prefix) => this.runRepoGit(repo, args, prefix),
+          runCheckoutGit: (repo, cwd, args, prefix) => this.runCheckoutGit(repo, cwd, args, prefix),
+          teardown: this.teardown,
+          inspect: slotPath => this.inspect(slotPath),
+          depsRoot,
+        });
+        if (claimed.ok) {
+          warmClaimed = true;
+          prelinkedSetupDigest = claimed.prelinkedSetupDigest;
+        } else {
+          const branch = await this.git(request.repo, ["update-ref", "--create-reflog", "-m", branchCreatedMessage(request.branch), `refs/heads/${request.branch}`, oid, "0".repeat(oid.length)]);
+          if (branch.code !== 0) return { ok: false, reason: "git", message: firstLine(branch.stderr) };
+          made = oid;
+        }
       }
-      if (!safePoolPath(this.options.root, path)) return unsafe();
-      const add = await this.git(request.repo, ["worktree", "add", path, request.branch]);
-      if (add.code !== 0) {
-        if (made !== null) await this.teardown(request.repo, ["update-ref", "-d", `refs/heads/${request.branch}`, made]);
-        return { ok: false, reason: "git", message: firstLine(add.stderr) };
+      if (!warmClaimed) {
+        if (!safePoolPath(this.options.root, path)) return unsafe();
+        const add = await this.git(request.repo, ["worktree", "add", path, request.branch]);
+        if (add.code !== 0) {
+          if (made !== null) await this.teardown(request.repo, ["update-ref", "-d", `refs/heads/${request.branch}`, made]);
+          return { ok: false, reason: "git", message: firstLine(add.stderr) };
+        }
+      }
+      if (existsSync(join(request.repo, WORKTREE_INCLUDE_FILE))) {
+        const included = await applyWorktreeInclude(request.repo, path, this.teardown);
+        includedFiles = included.copied;
       }
     }
 
@@ -678,10 +720,16 @@ export class WorktreePool {
     }
 
     this.store.saveWorktree(row);
+    if (prelinkedSetupDigest !== null) {
+      this.store.stampWorktreeSetup(path, prelinkedSetupDigest);
+      row.setupDigest = prelinkedSetupDigest;
+    }
     return {
       ok: true,
       worktree: row,
       created,
+      ...(warmClaimed ? { warmClaimed: true } : {}),
+      ...(includedFiles.length > 0 ? { includedFiles } : {}),
       ...(reclaimed === undefined ? {} : { reclaimed }),
       ...(resumedFromRun === undefined ? {} : { resumedFromRun }),
       ...(recoveryKind === undefined ? {} : { recoveryKind }),
@@ -883,6 +931,7 @@ export class WorktreePool {
     if (removed.code !== 0) return { ok: false, message: `git worktree remove: ${removed.stderr.trim() || `exit ${removed.code}`}` };
     // The branch is disposable too; a failure here is bookkeeping, not custody.
     await this.teardown(existing.repo, ["branch", "-D", existing.branch]);
+    forgetIncludedRecord(path);
     this.store.forgetWorktree(path);
     void now;
     return { ok: true };
@@ -956,7 +1005,7 @@ export class WorktreePool {
       }
     };
     const root = normalisePath(real(this.options.root)) + "/";
-    const adoptable = found.untracked.filter(path => normalisePath(real(path)).startsWith(root));
+    const adoptable = found.untracked.filter(path => normalisePath(real(path)).startsWith(root) && !isWarmPath(this.options.root, path));
     // Nothing to adopt or forget: no write transaction (each pass of every project would otherwise wait at the lock).
     if (adoptable.length === 0 && found.missing.length === 0) return { ok: true, adopted: [], forgotten: [] };
 
@@ -1021,7 +1070,7 @@ export class WorktreePool {
     if (listed.code !== 0) return null;
     for (const entry of listed.stdout.split("\0")) {
       if (entry === "") continue;
-      if (!isRegenerableIgnoredPath(entry)) return true;
+      if (!isRegenerableIgnoredPath(entry) && !isUnmodifiedIncludedPath(path, entry)) return true;
     }
     return false;
   }
@@ -1248,6 +1297,7 @@ export class WorktreePool {
   }
 
   private forgetRemoved(row: WorktreeRow): void {
+    forgetIncludedRecord(row.path);
     this.store.transact(() => {
       const still = this.store.getWorktree(row.path);
       if (still !== null && still.runner === null && still.releasedAt === row.releasedAt) this.store.forgetWorktree(row.path);
@@ -1287,6 +1337,22 @@ export class WorktreePool {
 
   /** All disposal and inspection paths share the hardened teardown boundary. */
   private readonly teardown: Git = (cwd, args, beforeRemove) => teardownGit(this.runner)(cwd, args, beforeRemove);
+
+  /** Run hardened git in the main repository (shared by warm-pool housekeeping and claim). */
+  runRepoGit(repo: string, args: readonly string[], prefix: readonly string[] = []): Promise<ExecResult> {
+    return this.git(repo, args, prefix);
+  }
+
+  /** Run hardened git inside a linked checkout bound to `repo` (shared by warm-pool refresh and claim). */
+  runCheckoutGit(repo: string, cwd: string, args: readonly string[], prefix: readonly string[] = []): Promise<ExecResult> {
+    return this.hardened(repo)(GIT, [...prefix, ...args], { cwd, timeoutMs: WORKTREE_TIMEOUT_MS });
+  }
+
+  /** Remove one clean warm standby worktree without `--force`, so git itself refuses any concurrent edit. */
+  async removeCleanWarmWorktree(repo: string, path: string): Promise<boolean> {
+    const gone = await this.teardown(repo, ["worktree", "remove", path]);
+    return gone.code === 0;
+  }
 
   private git(
     cwd: string,

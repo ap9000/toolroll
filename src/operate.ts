@@ -60,6 +60,7 @@ import { joinHousekeeper, type BranchDeletionResult, type FromHousekeeper, type 
 import { retryWriteOnBusy } from "./busy-retry.js";
 import { awaitWriter, loopSlicer, markWriterBusy, withPriorityWriter, writerFree, writerRecentlyBusy, WriterBusy, WRITER_WAIT_MS } from "./loop-yield.js";
 import { checkoutPlan, cleanCheckouts, cleanFinishedOnce, discardCheckout, finishedCheckouts, onceFileFor, populateCheckoutInspectCache, previewFinishedOnce, readOnceInventory, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan, type OnceInventory, type OnceItem } from "./checkout-cleanup.js";
+import { refreshWarmPool, WARM_POOL_PASS_MS } from "./warm-pool.js";
 import { closeOutCheckouts, closeOutRuns, stoppedWords } from "./run-closeout.js";
 import { proveFinishedRunsStopped, proveRunStopped } from "./stop-proof.js";
 import { LIFECYCLE_RETENTION_DAYS, NOTIFICATION_RETENTION_WORDS, notificationLifecyclePreview } from "./notification-retention.js";
@@ -20643,6 +20644,18 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
   // What stays for review or for its changes drops its dependencies and build output; the next run's setup restores them.
   await ready();
   const slimmed = await step("reconcile:slimming", () => slimKeptCheckouts(store, worktrees, clock, { actor: "worker", repo, budgetMs: SLIM_PASS_MS }));
+
+  // Warm worktree pool (warm-pool.ts): pre-created clean checkouts at current main, refreshed ONLY on the off-loop
+  // housekeeping thread — never on the control loop. Bounded by count, disk headroom and time budget.
+  if (context.offLoop === true) {
+    try {
+      await step("reconcile:warm pool", () => refreshWarmPool(store, worktrees, repo, clock, {
+        budgetMs: WARM_POOL_PASS_MS,
+        stopping,
+        depsRoot: context.databaseFile === ":memory:" ? null : sharedDepsRoot(context.databaseFile),
+      }));
+    } catch { /* the next housekeeping pass retries */ }
+  }
 
   // Retention (Settings → Retention): once a day, what's older than its setting goes; one ledger entry says what.
   let retention: RetentionSweep | null = null;

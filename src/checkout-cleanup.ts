@@ -40,6 +40,7 @@ import { COMPLETION_ACTION, currentResults } from "./result-completion.js";
 import { CLEANUP_CHOICES, IDLE_CHOICES, bytesWords, diskBytesAsync, diskBytesCached, storageSizes, type CachedInspectOutcome, type CheckoutCleanup, type CheckoutIdle, type StorageSizes } from "./storage.js";
 import { checkoutIdle, type Store, type WorktreeRow } from "./store.js";
 import { worktreePath, worktreeProcessOccupancy, type WorktreePool } from "./worktree.js";
+import { evictWarmPool } from "./warm-pool.js";
 
 const DAY_MS = 86_400_000;
 /** A release candidate's checkout holds the build a deploy installs: the newest complete one waits at most a week for it. */
@@ -939,6 +940,16 @@ export async function cleanCheckouts(store: Store, pool: WorktreePool, now: () =
   if (lowDiskActive && options.lowDisk !== undefined) {
     const { thresholdBytes, freeBytes } = options.lowDisk;
     let free = await freeBytes();
+    if (free !== null && free < thresholdBytes) {
+      // Evict regenerable clean warm standby slots FIRST before touching any saved task checkouts.
+      const warmEvicted = await evictWarmPool(pool, now(), {
+        ...(options.repo === undefined ? {} : { repo: options.repo }),
+        lowDisk: { thresholdBytes, freeBytes },
+        ...(options.spare === undefined ? {} : { spare: options.spare }),
+        ...(occupied === undefined ? {} : { occupied }),
+      });
+      if (warmEvicted.removed.length > 0) free = await freeBytes();
+    }
     if (free !== null && free < thresholdBytes) {
       const lowDiskEligibleSince = (row: WorktreeRow): string | null => {
         if (row.taskRef === null || row.branch === "unknown" || row.releasedAt === null || row.runner !== null || inUse(row.path)) return null;

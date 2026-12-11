@@ -38,6 +38,7 @@ import { checkoutLowDiskGb, localWitnessSql, type Store } from "./store.js";
 import { processesInStrict } from "./stop-proof.js";
 import { removeStaleTestTemp } from "./test-temp.js";
 import { worktreeProcessOccupancy, type WorktreePool } from "./worktree.js";
+import { evictWarmPool, WARM_SLOT_MAX_IDLE_MS } from "./warm-pool.js";
 import { runSweepChild, type SweepCompletion, type SweepExecutor } from "./storage-sweep-process.js";
 
 export const SWEEP_CURSOR = "storage-sweep";
@@ -246,6 +247,7 @@ export async function executeSweep(store: Store, deps: SweepDeps, now: () => Dat
       // Idle, recorded/cancelled plan, superseded, and low-disk folders go here only: nothing records a person's shell or editor in one, so the OS is asked. Unreadable keeps it.
       const lowDiskGb = checkoutLowDiskGb(store);
       const lowDisk = lowDiskGb > 0 ? { thresholdBytes: lowDiskGb * GIB, freeBytes: deps.freeBytes ?? (() => volumeFreeBytes(pool.root)) } : undefined;
+      await evictWarmPool(pool, now(), { maxAgeMs: WARM_SLOT_MAX_IDLE_MS, spare, occupied });
       const done = await cleanCheckouts(store, pool, now, { manual: false, actor, spare, idle: { occupied }, ...(lowDisk === undefined ? {} : { lowDisk }), budgetMs: SWEEP_CHECKOUT_BUDGET_MS });
       return { count: done.removed.length, bytes: done.freed, failed: done.kept.filter(one => one.why === "git refused").length, ...(done.more ? { more: true } : {}), items: capped(done.removed.map(one => one.path)) };
     });
