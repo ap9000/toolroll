@@ -20,6 +20,7 @@ import {
 import { approvalAsk } from "../../design/kit.js";
 import type { mintedNonce, mintRead, postInPlace, selectionRead, snapshotOf, taskViewOf } from "../act.js";
 import { WORKSPACE_NUDGE } from "../live-task.js";
+import { createLazyStyleLoader } from "../lazy-style.js";
 import { keyed } from "../mutation-key.js";
 import { renderMatches } from "../render-env.js";
 import { FormToken } from "../ui/index.js";
@@ -49,63 +50,13 @@ function plainSentence(text: string): string {
 /** Injected by scripts/browser-build.mjs (`LAZY_STYLES.decideDeck`); empty in SSR and tests. */
 declare const __SO_DECIDE_DECK_CSS__: string | undefined;
 
-let deckStyleReady: Promise<void> | null = null;
 const DECK_STYLE_TIMEOUT_MS = 2_000;
 
 /** Ensure the lazy deck stylesheet is attached before rendering (no-op in SSR/tests). */
-export function ensureStyles(): Promise<void> {
-  const href = typeof __SO_DECIDE_DECK_CSS__ === "string" ? __SO_DECIDE_DECK_CSS__ : "";
-  if (href === "" || typeof document === "undefined") return Promise.resolve();
-  if (deckStyleReady !== null) return deckStyleReady;
-  const existing = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')).find(one => one.getAttribute("href") === href) ?? null;
-  if (existing !== null) {
-    if (existing.sheet != null || existing.dataset.soStyleState === "loaded" || existing.dataset.soStyleState === "retry") {
-      return Promise.resolve();
-    }
-    existing.remove();
-    const retry = document.createElement("link");
-    retry.rel = "stylesheet";
-    retry.dataset.soStyleState = "retry";
-    const onLoad = () => { retry.dataset.soStyleState = "loaded"; retry.removeEventListener("error", onError); };
-    const onError = () => { retry.removeEventListener("load", onLoad); retry.remove(); };
-    retry.addEventListener("load", onLoad, { once: true });
-    retry.addEventListener("error", onError, { once: true });
-    retry.href = href;
-    document.head.append(retry);
-    return Promise.resolve();
-  }
-  deckStyleReady = new Promise<void>(resolve => {
-    const link = document.createElement("link");
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const finish = (outcome: "loaded" | "error" | "timeout") => {
-      if (settled) return;
-      settled = true;
-      if (timer !== null) { clearTimeout(timer); timer = null; }
-      deckStyleReady = null;
-      if (outcome === "loaded") {
-        link.dataset.soStyleState = "loaded";
-        link.removeEventListener("error", onError);
-      } else if (outcome === "error") {
-        link.removeEventListener("load", onLoad);
-        link.remove();
-      } else {
-        link.dataset.soStyleState = "retry";
-      }
-      resolve();
-    };
-    const onLoad = () => { if (settled) { link.dataset.soStyleState = "loaded"; link.removeEventListener("error", onError); return; } finish("loaded"); };
-    const onError = () => { if (settled) { link.removeEventListener("load", onLoad); link.remove(); return; } finish("error"); };
-    link.addEventListener("load", onLoad, { once: true });
-    link.addEventListener("error", onError, { once: true });
-    link.rel = "stylesheet";
-    link.href = href;
-    document.head.append(link);
-    if (link.sheet != null) { finish("loaded"); return; }
-    timer = setTimeout(() => finish("timeout"), DECK_STYLE_TIMEOUT_MS);
-  });
-  return deckStyleReady;
-}
+export const ensureStyles = createLazyStyleLoader(
+  () => (typeof __SO_DECIDE_DECK_CSS__ === "string" ? __SO_DECIDE_DECK_CSS__ : ""),
+  DECK_STYLE_TIMEOUT_MS,
+);
 
 const SWIPE_SHOW_PX = 16;
 export const SWIPE_COMMIT_X = 96;
