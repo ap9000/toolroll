@@ -15,7 +15,7 @@ const dir = (): string => { const d = mkdtempSync(join(tmpdir(), "so-v215-")); d
 
 describe("v215 migration: passkey_challenges.kind includes 'update'", () => {
   test("upgrades a v214 database cleanly, preserving existing challenges and admitting 'update'", () => {
-    expect(SCHEMA_VERSION).toBe(215);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(215);
     expect(UPDATE_SAFE_MIGRATIONS).toContain(215);
     expect([...V215_STEPS]).toEqual(["passkey-update-verb"]);
 
@@ -38,7 +38,7 @@ describe("v215 migration: passkey_challenges.kind includes 'update'", () => {
     const store = openStore(file, { migrationStep: step => steps.push(step) });
     try {
       expect(steps[0]).toBe("epoch");
-      expect(steps[steps.length - 1]).toBe("passkey-update-verb");
+      expect(steps).toContain("passkey-update-verb");
       expect(schemaShape(store.handle)).toBe(BASELINE_SHAPE_SHA256);
       const sql = String(store.handle.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'passkey_challenges'").get()?.["sql"]);
       expect(sql).toContain(V215_PASSKEY_CHALLENGES_KIND_CHECK);

@@ -7,7 +7,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { openStore, readSchemaVersion, SCHEMA_VERSION, UPDATE_SAFE_MIGRATIONS, updateSafeSchema } from "./store.js";
 import { BASELINE_SHAPE_SHA256, schemaShape } from "./store-baseline.js";
-import { V214_SHAPE_SHA256, v214Schema } from "../test/schema-history.js";
+import { V214_SHAPE_SHA256, v214Schema, V215_SHAPE_SHA256, v215Schema } from "../test/schema-history.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -99,6 +99,23 @@ test("a crash in wait-until-landed rolls back atomically and reopening resumes w
         { task_id: "parent-2", trusted: 1 },
         { task_id: "parent-3", trusted: 0 },
       ]);
+  } finally { store.close(); }
+});
+
+test("v215 (0.9.163) migrates cleanly to SCHEMA_VERSION preserving passkey update verb and reaching exact baseline shape", () => {
+  expect(updateSafeSchema(215)).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), "wait-until-landed-v215-")); dirs.push(dir);
+  const file = join(dir, "orders.db"), raw = new DatabaseSync(file);
+  raw.exec(v215Schema());
+  expect(schemaShape(raw as never)).toBe(V215_SHAPE_SHA256);
+  raw.prepare("INSERT INTO schema_version (version) VALUES (?)").run(215);
+  raw.prepare("INSERT INTO workspace_identity VALUES (1, ?, ?, ?)").run(randomUUID(), randomBytes(16).toString("hex"), new Date().toISOString());
+  raw.close();
+  const store = openStore(file);
+  try {
+    expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: SCHEMA_VERSION });
+    expect(schemaShape(store.handle)).toBe(BASELINE_SHAPE_SHA256);
+    expect(store.handle.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   } finally { store.close(); }
 });
 
