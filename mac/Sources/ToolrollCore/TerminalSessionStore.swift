@@ -5,6 +5,7 @@ public enum TerminalSessionStoreError: Error, LocalizedError, Equatable, Sendabl
     case liveLimitReached(limit: Int)
     case keptLimitReached(limit: Int)
     case sessionNotFound(String)
+    case staleSession
 
     public var errorDescription: String? {
         switch self {
@@ -14,6 +15,8 @@ public enum TerminalSessionStoreError: Error, LocalizedError, Equatable, Sendabl
             return "You already have \(limit) terminals kept. Remove an ended terminal before starting another."
         case .sessionNotFound(let id):
             return "No terminal session found for \(id)."
+        case .staleSession:
+            return "Workspace changed while connecting to the terminal."
         }
     }
 }
@@ -93,6 +96,9 @@ public final class TerminalSessionStore {
     public private(set) var threadTerminalBindings: [String: String] = [:]
     public var activeTerminalId: String? = nil
     public var splitTerminalId: String? = nil
+    public private(set) var sessionGeneration: UInt64 = 0
+    public private(set) weak var boundClient: ToolrollClient?
+    private var hasClientBinding: Bool = false
 
     private let surfaceFactory: @MainActor () -> any TerminalSurfaceProtocol
     private let socketFactory: TerminalSocketFactory?
@@ -213,6 +219,68 @@ public final class TerminalSessionStore {
         }
     }
 
+    public func bindClient(_ client: ToolrollClient?) {
+        sessionGeneration &+= 1
+        hasClientBinding = true
+        boundClient = client
+    }
+
+    public func isCurrent(generation: UInt64, client: ToolrollClient) -> Bool {
+        guard generation == sessionGeneration else { return false }
+        if hasClientBinding {
+            return boundClient === client
+        }
+        return true
+    }
+
+    public func startAndAttach(
+        client: ToolrollClient,
+        expectedGeneration: UInt64? = nil,
+        taskId: String? = nil,
+        project: String = "",
+        makeActive: Bool = true,
+        start: (ToolrollClient) async throws -> StartRemoteTerminalResponse
+    ) async throws -> (started: StartRemoteTerminalResponse, session: LiveTerminalSession)? {
+        let generation = expectedGeneration ?? sessionGeneration
+        guard isCurrent(generation: generation, client: client) else {
+            return nil
+        }
+        let started: StartRemoteTerminalResponse
+        do {
+            started = try await start(client)
+        } catch {
+            guard isCurrent(generation: generation, client: client) else {
+                return nil
+            }
+            throw error
+        }
+        guard isCurrent(generation: generation, client: client) else {
+            return nil
+        }
+        let request: URLRequest
+        do {
+            request = try await client.webSocketRequest(terminalId: started.id)
+        } catch {
+            guard isCurrent(generation: generation, client: client) else {
+                return nil
+            }
+            throw error
+        }
+        guard isCurrent(generation: generation, client: client) else {
+            return nil
+        }
+        let session = try attach(
+            request: request,
+            terminalId: started.id,
+            taskId: taskId,
+            project: project,
+            program: started.program,
+            branch: started.branch,
+            makeActive: makeActive
+        )
+        return (started, session)
+    }
+
     @discardableResult
     public func attach(
         client: ToolrollClient,
@@ -221,22 +289,27 @@ public final class TerminalSessionStore {
         project: String = "",
         program: String = "shell",
         branch: String = "",
-        makeActive: Bool = true
+        makeActive: Bool = true,
+        expectedGeneration: UInt64? = nil
     ) async throws -> LiveTerminalSession {
+        let generation = expectedGeneration ?? sessionGeneration
+        guard isCurrent(generation: generation, client: client) else {
+            throw TerminalSessionStoreError.staleSession
+        }
         try enforceCapIfNew(terminalId: terminalId)
-        let session = getOrCreateSession(terminalId: terminalId)
-        await session.attach(
-            client: client,
+        let request = try await client.webSocketRequest(terminalId: terminalId)
+        guard isCurrent(generation: generation, client: client) else {
+            throw TerminalSessionStoreError.staleSession
+        }
+        return try attach(
+            request: request,
             terminalId: terminalId,
             taskId: taskId,
             project: project,
             program: program,
-            branch: branch
+            branch: branch,
+            makeActive: makeActive
         )
-        if makeActive {
-            activeTerminalId = terminalId
-        }
-        return session
     }
 
     @discardableResult
@@ -307,12 +380,21 @@ public final class TerminalSessionStore {
     public func reattach(
         terminalId: String,
         client: ToolrollClient,
-        makeActive: Bool = false
+        makeActive: Bool = false,
+        expectedGeneration: UInt64? = nil
     ) async throws -> LiveTerminalSession {
+        let generation = expectedGeneration ?? sessionGeneration
+        guard isCurrent(generation: generation, client: client) else {
+            throw TerminalSessionStoreError.staleSession
+        }
         let meta = try metadataForReattach(terminalId: terminalId)
+        let request = try await client.webSocketRequest(terminalId: terminalId)
+        guard isCurrent(generation: generation, client: client) else {
+            throw TerminalSessionStoreError.staleSession
+        }
         let session = getOrCreateSession(terminalId: terminalId)
-        await session.attach(
-            client: client,
+        session.attach(
+            request: request,
             terminalId: terminalId,
             taskId: meta.taskId,
             project: meta.project,
@@ -396,7 +478,10 @@ public final class TerminalSessionStore {
         }
     }
 
-    public func reset() {
+    public func reset(for client: ToolrollClient? = nil) {
+        sessionGeneration &+= 1
+        hasClientBinding = true
+        boundClient = client
         for session in sessions.values {
             session.disconnect(clearOutput: true)
         }

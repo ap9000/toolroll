@@ -86,6 +86,9 @@ public struct PendingTerminalStart: Equatable, Sendable, Identifiable {
     public let inSplitPane: Bool
     public let selectAsStandalone: Bool
     public let message: String
+    public let connectionGeneration: UInt64
+    public let origin: String
+    public let account: String
 }
 
 public struct PendingCancel: Equatable, Sendable, Identifiable {
@@ -575,6 +578,7 @@ public final class WorkbenchStore {
             self.activeProfile = local
             self.client = nil
         }
+        self.terminalStore.bindClient(self.client)
         wireRoadmapAndDecideControllers()
     }
 
@@ -698,38 +702,47 @@ public final class WorkbenchStore {
     }
 
     public func runAgentSetup(kind: String, agent: AgentRow, password: String? = nil) async {
-        guard let client, isLocalSession else {
+        guard let boundClient = client, isLocalSession else {
             notice = WorkbenchNotice(kind: .refusal, message: "Connect to your local Toolroll engine to \(kind) \(agent.name).")
             return
         }
+        let generation = terminalStore.sessionGeneration
         busyLabel = kind == "install" ? "Installing \(agent.name)…" : "Signing in to \(agent.name)…"
         defer { busyLabel = nil }
 
         do {
             let confirm = (kind == "install") ? agent.setup.install : nil
-            let termId = try await client.startAgentTerminal(
+            let termId = try await boundClient.startAgentTerminal(
                 kind: kind,
                 agentId: agent.id,
                 confirmCommand: confirm,
                 password: password
             )
-            activeAgentSetupTitle = "\(kind == "install" ? "Installing" : "Signing in to") \(agent.name)"
-            activeAgentSetupTerminalId = termId
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             let session = try await terminalStore.attach(
-                client: client,
+                client: boundClient,
                 terminalId: termId,
                 taskId: nil,
                 project: "",
                 program: agent.id,
                 branch: "setup",
-                makeActive: false
+                makeActive: false,
+                expectedGeneration: generation
             )
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
+            activeAgentSetupTitle = "\(kind == "install" ? "Installing" : "Signing in to") \(agent.name)"
+            activeAgentSetupTerminalId = termId
             _ = session.requestTakeControl()
+        } catch TerminalSessionStoreError.staleSession {
+            return
         } catch ToolrollClientError.fullSignInNeeded {
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             isSignInSheetOpen = true
         } catch ToolrollClientError.passwordNotSet {
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             isSetPasswordOpen = true
         } catch {
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
     }
@@ -3300,15 +3313,22 @@ public final class WorkbenchStore {
             let cval = String(creds.cookieHeader[creds.cookieHeader.index(after: eq)...])
             self.localSessionCookie = (cname, cval, creds.origin)
         }
-        self.terminalStore.reset()
-        self.activeAgentSetupTerminalId = nil
-        self.pendingTerminalStart = nil
-        self.selectedTerminalId = nil
-        self.isTerminalSplitOpen = false
+        self.resetTerminalWorkspaceState(for: fresh)
         self.selectedTaskId = nil
         self.notice = silent ? nil : WorkbenchNotice(kind: .info, message: "Connected to Local Toolroll at \(creds.origin) as \(creds.account).")
         await refreshAll()
         restartSSE()
+    }
+
+    private func resetTerminalWorkspaceState(for nextClient: ToolrollClient?) {
+        terminalStore.reset(for: nextClient)
+        terminalsResponse = nil
+        activeAgentSetupTerminalId = nil
+        activeAgentSetupTitle = nil
+        pendingTerminalStart = nil
+        selectedTerminalId = nil
+        isTerminalSplitOpen = false
+        terminalIsScratch = false
     }
 
     private func startLocalReconnectLoopIfNeeded() {
@@ -3381,11 +3401,7 @@ public final class WorkbenchStore {
             client = nil
         }
         syncRoadmapAndDecideClient()
-        terminalStore.reset()
-        activeAgentSetupTerminalId = nil
-        pendingTerminalStart = nil
-        selectedTerminalId = nil
-        isTerminalSplitOpen = false
+        resetTerminalWorkspaceState(for: client)
         selectedTaskId = nil
         approvalCard = nil
         approvalPasswordPrompt = nil
@@ -3404,11 +3420,7 @@ public final class WorkbenchStore {
             client = ToolrollClient(profile: profile)
             syncRoadmapAndDecideClient()
             isPairSheetOpen = false
-            terminalStore.reset()
-            activeAgentSetupTerminalId = nil
-            pendingTerminalStart = nil
-            selectedTerminalId = nil
-            isTerminalSplitOpen = false
+            resetTerminalWorkspaceState(for: client)
             selectedTaskId = nil
             approvalCard = nil
             approvalPasswordPrompt = nil
@@ -3458,6 +3470,7 @@ public final class WorkbenchStore {
 
         guard let client else { return }
         let order = needsOrder
+        let terminalGen = terminalStore.sessionGeneration
         do {
             async let rowsReq = client.fetchWorkRows(order: order)
             async let presReq = client.fetchPresence()
@@ -3469,12 +3482,13 @@ public final class WorkbenchStore {
             async let fleetReq = client.fetchAgentsLive()
 
             let rows = try await rowsReq
+            guard terminalStore.isCurrent(generation: terminalGen, client: client) else { return }
             if order == needsOrder {
                 workRowsResponse = rows
                 processTaskNotifications(rows.rows)
             }
-            if let pres = try? await presReq { presence = pres }
-            if let terms = try? await termsReq { terminalsResponse = terms }
+            if let pres = try? await presReq, terminalStore.isCurrent(generation: terminalGen, client: client) { presence = pres }
+            if let terms = try? await termsReq, terminalStore.isCurrent(generation: terminalGen, client: client) { terminalsResponse = terms }
             if let chat = try? await leadReq { leadChat = chat }
             if let ag = try? await agentsReq { agentsRead = ag }
             if let mod = try? await modelsReq { modelsRead = mod }
@@ -3501,21 +3515,23 @@ public final class WorkbenchStore {
         refreshAgentRequests(notifyNew: true)
         guard !activeProfile.isDemo, let client else { await refreshAll(); return }
         let order = needsOrder
+        let terminalGen = terminalStore.sessionGeneration
         async let rowsReq = client.fetchWorkRows(order: order)
         async let archivedReq = client.fetchWorkRows(view: "archived")
         async let leadReq = client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject))
         async let termsReq = client.fetchTerminals()
         async let fleetReq = client.fetchAgentsLive()
-        if let rows = try? await rowsReq, order == needsOrder {
+        if let rows = try? await rowsReq, order == needsOrder, terminalStore.isCurrent(generation: terminalGen, client: client) {
             workRowsResponse = rows
             processTaskNotifications(rows.rows)
         }
+        guard terminalStore.isCurrent(generation: terminalGen, client: client) else { return }
         if let archived = try? await archivedReq { archivedRows = archived.rows }
         if let chat = try? await leadReq {
             leadChat = chat
             if !chat.busy { leadBusyPollTask?.cancel() }
         }
-        if let terms = try? await termsReq { terminalsResponse = terms }
+        if let terms = try? await termsReq, terminalStore.isCurrent(generation: terminalGen, client: client) { terminalsResponse = terms }
         if let fleet = try? await fleetReq { applyLiveFleetResponse(fleet) }
         automations = try? await client.fetchAutomations()
         restartSSE()
@@ -4458,7 +4474,9 @@ public final class WorkbenchStore {
             }
             return
         }
-        guard let client else { return }
+        guard let boundClient = client else { return }
+        let generation = terminalStore.sessionGeneration
+        let bound = connectionBinding
         let taskRow = workRowsResponse.rows.first(where: { $0.id == taskId })
             ?? archivedRows.first(where: { $0.id == taskId })
         let stepProject = stepCards?.task.id == taskId ? stepCards?.task.project : nil
@@ -4477,38 +4495,52 @@ public final class WorkbenchStore {
            state.isRunning,
            state.program == program {
             do {
-                _ = try await terminalStore.reattach(terminalId: existingId, client: client, makeActive: true)
+                _ = try await terminalStore.reattach(
+                    terminalId: existingId,
+                    client: boundClient,
+                    makeActive: true,
+                    expectedGeneration: generation
+                )
+                guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
                 terminalStore.bind(terminalId: existingId, toThreadKey: taskThreadKey)
                 detachHiddenTerminals()
                 return
+            } catch TerminalSessionStoreError.staleSession {
+                return
             } catch {
+                guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
                 notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
                 return
             }
         }
 
         do {
-            let started = try await client.startOrReuseTerminal(
-                taskId: taskId,
-                project: targetProject,
-                runId: targetRun,
-                program: program,
-                password: password
-            )
-            _ = try await terminalStore.attach(
-                client: client,
-                terminalId: started.id,
+            let outcome = try await terminalStore.startAndAttach(
+                client: boundClient,
+                expectedGeneration: generation,
                 taskId: taskId,
                 project: targetProjectName,
-                program: started.program,
-                branch: started.branch,
-                makeActive: true
+                makeActive: true,
+                start: { client in
+                    try await client.startOrReuseTerminal(
+                        taskId: taskId,
+                        project: targetProject,
+                        runId: targetRun,
+                        program: program,
+                        password: password
+                    )
+                }
             )
+            guard let outcome else { return }
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
+            let started = outcome.started
             terminalStore.bind(terminalId: started.id, toThreadKey: taskThreadKey)
             detachHiddenTerminals()
-            if let fresh = try? await client.fetchTerminals() {
+            if let fresh = try? await boundClient.fetchTerminals(),
+               terminalStore.isCurrent(generation: generation, client: boundClient) {
                 terminalsResponse = fresh
             }
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             let isRepoScratch = started.scratch ?? (started.branch == "main")
             terminalIsScratch = isRepoScratch
             if isRepoScratch {
@@ -4525,7 +4557,10 @@ public final class WorkbenchStore {
                         : "Opened \(started.program) take-over shell on \(started.branch)."
                 )
             }
+        } catch TerminalSessionStoreError.staleSession {
+            return
         } catch ToolrollClientError.passwordRequired(let msg) {
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             pendingTerminalStart = PendingTerminalStart(
                 taskId: taskId,
                 project: targetProject,
@@ -4536,13 +4571,19 @@ public final class WorkbenchStore {
                 threadKey: taskThreadKey,
                 inSplitPane: false,
                 selectAsStandalone: false,
-                message: msg
+                message: msg,
+                connectionGeneration: generation,
+                origin: bound.origin,
+                account: bound.account
             )
         } catch ToolrollClientError.fullSignInNeeded {
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             isSignInSheetOpen = true
         } catch ToolrollClientError.passwordNotSet {
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             isSetPasswordOpen = true
         } catch {
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
     }
@@ -4591,52 +4632,61 @@ public final class WorkbenchStore {
             }
             return
         }
-        guard let client else { return }
+        guard let boundClient = client else { return }
+        let generation = terminalStore.sessionGeneration
+        let bound = connectionBinding
         do {
             if !reuseExisting {
                 try terminalStore.validateCanStartNewTerminal()
             }
-            let started: StartRemoteTerminalResponse
-            if reuseExisting {
-                started = try await client.startOrReuseTerminal(
-                    taskId: "",
-                    project: resolvedPath,
-                    runId: nil,
-                    program: program,
-                    password: password
-                )
-            } else {
-                started = try await client.startNewTerminal(
-                    project: resolvedPath,
-                    taskId: nil,
-                    runId: nil,
-                    program: program,
-                    password: password
-                )
-            }
-            _ = try await terminalStore.attach(
-                client: client,
-                terminalId: started.id,
+            let outcome = try await terminalStore.startAndAttach(
+                client: boundClient,
+                expectedGeneration: generation,
                 taskId: nil,
                 project: projectLabel,
-                program: started.program,
-                branch: started.branch,
-                makeActive: !inSplitPane
+                makeActive: !inSplitPane,
+                start: { client in
+                    if reuseExisting {
+                        return try await client.startOrReuseTerminal(
+                            taskId: "",
+                            project: resolvedPath,
+                            runId: nil,
+                            program: program,
+                            password: password
+                        )
+                    } else {
+                        return try await client.startNewTerminal(
+                            project: resolvedPath,
+                            taskId: nil,
+                            runId: nil,
+                            program: program,
+                            password: password
+                        )
+                    }
+                }
             )
+            guard let outcome else { return }
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
+            let started = outcome.started
             applyStartedTerminalPlacement(
                 terminalId: started.id,
                 threadKey: threadKey,
                 inSplitPane: inSplitPane,
                 selectAsStandalone: selectAsStandalone
             )
-            if let fresh = try? await client.fetchTerminals() {
+            if let fresh = try? await boundClient.fetchTerminals(),
+               terminalStore.isCurrent(generation: generation, client: boundClient) {
                 terminalsResponse = fresh
             }
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             notice = WorkbenchNotice(
                 kind: .info,
                 message: started.reused ? "Attached to \(started.program) in \(projectLabel)." : "Started \(started.program) in \(projectLabel)."
             )
+        } catch TerminalSessionStoreError.staleSession {
+            return
         } catch ToolrollClientError.passwordRequired(let msg) {
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             pendingTerminalStart = PendingTerminalStart(
                 taskId: nil,
                 project: targetProject,
@@ -4647,13 +4697,19 @@ public final class WorkbenchStore {
                 threadKey: threadKey,
                 inSplitPane: inSplitPane,
                 selectAsStandalone: selectAsStandalone,
-                message: msg
+                message: msg,
+                connectionGeneration: generation,
+                origin: bound.origin,
+                account: bound.account
             )
         } catch ToolrollClientError.fullSignInNeeded {
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             isSignInSheetOpen = true
         } catch ToolrollClientError.passwordNotSet {
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             isSetPasswordOpen = true
         } catch {
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
     }
@@ -4661,58 +4717,84 @@ public final class WorkbenchStore {
     public func submitPendingTerminalStart(password: String) async -> String? {
         guard let pending = pendingTerminalStart else { return nil }
         guard !password.isEmpty else { return "Enter your Toolroll password to start a terminal." }
-        guard let client else { return "Not connected to Toolroll." }
+        let generation = pending.connectionGeneration
+        let bound = connectionBinding
+        guard let boundClient = client,
+              terminalStore.isCurrent(generation: generation, client: boundClient),
+              bound.origin == pending.origin,
+              bound.account == pending.account
+        else {
+            pendingTerminalStart = nil
+            return Self.reconnectedWords
+        }
         let resolvedPath = pending.project.flatMap { resolvedProjectPath(for: $0) } ?? pending.project
         let projectLabel = pending.project.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "workspace"
         do {
-            let started: StartRemoteTerminalResponse
-            if let taskId = pending.taskId, !taskId.isEmpty {
-                started = try await client.startOrReuseTerminal(
-                    taskId: taskId,
-                    project: resolvedPath,
-                    runId: pending.runId,
-                    program: pending.program,
-                    password: password
-                )
-            } else if pending.reuseExisting {
-                started = try await client.startOrReuseTerminal(
-                    taskId: "",
-                    project: resolvedPath,
-                    runId: nil,
-                    program: pending.program,
-                    password: password
-                )
-            } else {
+            if pending.taskId == nil && !pending.reuseExisting {
                 try terminalStore.validateCanStartNewTerminal()
-                started = try await client.startNewTerminal(
-                    project: resolvedPath,
-                    taskId: nil,
-                    runId: nil,
-                    program: pending.program,
-                    password: password
-                )
             }
-            pendingTerminalStart = nil
-            _ = try await terminalStore.attach(
-                client: client,
-                terminalId: started.id,
+            let outcome = try await terminalStore.startAndAttach(
+                client: boundClient,
+                expectedGeneration: generation,
                 taskId: pending.taskId,
                 project: projectLabel,
-                program: started.program,
-                branch: started.branch,
-                makeActive: !pending.inSplitPane
+                makeActive: !pending.inSplitPane,
+                start: { client in
+                    if let taskId = pending.taskId, !taskId.isEmpty {
+                        return try await client.startOrReuseTerminal(
+                            taskId: taskId,
+                            project: resolvedPath,
+                            runId: pending.runId,
+                            program: pending.program,
+                            password: password
+                        )
+                    } else if pending.reuseExisting {
+                        return try await client.startOrReuseTerminal(
+                            taskId: "",
+                            project: resolvedPath,
+                            runId: nil,
+                            program: pending.program,
+                            password: password
+                        )
+                    } else {
+                        return try await client.startNewTerminal(
+                            project: resolvedPath,
+                            taskId: nil,
+                            runId: nil,
+                            program: pending.program,
+                            password: password
+                        )
+                    }
+                }
             )
+            guard let outcome else {
+                pendingTerminalStart = nil
+                return nil
+            }
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else {
+                pendingTerminalStart = nil
+                return nil
+            }
+            pendingTerminalStart = nil
             applyStartedTerminalPlacement(
-                terminalId: started.id,
+                terminalId: outcome.started.id,
                 threadKey: pending.threadKey,
                 inSplitPane: pending.inSplitPane,
                 selectAsStandalone: pending.selectAsStandalone
             )
-            if let fresh = try? await client.fetchTerminals() {
+            if let fresh = try? await boundClient.fetchTerminals(),
+               terminalStore.isCurrent(generation: generation, client: boundClient) {
                 terminalsResponse = fresh
             }
             return nil
+        } catch TerminalSessionStoreError.staleSession {
+            pendingTerminalStart = nil
+            return nil
         } catch {
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else {
+                pendingTerminalStart = nil
+                return nil
+            }
             return error.localizedDescription
         }
     }
@@ -4806,7 +4888,8 @@ public final class WorkbenchStore {
             detachHiddenTerminals()
             return
         }
-        guard let client else { return }
+        guard let boundClient = client else { return }
+        let generation = terminalStore.sessionGeneration
         if let existing = terminalStore.session(for: id),
            existing.isAttached,
            existing.connectionState == .connected {
@@ -4817,9 +4900,18 @@ public final class WorkbenchStore {
             return
         }
         do {
-            _ = try await terminalStore.reattach(terminalId: id, client: client, makeActive: makeActive)
+            _ = try await terminalStore.reattach(
+                terminalId: id,
+                client: boundClient,
+                makeActive: makeActive,
+                expectedGeneration: generation
+            )
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             detachHiddenTerminals()
+        } catch TerminalSessionStoreError.staleSession {
+            return
         } catch {
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
     }
@@ -4887,14 +4979,18 @@ public final class WorkbenchStore {
             terminalStore.markExited(terminalId: id, code: 0, signal: nil)
             return
         }
-        guard let client else { return }
+        guard let boundClient = client else { return }
+        let generation = terminalStore.sessionGeneration
         do {
-            try await client.closeTerminal(terminalId: id)
+            try await boundClient.closeTerminal(terminalId: id)
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             terminalStore.markExited(terminalId: id, code: 0, signal: nil)
-            if let fresh = try? await client.fetchTerminals() {
+            if let fresh = try? await boundClient.fetchTerminals(),
+               terminalStore.isCurrent(generation: generation, client: boundClient) {
                 terminalsResponse = fresh
             }
         } catch {
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
     }
@@ -4911,14 +5007,18 @@ public final class WorkbenchStore {
             terminalStore.remove(terminalId: id)
             return
         }
-        guard let client else { return }
+        guard let boundClient = client else { return }
+        let generation = terminalStore.sessionGeneration
         do {
-            try await client.removeTerminal(terminalId: id)
+            try await boundClient.removeTerminal(terminalId: id)
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             terminalStore.remove(terminalId: id)
-            if let fresh = try? await client.fetchTerminals() {
+            if let fresh = try? await boundClient.fetchTerminals(),
+               terminalStore.isCurrent(generation: generation, client: boundClient) {
                 terminalsResponse = fresh
             }
         } catch {
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
     }

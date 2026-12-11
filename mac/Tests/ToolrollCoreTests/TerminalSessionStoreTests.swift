@@ -545,4 +545,166 @@ struct TerminalSessionStoreTests {
             #expect(body.contains("!password.isEmpty"))
         }
     }
+
+    @Test("In-flight terminal start and attach are bound to connection generation and dropped on workspace switch")
+    func switchDuringTerminalStartDropsStaleCompletion() async throws {
+        let sockets = SocketRecorder()
+        let store = TerminalSessionStore(socketFactory: sockets.makeFactory())
+        let clientA = ToolrollClient(localSession: .stub(port: 48_101, account: "alice"), session: StubURLProtocol.session())
+        let clientB = ToolrollClient(localSession: .stub(port: 48_102, account: "bob"), session: StubURLProtocol.session())
+
+        store.reset(for: clientA)
+        let genA = store.sessionGeneration
+
+        var enteredStart: CheckedContinuation<Void, Never>?
+        var finishStart: CheckedContinuation<StartRemoteTerminalResponse, Error>?
+
+        let inFlightStart = Task { @MainActor in
+            try await store.startAndAttach(
+                client: clientA,
+                expectedGeneration: genA,
+                taskId: "t-a",
+                project: "workspace-a",
+                makeActive: true
+            ) { _ in
+                try await withCheckedThrowingContinuation { cont in
+                    finishStart = cont
+                    enteredStart?.resume()
+                    enteredStart = nil
+                }
+            }
+        }
+
+        if finishStart == nil {
+            await withCheckedContinuation { cont in
+                if finishStart != nil {
+                    cont.resume()
+                } else {
+                    enteredStart = cont
+                }
+            }
+        }
+
+        store.reset(for: clientB)
+        #expect(store.sessionGeneration != genA)
+        #expect(!store.isCurrent(generation: genA, client: clientA))
+
+        finishStart?.resume(returning: StartRemoteTerminalResponse(
+            ok: true,
+            id: "term-from-a",
+            branch: "tr/a",
+            program: "shell",
+            reused: false,
+            scratch: false
+        ))
+
+        let staleResult = try await inFlightStart.value
+        #expect(staleResult == nil)
+        #expect(store.sessions.isEmpty)
+        #expect(store.session(for: "term-from-a") == nil)
+        #expect(store.activeTerminalId == nil)
+        #expect(store.splitTerminalId == nil)
+        #expect(sockets.all.isEmpty)
+
+        let genB = store.sessionGeneration
+        var enteredErrorStart: CheckedContinuation<Void, Never>?
+        var finishErrorStart: CheckedContinuation<StartRemoteTerminalResponse, Error>?
+        let inFlightError = Task { @MainActor in
+            try await store.startAndAttach(
+                client: clientB,
+                expectedGeneration: genB,
+                taskId: nil,
+                project: "workspace-b",
+                makeActive: true
+            ) { _ in
+                try await withCheckedThrowingContinuation { cont in
+                    finishErrorStart = cont
+                    enteredErrorStart?.resume()
+                    enteredErrorStart = nil
+                }
+            }
+        }
+
+        if finishErrorStart == nil {
+            await withCheckedContinuation { cont in
+                if finishErrorStart != nil {
+                    cont.resume()
+                } else {
+                    enteredErrorStart = cont
+                }
+            }
+        }
+
+        store.reset(for: clientA)
+        finishErrorStart?.resume(throwing: ToolrollClientError.passwordRequired("Enter your Toolroll password to start a terminal."))
+        let staleErrorResult = try await inFlightError.value
+        #expect(staleErrorResult == nil)
+        #expect(sockets.all.isEmpty)
+
+        await #expect(throws: TerminalSessionStoreError.staleSession) {
+            _ = try await store.attach(
+                client: clientB,
+                terminalId: "term-wrong-client",
+                program: "shell",
+                branch: "main"
+            )
+        }
+        await #expect(throws: TerminalSessionStoreError.staleSession) {
+            _ = try await store.reattach(
+                terminalId: "term-from-a",
+                client: clientA,
+                makeActive: true,
+                expectedGeneration: genA
+            )
+        }
+        #expect(sockets.all.isEmpty)
+
+        let liveOutcome = try await store.startAndAttach(
+            client: clientA,
+            expectedGeneration: store.sessionGeneration,
+            taskId: nil,
+            project: "workspace-a",
+            makeActive: true
+        ) { _ in
+            StartRemoteTerminalResponse(
+                ok: true,
+                id: "term-current-a",
+                branch: "tr/current",
+                program: "shell",
+                reused: false,
+                scratch: false
+            )
+        }
+        #expect(liveOutcome?.started.id == "term-current-a")
+        #expect(store.activeTerminalId == "term-current-a")
+        #expect(sockets.all.count == 1)
+
+        let macRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let storeSource = try String(
+            contentsOf: macRoot.appendingPathComponent("Sources/ToolrollApp/WorkbenchStore.swift"),
+            encoding: .utf8
+        )
+        for signature in [
+            "public func attachOrStartTerminal(",
+            "public func startProjectTerminal(",
+            "public func submitPendingTerminalStart(",
+            "public func reattachTerminal(",
+            "public func runAgentSetup(",
+        ] {
+            guard let start = storeSource.range(of: signature) else {
+                Issue.record("Missing \(signature) in WorkbenchStore.swift")
+                continue
+            }
+            let tail = storeSource[start.upperBound...]
+            let nextFunc = tail.range(of: "\n    public func ")?.lowerBound
+                ?? tail.range(of: "\n    private func ")?.lowerBound
+                ?? tail.endIndex
+            let body = String(tail[..<nextFunc])
+            #expect(body.contains("sessionGeneration") || body.contains("connectionGeneration"), "\(signature) must bind to connection generation")
+            #expect(body.contains("isCurrent(generation:"), "\(signature) must re-check generation and client after await")
+        }
+    }
 }
