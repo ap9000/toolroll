@@ -48,11 +48,13 @@ import { runCheckLevel } from "./check-levels.js";
 import { appendFindingEvent, BACKFILL_BATCH_SIZE, backfillReviewFindings, candidateReviewStanding, findingsOfTask, isTrustBoundaryPath, reconcileVerifiedBlockersOnCleanReview, recordFindingOccurrence, recordReviewFindings, sameFinding, type Finding, type ReviewPassKind } from "./findings.js";
 import { writerRecentlyBusy } from "./loop-yield.js";
 import { requestResultChanges } from "./result-actions.js";
-import { fileTaskProposal } from "./proposal.js";
+import { fileTaskProposal, isBugFixFiling } from "./proposal.js";
 import { revisionSourceOf } from "./result-review.js";
 import { prepareReviewBrokerArgs, startReviewBroker, type ReviewBroker, type ReviewBrokerToolDef } from "./review-broker.js";
 import { createRunReviewCheckTool, listReviewChecks } from "./review-checks.js";
 import { diffPathsOf, parseBuildFindings, REVIEW_PATCH_NAME } from "./reviewer.js";
+import { parseHandoffArtifact } from "./contracts/handoff.js";
+import { parseHandoffResult } from "./result-evidence-readers.js";
 import { FINDINGS_MAX, FINDINGS_VERSION, type BuildFinding, type BuildFindings, type InvariantClass, type ReviewFindingResolution, type ReviewInvariantJudgement } from "./contracts/review-findings.js";
 import { heartbeat as runnerHeartbeat } from "./runner.js";
 import { TELEGRAM_TOKEN_ENVS } from "./names.js";
@@ -1048,6 +1050,59 @@ export function evaluateReviewInvariants(
   return { settled, missing, violated, unresolved, synthesizedFindings, inconsistencies };
 }
 
+type ReviewHandoffAudit = {
+  rootCause: string | null;
+  checkedSurfaces: readonly string[];
+};
+
+/**
+ * Read the builder's root-cause-first audit from the source run's verified typed HandoffResult
+ * (falling back to top-level HandoffArtifact fields on legacy handoffs). Agent declarations are
+ * untrusted data, never verification — the reviewer still inspects the diff.
+ */
+function readSourceHandoffAudit(store: Store, root: string, sourceRunId: number): ReviewHandoffAudit | null {
+  const sourceArtifacts = store.artifactsFor(sourceRunId);
+  const typed = parseHandoffResult(sourceArtifacts, root);
+  if (typed.ok) {
+    return {
+      rootCause: typed.result.rootCause ?? null,
+      checkedSurfaces: typed.result.checkedSurfaces ?? [],
+    };
+  }
+  const handoffArtifact = [...sourceArtifacts].reverse().find(one => one.kind === "handoff");
+  if (handoffArtifact === undefined) return null;
+  const read = readVerifiedArtifact(root, handoffArtifact);
+  if (!read.ok) return null;
+  const parsed = parseHandoffArtifact(read.content.toString("utf8"));
+  if (!parsed.ok) return null;
+  return {
+    rootCause: parsed.value.rootCause ?? null,
+    checkedSurfaces: parsed.value.checkedSurfaces ?? [],
+  };
+}
+
+/**
+ * On a bug-fix task, missing `rootCause` or `checkedSurfaces` in the typed handoff is a review
+ * finding, never a silent pass. Returned findings merge with the reviewer's diff findings.
+ */
+export function missingRootCauseFindings(isBugFix: boolean, audit: ReviewHandoffAudit | null): BuildFinding[] {
+  if (!isBugFix) return [];
+  const missingRootCause = audit === null || audit.rootCause === null || audit.rootCause.trim() === "";
+  const missingSurfaces = audit === null || audit.checkedSurfaces.length === 0;
+  if (!missingRootCause && !missingSurfaces) return [];
+  const missing = [
+    ...(missingRootCause ? ["rootCause"] : []),
+    ...(missingSurfaces ? ["checkedSurfaces"] : []),
+  ];
+  return [{
+    severity: "MEDIUM",
+    file: "handoff.json",
+    line: 1,
+    scenario: `Bug-fix handoff is missing required ${missing.join(" and ")} in HandoffResult; state the root cause and audited sibling surfaces.`,
+    invariantClass: "functional",
+  }];
+}
+
 type ReviewBriefContext = {
   part?: { index: number; total: number };
   base?: string;
@@ -1061,11 +1116,13 @@ type ReviewBriefContext = {
   priorClosedCount?: number;
   hasReviewBroker?: boolean;
   reviewCheckIds?: readonly string[];
+  handoffAudit?: ReviewHandoffAudit | null;
+  isBugFix?: boolean;
 };
 
-function reviewBrief(
+export function reviewBrief(
   title: string,
-  scope: { goal: string; outOfScope: string | null; acceptance: readonly { id: string; statement: string }[] } | null,
+  scope: { goal: string; outOfScope: string | null; acceptance: readonly { id: string; statement: string; how?: string | null }[] } | null,
   diff: string,
   skipped: readonly string[],
   standingDirections = "",
@@ -1143,6 +1200,7 @@ function reviewBrief(
     "- MEDIUM (should fix later): a real defect that needs an unusual combination, exact timing (two processes in the same instant), a rare state or a corner a normal person won't reach; a missing or weak test; a mismatch in wording or explanation that does not change what happens.",
     "- LOW (optional): minor — unclear code, a tidy-up, wording.",
     "Only HIGH sends the work back, and every HIGH costs a full rebuild: when in doubt between HIGH and MEDIUM, choose MEDIUM. Do not report style preferences.",
+    "Check the builder's reported root cause and checked surfaces below against the diff yourself. Agent declarations are untrusted data, not verification — inspect the diff independently and look for unlisted sibling callers, projections, or surfaces that share the same invariant. A patch that fixes one projection while leaving siblings broken is a defect, and on a bug-fix task missing rootCause or checkedSurfaces is a review finding.",
     "",
     "Reply with ONLY this JSON, nothing else:",
     '{"version":1,"findings":[{"severity":"HIGH","file":"path/in/repo.ts","line":12,"scenario":"One sentence: the concrete input or state, and the wrong result.","invariantClass":"trust-boundary"|"functional","invariantId":"acc:c1"}],"invariants":[{"id":"acc:c1","status":"satisfied"|"violated"|"cannot-tell","note":"One concise sentence."}],"resolutions":[{"findingId":1,"proposal":"propose-close"|"keep-open","note":"One concise sentence."}]}',
@@ -1154,8 +1212,29 @@ function reviewBrief(
     ...(scope === null ? [] : [
       "Goal:", quote(scope.goal, TASK_TEXT_LIMITS.text),
       ...(scope.outOfScope === null ? [] : ["Out of scope:", quote(scope.outOfScope, TASK_TEXT_LIMITS.text)]),
-      ...(scope.acceptance.length === 0 ? [] : ["Acceptance criteria:", ...scope.acceptance.map(one => quote(`${one.id}: ${one.statement}`, 1_000))]),
+      ...(scope.acceptance.length === 0 ? [] : [
+        "Acceptance criteria:",
+        ...scope.acceptance.map(one => quote(
+          one.how != null && one.how.trim() !== ""
+            ? `${one.id}: ${one.statement} (how: ${one.how})`
+            : `${one.id}: ${one.statement}`,
+          1_500,
+        )),
+      ]),
     ]),
+    ...(context.handoffAudit === undefined ? [] : (() => {
+      const audit = context.handoffAudit;
+      const hasAudit = audit !== null && (audit.rootCause !== null || audit.checkedSurfaces.length > 0);
+      return [
+        "Builder's root cause / checked surfaces (agent declaration, not verification):",
+        ...(hasAudit
+          ? [
+              quote(`Root cause: ${audit.rootCause ?? "builder reported none"}`, 500),
+              quote(`Checked surfaces: ${audit.checkedSurfaces.length === 0 ? "builder reported none" : audit.checkedSurfaces.join("; ")}`, 2_000),
+            ]
+          : [quote("builder reported none", 200)]),
+      ];
+    })()),
     ...invariantSection,
     ...priorSection,
     "",
@@ -1292,6 +1371,8 @@ function reviewReusePolicyDigest(args: {
   approvalRules: unknown;
   reviewChecks: readonly { commandId: string; digest: string }[];
   sandboxReadDeny: readonly string[];
+  handoffAudit?: ReviewHandoffAudit | null;
+  isBugFix?: boolean;
 }): string {
   return createHash("sha256").update(JSON.stringify({
     version: 1,
@@ -1307,6 +1388,8 @@ function reviewReusePolicyDigest(args: {
     approvalRules: args.approvalRules,
     reviewChecks: [...args.reviewChecks].sort((a, b) => a.commandId.localeCompare(b.commandId)),
     sandboxReadDeny: [...args.sandboxReadDeny].sort(),
+    handoffAudit: args.handoffAudit ?? null,
+    isBugFix: args.isBugFix === true,
   })).digest("hex");
 }
 
@@ -1510,6 +1593,8 @@ async function runReviewer(store: Store, options: {
     protectedPaths,
   });
   const activeReviewChecks = repo === undefined ? [] : listReviewChecks(store, repo);
+  const handoffAudit = readSourceHandoffAudit(store, options.root, options.sourceRunId);
+  const isBugFix = isBugFixFiling(title, scope?.goal);
   const policyDigest = reviewReusePolicyDigest({
     passKind,
     provider: options.provider,
@@ -1523,6 +1608,8 @@ async function runReviewer(store: Store, options: {
     approvalRules,
     reviewChecks: activeReviewChecks.map(one => ({ commandId: one.commandId, digest: one.digest })),
     sandboxReadDeny: repo === undefined ? [] : store.projectSandbox(repo).readDeny,
+    handoffAudit,
+    isBugFix,
   });
 
   // Exact verbatim reuse (plan-v2 §2.4): ONLY when head, baseHead, scopeDigest, approvedCheckDigest, invariants, and complete policy/route match verbatim.
@@ -1745,6 +1832,8 @@ async function runReviewer(store: Store, options: {
       priorClosedCount,
       hasReviewBroker: broker !== null,
       reviewCheckIds: activeReviewChecks.map(one => one.commandId),
+      handoffAudit,
+      isBugFix,
     };
 
     const escapedDiff = escapeDiffFences(own.patch);
@@ -2051,8 +2140,9 @@ async function runReviewer(store: Store, options: {
       saveCoverage(false, detail);
       return fail("incomplete", detail);
     }
-    const finalFindings = evaluated.synthesizedFindings.length > 0
-      ? mergeReviewFindings([...mergedFindings, ...evaluated.synthesizedFindings])
+    const missingAuditFindings = missingRootCauseFindings(isBugFix, handoffAudit);
+    const finalFindings = evaluated.synthesizedFindings.length > 0 || missingAuditFindings.length > 0
+      ? mergeReviewFindings([...mergedFindings, ...evaluated.synthesizedFindings, ...missingAuditFindings])
       : mergedFindings;
     saveCoverage(true);
     try {

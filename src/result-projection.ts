@@ -1597,6 +1597,7 @@ export function reviewCockpitDetailData(
     panel: null,
     notes: view.notes.map(one => ({ author: one.author, at: one.createdAt, note: one.note })),
     agentReport: run === null || view.detail === null ? null : view.detail.handoff?.report ?? EMPTY_AGENT_REPORT,
+    selfCheck: run === null || view.detail === null ? null : view.detail.handoff?.selfCheck ?? null,
     youSaid: (view.youSaid ?? []).map(one => ({
       kind: one.kind,
       author: one.author,

@@ -1,4 +1,6 @@
 import type { Store } from "./store.js";
+import type { HandoffSelfCheckRecord } from "./contracts/handoff.js";
+import { selfCheckLine } from "./self-check-words.js";
 
 export interface BuildDebriefInput {
   readonly taskId: string;
@@ -8,6 +10,8 @@ export interface BuildDebriefInput {
   readonly verification?: readonly string[];
   readonly notDone?: readonly string[];
   readonly risks?: readonly string[];
+  /** The builder's self-check on current main (builder-self-check.ts), in the same words the result page uses. */
+  readonly selfCheck?: HandoffSelfCheckRecord;
 }
 
 function cleanLine(text: string): string {
@@ -35,9 +39,11 @@ export function formatBuildDebrief(input: BuildDebriefInput): string {
     .map(one => trimSentence(one, 160))
     .find(one => one.length > 0);
 
+  const checked = selfCheckLine(input.selfCheck);
   const lines: string[] = [];
   if (snags.length === 0) {
     lines.push(`${title} finished — ${conclusion || "the build is ready for your review."}`);
+    if (checked !== null) lines.push(`Self-check: ${checked}`);
     if (verification && !conclusion.toLowerCase().includes("passed")) {
       lines.push(verification);
     }
@@ -51,6 +57,7 @@ export function formatBuildDebrief(input: BuildDebriefInput): string {
   } else if (verification) {
     lines.push(`What landed: ${verification}`);
   }
+  if (checked !== null) lines.push(`Self-check: ${checked}`);
   lines.push(
     `What got blocked:\n${snags.map((snag, idx) => `${idx + 1}. ${snag}`).join("\n")}`,
   );

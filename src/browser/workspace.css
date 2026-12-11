@@ -580,6 +580,7 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 /* One-workspace S5: what the agent says about its own work and what a person said, before the act. Agent lines carry a
  * quiet neutral chip; a person's words are quoted in ink with their author and time. Text only, wrapped, never sideways. */
 .so-report { gap: var(--so-space-sm); padding-top: 10px; border-top: 1px solid var(--so-line); }
+.so-report-check { display: grid; gap: 6px; min-width: 0; }
 .so-report-lines { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .so-report-line { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 2px var(--so-space-sm); min-width: 0; font-size: 13px; line-height: 1.45; color: var(--so-ink); }
 .so-report-line[data-you-said] { grid-template-columns: minmax(0, 1fr); }

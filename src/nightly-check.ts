@@ -121,10 +121,14 @@ function nightlyLedgerRepos(store: Store): Set<string> {
  * every 30 minutes. Each read is a fresh fetch into a private directory. A failed read forgets the last one. A good
  * one hands its verified objects to the project's Git store (hardened git, content-addressed: git checks every object
  * against its hash, and filing verifies the commit again), so the nightly can check a merge the checkout never pulled. */
-export async function refreshTrustedMains(store: Store, root: string, now: Date, runner: Runner = run): Promise<number> {
+export async function refreshTrustedMains(store: Store, root: string, now: Date, runner: Runner = run, building: (repos: string[]) => string[] = () => []): Promise<number> {
   const repos = new Set<string>([
     ...store.handle.prepare("SELECT DISTINCT repo FROM main_check_failure WHERE cleared_at IS NULL").all().map(row => String(row["repo"])),
     ...nightlyLedgerRepos(store),
+    // A build running in a project that publishes through pull requests (`building`, the caller's filter): its
+    // self-check merges this fetched read of main (builder-self-check.ts trustedMainFor), never the project's local main.
+    ...building(store.handle.prepare("SELECT DISTINCT task_ref.repo AS repo FROM run JOIN task_ref ON task_ref.id = run.task_ref WHERE run.outcome IS NULL AND run.role = 'builder' AND task_ref.repo IS NOT NULL").all()
+      .map(row => String(row["repo"]))),
   ]);
   let read = 0;
   const remotes = new RemoteMains(store, runner, root);

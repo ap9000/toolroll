@@ -370,6 +370,7 @@ import { CHAT_APPROVE_ALL, presetTerms, modeTermsJson, modeDigestOf, modeTermsFr
 import { WorktreePool, type BaseStanding } from "./worktree.js";
 import { clearLaunchFailures, failLaunch, launchVerdictWords } from "./launch-failures.js";
 import { baseStandingWords, freshBaseFor, taskBaseOf } from "./task-base.js";
+import { structuredHandoffView } from "./result-evidence-readers.js";
 import { requestTaskStop, resumeTaskStop, taskControlOf } from "./task-control.js";
 import { worktreeAdoptionNotice } from "./worktree-notices.js";
 import { workIndexPage, workIndexTask, WorkIndexCursorError, type WorkIndexPage } from "./work-index.js";
@@ -8152,7 +8153,7 @@ async function runWatchLoop(args: {
       // The slow reads act at most every 30 minutes per project; whether one is due is looked at every SLOW_EVERY_MS.
       await followUpPart("slow", SLOW_EVERY_MS, async () => {
         // The nightly check of main reads each project's recorded remote main.
-        await refreshTrustedMains(store, context.evidenceRoot, context.clock(), context.gitRunner);
+        await refreshTrustedMains(store, context.evidenceRoot, context.clock(), context.gitRunner, repos => repos.filter(repo => publishesThroughPullRequests(store, repo)));
         await turn();
         // GitHub's nightly as release debt (nightly-github.ts): each opted-in project at most every 30 minutes, 60 s in
         // all. A test's injected agent runner means a test: no real gh.
@@ -11882,6 +11883,8 @@ function showTask(positional: readonly string[], context: Context): number {
     // The one automatic review of the latest build: HIGH findings, suggested
     // follow-ups (MEDIUM/LOW), or why it was not reviewed.
     automaticReview: latestFinished === null ? null : buildReviewOf(store, latestFinished.id),
+    // The builder's self-check before handoff (builder-self-check.ts): the same line the result page shows.
+    selfCheck: latestFinished === null ? null : structuredHandoffView(store.artifactsFor(latestFinished.id), context.evidenceRoot)?.selfCheck ?? null,
     dispatch: diagnoseTaskDispatch(store, id, now, lens),
     ...(dispatchSkipsFor(store, ref.id).length > 0 ? { dispatchSkips: dispatchSkipsFor(store, ref.id) } : {}),
     // v52: the exact-run control the console shows — Stop, Stopping,
@@ -11945,6 +11948,11 @@ function showTask(positional: readonly string[], context: Context): number {
         : [`  report: ${detail.report.problem} (build #${detail.report.run})`]),
     ...pullRequestLines(detail.pullRequest),
     ...(base === null ? [] : [`  base: ${baseStandingWords(base, landedNow !== null)}`]),
+    ...(detail.selfCheck === null ? [] : [
+      `  self-check: ${detail.selfCheck.line}`,
+      ...detail.selfCheck.tests.map(one => `    ${one.result === "not-run" ? "not run" : one.result}: ${one.command}`),
+      ...detail.selfCheck.notes.map(one => `    note: ${one}`),
+    ]),
     ...(detail.blockedBy.length > 0
       ? (() => {
           const untilLandedSet = new Set(waitingUntilLanded);

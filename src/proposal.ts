@@ -112,6 +112,15 @@ export type TaskProposalInput = {
   reviewerAgent?: { provider: string; model: string } | null;
 };
 
+/** A bug fix: a repair word (fix, bug, regression, crash, broken) in the title or the goal, or a symptom in the title
+ * (an error, a failure, an exception, an HTTP 5xx, something that doesn't or no longer works, a wrong or incorrect result).
+ * Symptoms are read from the title only, so a feature goal that mentions an error state isn't taken for a repair. */
+export function isBugFixFiling(title: string, goal?: string): boolean {
+  const repair = /\b(?:fix(?:es|ed|ing)?|bug(?:s|fix|fixes)?|regressions?|crash(?:es|ed|ing)?|broken)\b/i;
+  const symptom = /\b(?:errors?|fail(?:s|ed|ing|ures?)?|exceptions?|5(?:00|02|03|04)|5xx|wrong|incorrect(?:ly)?|no longer|does not|doesn['’]t)\b/iu;
+  return repair.test(title) || symptom.test(title) || (goal !== undefined && repair.test(goal));
+}
+
 /** One deterministic planning policy for console, chat, MCP, and sync
  * filings. A planner needs a repository to inspect; report/scout work is
  * already the discovery phase and never recursively plans itself. With a

@@ -18,6 +18,7 @@ import {
   writeAllowlist,
 } from "./agent-fence.js";
 import { buildReviewPass, deriveReviewInvariants, evaluateReviewInvariants } from "./build-review.js";
+import { handoffBytes } from "../test/handoff-fixture.js";
 import type { Runner } from "./builder.js";
 import { storeEvidence } from "./evidence.js";
 import {
@@ -500,6 +501,15 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
     store.stampRun(run1, { scopeDigest, baseRevision: baseSha });
     storeEvidence(store, evidenceRoot, run1, "terminal-diff", "terminal-diff.patch", Buffer.from(patch1), "git diff (exit 0)", at(4), { captureStatus: "ok" });
     storeEvidence(store, evidenceRoot, run1, "check-log", "check.txt", Buffer.from("1 passed\n"), "npm test", at(4), { captureStatus: "ok" });
+    storeEvidence(store, evidenceRoot, run1, "handoff", "handoff.json", handoffBytes(run1, {
+      taskId: "t-real",
+      branch: "so/t-real",
+      base: baseSha,
+      head: head1,
+      conclusion: "Changed add.",
+      rootCause: "add subtracted b instead of summing.",
+      checkedSurfaces: ["src/math.ts", "src/auth.ts"],
+    }), "builder handoff", at(4), { captureStatus: "ok" });
     store.recordOutcomeFacts(run1, { headRevision: head1, handoff: "Changed add." });
     store.finishRun(run1, { outcome: "built", committed: true, now: at(4) });
     sealVerificationReceipt(store, evidenceRoot, run1, head1, store.liveVerifyCommand(repo.dir)!, { configured: true, ran: true, exitCode: 0 }, at(4));
@@ -593,6 +603,15 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
     store.stampRun(run2, { scopeDigest: revScopeDigest, baseRevision: baseSha });
     storeEvidence(store, evidenceRoot, run2, "terminal-diff", "terminal-diff.patch", Buffer.from(patch2), "git diff (exit 0)", at(6), { captureStatus: "ok" });
     storeEvidence(store, evidenceRoot, run2, "check-log", "check.txt", Buffer.from("1 passed\n"), "npm test", at(6), { captureStatus: "ok" });
+    storeEvidence(store, evidenceRoot, run2, "handoff", "handoff.json", handoffBytes(run2, {
+      taskId: revTaskId,
+      branch: `so/${revTaskId}`,
+      base: baseSha,
+      head: head2,
+      conclusion: "Fixed add and auth.",
+      rootCause: "add used subtraction and auth bypassed ok.",
+      checkedSurfaces: ["src/math.ts", "src/auth.ts"],
+    }), "builder handoff", at(6), { captureStatus: "ok" });
     store.recordOutcomeFacts(run2, { headRevision: head2, handoff: "Fixed add and auth." });
     store.finishRun(run2, { outcome: "built", committed: true, now: at(6) });
     attachFindings(store, ref2.id, run2, at(6));
