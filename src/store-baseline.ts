@@ -10,7 +10,7 @@ import { V212_ALL_ADDED_DDL, V212_FINDING_COLUMNS, V212_PASS_KIND_COLUMN, V212_R
 import { V213_ALL_ADDED_DDL } from "./roadmap-schema.js";
 import { V214_IDLE_CHECK, V214_LOW_DISK_COLUMN } from "./storage-policy-schema.js";
 import { V216_LANDED_CLEANUP_DDL, V216_LANDED_CLEANUP_TASK_INDEX_DDL, V216_TASK_EDGE_DDL, V216_WAIT_UNTIL_LANDED_TRIGGERS } from "./wait-until-landed-schema.js";
-import { V217_DISPATCH_SKIP_DDL } from "./dispatch-skip-schema.js";
+import { V217_ALL_ADDED_DDL } from "./dispatch-skip-schema.js";
 import { createHash } from "node:crypto";
 import { V195_ACP_PROVIDER_CHECK } from "./acp-providers-schema.js";
 import { V196_CHAT_CHECK, V196_CHAT_CONFIG_DDL, V196_DIRECT_CHAT_CHECK, V196_DIRECT_CHAT_CUSTODY_DDL, V196_DIRECT_CHAT_SPEND_DDL, V196_DIRECT_CHAT_TOOLS_DDL, V196_PI_IMPORT_DDL, V196_PROVIDER_CHECK } from "./every-agent-schema.js";
@@ -27,7 +27,7 @@ import type { Database } from "./store.js";
 export const BASELINE_SCHEMA_VERSION = 217;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "56d2c38410de2e73e6ad41b8056d2429fc3df1c38b0a8c55b6364dd33bad2de8";
+export const BASELINE_SHAPE_SHA256 = "72d73375ec124ef2cb9544d06d4023c56c056b45678258fc820bf4b651bfd1bb";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -4903,7 +4903,7 @@ ${V210_ALL_ADDED_DDL.join(";\n")};
 ${V212_ALL_ADDED_DDL.join(";\n")};
 ${V213_ALL_ADDED_DDL.join(";\n")};
 ${V216_WAIT_UNTIL_LANDED_TRIGGERS.join(";\n")};
-${V217_DISPATCH_SKIP_DDL};
+${V217_ALL_ADDED_DDL.join(";\n")};
 INSERT INTO queue_state (id, revision) VALUES (1, 0);
 INSERT INTO permission_default (id, mode, updated_at, updated_by) VALUES (1, 'auto', NULL, NULL);
 INSERT INTO quality_default (id, mode, updated_at, updated_by) VALUES (1, 'default', NULL, NULL);

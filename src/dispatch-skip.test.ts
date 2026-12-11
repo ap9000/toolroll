@@ -2,7 +2,7 @@
  * Dispatch skip recording, stalled-task alerting, lead wake, claim resolution,
  * task show skip diagnostics, and v216 -> v217 migration integrity.
  */
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -16,6 +16,7 @@ import { ASSIGNMENT_STATUS_ACTION, parseAssignmentStatusEvent } from "./assignme
 import {
   DISPATCH_STALLED_KIND,
   dispatchSkipEpisodeStart,
+  dispatchSkipHistoryFor,
   dispatchSkipsFor,
   dispatchStalledKey,
   newSkipLines,
@@ -325,6 +326,64 @@ describe("dispatch_skip recording and stalled-task alerting", () => {
     expect(assignmentOf(store, "t-alerted-then-paused", at(12), { principal: "operator", repos: [repo] }, evidence)?.state).not.toBe("stalled");
     expect(noteStalledDispatch(store, "builder-1", at(13), { repos: [repo] })).toEqual([]);
     expect(stallNotifications(activeRef)).toEqual([expect.objectContaining({ resolvedAt: at(13).toISOString() })]);
+  });
+
+  test("claiming retains closed skip episode history with ended_at and no-op stall sweeps take no write transaction", () => {
+    const taskRef = fileApproved("t-history", t0);
+    recordDispatchSkips(store, [{ taskRef, taskId: "t-history", reason: "provider-unavailable", detail: "signed out" }], t0);
+    recordDispatchSkips(store, [{ taskRef, taskId: "t-history", reason: "provider-unavailable", detail: "still signed out" }], at(4));
+
+    // Claiming closes the active episode with ended_at rather than deleting it.
+    const firstClaim = acquire(store, taskRef, "builder-1", { now: at(6), token: runnerToken });
+    expect(firstClaim.ok).toBe(true);
+    expect(dispatchSkipsFor(store, taskRef)).toEqual([]);
+    const closedRows = store.handle
+      .prepare("SELECT reason, detail, first_seen, last_seen, ended_at, count FROM dispatch_skip WHERE task_ref = ? ORDER BY first_seen ASC")
+      .all(taskRef);
+    expect(closedRows).toEqual([
+      {
+        reason: "provider-unavailable",
+        detail: "still signed out",
+        first_seen: t0.toISOString(),
+        last_seen: at(4).toISOString(),
+        ended_at: at(6).toISOString(),
+        count: 2,
+      },
+    ]);
+
+    // A later requeue starts a distinct second episode without overwriting the closed history.
+    if (!firstClaim.ok) throw Error("unreachable");
+    release(store, firstClaim.claim.leaseId, at(7));
+    recordDispatchSkips(store, [{ taskRef, taskId: "t-history", reason: "provider-unavailable", detail: "signed out again" }], at(8));
+    expect(dispatchSkipsFor(store, taskRef)).toEqual([
+      expect.objectContaining({ firstSeen: at(8).toISOString(), lastSeen: at(8).toISOString(), count: 1 }),
+    ]);
+    const allRows = store.handle
+      .prepare("SELECT reason, first_seen, ended_at, count FROM dispatch_skip WHERE task_ref = ? ORDER BY first_seen ASC")
+      .all(taskRef);
+    expect(allRows).toHaveLength(2);
+    expect(allRows[0]).toMatchObject({ first_seen: t0.toISOString(), ended_at: at(6).toISOString(), count: 2 });
+    expect(allRows[1]).toMatchObject({ first_seen: at(8).toISOString(), ended_at: null, count: 1 });
+    expect(dispatchSkipHistoryFor(store, taskRef)).toEqual([
+      expect.objectContaining({ firstSeen: t0.toISOString(), endedAt: at(6).toISOString(), count: 2 }),
+      expect.objectContaining({ firstSeen: at(8).toISOString(), endedAt: null, count: 1 }),
+    ]);
+
+    // Scanning when no episode has exceeded the stall threshold (at(12) is only 4 min past at(8)) opens zero write transactions.
+    const transactSpy = vi.spyOn(store, "transact");
+    try {
+      expect(noteStalledDispatch(store, "builder-1", at(12), { repos: [repo] })).toEqual([]);
+      expect(transactSpy).not.toHaveBeenCalled();
+
+      // Once overdue (at(19) is 11 min past at(8)), one write transaction alerts, then repeat sweeps take zero write transactions.
+      expect(noteStalledDispatch(store, "builder-1", at(19), { repos: [repo] })).toHaveLength(1);
+      expect(transactSpy).toHaveBeenCalledTimes(1);
+      transactSpy.mockClear();
+      expect(noteStalledDispatch(store, "builder-1", at(20), { repos: [repo] })).toEqual([]);
+      expect(transactSpy).not.toHaveBeenCalled();
+    } finally {
+      transactSpy.mockRestore();
+    }
   });
 
   test("stall clock starts no earlier than approval and re-approval opens a fresh episode", async () => {

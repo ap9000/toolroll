@@ -11,6 +11,7 @@
  * never placed again on that task. No schema change.
  */
 import { createHash } from "node:crypto";
+import { loopSlicer } from "./loop-yield.js";
 import { pullRequestMerge, COMPLETION_ACTION } from "./result-completion.js";
 import { propose } from "./scope.js";
 import { PARENT_WAIT_OVERRIDDEN_ACTION, type Store } from "./store.js";
@@ -34,8 +35,9 @@ const FOLLOW_UP_FILING_ACTIONS = ["review-follow-up", "tests task filed"] as con
 const ACTOR = "follow-up wait";
 /** At most this many waiting follow-ups looked at in one pass. */
 const PASS_LIMIT = 200;
-/** Ledger rows the backfill reads forward in one pass, and its cursor. */
-const BACKFILL_WINDOW = 20_000;
+/** Ledger rows the backfill reads forward in one pass, per-pass placement batch cap, and its cursor. */
+const BACKFILL_WINDOW = 2_000;
+const BACKFILL_BATCH = 50;
 const BACKFILL_CURSOR = "follow-up-parent-backfill";
 /** Where the settle pass resumes: the last waiting hold it looked at (one cursor per project filter). */
 const SETTLE_CURSOR = "follow-up-parent-settle";
@@ -499,54 +501,101 @@ function repointSafely(store: Store, followUpId: string, from: string, to: strin
   try { store.savepoint(() => repointFollowUp(store, followUpId, from, to, now)); } catch { /* the goal stays as it was */ }
 }
 
-/**
- * Follow-ups of a family put away in the ledger window (from, last]: each queued, unstarted follow-up a filing row names
- * against any of its versions closes, whether or not it ever waited (an Add tests task on a landed result never does).
- */
-function sweepArchived(store: Store, from: number, last: number, now: Date): FollowUpParentChange[] {
+/** Filing rows whose parent was put away in the ledger window (from, last]. */
+function archivedFilingsInWindow(store: Store, from: number, last: number): { parent: string; followUp: string }[] {
   const archived = store.handle.prepare("SELECT DISTINCT task_id FROM action_ledger WHERE id > ? AND id <= ? AND action = ? AND task_id IS NOT NULL").all(from, last, ARCHIVED_ACTION)
     .map(row => String(row["task_id"]));
-  const closed: FollowUpParentChange[] = [];
+  const pairs: { parent: string; followUp: string }[] = [];
   for (const taskId of archived) {
     const family = store.taskFamilyOf(taskId, null, true);
     const ids = family === null ? [taskId] : [...new Set([taskId, ...family.versions.map(one => one.id)])];
     const filings = store.handle.prepare(`SELECT task_id AS parent, outcome AS follow_up FROM action_ledger
         WHERE task_id IN (SELECT value FROM json_each(?)) AND action IN (SELECT value FROM json_each(?)) AND outcome IS NOT NULL ORDER BY id`)
       .all(JSON.stringify(ids), JSON.stringify(FOLLOW_UP_FILING_ACTIONS));
-    for (const row of filings) {
-      const parent = String(row["parent"]);
-      const parentRef = store.lookupRef(parent);
-      if (parentRef === null || !refArchived(store, parentRef.id)) continue;
-      const followUp = String(row["follow_up"]);
-      try { if (store.transact(() => closeWithParent(store, followUp, parent, putAwayWords(parent), now))) closed.push({ followUp, parent, change: "cancelled" }); } catch { /* left as it is */ }
-    }
+    for (const row of filings) pairs.push({ parent: String(row["parent"]), followUp: String(row["follow_up"]) });
   }
-  return closed;
+  return pairs;
 }
 
+function closeArchivedFiling(store: Store, parent: string, followUp: string, now: Date): FollowUpParentChange | null {
+  const parentRef = store.lookupRef(parent);
+  if (parentRef === null || !refArchived(store, parentRef.id)) return null;
+  const followRef = store.lookupRef(followUp);
+  const shownParent = projectSafeParentLabel(store, followRef?.repo ?? null, parent, true);
+  try {
+    return store.transact(() => closeWithParent(store, followUp, parent, putAwayWords(shownParent), now))
+      ? { followUp, parent, change: "cancelled" }
+      : null;
+  } catch { return null; }
+}
+
+type BackfillWindow = { from: number; cursorEnd: number; rows: { parent: string; followUp: string }[] };
+
 /**
- * Follow-ups filed before this wait existed: a queued follow-up a filing row names, that never waited and whose parent
- * hasn't landed, waits now (once), and the questions it already asked close unanswered (placeWait). The ledger is read forward from a
- * cursor, a bounded window of rows a pass (it has no index by action), so each filing row is looked at once.
+ * Next bounded slice of older follow-up filings to backfill: scans at most `BACKFILL_WINDOW` ledger rows forward
+ * from `BACKFILL_CURSOR` and yields at most `batchLimit` candidate filings per pass. When more filings remain inside
+ * the window, `cursorEnd` stops at the last returned filing's ledger id so subsequent passes resume without skipping.
  */
-function backfill(store: Store, now: Date): FollowUpParentChange[] {
+function nextBackfillWindow(store: Store, batchLimit: number): BackfillWindow | null {
   const from = store.serviceCursor(BACKFILL_CURSOR);
   const last = store.handle.prepare("SELECT MAX(id) AS id FROM (SELECT id FROM action_ledger WHERE id > ? ORDER BY id LIMIT ?)").get(from, BACKFILL_WINDOW)?.["id"];
-  if (last === null || last === undefined) return [];
-  const rows = store.handle.prepare(`SELECT a.task_id AS parent, a.outcome AS follow_up FROM action_ledger a
+  if (last === null || last === undefined) return null;
+  const cap = Math.max(1, batchLimit);
+  const raw = store.handle.prepare(`SELECT a.id AS id, a.task_id AS parent, a.outcome AS follow_up FROM action_ledger a
       JOIN task t ON t.id = a.outcome AND t.state = 'queued'
       JOIN task_ref r ON r.backend = 'built-in' AND r.external_id = a.outcome
     WHERE a.id > ? AND a.id <= ? AND a.action IN (SELECT value FROM json_each(?)) AND a.task_id IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM task_archive ta WHERE ta.task_ref = r.id)
       AND NOT EXISTS (SELECT 1 FROM action_ledger p WHERE p.task_id = a.outcome AND p.action IN (?, ?, ?, ?))
-    ORDER BY a.id`).all(from, Number(last), JSON.stringify(FOLLOW_UP_FILING_ACTIONS), ...TRACKED_PARENT_ACTIONS, PARENT_WAIT_OVERRIDDEN_ACTION);
-  for (const row of rows) {
-    try { placeWait(store, String(row["follow_up"]), String(row["parent"]), now, true); } catch { /* left as it is */ }
+    ORDER BY a.id LIMIT ?`).all(from, Number(last), JSON.stringify(FOLLOW_UP_FILING_ACTIONS), ...TRACKED_PARENT_ACTIONS, PARENT_WAIT_OVERRIDDEN_ACTION, cap + 1);
+  const truncated = raw.length > cap;
+  const slice = truncated ? raw.slice(0, cap) : raw;
+  const cursorEnd = truncated ? Number(slice[slice.length - 1]!["id"]) : Number(last);
+  return {
+    from,
+    cursorEnd,
+    rows: slice.map(row => ({ parent: String(row["parent"]), followUp: String(row["follow_up"]) })),
+  };
+}
+
+/**
+ * Follow-ups filed before this wait existed: a queued follow-up a filing row names, that never waited and whose parent
+ * hasn't landed, waits now (once), and the questions it already asked close unanswered (placeWait). The ledger is read
+ * forward from a cursor in small bounded batches so each filing row is looked at once without blocking the loop.
+ */
+function backfill(store: Store, now: Date, batchLimit = BACKFILL_BATCH): FollowUpParentChange[] {
+  const batch = nextBackfillWindow(store, batchLimit);
+  if (batch === null) return [];
+  for (const row of batch.rows) {
+    try { placeWait(store, row.followUp, row.parent, now, true); } catch { /* left as it is */ }
   }
-  // The same window's put-away families close their unstarted follow-ups, waiting or not.
-  let closed: FollowUpParentChange[] = [];
-  try { closed = sweepArchived(store, from, Number(last), now); } catch { /* the waiting ones still close in the settle pass */ }
-  store.setServiceCursor(BACKFILL_CURSOR, Number(last), now);
+  const closed: FollowUpParentChange[] = [];
+  try {
+    for (const row of archivedFilingsInWindow(store, batch.from, batch.cursorEnd)) {
+      const done = closeArchivedFiling(store, row.parent, row.followUp, now);
+      if (done !== null) closed.push(done);
+    }
+  } catch { /* the waiting ones still close in the settle pass */ }
+  store.setServiceCursor(BACKFILL_CURSOR, batch.cursorEnd, now);
+  return closed;
+}
+
+async function backfillAsync(store: Store, now: Date, slice: () => Promise<void>, batchLimit = BACKFILL_BATCH): Promise<FollowUpParentChange[]> {
+  const batch = nextBackfillWindow(store, batchLimit);
+  if (batch === null) return [];
+  for (const row of batch.rows) {
+    await slice();
+    try { placeWait(store, row.followUp, row.parent, now, true); } catch { /* left as it is */ }
+  }
+  const closed: FollowUpParentChange[] = [];
+  try {
+    for (const row of archivedFilingsInWindow(store, batch.from, batch.cursorEnd)) {
+      await slice();
+      const done = closeArchivedFiling(store, row.parent, row.followUp, now);
+      if (done !== null) closed.push(done);
+    }
+  } catch { /* the waiting ones still close in the settle pass */ }
+  store.setServiceCursor(BACKFILL_CURSOR, batch.cursorEnd, now);
   return closed;
 }
 
@@ -587,16 +636,41 @@ function settleReleasedRound(store: Store, repo: string | null, limit: number): 
 }
 
 /**
- * The reconcile pass (operate.ts, after landed work): backfill older follow-ups and close those of put-away parents
+ * Synchronous reconcile pass: backfill one bounded batch of older follow-ups and close those of put-away parents
  * (every project), then settle the next round of waiting and released queued follow-ups in `repo` (every project when
  * null) against their parents. Bounded; each change is its own transaction.
  */
-export function reconcileFollowUpParents(store: Store, repo: string | null, now: Date, options: { limit?: number } = {}): FollowUpParentChange[] {
-  const closed = backfill(store, now);
+export function reconcileFollowUpParents(store: Store, repo: string | null, now: Date, options: { limit?: number; batchLimit?: number } = {}): FollowUpParentChange[] {
+  const closed = backfill(store, now, options.batchLimit);
   const limit = options.limit ?? PASS_LIMIT;
   const refs = [...new Set([...settleRound(store, repo, limit, now), ...settleReleasedRound(store, repo, limit)])];
   const changes: FollowUpParentChange[] = [...closed];
   for (const ref of refs) {
+    try {
+      const change = settleOne(store, ref, now);
+      if (change !== null && change.change !== "waiting") changes.push(change);
+    } catch { /* the next pass tries again */ }
+  }
+  return changes;
+}
+
+/**
+ * Event-loop-friendly reconcile pass (operate.ts, after landed work): runs the same bounded backfill and settle
+ * passes as `reconcileFollowUpParents`, yielding to timers and I/O via `loopSlicer` between units of work.
+ */
+export async function reconcileFollowUpParentsAsync(
+  store: Store,
+  repo: string | null,
+  now: Date,
+  options: { limit?: number; batchLimit?: number; sliceMs?: number } = {},
+): Promise<FollowUpParentChange[]> {
+  const slice = loopSlicer(options.sliceMs);
+  const closed = await backfillAsync(store, now, slice, options.batchLimit);
+  const limit = options.limit ?? PASS_LIMIT;
+  const refs = [...new Set([...settleRound(store, repo, limit, now), ...settleReleasedRound(store, repo, limit)])];
+  const changes: FollowUpParentChange[] = [...closed];
+  for (const ref of refs) {
+    await slice();
     try {
       const change = settleOne(store, ref, now);
       if (change !== null && change.change !== "waiting") changes.push(change);

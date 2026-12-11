@@ -23,7 +23,7 @@ import { fileAddTestsTask } from "./result-follow-ups.js";
 import { COMPLETION_ACTION } from "./result-completion.js";
 import { landedResults, recordLandedIntent, type Git } from "./landed-cleanup.js";
 import type { RemoteMains } from "./remote-main.js";
-import { PARENT_WAIT_ACTION, parentWaitOf, reconcileFollowUpParents, replacementOf, waitOnParent } from "./follow-up-parent.js";
+import { PARENT_WAIT_ACTION, parentWaitOf, reconcileFollowUpParents, reconcileFollowUpParentsAsync, replacementOf, waitOnParent } from "./follow-up-parent.js";
 
 const T0 = new Date("2026-12-07T10:00:00.000Z");
 const REPO = resolve("/repo/main");
@@ -308,6 +308,47 @@ describe("older follow-ups are backfilled once", () => {
     const follow = reviewFollowUp("work", run);
     expect(pass()).toEqual([]);
     expect(String(store.handle.prepare("SELECT detail FROM action_ledger WHERE task_id = ? AND action = ?").get(follow, PARENT_WAIT_ACTION)!["detail"])).toBe("Waits for work to land on main");
+  });
+
+  test("backfill processes older follow-ups in bounded batches and yields asynchronously without dropping any rows", async () => {
+    const run = finishedBuild(seed("work"));
+    const total = 120;
+    const ids: string[] = [];
+    store.transact(() => {
+      for (let i = 0; i < total; i++) {
+        const id = `older-batch-${i}`;
+        ids.push(id);
+        store.createTask({ id, title: `Older ${i}` }, T0);
+        const ref = store.refFor("built-in", id, "ours").id;
+        store.placeTask(ref, REPO);
+        store.recordAction({
+          at: T0.toISOString(),
+          actor: "automatic review",
+          repo: REPO,
+          taskId: "work",
+          runId: run,
+          action: "review-follow-up",
+          outcome: id,
+          source: "work",
+        });
+      }
+    });
+
+    // A single pass must bound synchronous backfill work instead of processing all 120 in one shot.
+    pass();
+    const heldAfterOne = ids.filter(id => parentWaitOf(store, refOf(id)) === "work").length;
+    expect(heldAfterOne).toBeGreaterThan(0);
+    expect(heldAfterOne).toBeLessThan(total);
+
+    // Subsequent async passes yield to the event loop and finish every remaining older follow-up without dropping any.
+    let timerRanDuringAsyncPass = false;
+    setImmediate(() => { timerRanDuringAsyncPass = true; });
+    await reconcileFollowUpParentsAsync(store, REPO, T0, { sliceMs: 0 });
+    expect(timerRanDuringAsyncPass).toBe(true);
+    for (let round = 0; round < 10 && ids.some(id => parentWaitOf(store, refOf(id)) !== "work"); round++) {
+      await reconcileFollowUpParentsAsync(store, REPO, T0, { sliceMs: 0 });
+    }
+    expect(ids.filter(id => parentWaitOf(store, refOf(id)) === "work")).toHaveLength(total);
   });
 });
 

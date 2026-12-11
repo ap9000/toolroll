@@ -15,7 +15,7 @@ import { V210_REVIEW_INDEXES, V212_ALL_ADDED_DDL, V212_FINDING_COLUMNS, V212_PAS
 import { V213_ALL_ADDED_DDL } from "../src/roadmap-schema.js";
 import { V214_LOW_DISK_COLUMN, V214_WIDENED } from "../src/storage-policy-schema.js";
 import { V214_LANDED_CLEANUP_DDL, V214_TASK_EDGE_DDL, V216_LANDED_CLEANUP_DDL, V216_LANDED_CLEANUP_TASK_INDEX_DDL, V216_TASK_EDGE_DDL, V216_WAIT_UNTIL_LANDED_TRIGGERS } from "../src/wait-until-landed-schema.js";
-import { V217_DISPATCH_SKIP_DDL } from "../src/dispatch-skip-schema.js";
+import { V217_ALL_ADDED_DDL } from "../src/dispatch-skip-schema.js";
 import { BASELINE_SCHEMA } from "../src/store-baseline.js";
 import { V203_CRASH_RECOVERIES_COLUMN } from "../src/run-host-schema.js";
 import { V195_WIDENED } from "../src/acp-providers-schema.js";
@@ -44,8 +44,8 @@ function withoutAdded(schema: string, added: string): string {
   return schema.replace(statement, "");
 }
 
-/** The v216 baseline, before v217 added dispatch_skip. */
-export const v216Schema = (): string => withoutAdded(BASELINE_SCHEMA, V217_DISPATCH_SKIP_DDL);
+/** The v216 baseline, before v217 added dispatch_skip and its indexes. */
+export const v216Schema = (): string => withoutAdded(BASELINE_SCHEMA, V217_ALL_ADDED_DDL.join(";\n"));
 
 /** The v214 baseline, before v216 added task_edge.until_landed, landed_cleanup.trusted, landed_cleanup_by_task and its coexistence triggers (v215 belongs to another branch). */
 export const v214Schema = (): string => {

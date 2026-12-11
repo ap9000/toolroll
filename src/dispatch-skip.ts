@@ -2,12 +2,13 @@
  * Dispatch skip recording and stall alerting (v217).
  *
  * Every skipped entry from `tickCommand` is upserted into `dispatch_skip`
- * keyed by `(task_ref, reason)` and cleared atomically inside `acquireLocked`
- * on a successful claim. A stall episode starts at `max(MIN(first_seen), approved_at)`
+ * keyed by open `(task_ref, reason)` (`ended_at IS NULL`) and closed atomically
+ * inside `acquireLocked` on a successful claim by stamping `ended_at`, retaining
+ * closed episode history. A stall episode starts at `max(MIN(first_seen), approved_at)`
  * and ends on claim. When an approved, queued, unclaimed task stays skipped past
  * STALL_THRESHOLD_MS while this runner has a free builder, `noteStalledDispatch`
- * enqueues one attention notification per episode inside a write transaction and
- * bumps wake so leads observe `"stalled"`.
+ * pre-scans read-only and enters a write transaction only when alerts must be
+ * resolved or enqueued, bumping wake so leads observe `"stalled"`.
  */
 import { authorityStandsSql } from "./approval-authority.js";
 import { taskReadinessBlocker } from "./dispatch.js";
@@ -41,6 +42,10 @@ export type DispatchSkipRow = {
   firstSeen: string;
   lastSeen: string;
   count: number;
+};
+
+type DispatchSkipHistoryRow = DispatchSkipRow & {
+  endedAt: string | null;
 };
 
 export type OpenStalledNotification = {
@@ -102,9 +107,9 @@ export function recordDispatchSkips(
     const exists = store.handle.prepare("SELECT 1 AS hit FROM task_ref WHERE id = ?");
     const claimedSince = store.handle.prepare("SELECT 1 AS hit FROM claim WHERE task_ref = ? AND acquired_at >= ? LIMIT 1");
     const upsert = store.handle.prepare(
-      `INSERT INTO dispatch_skip (task_ref, reason, detail, first_seen, last_seen, count)
-       VALUES (?, ?, ?, ?, ?, 1)
-       ON CONFLICT(task_ref, reason) DO UPDATE SET
+      `INSERT INTO dispatch_skip (task_ref, reason, detail, first_seen, last_seen, ended_at, count)
+       VALUES (?, ?, ?, ?, ?, NULL, 1)
+       ON CONFLICT(task_ref, reason) WHERE ended_at IS NULL DO UPDATE SET
          detail = excluded.detail,
          last_seen = excluded.last_seen,
          count = dispatch_skip.count + 1
@@ -125,18 +130,24 @@ export function recordDispatchSkips(
   });
 }
 
-/** Clear a task's skip rows and resolve any open stall alert. Runs inside `acquireLocked`'s transaction. */
+/** Close a task's active skip rows (retaining episode history with `ended_at`) and resolve any open stall alert. Runs inside `acquireLocked`'s transaction. */
 export function clearDispatchSkips(store: Store, taskRef: number, now: Date): { cleared: number; resolved: number } {
-  const cleared = Number(store.handle.prepare("DELETE FROM dispatch_skip WHERE task_ref = ?").run(taskRef).changes);
+  const cleared = Number(
+    store.handle
+      .prepare("UPDATE dispatch_skip SET ended_at = ? WHERE task_ref = ? AND ended_at IS NULL")
+      .run(now.toISOString(), taskRef).changes,
+  );
   const resolved = store.resolveEpisodes(dispatchStalledPrefix(taskRef), now);
   if (resolved > 0) store.bumpWake();
   return { cleared, resolved };
 }
 
-/** All current skip rows for one task reference, oldest first. */
+/** All currently open skip rows for one task reference, oldest first. */
 export function dispatchSkipsFor(store: Store, taskRef: number): DispatchSkipRow[] {
   const rows = store.handle
-    .prepare("SELECT task_ref, reason, detail, first_seen, last_seen, count FROM dispatch_skip WHERE task_ref = ? ORDER BY first_seen ASC, reason ASC")
+    .prepare(
+      "SELECT task_ref, reason, detail, first_seen, last_seen, count FROM dispatch_skip WHERE task_ref = ? AND ended_at IS NULL ORDER BY first_seen ASC, reason ASC",
+    )
     .all(taskRef);
   return rows.map(row => ({
     taskRef: Number(row["task_ref"]),
@@ -148,9 +159,29 @@ export function dispatchSkipsFor(store: Store, taskRef: number): DispatchSkipRow
   }));
 }
 
+/** Full skip episode history (closed and currently open) for one task reference, oldest first. */
+export function dispatchSkipHistoryFor(store: Store, taskRef: number): DispatchSkipHistoryRow[] {
+  const rows = store.handle
+    .prepare(
+      "SELECT task_ref, reason, detail, first_seen, last_seen, ended_at, count FROM dispatch_skip WHERE task_ref = ? ORDER BY first_seen ASC, id ASC",
+    )
+    .all(taskRef);
+  return rows.map(row => ({
+    taskRef: Number(row["task_ref"]),
+    reason: String(row["reason"]),
+    detail: row["detail"] == null ? null : String(row["detail"]),
+    firstSeen: String(row["first_seen"]),
+    lastSeen: String(row["last_seen"]),
+    endedAt: row["ended_at"] == null ? null : String(row["ended_at"]),
+    count: Number(row["count"]),
+  }));
+}
+
 /** Start timestamp (`MIN(first_seen)`) of a task's active skip episode, or null when none. */
 export function dispatchSkipEpisodeStart(store: Store, taskRef: number): string | null {
-  const row = store.handle.prepare("SELECT MIN(first_seen) AS first_seen FROM dispatch_skip WHERE task_ref = ?").get(taskRef);
+  const row = store.handle
+    .prepare("SELECT MIN(first_seen) AS first_seen FROM dispatch_skip WHERE task_ref = ? AND ended_at IS NULL")
+    .get(taskRef);
   return row?.["first_seen"] == null ? null : String(row["first_seen"]);
 }
 
@@ -262,8 +293,8 @@ export function currentStallNotification(store: Store, taskRef: number, now: Dat
   return currentStallKey(store, taskRef, now, repo ?? null) === open.dedupeKey ? open : null;
 }
 
-/** Resolve open stall alerts in the admitted repos whose episode is no longer current. Returns how many closed. */
-function resolveStaleStallAlerts(store: Store, now: Date, scope: StallScope): number {
+/** Find open stall alert dedupe keys in the admitted repos whose episode is no longer current (read-only). */
+function findStaleStallAlertKeys(store: Store, now: Date, scope: StallScope): string[] {
   const rows = store.handle
     .prepare(
       `SELECT n.task_ref AS task_ref, n.dedupe_key AS dedupe_key, r.repo AS repo
@@ -274,7 +305,7 @@ function resolveStaleStallAlerts(store: Store, now: Date, scope: StallScope): nu
     )
     .all(DISPATCH_STALLED_KIND);
   const currentByTask = new Map<number, string | null>();
-  let resolved = 0;
+  const stale: string[] = [];
   for (const row of rows) {
     const taskRef = Number(row["task_ref"]);
     const key = String(row["dedupe_key"]);
@@ -284,10 +315,16 @@ function resolveStaleStallAlerts(store: Store, now: Date, scope: StallScope): nu
     if (scope.admittedRepos !== null && !scope.admittedRepos.has(effectiveRepo)) continue;
     if (!currentByTask.has(taskRef)) currentByTask.set(taskRef, currentStallKey(store, taskRef, now, scope.fallbackRepo));
     if (currentByTask.get(taskRef) === key) continue;
-    store.resolveEpisode(key, now);
-    resolved++;
+    stale.push(key);
   }
-  return resolved;
+  return stale;
+}
+
+/** Resolve open stall alerts in the admitted repos whose episode is no longer current. Returns how many closed. */
+function resolveStaleStallAlerts(store: Store, now: Date, scope: StallScope): number {
+  const stale = findStaleStallAlertKeys(store, now, scope);
+  for (const key of stale) store.resolveEpisode(key, now);
+  return stale.length;
 }
 
 /** Resolve a task's open stall alerts other than `keep`, so only the current episode demands attention. */
@@ -326,6 +363,7 @@ function evaluateStalledTask(
        JOIN task_ref r ON r.id = s.task_ref
        JOIN task t ON t.id = r.external_id AND r.backend = 'built-in'
        WHERE s.task_ref = ?
+         AND s.ended_at IS NULL
          AND t.state = 'queued'
          AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_ref = r.id)
        GROUP BY s.task_ref`,
@@ -346,7 +384,7 @@ function evaluateStalledTask(
   const episode = laterTimestamp(firstSeen, approvedAt);
   if (episode === null || now.getTime() - episode.ms <= scope.thresholdMs) return null;
   const latest = store.handle
-    .prepare("SELECT reason, detail FROM dispatch_skip WHERE task_ref = ? ORDER BY last_seen DESC, reason ASC LIMIT 1")
+    .prepare("SELECT reason, detail FROM dispatch_skip WHERE task_ref = ? AND ended_at IS NULL ORDER BY last_seen DESC, reason ASC LIMIT 1")
     .get(taskRef);
   return {
     taskRef,
@@ -363,7 +401,21 @@ function evaluateStalledTask(
 }
 
 function selectStalledTasks(store: Store, now: Date, scope: StallScope): StalledDispatchTask[] {
-  const refs = store.handle.prepare("SELECT DISTINCT task_ref FROM dispatch_skip ORDER BY task_ref ASC").all();
+  const cutoffMs = now.getTime() - scope.thresholdMs;
+  const refs = Number.isFinite(cutoffMs)
+    ? store.handle
+        .prepare(
+          `SELECT task_ref
+           FROM dispatch_skip
+           WHERE ended_at IS NULL
+           GROUP BY task_ref
+           HAVING MIN(first_seen) < ?
+           ORDER BY task_ref ASC`,
+        )
+        .all(new Date(cutoffMs).toISOString())
+    : store.handle
+        .prepare("SELECT DISTINCT task_ref FROM dispatch_skip WHERE ended_at IS NULL ORDER BY task_ref ASC")
+        .all();
   const stalled: StalledDispatchTask[] = [];
   for (const row of refs) {
     const evaluated = evaluateStalledTask(store, Number(row["task_ref"]), now, scope);
@@ -384,12 +436,18 @@ export function stalledDispatchTasks(
   return selectStalledTasks(store, now, scope);
 }
 
+/** Whether a notification row already exists for `dedupeKey` (open or already resolved). */
+function hasStallNotification(store: Store, dedupeKey: string): boolean {
+  return store.handle.prepare("SELECT 1 FROM notification WHERE dedupe_key = ? LIMIT 1").get(dedupeKey) !== undefined;
+}
+
 /**
- * Model-free stall sweep for the follow-up beat: selects and enqueues inside one
- * write transaction, re-checking each candidate right before insert, enqueuing one
+ * Model-free stall sweep for the follow-up beat: pre-scans stale alerts and overdue
+ * open skip episodes read-only (taking no write transaction on no-op beats), then
+ * opens one write transaction only when there is work to resolve or enqueue. Inside
+ * that transaction each candidate is re-checked right before insert, enqueuing one
  * attention notification per episode (`dispatch-stalled:<task_ref>:<episode_start>`).
- * Older-episode and no-longer-stalled alerts in the admitted repos are resolved first, so only the
- * current episode demands attention. Wake is bumped once when anything was enqueued or resolved.
+ * Wake is bumped once when anything was enqueued or resolved.
  */
 export function noteStalledDispatch(
   store: Store,
@@ -397,6 +455,16 @@ export function noteStalledDispatch(
   now: Date,
   options: NoteStalledOptions = {},
 ): StalledDispatchTask[] {
+  // Read-only pre-scan: avoid acquiring SQLite's write lock when nothing needs resolving or alerting.
+  const preAdmitted = resolveStallScope(store, now, { runner, ...options }, false);
+  const staleKeys = preAdmitted === null ? [] : findStaleStallAlertKeys(store, now, preAdmitted);
+  const preScope = resolveStallScope(store, now, { runner, ...options });
+  const preCandidates = preScope === null
+    ? []
+    : selectStalledTasks(store, now, preScope).filter(task => !hasStallNotification(store, dispatchStalledKey(task.taskRef, task.episodeStart)));
+  if (staleKeys.length === 0 && preCandidates.length === 0) return [];
+  if (preCandidates.length > 0) options.beforeEnqueue?.(preCandidates);
+
   return store.transact(() => {
     // Episode hygiene runs regardless of builder headroom: alerts for an older episode, or for a task that lost
     // approval, left the queue or was claimed, stop demanding attention.
@@ -406,13 +474,9 @@ export function noteStalledDispatch(
       if (notified.length > 0 || resolved > 0) store.bumpWake();
       return notified;
     };
-    const scope = resolveStallScope(store, now, { runner, ...options });
-    if (scope === null) return finish([]);
-    const candidates = selectStalledTasks(store, now, scope);
-    if (candidates.length === 0) return finish([]);
-    options.beforeEnqueue?.(candidates);
+    if (preCandidates.length === 0) return finish([]);
     const notified: StalledDispatchTask[] = [];
-    for (const task of candidates) {
+    for (const task of preCandidates) {
       const currentScope = resolveStallScope(store, now, { runner, ...options });
       if (currentScope === null) break;
       const current = evaluateStalledTask(store, task.taskRef, now, currentScope);
