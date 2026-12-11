@@ -599,9 +599,9 @@ export function promoteCheckoutCache(sharedCacheDir: string, sourceCacheDir: str
  * `checkoutCacheDir` allocate private CoW blocks and can never poison `sharedCacheDir` or sibling builds.
  * Falls back cleanly to a fresh empty private cache folder when no verified baseline exists or reflink is unavailable.
  */
-export function seedCheckoutCache(sharedCacheDir: string, checkoutCacheDir: string): "cow" | "fresh" {
-  if (hasUserSymlinkInChain(checkoutCacheDir)) return "fresh";
-  if (existsSync(checkoutCacheDir) || isLink(checkoutCacheDir)) return "fresh";
+export function seedCheckoutCache(sharedCacheDir: string, checkoutCacheDir: string): "cow" | "empty" {
+  if (hasUserSymlinkInChain(checkoutCacheDir)) return "empty";
+  if (existsSync(checkoutCacheDir) || isLink(checkoutCacheDir)) return "empty";
   mkdirSync(dirname(checkoutCacheDir), { recursive: true, mode: 0o700 });
   const expectedManifest = verifiedSharedCacheManifest(sharedCacheDir);
   if (expectedManifest !== null) {
@@ -624,7 +624,7 @@ export function seedCheckoutCache(sharedCacheDir: string, checkoutCacheDir: stri
   }
   mkdirSync(checkoutCacheDir, { recursive: true, mode: 0o700 });
   markNeverIndex(checkoutCacheDir);
-  return "fresh";
+  return "empty";
 }
 
 function isLink(path: string): boolean {

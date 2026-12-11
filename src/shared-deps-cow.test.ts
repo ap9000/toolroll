@@ -239,8 +239,8 @@ describe("shared-deps copy-on-write, integrity manifest and CoW caches", () => {
     const cacheB = join(root, "checkout-b-cache");
     const kindA = seedCheckoutCache(sharedNpm, cacheA);
     const kindB = seedCheckoutCache(sharedNpm, cacheB);
-    expect(kindA === "cow" || kindA === "fresh").toBe(true);
-    expect(kindB === "cow" || kindB === "fresh").toBe(true);
+    expect(kindA === "cow" || kindA === "empty").toBe(true);
+    expect(kindB === "cow" || kindB === "empty").toBe(true);
 
     if (kindA === "cow") {
       expect(readFileSync(join(cacheA, "_cacache", "entry.json"), "utf8")).toBe('{"pkg":"left-pad"}\n');
@@ -262,7 +262,7 @@ describe("shared-deps copy-on-write, integrity manifest and CoW caches", () => {
     writeFileSync(join(legacyBaseline, "npm", "poisoned.js"), "evil()\n");
     writeFileSync(join(legacyBaseline, ".toolroll-cache-ready.json"), JSON.stringify({ version: 1, createdAt: T0.toISOString() }));
     const legacyTarget = join(root, "legacy-checkout-cache");
-    expect(seedCheckoutCache(legacyBaseline, legacyTarget)).toBe("fresh");
+    expect(seedCheckoutCache(legacyBaseline, legacyTarget)).toBe("empty");
     expect(existsSync(join(legacyTarget, "npm", "poisoned.js"))).toBe(false);
 
     // 2. Promoted baseline tampered with after promotion is refused (fresh empty cache, poisoned file never cloned).
@@ -274,7 +274,7 @@ describe("shared-deps copy-on-write, integrity manifest and CoW caches", () => {
     execFileSync("chmod", ["-R", "u+w", verifiedBaseline]);
     writeFileSync(join(verifiedBaseline, "corepack", "shim.js"), "console.log('pwned');\n");
     const tamperedTarget = join(root, "tampered-checkout-cache");
-    expect(seedCheckoutCache(verifiedBaseline, tamperedTarget)).toBe("fresh");
+    expect(seedCheckoutCache(verifiedBaseline, tamperedTarget)).toBe("empty");
     expect(existsSync(join(tamperedTarget, "corepack", "shim.js"))).toBe(false);
 
     // 3. Source cache with an escaping symlink cannot be promoted.
