@@ -82,6 +82,24 @@ struct WorkRowStatusTests {
         #expect(rows.rows[1].need == nil)
     }
 
+    @Test("A moved-to-roadmap or archived row decodes as finished with its metadata")
+    func movedAndArchivedDecode() throws {
+        #expect(TaskStatusTone(workTone: "muted", token: "moved-to-roadmap") == .finished)
+        #expect(TaskStatusTone(workTone: "muted", token: "archived") == .finished)
+        let raw = """
+        {"id":"t-m","title":"Track later","href":"/t/t-m","project":"shop","age":"1h",
+         "status":{"label":"Moved to Roadmap → rm-9","tone":"muted","token":"moved-to-roadmap"},
+         "word":{"word":"Moved to Roadmap → rm-9","tone":""},
+         "ask":null,"chip":null,"group":"rest","rank":4,"detail":"Moved to Roadmap (rm-9) by alex",
+         "problem":null,"need":null,"waiting":null,
+         "movedToRoadmap":{"itemId":"rm-9","by":"alex","reason":"Q3","at":"2026-12-10T21:00:00.000Z"}}
+        """
+        let row = try JSONDecoder().decode(WorkRow.self, from: Data(raw.utf8))
+        #expect(row.status == .finished)
+        #expect(row.movedToRoadmap?.itemId == "rm-9")
+        #expect(row.movedToRoadmap?.by == "alex")
+    }
+
     static func rowJSON(id: String, tone: String, token: String, label: String, group: String, rank: Int) -> String {
         """
         {"id":"\(id)","title":"Task \(id)","href":"/t/\(id)","project":null,"age":"3m",

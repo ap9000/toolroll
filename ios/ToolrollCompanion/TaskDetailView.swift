@@ -71,7 +71,10 @@ struct TaskDetailView: View {
         return nil
     }
     /// Open pull request, Merge or Land: the console's next step once a result is ready or accepted (FinishViews.swift).
-    private var finishOffer: FinishOffer? { FinishOffer.from(steps.value?.finish, task: taskId, review: steps.value?.review) }
+    private var finishOffer: FinishOffer? {
+        guard steps.value?.movedToRoadmap == nil && row?.movedToRoadmap == nil else { return nil }
+        return FinishOffer.from(steps.value?.finish, task: taskId, review: steps.value?.review)
+    }
     private var hasDecisionCard: Bool { !isRelease && steps.value?.waitingTerms?.decision != nil }
     /// A release waiting for its person: shown as the Mac's release card (`release.card`), never the plan's Approve.
     private var isRelease: Bool { steps.value?.waitingTerms != nil && steps.value?.approveAlwaysAsks == .release }
@@ -293,7 +296,10 @@ struct TaskDetailView: View {
 
     @ViewBuilder
     private var bodyContent: some View {
-        if isRelease {
+        if let moved = steps.value?.movedToRoadmap {
+            movedToRoadmapCard(moved)
+            if let cards = steps.value { historySection(cards) }
+        } else if isRelease {
             releaseContent
         } else if let cards = steps.value, let terms = cards.waitingTerms {
             decideContent(terms: terms, cards: cards)
@@ -340,7 +346,9 @@ struct TaskDetailView: View {
     @ViewBuilder
     private var statusLine: some View {
         HStack(spacing: 8) {
-            if let cards = steps.value, case .watchLive = next {
+            if let moved = steps.value?.movedToRoadmap {
+                StatusDotLabel(word: "Moved to Roadmap → \(moved.itemId)", tone: .muted, size: .footnote)
+            } else if let cards = steps.value, case .watchLive = next {
                 LiveDot()
                 Text(PlanSteps.progress(cards)?.label ?? "Running")
                     .font(.footnote.weight(.semibold))
@@ -361,6 +369,33 @@ struct TaskDetailView: View {
             }
             Spacer(minLength: 0)
         }
+    }
+
+    @ViewBuilder
+    private func movedToRoadmapCard(_ moved: StepMovedToRoadmap) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Moved to Roadmap → \(moved.itemId)")
+                .font(.headline)
+                .foregroundStyle(ToolrollTheme.ink)
+            if let itemTitle = moved.itemTitle, !itemTitle.isEmpty {
+                Text(itemTitle)
+                    .font(.subheadline)
+                    .foregroundStyle(ToolrollTheme.ink)
+            }
+            Text(moved.reason.isEmpty || moved.reason == "Moved to Roadmap" ? "Moved by \(moved.by)" : "Moved by \(moved.by): \(moved.reason)")
+                .font(.footnote)
+                .foregroundStyle(ToolrollTheme.muted)
+            Button {
+                SystemRouter.shared.route(.roadmapItem(moved.itemId))
+            } label: {
+                Text("Open \(moved.itemId)")
+                    .font(.subheadline.weight(.medium))
+            }
+            .buttonStyle(.bordered)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     @ViewBuilder

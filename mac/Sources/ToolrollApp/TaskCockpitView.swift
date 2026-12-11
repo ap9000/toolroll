@@ -90,6 +90,11 @@ public struct TaskCockpitView: View {
 
                         ScrollView {
                             VStack(alignment: .leading, spacing: 18) {
+                                if let moved = movedInfo(for: row) {
+                                    movedToRoadmapBanner(moved)
+                                        .id("moved-to-roadmap-card")
+                                }
+
                                 if let overview = store.taskOverview,
                                    overview.taskId == row.id,
                                    hasLivingOverviewBody(overview) {
@@ -125,7 +130,8 @@ public struct TaskCockpitView: View {
                                                 )
                                                 .animation(.easeInOut(duration: 0.25), value: highlightedSection)
                                         )
-                                } else if row.status == .needs,
+                                } else if movedInfo(for: row) == nil,
+                                          row.status == .needs,
                                           (store.stepCards?.question ?? row.need?.question) == nil,
                                           store.stepCards?.review == nil,
                                           store.taskResult?.report == nil,
@@ -161,15 +167,17 @@ public struct TaskCockpitView: View {
                             .frame(maxWidth: .infinity, alignment: .center)
                         }
                         .safeAreaInset(edge: .bottom, spacing: 0) {
-                            composerBar(taskId: row.id)
-                                .background(
-                                    LinearGradient(
-                                        colors: [ToolrollPalette.ground.opacity(0), ToolrollPalette.ground.opacity(0.92)],
-                                        startPoint: .top,
-                                        endPoint: .bottom
+                            if store.stepCards?.movedToRoadmap == nil && row.movedToRoadmap == nil {
+                                composerBar(taskId: row.id)
+                                    .background(
+                                        LinearGradient(
+                                            colors: [ToolrollPalette.ground.opacity(0), ToolrollPalette.ground.opacity(0.92)],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
+                                        .allowsHitTesting(false)
                                     )
-                                    .allowsHitTesting(false)
-                                )
+                            }
                         }
                     }
                 }
@@ -297,7 +305,9 @@ public struct TaskCockpitView: View {
                 Spacer(minLength: 8)
                 ToolrollGlassGroup(spacing: 6) {
                     previewCanvasButton(row: row, compactIconOnly: false)
-                    forkTaskButton
+                    if store.stepCards?.movedToRoadmap == nil && row.movedToRoadmap == nil {
+                        forkTaskButton
+                    }
                     overflowTaskMenu(row: row, branch: branch)
                 }
             }
@@ -520,50 +530,95 @@ public struct TaskCockpitView: View {
         .help("Fork into a parallel worktree (⌘⇧F)")
     }
 
+    private func movedInfo(for row: WorkRow) -> TaskMovedToRoadmapInfo? {
+        if let moved = store.stepCards?.movedToRoadmap {
+            return moved
+        }
+        if let rowMoved = row.movedToRoadmap {
+            return TaskMovedToRoadmapInfo(itemId: rowMoved.itemId, itemTitle: nil, by: rowMoved.by, reason: rowMoved.reason, at: rowMoved.at)
+        }
+        return nil
+    }
+
+    private func movedToRoadmapBanner(_ moved: TaskMovedToRoadmapInfo) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Moved to Roadmap → \(moved.itemId)")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(ToolrollPalette.ink)
+                if let title = moved.itemTitle, !title.isEmpty {
+                    Text(title)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(ToolrollPalette.ink.opacity(0.85))
+                }
+                Text(moved.reason.isEmpty || moved.reason == "Moved to Roadmap" ? "Moved by \(moved.by)" : "Moved by \(moved.by): \(moved.reason)")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(ToolrollPalette.muted)
+            }
+            Spacer(minLength: 8)
+            Button("Open \(moved.itemId)") {
+                store.openRoadmap(itemId: moved.itemId)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(14)
+        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
+        )
+    }
+
     private func overflowTaskMenu(row: WorkRow, branch: String) -> some View {
-        Menu {
+        let isMoved = store.stepCards?.movedToRoadmap != nil || row.movedToRoadmap != nil
+        return Menu {
             Button("Copy Worktree Branch (\(branch))") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(branch, forType: .string)
             }
-            Button("Fork Approach into Parallel Worktree…") {
-                store.isForkSheetOpen = true
+            if !isMoved {
+                Button("Fork Approach into Parallel Worktree…") {
+                    store.isForkSheetOpen = true
+                }
             }
             Button("Open Task Plan in Artifact Window (⌘4)") {
                 store.openTaskArtifact()
             }
-            Button("Open Raw Terminal (⌘T)") {
-                store.setTaskViewMode(.terminal)
-            }
-            Button("Attach Terminal in Side Drawer") {
-                Task { await store.attachOrStartTerminal(taskId: row.id, program: "shell", openDrawer: true) }
-            }
-            Divider()
-            if store.stepCards?.planStopped?.again != nil || store.stepCards?.plan != nil {
-                Button("Plan Again") {
-                    Task { await store.planAgainSelectedTask() }
+            if !isMoved {
+                Button("Open Raw Terminal (⌘T)") {
+                    store.setTaskViewMode(.terminal)
                 }
-            }
-            if store.stepCards?.retry != nil {
-                Button("Retry Build") {
-                    Task { await store.retrySelectedTask() }
+                Button("Attach Terminal in Side Drawer") {
+                    Task { await store.attachOrStartTerminal(taskId: row.id, program: "shell", openDrawer: true) }
                 }
-            }
-            if let liveRunId = store.stepCards?.liveRun {
-                let paused = store.isRunPaused(runId: liveRunId)
-                Button(paused ? "Resume Active Run" : "Pause Active Run") {
-                    Task { await store.pauseOrResumeSelectedRun() }
+                Divider()
+                if store.stepCards?.planStopped?.again != nil || store.stepCards?.plan != nil {
+                    Button("Plan Again") {
+                        Task { await store.planAgainSelectedTask() }
+                    }
                 }
-                Button("Stop Active Run") {
-                    Task { await store.stopSelectedTask() }
+                if store.stepCards?.retry != nil {
+                    Button("Retry Build") {
+                        Task { await store.retrySelectedTask() }
+                    }
                 }
-            }
-            Button(store.stepCards?.held != nil ? "Resume Task" : "Pause / Hold Task") {
-                Task { await store.holdOrResumeSelectedTask() }
-            }
-            Divider()
-            Button("Cancel Task", role: .destructive) {
-                Task { await store.cancelSelectedTask() }
+                if let liveRunId = store.stepCards?.liveRun {
+                    let paused = store.isRunPaused(runId: liveRunId)
+                    Button(paused ? "Resume Active Run" : "Pause Active Run") {
+                        Task { await store.pauseOrResumeSelectedRun() }
+                    }
+                    Button("Stop Active Run") {
+                        Task { await store.stopSelectedTask() }
+                    }
+                }
+                Button(store.stepCards?.held != nil ? "Resume Task" : "Pause / Hold Task") {
+                    Task { await store.holdOrResumeSelectedTask() }
+                }
+                Divider()
+                Button("Cancel Task", role: .destructive) {
+                    Task { await store.cancelSelectedTask() }
+                }
             }
             Divider()
             Button("Open in Browser ↗") {

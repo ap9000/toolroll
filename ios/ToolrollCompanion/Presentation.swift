@@ -117,6 +117,10 @@ enum NextStep: Equatable {
     case none
 
     init(row: WorkRow?, steps: StepCards?, diff: ResultDiff?, supportsWorkV2: Bool = true) {
+        if steps?.movedToRoadmap != nil || row?.movedToRoadmap != nil {
+            self = .none
+            return
+        }
         let kind = row?.kind
         let hasFiles = !(diff?.files.isEmpty ?? true)
         if steps?.waitingTerms != nil || steps?.cards?.contains(where: { $0.key == .approve && $0.needsYou }) == true {
