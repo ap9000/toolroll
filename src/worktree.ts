@@ -54,6 +54,7 @@ import {
 } from "./warm-pool.js";
 import {
   allocateCheckoutResources,
+  readVerifiedCheckoutResources,
   releaseCheckoutResources,
   type CheckoutResources,
 } from "./checkout-resources.js";
@@ -156,8 +157,8 @@ export const branchCreatedMessage = (branch: string): string => `Toolroll create
 /** Scouts' disposable branches: never landed work. */
 export const SCOUT_PREFIX = "toolroll-scout/";
 
-/** Checkouts this process is leasing or removing right now: a lease and storage retention never overlap on one. */
-const busy = new Map<string, "leasing" | "removing">();
+/** Checkouts this process is leasing, releasing, or removing right now: lease, release, and retention never overlap on one. */
+const busy = new Map<string, "leasing" | "releasing" | "removing">();
 
 // Outside the checkout so removal cannot erase the reservation before git and the row update finish.
 const reservationPath = (path: string) => `${path}.occupancy`;
@@ -756,7 +757,7 @@ export class WorktreePool {
         row.setupDigest = prelinkedSetupDigest;
       }
     } catch (error) {
-      await releaseCheckoutResources(this.options.root, path);
+      await releaseCheckoutResources(this.options.root, path, allocated.resources.token);
       try { rmSync(join(path, MARKER), { force: true }); } catch { /* best-effort */ }
       throw error;
     }
@@ -908,41 +909,80 @@ export class WorktreePool {
    * borrows says to preserve a failed commit rather than blanket-reset.
    */
   async release(path: string, now: Date): Promise<LeaseResult> {
-    const existing = this.store.getWorktree(path);
-    if (existing === null) {
+    const initial = this.store.getWorktree(path);
+    if (initial === null) {
       return { ok: false, reason: "git", message: `${path} is not a worktree we made` };
     }
-
-    const dirty = await this.isDirty(path);
-    const row: WorktreeRow = {
-      ...existing,
-      runner: null,
-      releasedAt: now.toISOString(),
-      // Unknown counts as unverified. Saying "clean" about a tree we could not
-      // read would hand the next runner a surprise.
-      verified: dirty === false,
-      // Occupancy ended: the epoch rotates HERE too, so a peek proved
-      // against the tenancy that just ended can only discard (finding 28).
-      leaseEpoch: randomBytes(12).toString("hex"),
-    };
-    this.store.transact(() => {
-      if (this.store.getWorktree(path)?.leaseEpoch !== existing.leaseEpoch) throw Error("Workspace owner changed during release");
-      this.store.saveWorktree(row);
-      rmSync(join(path, MARKER), { force: true });
-    });
-    await releaseCheckoutResources(this.options.root, path);
-
-    if (dirty === null) {
-      return { ok: false, reason: "git", message: `${path} could not be inspected on release` };
+    if (busy.has(path)) {
+      return { ok: false, reason: "in-use", message: `${path} is busy; try again in a moment` };
     }
-    if (dirty) {
-      return {
-        ok: false,
-        reason: "dirty",
-        message: `${path} still has uncommitted or untracked work — it is kept, not cleaned`,
+    busy.set(path, "releasing");
+    let releaseReservation: (() => Promise<void>) | null = null;
+    try {
+      let unwritable: string | null = null;
+      try {
+        releaseReservation = await reserveCheckout(path, why => { unwritable = why; });
+      } catch (error) {
+        const why = unwritable ?? (error instanceof Error ? error.message : String(error));
+        return { ok: false, reason: "reservation", message: `${path} could not be reserved: ${why}` };
+      }
+      if (releaseReservation === null) {
+        return unwritable === null
+          ? { ok: false, reason: "in-use", message: `${path} is busy; try again in a moment` }
+          : { ok: false, reason: "reservation", message: `${path} could not be reserved: ${unwritable}` };
+      }
+      const existing = this.store.getWorktree(path);
+      if (existing === null) {
+        return { ok: false, reason: "git", message: `${path} is not a worktree we made` };
+      }
+      if (existing.leaseEpoch !== initial.leaseEpoch) {
+        throw Error("Workspace owner changed during release");
+      }
+
+      const dirty = await this.isDirty(path);
+      if (this.store.getWorktree(path)?.leaseEpoch !== existing.leaseEpoch) {
+        throw Error("Workspace owner changed during release");
+      }
+      // Free ports/DB resources using this lease's exact allocation token BEFORE publishing the checkout
+      // as released, while holding `busy` + `reserveCheckout(path)` so no replacement lease can interleave.
+      const expectedToken = typeof existing.leaseEpoch === "string" && existing.leaseEpoch !== ""
+        ? existing.leaseEpoch
+        : null;
+      if (expectedToken !== null) {
+        await releaseCheckoutResources(this.options.root, path, expectedToken);
+      }
+
+      const row: WorktreeRow = {
+        ...existing,
+        runner: null,
+        releasedAt: now.toISOString(),
+        // Unknown counts as unverified. Saying "clean" about a tree we could not
+        // read would hand the next runner a surprise.
+        verified: dirty === false,
+        // Occupancy ended: the epoch rotates HERE too, so a peek proved
+        // against the tenancy that just ended can only discard (finding 28).
+        leaseEpoch: randomBytes(12).toString("hex"),
       };
+      this.store.transact(() => {
+        if (this.store.getWorktree(path)?.leaseEpoch !== existing.leaseEpoch) throw Error("Workspace owner changed during release");
+        this.store.saveWorktree(row);
+        rmSync(join(path, MARKER), { force: true });
+      });
+
+      if (dirty === null) {
+        return { ok: false, reason: "git", message: `${path} could not be inspected on release` };
+      }
+      if (dirty) {
+        return {
+          ok: false,
+          reason: "dirty",
+          message: `${path} still has uncommitted or untracked work — it is kept, not cleaned`,
+        };
+      }
+      return { ok: true, worktree: row, created: false };
+    } finally {
+      try { if (releaseReservation !== null) await releaseReservation(); } finally { busy.delete(path); }
     }
-    return { ok: true, worktree: row, created: false };
   }
 
   /**
@@ -960,21 +1000,37 @@ export class WorktreePool {
    * where `worktrees` can see it rather than pretending it is gone.
    */
   async discard(path: string, now: Date): Promise<{ ok: true } | { ok: false; message: string }> {
-    const existing = this.store.getWorktree(path);
-    if (existing === null) return { ok: false, message: `${path} is not a worktree we made` };
-    if (existing.releasedAt === null) return { ok: false, message: `${path} is still leased — release it first` };
+    const initial = this.store.getWorktree(path);
+    if (initial === null) return { ok: false, message: `${path} is not a worktree we made` };
+    if (initial.releasedAt === null) return { ok: false, message: `${path} is still leased — release it first` };
+    if (busy.has(path)) return { ok: false, message: `${path} is in use — leaving it alone` };
     const occupied = this.inUse(path);
     if (occupied.held) return { ok: false, message: `${path} is being used by process ${occupied.by} — leaving it alone` };
-    const removed = await this.teardown(existing.repo, ["worktree", "remove", "--force", path]);
-    if (removed.code !== 0) return { ok: false, message: `git worktree remove: ${removed.stderr.trim() || `exit ${removed.code}`}` };
-    // The branch is disposable too; a failure here is bookkeeping, not custody.
-    await this.teardown(existing.repo, ["branch", "-D", existing.branch]);
-    forgetIncludedRecord(path);
-    removeCheckoutBuildCache(existing.repo, path);
-    await releaseCheckoutResources(this.options.root, path);
-    this.store.forgetWorktree(path);
-    void now;
-    return { ok: true };
+    busy.set(path, "removing");
+    const releaseReservation = await reserveCheckout(path);
+    if (releaseReservation === null) { busy.delete(path); return { ok: false, message: `${path} is in use — leaving it alone` }; }
+    try {
+      const existing = this.store.getWorktree(path);
+      if (existing === null) return { ok: false, message: `${path} is not a worktree we made` };
+      if (existing.releasedAt === null || existing.runner !== null || existing.leaseEpoch !== initial.leaseEpoch) {
+        return { ok: false, message: `${path} is still leased — release it first` };
+      }
+      const occupiedNow = this.inUse(path);
+      if (occupiedNow.held) return { ok: false, message: `${path} is being used by process ${occupiedNow.by} — leaving it alone` };
+      const removed = await this.teardown(existing.repo, ["worktree", "remove", "--force", path]);
+      if (removed.code !== 0) return { ok: false, message: `git worktree remove: ${removed.stderr.trim() || `exit ${removed.code}`}` };
+      // The branch is disposable too; a failure here is bookkeeping, not custody.
+      await this.teardown(existing.repo, ["branch", "-D", existing.branch]);
+      forgetIncludedRecord(path);
+      removeCheckoutBuildCache(existing.repo, path);
+      const leftover = readVerifiedCheckoutResources(path);
+      if (leftover !== null) await releaseCheckoutResources(this.options.root, path, leftover.token);
+      this.store.forgetWorktree(path);
+      void now;
+      return { ok: true };
+    } finally {
+      try { await releaseReservation(); } finally { busy.delete(path); }
+    }
   }
 
   async orphans(
@@ -1305,7 +1361,8 @@ export class WorktreePool {
     const gone = await this.teardown(row.repo, ["worktree", "remove", "--force", row.path]);
     if (gone.code !== 0) { rmSync(note, { force: true }); return false; }
     removeCheckoutBuildCache(row.repo, row.path);
-    await releaseCheckoutResources(this.options.root, row.path);
+    const leftover = readVerifiedCheckoutResources(row.path);
+    if (leftover !== null) await releaseCheckoutResources(this.options.root, row.path, leftover.token);
     this.forgetRemoved(row);
     return true;
   }
@@ -1335,7 +1392,8 @@ export class WorktreePool {
     if (aborted) return "aborted";
     if (gone.code !== 0) return (await this.isDirty(row.path, false, git)) === false ? "git refused" : "has changes";
     removeCheckoutBuildCache(row.repo, row.path);
-    await releaseCheckoutResources(this.options.root, row.path);
+    const leftover = readVerifiedCheckoutResources(row.path);
+    if (leftover !== null) await releaseCheckoutResources(this.options.root, row.path, leftover.token);
     this.forgetRemoved(row);
     return "removed";
   }

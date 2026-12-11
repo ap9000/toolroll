@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createServer } from "node:net";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
@@ -24,6 +24,7 @@ import {
   trustedCheckoutDbDir,
 } from "./checkout-resources.js";
 import { acquire } from "./claim.js";
+import { lockCheckout } from "./git-views.js";
 import { run, type RunOptions } from "./exec.js";
 import { fencedCommands } from "./invoke.js";
 import { legOf, routeDigestOf } from "./phase-routing.js";
@@ -219,7 +220,7 @@ describe("per-checkout port and database isolation", () => {
     expect(allocated.resources.slot).not.toBe(blockedRange);
     expect(probed.size).toBeGreaterThan(0);
 
-    await releaseCheckoutResources(poolRoot, wt);
+    await releaseCheckoutResources(poolRoot, wt, allocated.resources.token);
   });
 
   test("reclaims stale allocations from dead processes and ignores tampered sidecars", async () => {
@@ -533,6 +534,123 @@ describe("per-checkout port and database isolation", () => {
 
       await pool.release(lA.worktree.path, new Date(T0.getTime() + 1_000));
       await pool.release(lB.worktree.path, new Date(T0.getTime() + 2_000));
+    } finally {
+      store.close();
+    }
+  });
+
+  test("delayed release with a stale token cannot delete a replacement lease's registry entry, sidecar, or DB dir", async () => {
+    const dir = scratch();
+    const poolRoot = join(dir, "worktrees");
+    const wt = join(poolRoot, "wt-race");
+    mkdirSync(wt, { recursive: true });
+
+    const first = await allocateCheckoutResources({
+      poolRoot,
+      worktree: wt,
+      taskId: "race-task",
+      branch: "feat/race",
+      token: "old-lease",
+      now: T0,
+    });
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+
+    // Simulate registry contention: hold the pool registry lock while old release starts,
+    // replace the registry + sidecar with a brand-new lease and fresh DB directory, then unlock.
+    const lockKey = `checkout-resources:${realpathSync(poolRoot)}`;
+    const unlock = await lockCheckout(realpathSync(homedir()), lockKey, 10_000);
+    const newDbDir = realpathSync(mkdtempSync(join(tmpdir(), DB_DIR_PREFIX)));
+    const replacementSqlite = join(newDbDir, `${first.resources.dbName}.sqlite`);
+    writeFileSync(replacementSqlite, "live-new-lease-data\n");
+    const replacement = {
+      ...first.resources,
+      token: "new-lease",
+      dbDir: newDbDir,
+      sqliteFile: replacementSqlite,
+    };
+    const delayed = releaseCheckoutResources(poolRoot, wt, "old-lease");
+    try {
+      const regPath = checkoutResourcesRegistryPath(poolRoot);
+      const registry = JSON.parse(readFileSync(regPath, "utf8")) as { version: 1; entries: Record<string, unknown> };
+      registry.entries[realpathSync(wt)] = replacement;
+      writeFileSync(regPath, JSON.stringify(registry, null, 2), { mode: 0o600 });
+      writeFileSync(checkoutResourcesSidecarPath(wt), JSON.stringify(replacement, null, 2), { mode: 0o600 });
+    } finally {
+      unlock();
+    }
+
+    const removed = await delayed;
+    expect(removed).toBe(false);
+    // Replacement lease's DB dir, data, sidecar, and registry entry MUST all survive untouched.
+    expect(existsSync(newDbDir)).toBe(true);
+    expect(readFileSync(replacementSqlite, "utf8")).toBe("live-new-lease-data\n");
+    expect(readVerifiedCheckoutResources(wt)?.token).toBe("new-lease");
+    const afterReg = JSON.parse(readFileSync(checkoutResourcesRegistryPath(poolRoot), "utf8")) as {
+      entries: Record<string, { token: string; dbDir: string }>;
+    };
+    expect(afterReg.entries[realpathSync(wt)]?.token).toBe("new-lease");
+
+    // Empty token is refused fail-closed too.
+    expect(await releaseCheckoutResources(poolRoot, wt, "")).toBe(false);
+    expect(existsSync(newDbDir)).toBe(true);
+
+    // Matching the replacement token cleanly removes it (and clean up old dbDir).
+    expect(await releaseCheckoutResources(poolRoot, wt, "new-lease")).toBe(true);
+    expect(existsSync(newDbDir)).toBe(false);
+    expect(readVerifiedCheckoutResources(wt)).toBeNull();
+    rmSync(first.resources.dbDir, { recursive: true, force: true });
+  });
+
+  test("WorktreePool.release() serializes with lease() and completes resource cleanup before publishing released state", async () => {
+    const dir = scratch();
+    const repo = initRepo(dir);
+    const poolRoot = join(dir, "worktrees");
+    const store = openStore(join(dir, "state.db"));
+    try {
+      register(store, { name: "builder-1", host: hostname(), repos: [repo], capacity: 2, now: T0 });
+      store.createTask({ id: "task-ser", title: "Serialize" }, T0);
+      const ref = store.refFor("built-in", "task-ser").id;
+      const pool = new WorktreePool(store, { root: poolRoot });
+
+      const first = await pool.lease({ repo, branch: "feat/ser", base: "main", runner: "builder-1", taskRef: ref, now: T0 });
+      expect(first.ok).toBe(true);
+      if (!first.ok || !first.resources) return;
+      const wtPath = first.worktree.path;
+      const firstDbDir = first.resources.dbDir;
+
+      // Hold the resource registry lock so release() pauses mid-cleanup.
+      const lockKey = `checkout-resources:${realpathSync(poolRoot)}`;
+      const unlock = await lockCheckout(realpathSync(homedir()), lockKey, 10_000);
+      let releaseFinished = false;
+      const releasePromise = pool.release(wtPath, new Date(T0.getTime() + 1_000)).finally(() => {
+        releaseFinished = true;
+      });
+      try {
+        // Yield briefly on a microtask/macrotask boundary, then attempt a concurrent lease of the same branch.
+        // Because release() holds the checkout busy/reservation and has not published releasedAt yet,
+        // the concurrent lease MUST be refused as in-use rather than taking over before cleanup finishes.
+        const concurrent = await pool.lease({ repo, branch: "feat/ser", runner: "builder-1", taskRef: ref, now: new Date(T0.getTime() + 2_000) });
+        expect(concurrent.ok).toBe(false);
+        if (!concurrent.ok) expect(concurrent.reason).toBe("in-use");
+        expect(releaseFinished).toBe(false);
+        expect(store.getWorktree(wtPath)?.releasedAt).toBeNull();
+      } finally {
+        unlock();
+      }
+
+      const rel = await releasePromise;
+      expect(rel.ok).toBe(true);
+      expect(existsSync(firstDbDir)).toBe(false);
+      expect(store.getWorktree(wtPath)?.releasedAt).not.toBeNull();
+
+      // Now a replacement lease succeeds cleanly with a fresh allocation and survives undisturbed.
+      const second = await pool.lease({ repo, branch: "feat/ser", runner: "builder-1", taskRef: ref, now: new Date(T0.getTime() + 3_000) });
+      expect(second.ok).toBe(true);
+      if (!second.ok || !second.resources) return;
+      expect(second.resources.token).not.toBe(first.resources.token);
+      expect(existsSync(second.resources.dbDir)).toBe(true);
+      await pool.release(wtPath, new Date(T0.getTime() + 4_000));
     } finally {
       store.close();
     }

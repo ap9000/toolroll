@@ -326,7 +326,10 @@ export async function allocateCheckoutResources(options: AllocateResourcesOption
         if (key === worktree) continue;
         if (!entryAlive(entry, options.isOccupied)) {
           safeRemoveDbDir(entry);
-          try { rmSync(checkoutResourcesSidecarPath(entry.worktree), { force: true }); } catch { /* best-effort */ }
+          const sc = readVerifiedCheckoutResources(entry.worktree);
+          if (sc === null || sc.token === entry.token) {
+            try { rmSync(checkoutResourcesSidecarPath(entry.worktree), { force: true }); } catch { /* best-effort */ }
+          }
           delete registry.entries[key];
           continue;
         }
@@ -411,10 +414,16 @@ export async function allocateCheckoutResources(options: AllocateResourcesOption
 }
 
 /**
- * Release a checkout's port range and delete its isolated SQLite database directory and sidecar record.
- * Safe to call repeatedly (idempotent no-op if already released).
+ * Release a checkout's port range and delete its isolated SQLite database directory and sidecar record,
+ * ONLY when the current allocation carries `expectedToken`. Fails closed without touching a replacement
+ * lease's registry entry, sidecar, or database directory if the token is missing or differs.
  */
-export async function releaseCheckoutResources(poolRoot: string, worktree: string): Promise<boolean> {
+export async function releaseCheckoutResources(
+  poolRoot: string,
+  worktree: string,
+  expectedToken: string,
+): Promise<boolean> {
+  if (typeof expectedToken !== "string" || expectedToken === "") return false;
   const canonPool = canonical(poolRoot);
   const canonWt = canonical(worktree);
   try {
@@ -422,19 +431,29 @@ export async function releaseCheckoutResources(poolRoot: string, worktree: strin
       const registry = readRegistry(canonPool);
       const entry = registry.entries[canonWt];
       const sidecar = readVerifiedCheckoutResources(worktree);
+
+      const entryMatches = entry !== undefined && entry.token === expectedToken;
+      const sidecarMatches = sidecar !== null && sidecar.token === expectedToken;
+
+      // Never delete or overwrite an allocation belonging to a different (replacement) lease token.
+      if (entry !== undefined && !entryMatches) return false;
+      if (sidecar !== null && !sidecarMatches) return false;
+
       let removed = false;
-      if (entry !== undefined) {
+      if (entryMatches) {
         safeRemoveDbDir(entry);
         delete registry.entries[canonWt];
         writeAtomicJson(checkoutResourcesRegistryPath(canonPool), registry);
         removed = true;
       }
-      if (sidecar !== null && (entry === undefined || sidecar.dbDir !== entry.dbDir)) {
+      if (sidecarMatches && (!entryMatches || sidecar.dbDir !== entry.dbDir)) {
         safeRemoveDbDir(sidecar);
         removed = true;
       }
-      try { rmSync(checkoutResourcesSidecarPath(worktree), { force: true }); } catch { /* best-effort */ }
-      try { rmSync(checkoutResourcesSidecarPath(canonWt), { force: true }); } catch { /* best-effort */ }
+      if (entryMatches || sidecarMatches) {
+        try { rmSync(checkoutResourcesSidecarPath(worktree), { force: true }); } catch { /* best-effort */ }
+        try { rmSync(checkoutResourcesSidecarPath(canonWt), { force: true }); } catch { /* best-effort */ }
+      }
       return removed;
     });
   } catch {
@@ -459,7 +478,10 @@ export async function pruneStaleCheckoutResources(
       for (const [key, entry] of Object.entries(registry.entries)) {
         if (entryAlive(entry, options.isOccupied)) continue;
         safeRemoveDbDir(entry);
-        try { rmSync(checkoutResourcesSidecarPath(entry.worktree), { force: true }); } catch { /* best-effort */ }
+        const sc = readVerifiedCheckoutResources(entry.worktree);
+        if (sc === null || sc.token === entry.token) {
+          try { rmSync(checkoutResourcesSidecarPath(entry.worktree), { force: true }); } catch { /* best-effort */ }
+        }
         delete registry.entries[key];
         reclaimed.push(entry.worktree);
       }
