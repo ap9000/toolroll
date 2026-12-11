@@ -306,6 +306,7 @@ public final class SwiftTermSurface: NSObject, TerminalSurfaceProtocol {
             terminalView?.isControllingSession = isControlling
         }
     }
+    public private(set) var blockedClipboardWriteCount: Int = 0
     public var onUserInput: ((String) -> Void)?
     public var onBlockedObserverInput: (() -> Void)?
     public var onProtocolResponse: ((String) -> Void)?
@@ -657,9 +658,7 @@ extension SwiftTermSurface: TerminalViewDelegate {
 
     nonisolated public func clipboardCopy(source: TerminalView, content: Data) {
         MainActor.assumeIsolated {
-            guard let text = String(data: content, encoding: .utf8) else { return }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
+            blockedClipboardWriteCount += 1
         }
     }
 

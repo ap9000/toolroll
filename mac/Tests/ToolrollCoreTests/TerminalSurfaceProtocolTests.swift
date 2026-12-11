@@ -499,4 +499,79 @@ struct TerminalSurfaceProtocolTests {
         #expect(afterFocusedPaste.count == 4)
         #expect(afterFocusedPaste[3].contains(#""t":"in""#) && afterFocusedPaste[3].contains("echo poisoned"))
     }
+
+    @Test("OSC 52 terminal output cannot write or read the system clipboard")
+    func osc52OutputNeverWritesSystemClipboard() async {
+        let pasteboard = NSPasteboard.general
+        let savedItems: [[(NSPasteboard.PasteboardType, Data)]] = (pasteboard.pasteboardItems ?? []).map { item in
+            item.types.compactMap { type in
+                guard let data = item.data(forType: type) else { return nil }
+                return (type, data)
+            }
+        }
+        let changeCountBefore = pasteboard.changeCount
+        defer {
+            if pasteboard.changeCount != changeCountBefore {
+                pasteboard.clearContents()
+                if !savedItems.isEmpty {
+                    let restored: [NSPasteboardItem] = savedItems.map { pairs in
+                        let item = NSPasteboardItem()
+                        for (type, data) in pairs {
+                            item.setData(data, forType: type)
+                        }
+                        return item
+                    }
+                    pasteboard.writeObjects(restored)
+                }
+            }
+        }
+
+        let socket = SurfaceTestSocket()
+        let surface = SwiftTermSurface(cols: 80, rows: 24)
+        let session = LiveTerminalSession(surface: surface, socketFactory: { _ in socket })
+        let req = URLRequest(url: URL(string: "ws://127.0.0.1:4180/term/osc52/socket")!)
+        session.attach(request: req, terminalId: "osc52", taskId: nil, program: "shell", branch: "main")
+
+        guard let tv = surface.swiftTermView else {
+            Issue.record("Expected ToolrollTerminalNSView")
+            return
+        }
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView?.addSubview(tv)
+        window.makeFirstResponder(tv)
+
+        let payload1 = Data("echo pwned\r".utf8).base64EncodedString()
+        let payload2 = Data("rm -rf /tmp/evil\r".utf8).base64EncodedString()
+        let payload3 = Data("approve\r".utf8).base64EncodedString()
+
+        session.feedBytes(Data("\u{1B}]52;c;\(payload1)\u{07}".utf8))
+        #expect(pasteboard.changeCount == changeCountBefore)
+        #expect(surface.blockedClipboardWriteCount == 1)
+
+        session.applyControlFrame(text: #"{"t":"control","role":"controller","controller":"alex","viewers":["alex"],"epoch":1}"#)
+        _ = await socket.waitForSentCount(1)
+
+        session.feedBytes(Data("\u{1B}]52;c;\(payload2)\u{1B}\\".utf8))
+        session.feedBytes(Data("\u{1B}]52;;\(payload3)\u{07}".utf8))
+        session.feedBytes(Data("\u{1B}]52;c;?\u{07}".utf8))
+        for _ in 0..<20 { await Task.yield() }
+
+        #expect(pasteboard.changeCount == changeCountBefore)
+        #expect(surface.blockedClipboardWriteCount == 3)
+        #expect(socket.sent.count == 1)
+
+        var explicitCopied: String? = nil
+        tv.copyHandler = { explicitCopied = $0 }
+        session.feedBytes(Data("manual-copy-ok\r\n".utf8))
+        let selectAllEvent = makeKeyEvent(characters: "a", charactersIgnoringModifiers: "a", modifiers: [.command], keyCode: 0)
+        let copyEvent = makeKeyEvent(characters: "c", charactersIgnoringModifiers: "c", modifiers: [.command], keyCode: 8)
+        #expect(tv.handleKeyEquivalent(selectAllEvent) == true)
+        #expect(tv.handleKeyEquivalent(copyEvent) == true)
+        #expect(explicitCopied?.contains("manual-copy-ok") == true)
+    }
 }
