@@ -618,4 +618,31 @@ describe("DecideDeckView component", () => {
     expect(quoteFigure!.querySelector("figcaption")?.textContent).toContain("Reported by builder in run #42 (task t-1):");
     expect(quoteFigure!.querySelector("blockquote")?.textContent).toBe("GitHub token returned 401 on gh api");
   });
+
+  test("B3: executeDecideChoice dismisses a harness-problem card through POST /harness-problems/:id/dismiss", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ outcome: "done", words: "Dismissed." }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }));
+    const choice = makeChoice({
+      id: "dismiss",
+      label: "Dismiss",
+      actKind: "dismiss-harness-problem" as DecideChoice["actKind"],
+      endpoint: "/harness-problems/9/dismiss",
+      incidentId: 9,
+      swipeAllowed: true,
+    });
+    const res = await executeDecideChoice({
+      card: makeCard({ id: "harness-problem:9", kind: "unblock", title: "An agent reported a problem with a credential" }),
+      choice,
+      csrf: "csrf-d",
+      fetcher,
+      act: TEST_ACT,
+    });
+    expect(res).toEqual({ ok: true, words: "Dismissed." });
+    expect(fetcher).toHaveBeenCalledWith(
+      "/harness-problems/9/dismiss",
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
 });

@@ -437,3 +437,36 @@ test("B1: WorkView renders harness-problem agent text only in attributed quote b
   expect(paneQuote!.querySelector("figcaption")?.textContent).toContain("Reported by builder in run #42 (task t-hp):");
   expect(paneQuote!.querySelector("blockquote")?.textContent).toBe("Untrusted text with `backticks` and <b>tags</b>");
 });
+
+test("B3: WorkView lets a person dismiss a harness-problem report from its Needs-you row", async () => {
+  const fetchMock = vi.fn(async () => new Response(JSON.stringify({ outcome: "done", words: "Dismissed." }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  }));
+  vi.stubGlobal("fetch", fetchMock);
+  const hpRow = row("harness-problem:77", {
+    title: "An agent reported a problem with a credential",
+    href: "/t/t-hp",
+    ask: "wrong",
+    group: "unblock",
+    reason: null,
+    line: "Check the credential or sign-in in Settings -> Integrations or Tools, refresh it if expired, then retry.",
+    action: { label: "Open task", href: "/t/t-hp" },
+    agentQuote: {
+      attribution: "Reported by builder in run #42 (task t-hp):",
+      text: "GitHub token expired",
+    },
+  });
+  await mount(view({
+    needs: [{ key: "unblock", label: "Unblock", count: 1, rows: [hpRow] }],
+    list: list({ rows: [] }),
+  }));
+
+  const dismissBtn = document.querySelector<HTMLButtonElement>('[data-row="harness-problem:77"] [data-dismiss-harness-problem="77"]');
+  expect(dismissBtn).not.toBeNull();
+  await act(async () => { dismissBtn!.click(); await Promise.resolve(); });
+  expect(fetchMock).toHaveBeenCalledWith(
+    "/harness-problems/77/dismiss",
+    expect.objectContaining({ method: "POST" }),
+  );
+});

@@ -57,6 +57,7 @@ export const DECIDE_ACT_KINDS = [
   "roadmap-move",
   "roadmap-archive",
   "roadmap-promote",
+  "dismiss-harness-problem",
   "open",
 ] as const;
 type DecideActKind = (typeof DECIDE_ACT_KINDS)[number];

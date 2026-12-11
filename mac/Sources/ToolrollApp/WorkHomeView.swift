@@ -1321,6 +1321,13 @@ struct WorkHomeView: View {
                     .foregroundStyle(ToolrollPalette.ink)
                     .lineLimit(2)
                 Spacer()
+                if need.id.hasPrefix("harness-problem:") {
+                    Button("Dismiss") {
+                        Task { await store.dismissHarnessProblem(needId: need.id) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
             }
             if let quote = need.agentQuote {
                 let byLine = (quote.count ?? 1) > 1

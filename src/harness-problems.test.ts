@@ -915,4 +915,131 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
     });
     expect(afterWindow.recorded).toBe(1);
   });
+
+  test("B3: reports can be dismissed by scoped approvers, auto-resolve on same-role later success, and expire after run end + retention window", async () => {
+    const hp = await import("./harness-problems.js") as typeof import("./harness-problems.js") & {
+      HARNESS_PROBLEM_RETENTION_MS: number;
+      dismissHarnessProblem: (store: Store, input: { id: number; actor: string; approver: boolean; canAccessProject: (repo: string) => boolean; allowUnscoped: boolean; now: Date }) => { ok: boolean; status?: number; resolved?: number };
+      autoResolveHarnessProblemsOnSuccess: (store: Store, input: { project: string | null; agentRole: "builder" | "reviewer" | "planner" | "repair" | "lead"; currentRunId?: number | null; currentStartedAt?: Date | null; excludeKinds?: ReadonlySet<"credential" | "missing-file" | "tool-failure" | "sandbox-refusal" | "other">; now: Date }) => number;
+      expireStaleHarnessProblems: (store: Store, now: Date, retentionMs?: number) => number;
+    };
+    expect(typeof hp.dismissHarnessProblem).toBe("function");
+    expect(typeof hp.autoResolveHarnessProblemsOnSuccess).toBe("function");
+    expect(typeof hp.expireStaleHarnessProblems).toBe("function");
+
+    // 1. Scoped manual dismiss via dismissHarnessProblem -> resolveHarnessProblem
+    recordHarnessProblems(store, {
+      problems: [{ kind: "credential", summary: "Token expired for project", target: "GITHUB_TOKEN" }],
+      source: { project: repo },
+      agentRole: "builder",
+      now: T0,
+    });
+    recordHarnessProblems(store, {
+      problems: [{ kind: "other", summary: "Installation proxy down", target: "proxy" }],
+      source: { installation: true },
+      agentRole: "lead",
+      now: T0,
+    });
+    const allOpen = openHarnessProblems(store);
+    const projItem = allOpen.find(o => o.project === repo)!;
+    const instItem = allOpen.find(o => o.project === null)!;
+
+    // Non-approver refused (403)
+    expect(hp.dismissHarnessProblem(store, {
+      id: projItem.id, actor: "viewer", approver: false, canAccessProject: () => true, allowUnscoped: true, now: T0,
+    })).toMatchObject({ ok: false, status: 403 });
+
+    // Project-restricted approver cannot dismiss installation-scoped or other-project reports (404)
+    expect(hp.dismissHarnessProblem(store, {
+      id: instItem.id, actor: "operator", approver: true, canAccessProject: r => r === repo, allowUnscoped: false, now: T0,
+    })).toMatchObject({ ok: false, status: 404 });
+    expect(hp.dismissHarnessProblem(store, {
+      id: projItem.id, actor: "operator", approver: true, canAccessProject: () => false, allowUnscoped: false, now: T0,
+    })).toMatchObject({ ok: false, status: 404 });
+    expect(openHarnessProblems(store)).toHaveLength(2);
+
+    // Admitted approver dismisses project item; idempotent on repeat
+    expect(hp.dismissHarnessProblem(store, {
+      id: projItem.id, actor: "operator", approver: true, canAccessProject: r => r === repo, allowUnscoped: false, now: T0,
+    })).toMatchObject({ ok: true, resolved: 1 });
+    expect(hp.dismissHarnessProblem(store, {
+      id: projItem.id, actor: "operator", approver: true, canAccessProject: r => r === repo, allowUnscoped: false, now: T0,
+    })).toMatchObject({ ok: true, resolved: 0 });
+    expect(openHarnessProblems(store, { project: repo })).toHaveLength(0);
+    // Clean up installation item
+    expect(hp.dismissHarnessProblem(store, {
+      id: instItem.id, actor: "operator", approver: true, canAccessProject: () => true, allowUnscoped: true, now: T0,
+    })).toMatchObject({ ok: true, resolved: 1 });
+
+    // 2. Auto-resolve when the SAME agent role later completes cleanly (excluding kinds still reported & own run)
+    const run1 = await startTaskRun("t-hp-b3-auto1", "builder");
+    recordHarnessProblems(store, {
+      problems: [
+        { kind: "credential", summary: "API key rejected", target: "API_KEY" },
+        { kind: "missing-file", summary: "Fixture missing", target: "fixtures/a.json" },
+      ],
+      source: { run: run1.runId },
+      agentRole: "builder",
+      taskId: "t-hp-b3-auto1",
+      runId: run1.runId,
+      now: T0,
+    });
+    // Same run completing does NOT resolve its own reports
+    expect(hp.autoResolveHarnessProblemsOnSuccess(store, {
+      project: repo, agentRole: "builder", currentRunId: run1.runId, now: new Date(T0.getTime() + 1_000),
+    })).toBe(0);
+    // Different role (reviewer) completing cleanly does NOT resolve builder's reports
+    expect(hp.autoResolveHarnessProblemsOnSuccess(store, {
+      project: repo, agentRole: "reviewer", currentRunId: run1.runId + 100, now: new Date(T0.getTime() + 2_000),
+    })).toBe(0);
+    expect(openHarnessProblems(store, { project: repo })).toHaveLength(2);
+    // Later builder run completing cleanly while STILL reporting "credential" resolves only "missing-file"
+    const run2 = await startTaskRun("t-hp-b3-auto2", "builder");
+    expect(hp.autoResolveHarnessProblemsOnSuccess(store, {
+      project: repo,
+      agentRole: "builder",
+      currentRunId: run2.runId,
+      excludeKinds: new Set(["credential"]),
+      now: new Date(T0.getTime() + 3_000),
+    })).toBe(1);
+    const remaining = openHarnessProblems(store, { project: repo });
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]!.kind).toBe("credential");
+    // Later builder run completing cleanly with NO problems resolves the remaining "credential" report
+    expect(hp.autoResolveHarnessProblemsOnSuccess(store, {
+      project: repo,
+      agentRole: "builder",
+      currentRunId: run2.runId + 1,
+      now: new Date(T0.getTime() + 4_000),
+    })).toBe(1);
+    expect(openHarnessProblems(store, { project: repo })).toHaveLength(0);
+
+    // 3. Auto-resolve after the run ends + retention window (never while run is active, never permanently stuck after)
+    const run3 = await startTaskRun("t-hp-b3-ret", "builder");
+    recordHarnessProblems(store, {
+      problems: [{ kind: "sandbox-refusal", summary: "Denied read on /opt/tool", target: "/opt/tool" }],
+      source: { run: run3.runId },
+      agentRole: "builder",
+      taskId: "t-hp-b3-ret",
+      runId: run3.runId,
+      now: T0,
+    });
+    const farFutureWhileRunning = new Date(T0.getTime() + hp.HARNESS_PROBLEM_RETENTION_MS + 60 * 60 * 1000);
+    expect(hp.expireStaleHarnessProblems(store, farFutureWhileRunning)).toBe(0);
+    expect(openHarnessProblems(store, { project: repo })).toHaveLength(1);
+
+    // Finish the run; still visible inside retention window, expired past retention window
+    const endedAt = new Date(T0.getTime() + 10 * 60 * 1000);
+    store.finishRun(run3.runId, { outcome: "failed", reason: "agent-reported", now: endedAt });
+    const insideWindow = new Date(endedAt.getTime() + Math.floor(hp.HARNESS_PROBLEM_RETENTION_MS / 2));
+    expect(hp.expireStaleHarnessProblems(store, insideWindow)).toBe(0);
+    expect(harnessProblemAsks(store, repo, true, () => true, true)).toHaveLength(1);
+
+    const pastWindow = new Date(endedAt.getTime() + hp.HARNESS_PROBLEM_RETENTION_MS + 1_000);
+    // Pure read filter hides expired report without mutating DB
+    expect(harnessProblemAsks(store, repo, true, () => true, true, pastWindow)).toHaveLength(0);
+    // Periodic sweep marks it resolved in SQLite
+    expect(hp.expireStaleHarnessProblems(store, pastWindow)).toBe(1);
+    expect(openHarnessProblems(store, { project: repo })).toHaveLength(0);
+  });
 });

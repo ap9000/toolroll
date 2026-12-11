@@ -149,9 +149,10 @@ export function harnessProblemAsks(
   approver: boolean,
   allow: (repo: string) => boolean = () => true,
   allowUnscoped: boolean = true,
+  now?: Date,
 ): HomeAskRow[] {
   if (!approver) return [];
-  return openHarnessProblems(store, { project })
+  return openHarnessProblems(store, { project, ...(now === undefined ? {} : { now }) })
     .filter(item => {
       if (item.project === null) return project === null && allowUnscoped;
       return (project === null || item.project === project) && allow(item.project);

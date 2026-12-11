@@ -78,6 +78,8 @@ test("every route row is marked for the local owner; an allow names one of its a
     // The Mac app's Automations screen: pause, resume and run now (check or press) of an existing trigger, each its own act
     // (flows.ts triggerAct re-checks it); share, renew, secret, setup, sender, scope, remove, unshare and dropped stay denied.
     "flow.trigger.check=trigger-run", "flow.trigger.pause=trigger-pause", "flow.trigger.press=trigger-run", "flow.trigger.resume=trigger-resume",
+    // Dismissing an agent-reported harness problem (rm-157 B3): narrows/clears an alert row; dismissHarnessProblem re-checks scope.
+    "harness-problems.dismiss=mark-seen",
     "mode.confirm=mode-sign", "mode.revoke=mode-sign", "mode.sign=mode-sign",
     "projects.github-list=add-project", "projects.onboard-confirm=add-project", "projects.onboard-preview=add-project",
     "projects.open=add-project", "projects.select=read", "release.start=start-release", "run.act.checks=run-checks", "run.act.comment=request-revision", "run.act.note=request-revision", "run.act.revise=request-revision", "settings.advanced=view-preference", "settings.code-map=code-map-switch",

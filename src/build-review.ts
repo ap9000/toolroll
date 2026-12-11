@@ -1,6 +1,7 @@
 import { TEXT_LIMITS } from "./text-limits.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
-import { recordHarnessProblems } from "./harness-problems.js";
+import { autoResolveHarnessProblemsOnSuccess, recordHarnessProblems } from "./harness-problems.js";
+import type { HarnessProblemKind } from "./contracts/harness-problem.js";
 /**
  * One automatic review for a finished build. When a build's approved check
  * passes (or it finishes with checks Off) in a project whose review switch is on, the project's review phase
@@ -1924,6 +1925,7 @@ async function runReviewer(store: Store, options: {
     }
     const cwd = dedicatedCheckout ?? scratch!;
     const reviewerRun = store.getRun(options.reviewerRunId);
+    const reportedProblemKinds = new Set<HarnessProblemKind>();
     for (let i = startPartIndex; i < partRecords.length; i++) {
       if (i > startPartIndex && options.shouldStop?.() === true) {
         saveCoverage(false, `stopped before part ${i + 1} of ${partRecords.length}`);
@@ -2013,6 +2015,7 @@ async function runReviewer(store: Store, options: {
       if (parsed.invariants !== undefined) collectedInvariants.push(...parsed.invariants);
       if (parsed.resolutions !== undefined) collectedResolutions.push(...parsed.resolutions);
       if (parsed.harnessProblems !== undefined && parsed.harnessProblems.length > 0) {
+        for (const hp of parsed.harnessProblems) reportedProblemKinds.add(hp.kind);
         try {
           recordHarnessProblems(store, {
             problems: parsed.harnessProblems,
@@ -2087,6 +2090,18 @@ async function runReviewer(store: Store, options: {
       ? mergeReviewFindings([...mergedFindings, ...evaluated.synthesizedFindings])
       : mergedFindings;
     saveCoverage(true);
+    try {
+      const ref = store.lookupRef(options.taskId);
+      autoResolveHarnessProblemsOnSuccess(store, {
+        project: ref?.repo ?? repo ?? null,
+        agentRole: "reviewer",
+        currentRunId: options.reviewerRunId,
+        excludeKinds: reportedProblemKinds,
+        now: options.clock(),
+      });
+    } catch {
+      // Advisory cleanup must never block review completion.
+    }
     try {
       storeEvidence(store, options.root, options.reviewerRunId, "structured-output", "review-findings.json",
         Buffer.from(JSON.stringify({

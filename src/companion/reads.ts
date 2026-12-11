@@ -319,7 +319,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         ? {
             ...NO_HOME_ASKS,
             ...releaseAsks(store, now, access, project, true),
-            harnessProblems: harnessProblemAsks(store, project, true, repo => store.accountCanAccess(principal.accountName, repo), account.projects === null),
+            harnessProblems: harnessProblemAsks(store, project, true, repo => store.accountCanAccess(principal.accountName, repo), account.projects === null, now),
           }
         : NO_HOME_ASKS;
       const deck = buildDecideDeck({

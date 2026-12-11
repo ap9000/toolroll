@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "236de8fd402203ab1f1383dc8c6278f7d78d6ffe9028821df3c43aa051590a19";
+    "535da8f17758ceb7fbf8570a60a7a83d1396c01886edaf3de5b33a388a20566c";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",

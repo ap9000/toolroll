@@ -1,7 +1,7 @@
 import { readTaskHandoffMode } from "./agent-handoff.js";
 import { endedInterrupted } from "./run-ending.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
-import { recordHarnessProblems } from "./harness-problems.js";
+import { autoResolveHarnessProblemsOnSuccess, recordHarnessProblems } from "./harness-problems.js";
 import { builderRevisionContext } from "./builder-revision.js";
 import { legacyNetwork, repositoryEcosystems, type NetworkProfile } from "./egress.js";
 import { STRUCTURED_REPAIR_ATTEMPTS, STRUCTURED_REPAIR_MAX_TURNS, STRUCTURED_REPAIR_TIMEOUT_MS } from "./structured-output.js";
@@ -2746,13 +2746,14 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     };
   }
   const handoff = parsedHandoff.handoff;
+  const runRow = store.getRun(request.runId);
+  const runRole = runRow?.role === "repair" ? "repair" : "builder";
   if (handoff.harnessProblems.length > 0) {
     try {
-      const role = store.getRun(request.runId)?.role === "repair" ? "repair" : "builder";
       recordHarnessProblems(store, {
         problems: handoff.harnessProblems,
         source: { run: request.runId },
-        agentRole: role,
+        agentRole: runRole,
         taskId,
         runId: request.runId,
         now: clock(),
@@ -2767,6 +2768,21 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     // failure, distinct from infrastructure breaking.
     store.recordOutcomeFacts(request.runId, { handoff: handoff.conclusion });
     return { ok: false, reason: "agent-reported", message: handoff.conclusion };
+  }
+
+  // Later successful builder/repair completion auto-resolves earlier open reports from the same role on this project
+  // (excluding any problem kinds still reported in this run).
+  try {
+    const ref = store.refForId(taskRef);
+    autoResolveHarnessProblemsOnSuccess(store, {
+      project: ref?.repo ?? null,
+      agentRole: runRole,
+      currentRunId: request.runId,
+      excludeKinds: new Set(handoff.harnessProblems.map(p => p.kind)),
+      now: clock(),
+    });
+  } catch {
+    // Advisory cleanup must never block or fail settlement.
   }
 
   if (captured.investigate !== undefined && handoff.status !== "no-change") {

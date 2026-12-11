@@ -97,7 +97,7 @@ export function createDecideHandlers(runtime: ServerRuntime) {
                 true,
               ),
           projects: blockedProjectAsks(store, project, !runtime.restricted(), runtime.blockedProjectVisible),
-          harnessProblems: harnessProblemAsks(store, project, true, repo => store.accountCanAccess(viewer.name, repo), store.accountOf(viewer.name)?.projects === null),
+          harnessProblems: harnessProblemAsks(store, project, true, repo => store.accountCanAccess(viewer.name, repo), store.accountOf(viewer.name)?.projects === null, now),
         }
       : NO_HOME_ASKS;
 

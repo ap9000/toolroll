@@ -75,6 +75,7 @@ import {
 } from "./subscription-chat.js";
 import { LEAD_REPLY_LIMITS, leadContextData, leadContextDelta, localTimeOf, type LeadChannel } from './lead-context.js';
 import type { LeadContextBundle } from './contracts/lead-context.js';
+import { autoResolveHarnessProblemsOnSuccess } from "./harness-problems.js";
 import { formatLiveBudgetStatus } from "./agent-limits.js";
 import { deterministicJson } from "./canonical-json.js";
 import { shortenAsk } from './text-limits.js';
@@ -1543,6 +1544,21 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   // One write (finding 12): settle, debit, promote the drafts, append the assistant text.
   const finalized = store.finalizeLeadTurn(turnId, started.generation, { state: "answered", settledMicrousd: settled, tokensIn, tokensOut, message: { text: reply, activity } }, now);
   if (!finalized) return { ok: false, turn: turnId, failed: "superseded", message: LEAD_FAILURE_COPY.stopped, unknownSpend: false };
+  try {
+    const leadScopeProject = thread.scope.kind === "project"
+      ? thread.scope.key
+      : thread.scope.kind === "task"
+        ? (store.lookupRef(thread.scope.key)?.repo ?? null)
+        : null;
+    autoResolveHarnessProblemsOnSuccess(store, {
+      project: leadScopeProject,
+      agentRole: "lead",
+      currentStartedAt: new Date(turnStartedAt),
+      now,
+    });
+  } catch {
+    // Advisory cleanup never affects a finalized Lead reply.
+  }
   if (sessionDataKey !== null && nextSessionDataState !== null) {
     setSessionDataState(store, sessionDataKey, nextSessionDataState);
   }

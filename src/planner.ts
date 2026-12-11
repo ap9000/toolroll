@@ -1,6 +1,6 @@
 import { buildsOnly, ownSignInOf } from "./acp-agents.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
-import { recordHarnessProblems } from "./harness-problems.js";
+import { autoResolveHarnessProblemsOnSuccess, recordHarnessProblems } from "./harness-problems.js";
 import type { ProviderId } from "./contracts/provider.js";
 import { skillsContext } from "./project-skills.js";
 import type { LaunchSkills } from "./skills-manifest.js";
@@ -1232,6 +1232,18 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
           // Advisory reporting must never block or fail planning.
         }
       }
+      try {
+        const ref = store.refForId(request.taskRef);
+        autoResolveHarnessProblemsOnSuccess(store, {
+          project: ref?.repo ?? null,
+          agentRole: "planner",
+          currentRunId: request.runId,
+          excludeKinds: new Set((payload.plan.harnessProblems ?? []).map(p => p.kind)),
+          now: clock(),
+        });
+      } catch {
+        // Advisory cleanup must never block planning.
+      }
       const waitingParents = unlandedWaitsOn(store, payload.plan.waitsOn);
       if (waitingParents.length > 0) return { ok: true, waiting: { parents: waitingParents } };
       return draftedOutcome(root, request.runId, payload.plan);
@@ -1467,6 +1479,18 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
           } catch {
             // Advisory reporting must never block or fail planning.
           }
+        }
+        try {
+          const ref = store.refForId(request.taskRef);
+          autoResolveHarnessProblemsOnSuccess(store, {
+            project: ref?.repo ?? null,
+            agentRole: "planner",
+            currentRunId: correctionRun,
+            excludeKinds: new Set((corrected.plan.harnessProblems ?? []).map(p => p.kind)),
+            now: clock(),
+          });
+        } catch {
+          // Advisory cleanup must never block planning.
         }
         const waitingParents = unlandedWaitsOn(store, corrected.plan.waitsOn);
         if (waitingParents.length > 0) return { ok: true, waiting: { parents: waitingParents, repairRunId: correctionRun } };

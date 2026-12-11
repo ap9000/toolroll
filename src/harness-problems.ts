@@ -32,6 +32,12 @@ export const HARNESS_PROBLEMS_MAX_OPEN_PER_SCOPE = 5;
 export const HARNESS_PROBLEMS_MAX_PER_SCOPE_WINDOW = 10;
 /** Rolling flood-prevention window (1 hour) for per-project/scope ingestion caps. */
 export const HARNESS_PROBLEMS_WINDOW_MS = 60 * 60 * 1000;
+/** Retention window after a run ends (or after creation when unattached to a run) before open reports auto-resolve (24 hours). */
+export const HARNESS_PROBLEM_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+export type DismissHarnessProblemResult =
+  | { ok: true; resolved: number; id: number; dedupeKey: string }
+  | { ok: false; status: 400 | 403 | 404; message: string };
 
 export type HarnessProblemAgentRole = "builder" | "reviewer" | "planner" | "repair" | "lead";
 
@@ -427,34 +433,64 @@ export function recordHarnessProblems(store: Store, input: RecordHarnessProblems
   });
 }
 
-/** Open (unresolved) harness-problem Needs-you notifications, newest first. */
+/** Whether a notification row has passed its post-run (or post-creation) retention window. */
+function isExpiredRow(
+  row: { createdAt: string; sourceRun: number | null; runExists: boolean; runFinishedAt: string | null },
+  now: Date,
+  retentionMs: number,
+): boolean {
+  let refIso: string | null = null;
+  if (row.sourceRun !== null) {
+    if (row.runExists && row.runFinishedAt === null) return false; // Run is still active.
+    refIso = row.runFinishedAt ?? row.createdAt;
+  } else {
+    refIso = row.createdAt;
+  }
+  const refMs = Date.parse(refIso);
+  return Number.isFinite(refMs) && refMs + retentionMs <= now.getTime();
+}
+
+/** Open (unresolved) harness-problem Needs-you notifications, newest first. When `now` is given, hides expired rows without writing. */
 export function openHarnessProblems(
   store: Store,
-  options: { project?: string | null; taskRef?: number; limit?: number } = {},
+  options: { project?: string | null; taskRef?: number; limit?: number; now?: Date; retentionMs?: number } = {},
 ): OpenHarnessProblem[] {
   const limit = Math.max(1, Math.min(100, options.limit ?? 50));
-  const clauses = ["kind = ?", "resolved_at IS NULL"];
+  const retentionMs = options.retentionMs ?? HARNESS_PROBLEM_RETENTION_MS;
+  const clauses = ["n.kind = ?", "n.resolved_at IS NULL"];
   const params: (string | number)[] = [HARNESS_PROBLEM_KIND];
   if (options.taskRef !== undefined) {
-    clauses.push("task_ref = ?");
+    clauses.push("n.task_ref = ?");
     params.push(options.taskRef);
   } else if (options.project !== undefined && options.project !== null) {
-    clauses.push("project = ?");
+    clauses.push("n.project = ?");
     params.push(options.project);
   }
-  params.push(limit);
   const rows = store.handle.prepare(
-    `SELECT id, dedupe_key, subject, body, link, project, task_ref, task_id, source_run, created_at
-     FROM notification
+    `SELECT n.id, n.dedupe_key, n.subject, n.body, n.link, n.project, n.task_ref, n.task_id, n.source_run, n.created_at,
+            r.id AS run_exists, r.finished_at AS run_finished_at
+     FROM notification n
+     LEFT JOIN run r ON r.id = n.source_run
      WHERE ${clauses.join(" AND ")}
-     ORDER BY created_at DESC, id DESC
+     ORDER BY n.created_at DESC, n.id DESC
      LIMIT ?`,
-  ).all(...params);
-  return rows.map(row => {
+  ).all(...params, options.now === undefined ? limit : Math.min(500, limit * 4));
+  const out: OpenHarnessProblem[] = [];
+  for (const row of rows) {
+    const createdAt = String(row["created_at"]);
+    const sourceRun = row["source_run"] == null ? null : Number(row["source_run"]);
+    if (options.now !== undefined && isExpiredRow({
+      createdAt,
+      sourceRun,
+      runExists: row["run_exists"] != null,
+      runFinishedAt: row["run_finished_at"] == null ? null : String(row["run_finished_at"]),
+    }, options.now, retentionMs)) {
+      continue;
+    }
     const dedupeKey = String(row["dedupe_key"]);
     const rawBody = String(row["body"]);
     const parsed = parseNotificationBody(rawBody, dedupeKey);
-    return {
+    out.push({
       id: Number(row["id"]),
       dedupeKey,
       kind: parsed.kind,
@@ -469,10 +505,12 @@ export function openHarnessProblems(
       project: row["project"] == null ? null : String(row["project"]),
       taskRef: row["task_ref"] == null ? null : Number(row["task_ref"]),
       taskId: row["task_id"] == null ? null : String(row["task_id"]),
-      sourceRun: row["source_run"] == null ? null : Number(row["source_run"]),
-      createdAt: String(row["created_at"]),
-    };
-  });
+      sourceRun,
+      createdAt,
+    });
+    if (out.length >= limit) break;
+  }
+  return out;
 }
 
 /** Resolve open harness-problem notifications by exact dedupeKey or episode prefix. */
@@ -486,6 +524,126 @@ export function resolveHarnessProblem(store: Store, dedupeKeyOrPrefix: string, n
     const byPrefix = exact > 0 ? 0 : store.resolveEpisodes(dedupeKeyOrPrefix, now);
     const total = exact + byPrefix;
     if (total > 0) store.bumpWake();
+    return total;
+  });
+}
+
+/**
+ * Dismiss/resolve one harness-problem notification by id in a single transaction:
+ * re-reads the stored notification row, verifies approver standing and project/unscoped admission
+ * from Toolroll's own records, and resolves through `resolveHarnessProblem`.
+ */
+export function dismissHarnessProblem(
+  store: Store,
+  input: {
+    id: number;
+    actor: string;
+    approver: boolean;
+    canAccessProject: (repo: string) => boolean;
+    allowUnscoped: boolean;
+    now: Date;
+  },
+): DismissHarnessProblemResult {
+  if (!input.approver) {
+    return { ok: false, status: 403, message: "Only an approver can dismiss a harness problem." };
+  }
+  if (!Number.isSafeInteger(input.id) || input.id <= 0) {
+    return { ok: false, status: 400, message: "Invalid harness problem id." };
+  }
+  return store.transact(() => {
+    const row = store.handle.prepare(
+      "SELECT id, dedupe_key, project, resolved_at FROM notification WHERE id = ? AND kind = ?",
+    ).get(input.id, HARNESS_PROBLEM_KIND) as { id: number; dedupe_key: string; project: string | null; resolved_at: string | null } | undefined;
+    if (row === undefined) {
+      return { ok: false, status: 404, message: "That harness problem was not found." };
+    }
+    const project = row.project == null ? null : String(row.project);
+    const allowed = project === null ? input.allowUnscoped : input.canAccessProject(project);
+    if (!allowed) {
+      return { ok: false, status: 404, message: "That harness problem was not found." };
+    }
+    const dedupeKey = String(row.dedupe_key);
+    if (row.resolved_at != null) {
+      return { ok: true, resolved: 0, id: input.id, dedupeKey };
+    }
+    const resolved = resolveHarnessProblem(store, dedupeKey, input.now);
+    return { ok: true, resolved, id: input.id, dedupeKey };
+  });
+}
+
+/**
+ * Auto-resolve open harness problems reported by the SAME `agentRole` on the same project/scope when a later
+ * operation by that role completes cleanly. Never resolves reports emitted by `currentRunId`, reports created
+ * at/after `currentStartedAt`, or kinds listed in `excludeKinds`.
+ */
+export function autoResolveHarnessProblemsOnSuccess(
+  store: Store,
+  input: {
+    project: string | null;
+    agentRole: HarnessProblemAgentRole;
+    currentRunId?: number | null;
+    currentStartedAt?: Date | null;
+    excludeKinds?: ReadonlySet<HarnessProblemKind>;
+    now: Date;
+  },
+): number {
+  return store.transact(() => {
+    const rows = (input.project !== null
+      ? store.handle.prepare(
+          "SELECT id, dedupe_key, body, source_run, created_at FROM notification WHERE kind = ? AND resolved_at IS NULL AND project = ?",
+        ).all(HARNESS_PROBLEM_KIND, input.project)
+      : store.handle.prepare(
+          "SELECT id, dedupe_key, body, source_run, created_at FROM notification WHERE kind = ? AND resolved_at IS NULL AND project IS NULL",
+        ).all(HARNESS_PROBLEM_KIND)) as { id: number; dedupe_key: string; body: string; source_run: number | null; created_at: string }[];
+
+    const startedMs = input.currentStartedAt?.getTime() ?? null;
+    let total = 0;
+    for (const row of rows) {
+      const sourceRun = row.source_run == null ? null : Number(row.source_run);
+      if (input.currentRunId != null && sourceRun === input.currentRunId) continue;
+      if (startedMs !== null) {
+        const createdMs = Date.parse(String(row.created_at));
+        if (Number.isFinite(createdMs) && createdMs >= startedMs) continue;
+      }
+      const dedupeKey = String(row.dedupe_key);
+      const parsed = parseNotificationBody(String(row.body), dedupeKey);
+      if (parsed.agentRole !== input.agentRole) continue;
+      if (input.excludeKinds?.has(parsed.kind)) continue;
+      total += resolveHarnessProblem(store, dedupeKey, input.now);
+    }
+    return total;
+  });
+}
+
+/**
+ * Auto-resolve open harness problems whose run ended more than `retentionMs` ago (or whose creation time
+ * is older than `retentionMs` when not tied to a run) so reports can never stay permanently stuck.
+ */
+export function expireStaleHarnessProblems(
+  store: Store,
+  now: Date,
+  retentionMs: number = HARNESS_PROBLEM_RETENTION_MS,
+): number {
+  return store.transact(() => {
+    const rows = store.handle.prepare(
+      `SELECT n.dedupe_key, n.created_at, n.source_run, r.id AS run_exists, r.finished_at AS run_finished_at
+       FROM notification n
+       LEFT JOIN run r ON r.id = n.source_run
+       WHERE n.kind = ? AND n.resolved_at IS NULL`,
+    ).all(HARNESS_PROBLEM_KIND) as { dedupe_key: string; created_at: string; source_run: number | null; run_exists: number | null; run_finished_at: string | null }[];
+
+    let total = 0;
+    for (const row of rows) {
+      if (!isExpiredRow({
+        createdAt: String(row.created_at),
+        sourceRun: row.source_run == null ? null : Number(row.source_run),
+        runExists: row.run_exists != null,
+        runFinishedAt: row.run_finished_at == null ? null : String(row.run_finished_at),
+      }, now, retentionMs)) {
+        continue;
+      }
+      total += resolveHarnessProblem(store, String(row.dedupe_key), now);
+    }
     return total;
   });
 }

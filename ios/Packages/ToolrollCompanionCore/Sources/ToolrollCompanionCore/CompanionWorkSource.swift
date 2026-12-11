@@ -116,6 +116,10 @@ extension LiveCompanionSource {
     public func dismissChatCard(_ request: ChatCardActRequest) async throws -> ChatCardDismissResult {
         try await client.call("chat.card.dismiss", params: request)
     }
+
+    public func dismissHarnessProblem(_ request: HarnessProblemDismissRequest) async throws -> HarnessProblemDismissResult {
+        try await client.call("harness_problem.dismiss", params: request)
+    }
 }
 
 // MARK: - Demo (sample data: it reads, and says plainly that it can't file or send back)
