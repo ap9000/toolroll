@@ -615,14 +615,22 @@ function settleRound(store: Store, repo: string | null, limit: number, now: Date
   return round.map(one => one.ref);
 }
 
+/** Where the released-follow-up round resumes, per store and project: each pass continues after the last ref it read and
+ * wraps to the start, so a project with more released follow-ups than one round holds visits every one of them. */
+const releasedCursor = new WeakMap<Store, Map<string, number>>();
+
 /** Queued follow-ups whose parent wait was lifted (or never needed because the parent had already landed), bounded. */
 function settleReleasedRound(store: Store, repo: string | null, limit: number): number[] {
-  return store.handle
+  const cursors = releasedCursor.get(store) ?? new Map<string, number>();
+  releasedCursor.set(store, cursors);
+  const key = repo ?? "";
+  const read = (after: number): number[] => store.handle
     .prepare(
       `SELECT r.id AS ref
        FROM task t
        JOIN task_ref r ON r.backend = 'built-in' AND r.external_id = t.id
        WHERE t.state = 'queued'
+         AND r.id > ?
          AND (? IS NULL OR r.repo = ?)
          AND NOT EXISTS (SELECT 1 FROM task_archive ta WHERE ta.task_ref = r.id)
          AND NOT EXISTS (SELECT 1 FROM hold h WHERE h.task_ref = r.id AND h.owner_kind = 'backoff' AND h.owner_id = '${PARENT_WAIT_OWNER}' || r.id)
@@ -630,8 +638,13 @@ function settleReleasedRound(store: Store, repo: string | null, limit: number): 
          AND NOT EXISTS (SELECT 1 FROM action_ledger o WHERE o.task_id = t.id AND o.action = ?)
        ORDER BY r.id LIMIT ?`,
     )
-    .all(repo, repo, ...TRACKED_PARENT_ACTIONS, PARENT_WAIT_OVERRIDDEN_ACTION, limit)
+    .all(after, repo, repo, ...TRACKED_PARENT_ACTIONS, PARENT_WAIT_OVERRIDDEN_ACTION, limit)
     .map(row => Number(row["ref"]));
+  const after = cursors.get(key) ?? 0;
+  let refs = read(after);
+  if (refs.length < limit && after > 0) refs = [...refs, ...read(0).filter(ref => ref <= after && !refs.includes(ref)).slice(0, limit - refs.length)];
+  cursors.set(key, refs.length < limit || refs.length === 0 ? 0 : refs[refs.length - 1]!);
+  return refs;
 }
 
 /**
