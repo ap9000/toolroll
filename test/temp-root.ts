@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { makeTempRoot, removeOnExit, removeRoot } from "../scripts/suite-lifecycle.mjs";
 import { acceptedLine, residueCheck } from "../scripts/isolated-env.mjs";
+import { installMainHangGuard } from "./hang-guard.js";
 
 /**
  * Tests leave no temp folders. Every test run gets one temp root of its own, before any worker starts: the workers
@@ -26,6 +27,7 @@ import { acceptedLine, residueCheck } from "../scripts/isolated-env.mjs";
  * with. Cleanup removes only what this run made and recorded (scripts/suite-lifecycle.mjs removeRoot).
  */
 export default function tempRoot(project?: { vitest?: { _tmpDir?: unknown } }, options: { homes?: string[]; outerParent?: string } = {}): () => string | null {
+  const stopHangGuard = installMainHangGuard(project?.vitest);
   const own = project?.vitest?._tmpDir;
   if (typeof own === "string" && dirname(own) === tmpdir() && /^[\w-]{21}$/.test(basename(own))) removeOnExit(own);
   const before = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP, TOOLROLL_TEST_OUTER_HOME: process.env.TOOLROLL_TEST_OUTER_HOME };
@@ -46,6 +48,7 @@ export default function tempRoot(project?: { vitest?: { _tmpDir?: unknown } }, o
   if (!windows) process.env.TOOLROLL_TEST_OUTER_HOME = outer;
   const residue = residueCheck({ root, also: [outer], acceptUnreadable: process.env.TOOLROLL_RESIDUE_UNREADABLE === "accept", ...(options.homes === undefined ? {} : { homes: options.homes }) });
   return () => {
+    stopHangGuard();
     for (const [name, value] of Object.entries(before)) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
