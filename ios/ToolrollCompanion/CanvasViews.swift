@@ -8,8 +8,7 @@ enum CanvasRoute: Hashable {
     case task(String)
 }
 
-/// The Canvas, read-only, per project: opened from Work's header. Projects first; a project's Web and App · iPhone screens;
-/// a screen full size with its pins.
+/// Open a project from Work's Canvas to review screens and add pins.
 struct CanvasHomeView: View {
     let appState: CompanionAppState
     @State private var store: CanvasStore
@@ -29,7 +28,9 @@ struct CanvasHomeView: View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Screens your Mac captured for each project, with the pins left on them. Read only.")
+                    Text(appState.canWriteCanvas && (!appState.isOffline || appState.usesDemoData)
+                         ? "Review captured screens. Approvers can add pins."
+                         : "Review captured screens and pins.")
                         .font(.subheadline)
                         .foregroundStyle(ToolrollTheme.muted)
                         .fixedSize(horizontal: false, vertical: true)
