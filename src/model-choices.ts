@@ -627,7 +627,6 @@ export function agentPresetChange(agent: DefaultAgent): ModelChange[] {
 export type FillAgent = DefaultAgent | "gemini" | AcpFillAgent;
 type AcpFillAgent = "grok" | "copilot" | "kiro" | "amp" | "droid";
 const ACP_FILL_AGENTS: ReadonlySet<string> = new Set<AcpFillAgent>(["grok", "copilot", "kiro", "amp", "droid"]);
-export const isFillAgent = (id: string): id is FillAgent => id === "claude" || id === "codex" || id === "gemini" || ACP_FILL_AGENTS.has(id);
 /** The models each ACP agent offered at a passing conformance check here (welcome-facts.ts acpModelsHere); null when none stands. */
 export type AcpOfferedModels = (provider: AcpFillAgent) => readonly string[] | null;
 /**

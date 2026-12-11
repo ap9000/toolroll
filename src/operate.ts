@@ -16546,17 +16546,6 @@ export async function upProveSavedDetailed(
   return line === null || root === null ? { kind: "unavailable", detail: "unreadable path" } : { kind: "ok", line, root };
 }
 
-/**
- * Whether a saved project's folder is a Git checkout now, read without blocking this thread: `git rev-parse
- * --show-toplevel` (bounded, its own process), then the real paths of the saved line and of the checkout, resolved off
- * the thread under a deadline (folder-look.ts). Null when it isn't one, or didn't answer.
- */
-export async function upProveSaved(gitRun: (file: string, args: readonly string[], opts?: { cwd?: string }) => Promise<{ code: number | null; stdout: string; stderr?: string }>,
-  input: string, look: FolderLookOptions = {}): Promise<{ line: string; root: string } | null> {
-  const probed = await upProveSavedDetailed(gitRun, input, look);
-  return probed.kind === "ok" ? { line: probed.line, root: probed.root } : null;
-}
-
 /** What `up` hands its next worker after the worker reports which saved projects it still holds start authority for:
  * only what both still hold. A worker's report can give up an authority, never add or give back one. */
 export function upNarrowDeferred(held: readonly string[], reported: readonly string[]): string[] {

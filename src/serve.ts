@@ -2599,7 +2599,6 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     runtime: handlerRuntime,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }),
   });
-  phoneWorkByServer.set(server, companionWork);
   const phoneAccess = createPhoneAccess({
     store,
     reads: companionReads,
@@ -2752,11 +2751,6 @@ export { redactedPath,SHUTDOWN_WAIT_MS,type ServeOptions } from "./server/http.j
  * boundary, read in-process by its tests (companion/reads.test.ts) against a real console. Holds nothing a caller in
  * this process couldn't build itself. */
 const phoneReadsByServer = new WeakMap<object, import('./companion/daemon.js').CompanionReadHandlers>();
-const phoneWorkByServer = new WeakMap<object, import('./companion/work.js').CompanionWorkHandlers>();
-/** The iPhone's New task and send-back handlers of a console made by createDecisionServer (tests). */
-export function phoneWorkOf(server: object): import('./companion/work.js').CompanionWorkHandlers | undefined {
-  return phoneWorkByServer.get(server);
-}
 export function phoneReadsOf(server: object): import('./companion/daemon.js').CompanionReadHandlers | undefined {
   return phoneReadsByServer.get(server);
 }
