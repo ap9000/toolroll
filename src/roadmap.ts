@@ -1468,6 +1468,9 @@ export function linkRoadmapTask(
   const taskId = input.taskId.trim();
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(taskId)) return fail(400, "bad-task-id", "Invalid task id.");
   const relation: RoadmapTaskRelation = input.relation ?? "related";
+  if (input.action === "link" && relation === "moved-from") {
+    return fail(400, "use-move-to-roadmap", "Use Move to Roadmap to move a task onto a Roadmap item.");
+  }
 
   let syncedIdNum: number | null = null;
   const result = transactRoadmap(store, () => {
@@ -1986,9 +1989,18 @@ export function promoteRoadmapItem(store: Store, ctx: RoadmapWriteContext, itemI
     const nextVersion = liveVersion + 1;
     store.handle.prepare("UPDATE roadmap_item SET version = ?, updated_at = ? WHERE id = ?").run(nextVersion, iso, idNum);
 
+    const earlierMoved = store.handle.prepare(
+      `SELECT lt.task_id FROM roadmap_item_task lt WHERE lt.item_id = ? AND lt.relation = 'moved-from' ORDER BY lt.created_at DESC`,
+    ).all(idNum) as { task_id: string }[];
+    const earlierIds = earlierMoved.map(r => String(r.task_id));
+
     appendEvent(store, {
       boardId, itemId: idNum, repo: canonicalRepo, kind: "promoted", actor: ctx.actor, now: ctx.now,
-      detail: { taskId: filed.id, provenance: contentProvenance },
+      detail: {
+        taskId: filed.id,
+        provenance: contentProvenance,
+        ...(earlierIds.length > 0 ? { earlierTasks: earlierIds.join(",") } : {}),
+      },
       ledgerAction: "roadmap item promoted to task",
       ledgerOutcome: filed.id,
       taskId: filed.id,

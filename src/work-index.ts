@@ -86,11 +86,13 @@ export type WorkIndexItem = {
   lead?: string;
   /** Put away (v145, task-tidy.md): by whom (a person's name, or tidy), why and when. Only the Archived view lists it. */
   archived?: { by: string; byKind: 'person' | 'tidy'; reason: string; at: string };
+  /** Moved to Roadmap (v219): distinct from Archive — still wanted, tracked on Roadmap as rm-N. */
+  movedToRoadmap?: { itemId: string; by: string; reason: string; at: string };
 };
 /** `root`: the evidence root, so a result whose checks were Off can read the release check that covers it.
  * `completedSince` (an ISO time): the Completed view lists only what was completed at or after it, filtered before the
- * page limit, and the page's `completedSince` counts them all. */
-export type WorkIndexOptions = { view?: WorkView; limit?: number; cursor?: string | null; project?: string | null; state?: TaskState; leadId?: string; root?: string; completedSince?: string;
+ * page limit, and the page's `completedSince` counts them all. `query`: substring filter on title, id, or archive reason. */
+export type WorkIndexOptions = { view?: WorkView; limit?: number; cursor?: string | null; project?: string | null; state?: TaskState; leadId?: string; root?: string; completedSince?: string; query?: string | null;
   /** What waits on a person, newest raised first (the default) or oldest first; every other row stays newest first. */
   order?: WorkOrder;
   /** Only these families (by root task id): the sidebar reads its rows' own words this way. */
@@ -249,7 +251,7 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
     (SELECT id FROM run WHERE task_ref=a.ref_id AND outcome IS NULL ORDER BY id DESC LIMIT 1) unfinished,
     CASE WHEN a.state='done' THEN (SELECT id FROM run WHERE task_ref=a.ref_id AND finished_at IS NOT NULL AND role IN ('builder','scout') ORDER BY id DESC LIMIT 1) END result_id,
     (SELECT h.id FROM hold h WHERE h.task_ref=a.ref_id AND (h.until IS NULL OR h.until>$now) ORDER BY h.owner_kind='backoff',h.held_at,h.id LIMIT 1) hold_id,
-    q.decision_id,${AGENT_ASK} agent_ask,EXISTS(SELECT 1 FROM task_archive ta WHERE ta.task_ref=a.ref_id) member_archived,(cu.task_ref IS NOT NULL OR a.ref_id IN (SELECT value FROM json_each($workspaceCustody)))
+    q.decision_id,${AGENT_ASK} agent_ask,EXISTS(SELECT 1 FROM task_archive ta WHERE ta.task_ref=a.ref_id) member_archived,(SELECT ta.roadmap_item_id FROM task_archive ta WHERE ta.task_ref=a.ref_id) member_moved_item,(cu.task_ref IS NOT NULL OR a.ref_id IN (SELECT value FROM json_each($workspaceCustody)))
       AND a.ref_id NOT IN (SELECT value FROM json_each($settledCustody)) custody_unresolved
   FROM admitted a LEFT JOIN lineage l ON l.ref_id=a.ref_id
   LEFT JOIN questions q ON q.task_ref=a.ref_id LEFT JOIN custody cu ON cu.task_ref=a.ref_id
@@ -453,7 +455,7 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
   -- A task the person's lead is on (lead-voice.ts) waits on nobody: it leaves Needs you until the claim ends or lapses.
   SELECT c.*,code NOT IN (${WAITING_SQL}) AND NOT ${CUSTODY_WAITS} AND lead_claim<>1 AND NOT ${ARCHIVED} AND sent_back_to IS NULL needs,
     code NOT IN (${WAITING_SQL}) AND NOT ${CUSTODY_WAITS} AND NOT ${ARCHIVED} AND sent_back_to IS NULL person_need,
-    ${ARCHIVED} archived,
+    ${ARCHIVED} archived,c.member_moved_item moved_item_id,
     CASE WHEN sent_back_to IS NOT NULL THEN 4 WHEN code='complete' THEN 3 WHEN code='cancelled' THEN 4 WHEN code='running' THEN 1
       WHEN ${CUSTODY_WAITS} OR code IN (${WAITING_SQL.replace(/'(?:cancelled|complete|running)',/g, '')}) THEN 2 ELSE 0 END rank,
     ${ASK_RANK} ask_rank,${ASK_GROUP_SQL} ask_group,
@@ -623,7 +625,7 @@ const QUEUED = `rank=2 AND family_running=0 AND archived=0`;
 // Ready (P1.4): what waits on a person to accept or send back, the Needs you rows under Review.
 const READY = `needs AND rank=0 AND ask_rank=1 AND archived=0`;
 const TOTALS = `COALESCE(SUM(archived=0),0) all_count,COALESCE(SUM(needs),0) needs_count,COALESCE(SUM(${READY}),0) ready_count,COALESCE(SUM(family_running AND archived=0),0) running_count,`
-  + `COALESCE(SUM(${QUEUED}),0) queued_count,COALESCE(SUM(code='complete' AND archived=0 AND sent_back_to IS NULL),0) completed_count,COALESCE(SUM(archived),0) archived_count`;
+  + `COALESCE(SUM(${QUEUED}),0) queued_count,COALESCE(SUM(code='complete' AND archived=0 AND sent_back_to IS NULL),0) completed_count,COALESCE(SUM(archived=1 AND moved_item_id IS NULL),0) archived_count`;
 const GROUP_TOTALS = `COALESCE(SUM(rank=0 AND ask_rank=0 AND archived=0),0) decide_count,COALESCE(SUM(rank=0 AND ask_rank=1 AND archived=0),0) review_count,COALESCE(SUM(rank=0 AND ask_rank=2 AND archived=0),0) unblock_count,`
   + `COALESCE(SUM(rank=1 AND archived=0),0) building_count,COALESCE(SUM(rank>1 AND archived=0),0) rest_count`;
 /** The exact Needs you totals per ask group, and what was completed since the page's `completedSince`: page reads only. */
@@ -668,7 +670,8 @@ function cursorScope(access: WorkSummaryAccess, options: WorkIndexOptions, view:
     unplaced: access.principal === 'operator' && access.includeUnplaced === true,
     leadId: options.leadId ?? null, project: options.project ?? null, state: options.state ?? null, view,
     ...(options.order === 'oldest' ? { order: 'oldest' } : {}),
-    ...(options.completedSince === undefined ? {} : { completedSince: options.completedSince }) })).digest('hex');
+    ...(options.completedSince === undefined ? {} : { completedSince: options.completedSince }),
+    ...(options.query != null && options.query.trim() !== '' ? { query: options.query.trim().toLowerCase() } : {}) })).digest('hex');
 }
 function readCursor(value: string | null | undefined, scope: string): Cursor | null {
   if (value == null) return null;
@@ -709,14 +712,16 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
   const view = VIEWS.includes(options.view ?? 'all') ? options.view ?? 'all' : 'all';
   const limit = Number.isFinite(options.limit) ? Math.max(1, Math.min(WORK_INDEX_MAX_LIMIT, Math.floor(options.limit!))) : WORK_INDEX_PAGE_LIMIT;
   const scope = cursorScope(access, options, view), cursor = readCursor(options.cursor, scope);
-  const filter = view === 'archived' ? 'archived=1' : view === 'needs-you' ? 'needs=1' : view === 'ready' ? READY : view === 'running' ? 'family_running=1 AND archived=0' : view === 'queued' ? QUEUED : view === 'completed' ? "code='complete' AND archived=0 AND sent_back_to IS NULL AND ($completedSince IS NULL OR sort_at>=$completedSince)" : 'archived=0';
+  const filter = view === 'archived' ? 'archived=1 AND moved_item_id IS NULL' : view === 'needs-you' ? 'needs=1' : view === 'ready' ? READY : view === 'running' ? 'family_running=1 AND archived=0' : view === 'queued' ? QUEUED : view === 'completed' ? "code='complete' AND archived=0 AND sent_back_to IS NULL AND ($completedSince IS NULL OR sort_at>=$completedSince)" : 'archived=0';
+  const rawQuery = options.query?.trim().toLowerCase() ?? '';
+  const queryLike = rawQuery === '' ? null : `%${rawQuery.replace(/[\\%_]/g, '\\$&')}%`;
   // One statement gives the page's rows (`is_row`, in list order), the page's totals (on every row) and each project's
   // totals (on rows marked `is_project`), all from one read snapshot.
   // Whether a row is in view: the view's filter (or the one task asked for), the sidebar's roots, and past the cursor.
-  const IN_PAGE = `($taskId IS NOT NULL OR ${filter}) AND ($taskId IS NULL OR EXISTS(SELECT 1 FROM json_each(r.fam_ids) WHERE value=$taskId)) AND ($roots IS NULL OR root_id IN (SELECT value FROM json_each($roots))) AND ($cursorRoot=0 OR
+  const IN_PAGE = `($taskId IS NOT NULL OR ${filter}) AND ($queryLike IS NULL OR LOWER(root_title) LIKE $queryLike ESCAPE '\\' OR LOWER(root_id) LIKE $queryLike ESCAPE '\\' OR LOWER(COALESCE((SELECT reason FROM task_archive WHERE task_ref=r.ref_id),'')) LIKE $queryLike ESCAPE '\\') AND ($taskId IS NULL OR EXISTS(SELECT 1 FROM json_each(r.fam_ids) WHERE value=$taskId)) AND ($roots IS NULL OR root_id IN (SELECT value FROM json_each($roots))) AND ($cursorRoot=0 OR
           ${ORDER}>$cursorRank OR (${ORDER}=$cursorRank AND CASE WHEN ${ASCENDING} THEN list_at>$cursorAt OR (list_at=$cursorAt AND root_ref>$cursorRoot)
             ELSE list_at<$cursorAt OR (list_at=$cursorAt AND root_ref<$cursorRoot) END))`;
-  const rowJson = (kept: boolean) => `json_object('archived',archived,'archived_by',(SELECT by FROM task_archive WHERE task_ref=page.ref_id),
+  const rowJson = (kept: boolean) => `json_object('archived',archived,'moved_item_id',moved_item_id,'archived_by',(SELECT by FROM task_archive WHERE task_ref=page.ref_id),
     'archived_kind',(SELECT by_kind FROM task_archive WHERE task_ref=page.ref_id),'archived_reason',(SELECT reason FROM task_archive WHERE task_ref=page.ref_id),
     'archived_at',(SELECT at FROM task_archive WHERE task_ref=page.ref_id),'root_ref',root_ref,'root_id',root_id,'id',id,'root_title',root_title,'repo',repo,
     'state',state,'created_at',created_at,'family_updated',family_updated,'version_count',version_count,'earlier_active',earlier_active,
@@ -780,7 +785,7 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
   FROM page,totals
   UNION ALL SELECT 0,1,repo_rank,projects.repo,${PAGE_TOTAL_NAMES.join(',')},${PROJECT_TOTAL_NAMES.join(',')},NULL,NULL FROM projects,totals
   ORDER BY is_row DESC,page_order`;
-  const rows = projectionRows(store, now, access, options, custody, reads, (_, kept) => ({ cached: true, sql: kept ? keptSql() : plain(), params: { $taskId: taskId, $roots: options.roots === undefined ? null : JSON.stringify(options.roots), $cursorRoot: cursor?.root ?? 0, $cursorRank: cursor?.rank ?? 0, $cursorAt: cursor?.at ?? '', $oldest: options.order === 'oldest' ? 1 : 0, $limit: limit + 1, $completedSince: options.completedSince ?? null, $recent: new Date(now.getTime()-86_400_000).toISOString() } }));
+  const rows = projectionRows(store, now, access, options, custody, reads, (_, kept) => ({ cached: true, sql: kept ? keptSql() : plain(), params: { $taskId: taskId, $queryLike: queryLike, $roots: options.roots === undefined ? null : JSON.stringify(options.roots), $cursorRoot: cursor?.root ?? 0, $cursorRank: cursor?.rank ?? 0, $cursorAt: cursor?.at ?? '', $oldest: options.order === 'oldest' ? 1 : 0, $limit: limit + 1, $completedSince: options.completedSince ?? null, $recent: new Date(now.getTime()-86_400_000).toISOString() } }));
   const selected = rows.filter(row => n(row, 'is_row') === 1).map(row => JSON.parse(String(row['row_json'])) as Row);
   const page = selected.slice(0, limit), last = page.at(-1);
   const nextCursor = selected.length > limit && last !== undefined ? Buffer.from(JSON.stringify({ version: 3, scope,
@@ -1386,30 +1391,37 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
     const asked = s(row, 'agent_ask_text');
     if (asked !== null) detail = `The agent asks: ${asked}`;
   }
-  const archived = n(row, 'archived') === 1 ? { by: String(row['archived_by'] ?? ''), byKind: row['archived_kind'] === 'tidy' ? 'tidy' as const : 'person' as const,
+  const movedItemNum = n(row, 'archived') === 1 && row['moved_item_id'] != null ? Number(row['moved_item_id']) : null;
+  const movedToRoadmap = movedItemNum !== null ? { itemId: `rm-${movedItemNum}`, by: String(row['archived_by'] ?? ''),
     reason: String(row['archived_reason'] ?? ''), at: String(row['archived_at'] ?? '') } : null;
-  const views: WorkView[] = archived !== null ? ['archived'] : ['all'];
-  if (archived === null && need) views.push('needs-you');
-  if (archived === null && need && n(row, 'rank') === 0 && n(row, 'ask_rank') === 1) views.push('ready');
-  if (archived === null && running) views.push('running');
-  if (archived === null && !need && !running && n(row, 'rank') === 2) views.push('queued');
-  if (archived === null && code === 'complete') views.push('completed');
+  const archived = n(row, 'archived') === 1 && movedItemNum === null ? { by: String(row['archived_by'] ?? ''), byKind: row['archived_kind'] === 'tidy' ? 'tidy' as const : 'person' as const,
+    reason: String(row['archived_reason'] ?? ''), at: String(row['archived_at'] ?? '') } : null;
+  const putAside = archived !== null || movedToRoadmap !== null;
+  const views: WorkView[] = movedToRoadmap !== null ? [] : archived !== null ? ['archived'] : ['all'];
+  if (!putAside && need) views.push('needs-you');
+  if (!putAside && need && n(row, 'rank') === 0 && n(row, 'ask_rank') === 1) views.push('ready');
+  if (!putAside && running) views.push('running');
+  if (!putAside && !need && !running && n(row, 'rank') === 2) views.push('queued');
+  if (!putAside && code === 'complete') views.push('completed');
   const after = code === 'complete' && (shared.check === 'failed' || shared.check === 'stale' || shared.check === 'unreadable') ? shared.check : null;
+  const movedLabel = movedToRoadmap === null ? null : `Moved to Roadmap → ${movedToRoadmap.itemId}`;
   const item: WorkIndexItem = { rootId: String(row['root_id']), activeTaskId: id, title: String(row['root_title']), repo: s(row, 'repo'),
     ...(after === null ? {} : { check: after }),
     state: String(row['state']) as TaskState, assignmentState, createdAt: String(row['created_at']), updatedAt: String(row['sort_at']), listedAt: String(row['list_at'] ?? row['sort_at']),
     versionCount: n(row, 'version_count'), earlierActiveCount: n(row, 'earlier_active'), familyProblem: n(row, 'broken') ? FAMILY_PROBLEM : null,
     liveRunId: n(row, 'live_run') || null, unfinishedRunId: n(row, 'unfinished') || null, resultRunId: n(row, 'result_id') || null, resultTaskId: n(row, 'result_id') ? id : null,
     resultOutcome: s(row, 'result_outcome'), publicationUrl: s(row, 'publication_url'),
-    status: { token: `assignment-${assignmentState}`, label, detail, tone: workToneOf(shared.headline),
-      action: primaryAction === null ? null : { label: actionLabel, kind: actionCode === 'open-result' ? 'open-result' : 'open-task' }, views, rank: n(row, 'rank') },
-    ask: need ? ASKS[n(row, 'ask_rank')] ?? 'unblock' : null,
-    askGroup: need ? WORK_ASK_GROUPS.find(group => group === s(row, 'ask_group')) ?? 'other' : null,
-    chip: need ? askChipOf({ headline: shared.headline, need: shared.need?.key ?? meaning?.need ?? null, planChanged, mismatch: verdict === 'refuted' && n(row, 'proof_failed_check') !== 1, ask: ASKS[n(row, 'ask_rank')] ?? 'unblock' }) : null,
-    primaryAction, completion: code === 'complete' ? { actor: String(row['checked_actor']), at: String(row['checked_at']), digest: String(row['checked_digest']), ...(landed === null ? {} : { landed }), ...(automatic ? { automatic: true as const } : {}) } : null,
-    evidence: 'recorded', ...(lead === 'on-it' ? { lead: leadOnIt(leadName) } : {}), ...(archived === null ? {} : { archived }) };
+    status: movedToRoadmap !== null
+      ? { token: 'moved-to-roadmap', label: movedLabel!, detail: movedToRoadmap.reason && movedToRoadmap.reason !== 'Moved to Roadmap' ? `Moved by ${movedToRoadmap.by}: ${movedToRoadmap.reason}` : `Moved to Roadmap (${movedToRoadmap.itemId}) by ${movedToRoadmap.by}`, tone: 'muted', action: null, views: [], rank: 4 }
+      : { token: `assignment-${assignmentState}`, label, detail, tone: workToneOf(shared.headline),
+          action: primaryAction === null ? null : { label: actionLabel, kind: actionCode === 'open-result' ? 'open-result' : 'open-task' }, views, rank: n(row, 'rank') },
+    ask: !putAside && need ? ASKS[n(row, 'ask_rank')] ?? 'unblock' : null,
+    askGroup: !putAside && need ? WORK_ASK_GROUPS.find(group => group === s(row, 'ask_group')) ?? 'other' : null,
+    chip: !putAside && need ? askChipOf({ headline: shared.headline, need: shared.need?.key ?? meaning?.need ?? null, planChanged, mismatch: verdict === 'refuted' && n(row, 'proof_failed_check') !== 1, ask: ASKS[n(row, 'ask_rank')] ?? 'unblock' }) : null,
+    primaryAction: movedToRoadmap !== null ? null : primaryAction, completion: code === 'complete' ? { actor: String(row['checked_actor']), at: String(row['checked_at']), digest: String(row['checked_digest']), ...(landed === null ? {} : { landed }), ...(automatic ? { automatic: true as const } : {}) } : null,
+    evidence: 'recorded', ...(lead === 'on-it' ? { lead: leadOnIt(leadName) } : {}), ...(archived === null ? {} : { archived }), ...(movedToRoadmap === null ? {} : { movedToRoadmap }) };
   const sentBackTo = s(row, 'sent_back_to');
-  if (sentBackTo !== null) {
+  if (sentBackTo !== null && movedToRoadmap === null) {
     delete item.check;
     item.assignmentState = 'cancelled';
     item.completion = null;

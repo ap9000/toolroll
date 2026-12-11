@@ -125,6 +125,24 @@ export function taskWorkSummaryOf(store: Store, taskId: string, now: Date, acces
     : access.repos !== null && !access.repos.includes(ref.repo))) return null;
   const task = store.getTask(taskId);
   if (task === null) return null;
+  const movedRow = store.handle.prepare("SELECT roadmap_item_id, by, reason FROM task_archive WHERE task_ref = ? AND roadmap_item_id IS NOT NULL").get(ref.id) as { roadmap_item_id?: number; by?: string; reason?: string } | undefined;
+  if (movedRow?.roadmap_item_id != null) {
+    const itemId = `rm-${Number(movedRow.roadmap_item_id)}`;
+    const by = String(movedRow.by ?? "");
+    const reason = String(movedRow.reason ?? "");
+    const detail = reason && reason !== "Moved to Roadmap" ? `Moved by ${by}: ${reason}` : `Moved to Roadmap (${itemId}) by ${by}`;
+    return {
+      taskId: task.id,
+      state: task.state,
+      resultRunId: null,
+      liveRunId: null,
+      status: { token: "moved-to-roadmap", label: `Moved to Roadmap → ${itemId}`, detail, tone: "muted", action: null, views: [], rank: 4 },
+      primaryAction: null,
+      nextActions: [],
+      diagnostics: [],
+      evidence: "recorded",
+    };
+  }
   const runs = store.runsFor(ref.id);
   const result = runs.find(one => one.finishedAt !== null && (one.role === "builder" || one.role === "scout")) ?? null;
   const proof = result === null ? null : store.proofVerdictFor(result.id);

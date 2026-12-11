@@ -1,5 +1,6 @@
 import { validateTaskAgentChoice } from "./agentconfig.js";
 import { isCheckLevel } from "./check-levels.js";
+import { moveTasksToRoadmap, previewMoveToRoadmap } from "./move-to-roadmap.js";
 import { mutateRoadmapLabels, previewRoadmapPromote, previewRoadmapUpdate, promoteRoadmapItem, updateRoadmapItem, type RoadmapWriteContext } from "./roadmap.js";
 import type { RoadmapPriority } from "./roadmap-types.js";
 import { currentLibrary, fetchGithubSkillBundle, parseGithubBundleUrl, saveFetchedSkillBundle, assessBundleUpdateSuspicion, enabledLibrarySkills, listSkillBundles, type FetchedSkillBundle } from "./skill-library.js";
@@ -218,6 +219,7 @@ export const CHAT_ACTIONS = {
   lead_identity: { label: "Name your lead", protected: false, password: false },
   task_archive: { label: "Put away task", protected: false, password: false },
   task_restore: { label: "Restore task", protected: false, password: false },
+  task_move_to_roadmap: { label: "Move to Roadmap", protected: false, password: false },
   incident_resolve: { label: "Resolve incident", protected: false, password: false },
   memory_decide: { label: "Decide memory proposal", protected: false, password: false },
   // Follow-through (findings.ts): not an approval. A person's yes to words shown on the card sends them to the agent.
@@ -426,7 +428,7 @@ type RunCtx = {
 type ActionSpec = { prepare: (ctx: PrepareCtx) => PreparedActionData; run: (ctx: RunCtx) => ActionRunResult };
 
 const TASK_TARGET_ACTIONS: ReadonlySet<ChatAction> = new Set<ChatAction>([
-  "finding_send", "task_archive", "task_restore", "task_reopen", "revision_accept", "revision_reject",
+  "finding_send", "task_archive", "task_restore", "task_move_to_roadmap", "task_reopen", "revision_accept", "revision_reject",
   "scope_approve", "task_resume", "task_cancel", "result_accept", "task_handoff",
 ]);
 const approvalRoad = (options: SharedActionOptions): string => `via ${options.via}${options.binding === undefined ? "" : ` · chat binding #${options.binding}`}`;
@@ -1570,7 +1572,53 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
       const task = String(req["task"]), standing = (refs: readonly number[]) => approverStandsNow(store, actor, familyRepoOf(store, refs));
       const made = restoreTaskFamily(store, task, actor, now, standing);
       if (!made.ok) throw Error(made.message);
-      return actionDone("Restored.", undefined, task);
+      return actionDone(made.fromRoadmapItemId ? `Restored from Roadmap (${made.fromRoadmapItemId}).` : "Restored.", undefined, task);
+    },
+  },
+  task_move_to_roadmap: {
+    prepare: ({ store, who, input, request, now }) => {
+      const task = String(input["task"]).trim();
+      const item = text(input, "item", 32, true).trim();
+      const reason = text(input, "reason", 300, true).trim();
+      const access = { principal: "operator" as const, repos: who.repos, includeUnplaced: store.accountCanAccess(who.name, null) };
+      const preview = previewMoveToRoadmap(store, now, { taskIds: [task], ...(item === "" ? {} : { itemId: item }), ...(reason === "" ? {} : { reason }), access });
+      if (!preview.ok) throw Error(preview.message);
+      if (preview.preview.eligible.length === 0) throw Error(preview.preview.skipped[0]?.message ?? "This task cannot be moved to Roadmap.");
+      const target = preview.preview.target;
+      const entry = preview.preview.eligible[0]!;
+      if (item === "") delete request["item"]; else request["item"] = item;
+      if (reason === "") delete request["reason"]; else request["reason"] = reason;
+      request["digest"] = preview.preview.digest;
+      const destWords = target.kind === "existing"
+        ? `Links this task to Roadmap item ${target.itemId} (${target.itemTitle}) and takes it out of Work.`
+        : "Creates a new Roadmap Inbox item carrying its title, goal, and a link back, and takes the task out of Work.";
+      return {
+        state: { task, digest: preview.preview.digest },
+        title: `Move ${entry.title} to Roadmap`,
+        terms: [
+          destWords,
+          "History and results are kept; you can restore it to Work later.",
+          ...(reason === "" ? [] : [`Reason: ${reason}`]),
+        ],
+      };
+    },
+    run: ({ store, who, req, actor, now }) => {
+      const task = String(req["task"]);
+      const item = typeof req["item"] === "string" && req["item"].trim() !== "" ? req["item"].trim() : null;
+      const reason = typeof req["reason"] === "string" && req["reason"].trim() !== "" ? req["reason"].trim() : null;
+      const digest = typeof req["digest"] === "string" ? req["digest"] : null;
+      const moved = moveTasksToRoadmap(store, {
+        person: actor,
+        agent: null,
+        role: "approver",
+        createdVia: "console",
+        repos: who.repos,
+        includeUnscoped: store.accountCanAccess(actor, null),
+        now,
+      }, { taskIds: [task], itemId: item, reason, digest, requireDigest: digest !== null });
+      if (!moved.ok) throw Error(moved.message);
+      const first = moved.moved[0]!;
+      return actionDone(`Moved to Roadmap → ${first.itemId}.`, `/roadmap/${first.itemId}`, task);
     },
   },
   incident_resolve: {

@@ -116,6 +116,7 @@ export const chatActionRequestSchemas = {
   lead_identity: z.strictObject({ name: words, persona: words }),
   task_archive: z.strictObject({ task: words, reason: words.optional() }),
   task_restore: z.strictObject({ task: words }),
+  task_move_to_roadmap: z.strictObject({ task: words, item: words.optional(), reason: words.optional() }),
   flow_archive: z.strictObject({ flow: id }),
   flow_unattended_off: z.strictObject({ flow: id }),
   incident_resolve: z.strictObject({ incident: id }),

@@ -62,6 +62,7 @@ const REQUESTS: Record<ChatActionOperation, Record<string, unknown>> = {
   lead_identity: { name: "Maya", persona: "Plain and brief." },
   task_archive: { task: "t-1" },
   task_restore: { task: "t-1" },
+  task_move_to_roadmap: { task: "t-1" },
   incident_resolve: { incident: 4 },
   memory_decide: { repo: "/work/app", proposal: 2, decision: "accept" },
   subagent_create: { repo: "/work/app", template: "support", name: "Maya" },

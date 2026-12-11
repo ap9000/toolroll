@@ -18,7 +18,7 @@ export type RoadmapProvenance = (typeof ROADMAP_PROVENANCE)[number];
 export const ROADMAP_DEP_KINDS = ["blocks", "relates"] as const;
 export type RoadmapDepKind = (typeof ROADMAP_DEP_KINDS)[number];
 
-export const ROADMAP_TASK_RELATIONS = ["promoted", "follow-up", "related"] as const;
+export const ROADMAP_TASK_RELATIONS = ["promoted", "follow-up", "related", "moved-from"] as const;
 export type RoadmapTaskRelation = (typeof ROADMAP_TASK_RELATIONS)[number];
 
 export const ROADMAP_EVENT_KINDS = [

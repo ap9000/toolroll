@@ -30,6 +30,7 @@ import { adoptStoragePolicy, storagePolicyShapeProblem, V214_STEPS } from "./sto
 import { adoptPasskeyUpdateVerb, passkeyUpdateVerbShapeProblem, V215_STEPS } from "./update-passkey-schema.js";
 import { adoptWaitUntilLanded, V216_STEPS, waitUntilLandedShapeProblem } from "./wait-until-landed-schema.js";
 import { adoptDispatchSkip, dispatchSkipShapeProblem, V217_STEPS } from "./dispatch-skip-schema.js";
+import { adoptMoveToRoadmap, moveToRoadmapShapeProblem, V219_STEPS } from "./move-to-roadmap-schema.js";
 import { runHostPointerPath, runHostsRoot } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
 import { adoptLimitSamples, limitSampleShapeProblem, V200_STEPS } from "./limit-sample-schema.js";
@@ -303,17 +304,17 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 217;
+export const SCHEMA_VERSION = 219;
 /** The ledger action recorded when a person explicitly releases a follow-up parent wait (Start now / store.unhold). */
 export const PARENT_WAIT_OVERRIDDEN_ACTION = "follow-up parent wait overridden";
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
 /** v200: an unchanged usage-window reading this soon after the last is not sampled again; samples are kept 90 days. */
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217]);
-/** v201, v202, v204, v207, v208 and v211 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number];
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219]);
+/** v201, v202, v204, v207, v208, v211 and v218 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V219_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V219_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -1654,7 +1655,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? moveToRoadmapShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1712,6 +1713,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("passkey-update-verb", adoptPasskeyUpdateVerb, passkeyUpdateVerbShapeProblem, true);
   runStep("wait-until-landed", adoptWaitUntilLanded, waitUntilLandedShapeProblem);
   runStep("dispatch-skip", adoptDispatchSkip, dispatchSkipShapeProblem);
+  runStep("move-to-roadmap", adoptMoveToRoadmap, moveToRoadmapShapeProblem, true);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -16480,14 +16482,27 @@ export function dropFeedbackImage(store: Store, runId: number, commentId: number
 
 /** A put-away task version (v145, docs/plans/task-tidy.md). */
 export type TaskArchive = { taskRef: number; taskId: string; by: string; byKind: "person" | "tidy"; rule: string | null; reason: string; at: string };
+/** A task moved to Roadmap (v219): distinct from Archive (still wanted, tracked on Roadmap as rm-N). */
+export type TaskMovedToRoadmap = { taskRef: number; taskId: string; roadmapItemId: string; roadmapItemNum: number; roadmapItemTitle: string | null; by: string; reason: string; at: string };
 /** Who put a task away, and why: a person by name, or tidy by its rule. */
 export type ArchiveBy = { by: string; byKind: "person" | "tidy"; rule: string | null; reason: string };
-export type ArchiveRefusal = "unknown-task" | "live" | "archived" | "not-archived" | "blocked" | "recovery-held";
+export type ArchiveRefusal = "unknown-task" | "live" | "archived" | "moved" | "not-archived" | "not-moved" | "blocked" | "recovery-held";
 
-/** The put-away record of this task, or null when it is not put away. */
+/** The put-away (archived, NOT moved to Roadmap) record of this task, or null. */
 export function archiveOf(store: Store, taskId: string): TaskArchive | null {
-  return dbMapOne(store.handle, `SELECT a.*, r.external_id FROM task_archive a JOIN task_ref r ON r.id = a.task_ref WHERE r.backend = 'built-in' AND r.external_id = ?`, (row) => ({ taskRef: Number(row["task_ref"]), taskId: String(row["external_id"]), by: String(row["by"]),
+  return dbMapOne(store.handle, `SELECT a.*, r.external_id FROM task_archive a JOIN task_ref r ON r.id = a.task_ref WHERE r.backend = 'built-in' AND r.external_id = ? AND a.roadmap_item_id IS NULL`, (row) => ({ taskRef: Number(row["task_ref"]), taskId: String(row["external_id"]), by: String(row["by"]),
     byKind: row["by_kind"] === "tidy" ? "tidy" : "person", rule: optStr(row["rule"]), reason: String(row["reason"]), at: String(row["at"]) }), taskId);
+}
+
+/** The moved-to-Roadmap record of this task, or null when it was not moved to Roadmap. */
+export function movedToRoadmapOf(store: Store, taskId: string): TaskMovedToRoadmap | null {
+  return dbMapOne(store.handle, `SELECT a.task_ref, r.external_id, a.roadmap_item_id, a.by, a.reason, a.at, ri.title AS item_title
+    FROM task_archive a JOIN task_ref r ON r.id = a.task_ref LEFT JOIN roadmap_item ri ON ri.id = a.roadmap_item_id
+    WHERE r.backend = 'built-in' AND r.external_id = ? AND a.roadmap_item_id IS NOT NULL`, (row) => {
+    const itemNum = Number(row["roadmap_item_id"]);
+    return { taskRef: Number(row["task_ref"]), taskId: String(row["external_id"]), roadmapItemId: `rm-${itemNum}`, roadmapItemNum: itemNum,
+      roadmapItemTitle: optStr(row["item_title"]), by: String(row["by"]), reason: String(row["reason"]), at: String(row["at"]) };
+  }, taskId);
 }
 
 /** Every version of a task's family, by the same proven lineage the task page reads (`taskFamilyOf`: same project, each
@@ -16535,6 +16550,10 @@ export function archiveTaskFamily(store: Store, taskId: string, by: ArchiveBy, n
     }
     const recovery = unresolvedRecoveryCheckFamily(store, refs);
     if (recovery !== null) return { ok: false as const, reason: "recovery-held" as const, message: "This task can't be put away while earlier check execution is unverified after recovery." };
+    const movedRow = store.handle.prepare("SELECT roadmap_item_id FROM task_archive WHERE task_ref IN (SELECT value FROM json_each(?)) AND roadmap_item_id IS NOT NULL LIMIT 1").get(JSON.stringify(refs)) as { roadmap_item_id?: number } | undefined;
+    if (movedRow?.roadmap_item_id != null) {
+      return { ok: false as const, reason: "moved" as const, message: `${taskId} was moved to Roadmap (rm-${movedRow.roadmap_item_id}). Restore it first if you want to archive it.` };
+    }
     // Already put away, every version: nothing to do. A family a person revived with a new revision puts away the rest.
     const remaining = refs.filter(ref => !refArchived(store, ref));
     if (remaining.length === 0) return { ok: false as const, reason: "archived" as const, message: `${taskId} is already put away.` };
@@ -16560,9 +16579,10 @@ export function archiveTaskFamily(store: Store, taskId: string, by: ArchiveBy, n
   });
 }
 
-/** Brings a put-away task back (v145): every version of its family, with a ledger row. Tidy never puts a restored
- * task away again (tidy.ts reads the `task restored` row). */
-export function restoreTaskFamily(store: Store, taskId: string, by: string, now: Date, guard?: (refs: readonly number[]) => string | null): { ok: true; refs: number[] } | { ok: false; reason: ArchiveRefusal; message: string } {
+/** Brings a put-away or moved-to-Roadmap task back (v145/v219): every version of its family, with a ledger row.
+ * When the task was moved to Roadmap, the Roadmap item stays intact on the Roadmap while the active 'moved-from'
+ * link is removed and a roadmap_event records the unmove. Tidy never puts a restored task away again. */
+export function restoreTaskFamily(store: Store, taskId: string, by: string, now: Date, guard?: (refs: readonly number[]) => string | null): { ok: true; refs: number[]; fromRoadmapItemId?: string } | { ok: false; reason: ArchiveRefusal; message: string } {
   return store.transact(() => {
     const family = taskFamilyRefs(store, taskId);
     if (family.length === 0) return { ok: false as const, reason: "unknown-task" as const, message: `No task ${taskId}.` };
@@ -16570,11 +16590,48 @@ export function restoreTaskFamily(store: Store, taskId: string, by: string, now:
     if (refs.length === 0) return { ok: false as const, reason: "not-archived" as const, message: `${taskId} isn't put away.` };
     const blocked = guard?.(refs) ?? null;
     if (blocked !== null) return { ok: false as const, reason: "blocked" as const, message: blocked };
+    const movedRows = store.handle.prepare("SELECT DISTINCT roadmap_item_id FROM task_archive WHERE task_ref IN (SELECT value FROM json_each(?)) AND roadmap_item_id IS NOT NULL").all(JSON.stringify(refs)) as { roadmap_item_id: number }[];
     dbRun(store.handle, "DELETE FROM task_archive WHERE task_ref IN (SELECT value FROM json_each(?))", JSON.stringify(refs));
     const at = now.toISOString();
-    store.recordAction({ at, actor: `operator:${by}`, repo: store.refById(refs[0]!)?.repo ?? null, taskId, runId: null, action: "task restored",
-      outcome: "recorded", source: "work", detail: refs.length > 1 ? `${refs.length} versions` : null });
-    return { ok: true as const, refs };
+    const repo = store.refById(refs[0]!)?.repo ?? null;
+    let fromRoadmapItemId: string | undefined;
+    if (movedRows.length > 0) {
+      const familyTaskIds = family.map(one => one.taskId);
+      const itemNum = Number(movedRows[0]!.roadmap_item_id);
+      fromRoadmapItemId = `rm-${itemNum}`;
+      for (const row of movedRows) {
+        const idNum = Number(row.roadmap_item_id);
+        const del = dbRun(store.handle, "DELETE FROM roadmap_item_task WHERE item_id = ? AND relation = 'moved-from' AND task_id IN (SELECT value FROM json_each(?))", idNum, JSON.stringify(familyTaskIds));
+        if (Number(del.changes) > 0) {
+          const itemRow = store.handle.prepare("SELECT board_id, repo FROM roadmap_item WHERE id = ?").get(idNum) as { board_id: string; repo: string | null } | undefined;
+          if (itemRow !== undefined) {
+            dbRun(store.handle, "UPDATE roadmap_item SET version = version + 1, updated_at = ? WHERE id = ?", at, idNum);
+            dbRun(store.handle, `INSERT INTO roadmap_event (board_id, item_id, repo, kind, actor_person, actor_agent, detail_json, created_at)
+              VALUES (?, ?, ?, 'linked', ?, NULL, ?, ?)`, itemRow.board_id, idNum, itemRow.repo, by, JSON.stringify({ action: "unmoved", taskId }), at);
+          }
+        }
+      }
+      store.recordAction({ at, actor: `operator:${by}`, repo, taskId, runId: null, action: "task restored",
+        outcome: "from-roadmap", source: "work", detail: `from ${fromRoadmapItemId}${refs.length > 1 ? ` (${refs.length} versions)` : ""}` });
+    } else {
+      store.recordAction({ at, actor: `operator:${by}`, repo, taskId, runId: null, action: "task restored",
+        outcome: "recorded", source: "work", detail: refs.length > 1 ? `${refs.length} versions` : null });
+    }
+    return { ok: true as const, refs, ...(fromRoadmapItemId === undefined ? {} : { fromRoadmapItemId }) };
+  });
+}
+
+/** Explicitly unmoves a task that was moved to Roadmap, restoring it to Work while keeping the Roadmap item intact. */
+export function unmoveTaskFromRoadmap(store: Store, taskId: string, by: string, now: Date, guard?: (refs: readonly number[]) => string | null): { ok: true; refs: number[]; fromRoadmapItemId: string } | { ok: false; reason: ArchiveRefusal; message: string } {
+  return store.transact(() => {
+    const family = taskFamilyRefs(store, taskId);
+    if (family.length === 0) return { ok: false as const, reason: "unknown-task" as const, message: `No task ${taskId}.` };
+    const refs = family.map(one => one.id);
+    const moved = store.handle.prepare("SELECT roadmap_item_id FROM task_archive WHERE task_ref IN (SELECT value FROM json_each(?)) AND roadmap_item_id IS NOT NULL LIMIT 1").get(JSON.stringify(refs)) as { roadmap_item_id?: number } | undefined;
+    if (moved?.roadmap_item_id == null) return { ok: false as const, reason: "not-moved" as const, message: `${taskId} isn't moved to Roadmap.` };
+    const done = restoreTaskFamily(store, taskId, by, now, guard);
+    if (!done.ok) return done;
+    return { ok: true as const, refs: done.refs, fromRoadmapItemId: done.fromRoadmapItemId ?? `rm-${moved.roadmap_item_id}` };
   });
 }
 
