@@ -1957,7 +1957,7 @@ describe("service-stop hand-back and person stop fence across builder, planner, 
     store.stampTerminalClass(runId, "api-key", "usage-exhausted");
 
     const disposed = finalize(store, "lease-api-quota", {
-      kind: "failure", runId, taskId: "t-api-quota", failureClass: "agent-error", worktree: "/pool/t-api-quota", now: later(1_000),
+      kind: "failure", runId, taskId: "t-api-quota", failureClass: "agent-error", message: "usage exhausted", worktree: "/pool/t-api-quota", now: later(1_000),
     });
     expect(disposed).toEqual({ ok: true, disposition: "out-of-quota", provider: "claude" });
     // Because no API-key reset is known (subscription window does not apply), sealFailure MUST place the 30-min quota hold.

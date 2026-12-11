@@ -350,7 +350,7 @@ describe("toolroll up — saved and hot projects", () => {
       const gitRunner: CommandRunner = async (file, args, options) => {
         if (options?.cwd === cwdPath) {
           await cwdHeld;
-          return { code: 128, stdout: "", stderr: "fatal: not a git repository\n" };
+          return { code: 128, stdout: "", stderr: "fatal: not a git repository\n", timedOut: false, notFound: false };
         }
         return execRun(file, [...args], { ...(options?.cwd === undefined ? {} : { cwd: options.cwd }), timeoutMs: 10_000 });
       };
