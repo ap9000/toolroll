@@ -14,6 +14,8 @@ import {
   engineSourceFingerprint,
   FULL_BUILD_TIMEOUT_MS,
   hostEngineIsFresh,
+  killBuildProcessTree,
+  resolveBuildSpawn,
   resolveEnsureBuildTimeoutMs,
   runBoundedBuild,
   tryReuseLocalEngine,
@@ -63,27 +65,134 @@ describe("test/ensure-build.ts timeout and bounded build execution", () => {
     expect(() => resolveEnsureBuildTimeoutMs(false, { TOOLROLL_ENSURE_BUILD_TIMEOUT_MS: "abc" })).toThrow(/positive/);
   });
 
-  test("kills a hanging build's process group when the timeout fires and reports a clear error", async () => {
+  test("launches npm.cmd through the shell on Windows and uses direct detached npm on POSIX", () => {
+    expect(resolveBuildSpawn({}, "win32")).toEqual({
+      command: "npm.cmd run build",
+      args: [],
+      shell: true,
+      detached: false,
+      display: "npm.cmd run build",
+    });
+    expect(resolveBuildSpawn({ command: "C:\\Program Files\\tool.cmd", args: ["--flag", "a b"] }, "win32")).toEqual({
+      command: "\"C:\\Program Files\\tool.cmd\" --flag \"a b\"",
+      args: [],
+      shell: true,
+      detached: false,
+      display: "C:\\Program Files\\tool.cmd --flag a b",
+    });
+    expect(resolveBuildSpawn({ command: "node.exe", args: ["build.mjs"] }, "win32")).toEqual({
+      command: "node.exe",
+      args: ["build.mjs"],
+      shell: false,
+      detached: false,
+      display: "node.exe build.mjs",
+    });
+    expect(resolveBuildSpawn({}, "darwin")).toEqual({
+      command: "npm",
+      args: ["run", "build"],
+      shell: false,
+      detached: true,
+      display: "npm run build",
+    });
+    expect(resolveBuildSpawn({}, "linux")).toEqual({
+      command: "npm",
+      args: ["run", "build"],
+      shell: false,
+      detached: true,
+      display: "npm run build",
+    });
+  });
+
+  test("kills whole tree via taskkill /PID /T /F on Windows and keeps POSIX process-group kill unchanged", () => {
+    const taskkillCalls: (readonly string[])[] = [];
+    const killCalls: Array<[number, NodeJS.Signals]> = [];
+
+    // Windows: exact PID tree kill succeeds without fallback.
+    killBuildProcessTree(4242, "SIGTERM", {
+      platform: "win32",
+      runTaskkill: args => { taskkillCalls.push(args); return { status: 0 }; },
+      kill: (pid, sig) => { killCalls.push([pid, sig]); },
+    });
+    expect(taskkillCalls).toEqual([["/PID", "4242", "/T", "/F"]]);
+    expect(killCalls).toEqual([]);
+
+    // Windows: falls back to direct PID kill if taskkill fails.
+    killBuildProcessTree(4243, "SIGKILL", {
+      platform: "win32",
+      runTaskkill: args => { taskkillCalls.push(args); return { status: 1, error: new Error("ENOENT") }; },
+      kill: (pid, sig) => { killCalls.push([pid, sig]); },
+    });
+    expect(taskkillCalls).toEqual([["/PID", "4242", "/T", "/F"], ["/PID", "4243", "/T", "/F"]]);
+    expect(killCalls).toEqual([[4243, "SIGKILL"]]);
+
+    // POSIX: signals negative process-group PID; never calls taskkill.
+    taskkillCalls.length = 0;
+    killCalls.length = 0;
+    killBuildProcessTree(9001, "SIGTERM", {
+      platform: "darwin",
+      runTaskkill: args => { taskkillCalls.push(args); return { status: 0 }; },
+      kill: (pid, sig) => { killCalls.push([pid, sig]); },
+    });
+    expect(taskkillCalls).toEqual([]);
+    expect(killCalls).toEqual([[-9001, "SIGTERM"]]);
+
+    // POSIX: EPERM falls back to direct PID, ESRCH does not.
+    killCalls.length = 0;
+    killBuildProcessTree(9002, "SIGKILL", {
+      platform: "linux",
+      kill: (pid, sig) => {
+        killCalls.push([pid, sig]);
+        if (pid < 0) throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+      },
+    });
+    expect(killCalls).toEqual([[-9002, "SIGKILL"], [9002, "SIGKILL"]]);
+
+    killCalls.length = 0;
+    killBuildProcessTree(9003, "SIGTERM", {
+      platform: "linux",
+      kill: (pid, sig) => {
+        killCalls.push([pid, sig]);
+        if (pid < 0) throw Object.assign(new Error("ESRCH"), { code: "ESRCH" });
+      },
+    });
+    expect(killCalls).toEqual([[-9003, "SIGTERM"]]);
+
+    // Invalid PIDs are ignored on all platforms.
+    taskkillCalls.length = 0;
+    killCalls.length = 0;
+    for (const bad of [undefined, 0, -5, Number.NaN, 1.5]) {
+      killBuildProcessTree(bad, "SIGKILL", {
+        platform: "win32",
+        runTaskkill: args => { taskkillCalls.push(args); return { status: 0 }; },
+        kill: (pid, sig) => { killCalls.push([pid, sig]); },
+      });
+    }
+    expect(taskkillCalls).toEqual([]);
+    expect(killCalls).toEqual([]);
+  });
+
+  test("kills a hanging build's process tree when the timeout fires and reports a clear error", async () => {
     const dir = scratch();
     const pidFile = join(dir, "pids.txt");
-    const script = join(dir, "hang-build.sh");
+    const script = join(dir, "hang-build.mjs");
     writeFileSync(
       script,
-      `#!/bin/sh
-sleep 60 &
-CHILD_PID=$!
-printf '%s %s\\n' "$$" "$CHILD_PID" > "${pidFile}"
-wait "$CHILD_PID"
+      `import { spawn } from "node:child_process";
+import { renameSync, writeFileSync } from "node:fs";
+const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 60_000)"], { stdio: "ignore" });
+const tmp = process.argv[2] + ".tmp";
+writeFileSync(tmp, process.pid + " " + child.pid + "\\n");
+renameSync(tmp, process.argv[2]);
+setInterval(() => {}, 60_000);
 `,
     );
-    chmodSync(script, 0o755);
 
     const logs: string[] = [];
     let thrown: unknown = null;
     try {
       await runBoundedBuild({
-        command: script,
-        args: [],
+        command: process.execPath,
+        args: [script, pidFile],
         cwd: dir,
         timeoutMs: 400,
         heartbeatMs: 150,

@@ -332,17 +332,76 @@ export function tryReuseLocalEngine(packageRoot: string, options: LocalEngineReu
   return { reused: false };
 }
 
-function killProcessGroup(pid: number | undefined, signal: NodeJS.Signals): void {
-  if (pid === undefined || pid <= 0) return;
-  if (process.platform !== "win32") {
-    try {
-      process.kill(-pid, signal);
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
-    }
+type ResolvedBuildSpawn = {
+  command: string;
+  args: string[];
+  shell: boolean;
+  detached: boolean;
+  display: string;
+};
+
+/** Resolve build spawn arguments for the host platform. On Windows, `.cmd`/`.bat` launchers (`npm.cmd`)
+ * must run through the shell; joining the command line avoids Node 24+ DEP0190 warnings. */
+export function resolveBuildSpawn(
+  options: { command?: string; args?: readonly string[] },
+  platform: NodeJS.Platform = process.platform,
+): ResolvedBuildSpawn {
+  const rawCommand = options.command ?? (platform === "win32" ? "npm.cmd" : "npm");
+  const rawArgs = [...(options.args ?? ["run", "build"])];
+  const display = [rawCommand, ...rawArgs].join(" ");
+  if (platform === "win32" && (options.command === undefined || /\.(?:cmd|bat)$/i.test(rawCommand) || rawCommand.toLowerCase() === "npm")) {
+    const quote = (part: string): string => (/\s/.test(part) ? `"${part}"` : part);
+    const line = [quote(rawCommand), ...rawArgs.map(quote)].join(" ");
+    return { command: line, args: [], shell: true, detached: false, display };
   }
-  try { process.kill(pid, signal); } catch { /* already gone */ }
+  return {
+    command: rawCommand,
+    args: rawArgs,
+    shell: false,
+    detached: platform !== "win32",
+    display,
+  };
+}
+
+type KillBuildDeps = {
+  platform?: NodeJS.Platform;
+  kill?: (pid: number, signal: NodeJS.Signals) => void;
+  runTaskkill?: (args: readonly string[]) => { status: number | null; error?: Error };
+};
+
+/**
+ * Terminate a build process and its descendants by exact PID.
+ * - POSIX: signal the detached process group (`-pid`), falling back to `pid`.
+ * - Windows: run `taskkill /PID <pid> /T /F` to kill the whole tree, falling back to `process.kill(pid, signal)` if `taskkill` fails.
+ */
+export function killBuildProcessTree(
+  pid: number | undefined,
+  signal: NodeJS.Signals,
+  deps: KillBuildDeps = {},
+): void {
+  if (pid === undefined || !Number.isInteger(pid) || pid <= 0) return;
+  const platform = deps.platform ?? process.platform;
+  const kill = deps.kill ?? ((target: number, sig: NodeJS.Signals) => { process.kill(target, sig); });
+  if (platform === "win32") {
+    const runTaskkill = deps.runTaskkill ?? ((args: readonly string[]) => spawnSync("taskkill", [...args], {
+      stdio: "ignore",
+      windowsHide: true,
+      timeout: 10_000,
+    }));
+    try {
+      const ran = runTaskkill(["/PID", String(pid), "/T", "/F"]);
+      if (ran.error === undefined && ran.status === 0) return;
+    } catch { /* fall back to direct PID kill below */ }
+    try { kill(pid, signal); } catch { /* already gone */ }
+    return;
+  }
+  try {
+    kill(-pid, signal);
+    return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+  }
+  try { kill(pid, signal); } catch { /* already gone */ }
 }
 
 export type BoundedBuildOptions = {
@@ -357,20 +416,20 @@ export type BoundedBuildOptions = {
   log?: (line: string) => void;
 };
 
-/** Run the build command in its own process group with a wall-clock timeout and periodic progress heartbeats. */
+/** Run the build command in its own process group (POSIX) or shell tree (Windows) with a wall-clock timeout and periodic progress heartbeats. */
 export async function runBoundedBuild(options: BoundedBuildOptions): Promise<void> {
-  const command = options.command ?? (process.platform === "win32" ? "npm.cmd" : "npm");
-  const args = options.args ?? ["run", "build"];
+  const spec = resolveBuildSpawn(options);
   const heartbeatMs = options.heartbeatMs ?? HEARTBEAT_INTERVAL_MS;
   const killGraceMs = options.killGraceMs ?? KILL_GRACE_MS;
   const log = options.log ?? (line => { process.stderr.write(`${line}\n`); });
   const startedAt = Date.now();
 
   await new Promise<void>((done, fail) => {
-    const child = spawn(command, [...args], {
+    const child = spawn(spec.command, spec.args, {
       cwd: options.cwd,
       env: options.env ?? process.env,
-      detached: process.platform !== "win32",
+      detached: spec.detached,
+      shell: spec.shell,
       stdio: "inherit",
     });
     const pid = child.pid;
@@ -394,8 +453,8 @@ export async function runBoundedBuild(options: BoundedBuildOptions): Promise<voi
 
     const timeoutTimer = setTimeout(() => {
       timedOut = true;
-      killProcessGroup(pid, "SIGTERM");
-      graceTimer = setTimeout(() => { killProcessGroup(pid, "SIGKILL"); }, killGraceMs);
+      killBuildProcessTree(pid, "SIGTERM");
+      graceTimer = setTimeout(() => { killBuildProcessTree(pid, "SIGKILL"); }, killGraceMs);
       graceTimer.unref();
     }, options.timeoutMs);
     timeoutTimer.unref();
@@ -404,8 +463,8 @@ export async function runBoundedBuild(options: BoundedBuildOptions): Promise<voi
       if (settled) return;
       settled = true;
       cleanup();
-      killProcessGroup(pid, "SIGKILL");
-      fail(new Error(`test/ensure-build.ts: failed to start ${command} ${args.join(" ")}: ${error.message}`));
+      killBuildProcessTree(pid, "SIGKILL");
+      fail(new Error(`test/ensure-build.ts: failed to start ${spec.display}: ${error.message}`));
     });
 
     child.once("close", (code, signal) => {
@@ -414,7 +473,7 @@ export async function runBoundedBuild(options: BoundedBuildOptions): Promise<voi
       cleanup();
       const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
       if (timedOut) {
-        killProcessGroup(pid, "SIGKILL");
+        if (process.platform !== "win32") killBuildProcessTree(pid, "SIGKILL");
         fail(new Error(
           `test/ensure-build.ts: build timed out after ${formatDurationMs(options.timeoutMs)} while building ${options.label}. `
           + "Run `npm run build` directly to inspect progress, or raise TOOLROLL_ENSURE_BUILD_TIMEOUT_MS.",
