@@ -211,7 +211,7 @@ export function createCompanionUpdate(deps: CompanionUpdateDeps): CompanionUpdat
         detail: passkeyProofDetail({
           at: now,
           generation: verified.accountGeneration,
-          digest: `${derived.binding.from}->${derived.binding.to}@${derived.binding.attemptId ?? "fresh"}`,
+          digest: `${derived.binding.from}->${derived.binding.to}@${derived.binding.attemptId ?? "new"}`,
           verb: "update",
           credentialId: verified.credentialId,
           pairedDeviceId: verified.deviceId,

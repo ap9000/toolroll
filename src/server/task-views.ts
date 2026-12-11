@@ -372,6 +372,12 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     const recordedAssignment = family?.current.id !== taskId ? null : assignmentOf(runtime.store, taskId, now, runtime.workAccess(), runtime.evidenceRoot);
     const assignment = freshAssignment(recordedAssignment, completion?.receipt ?? null);
     const progressRun = runs.find(one => runIsLive(one))?.id ?? completion?.runId ?? null;
+    // The decision card is about a waiting approval: an approved task (a build, its result) never pays for it.
+    const approvalDecisionRead = scope === null || approvalOf(scope).approved
+      ? { decision: null, next: null }
+      : approvalDecisionWithNext(runtime.store, taskId, scope, now, {
+          evidenceRoot: runtime.evidenceRoot, access: runtime.workAccess(), viewer: who.name, canSee: repo => runtime.visible(repo),
+        });
     return {
         guide: guided(family?.root.id ?? taskId, now),
         assignment,
@@ -516,13 +522,8 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
         scope,
         approvalDigest,
         approvalSummary,
-        // The decision card is about a waiting approval: an approved task (a build, its result) never pays for it.
-        ...(scope === null || approvalOf(scope).approved ? { approvalDecision: null, approvalNext: null } : (() => {
-          const read = approvalDecisionWithNext(runtime.store, taskId, scope, now, {
-            evidenceRoot: runtime.evidenceRoot, access: runtime.workAccess(), viewer: who.name, canSee: repo => runtime.visible(repo),
-          });
-          return { approvalDecision: read.decision, approvalNext: read.next };
-        })()),
+        approvalDecision: approvalDecisionRead.decision,
+        approvalNext: approvalDecisionRead.next,
         // The phase route (v47): one projection for the card, the ceremony,
         // and the focused chat, with the readiness this task's runners report.
         route: routeView,
