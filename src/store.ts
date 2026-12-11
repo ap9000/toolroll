@@ -2842,7 +2842,11 @@ export class Store {
         if (seenHold !== undefined && !this.exists("SELECT 1 AS hit FROM hold WHERE id = ? AND task_ref = ? AND owner_kind = 'operator'", seenHold, taskRef)) return false;
         // The operator's own hold, the storage check's (dispose.ts holdForStorage) and a launch that kept failing
         // (launch-failures.ts): a person's "Try again". The launch's row goes in force or not, so its streak starts over.
-        const { changes } = this.runSql("DELETE FROM hold WHERE task_ref = ? AND (owner_kind = 'operator' OR (owner_kind = 'backoff' AND (owner_id = 'storage:' || task_ref OR owner_id = 'launch:' || task_ref)))", taskRef);
+        let { changes } = this.runSql("DELETE FROM hold WHERE task_ref = ? AND (owner_kind = 'operator' OR (owner_kind = 'backoff' AND (owner_id = 'storage:' || task_ref OR owner_id = 'launch:' || task_ref)))", taskRef);
+        // A follow-up's wait for its parent to land (follow-up-parent.ts, never placed again) goes only when it is all
+        // that holds the task: a person's "Start now" (task-view-data.ts shows it only then). Releasing their own pause
+        // or a shown hold (seenHold) keeps the wait, so the follow-up never starts before its parent lands.
+        if (Number(changes) === 0 && seenHold === undefined) ({ changes } = this.runSql("DELETE FROM hold WHERE task_ref = ? AND owner_kind = 'backoff' AND owner_id = 'parent:' || task_ref", taskRef));
         if (Number(changes) === 0) return false;
         this.bumpWake();
         // The release fact (Telegram task updates) says what is true NOW:
@@ -7338,8 +7342,13 @@ export class Store {
   /**
    * Close a task's open and expired questions without answering them (v119): typed with why, no choice, their
    * holds lifted and their pages resolved, so they leave every decision queue. Answered questions are never touched.
-   * `belowGeneration` limits it to questions asked in earlier planning generations. Caller holds the transaction.
+   * Its own transaction (closeQuestionsLocked is the in-transaction form).
    */
+  closeOpenQuestions(taskRef: number, reason: DecisionClosure, now: Date): number[] {
+    return this.transact(() => { const ids = this.closeQuestionsLocked(taskRef, reason, now); if (ids.length > 0) this.bumpWake(); return ids; });
+  }
+
+  /** closeOpenQuestions inside the caller's transaction, optionally only for earlier planning generations. */
   private closeQuestionsLocked(taskRef: number, reason: DecisionClosure, now: Date, belowGeneration?: number): number[] {
     const ids = this.mapAll(`SELECT decision.id FROM decision JOIN run ON run.id = decision.run WHERE run.task_ref = ? AND decision.state IN ('open','expired') AND (? IS NULL OR run.planning_generation < ?) ORDER BY decision.id`, row => Number(row["id"]), taskRef, belowGeneration ?? null, belowGeneration ?? null);
     const close = this.db.prepare("UPDATE decision SET state = 'answered', answered_at = ?, answered_by = 'toolroll', superseded_reason = ? WHERE id = ? AND state IN ('open','expired')");

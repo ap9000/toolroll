@@ -34,6 +34,7 @@ import { runOperate } from "./operate.js";
 import { presetTerms, modeTermsJson, modeDigestOf, modeWords } from "./modes.js";
 import { createDecisionServer } from "./serve.js";
 import { recordRunCheckLevel } from "./check-levels.js";
+import { fileAddTestsTask } from "./result-follow-ups.js";
 import type { Runner } from "./builder.js";
 import { fakePid } from "../test/fake-pid.js";
 
@@ -645,6 +646,43 @@ describe("MEDIUM and LOW never block (c3)", () => {
     const [followUp] = followUpTasks();
     expect(fileReviewFollowUp(store, { run: second, taskId: revision, repo: REPO, findings: [race, low] }, now())).toBe(followUp);
     expect(followUpTasks()).toEqual([followUp]);
+  });
+
+  test("a review follow-up never spawns a follow-up of itself: after its send-backs its findings fold into the chain's original parent", async () => {
+    const { revision } = await revisionOfSendBack();
+    await pass(reviewer([race]));
+    const [followUp] = followUpTasks();
+    expect(approve(store, followUp!, "alex", now(), store.getScope(followUp!)!.digest, token).ok).toBe(true);
+    const built = finishedBuild(followUp!);
+    maybeRequestAutoReview(store, REPO, built, true, false, now(), root);
+    await pass(reviewer([{ severity: "HIGH", file: "src/payouts.ts", line: 3, scenario: "The race fix drops the second payout silently." }]));
+    const sentBack = buildReviewOf(store, built)!.sentBackAs!;
+    const rebuilt = finishedBuild(sentBack);
+    maybeRequestAutoReview(store, REPO, rebuilt, true, false, now(), root);
+    expect(await pass(reviewer([low]))).toEqual([{ run: rebuilt, outcome: "reviewed", detail: "1 finding, 0 high" }]);
+    expect(followUpTasks()).toEqual([followUp]);
+    expect(buildReviewOf(store, rebuilt)).toMatchObject({ followUps: [low], followUpTask: null, followUpFolded: true });
+    expect(store.handle.prepare("SELECT outcome FROM action_ledger WHERE run_id = ? AND action = 'review-follow-up-folded'").all(rebuilt).map(row => row["outcome"])).toEqual([revision]);
+  });
+
+  test("an Add tests follow-up never spawns a follow-up of itself either: its revision's findings fold into the result it tests", async () => {
+    signHandsOff();
+    fileTask("work");
+    const first = finishedBuild("work");
+    const tests = fileAddTestsTask(store, root, { runId: first, actor: "alex", filedVia: "cli" }, now());
+    if (!tests.ok) throw new Error(tests.message);
+    expect(approve(store, tests.id, "alex", now(), store.getScope(tests.id)!.digest, token).ok).toBe(true);
+    const built = finishedBuild(tests.id);
+    maybeRequestAutoReview(store, REPO, built, true, false, now(), root);
+    await pass(reviewer([{ severity: "HIGH", file: "src/payouts.ts", line: 3, scenario: "The new test never asserts the rejection." }]));
+    const sentBack = buildReviewOf(store, built)!.sentBackAs!;
+    expect(sentBack).not.toBeNull();
+    const rebuilt = finishedBuild(sentBack);
+    maybeRequestAutoReview(store, REPO, rebuilt, true, false, now(), root);
+    expect(await pass(reviewer([race]))).toEqual([{ run: rebuilt, outcome: "reviewed", detail: "1 finding, 0 high" }]);
+    expect(followUpTasks()).toEqual([]);
+    expect(buildReviewOf(store, rebuilt)).toMatchObject({ followUps: [race], followUpTask: null, followUpFolded: true });
+    expect(store.handle.prepare("SELECT outcome FROM action_ledger WHERE run_id = ? AND action = 'review-follow-up-folded'").all(rebuilt).map(row => row["outcome"])).toEqual(["work"]);
   });
 
   test("a refused filing never fails the review: it settles reviewed with its findings shown", async () => {

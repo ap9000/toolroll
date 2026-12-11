@@ -8,6 +8,7 @@
  */
 
 import { STORAGE_HOLD_PREFIX } from "./needs-you.js";
+import { PARENT_WAIT_OWNER, parentOfWaitReason, parentWaitWords } from "./follow-up-parent.js";
 import { LAUNCH_HOLD_PREFIX, launchHoldSentence } from "./launch-failures.js";
 import { authorityStandsSql } from "./approval-authority.js";
 import { leadPlanSealStillStands } from "./lead-plan-approval.js";
@@ -444,6 +445,12 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
       const said = launchHoldSentence(local.message.slice("held: ".length));
       if (local.until === null) return answer("launch-blocked", "waiting", "Can't start", said, { action: "unhold" });
       return answer("retry-scheduled", "retrying", "Retry scheduled", `${said.replace(/ Try again[^.]*\.$/, "")} It tries again ${retryWhenWords(local.until, now)}.`, { nextAt: local.until });
+    }
+    // A follow-up waiting for its parent's work to land on main (follow-up-parent.ts): no question, it starts on its own.
+    const parent = local.ownerKind === "backoff" && (local.ownerId ?? "").startsWith(PARENT_WAIT_OWNER) ? parentOfWaitReason(local.message.replace(/^held: /, "")) : null;
+    if (parent !== null) {
+      const hidden = readableRepos !== null && !readableRepos.includes(store.lookupRef(parent)?.repo ?? "");
+      return answer("waiting-dependency", "waiting", "Waiting for another task", parentWaitWords(hidden ? "a task in another project" : parent), { blockerTaskId: hidden ? null : parent });
     }
     // A planner's own backoff (claim.ts sealPlanFailure, owner plan:<ref>): the plan is tried again, never a build.
     if (local.ownerKind === "backoff" && (local.ownerId ?? "").startsWith("plan:")) {

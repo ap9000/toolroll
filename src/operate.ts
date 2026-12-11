@@ -48,6 +48,7 @@ import { idleStorageSweep, sweepSchedule, sweepScheduleWords } from "./storage-s
 import { lastSweep, saveSweep, sweepDetails, sweepWords as storageSweepWords, type SweepPart, type SweepRecord } from "./storage-sweep.js";
 import { removeShared, sharedDepsRoot, sharedUse, unusedShared, type SharedUse } from "./shared-deps.js";
 import { cleanLandedBacklog, deleteBranchHere, gitOf, landedBacklog, reconcileLanded, setBranchDeleter, BACKLOG_DAYS, type LandedPlan, type LandedStep } from "./landed-cleanup.js";
+import { reconcileFollowUpParents } from "./follow-up-parent.js";
 import { accessOf, applyTidy, approverStandsNow, withinLens, familyRepoOf, releaseFactsFor, runTidy, tidyDays, tidyDigest, tidyGroups, tidyPreview, TIDY_DEFAULT_DAYS, TIDY_PASS_LIMIT, type TidyItem } from "./tidy.js";
 import { personProof } from "./person-proof.js";
 import { NO_RECORDED_REMOTE, RemoteMains, sweepRemoteMainLeftovers } from "./remote-main.js";
@@ -19868,6 +19869,11 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
   const remotes = new RemoteMains(store, context.gitRunner, context.evidenceRoot);
   try { await ready(); landed = await step("reconcile:landed work", () => reconcileLanded(store, worktrees, gitOf(context.gitRunner), remotes, repo, context.evidenceRoot, clock)); } catch { /* the next pass tries again */ } finally { await remotes.close(); }
   const landedGone = landed.steps.filter(one => one.outcome === "removed");
+
+  // Follow-ups waiting for their parent's work to land (follow-up-parent.ts): released once it landed, closed when the
+  // parent was put away or cancelled with nothing replacing it, moved to the replacement otherwise. No question asked.
+  await ready();
+  try { step("reconcile:follow-up parents", () => reconcileFollowUpParents(store, repo, clock())); } catch { /* the next pass tries again */ }
 
   // Tidy (task-tidy.md): old routine runs a newer run replaces, release tasks already published or replaced, and CI
   // notices main has fixed are put away, at most a bounded number a pass, each with its reason in the ledger.

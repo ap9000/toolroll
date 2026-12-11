@@ -12,6 +12,7 @@ import { approvalSummaryOf, REPAIR_BRIEF, type ApprovalDecision, type ApprovalSu
 import { assignmentCardOf, assignmentStatusOf, type AssignmentCard, type AssignmentCardOptions } from "../assignment-presentation.js";
 import type { AssignmentSnapshot } from "../assignment.js";
 import { holdOwnerWords } from "../board.js";
+import { PARENT_WAIT_OWNER, parentOfWaitReason, parentWaitWords } from "../follow-up-parent.js";
 import type {
   BrowserAgentControls,
   BrowserDecisionCard,
@@ -1197,6 +1198,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
       items: data.holds.map(hold => ({
         text: hold.ownerKind === "backoff" && hold.reason.startsWith(STORAGE_HOLD_PREFIX)
           ? `waiting for macOS permission — ${hold.reason.slice(STORAGE_HOLD_PREFIX.length)}`
+          : hold.ownerKind === "backoff" && parentOfWaitReason(hold.reason) !== null ? parentWaitWords(parentOfWaitReason(hold.reason)!)
           : `${holdOwnerWords(hold.ownerKind)} — ${hold.reason}`,
         until: hold.until,
       })),
@@ -1721,7 +1723,9 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
         showHold: !stopControlsActive && !canPlan && canHold && data.csrf !== "",
         unholdLabel: data.csrf === "" ? null
           : data.holds.some(h => h.ownerKind === "operator") ? "Remove hold"
-          : data.holds.some(h => h.ownerKind === "backoff" && (h.ownerId === `storage:${h.taskRef}` || (h.ownerId === `launch:${h.taskRef}` && h.until === null))) ? "Try again" : null,
+          : data.holds.some(h => h.ownerKind === "backoff" && (h.ownerId === `storage:${h.taskRef}` || (h.ownerId === `launch:${h.taskRef}` && h.until === null))) ? "Try again"
+          // A follow-up waiting for its parent to land (follow-up-parent.ts): a person may start it now.
+          : data.holds.some(h => h.ownerKind === "backoff" && h.ownerId === `${PARENT_WAIT_OWNER}${h.taskRef}`) ? "Start now" : null,
         claimedNote: data.claimed && !stopControlsActive ? { stalled } : null,
       },
     },

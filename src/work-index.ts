@@ -34,6 +34,7 @@ import { isCheckLevel, repoClause, requiredCheckCommandFor, RUN_LEVEL_ACTION, TA
 import { MARKER } from './worktree.js';
 import { CHECKS_FINISHED, CHECKS_REQUESTED, CHECKS_STARTED, FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, withFollowUps } from './result-follow-ups.js';
 import { AUTO_FINISH_ACTOR, LANDED_ACTOR, landedReasonOf } from './result-completion.js';
+import { PARENT_WAIT_OWNER, parentOfWaitReason, parentWaitWords } from './follow-up-parent.js';
 import { ASKS, CODE_READING, STORAGE_HOLD_PREFIX, NEED_ASK, NEEDS, askChipOf, failedAttemptSentence, isWaitCode, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type Ask, type AskChip, type NeedContext, type NeedKey, type WaitKey } from './needs-you.js';
 import { launchHoldSentence } from './launch-failures.js';
 import { agentlessCommand, NO_AGENT_TITLE, noAgentWords, retryWhenWords, signInAgainWords } from './dispatch.js';
@@ -409,6 +410,8 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
     WHEN hold_kind='backoff' AND substr(hold_owner,1,7)='launch:' AND hold_until IS NULL THEN 'launch-blocked'
     -- A planner's own backoff (claim.ts sealPlanFailure: owner plan:<ref>) tries the plan again, never a build.
     WHEN hold_kind='backoff' AND substr(hold_owner,1,5)='plan:' THEN 'plan-retry'
+    -- A follow-up waiting for its parent's work to land on main (follow-up-parent.ts, owner parent:<ref>): never a retry.
+    WHEN hold_kind='backoff' AND substr(hold_owner,1,${PARENT_WAIT_OWNER.length})='${PARENT_WAIT_OWNER}' THEN 'waiting-dependency'
     WHEN hold_kind='backoff' THEN 'retry-scheduled'
     WHEN hold_kind='decision' THEN 'waiting-decision'
     -- A planning incident (its planning turn's plan or question failed its checks, or planning failed again and again):
@@ -1267,13 +1270,15 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
   if (code === 'plan-stopped') detail = (s(row, 'hold_reason') ?? '').startsWith('malformed-decision') ? "The planner's question didn't pass its checks. Plan again, or edit the task." : "The plan didn't pass its checks. Plan again, or edit the task.";
   if (code === 'planning-stopped') detail = 'Planning stopped after repeated failures. Plan again, or edit the task.';
   if (code === 'waiting-incident') detail = `The last attempts failed the same way (${failedAttemptSentence(s(row, 'attempt_reason')).replace(/[.\s]+$/, '').replace(/^./, first => first.toLowerCase())}). Retry, or change the plan.`;
+  // A follow-up waiting for its parent to land on main (follow-up-parent.ts): the parent it names.
+  const parentWait = code === 'waiting-dependency' && s(row, 'hold_kind') === 'backoff' ? parentOfWaitReason(s(row, 'hold_reason') ?? '') : null;
   /** The build, the task or the time a sentence names. */
   const context: NeedContext = code === 'stopping' ? { build: n(row, 'stop_run') || null }
     : code === 'plan-retry' ? { retry: s(row, 'hold_until') === null ? null : retryWhenWords(s(row, 'hold_until')!, now) }
     : code === 'retry-scheduled' ? { build: n(row, 'attempt_run') || null, attempt: n(row, 'attempt_no') || null, retry: s(row, 'hold_until') === null ? null : retryWhenWords(s(row, 'hold_until')!, now) }
     : code === 'vanished-run' ? { build: n(row, 'unfinished') || null }
     : code === 'earlier-active' ? { task: s(row, 'earlier_id') }
-    : code === 'waiting-dependency' ? { task: s(row, 'dependency_id'), ...(n(row, 'dependency_until_landed') === 1 ? { untilLanded: true } : {}) }
+    : code === 'waiting-dependency' ? { task: parentWait ?? s(row, 'dependency_id'), ...(parentWait === null && n(row, 'dependency_until_landed') === 1 ? { untilLanded: true } : {}) }
     : code === 'reviewing' ? { reviewer: reviewer?.(row) ?? null } : {};
   if (code === 'signed-out' && n(row, 'no_agent') > 0 && s(row, 'signed_out') === null) {
     label = NO_AGENT_TITLE;
@@ -1352,6 +1357,7 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
   // A cancelled task says so in its own word, never the stage's "Stopped" (a replaced one keeps "Replaced by …").
   label = code === 'agent-not-installed' ? label : code === 'cancelled' && shared.headline === 'Stopped' && !shared.sentence.startsWith('Replaced by ') ? 'Cancelled' : shared.headline;
   detail = code === 'agent-not-installed' ? notInstalledWords(s(row, 'missing_agent') ?? '')?.sentence ?? shared.sentence : shared.sentence;
+  if (parentWait !== null) detail = parentWaitWords(parentWait);
   // A person paused retries; use the workbench's words in CLI and engine rows too.
   if (code === 'held' && s(row, 'hold_reason') === 'stopped retrying from the terminal') {
     label = 'On hold';
