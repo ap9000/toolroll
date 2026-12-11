@@ -185,6 +185,19 @@ describe("ACP and Antigravity model catalog options", () => {
       expect(reconcileStaleChatPricePin(s3, T0)).toBe(false);
       expect(s3.actionLedger({ repos: null, instance: true, source: "policy" }).filter(e => e.action === "lead price pin corrected")).toHaveLength(0);
     } finally { s3.close(); }
+
+    // 4. Stale removed fallback (openai/gpt-5.2 $2/$8): uses live price when cached, else clears to NULL (fail closed) once.
+    const s4 = openStore(":memory:");
+    try {
+      s4.setChatConfig({ provider: "openrouter-api", model: "openai/gpt-5.2", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 2, priceOutMicrousd: 8 }, "alex", T0);
+      expect(reconcileStaleChatPricePin(s4, T0)).toBe(true);
+      expect(s4.getChatConfig()).toMatchObject({ provider: "openrouter-api", model: "openai/gpt-5.2", priceInMicrousd: null, priceOutMicrousd: null });
+      expect(reconcileStaleChatPricePin(s4, T0)).toBe(false);
+      // With live OpenRouter price cached, stale $2/$8 updates to ceil($1.75)/$14 = $2/$14.
+      s4.setChatConfig({ provider: "openrouter-api", model: "openai/gpt-5.2", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 2, priceOutMicrousd: 8 }, "alex", T0);
+      recordCatalog(s4, [{ source: "openrouter", id: "openai/gpt-5.2", name: "OpenAI: GPT-5.2", inputUsd: 1.75, outputUsd: 14, context: 400_000, tools: true, releasedAt: T0.toISOString() }], T0);
+      expect(s4.getChatConfig()).toMatchObject({ provider: "openrouter-api", model: "openai/gpt-5.2", priceInMicrousd: 2, priceOutMicrousd: 14 });
+    } finally { s4.close(); }
   });
 });
 

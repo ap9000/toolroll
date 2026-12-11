@@ -348,7 +348,7 @@ describe("money — pinned prices, integer micro-dollars, fail closed", () => {
     expect(leadWorstCaseForPrice(price, 3_000, { steps: 1, maxOutputTokens: 32_000, thinkingCap: 0 })).toBe(1_000 * 2 + 32_000 * 10);
     expect(priceOf("some-unpriced-model")).toBeNull();
     // Models without a confirmed static fallback price stay live-price only (null here).
-    for (const liveOnly of ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1", "claude-fable-5-2"]) {
+    for (const liveOnly of ["openai/gpt-5.2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1", "claude-fable-5-2"]) {
       expect(priceOf(liveOnly)).toBeNull();
     }
     expect(settleForPrice(price, 100, 10)).toBe(200 + 100);
@@ -359,6 +359,9 @@ describe("money — pinned prices, integer micro-dollars, fail closed", () => {
     expect(priceForConfig({ model: "claude-opus-5", priceInMicrousd: 15, priceOutMicrousd: 75 })).toEqual({ inMicrousd: 5, outMicrousd: 25 });
     expect(priceForConfig({ model: "claude-sonnet-5", priceInMicrousd: 3, priceOutMicrousd: 15 })).toEqual({ inMicrousd: 2, outMicrousd: 10 });
     expect(priceForConfig({ model: "anthropic/claude-sonnet-5", priceInMicrousd: 3, priceOutMicrousd: 15 })).toEqual({ inMicrousd: 2, outMicrousd: 10 });
+    // Removed unverified GPT-5.2 fallback ($2/$8): replaced by cached live price when present, else null (fail closed).
+    expect(priceForConfig({ model: "openai/gpt-5.2", priceInMicrousd: 2, priceOutMicrousd: 8 }, { inMicrousd: 2, outMicrousd: 14 })).toEqual({ inMicrousd: 2, outMicrousd: 14 });
+    expect(priceForConfig({ model: "openai/gpt-5.2", priceInMicrousd: 2, priceOutMicrousd: 8 })).toBeNull();
     // Non-stale pins (e.g. from a live catalog) stay intact.
     expect(priceForConfig({ model: "claude-opus-5", priceInMicrousd: 4, priceOutMicrousd: 20 })).toEqual({ inMicrousd: 4, outMicrousd: 20 });
     expect(priceForConfig({ model: "claude-opus-5-5", priceInMicrousd: 4, priceOutMicrousd: 20 })).toEqual({ inMicrousd: 4, outMicrousd: 20 });

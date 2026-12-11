@@ -667,6 +667,20 @@ describe("the lead's turn", () => {
     });
     expect(sonnetOut).toMatchObject({ ok: true, settledMicrousd: 1_000 * 2 + 200 * 8 });
     expect(store.getChatConfig()).toMatchObject({ model: "claude-sonnet-5", priceInMicrousd: 2, priceOutMicrousd: 8 });
+
+    // 3. Removed unverified GPT-5.2 fallback ($2/$8): refuses unpriced without live cache; settles at live $2/$14 when cached.
+    const orCred = credentialKeyOf("openrouter-api", "sk-or-gpt52");
+    const staleGpt: ChatConfig = { ...CONFIG, provider: "openrouter-api", model: "openai/gpt-5.2", priceInMicrousd: 2, priceOutMicrousd: 8 };
+    const uncachedGpt = await turn("summarize", scripted([]).fetcher, { config: staleGpt, key: "sk-or-gpt52", session: session(25_000_000, "alex", orCred) });
+    expect(uncachedGpt).toMatchObject({ ok: false, refused: "unpriced" });
+    store.handle.prepare(
+      `INSERT INTO model_seen (source, id, name, input_usd, output_usd, context, tools, released_at, first_seen_at, last_seen_at)
+       VALUES ('openrouter', 'openai/gpt-5.2', 'OpenAI: GPT-5.2', 1.75, 14, 400000, 1, ?, ?, ?)`,
+    ).run(stamp, stamp, stamp);
+    const liveGpt = await turn("summarize", scripted([
+      json({ choices: [{ finish_reason: "stop", message: { content: "Done." } }], usage: { prompt_tokens: 1_000, completion_tokens: 200 } }),
+    ]).fetcher, { config: staleGpt, key: "sk-or-gpt52", session: session(25_000_000, "alex", orCred) });
+    expect(liveGpt).toMatchObject({ ok: true, settledMicrousd: 1_000 * 2 + 200 * 14 });
   });
 
   test("secret scan inspects decoded multiline thinking text before JSON escaping and refuses dispatch without mutating signed blocks", async () => {
