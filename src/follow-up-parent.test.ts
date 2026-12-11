@@ -534,6 +534,20 @@ describe("every wait is reached, however many older ones still wait", () => {
     landed("one", runs[0]!.run);
     expect([...twoAtATime(), ...twoAtATime()]).toEqual([{ followUp: follows[0], parent: "one", change: "lifted" }]);
   });
+
+  test("released follow-ups are all revisited in turn: a superseded parent behind earlier released ones is still reached", () => {
+    const runs = ["p1", "p2", "p3"].map(id => ({ id, run: finishedBuild(seed(id)) }));
+    const follows = runs.map(one => reviewFollowUp(one.id, one.run));
+    for (const one of runs) landed(one.id, one.run);
+    expect(pass().map(change => change.change)).toEqual(["lifted", "lifted", "lifted"]);
+    // The newest follow-up's parent is replaced by work that hasn't landed: its wait must come back.
+    seed("p3-redo");
+    expect(store.setTaskState("p3", "cancelled", T0, {}, "Redone", "p3-redo").ok).toBe(true);
+    const oneAtATime = () => reconcileFollowUpParents(store, REPO, T0, { limit: 1 });
+    const seen = [oneAtATime(), oneAtATime(), oneAtATime()].flat();
+    expect(seen).toEqual([{ followUp: follows[2], parent: "p3", change: "moved", to: "p3-redo" }]);
+    expect(parentWaitOf(store, refOf(follows[2]!))).toBe("p3-redo");
+  });
 });
 
 describe("a parent put away closes its unstarted follow-ups, waiting or not", () => {
