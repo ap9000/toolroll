@@ -101,7 +101,8 @@ function baseClause(record: Pick<HandoffSelfCheckRecord, "base" | "main" | "base
     case "merged": return `Toolroll merged current main (${short(record.main)}) into your committed work; it now stands on ${short(record.base)}.`;
     case "current": return `Your committed work already contains current main (${short(record.main)}).`;
     case "conflict": return `Current main (${short(record.main)}) conflicts with your work, so nothing was merged (${record.reason ?? "conflict"}).`;
-    default: return `Your work was not brought up to date with main: ${record.reason ?? "no trusted main"}.`;
+    case "not-refreshed":
+    case "unavailable": return `Your work was not brought up to date with main: ${record.reason ?? "no trusted main"}.`;
   }
 }
 
