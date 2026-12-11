@@ -357,9 +357,14 @@ describe("rm-88: two independent drafters + third synthesizer + disagreement + n
     expect(prompts[2]!.prompt).toContain("Approach B");
 
     // Committee record persisted as SHA-256 verified artifact and readable via planCommitteeRecordOf.
+    // Synthesizer disagreement is merged with mechanical structural checks (Files touched + Implementation approach).
     const saved = planCommitteeRecordOf(store, root, ref.id);
     expect(saved).not.toBeNull();
-    expect(saved!.disagreements).toHaveLength(1);
+    expect(saved!.disagreements.map(d => d.topic)).toEqual([
+      "Session persistence backend",
+      "Files touched",
+      "Implementation approach",
+    ]);
     expect(saved!.disagreements[0]).toMatchObject({
       topic: "Session persistence backend",
       drafterA: expect.stringContaining("SQLite"),
@@ -582,5 +587,213 @@ describe("rm-88: two independent drafters + third synthesizer + disagreement + n
     expect(res4.ok).toBe(false);
     if (!res4.ok) expect(res4.reason).toBe("budget");
     expect(roles4).toEqual(["drafter-a", "drafter-b"]);
+  });
+
+  test("F3: mechanical structural disagreements (including goal and acceptance) always run and merge with synthesizer output", async () => {
+    const setupTask = (id: string, goal: string) => {
+      const filed = fileTaskProposal(store, {
+        id,
+        title: `Task ${id}`,
+        repo: REPO,
+        goal,
+        touches: ["src/auth.ts"],
+        planMode: "committee",
+        filedVia: "cli",
+        acceptance: [{ id: "c1", statement: "Login issues a fresh token", evidence: ["check"], how: null }],
+      }, now());
+      expect(filed.ok).toBe(true);
+      const ref = store.lookupRef(id)!;
+      const auth = store.routeAuthorityFor(ref.id, "planner");
+      const runId = store.startRun({
+        taskRef: ref.id,
+        leaseId: `lease-${id}`,
+        runner: "planner-1",
+        branch: `toolroll-plan/${id}`,
+        worktree: `/pool/${id}`,
+        role: "planner",
+        provider: "claude",
+        model: "claude-opus-5-5",
+        route: {
+          routeDigest: auth !== null && auth.ok ? auth.stamp.routeDigest : "legacy",
+          phase: "plan",
+          provider: "claude",
+          model: "claude-opus-5-5",
+          chosen: "recommended",
+        },
+        now: now(),
+      });
+      return { ref, runId };
+    };
+
+    const t1 = setupTask("f3-disagreements", "Harden auth token rotation");
+    const ref = t1.ref;
+    const runId = t1.runId;
+    const planDocWith = (approach: string, extraProof?: string) =>
+      extraProof ? `${validPlanDoc(approach)}\n${extraProof}` : validPlanDoc(approach);
+
+    // Case 1: Synthesizer reports only 1 disagreement while Drafter A and B also diverge on
+    // goal, acceptance criteria, files touched, outOfScope, and approach. None may be hidden!
+    const res1 = await runCommitteePlan(store, {
+      taskId: "f3-disagreements",
+      repo: REPO,
+      runId,
+      evidenceRoot: root,
+      now: now(),
+      authModeOf: () => "subscription",
+      billingOf: () => "subscription",
+      invoker: async ({ role }) => {
+        if (role === "drafter-a") {
+          return {
+            ok: true,
+            raw: JSON.stringify({
+              version: 1,
+              goal: "Rotate auth tokens on every login",
+              outOfScope: "Do not change OAuth callbacks",
+              touches: ["src/auth.ts"],
+              acceptance: [
+                { id: "c1", statement: "Login issues a fresh token", evidence: ["check"], how: null },
+              ],
+              plan: validPlanDoc("Issue fresh opaque token on login and revoke the prior session row."),
+              amendment: null,
+              waitsOn: [],
+            }),
+          };
+        }
+        if (role === "drafter-b") {
+          return {
+            ok: true,
+            raw: JSON.stringify({
+              version: 1,
+              goal: "Rotate auth tokens on every login and background refresh",
+              outOfScope: "Do not touch browser cookies",
+              touches: ["src/auth.ts", "src/refresh.ts"],
+              acceptance: [
+                { id: "c1", statement: "Login issues a fresh token", evidence: ["check"], how: null },
+                { id: "c2", statement: "Refresh rotates token with grace window", evidence: ["check"], how: null },
+              ],
+              plan: planDocWith("Use sliding JWT refresh tokens with a 30-second grace window.", "- c2: Verify refresh rotation with grace-window test."),
+              amendment: null,
+              waitsOn: [],
+            }),
+          };
+        }
+        return {
+          ok: true,
+          raw: JSON.stringify({
+            version: 1,
+            goal: "Rotate auth tokens on every login",
+            outOfScope: "Do not change OAuth callbacks",
+            touches: ["src/auth.ts", "src/refresh.ts"],
+            acceptance: [
+              { id: "c1", statement: "Login issues a fresh token", evidence: ["check"], how: null },
+              { id: "c2", statement: "Refresh rotates token with grace window", evidence: ["check"], how: null },
+            ],
+            plan: planDocWith("Combine opaque login tokens with bounded refresh rotation.", "- c2: Verify refresh rotation with grace-window test."),
+            amendment: null,
+            waitsOn: [],
+            disagreements: [
+              {
+                topic: "Token format",
+                drafterA: "Opaque session row token",
+                drafterB: "Signed JWT refresh token",
+                resolution: "Kept opaque tokens for instant revocation.",
+              },
+            ],
+          }),
+        };
+      },
+    });
+    expect(res1.ok).toBe(true);
+    if (!res1.ok) return;
+
+    const saved = planCommitteeRecordOf(store, root, ref.id);
+    expect(saved).not.toBeNull();
+    const topics = saved!.disagreements.map(d => d.topic);
+    expect(topics).toContain("Token format");
+    expect(topics).toContain("Goal");
+    expect(topics).toContain("Acceptance criteria");
+    expect(topics).toContain("Files touched");
+    expect(topics).toContain("Out-of-scope boundary");
+    expect(topics).toContain("Implementation approach");
+
+    const goalDiff = saved!.disagreements.find(d => d.topic === "Goal");
+    expect(goalDiff?.drafterA).toContain("every login");
+    expect(goalDiff?.drafterB).toContain("background refresh");
+
+    const accDiff = saved!.disagreements.find(d => d.topic === "Acceptance criteria");
+    expect(accDiff?.drafterB).toContain("Refresh rotates token");
+
+    // Case 2: Synthesizer floods 12 reported disagreements — mechanical goal/acceptance diffs must NOT be crowded out.
+    const t2 = setupTask("f3-flood", "Flood test");
+    const ref2 = t2.ref;
+    const runId2 = t2.runId;
+    const res2 = await runCommitteePlan(store, {
+      taskId: "f3-flood",
+      repo: REPO,
+      runId: runId2,
+      evidenceRoot: root,
+      now: now(),
+      authModeOf: () => "subscription",
+      billingOf: () => "subscription",
+      invoker: async ({ role }) => {
+        if (role === "drafter-a") {
+          return {
+            ok: true,
+            raw: JSON.stringify({
+              version: 1,
+              goal: "Goal A",
+              outOfScope: "Same",
+              touches: ["src/a.ts"],
+              acceptance: [{ id: "c1", statement: "Criterion A", evidence: ["check"], how: null }],
+              plan: validPlanDoc("Same approach"),
+              amendment: null,
+              waitsOn: [],
+            }),
+          };
+        }
+        if (role === "drafter-b") {
+          return {
+            ok: true,
+            raw: JSON.stringify({
+              version: 1,
+              goal: "Goal B",
+              outOfScope: "Same",
+              touches: ["src/a.ts"],
+              acceptance: [{ id: "c1", statement: "Criterion B", evidence: ["check"], how: null }],
+              plan: validPlanDoc("Same approach"),
+              amendment: null,
+              waitsOn: [],
+            }),
+          };
+        }
+        return {
+          ok: true,
+          raw: JSON.stringify({
+            version: 1,
+            goal: "Goal A",
+            outOfScope: "Same",
+            touches: ["src/a.ts"],
+            acceptance: [{ id: "c1", statement: "Criterion A", evidence: ["check"], how: null }],
+            plan: validPlanDoc("Same approach"),
+            amendment: null,
+            waitsOn: [],
+            disagreements: Array.from({ length: 12 }, (_, idx) => ({
+              topic: `Minor note ${idx + 1}`,
+              drafterA: `A-${idx + 1}`,
+              drafterB: `B-${idx + 1}`,
+              resolution: `Resolved ${idx + 1}`,
+            })),
+          }),
+        };
+      },
+    });
+    expect(res2.ok).toBe(true);
+    if (!res2.ok) return;
+    const saved2 = planCommitteeRecordOf(store, root, ref2.id);
+    expect(saved2).not.toBeNull();
+    expect(saved2!.disagreements.length).toBeLessThanOrEqual(12);
+    expect(saved2!.disagreements.map(d => d.topic)).toContain("Goal");
+    expect(saved2!.disagreements.map(d => d.topic)).toContain("Acceptance criteria");
+    expect(token).toBeTruthy();
   });
 });

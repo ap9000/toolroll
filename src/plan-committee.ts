@@ -7,8 +7,8 @@
  *  2. Two planners (Drafter A and Drafter B) draft independently from the exact same `PlannerSource` without
  *     seeing each other's output.
  *  3. A third planner (Synthesizer) reads both drafts as untrusted fenced data, produces one valid `PlanPayload`,
- *     and records every substantive disagreement (with a structural fallback so divergent files/scope/goals can
- *     never be silently omitted).
+ *     and records every substantive disagreement (always merged with mechanical structural checks so divergent
+ *     goal, acceptance criteria, files, scope, or approach can never be silently omitted).
  *  4. The committee record is sealed as SHA-256 verified `plan-committee.json` (`kind: "plan-contract"`).
  *  5. Committee plans NEVER auto-approve (enforced across `plan-auto.ts`, `lead-plan-approval.ts`, `claim.ts`,
  *     `store.ts sealScopeApproval`, and `decide-deck.ts`).
@@ -312,36 +312,122 @@ function stripDisagreementsForPlanParse(raw: string): string {
   return clean;
 }
 
-/** Mechanical fallback so divergent touches/scope/approach between Drafter A and Drafter B can never be silently dropped. */
+function normalizeComparableText(raw: string | null | undefined): string {
+  return (raw ?? "").trim().replace(/\s+/g, " ");
+}
+
+function clipDisagreementText(raw: string, max = 560): string {
+  const clean = normalizeComparableText(raw);
+  if (clean.length === 0) return "(none)";
+  return clean.length <= max ? clean : `${clean.slice(0, max - 1)}…`;
+}
+
+function canonicalAcceptanceKey(criteria: ParsedPlan["acceptance"]): string {
+  const normalized = criteria
+    .map(c => ({
+      id: normalizeComparableText(c.id),
+      statement: normalizeComparableText(c.statement),
+      evidence: [...c.evidence].map(e => normalizeComparableText(e)).sort(),
+      how: normalizeComparableText(c.how),
+    }))
+    .sort((a, b) =>
+      a.id.localeCompare(b.id)
+      || a.statement.localeCompare(b.statement)
+      || a.evidence.join(",").localeCompare(b.evidence.join(","))
+      || a.how.localeCompare(b.how));
+  return JSON.stringify(normalized);
+}
+
+function summarizeAcceptance(criteria: ParsedPlan["acceptance"]): string {
+  if (criteria.length === 0) return "(none)";
+  const parts = criteria.map(c => {
+    const ev = [...c.evidence].sort().join(", ");
+    const how = c.how ? ` (${normalizeComparableText(c.how)})` : "";
+    return `${c.id}: ${normalizeComparableText(c.statement)} [${ev}]${how}`;
+  });
+  return clipDisagreementText(parts.join("; "));
+}
+
+/** Mechanical structural comparison between Drafter A and Drafter B across goal, acceptance, files, scope, and approach. */
 function structuralDisagreements(draftA: ParsedPlan, draftB: ParsedPlan): CommitteeDisagreement[] {
   const out: CommitteeDisagreement[] = [];
-  const touchesA = [...draftA.touches].sort().join(", ");
-  const touchesB = [...draftB.touches].sort().join(", ");
+  const goalA = normalizeComparableText(draftA.goal);
+  const goalB = normalizeComparableText(draftB.goal);
+  if (goalA !== goalB) {
+    out.push({
+      topic: "Goal",
+      drafterA: clipDisagreementText(draftA.goal),
+      drafterB: clipDisagreementText(draftB.goal),
+      resolution: "Check the synthesized plan's goal before approving.",
+    });
+  }
+  if (canonicalAcceptanceKey(draftA.acceptance) !== canonicalAcceptanceKey(draftB.acceptance)) {
+    out.push({
+      topic: "Acceptance criteria",
+      drafterA: summarizeAcceptance(draftA.acceptance),
+      drafterB: summarizeAcceptance(draftB.acceptance),
+      resolution: "Check the synthesized plan's acceptance criteria before approving.",
+    });
+  }
+  const touchesA = [...new Set(draftA.touches.map(t => t.trim()).filter(Boolean))].sort().join(", ");
+  const touchesB = [...new Set(draftB.touches.map(t => t.trim()).filter(Boolean))].sort().join(", ");
   if (touchesA !== touchesB) {
     out.push({
       topic: "Files touched",
-      drafterA: touchesA || "(none)",
-      drafterB: touchesB || "(none)",
+      drafterA: clipDisagreementText(touchesA),
+      drafterB: clipDisagreementText(touchesB),
       resolution: "Check the synthesized plan's file list before approving.",
     });
   }
-  if ((draftA.outOfScope ?? "") !== (draftB.outOfScope ?? "")) {
+  if (normalizeComparableText(draftA.outOfScope) !== normalizeComparableText(draftB.outOfScope)) {
     out.push({
       topic: "Out-of-scope boundary",
-      drafterA: draftA.outOfScope ?? "(none)",
-      drafterB: draftB.outOfScope ?? "(none)",
+      drafterA: clipDisagreementText(draftA.outOfScope ?? ""),
+      drafterB: clipDisagreementText(draftB.outOfScope ?? ""),
       resolution: "Check the synthesized plan's exclusions before approving.",
     });
   }
-  if (out.length === 0 && summarizeApproach(draftA.plan) !== summarizeApproach(draftB.plan)) {
+  const approachA = summarizeApproach(draftA.plan);
+  const approachB = summarizeApproach(draftB.plan);
+  if (normalizeComparableText(approachA) !== normalizeComparableText(approachB)) {
     out.push({
       topic: "Implementation approach",
-      drafterA: summarizeApproach(draftA.plan),
-      drafterB: summarizeApproach(draftB.plan),
+      drafterA: clipDisagreementText(approachA),
+      drafterB: clipDisagreementText(approachB),
       resolution: "Synthesizer combined both drafts — review both approaches before approving.",
     });
   }
   return out;
+}
+
+/**
+ * Always merge mechanical structural disagreements with the synthesizer's reported list.
+ * Mechanical differences cannot be hidden by a partial synthesizer report or crowded out by MAX_DISAGREEMENTS.
+ */
+function mergeCommitteeDisagreements(
+  reported: readonly CommitteeDisagreement[],
+  structural: readonly CommitteeDisagreement[],
+): CommitteeDisagreement[] {
+  const seenTopics = new Set<string>();
+  const dedupedReported: CommitteeDisagreement[] = [];
+  for (const item of reported) {
+    const key = normalizeComparableText(item.topic).toLowerCase();
+    if (seenTopics.has(key)) continue;
+    seenTopics.add(key);
+    dedupedReported.push(item);
+  }
+  const missingStructural: CommitteeDisagreement[] = [];
+  for (const item of structural) {
+    const key = normalizeComparableText(item.topic).toLowerCase();
+    if (seenTopics.has(key)) continue;
+    seenTopics.add(key);
+    missingStructural.push(item);
+  }
+  const reportedSlots = Math.max(0, MAX_DISAGREEMENTS - missingStructural.length);
+  return [
+    ...dedupedReported.slice(0, reportedSlots),
+    ...missingStructural.slice(0, MAX_DISAGREEMENTS),
+  ];
 }
 
 export type CommitteeMemberAuthResult =
@@ -494,9 +580,8 @@ export async function runCommitteePlan(
   }
 
   const reportedDisagreements = extractDisagreements(rawSynth.raw);
-  const disagreements = reportedDisagreements.length > 0
-    ? reportedDisagreements
-    : structuralDisagreements(parsedA.plan, parsedB.plan);
+  const mechanicalDisagreements = structuralDisagreements(parsedA.plan, parsedB.plan);
+  const disagreements = mergeCommitteeDisagreements(reportedDisagreements, mechanicalDisagreements);
 
   const agreementSummary = disagreements.length === 0
     ? "Both planners agreed on the approach."
