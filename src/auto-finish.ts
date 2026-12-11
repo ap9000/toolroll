@@ -11,10 +11,12 @@
  * by a machine actor that is never a person, so every rule a person's yes is needed for still waits for one.
  */
 import { createHash } from "node:crypto";
-import { assignmentOf, finishAutomatically } from "./assignment.js";
+import { assignmentOf, finishAutomatically, notGreenReason } from "./assignment.js";
 import { AUTO_FINISH_ACTION, autoFinishApplies, autoFinishSetting } from "./auto-finish-setting.js";
 import type { Store } from "./store.js";
 import { moveSweepCursor, sweepIfMoved } from "./sweep-gate.js";
+import { outsideWorkReads, readerOf, withWorkReads } from "./work-reads.js";
+import { prefetchResultRuns } from "./work-index.js";
 
 export { AUTO_FINISH_ACTION, autoFinishApplies, autoFinishSetting } from "./auto-finish-setting.js";
 /** The setting's name, said once. */
@@ -55,14 +57,35 @@ export function finishGreenResults(store: Store, now: Date, repos: readonly stri
         AND r.role = 'builder' AND r.finished_at IS NOT NULL AND r.finished_at >= ? AND r.outcome IN ('built', 'no-change')
         AND r.id = (SELECT MAX(o.id) FROM run o WHERE o.task_ref = r.task_ref AND o.role IN ('builder', 'scout'))
       ORDER BY r.id LIMIT ?`).all(JSON.stringify(projects), cursor, new Date(now.getTime() - AUTO_FINISH_WINDOW_MS).toISOString(), PAGE);
-    for (const row of rows) {
-      const taskId = String(row["external_id"]);
-      const assignment = assignmentOf(store, taskId, now, { principal: "operator", repos: projects }, root);
-      // Only the family's current result, and only while it is Ready: anything else is not this beat's.
-      if (assignment === null || assignment.state !== "ready-to-check" || assignment.receipt === null || assignment.receipt.runId !== Number(row["id"])) continue;
-      const done = finishAutomatically(store, assignment.rootId, assignment.receipt.digest, now, root);
-      if (done.ok) report.finished.push(assignment.rootId);
-      else report.kept.push({ taskId: assignment.rootId, why: done.message });
+    // One read scope per page, never shared with the transaction that can finish a result.
+    const candidates = withWorkReads(() => {
+      const reader = readerOf(store);
+      const results: number[] = [];
+      const current: { taskId: string; runId: number }[] = [];
+      for (const row of rows) {
+        // An earlier revision can only project a different run. Use the same family selection as assignmentOf.
+        const taskId = String(row["external_id"]);
+        const family = reader.taskFamilyOf(taskId, projects, false);
+        if (family?.current.id !== taskId || family.current.state !== "done") continue;
+        current.push({ taskId, runId: Number(row["id"]) });
+        // assignmentOf also reads the summary of each earlier attempt.
+        for (const version of family.versions) {
+          const result = reader.runsFor(version.refId).find(run => run.finishedAt !== null && (run.role === "builder" || run.role === "scout"));
+          if (result !== undefined) results.push(result.id);
+        }
+      }
+      prefetchResultRuns(store, results);
+      return current.flatMap(({ taskId, runId }) => {
+        const assignment = assignmentOf(reader, taskId, now, { principal: "operator", repos: projects }, root);
+        if (assignment?.state !== "ready-to-check" || assignment.receipt?.runId !== runId) return [];
+        return [{ taskId: assignment.rootId, digest: assignment.receipt.digest, problem: notGreenReason(reader, assignment.receipt, assignment) }];
+      });
+    });
+    for (const { taskId, digest, problem } of candidates) {
+      if (problem !== null) { report.kept.push({ taskId, why: problem.message }); continue; }
+      const done = outsideWorkReads(() => finishAutomatically(store, taskId, digest, now, root));
+      if (done.ok) report.finished.push(taskId);
+      else report.kept.push({ taskId, why: done.message });
     }
     moveSweepCursor(store, key, rows.length < PAGE ? 0 : Number(rows.at(-1)!["id"]), now);
   });

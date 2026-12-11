@@ -24,7 +24,7 @@ import { ACCEPT_NEEDS_REASON, cantAcceptYetOf } from "./result-acts.js";
 import { requiredCheckCommandFor, runCheckLevel, type CheckLevel } from "./check-levels.js";
 import { FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, followUpChecksOf, withFollowUps } from "./result-follow-ups.js";
 import { buildReviewOf, findingWords, type BuildReviewView } from "./review-switch.js";
-import { candidateReviewStanding, type CandidateReviewStanding } from "./findings.js";
+import { candidateReviewStanding } from "./findings.js";
 import { reviewAgentName } from "./agentconfig.js";
 import { NEEDS, WAITS, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type NeedKey, type WaitKey } from "./needs-you.js";
 import { assignmentStageOf, checkBackingOf, completionBlockersOf, receiptChecksOf, requirementWordOf, reviewStandingBlockers, type ChecksBatch, type CompletionBlocker } from "./task-status.js";
@@ -683,8 +683,7 @@ export function finishAutomatically(store: Store, taskId: string, receiptDigest:
     if (current.state !== "ready-to-check") return { ok: false, reason: "not-ready", message: "Only a Ready result finishes automatically." };
     const receipt = current.receipt;
     if (receipt === null || receipt.digest !== receiptDigest) return { ok: false, reason: "stale", message: "The result changed. Read the current assignment before finishing it." };
-    const standing = candidateReviewStanding(store, receipt.runId, receipt.head, receipt.scopeDigest);
-    const notGreen = notGreenReason(receipt, current.review, current.readiness?.blockers ?? [], standing);
+    const notGreen = notGreenReason(store, receipt, current);
     if (notGreen !== null) return { ok: false, ...notGreen };
     // A release task completes only on its own release approval, by a person or its sealed automatic approval: never here.
     const chain = store.revisionAncestryStatus(receipt.taskId);
@@ -700,17 +699,16 @@ export function finishAutomatically(store: Store, taskId: string, receiptDigest:
  * blockers: a build whose automatic review finished with no HIGH finding (none, pending or not reviewed waits for a
  * person; a project with review off has no review, so nothing there finishes on its own), whose checks passed, with no
  * readiness blocker (a failed or missing required check, an unresolved requirement or HIGH finding) and nothing a person
- * still owes (owedAcceptance). finishAutomatically applies it before finishing. Null when green.
+ * still owes (owedAcceptance). The sweep can rule out a result before taking the writer lock. A pass never
+ * authorizes a finish. finishAutomatically applies this rule again inside the transaction on a fresh read.
  */
-function notGreenReason(
-  receipt: AssignmentReceipt,
-  review: BuildReviewView | null,
-  blockers: readonly CompletionBlocker[],
-  standing?: CandidateReviewStanding,
-): { reason: string; message: string } | null {
+export function notGreenReason(store: Store, receipt: AssignmentReceipt, current: AssignmentSnapshot): { reason: string; message: string } | null {
+  const standing = candidateReviewStanding(store, receipt.runId, receipt.head, receipt.scopeDigest);
   if ((receipt.completionKind !== "verified-build" && receipt.completionKind !== "checked-build") || receipt.checks.status !== "passed") {
     return { reason: "not-ready", message: "Only a result whose checks passed finishes automatically." };
   }
+  const review = current.review;
+  const blockers = current.readiness?.blockers ?? [];
   if (standing !== undefined) {
     const standingBlockers = reviewStandingBlockers(standing, { requireReview: true, report: false });
     if (standingBlockers.length > 0) {
