@@ -72,7 +72,7 @@ export type UpRoleStart =
 
 export type ParentToRole =
   | { type: "repos"; repos: string[] }
-  | { type: "deferred"; repos: string[] }
+  | { type: "deferred"; repos: string[]; unavailable?: string[] }
   | { type: "stopping" }
   | { type: "hard-stop" }
   /** A full link names its account; a local one names none (the console reads local mode's owner itself). */
@@ -84,7 +84,7 @@ export type RoleToParent =
   | { type: "log"; line: string }
   | { type: "repos"; repos: string[] }
   /** The saved projects the worker still holds start authority for (it only ever shrinks: connected or removed). */
-  | { type: "deferred"; repos: string[] }
+  | { type: "deferred"; repos: string[]; unavailable?: string[] }
   | { type: "failed"; reason: "port-busy" | "start"; detail: string }
   | { type: "fatal"; detail: string }
   | { type: "sign-in-link"; id: number; link: string | null }
@@ -121,7 +121,14 @@ export function parentMessage(value: unknown): ParentToRole | null {
   if (!isObject(value)) return null;
   switch (value["type"]) {
     case "repos": return texts(value["repos"]) ? { type: "repos", repos: [...value["repos"]] } : null;
-    case "deferred": return texts(value["repos"]) ? { type: "deferred", repos: [...value["repos"]] } : null;
+    case "deferred":
+      if (!texts(value["repos"])) return null;
+      if (value["unavailable"] !== undefined && !texts(value["unavailable"])) return null;
+      return {
+        type: "deferred",
+        repos: [...value["repos"]],
+        ...(value["unavailable"] === undefined ? {} : { unavailable: [...value["unavailable"]] }),
+      };
     case "stopping": return { type: "stopping" };
     case "hard-stop": return { type: "hard-stop" };
     case "sign-in-link": {
@@ -148,7 +155,14 @@ export function roleMessage(value: unknown, role: UpRoleName): RoleToParent | nu
       return { type: "ready", role, build: value["build"], pid: value["pid"], url: value["url"] as string | null, port: value["port"] as number | null };
     case "log": return text(value["line"]) ? { type: "log", line: value["line"] } : null;
     case "repos": return role === "worker" && texts(value["repos"]) ? { type: "repos", repos: [...value["repos"]] } : null;
-    case "deferred": return role === "worker" && texts(value["repos"]) ? { type: "deferred", repos: [...value["repos"]] } : null;
+    case "deferred":
+      if (role !== "worker" || !texts(value["repos"])) return null;
+      if (value["unavailable"] !== undefined && !texts(value["unavailable"])) return null;
+      return {
+        type: "deferred",
+        repos: [...value["repos"]],
+        ...(value["unavailable"] === undefined ? {} : { unavailable: [...value["unavailable"]] }),
+      };
     case "failed": return (value["reason"] === "port-busy" || value["reason"] === "start") && text(value["detail"]) ? { type: "failed", reason: value["reason"], detail: value["detail"] } : null;
     case "fatal": return text(value["detail"]) ? { type: "fatal", detail: value["detail"] } : null;
     case "sign-in-link": return role === "console" && whole(value["id"]) && orNull(value["link"], (one): one is string => nonEmpty(one, 2_048)) ? { type: "sign-in-link", id: value["id"], link: value["link"] as string | null } : null;

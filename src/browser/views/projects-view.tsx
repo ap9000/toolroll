@@ -51,7 +51,7 @@ function Row({ row, returnTo, choosing }: { row: BrowserProjectRow; returnTo: st
 
 function CheckingRow({ row }: { row: BrowserCheckingProject }) {
   const path = middlePath(row.shortPath, 36);
-  return <KRow chip={<KChip word="checking…" dot={false} />} title={row.name}
+  return <KRow chip={<KChip word={row.unavailable ? "Unavailable" : "checking…"} dot={false} />} title={row.name}
     desc={<span className="k-mono" title={row.path}>{path.head}{path.tail}</span>} />;
 }
 
@@ -120,6 +120,8 @@ export function ProjectsView({ view }: { view: BrowserProjectsView; csrf: string
   const header = useRef<HTMLSpanElement>(null);
   const blocked = view.blocked ?? [];
   const checking = view.checking ?? [];
+  const pending = checking.filter(one => one.unavailable !== true);
+  const unavailable = checking.filter(one => one.unavailable === true);
   const empty = view.recent.length === 0 && view.available.length === 0 && blocked.length === 0 && checking.length === 0;
   // A clone review waiting is the screen's one primary; Add project steps back to outline (and, on a phone, to the
   // header's trailing button, since the dock is the review's).
@@ -168,9 +170,13 @@ export function ProjectsView({ view }: { view: BrowserProjectsView; csrf: string
       <KGroup label="Available" count={<KCount n={view.available.length} />} />
       {view.available.map(row => <Row key={row.path} row={row} returnTo={view.returnTo} choosing={view.choosing} />)}
     </section>}
-    {checking.length > 0 && <section aria-label="Checking" data-project-list="">
-      <KGroup label="Checking" count={<KCount n={checking.length} />} />
-      {checking.map(row => <CheckingRow key={row.path} row={row} />)}
+    {pending.length > 0 && <section aria-label="Checking" data-project-list="">
+      <KGroup label="Checking" count={<KCount n={pending.length} />} />
+      {pending.map(row => <CheckingRow key={row.path} row={row} />)}
+    </section>}
+    {unavailable.length > 0 && <section aria-label="Unavailable" data-project-list="">
+      <KGroup label="Unavailable" count={<KCount n={unavailable.length} />} />
+      {unavailable.map(row => <CheckingRow key={row.path} row={row} />)}
     </section>}
     {empty && <KEmpty title="No projects yet." text="A project is a git repository your agents work in. Add one from GitHub or from a folder on this computer."
       action={<KButton sm label="Add project" lead="plus" aria-haspopup="dialog" onClick={open} />} />}

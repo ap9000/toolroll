@@ -4597,6 +4597,7 @@ export async function startConsole(options: {
   currentRepos?: () => readonly string[];
   admittedRepos?: () => readonly string[];
   deferredRepos?: () => readonly string[];
+  unavailableDeferredRepos?: () => readonly string[];
   publicUrl?: string;
   registryPath?: string;
   upConsole?: boolean;
@@ -4645,6 +4646,7 @@ export async function startConsole(options: {
     ...(options.currentRepos === undefined ? {} : { currentRepos: options.currentRepos }),
     ...(options.admittedRepos === undefined ? {} : { admittedRepos: options.admittedRepos }),
     ...(options.deferredRepos === undefined ? {} : { deferredRepos: options.deferredRepos }),
+    ...(options.unavailableDeferredRepos === undefined ? {} : { unavailableDeferredRepos: options.unavailableDeferredRepos }),
     ...(options.publicUrl === undefined ? {} : { publicUrl: options.publicUrl }),
     ...(options.registryPath === undefined ? {} : { registryPath: options.registryPath }),
     ...(options.upConsole === undefined ? {} : { upConsole: options.upConsole }),
@@ -9118,6 +9120,8 @@ async function upCommand(
   // Repositories this start was told to serve stay served while it runs: removing one from the saved list takes
   // effect at the next start, never under the process that was pinned to it.
   const pinnedRepos = new Set<string>();
+  let deferredCwdProbe: Promise<string | null> | null = null;
+  const hasKnownScope = loadedRegistry.repos.length > 0 || projectRoots.length > 0 || laptop;
   if (explicitRepos.length > 0) {
     for (const input of explicitRepos) {
       const root = await proveRepo(input);
@@ -9126,9 +9130,19 @@ async function upCommand(
       pinnedRepos.add(root);
     }
   } else if (context.inferProjectFromCwd !== false) {
-    const cwdRepo = await proveRepo(process.cwd());
-    if (cwdRepo !== null && !repos.includes(cwdRepo)) repos.push(cwdRepo);
-    if (cwdRepo !== null) pinnedRepos.add(cwdRepo);
+    if (!hasKnownScope) {
+      const cwdRepo = await proveRepo(process.cwd());
+      if (cwdRepo !== null && !repos.includes(cwdRepo)) repos.push(cwdRepo);
+      if (cwdRepo !== null) pinnedRepos.add(cwdRepo);
+    } else {
+      // Do not block port binding or first HTTP response on an unavailable/stalled implicit CWD when saved projects
+      // or project roots already exist: probe asynchronously and adopt once the console is serving.
+      const implicitCwd = process.cwd();
+      deferredCwdProbe = proveSavedAtStart(implicitCwd, UP_STARTUP_REPO_PROBE_MS).then(
+        probed => (probed.kind === "ok" ? probed.root : null),
+        () => null,
+      );
+    }
   }
   for (const input of loadedRegistry.repos) {
     if (repos.includes(input)) {
@@ -9319,6 +9333,7 @@ async function upCommand(
   const stopped = new Promise<void>(resolveStop => (resolveStopped = resolveStop));
   // What the worker serves now: relayed to the console (its project rail and chat), and a restarted worker's start.
   let currentRepos: string[] = [...repos];
+  const unavailableDeferred = new Set<string>();
   let consoleRole: UpRoleHandle | null = null;
   let workerRole: UpRoleHandle | null = null;
   // A stop that can't finish (a role that ignores its stop, a drain that hangs) still signs off: past the worker's own
@@ -9435,7 +9450,7 @@ async function upCommand(
       else if (message.type === "sign-in-link") { pendingLinks.get(message.id)?.(message.link); pendingLinks.delete(message.id); }
     },
     // A restarted console is told what the worker serves now.
-    onReady: (_, again) => { if (again) { roleLine("console")("started again"); consoleRole?.send({ type: "repos", repos: [...currentRepos] }); consoleRole?.send({ type: "deferred", repos: [...deferredRepos] }); } },
+    onReady: (_, again) => { if (again) { roleLine("console")("started again"); consoleRole?.send({ type: "repos", repos: [...currentRepos] }); consoleRole?.send({ type: "deferred", repos: [...deferredRepos], unavailable: [...unavailableDeferred] }); } },
     onEnded: (detail, restarting) => {
       if (restarting) roleLine("console")(`${detail}; starting it again`);
       else if (!stopping) { fatal = detail; stop(); }
@@ -9455,6 +9470,26 @@ async function upCommand(
     return fail(write, json, "up", "failed", `the console could not start (${consoleReady.detail}) — nothing was left running`, EXIT.failed);
   }
   const url = consoleReady.url;
+  if (deferredCwdProbe !== null && !stopping) {
+    void deferredCwdProbe.then(async cwdRepo => {
+      if (cwdRepo === null || stopping) return;
+      if (currentRepos.includes(cwdRepo) || deferredRepos.includes(cwdRepo)) return;
+      try {
+        briefly(store, () => {
+          if (!store.listProjects().some(one => one.path === cwdRepo)) {
+            store.upsertProject(cwdRepo, projectName(cwdRepo), clock());
+          }
+        });
+      } catch {
+        return;
+      }
+      if (stopping) return;
+      await updateProjectRegistry(registryPath, current => ({
+        ...current,
+        repos: addRepos(current.repos, [cwdRepo]),
+      })).catch(() => undefined);
+    });
+  }
   let runnerHeartbeat: ReturnType<typeof setInterval> | undefined;
   /** The greeting's sign-in page, while it is still there (eight k1). */
   let removeSignInPageNow = (): void => {};
@@ -9499,7 +9534,10 @@ async function upCommand(
             const narrowed = upNarrowDeferred(deferredRepos, message.repos);
             deferredRepos.length = 0;
             deferredRepos.push(...narrowed);
-            consoleRole?.send({ type: "deferred", repos: [...deferredRepos] });
+            const allowedDeferred = new Set(deferredRepos);
+            unavailableDeferred.clear();
+            for (const one of message.unavailable ?? []) if (allowedDeferred.has(one)) unavailableDeferred.add(one);
+            consoleRole?.send({ type: "deferred", repos: [...deferredRepos], unavailable: [...unavailableDeferred] });
           }
           else if (message.type === "repos") {
             // The console's admitted projects widen only to what the builder is bound to in the store (the worker binds
@@ -14760,6 +14798,7 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
   // builder instead of freezing at process start.
   const activeRepos = new Set<string>(config.repos);
   const activeDeferred = new Set<string>(config.deferredRepos ?? []);
+  const unavailableDeferred = new Set<string>();
   // Cockpit B1: this start's instance secret, minted once it is listening; the console answers its challenges with it.
   let instanceSecret: string | null = null;
   // v137: this console's lifecycle (service_lifecycle "console:<port>"): started, a short heartbeat, draining once
@@ -14791,6 +14830,7 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
       currentRepos: () => [...activeRepos],
       admittedRepos: () => [...activeRepos],
       deferredRepos: () => [...activeDeferred],
+      unavailableDeferredRepos: () => [...unavailableDeferred],
       upConsole: true,
       registryPath: config.registryPath,
       // The machine registry is the source of truth (Settings → Projects saves there; `up` enrolled this start's folders
@@ -14832,6 +14872,8 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
           // Only ever narrows: a deferred line removed or connected never re-enters this console's scope.
           const keep = new Set(message.repos);
           for (const one of [...activeDeferred]) if (!keep.has(one)) activeDeferred.delete(one);
+          unavailableDeferred.clear();
+          for (const one of message.unavailable ?? []) if (activeDeferred.has(one)) unavailableDeferred.add(one);
         } else if (message.type === "stopping") {
           draining = true;
           try { reportLifecycle(store, lifecycleComponent, "draining", lifecycleHolder, clock(), { drainUntil: new Date(clock().getTime() + 60_000) }); } catch { /* the flag above still answers */ }
@@ -15343,11 +15385,22 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         if (!removed.ok) throw new Error(`could not remove ${repo} from the worker (${removed.reason})`);
       }
     };
+    const unavailableDeferred = new Set<string>();
     const deferred = upDeferredRetry(
       config.deferredRepos ?? [],
       async input => {
         const probed = await proveSavedOffLoop(input);
-        return probed.kind === "ok" ? { kind: "ok" as const, value: { line: probed.line, root: probed.root } } : probed;
+        if (probed.kind === "ok") {
+          unavailableDeferred.delete(input);
+          return { kind: "ok" as const, value: { line: probed.line, root: probed.root } };
+        }
+        if (probed.kind === "permission") {
+          if (unavailableDeferred.delete(input)) reportDeferred();
+        } else if (deferred.has(input) && !unavailableDeferred.has(input)) {
+          unavailableDeferred.add(input);
+          reportDeferred();
+        }
+        return probed;
       },
       5_000,
       Date.now,
@@ -15364,13 +15417,19 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         },
         onRemoved: input => {
           if (stopping) return;
+          unavailableDeferred.delete(input);
           releaseDeferredBinding(input);
           try { briefly(store, () => clearDeferredProjectBlocked(store, input)); } catch { /* advisory */ }
         },
       },
     );
     const deferredGenerations = config.deferredGenerations ?? {};
-    const reportDeferred = (): void => port.send({ type: "deferred", repos: deferred.list() });
+    const reportDeferred = (): void => {
+      const live = deferred.list();
+      const liveSet = new Set(live);
+      for (const one of [...unavailableDeferred]) if (!liveSet.has(one)) unavailableDeferred.delete(one);
+      port.send({ type: "deferred", repos: live, unavailable: [...unavailableDeferred] });
+    };
     const startupProbeList = (config.startupProbeRepos ?? []).filter(one => deferred.has(one));
     const inFlightStartupProbes = new Set<string>(startupProbeList);
     // Probe saved repositories concurrently AFTER the console is already bound and serving, so unavailable or
@@ -15386,14 +15445,19 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
               const probed = await proveSavedAtWorkerStart(input, deadlineMs);
               if (stopping || !deferred.has(input)) return;
               if (probed.kind === "ok") {
+                unavailableDeferred.delete(input);
                 await connectProvedDeferred(input, { line: probed.line, root: probed.root }, true);
               } else if (probed.kind === "permission") {
+                unavailableDeferred.delete(input);
                 deferred.markPermissionBlocked(input);
                 try {
                   const noticed = briefly(store, () => recordDeferredProjectBlocked(store, { path: input, detail: probed.detail, now: clock() }));
                   progress(noticed.message);
                 } catch { /* advisory when database is busy */ }
+                reportDeferred();
               } else {
+                unavailableDeferred.add(input);
+                reportDeferred();
                 progress(`saved project unavailable — skipped ${input}; it connects when it's back`);
               }
             } catch (error) {

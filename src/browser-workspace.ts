@@ -898,6 +898,8 @@ export type BrowserCheckingProject = {
   path: string;
   name: string;
   shortPath: string;
+  /** True after a completed probe found the folder unreachable (rendered as "Unavailable" instead of "checking…"). */
+  unavailable?: boolean;
 };
 
 export type BrowserProjectsView = {

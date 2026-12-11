@@ -1042,10 +1042,16 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       : [];
     const blockedPaths = new Set(blocked.map(one => one.path));
     const admittedPaths = new Set([...recent.map(one => one.path), ...candidates]);
+    const unavailablePaths = new Set(options.unavailableDeferredRepos?.() ?? []);
     const checking: BrowserCheckingProject[] = !restricted()
       ? (options.deferredRepos?.() ?? [])
           .filter(path => !blockedPaths.has(path) && !admittedPaths.has(path) && deferredProjectVisible(path))
-          .map(path => ({ path, name: projectName(path), shortPath: shortPathOf(path) }))
+          .map(path => ({
+            path,
+            name: projectName(path),
+            shortPath: shortPathOf(path),
+            ...(unavailablePaths.has(path) ? { unavailable: true } : {}),
+          }))
       : [];
     const { view, title, sensitive } = projectsViewData({
       recent, candidates, open, problem, problemAt, onboard: onboardState, peeks, returnTo,
