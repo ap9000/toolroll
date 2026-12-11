@@ -314,7 +314,6 @@ public extension ProviderLimit {
     static func tightestPerProvider(_ all: [ProviderLimit]) -> [ProviderLimit] {
         var best: [String: ProviderLimit] = [:]
         for one in all {
-            // Partner models have separate Antigravity windows; the compact Gemini summary is its own quota.
             if one.provider == "gemini", one.window.hasSuffix("_partner") { continue }
             if let current = best[one.provider], (current.reached ? 101 : current.usedPercent) >= (one.reached ? 101 : one.usedPercent) { continue }
             best[one.provider] = one
@@ -1612,9 +1611,7 @@ public struct AgentRow: Codable, Sendable, Equatable, Identifiable {
     public let ready: Bool
     public let next: String?
     public let setup: AgentSetup
-    /// Direct Chat with it, as the server works it out (nil from a console older than this field).
     public let chat: AgentUse?
-    /// Building tasks with it, and the roles it may fill (nil from a console older than this field).
     public let build: AgentBuildUse?
 
     public init(
@@ -1656,7 +1653,6 @@ public struct AgentRow: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-/// One agent a Direct Chat picker offers, from the server's agent inventory: ready, or marked with why not and the fix.
 public struct AgentChatOffer: Identifiable, Equatable, Sendable {
     public let provider: AgentChatProvider
     public let label: String
@@ -1667,12 +1663,10 @@ public struct AgentChatOffer: Identifiable, Equatable, Sendable {
 
     public var id: String { provider.rawValue }
 
-    /// An unready agent can explain its setup, but cannot offer a runnable model (including client fallbacks).
     public func selectableModels(_ models: [DirectChatModelOption]) -> [DirectChatModelOption] {
         ready ? models.filter { $0.provider == provider } : []
     }
 
-    /// The label, with its mark when it can't chat yet: "Pi (sign in)".
     public var title: String {
         guard let mark, !mark.isEmpty else { return label }
         return "\(label) (\(mark))"
@@ -1680,8 +1674,6 @@ public struct AgentChatOffer: Identifiable, Equatable, Sendable {
 }
 
 public extension AgentsReadResponse {
-    /// The agents Direct Chat can run, as the inventory says, in its order and under their exact ids. Before the
-    /// inventory answers, or from a console older than its `chat` field, the four this app knows, unmarked.
     var chatOffers: [AgentChatOffer] {
         guard agents.contains(where: { $0.chat != nil }) else {
             return AgentChatProvider.allCases.map {
@@ -1702,14 +1694,10 @@ public extension AgentsReadResponse {
         }
     }
 
-    /// The offer for an agent, when the inventory lists it.
     func chatOffer(for provider: AgentChatProvider) -> AgentChatOffer? {
         chatOffers.first { $0.provider == provider }
     }
 
-    /// Whether a model picker may offer this agent for a role ("plan", "review", "build", the build sizes, or "all",
-    /// which is the builder), as the inventory's `build` says: not when it can't build tasks at all (Pi, for now) or
-    /// can't fill that role (an ACP agent only builds and repairs). An agent the inventory doesn't describe stays.
     func offersBuild(provider: String, roleKey: String) -> Bool {
         guard let row = agents.first(where: { $0.id == provider }), let build = row.build else { return true }
         guard build.supported else { return false }
@@ -1994,33 +1982,21 @@ public enum LiveSignal: Sendable, Equatable {
     case change(room: String)
     case turn(room: String)
     case leadTurn(room: String, turn: LiveLeadTurn)
-    /// This reader can no longer see the room (signed out, narrowed, or the thing is gone): it hears nothing more of it.
     case gone(room: String)
-    /// The stream's first frame (GET /live with `x-toolroll-live: 1`): the server run it is, and how often it ticks.
     case hello
-    /// A keep-alive after every room proved this reader again; three missed ticks mean the stream is dead.
     case tick
     case reload
     case ended
 }
 
-/// What one room event asks the workbench to read again: only what it names (GET /live, src/server/live.ts).
 public enum LiveRoomRoute: Sendable, Equatable, Hashable {
-    /// The work lists, the lead's state and pending agent requests (any meaningful write to the workspace).
     case workList
-    /// One task's details (and its row).
     case task(String)
-    /// One run's live window.
     case run(Int)
-    /// The lead conversation.
     case leadChat
-    /// The Agents board's Live grid.
     case fleet
-    /// One direct chat thread.
     case directChat(String)
-    /// Roadmap board updates (global or project-split board id).
     case roadmap(String)
-    /// Everything (the stream fell behind).
     case everything
 
     public static func of(_ signal: LiveSignal) -> LiveRoomRoute? {
@@ -2044,13 +2020,9 @@ public enum LiveRoomRoute: Sendable, Equatable, Hashable {
     }
 }
 
-/// How the workbench keeps current: pushed room events while GET /live is up, slow reads only while it is down.
 public enum LiveStreamPolicy {
-    /// The server ticks every 15 s; this long without any frame means the stream is dead and is opened again.
     public static let tickTimeout: TimeInterval = 45
-    /// A running lead reply is read this often only while the stream is down (the chat room pushes it otherwise).
     public static let leadBusyFallback: Duration = .seconds(10)
-    /// Pending agent requests are read this often only while the stream is down (workspace changes re-read them).
     public static let agentRequestFallback: Duration = .seconds(10)
 }
 

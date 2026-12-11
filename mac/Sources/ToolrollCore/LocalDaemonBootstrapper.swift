@@ -418,7 +418,6 @@ public enum LocalDaemonBootstrapper {
         let errPipe = Pipe()
         proc.standardOutput = outPipe
         proc.standardError = errPipe
-        // Read while it runs: a CLI that says more than a pipe holds would otherwise wait forever for this reader.
         let outDrain = PipeDrain(outPipe)
         let errDrain = PipeDrain(errPipe)
 

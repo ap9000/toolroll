@@ -487,7 +487,6 @@ extension ToolrollClient {
                     needsCardOpen: true
                 )
             }
-            // Deck Send back only requests changes; never silently approves another build without showing/binding execution terms.
             let words = try await sendBackResult(taskId: taskId, runId: runId, source: choice.source ?? "none", note: trimmed)
             return DecideExecutionResult(ok: true, message: words)
 

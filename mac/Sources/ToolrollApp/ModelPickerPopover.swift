@@ -117,7 +117,6 @@ public struct ModelPickerPopover: View {
             list.removeAll(where: { $0.provider == "gemini" })
         }
 
-        // Which agents can build tasks, and in which roles, is the server's to say (GET /engine/agents `build`).
         return list.filter { store.agentsRead.offersBuild(provider: $0.provider, roleKey: targetRoleKey) }
     }
 
