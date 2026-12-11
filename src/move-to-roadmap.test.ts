@@ -25,7 +25,7 @@ import {
 } from "./move-to-roadmap.js";
 import { verifyApproverStanding } from "./principal.js";
 import { createRoadmapItem, linkRoadmapTask, previewRoadmapPromote, promoteRoadmapItem, type RoadmapWriteContext } from "./roadmap.js";
-import { readRoadmapItemDetail } from "./roadmap-reads.js";
+import { readRoadmapEvents, readRoadmapItemDetail, type RoadmapViewerAccess } from "./roadmap-reads.js";
 import { register } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
 import {
@@ -251,6 +251,124 @@ describe("Move to Roadmap core behaviour", () => {
     });
     // Old task remains moved to Roadmap.
     expect(movedToRoadmapOf(store, "old-task")?.roadmapItemId).toBe(itemId);
+  });
+
+  test("promotion events filter and redact earlierTasks from projects the viewer cannot see", () => {
+    const repoB = realpathSync(scratch());
+    store.upsertProject(repoB, "project-b", T0);
+    const bob = addApprover(store, "bob", T0, { name: "alex", token: alexToken });
+    if (!bob.ok) throw new Error("bob failed");
+    expect(store.setAccountProjects("bob", [repoB], "alex", T0).ok).toBe(true);
+
+    const alexAccess: RoadmapViewerAccess = { person: "alex", repos: null, includeUnscoped: true, canEdit: true, canPromote: true };
+    const bobAccess: RoadmapViewerAccess = { person: "bob", repos: [repoB], includeUnscoped: false, canEdit: true, canPromote: true };
+
+    // Case 1: mixed earlier tasks (one in private project A, one in visible project B), promoted by unrestricted Alex.
+    seedTask("secret-a", { title: "Private A work" });
+    store.createTask({ id: "visible-b", title: "Visible B work" }, T0);
+    const refB = store.refFor("built-in", "visible-b", "ours").id;
+    store.placeTask(refB, repoB);
+    propose(store, { taskId: "visible-b", goal: "Visible B goal", now: T0 });
+
+    const rm1 = createRoadmapItem(store, roadmapPersonCtx(T0), { title: "Shared B epic", repo: repoB });
+    expect(rm1.ok && rm1.itemId).toBeTruthy();
+    if (!rm1.ok || !rm1.itemId) return;
+    expect(moveTasksToRoadmap(store, personActor(T0), { taskIds: ["secret-a", "visible-b"], itemId: rm1.itemId }).ok).toBe(true);
+
+    const prev1 = previewRoadmapPromote(store, alexAccess, rm1.itemId, { repo: repoB });
+    expect(prev1.ok).toBe(true);
+    if (!prev1.ok) return;
+    const prom1 = promoteRoadmapItem(store, roadmapPersonCtx(T1), rm1.itemId, {
+      itemVersion: prev1.preview.itemVersion,
+      proposalDigest: prev1.preview.proposalDigest,
+      repo: repoB,
+      title: prev1.preview.title,
+      goal: prev1.preview.goal,
+      acceptance: prev1.preview.acceptance,
+    });
+    expect(prom1.ok && prom1.taskId).toBeTruthy();
+    if (!prom1.ok || !prom1.taskId) return;
+
+    // Unrestricted Alex sees both earlier task IDs in detail activity and events API.
+    const alexEv1 = readRoadmapEvents(store, alexAccess, { since: 0 }).events.find(e => e.kind === "promoted" && e.itemId === rm1.itemId);
+    expect(alexEv1?.detail["earlierTasks"]).toContain("secret-a");
+    expect(alexEv1?.detail["earlierTasks"]).toContain("visible-b");
+
+    // Project-B-only Bob sees only visible-b, never secret-a, in BOTH readRoadmapEvents and readRoadmapItemDetail.
+    const bobEvents1 = readRoadmapEvents(store, bobAccess, { since: 0 });
+    const bobPromEv1 = bobEvents1.events.find(e => e.kind === "promoted" && e.itemId === rm1.itemId);
+    expect(bobPromEv1?.detail["taskId"]).toBe(prom1.taskId);
+    expect(bobPromEv1?.detail["earlierTasks"]).toBe("visible-b");
+    expect(JSON.stringify(bobEvents1.events)).not.toContain("secret-a");
+
+    const bobDetail1 = readRoadmapItemDetail(store, bobAccess, T1, rm1.itemId)!;
+    const bobAct1 = bobDetail1.activity.find(e => e.kind === "promoted");
+    expect(bobAct1?.detail["earlierTasks"]).toBe("visible-b");
+    expect(JSON.stringify(bobDetail1.activity)).not.toContain("secret-a");
+
+    // Case 2: ONLY a private project-A earlier task -> earlierTasks key is completely redacted for Bob.
+    seedTask("only-secret-a", { title: "Only private A" });
+    const rm2 = createRoadmapItem(store, roadmapPersonCtx(T0), { title: "Second B epic", repo: repoB });
+    expect(rm2.ok && rm2.itemId).toBeTruthy();
+    if (!rm2.ok || !rm2.itemId) return;
+    expect(moveTasksToRoadmap(store, personActor(T0), { taskIds: ["only-secret-a"], itemId: rm2.itemId }).ok).toBe(true);
+
+    const prev2 = previewRoadmapPromote(store, alexAccess, rm2.itemId, { repo: repoB });
+    expect(prev2.ok).toBe(true);
+    if (!prev2.ok) return;
+    const prom2 = promoteRoadmapItem(store, roadmapPersonCtx(T1), rm2.itemId, {
+      itemVersion: prev2.preview.itemVersion,
+      proposalDigest: prev2.preview.proposalDigest,
+      repo: repoB,
+      title: prev2.preview.title,
+      goal: prev2.preview.goal,
+      acceptance: prev2.preview.acceptance,
+    });
+    expect(prom2.ok && prom2.taskId).toBeTruthy();
+    if (!prom2.ok || !prom2.taskId) return;
+
+    const bobEvents2 = readRoadmapEvents(store, bobAccess, { since: 0 });
+    const bobPromEv2 = bobEvents2.events.find(e => e.kind === "promoted" && e.itemId === rm2.itemId);
+    expect(bobPromEv2?.detail["taskId"]).toBe(prom2.taskId);
+    expect(bobPromEv2?.detail["earlierTasks"]).toBeUndefined();
+    expect(JSON.stringify(bobEvents2.events)).not.toContain("only-secret-a");
+
+    const bobDetail2 = readRoadmapItemDetail(store, bobAccess, T1, rm2.itemId)!;
+    const bobAct2 = bobDetail2.activity.find(e => e.kind === "promoted");
+    expect(bobAct2?.detail["earlierTasks"]).toBeUndefined();
+    expect(JSON.stringify(bobDetail2.activity)).not.toContain("only-secret-a");
+
+    // Case 3: B-only promoter Bob promotes rm3 in B with private project-A moved task -> stored promotion event omits it.
+    seedTask("hidden-before-promote", { title: "Hidden A before Bob promotes" });
+    const rm3 = createRoadmapItem(store, roadmapPersonCtx(T0), { title: "Third B epic", repo: repoB });
+    expect(rm3.ok && rm3.itemId).toBeTruthy();
+    if (!rm3.ok || !rm3.itemId) return;
+    expect(moveTasksToRoadmap(store, personActor(T0), { taskIds: ["hidden-before-promote"], itemId: rm3.itemId }).ok).toBe(true);
+
+    const prev3 = previewRoadmapPromote(store, bobAccess, rm3.itemId, { repo: repoB });
+    expect(prev3.ok).toBe(true);
+    if (!prev3.ok) return;
+    const bobWriteCtx: RoadmapWriteContext = {
+      actor: { person: "bob", agent: null },
+      createdVia: "console",
+      provenance: "person",
+      repos: [repoB],
+      includeUnscoped: false,
+      role: "approver",
+      now: T1,
+    };
+    const prom3 = promoteRoadmapItem(store, bobWriteCtx, rm3.itemId, {
+      itemVersion: prev3.preview.itemVersion,
+      proposalDigest: prev3.preview.proposalDigest,
+      repo: repoB,
+      title: prev3.preview.title,
+      goal: prev3.preview.goal,
+      acceptance: prev3.preview.acceptance,
+    });
+    expect(prom3.ok && prom3.taskId).toBeTruthy();
+    const rawDetail = String((store.handle.prepare("SELECT detail_json FROM roadmap_event WHERE item_id = ? AND kind = 'promoted' ORDER BY seq DESC LIMIT 1").get(Number(rm3.itemId.slice(3))) as { detail_json: string }).detail_json);
+    expect(rawDetail).not.toContain("hidden-before-promote");
+    expect(JSON.parse(rawDetail)["earlierTasks"]).toBeUndefined();
   });
 
   test("restore/unmove returns the task to Work while keeping the Roadmap item intact", () => {

@@ -13,7 +13,7 @@ import { join } from "node:path";
 import type { Server } from "node:http";
 import { archiveOf, archiveTaskFamily, movedToRoadmapOf, openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
-import { createRoadmapItem } from "./roadmap.js";
+import { createRoadmapItem, previewRoadmapPromote, promoteRoadmapItem } from "./roadmap.js";
 import { runOperate } from "./operate.js";
 import { createDecisionServer } from "./serve.js";
 import { workspaceOf } from "../test/serve-kit.js";
@@ -400,6 +400,81 @@ describe("Console HTTP Archive third place & Move to Roadmap", () => {
       expect(restoreOk.status).toBe(303);
       expect(movedToRoadmapOf(store, "t-move-1")).toBeNull();
       expect(Number((store.handle.prepare("SELECT version FROM roadmap_item WHERE id = ?").get(itemBNum) as { version: number }).version)).toBe(versionBefore + 1);
+    } finally {
+      if (multiServer !== null) await new Promise<void>(done => multiServer!.close(() => done()));
+      rmSync(repoB, { recursive: true, force: true });
+    }
+  });
+
+  test("GET /engine/roadmap/events and /engine/roadmap/items/:id redact private earlierTasks across projects", async () => {
+    const repoB = realpathSync(mkdtempSync(join(tmpdir(), "toolroll-http-ev-b-")));
+    let multiServer: Server | null = null;
+    try {
+      store.upsertProject(repoB, "project-b", NOW);
+      const bob = addApprover(store, "bob", NOW, { name: "alex", token: alexToken });
+      if (!bob.ok) throw new Error("bob failed");
+      expect(store.setAccountProjects("bob", [repoB], "alex", NOW).ok).toBe(true);
+
+      const itemB = createRoadmapItem(store, { actor: { person: "alex", agent: null }, role: "approver", createdVia: "console", provenance: "person", repos: null, includeUnscoped: true, now: NOW }, { title: "B promotion target", repo: repoB });
+      if (!itemB.ok || itemB.itemId === null) throw new Error("itemB failed");
+      const itemBId = itemB.itemId;
+
+      multiServer = createDecisionServer({ store, evidenceRoot, clock: () => NOW, repos: [repo, repoB] });
+      await new Promise<void>(done => multiServer!.listen(0, "127.0.0.1", done));
+      const addr = multiServer.address();
+      if (typeof addr !== "object" || addr === null) throw new Error("no multi addr");
+      const multiBase = `http://127.0.0.1:${addr.port}`;
+
+      const loginMulti = async (name: string, password: string): Promise<string> => {
+        const res = await fetch(`${multiBase}/login`, { method: "POST", body: new URLSearchParams({ name, token: password }), redirect: "manual" });
+        expect(res.status).toBe(303);
+        return (res.headers.get("set-cookie") ?? "").split(";")[0]!;
+      };
+      const alexMulti = await loginMulti("alex", alexToken);
+      const alexCsrf = csrfOf(await (await fetch(`${multiBase}/`, { headers: { cookie: alexMulti } })).text());
+
+      // Move private project-A task onto project-B item, then promote project-B item into a new task in B.
+      const moveRes = await fetch(`${multiBase}/t/t-move-1/move-to-roadmap`, {
+        method: "POST",
+        headers: { cookie: alexMulti, "content-type": "application/json", "x-csrf-token": alexCsrf },
+        body: JSON.stringify({ itemId: itemBId }),
+        redirect: "manual",
+      });
+      expect(moveRes.status).toBe(200);
+
+      const prev = previewRoadmapPromote(store, { person: "alex", repos: null, includeUnscoped: true, canEdit: true, canPromote: true }, itemBId, { repo: repoB });
+      if (!prev.ok) throw new Error(prev.message);
+      const prom = promoteRoadmapItem(store, { actor: { person: "alex", agent: null }, createdVia: "console", provenance: "person", repos: null, includeUnscoped: true, role: "approver", now: NOW }, itemBId, {
+        itemVersion: prev.preview.itemVersion,
+        proposalDigest: prev.preview.proposalDigest,
+        repo: repoB,
+        title: prev.preview.title,
+        goal: prev.preview.goal,
+        acceptance: prev.preview.acceptance,
+      });
+      if (!prom.ok || !prom.taskId) throw new Error("promote failed");
+
+      // Unrestricted Alex sees earlierTasks in events API.
+      const alexEvRes = await fetch(`${multiBase}/engine/roadmap/events?since=0`, { headers: { cookie: alexMulti } });
+      expect(alexEvRes.status).toBe(200);
+      const alexEvJson = await alexEvRes.json() as { events: { kind: string; itemId: string | null; detail: Record<string, string> }[] };
+      expect(alexEvJson.events.find(e => e.kind === "promoted" && e.itemId === itemBId)?.detail["earlierTasks"]).toBe("t-move-1");
+
+      // Project-B-only Bob sees the promoted event on both events and item-detail APIs, with private A task ID redacted.
+      const bobMulti = await loginMulti("bob", bob.token);
+      const bobEvRes = await fetch(`${multiBase}/engine/roadmap/events?since=0`, { headers: { cookie: bobMulti } });
+      expect(bobEvRes.status).toBe(200);
+      const bobEvText = await bobEvRes.text();
+      expect(bobEvText).not.toContain("t-move-1");
+      const bobEvJson = JSON.parse(bobEvText) as { events: { kind: string; itemId: string | null; detail: Record<string, string> }[] };
+      const bobProm = bobEvJson.events.find(e => e.kind === "promoted" && e.itemId === itemBId);
+      expect(bobProm?.detail["taskId"]).toBe(prom.taskId);
+      expect(bobProm?.detail["earlierTasks"]).toBeUndefined();
+
+      const bobItemRes = await fetch(`${multiBase}/engine/roadmap/items/${encodeURIComponent(itemBId)}`, { headers: { cookie: bobMulti } });
+      expect(bobItemRes.status).toBe(200);
+      const bobItemText = await bobItemRes.text();
+      expect(bobItemText).not.toContain("t-move-1");
     } finally {
       if (multiServer !== null) await new Promise<void>(done => multiServer!.close(() => done()));
       rmSync(repoB, { recursive: true, force: true });

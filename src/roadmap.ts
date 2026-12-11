@@ -1990,9 +1990,21 @@ export function promoteRoadmapItem(store: Store, ctx: RoadmapWriteContext, itemI
     store.handle.prepare("UPDATE roadmap_item SET version = ?, updated_at = ? WHERE id = ?").run(nextVersion, iso, idNum);
 
     const earlierMoved = store.handle.prepare(
-      `SELECT lt.task_id FROM roadmap_item_task lt WHERE lt.item_id = ? AND lt.relation = 'moved-from' ORDER BY lt.created_at DESC`,
-    ).all(idNum) as { task_id: string }[];
-    const earlierIds = earlierMoved.map(r => String(r.task_id));
+      `SELECT lt.task_id, tr.repo
+       FROM roadmap_item_task lt
+       LEFT JOIN task_ref tr ON tr.backend = 'built-in' AND tr.external_id = lt.task_id
+       WHERE lt.item_id = ? AND lt.relation = 'moved-from'
+       ORDER BY lt.created_at DESC`,
+    ).all(idNum) as { task_id: string; repo: string | null }[];
+    const promoterAccount = store.accountOf(ctx.actor.person);
+    const earlierIds = earlierMoved
+      .filter(r => {
+        const taskRepo = r.repo == null ? null : String(r.repo);
+        if (!repoVisibleTo({ repos: ctx.repos, includeUnscoped: ctx.includeUnscoped }, taskRepo)) return false;
+        if (promoterAccount !== null && !store.accountCanAccess(ctx.actor.person, taskRepo)) return false;
+        return true;
+      })
+      .map(r => String(r.task_id));
 
     appendEvent(store, {
       boardId, itemId: idNum, repo: canonicalRepo, kind: "promoted", actor: ctx.actor, now: ctx.now,
