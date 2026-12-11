@@ -766,6 +766,8 @@ export const CHAT_ACTION_PARITY: Record<
     how: "Reads bounded source excerpts or advisory import impact in an accessible enrolled project through the shared engine, with source-search fallback when its index is unavailable.",
     gap: "Index refresh uses the local CLI. Dedicated Telegram and Slack journeys for this tool and live channel rendering remain unverified.",
   },
+  canvas_list_screens: { support: "direct", how: "Lists existing screens and published feedback counts in an accessible project.", gap: "Live channel delivery is unverified." },
+  canvas_read_pins: { support: "direct", how: "Reads published feedback and visible task links for one screen.", gap: "Live channel delivery is unverified." },
   get_code_map: {
     support: "direct",
     how: "Reads the project's generated code map through the shared reader, one labelled answer at most 6 KB, paging one pinned version.",
