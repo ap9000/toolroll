@@ -18733,36 +18733,6 @@ function recoveryOwnershipOf(store: Store, run: Run): { kind: "claimed" | "claim
   return claim ? { kind: "claimed" } : { kind: "lost" };
 }
 
-/** Read-only check matching `rebindAdoptedRunClaim`'s ownership preconditions. */
-export function canRebindAdoptedRunClaim(
-  store: Store,
-  runId: number,
-  expectedIncarnation?: string | null,
-  targetRunner?: string,
-  targetIncarnation?: string,
-): boolean {
-  const run = store.getRun(runId);
-  if (run === null || run.outcome !== null) return false;
-  const db = store.handle;
-  const hasClaim = db.prepare("SELECT 1 FROM claim WHERE lease_id = ?").get(run.leaseId) !== undefined;
-  if ((run.role === "reviewer" && run.leaseId.startsWith("review:") && !hasClaim) || (run.leaseId === "unclaimed" && !hasClaim)) {
-    return expectedIncarnation === undefined
-      || run.watchIncarnation === expectedIncarnation
-      || (targetRunner !== undefined && targetIncarnation !== undefined && run.runner === targetRunner && run.watchIncarnation === targetIncarnation);
-  }
-  return db.prepare(`SELECT 1 FROM claim WHERE lease_id = ? AND released_at IS NULL
-    AND (? = 0 OR incarnation IS ? OR (? = 1 AND runner = ? AND incarnation = ?))
-    AND NOT EXISTS (SELECT 1 FROM claim successor WHERE successor.task_ref = claim.task_ref AND successor.lease_generation > claim.lease_generation)`)
-    .get(
-      run.leaseId,
-      expectedIncarnation === undefined ? 0 : 1,
-      expectedIncarnation ?? null,
-      targetRunner !== undefined && targetIncarnation !== undefined ? 1 : 0,
-      targetRunner ?? "",
-      targetIncarnation ?? "",
-    ) !== undefined;
-}
-
 /** Transfer an adopted open run's claim and watch incarnation to the newly started worker so heartbeats and finalize succeed. */
 export function rebindAdoptedRunClaim(
   store: Store,
