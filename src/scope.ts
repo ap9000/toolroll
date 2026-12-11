@@ -1597,6 +1597,7 @@ export function approve(
   // this approval — which would resurrect the old wording *and* mark it
   // agreed, the precise opposite of what the digest is for.
   return store.transact(() => {
+    if (currentActor()?.grok === true) return { ok: false as const, reason: "machine-proof" as const };
     const repoNow = store.lookupRef(taskId)?.repo ?? null;
     if (chat !== undefined && passkey !== undefined) return { ok: false as const, reason: "policy" as const, message: "Approval cannot combine chat and passkey proofs." };
     // ADR 0005 / chat-management.md §7 policy invariant: when passkeys are required for approvals, chat-code approvals are refused.

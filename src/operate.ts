@@ -12754,7 +12754,7 @@ async function scopeTask(
     const previous = store.getScope(id);
     if (ref === null || ref.deliverable === "report" || candidateGiven !== undefined ||
         ref.sizing?.source === "person" || approvalOf(previous).approved ||
-        previous?.proposedVia === "coordinator" || store.filedViaOf(id)?.startsWith("mcp:")) return null;
+        previous?.proposedVia === "coordinator" || store.filedViaOf(id)?.startsWith("mcp:") || store.filedViaOf(id) === "grok") return null;
     const input = { title: store.getTask(id)!.title, goal, outOfScope: text(flags, "not") ?? null, touches };
     const sized = store.applySizing(id, filingSizing(store, input), { followPlanning: true }, now);
     if (sized.ok) refinement = refineFiledSizing(store, id, input, true, context.clock);
