@@ -31,6 +31,8 @@ export type ParsedPlan = {
    * than the operator filed says so HERE, or the plan is malformed. Null
    * when the plan reproduces the filed terms, or when none were filed. */
   amendment: string | null;
+  /** Structured task ids this plan waits on to land on main (deduped, max 8). */
+  waitsOn?: string[];
 };
 
 /** A deliberately small execution plan. The signed scope remains the
@@ -322,6 +324,7 @@ export function parsePlan(raw: string): PlanParseResult {
       acceptance: rules.criteria,
       plan: payload.plan,
       amendment: payload.amendment === undefined || payload.amendment === null || payload.amendment === "" ? null : payload.amendment,
+      waitsOn: [...new Set(payload.waitsOn ?? [])],
     },
   };
 }

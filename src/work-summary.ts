@@ -135,7 +135,7 @@ export function taskWorkSummaryOf(store: Store, taskId: string, now: Date, acces
     id: task.id, title: task.title, repo: ref.repo, state: task.state, updatedAt: task.updatedAt,
     ...(task.state === "done" && result !== null && completionStands(store, task.id, now, result.id) ? { completed: true } : {}),
     ...(machineChecked(store, task.id) ? { machine: true } : {}),
-    dispatch: diagnoseTaskDispatch(store, taskId, now, access.dependencyRepos ?? null), liveRunId: live?.id ?? null,
+    dispatch: diagnoseTaskDispatch(store, taskId, now, access.dependencyRepos !== undefined ? access.dependencyRepos : access.repos), liveRunId: live?.id ?? null,
     unfinishedRunId: runs.find(one => one.outcome === null && one.role !== "reviewer")?.id ?? null,
     control: taskControlOf(store, ref.id, now), openDecision: openWorkDecisionOf(store, ref.id, now), heldFindings: heldFindingCount(store, taskId),
     result: result === null ? null : {

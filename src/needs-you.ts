@@ -40,7 +40,9 @@ export const START_BUILDER_COMMAND = "toolroll up";
  * that runs next; `task`: another task it names (an earlier version); `retry`: when Toolroll tries again, in words ("in 4 minutes"). */
 export type NeedContext = { build?: number | null; provider?: string | null; reviewer?: string | null; task?: string | null; retry?: string | null;
   /** Which attempt on its task that build was (1: the task's first): said with the build, "attempt 2 (build #5)". */
-  attempt?: number | null };
+  attempt?: number | null;
+  /** When waiting on a dependency edge whose work must land on main before continuing. */
+  untilLanded?: boolean };
 
 /** `useReason`: which recorded reasons say what is needed better than the default words. */
 type Need = { sentence: (context: NeedContext) => string; action: NeedAction; useReason?: (reason: string) => boolean;
@@ -182,7 +184,9 @@ export const WAITS: Readonly<Record<WaitKey, (context: NeedContext) => string>> 
   // A planner's own backoff: the plan is tried again, never "the last build".
   "plan-retry-later": context => `Waiting: Toolroll tries the plan again ${context.retry ?? "soon"}.`,
   "app-update": () => "Waiting: Toolroll is updating. New work starts after it.",
-  "other-task": context => context.task == null ? "Waiting for another task to finish first." : `Waiting for ${context.task} to finish first.`,
+  "other-task": context => context.untilLanded
+    ? (context.task == null ? "Waiting for another task to land." : `Waiting for ${context.task} to land.`)
+    : (context.task == null ? "Waiting for another task to finish first." : `Waiting for ${context.task} to finish first.`),
   // Self-healing: the project's builder loop stopped while the builder checks in; Toolroll restarts it, nobody is asked.
   "builder-restarting": () => "Waiting: this project's builder stopped, and Toolroll is restarting it.",
   // Plane-enforced quiet (release-quiet.ts): new builds wait while a release check runs here, then start by themselves.
@@ -349,6 +353,7 @@ export const RUN_REASON_WORDS: Readonly<Record<string, string>> = {
   "auth-expired": "the agent's sign-in expired",
   "budget-unenforceable": "its spending limit could not be enforced",
   "stale-source": "the request changed while the plan was being made",
+  "waiting-for-parent": "waiting for a parent task to land on main",
   "stale-approval": "the approval no longer matched the plan",
   "source-invalid": "the plan's source could not be recorded",
   "external-closed": "the linked issue was closed while it was being built",

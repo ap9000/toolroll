@@ -8,6 +8,7 @@
  */
 
 import { STORAGE_HOLD_PREFIX } from "./needs-you.js";
+import { followUpParentBlocker, PARENT_WAIT_OWNER, parentOfWaitReason, parentWaitWords } from "./follow-up-parent.js";
 import { LAUNCH_HOLD_PREFIX, launchHoldSentence } from "./launch-failures.js";
 import { authorityStandsSql } from "./approval-authority.js";
 import { leadPlanSealStillStands } from "./lead-plan-approval.js";
@@ -25,7 +26,7 @@ import { buildReviewOf } from "./review-switch.js";
 import { vanishedStopOf, vanishedStopSentence } from "./vanished-retry.js";
 import { routeChangeOf } from "./route-change.js";
 import { wasInterrupted } from "./run-ending.js";
-import { BUILT_IN, PLANNER_INCIDENT_KINDS, refArchived, parseCapabilityKey, type ChatSnapshot, type ReviewRequestOrigin, type ReviewRetryState, type Store, type TaskState } from "./store.js";
+import { BUILT_IN, PLANNER_INCIDENT_KINDS, refArchived, parseCapabilityKey, unmetEdgeSql, type ChatSnapshot, type ReviewRequestOrigin, type ReviewRetryState, type Store, type TaskState } from "./store.js";
 import { shortWhen, viewerZone } from "./when.js";
 import { quietHolds, RELEASE_CHECK_WAIT_DETAIL, runningReleaseCheck } from "./release-quiet.js";
 import { notInstalledWords } from "./agent-detect.js";
@@ -38,7 +39,8 @@ export type TaskReadinessBlocker =
   | { code: "unknown-task"; message: string }
   | { code: "state"; state: TaskState; message: string }
   | { code: "hold"; ownerKind: string; until: string | null; message: string; ownerId?: string }
-  | { code: "dependency"; blockerId: string; blockerState: TaskState; message: string }
+  | { code: "dependency"; blockerId: string; blockerState: TaskState; untilLanded?: true; message: string }
+  | { code: "follow-up-parent"; parentId: string; standing: "waiting" | "cancelled" | "archived" | "unresolved"; message: string }
   | { code: "archived"; message: string };
 
 export type DispatchAction =
@@ -198,22 +200,26 @@ export function taskReadinessBlocker(store: Store, taskRef: number, now: Date): 
 
   const blocker = db
     .prepare(
-      `SELECT blocker.id, blocker.state FROM task_edge
+      `SELECT blocker.id, blocker.state, task_edge.until_landed FROM task_edge
        JOIN task AS blocker ON blocker.id = task_edge.blocker
-       WHERE task_edge.blocked = ? AND blocker.state <> 'done'
+       WHERE task_edge.blocked = ? AND ${unmetEdgeSql("task_edge", "blocker")}
        ORDER BY blocker.id LIMIT 1`,
     )
     .get(String(task["id"]));
   if (blocker !== undefined) {
     const blockerId = String(blocker["id"]);
+    const untilLanded = Number(blocker["until_landed"]) === 1;
     return {
       code: "dependency",
       blockerId,
       blockerState: String(blocker["state"]) as TaskState,
-      message: `waiting on ${blockerId}`,
+      ...(untilLanded ? { untilLanded: true as const } : {}),
+      message: untilLanded ? `Waiting for ${blockerId} to land` : `waiting on ${blockerId}`,
     };
   }
-  return null;
+  // Recheck any retained follow-up parent relationship in the admission transaction so a parent cancelled, put away, or
+  // superseded after the hold was lifted can never let the follow-up claim against stale work.
+  return followUpParentBlocker(store, String(task["id"]), taskRef);
 }
 
 /** The exact live approval predicate used by both the scheduler survey and
@@ -448,6 +454,13 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
       if (local.until === null) return answer("launch-blocked", "waiting", "Can't start", said, { action: "unhold" });
       return answer("retry-scheduled", "retrying", "Retry scheduled", `${said.replace(/ Try again[^.]*\.$/, "")} It tries again ${retryWhenWords(local.until, now)}.`, { nextAt: local.until });
     }
+    // A follow-up waiting for its parent's work to land on main (follow-up-parent.ts): no question, it starts on its own.
+    const parent = local.ownerKind === "backoff" && (local.ownerId ?? "").startsWith(PARENT_WAIT_OWNER) ? parentOfWaitReason(local.message.replace(/^held: /, "")) : null;
+    if (parent !== null) {
+      const parentRepo = readableRepos === null ? null : store.lookupRef(parent)?.repo ?? null;
+      const hidden = readableRepos !== null && (parentRepo === null || !readableRepos.includes(parentRepo));
+      return answer("waiting-dependency", "waiting", "Waiting for another task", parentWaitWords(hidden ? "a task in another project" : parent), { blockerTaskId: hidden ? null : parent });
+    }
     // A planner's own backoff (claim.ts sealPlanFailure, owner plan:<ref>): the plan is tried again, never a build.
     if (local.ownerKind === "backoff" && (local.ownerId ?? "").startsWith("plan:")) {
       return answer("plan-retry", "retrying", "Retry scheduled", local.until === null ? "The plan is tried again soon." : `The plan is tried again ${retryWhenWords(local.until, now)}.`, { nextAt: local.until });
@@ -478,9 +491,30 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
     const hidden = readableRepos !== null && (blockerRepo == null || !readableRepos.includes(blockerRepo));
     const blocker = hidden ? "A task in another project" : local.blockerId;
     const blockerTaskId = hidden ? null : local.blockerId;
-    return terminal
-      ? answer("terminal-dependency", "waiting", "A required task did not finish", `${blocker} ${local.blockerState === "cancelled" ? "was cancelled" : "failed"} before it finished.`, { action: "repair-dependency", blockerTaskId })
-      : answer("waiting-dependency", "waiting", "Waiting for another task", `${blocker} must finish before this task can start.`, { blockerTaskId });
+    if (terminal) {
+      return answer("terminal-dependency", "waiting", "A required task did not finish", `${blocker} ${local.blockerState === "cancelled" ? "was cancelled" : "failed"} before it finished.`, { action: "repair-dependency", blockerTaskId });
+    }
+    if (local.untilLanded === true) {
+      return answer("waiting-dependency", "waiting", hidden ? "Waiting for another task to land" : `Waiting for ${blocker} to land`, `${blocker} must land on main before this task can start.`, { blockerTaskId });
+    }
+    return answer("waiting-dependency", "waiting", "Waiting for another task", `${blocker} must finish before this task can start.`, { blockerTaskId });
+  }
+  if (local?.code === "follow-up-parent") {
+    const parentRepo = readableRepos === null ? null : store.lookupRef(local.parentId)?.repo ?? null;
+    const hidden = readableRepos !== null && (parentRepo === null || !readableRepos.includes(parentRepo));
+    const shown = hidden ? "a task in another project" : local.parentId;
+    const blockerTaskId = hidden ? null : local.parentId;
+    if (local.standing === "cancelled" || local.standing === "archived") {
+      const cap = hidden ? "A task in another project" : local.parentId;
+      return answer(
+        "terminal-dependency",
+        "waiting",
+        "A required task did not finish",
+        local.standing === "archived" ? `${cap} was put away, so this follow-up will close.` : `${cap} was cancelled with nothing replacing it.`,
+        { blockerTaskId },
+      );
+    }
+    return answer("waiting-dependency", "waiting", "Waiting for another task", parentWaitWords(shown), { blockerTaskId });
   }
 
   const role = dispatchRoleFor(store, ref.id, now);

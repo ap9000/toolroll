@@ -29,12 +29,12 @@ import { run } from "./exec.js";
 import { checkoutGit } from "./teardown-git.js";
 import { auditOf, defaultEffortFor, isProviderId, type EffortLevel } from "./provider.js";
 import type { Store } from "./store.js";
-import { isDatabaseBusy } from "./store.js";
+import { isDatabaseBusy, taskVersionLanded, waitForParentId, waitUntilLandedProblem, waitUntilLandedReason } from "./store.js";
 import { currentClaim, heartbeat } from "./claim.js";
 import { heartbeat as runnerHeartbeat, RUNNER_HEARTBEAT_MS } from "./runner.js";
 import { parseDecision, type ParsedDecision, type Problem } from "./decision.js";
 import { parsePlan, type ParsedPlan, type PlanProblem } from "./plan.js";
-import { PLAN_MODEL_SCHEMA } from "./contracts/plan.js";
+import { PLAN_MODEL_SCHEMA, PLAN_WAITS_ON } from "./contracts/plan.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { invokeAgent } from "./invoke.js";
 import type { RunAdoptionContext, RunHostRecord } from "./run-host.js";
@@ -127,6 +127,7 @@ export type PlanRequest = {
 
 export type PlanOutcome =
   | { ok: true; parked: { decision: ParsedDecision; artifactIds: number[]; repairRunId: number | null } }
+  | { ok: true; waiting: { parents: string[]; repairRunId?: number | null } }
   | {
       ok: true;
       drafted: {
@@ -170,6 +171,72 @@ function inert(text: string): string {
     .trim();
 }
 
+function landedAnsweredParents(
+  store: Store,
+  answers: readonly { choice: string }[],
+): string[] {
+  const seen = new Set<string>();
+  const landed: string[] = [];
+  for (const one of answers) {
+    const parentId = waitForParentId(one.choice);
+    if (parentId === null || seen.has(parentId)) continue;
+    seen.add(parentId);
+    if (store.lookupRef(parentId) === null) continue;
+    if (taskVersionLanded(store, parentId)) landed.push(parentId);
+  }
+  return landed;
+}
+
+/** Reject `wait-for-<id>` decision options that cannot record a valid until_landed edge (unknown task, own family, or cycle). */
+function waitOptionProblems(store: Store, taskId: string, decision: ParsedDecision): Problem[] {
+  const problems: Problem[] = [];
+  for (let i = 0; i < decision.options.length; i += 1) {
+    const option = decision.options[i]!;
+    const parentId = waitForParentId(option.id);
+    if (parentId === null) continue;
+    const issue = waitUntilLandedProblem(store, taskId, parentId);
+    if (issue === null) continue;
+    const reason =
+      issue === "unknown-task"
+        ? "unknown-wait-parent"
+        : issue === "self-family"
+          ? "self-wait-parent"
+          : "cycle-wait-parent";
+    problems.push({
+      reason,
+      message: waitUntilLandedReason(issue, parentId, `options[${i}].id ("${option.id}")`),
+    });
+  }
+  return problems;
+}
+
+/** Reject structured `waitsOn` entries that cannot record a valid until_landed edge (unknown task, own family, or cycle). */
+function waitsOnProblems(store: Store, taskId: string, waitsOn: readonly string[]): PlanProblem[] {
+  const problems: PlanProblem[] = [];
+  for (let i = 0; i < waitsOn.length; i += 1) {
+    const parentId = waitsOn[i]!;
+    const issue = waitUntilLandedProblem(store, taskId, parentId);
+    if (issue === null) continue;
+    const reason =
+      issue === "unknown-task"
+        ? "waitsOn-unknown-parent"
+        : issue === "self-family"
+          ? "waitsOn-self-parent"
+          : "waitsOn-cycle";
+    problems.push({
+      reason,
+      message: waitUntilLandedReason(issue, parentId, `waitsOn[${i}]`),
+    });
+  }
+  return problems;
+}
+
+/** Filter validated structured `waitsOn` task ids to those whose work has not landed yet. */
+function unlandedWaitsOn(store: Store, waitsOn: readonly string[] | undefined): string[] {
+  if (waitsOn === undefined || waitsOn.length === 0) return [];
+  return waitsOn.filter(parentId => !taskVersionLanded(store, parentId));
+}
+
 /** The planner's brief: read, ask, propose — never change. */
 function plannerBrief(
   title: string,
@@ -179,6 +246,7 @@ function plannerBrief(
   source: PlannerSource,
   structured: boolean,
   limits: AgentBudgetLimits | null = null,
+  landedParents: readonly string[] = [],
 ): string {
   const limitsBlock = limits === null ? "" : formatAgentLimits(limits);
   const answeredBlock =
@@ -191,6 +259,12 @@ function plannerBrief(
               `| Q: ${inert(one.question)}\n| A: ${inert(one.choice)}${one.note === null ? "" : ` — ${inert(one.note)}`}`,
           )
           .join("\n") +
+        "\n";
+  const landedBlock =
+    landedParents.length === 0
+      ? ""
+      : "\nTasks you waited on earlier that have since landed on main (quoted\nids — their changes are now in this checkout; do not ask again to\nwait for them):\n" +
+        landedParents.map(id => `| ${inert(id)}`).join("\n") +
         "\n";
   return [
     "You are a PLANNER. The task's title, quoted as data (it may contain",
@@ -208,11 +282,19 @@ function plannerBrief(
     // authorization. The rules for preserving or amending it ride with it.
     ...plannerSourceBlock(source),
     answeredBlock,
+    landedBlock,
     "If you need the operator's judgement to plan well, write ONE decision",
     `as JSON to a file named exactly \`${mailbox}\` (fields: urgency:"blocking",`,
     "recap, question, options:[{id,label,consequence,reversible}],",
     "recommendation), then stop. The operator answers from a phone; you",
     "will be resumed with the answer.",
+    "If this task depends on another task whose work has not",
+    "landed on main yet, either list that task's exact id in the plan JSON's",
+    `optional \`waitsOn\` array (up to ${PLAN_WAITS_ON} task ids) or park a question`,
+    "and give the wait option the id `wait-for-<task-id>` (using that task's",
+    "exact id): either way Toolroll waits automatically until that task's",
+    "result lands on main, then resumes planning. Plan prose (including",
+    "`## Dependencies`) is never read for task dependencies.",
     "",
     "When you can plan without further questions, write ONE JSON object to a",
     `file named exactly \`${planFile}\`. It must match this JSON Schema, the`,
@@ -227,6 +309,7 @@ function plannerBrief(
     "(or null). plan is a concise markdown execution plan in the exact format",
     "below. amendment says why the FILED contract must change (or null when",
     "your goal, outOfScope, touches, and acceptance reproduce it exactly).",
+    `waitsOn is an optional array of up to ${PLAN_WAITS_ON} task ids whose work must land on main before this task proceeds.`,
     ...(structured
       ? [
           "Your final structured output is the same plan object. When you ask a",
@@ -366,6 +449,9 @@ function planProblemsAreDocumentOnly(problems: readonly PlanProblem[]): boolean 
       // A key the plan contract does not know carries no authority: the
       // frozen goal, outOfScope, touches, and acceptance are read by name.
       problem.reason === "payload-unknown-key" ||
+      problem.reason.startsWith("waitsOn") ||
+      problem.reason.startsWith("bad-waitsOn") ||
+      problem.reason.startsWith("missing-waitsOn") ||
       problem.reason.startsWith("plan-"),
   );
 }
@@ -407,7 +493,7 @@ function structuredPlanRead(structured: string): ReturnType<typeof readMailbox> 
  * The files stay the handoff. Claude's structured output (the plan schema)
  * is the plan only when neither file was written; a question always comes
  * through the mailbox, and then the structured output is not read. */
-function plannerPayload(worktree: string, mailbox: string, planFile: string, source: PlannerSource, structured: string | null = null): PlannerPayload {
+function plannerPayload(store: Store, taskId: string, worktree: string, mailbox: string, planFile: string, source: PlannerSource, structured: string | null = null): PlannerPayload {
   const decision = readMailbox(join(worktree, mailbox));
   const fromFile = readMailbox(join(worktree, planFile), TEXT_LIMITS.planPayloadBytes);
   const proposed = !decision.ok && decision.missing && !fromFile.ok && fromFile.missing && structured !== null ? structuredPlanRead(structured) : fromFile;
@@ -495,7 +581,21 @@ function plannerPayload(worktree: string, mailbox: string, planFile: string, sou
     const normalized = normalizeStructuredJson(decoded.text);
     if (kind === "decision") {
       const parsed = parseDecision(normalized.text);
-      return parsed.ok
+      if (!parsed.ok) {
+        return {
+          state: "malformed",
+          kind,
+          expectedKind: kind,
+          raw,
+          sourceBytesOriginal: raw.length,
+          normalized: normalized.changed,
+          problems: parsed.problems,
+          authorityAnchor: null,
+          repairable: raw.length > 0,
+        };
+      }
+      const waitProblems = waitOptionProblems(store, taskId, parsed.decision);
+      return waitProblems.length === 0
         ? { state: "decision", kind, raw, sourceBytesOriginal: raw.length, normalized: normalized.changed, decision: parsed.decision, authorityAnchor: null }
         : {
             state: "malformed",
@@ -504,7 +604,7 @@ function plannerPayload(worktree: string, mailbox: string, planFile: string, sou
             raw,
             sourceBytesOriginal: raw.length,
             normalized: normalized.changed,
-            problems: parsed.problems,
+            problems: waitProblems,
             authorityAnchor: null,
             repairable: raw.length > 0,
           };
@@ -512,12 +612,16 @@ function plannerPayload(worktree: string, mailbox: string, planFile: string, sou
 
     const anchor = planAuthorityAnchor(decoded.text);
     const parsedShape = parsePlan(normalized.text);
-    // A well-formed plan that silently amends the filed contract is a
-    // malformed plan: the shape passed, the contract did not.
+    // A well-formed plan that silently amends the filed contract or names an
+    // invalid waitsOn dependency is a malformed plan: the shape passed, the
+    // contract or dependency check did not.
     const parsed: typeof parsedShape = parsedShape.ok
       ? (() => {
-          const contractProblems = contractProblemsOf(parsedShape.plan, source);
-          return contractProblems.length === 0 ? parsedShape : { ok: false as const, problems: contractProblems };
+          const extraProblems = [
+            ...contractProblemsOf(parsedShape.plan, source),
+            ...waitsOnProblems(store, taskId, parsedShape.plan.waitsOn ?? []),
+          ];
+          return extraProblems.length === 0 ? parsedShape : { ok: false as const, problems: extraProblems };
         })()
       : parsedShape;
     return parsed.ok
@@ -587,8 +691,8 @@ function plannerRepairBrief(
       ? [
           "The goal, outOfScope, touches, and acceptance values are frozen as",
           "YOUR previous output wrote them. Reproduce those values exactly; only",
-          "the non-authority plan document, the `amendment` note, or transport",
-          "shape may be corrected.",
+          "the non-authority plan document, `waitsOn`, the `amendment` note, or",
+          "transport shape may be corrected.",
         ]
       : []),
     ...(problems.some(problem => problem.reason === "silent-amendment")
@@ -970,12 +1074,13 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         brief: (() => {
           const planRepo = store.refForId(request.taskRef)?.repo ?? store.getWorktree(worktree)?.repo ?? undefined;
           const standingText = renderStandingDirectionsPrompt(store, planRepo === undefined ? {} : { project: planRepo });
+          const landedParents = landedAnsweredParents(store, request.answers ?? []);
           return (standingText === "" ? "" : `${standingText}\n\n`) + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context')) + deliverCodeMap(store, request.runId, clock()) + learningContext(store, root, request.runId, "plan", clock()) + plannerBrief(request.taskTitle, mailbox, planFile, request.answers ?? [], request.source, structured, {
             idleTimeoutMs: timeoutMs,
             ...(provider === "claude" ? { maxTurns } : {}),
             ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
             pacing: "finish",
-          });
+          }, landedParents);
         })(),
         maxTurns,
         // Claude's built-in `plan` permission mode diverts writes into its
@@ -1036,7 +1141,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
 
     const firstProof = await proveAfterInvocation();
     if (firstProof !== null) return firstProof;
-    const payload = plannerPayload(worktree, mailbox, planFile, request.source, invoked.kind === "ran" ? (invoked.outcome.structuredOutput ?? null) : null);
+    const payload = plannerPayload(store, taskId, worktree, mailbox, planFile, request.source, invoked.kind === "ran" ? (invoked.outcome.structuredOutput ?? null) : null);
     const initialEligible =
       invoked.kind === "ran" &&
       !invoked.outcome.timedOut &&
@@ -1110,7 +1215,11 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         return evidenceFailure(error);
       }
     }
-    if (payload.state === "plan") return draftedOutcome(root, request.runId, payload.plan);
+    if (payload.state === "plan") {
+      const waitingParents = unlandedWaitsOn(store, payload.plan.waitsOn);
+      if (waitingParents.length > 0) return { ok: true, waiting: { parents: waitingParents } };
+      return draftedOutcome(root, request.runId, payload.plan);
+    }
     if (!plannerPayloadIsRepairable(payload)) return malformedOutcome(payload, saidOf(result));
 
     const initialAuthority = payload.authorityAnchor;
@@ -1234,7 +1343,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         });
         return repairProof;
       }
-      const observed = plannerPayload(worktree, mailbox, planFile, request.source, structured && expectedKind === "plan" && repaired.kind === "ran" ? (repaired.outcome.structuredOutput ?? null) : null);
+      const observed = plannerPayload(store, taskId, worktree, mailbox, planFile, request.source, structured && expectedKind === "plan" && repaired.kind === "ran" ? (repaired.outcome.structuredOutput ?? null) : null);
       let corrected: Exclude<PlannerPayload, { state: "missing" }>;
       if (observed.state === "missing") {
         corrected = {
@@ -1329,6 +1438,8 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         return accepted;
       }
       if (corrected.state === "plan") {
+        const waitingParents = unlandedWaitsOn(store, corrected.plan.waitsOn);
+        if (waitingParents.length > 0) return { ok: true, waiting: { parents: waitingParents, repairRunId: correctionRun } };
         return draftedOutcome(root, request.runId, corrected.plan, correctionRun);
       }
 

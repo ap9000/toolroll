@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { readProjectAccess } from './project-access.js';
 import { pauseOnTaskProviders, signInReason } from './provider-auth.js';
 import type { ProviderId } from './provider.js';
-import { BUILT_IN, scopeTermsProblem, stopFactOf, type Store, type TaskState } from './store.js';
+import { BUILT_IN, scopeTermsProblem, stopFactOf, unmetEdgeSql, type Store, type TaskState } from './store.js';
 import { assignmentChecksForRun, type AssignmentSnapshot } from './assignment.js';
 import type { WorkAction, WorkSummaryAccess } from './work-summary.js';
 import type { WorkStatus, WorkView } from './workspace-projection.js';
@@ -34,6 +34,7 @@ import { isCheckLevel, repoClause, requiredCheckCommandFor, RUN_LEVEL_ACTION, TA
 import { MARKER } from './worktree.js';
 import { CHECKS_FINISHED, CHECKS_REQUESTED, CHECKS_STARTED, FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, withFollowUps } from './result-follow-ups.js';
 import { AUTO_FINISH_ACTOR, LANDED_ACTOR, landedReasonOf } from './result-completion.js';
+import { PARENT_WAIT_OWNER, PARENT_WAIT_PREFIX, parentOfWaitReason, parentWaitWords } from './follow-up-parent.js';
 import { ASKS, CODE_READING, STORAGE_HOLD_PREFIX, NEED_ASK, NEEDS, askChipOf, failedAttemptSentence, isWaitCode, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type Ask, type AskChip, type NeedContext, type NeedKey, type WaitKey } from './needs-you.js';
 import { launchHoldSentence } from './launch-failures.js';
 import { agentlessCommand, NO_AGENT_TITLE, noAgentWords, retryWhenWords, signInAgainWords } from './dispatch.js';
@@ -311,10 +312,12 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
       'proposed_route_json',CASE WHEN typeof(sc.proposed_route_json)='text' THEN '' ELSE sc.proposed_route_json END,
       'approved_route_json',CASE WHEN typeof(sc.approved_route_json)='text' THEN '' ELSE sc.approved_route_json END,
       'unresolved_reason',CASE WHEN typeof(sc.unresolved_reason)='text' THEN '' ELSE sc.unresolved_reason END)) END scope_valid,
-    ${unlessSettled(`(SELECT CASE WHEN EXISTS(SELECT 1 FROM admitted visible WHERE visible.id=blocker.id) THEN blocker.id END FROM task_edge e JOIN task blocker ON blocker.id=e.blocker WHERE e.blocked=c.id AND blocker.state<>'done'
+    ${unlessSettled(`(SELECT CASE WHEN EXISTS(SELECT 1 FROM admitted visible WHERE visible.id=blocker.id) THEN blocker.id END FROM task_edge e JOIN task blocker ON blocker.id=e.blocker WHERE e.blocked=c.id AND ${unmetEdgeSql('e', 'blocker')}
       ORDER BY (blocker.state IN ('failed','cancelled')) DESC,blocker.id LIMIT 1)`)} dependency_id,
-    ${unlessSettled(`(SELECT blocker.state FROM task_edge e JOIN task blocker ON blocker.id=e.blocker WHERE e.blocked=c.id AND blocker.state<>'done'
+    ${unlessSettled(`(SELECT blocker.state FROM task_edge e JOIN task blocker ON blocker.id=e.blocker WHERE e.blocked=c.id AND ${unmetEdgeSql('e', 'blocker')}
       ORDER BY (blocker.state IN ('failed','cancelled')) DESC,blocker.id LIMIT 1)`)} dependency_state,
+    ${unlessSettled(`(SELECT e.until_landed FROM task_edge e JOIN task blocker ON blocker.id=e.blocker WHERE e.blocked=c.id AND ${unmetEdgeSql('e', 'blocker')}
+      ORDER BY (blocker.state IN ('failed','cancelled')) DESC,blocker.id LIMIT 1)`)} dependency_until_landed,
     ${unlessSettled(`(SELECT COUNT(*) FROM workers w WHERE w.repo=c.repo AND (c.assigned_runner IS NULL OR w.name=c.assigned_runner))`)} worker_count,
     ${unlessSettled(`(SELECT COUNT(*) FROM workers w WHERE w.repo=c.repo AND (c.assigned_runner IS NULL OR w.name=c.assigned_runner) AND w.heartbeat_at>$alive)`)} online_count,
     ${unlessSettled(`(SELECT COUNT(*) FROM workers w WHERE w.repo=c.repo AND (c.assigned_runner IS NULL OR w.name=c.assigned_runner) AND w.heartbeat_at>$alive AND w.watching)`)} watching_count,
@@ -407,6 +410,8 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
     WHEN hold_kind='backoff' AND substr(hold_owner,1,7)='launch:' AND hold_until IS NULL THEN 'launch-blocked'
     -- A planner's own backoff (claim.ts sealPlanFailure: owner plan:<ref>) tries the plan again, never a build.
     WHEN hold_kind='backoff' AND substr(hold_owner,1,5)='plan:' THEN 'plan-retry'
+    -- A follow-up waiting for its parent's work to land on main (follow-up-parent.ts, owner parent:<ref>): never a retry.
+    WHEN hold_kind='backoff' AND substr(hold_owner,1,${PARENT_WAIT_OWNER.length})='${PARENT_WAIT_OWNER}' THEN 'waiting-dependency'
     WHEN hold_kind='backoff' THEN 'retry-scheduled'
     WHEN hold_kind='decision' THEN 'waiting-decision'
     -- A planning incident (its planning turn's plan or question failed its checks, or planning failed again and again):
@@ -732,7 +737,7 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
     'proof_verdict',(SELECT COALESCE(machine_verdict,verdict) FROM proof_verdict WHERE run=page_result_id),
     'proof_failed_check',(SELECT verdict='refuted' AND reasons_json LIKE '%approved verification command exited%' FROM proof_verdict WHERE run=page_result_id),'code',code,'ask_group',ask_group,'needs',needs,'person_need',person_need,'lead_claim',lead_claim,'family_running',family_running,'rank',rank,'ask_rank',ask_rank,'list_order',${ORDER},'sort_at',sort_at,'list_at',list_at,
     'checked_actor',checked_actor,'checked_at',checked_at,'checked_digest',checked_digest,'checked_detail',checked_detail,'question_id',question_id,'review_pending',review_pending,
-    'dependency_id',dependency_id,'dependency_state',dependency_state,'hold_until',hold_until,'attempt_run',(SELECT id FROM run WHERE task_ref IN (SELECT value FROM json_each(page.fam_refs)) AND (finished_at IS NOT NULL OR outcome IS NOT NULL) AND role NOT IN ('planner','reviewer') ORDER BY id DESC LIMIT 1),'attempt_no',CASE WHEN code='retry-scheduled' THEN (SELECT count(*) FROM run WHERE task_ref IN (SELECT value FROM json_each(page.fam_refs)) AND (finished_at IS NOT NULL OR outcome IS NOT NULL) AND role NOT IN ('planner','reviewer')) END,'custody_unresolved',custody_unresolved,'hold_kind',hold_kind,'hold_reason',substr(hold_reason,1,600),'hold_id',hold_id,'live_lease',live_lease IS NOT NULL,'approved',COALESCE(approved,0),
+    'dependency_id',dependency_id,'dependency_state',dependency_state,'dependency_until_landed',dependency_until_landed,'hold_until',hold_until,'attempt_run',(SELECT id FROM run WHERE task_ref IN (SELECT value FROM json_each(page.fam_refs)) AND (finished_at IS NOT NULL OR outcome IS NOT NULL) AND role NOT IN ('planner','reviewer') ORDER BY id DESC LIMIT 1),'attempt_no',CASE WHEN code='retry-scheduled' THEN (SELECT count(*) FROM run WHERE task_ref IN (SELECT value FROM json_each(page.fam_refs)) AND (finished_at IS NOT NULL OR outcome IS NOT NULL) AND role NOT IN ('planner','reviewer')) END,'custody_unresolved',custody_unresolved,'hold_kind',hold_kind,'hold_reason',substr(hold_reason,1,600),'hold_id',hold_id,'live_lease',live_lease IS NOT NULL,'approved',COALESCE(approved,0),
     'plan_changed',scope_digest IS NOT NULL AND digest IS NOT scope_digest,'head_ok',length(head_revision)=40 AND head_revision NOT GLOB '*[^a-f0-9]*','stop_run',stop_run,'unfinished',unfinished,'signed_out',signed_out,'no_agent',no_agent,'missing_agent',missing_agent,'models_cleared',models_cleared,
     'question_run',(SELECT run FROM decision WHERE id=page.question_id),'agent_ask',page.agent_ask,
     'agent_ask_run',(SELECT run FROM agent_question WHERE id=page.agent_ask),'agent_ask_text',(SELECT substr(question,1,300) FROM agent_question WHERE id=page.agent_ask),'sent_back_to',sent_back_to,'replaced_by',(SELECT successor FROM task_replacement WHERE task_ref=page.ref_id),
@@ -797,7 +802,14 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
   // What a row shows of its result, never a decision (the task page and every act read again): a display read.
   const readiness = (row: Row, checks: ChecksFact | null) => forDisplay(() => resultReadinessFacts(facts, now, options.root, row, checks, memo));
   const reviewer = (row: Row) => reviewAgentName(facts, String(row['id']), s(row, 'repo'), buildReviewOf(facts, n(row, 'result_id'))?.reviewerRun);
-  return { items: page.map(row => itemOf(row, access.principal, probe, leadName, readiness, options.root !== undefined, now, reviewer)), projects, totals: rows[0] === undefined ? { ...EMPTY } : counts(rows[0]),
+  // Project-boundary check for hold-derived parent references (follow-up-parent.ts): matches the admitted CTE's access.
+  const canSeeTask = (taskId: string): boolean => {
+    if (access.repos === null) return true;
+    const ref = facts.lookupRef(taskId);
+    if (ref === null) return false;
+    return ref.repo === null ? (access.principal === 'operator' && access.includeUnplaced === true) : access.repos.includes(ref.repo);
+  };
+  return { items: page.map(row => itemOf(row, access.principal, probe, leadName, readiness, options.root !== undefined, now, reviewer, canSeeTask)), projects, totals: rows[0] === undefined ? { ...EMPTY } : counts(rows[0]),
     groups: rows[0] === undefined ? { ...NO_GROUPS } : groupCounts(rows[0]), asks: rows[0] === undefined ? { ...NO_ASKS } : askCounts(rows[0]),
     completedSince: rows[0] === undefined ? 0 : n(rows[0], 'completed_since_count'), builderWaits: rows[0] === undefined ? 0 : n(rows[0], 'builder_wait_count'), nextCursor, limit, view };
 }
@@ -1226,7 +1238,8 @@ export function prefetchResultRuns(store: Store, runIds: readonly number[], read
 }
 
 function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (taskId: string) => StopFact | null, leadName?: string,
-  readiness?: (row: Row, checks: ChecksFact | null) => ReadinessFacts, readable = false, now: Date = new Date(), reviewer?: (row: Row) => string | null): WorkIndexItem {
+  readiness?: (row: Row, checks: ChecksFact | null) => ReadinessFacts, readable = false, now: Date = new Date(), reviewer?: (row: Row) => string | null,
+  canSeeTask?: (taskId: string) => boolean): WorkIndexItem {
   const code = String(row['code']), id = String(row['id']);
   const custody = code === 'process-needs-attention' || (code === 'result-needs-attention' && n(row, 'custody_unresolved') === 1);
   const process = custody && probe !== undefined ? processNeedOf(probe(id)) : null;
@@ -1244,34 +1257,41 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
   let detail = '';
   let actionCode: WorkAction['code'] | null = (meaning?.act ?? null) as WorkAction['code'] | null;
   let actionLabel = actionCode === null ? '' : STATE_ACT_LABEL[code] ?? (meaning?.need === undefined ? '' : NEEDS[meaning.need].action.label);
+  const rawHoldReason = s(row, 'hold_reason');
+  const rawParentWait = s(row, 'hold_kind') === 'backoff' && rawHoldReason !== null ? parentOfWaitReason(rawHoldReason) : null;
+  const parentWaitVisible = rawParentWait !== null && (canSeeTask?.(rawParentWait) ?? false);
+  const holdReason = rawParentWait !== null && !parentWaitVisible ? `${PARENT_WAIT_PREFIX}a task in another project` : rawHoldReason;
   if (code === 'waiting-decision') actionCode = n(row, 'question_id') ? 'answer-decision' : n(row, 'agent_ask') ? 'answer-agent' : 'inspect-decisions';
   // A finished build's open question still needs the person while its automatic review runs: the words say both, never the manual check.
   if (code === 'waiting-decision' && s(row, 'state') === 'done' && n(row, 'review_pending') === 1) detail = questionWhileReviewingWords();
-  if (code === 'held') { actionCode = s(row, 'hold_kind') === 'operator' ? 'unhold' : 'inspect-hold'; detail = s(row, 'hold_reason') ?? 'This task is on hold.'; }
+  if (code === 'held') { actionCode = s(row, 'hold_kind') === 'operator' ? 'unhold' : 'inspect-hold'; detail = holdReason ?? 'This task is on hold.'; }
   if (code === 'stopping') { actionCode = 'inspect-stop'; actionLabel = 'View stop details'; }
   if (code === 'reviewing') { actionCode = 'open-result'; actionLabel = 'Open result'; }
   if (code === 'stopped') detail = 'Paused by a person. The work so far is kept.';
   // The storage check couldn't finish (dispose.ts holdForStorage): its own words, when it retries, and Try again.
   if (code === 'storage-blocked') {
     const until = s(row, 'hold_until');
-    detail = `${(s(row, 'hold_reason') ?? '').slice(STORAGE_HOLD_PREFIX.length)}${until === null ? '' : ` It tries again on its own ${retryWhenWords(until, now)}.`}`;
+    detail = `${(holdReason ?? '').slice(STORAGE_HOLD_PREFIX.length)}${until === null ? '' : ` It tries again on its own ${retryWhenWords(until, now)}.`}`;
     actionCode = 'unhold'; actionLabel = NEEDS.storage.action.label;
   }
   // A launch that kept failing (launch-failures.ts): what failed, in its own words, and Try again.
-  if (code === 'launch-blocked') { detail = launchHoldSentence(s(row, 'hold_reason') ?? ''); actionCode = 'unhold'; actionLabel = NEEDS.launch.action.label; }
+  if (code === 'launch-blocked') { detail = launchHoldSentence(holdReason ?? ''); actionCode = 'unhold'; actionLabel = NEEDS.launch.action.label; }
   if (code === 'cancelled') detail = 'This task was cancelled.';
   // The same failure again and again: what failed, and the two ways on.
   // A plan that stopped on its checks: what stopped it and the way on (the problems themselves are on the task).
-  if (code === 'plan-stopped') detail = (s(row, 'hold_reason') ?? '').startsWith('malformed-decision') ? "The planner's question didn't pass its checks. Plan again, or edit the task." : "The plan didn't pass its checks. Plan again, or edit the task.";
+  if (code === 'plan-stopped') detail = (holdReason ?? '').startsWith('malformed-decision') ? "The planner's question didn't pass its checks. Plan again, or edit the task." : "The plan didn't pass its checks. Plan again, or edit the task.";
   if (code === 'planning-stopped') detail = 'Planning stopped after repeated failures. Plan again, or edit the task.';
   if (code === 'waiting-incident') detail = `The last attempts failed the same way (${failedAttemptSentence(s(row, 'attempt_reason')).replace(/[.\s]+$/, '').replace(/^./, first => first.toLowerCase())}). Retry, or change the plan.`;
+  // A follow-up waiting for its parent to land on main (follow-up-parent.ts): redact parents outside the reader's projects.
+  const parentWait = code === 'waiting-dependency' ? rawParentWait : null;
+  const parentWaitLabel = parentWait === null ? null : parentWaitVisible ? parentWait : 'a task in another project';
   /** The build, the task or the time a sentence names. */
   const context: NeedContext = code === 'stopping' ? { build: n(row, 'stop_run') || null }
     : code === 'plan-retry' ? { retry: s(row, 'hold_until') === null ? null : retryWhenWords(s(row, 'hold_until')!, now) }
     : code === 'retry-scheduled' ? { build: n(row, 'attempt_run') || null, attempt: n(row, 'attempt_no') || null, retry: s(row, 'hold_until') === null ? null : retryWhenWords(s(row, 'hold_until')!, now) }
     : code === 'vanished-run' ? { build: n(row, 'unfinished') || null }
     : code === 'earlier-active' ? { task: s(row, 'earlier_id') }
-    : code === 'waiting-dependency' ? { task: s(row, 'dependency_id') }
+    : code === 'waiting-dependency' ? { task: parentWait !== null ? (parentWaitVisible ? parentWait : null) : s(row, 'dependency_id'), ...(parentWait === null && n(row, 'dependency_until_landed') === 1 ? { untilLanded: true } : {}) }
     : code === 'reviewing' ? { reviewer: reviewer?.(row) ?? null } : {};
   if (code === 'signed-out' && n(row, 'no_agent') > 0 && s(row, 'signed_out') === null) {
     label = NO_AGENT_TITLE;
@@ -1298,7 +1318,7 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
   if (code === 'needs-approval' && s(row, 'route_change') !== null) detail = s(row, 'route_change')!;
   // A saved result that can't be accepted yet says its own reason, never one line for every such row.
   const planChanged = code === 'result-needs-attention' && n(row, 'plan_changed') === 1;
-  if (code === 'result-needs-attention') detail = resultHoldUpSentence({ hold: s(row, 'hold_id') === null ? null : s(row, 'hold_reason') ?? '', planChanged,
+  if (code === 'result-needs-attention') detail = resultHoldUpSentence({ hold: s(row, 'hold_id') === null ? null : holdReason ?? '', planChanged,
     unapproved: n(row, 'approved') !== 1, question: s(row, 'question_id') !== null, running: n(row, 'live_lease') === 1, unfinished: s(row, 'unfinished') !== null,
     noCommit: !['built', 'no-change'].includes(s(row, 'result_outcome') ?? '') || (s(row, 'result_role') === 'builder' && n(row, 'head_ok') !== 1),
     report: s(row, 'result_role') === 'scout' });
@@ -1350,6 +1370,7 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
   // A cancelled task says so in its own word, never the stage's "Stopped" (a replaced one keeps "Replaced by …").
   label = code === 'agent-not-installed' ? label : code === 'cancelled' && shared.headline === 'Stopped' && !shared.sentence.startsWith('Replaced by ') ? 'Cancelled' : shared.headline;
   detail = code === 'agent-not-installed' ? notInstalledWords(s(row, 'missing_agent') ?? '')?.sentence ?? shared.sentence : shared.sentence;
+  if (parentWaitLabel !== null) detail = parentWaitWords(parentWaitLabel);
   // A person paused retries; use the workbench's words in CLI and engine rows too.
   if (code === 'held' && s(row, 'hold_reason') === 'stopped retrying from the terminal') {
     label = 'On hold';

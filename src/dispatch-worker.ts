@@ -326,6 +326,7 @@ export type RepoDispatchHooks = {
   getFlags: () => [string, string | true][];
   onBuilt: (taskId: string) => void;
   onBroke: (lines: string[]) => void;
+  onSkipped?: (lines: string[]) => void;
   /** Optional in-process dispatcher when test seams prevent using a worker_thread. */
   inProcessDispatch?: (taskRef: number, flags: [string, string | true][]) => Promise<{ code: number; lines: string[] }>;
   /** Optional in-process branch deleter when test seams prevent using a worker_thread. */
@@ -617,6 +618,7 @@ export class DispatchCoordinator {
 
       if (parsed.outcome === "completed") hooks.onBuilt(cand.taskId);
       else if (parsed.outcome === "failed") hooks.onBroke(result.lines);
+      else if (parsed.outcome === "skipped") hooks.onSkipped?.(result.lines);
     })().finally(() => {
       this.inFlight.delete(runPromise);
       const repoSet = this.inFlightByRepo.get(hooks.repo);

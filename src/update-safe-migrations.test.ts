@@ -78,9 +78,11 @@ describe("update-safe migrations", () => {
     // v213 adds the Roadmap tables (boards, columns, items, labels, deps, comments, task links, events, views, idempotency, quotas, ingest receipts), strictly additive.
     // v214 widens checkout_cleanup_setting.idle CHECK to admit '2d' and adds low_disk_gb for low-disk cleanup.
     // v215 widens passkey_challenges.kind CHECK to include 'update' for paired-device Toolroll updates.
+    // v216 adds task_edge.until_landed, landed_cleanup.trusted, and landed_cleanup_by_task, strictly additive.
+    // v217 adds dispatch_skip for durable per-task skip recording and stall alerting, strictly additive.
     expect(MIN_COMPAT_SCHEMA_VERSION).toBe(190);
-    expect(SCHEMA_VERSION).toBe(215);
-    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215]);
+    expect(SCHEMA_VERSION).toBe(217);
+    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217]);
   });
 
   test("a settled database reaches this build through update-safe migrations alone, or is refused", () => {

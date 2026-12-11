@@ -40,6 +40,7 @@ import {
   scopeApprovedForDispatch,
   taskReadinessBlocker,
 } from "./dispatch.js";
+import { clearDispatchSkips } from "./dispatch-skip.js";
 
 import {
   BUILT_IN,
@@ -365,6 +366,8 @@ function acquireLocked(
           until: winner === undefined ? stamp : String(winner["expires_at"]),
         };
       }
+
+      clearDispatchSkips(store, taskRef, now);
 
       return { ok: true as const, claim, reclaimed: existing !== undefined };
     },

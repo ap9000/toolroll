@@ -12,6 +12,7 @@ import { approvalSummaryOf, REPAIR_BRIEF, type ApprovalDecision, type ApprovalSu
 import { assignmentCardOf, assignmentStatusOf, type AssignmentCard, type AssignmentCardOptions } from "../assignment-presentation.js";
 import type { AssignmentSnapshot } from "../assignment.js";
 import { holdOwnerWords } from "../board.js";
+import { PARENT_WAIT_OWNER, parentOfWaitReason, parentWaitWords } from "../follow-up-parent.js";
 import type {
   BrowserAgentControls,
   BrowserDecisionCard,
@@ -685,7 +686,7 @@ export type TaskViewInput = {
   coordinator?: { label: string; filedAgo: string | null } | null;
   holds: Hold[];
   claimed: boolean;
-  waitsFor?: { id: string; title: string | null; state: string | null; admitted: boolean }[];
+  waitsFor?: { id: string; title: string | null; state: string | null; admitted: boolean; untilLanded?: boolean }[];
   waitCandidates?: { id: string; title: string }[];
   liveRunId?: number | null;
   activity?: RunActivity | null;
@@ -1183,7 +1184,13 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
       kind: "waits-for",
       taskId: task.id,
       canAct: data.csrf !== "",
-      waitsFor: waitsFor.map(one => ({ id: one.id, state: one.state === null ? null : sentenceCase(one.state), admitted: one.admitted })),
+      waitsFor: waitsFor.map(one => ({
+        id: one.id,
+        state: one.untilLanded === true
+          ? (one.state === "done" || one.state === null ? "Waiting to land" : `${sentenceCase(one.state)} · waiting to land`)
+          : one.state === null ? null : sentenceCase(one.state),
+        admitted: one.admitted,
+      })),
       candidates: candidates.map(one => ({ id: one.id, title: one.title })),
     }, waitsFor.length > 0, waitsFor.length);
   }
@@ -1193,6 +1200,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
       items: data.holds.map(hold => ({
         text: hold.ownerKind === "backoff" && hold.reason.startsWith(STORAGE_HOLD_PREFIX)
           ? `waiting for macOS permission — ${hold.reason.slice(STORAGE_HOLD_PREFIX.length)}`
+          : hold.ownerKind === "backoff" && parentOfWaitReason(hold.reason) !== null ? parentWaitWords(parentOfWaitReason(hold.reason)!)
           : `${holdOwnerWords(hold.ownerKind)} — ${hold.reason}`,
         until: hold.until,
       })),
@@ -1717,7 +1725,9 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
         showHold: !stopControlsActive && !canPlan && canHold && data.csrf !== "",
         unholdLabel: data.csrf === "" ? null
           : data.holds.some(h => h.ownerKind === "operator") ? "Remove hold"
-          : data.holds.some(h => h.ownerKind === "backoff" && (h.ownerId === `storage:${h.taskRef}` || (h.ownerId === `launch:${h.taskRef}` && h.until === null))) ? "Try again" : null,
+          : data.holds.some(h => h.ownerKind === "backoff" && (h.ownerId === `storage:${h.taskRef}` || (h.ownerId === `launch:${h.taskRef}` && h.until === null))) ? "Try again"
+          // A follow-up waiting for its parent to land (follow-up-parent.ts): a person may start it now.
+          : data.holds.some(h => h.ownerKind === "backoff" && h.ownerId === `${PARENT_WAIT_OWNER}${h.taskRef}`) ? "Start now" : null,
         claimedNote: data.claimed && !stopControlsActive ? { stalled } : null,
       },
     },
