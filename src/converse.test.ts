@@ -378,6 +378,8 @@ describe("money — pinned prices, integer micro-dollars, fail closed", () => {
     expect(priceForConfig({ model: "claude-sonnet-5", priceInMicrousd: 3, priceOutMicrousd: 15 }, { inMicrousd: 3, outMicrousd: 15 })).toEqual({ inMicrousd: 2, outMicrousd: 10 });
     expect(priceForConfig({ model: "openai/gpt-5.2", priceInMicrousd: 2, priceOutMicrousd: 8 }, { inMicrousd: 2, outMicrousd: 8 })).toBeNull();
     expect(priceForConfig({ model: "openai/gpt-5.2", priceInMicrousd: null, priceOutMicrousd: null }, { inMicrousd: 2, outMicrousd: 8 })).toBeNull();
+    // A pin the catalog's former whole-dollar rounding wrote ($2/$14 for $1.75/$14) gives way to the exact catalog price.
+    expect(priceForConfig({ model: "openai/gpt-5.2", priceInMicrousd: 2, priceOutMicrousd: 14 }, { inMicrousd: 1.75, outMicrousd: 14 })).toEqual({ inMicrousd: 1.75, outMicrousd: 14 });
     // Non-stale pins (e.g. from a live catalog) stay intact.
     expect(priceForConfig({ model: "claude-opus-5", priceInMicrousd: 4, priceOutMicrousd: 20 })).toEqual({ inMicrousd: 4, outMicrousd: 20 });
     expect(priceForConfig({ model: "claude-opus-5-5", priceInMicrousd: 4, priceOutMicrousd: 20 })).toEqual({ inMicrousd: 4, outMicrousd: 20 });

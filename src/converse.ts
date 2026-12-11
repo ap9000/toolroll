@@ -81,11 +81,12 @@ export function priceOf(model: string): { inMicrousd: number; outMicrousd: numbe
  * Any saved `chat_config` pin matching one of these exact model+rate pairs
  * is replaced by the live catalog price when cached, else the current fallback
  * (or null if the fallback was removed). */
-const SUPERSEDED_FALLBACK_PRICES: Readonly<Record<string, ModelPrice>> = {
-  "claude-sonnet-5": { inMicrousd: 3, outMicrousd: 15 },
-  "claude-opus-5": { inMicrousd: 15, outMicrousd: 75 },
-  "anthropic/claude-sonnet-5": { inMicrousd: 3, outMicrousd: 15 },
-  "openai/gpt-5.2": { inMicrousd: 2, outMicrousd: 8 },
+const SUPERSEDED_FALLBACK_PRICES: Readonly<Record<string, readonly ModelPrice[]>> = {
+  "claude-sonnet-5": [{ inMicrousd: 3, outMicrousd: 15 }],
+  "claude-opus-5": [{ inMicrousd: 15, outMicrousd: 75 }],
+  "anthropic/claude-sonnet-5": [{ inMicrousd: 3, outMicrousd: 15 }],
+  // The old $2/$8 fallback, and the $2/$14 pin the catalog's former whole-dollar rounding wrote for $1.75/$14.
+  "openai/gpt-5.2": [{ inMicrousd: 2, outMicrousd: 8 }, { inMicrousd: 2, outMicrousd: 14 }],
 };
 
 export function isSupersededFallbackPrice(
@@ -94,12 +95,9 @@ export function isSupersededFallbackPrice(
   priceOutMicrousd: number | null,
 ): boolean {
   if (priceInMicrousd === null || priceOutMicrousd === null) return false;
-  const superseded = SUPERSEDED_FALLBACK_PRICES[model];
-  return (
-    superseded !== undefined
-    && Math.abs(superseded.inMicrousd - priceInMicrousd) < 1e-9
-    && Math.abs(superseded.outMicrousd - priceOutMicrousd) < 1e-9
-  );
+  return (SUPERSEDED_FALLBACK_PRICES[model] ?? []).some(superseded =>
+    Math.abs(superseded.inMicrousd - priceInMicrousd) < 1e-9
+    && Math.abs(superseded.outMicrousd - priceOutMicrousd) < 1e-9);
 }
 
 /** For the config error message: what CAN be configured today. */
