@@ -13,7 +13,7 @@ export default defineConfig({
     // Review snapshots under output/ are artifacts, never runnable suites. The attack suite (test/attacks) runs with
     // everything else, and on its own through its config there.
     include: lane === undefined || lane === "" || lane === "all" ? ["src/**/*.test.ts", "test/attacks/**/*.test.ts"] : laneFiles(import.meta.dirname, lane),
-    setupFiles: ["./test/setup-state.ts"],
+    setupFiles: ["./test/setup-state.ts", "./test/file-hang-guard.ts"],
     // The run's own temp root first (every worker inherits it; the teardown removes it), then the build.
     globalSetup: ["./test/temp-root.ts", "./test/ensure-build.ts"],
     // These files launch real processes (git, bwrap, toolroll-engine, SQLite writers): leave one core free on both
@@ -30,6 +30,10 @@ export default defineConfig({
     // in parallel, can legitimately take more than Vitest's five-second
     // unit-test default without the underlying operation hanging.
     testTimeout: 90_000,
+    // Bound beforeAll/afterAll/beforeEach/afterEach hooks and pool/process teardown so a leaked handle or stuck hook
+    // fails loudly instead of hanging a test run indefinitely (rm-164).
+    hookTimeout: 60_000,
+    teardownTimeout: 60_000,
     // Timing-balanced shards and longest files first (test/shard-sequencer.ts, test/timings.json).
     sequence: { sequencer: TimedSequencer },
   },
