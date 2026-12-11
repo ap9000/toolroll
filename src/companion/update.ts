@@ -253,6 +253,9 @@ export function createCompanionUpdate(deps: CompanionUpdateDeps): CompanionUpdat
         now,
         ...(runtime.options.updates === undefined ? {} : { updates: runtime.options.updates }),
       });
+      if (binding.escalate && !binding.attemptId) {
+        throw new CompanionUpdateError("stale", "Escalating a waiting update requires its exact attempt id.");
+      }
       const result = await requestUpdate(actDeps, {
         when: binding.when ?? "now",
         at: binding.at,

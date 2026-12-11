@@ -2864,10 +2864,16 @@ function updateStateLock(stateDir: string): string {
 }
 
 function prepareRuntimeUpdateLocked(o: StartOptions, now: Date): RuntimeUpdateJournal | { refused: string; stale?: boolean } {
-  try { assertNoneActive(o.stateDir); keepCompletedUpdate(o.stateDir); } catch (error) { return { refused: (error as Error).message }; }
-  const previous = readRuntimeUpdate(o.stateDir);
-  if (o.expectedPriorId !== undefined && (previous?.id ?? null) !== o.expectedPriorId) {
-    return { refused: "Update state changed since you confirmed. Nothing was started.", stale: true };
+  let previous: RuntimeUpdateJournal | null;
+  try {
+    previous = readRuntimeUpdate(o.stateDir);
+    if (o.expectedPriorId !== undefined && (previous?.id ?? null) !== o.expectedPriorId) {
+      return { refused: "Update state changed since you confirmed. Nothing was started.", stale: true };
+    }
+    assertNoneActive(o.stateDir);
+    keepCompletedUpdate(o.stateDir);
+  } catch (error) {
+    return { refused: (error as Error).message, ...(o.expectedPriorId !== undefined ? { stale: true } : {}) };
   }
   const at = o.when === "at" ? nextAt(o.at ?? "03:00", now).toISOString() : null;
   // `from` is what the service runs, never merely the command that asked: the command may already be the new release.

@@ -483,7 +483,34 @@ describe("iPhone update RPCs and exact-attempt passkey binding (A51)", () => {
     expect(escRes).toMatchObject({ ok: false, error: "stale" });
     expect(existsSync(join(attemptN1.stageDir, "escalate-request.json"))).toBe(false);
 
-    // Fresh start expecting prior=null when attemptN1 is saved (after cancelling N1) must fail with "stale".
+    // Fresh start bound with expectedPriorId (escalate: false) while attemptN1 is STILL waiting must NOT silently
+    // escalate attemptN1 — even when when === "now" and attemptN1 is escalatable (or targets a different version).
+    const freshWhileWaiting = await requestUpdate(actDeps, {
+      when: "now", version: "0.7.0", escalate: false, expectedPriorId: attemptN.id,
+    });
+    expect(freshWhileWaiting).toMatchObject({ ok: false, error: "stale" });
+    expect(existsSync(join(attemptN1.stageDir, "escalate-request.json"))).toBe(false);
+    expect(readRuntimeUpdate(h.f.stateDir)?.id).toBe(attemptN1.id);
+    expect(readRuntimeUpdate(h.f.stateDir)?.phase).toBe("waiting-for-idle");
+    expect(h.launched).toHaveLength(0);
+
+    // Same race even when expectedPriorId is null (no prior attempt at approval time) while attemptN1 is waiting.
+    const freshFromNullWhileWaiting = await requestUpdate(actDeps, {
+      when: "now", version: "0.7.0", escalate: false, expectedPriorId: null,
+    });
+    expect(freshFromNullWhileWaiting).toMatchObject({ ok: false, error: "stale" });
+    expect(existsSync(join(attemptN1.stageDir, "escalate-request.json"))).toBe(false);
+    expect(readRuntimeUpdate(h.f.stateDir)?.phase).toBe("waiting-for-idle");
+    expect(h.launched).toHaveLength(0);
+
+    // Explicit escalation bound to attemptN1.id succeeds and writes the escalate signal for attemptN1.
+    const escN1 = await requestUpdate(actDeps, {
+      when: "now", version: "0.7.0", escalate: true, expectedAttemptId: attemptN1.id,
+    });
+    expect(escN1).toMatchObject({ ok: true, id: attemptN1.id });
+    expect(existsSync(join(attemptN1.stageDir, "escalate-request.json"))).toBe(true);
+
+    // Fresh start expecting prior=null when attemptN1 is saved (after cancelling N1) must still fail with "stale".
     expect(cancelUpdate({ stateDir: h.f.stateDir, now: h.now }, { expectedAttemptId: attemptN1.id }).ok).toBe(true);
     const startRes = await requestUpdate(actDeps, {
       when: "now", version: "0.7.0", expectedPriorId: null,

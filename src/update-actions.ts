@@ -74,10 +74,20 @@ async function launched(deps: UpdateActDeps, j: RuntimeUpdateJournal, done: stri
 export async function requestUpdate(deps: UpdateActDeps, request: UpdateRequest): Promise<UpdateActResult> {
   const active = readJournal(deps.stateDir);
   const waiting = active !== null && !runtimeUpdateTerminal(active.phase);
-  if (request.escalate === true || (waiting && request.when === "now" && runtimeUpdateEscalatable(active))) {
+  const freshBound = request.expectedPriorId !== undefined;
+  // A fresh-start-bound request (e.g. paired-device approval with expectedPriorId) never silently escalates an
+  // active attempt that appeared after authorization; explicit escalation must be bound to that attempt's id.
+  const implicitEscalate = !freshBound && waiting && request.when === "now" && runtimeUpdateEscalatable(active);
+  if (request.escalate === true || implicitEscalate) {
+    if (request.escalate === true && freshBound && request.expectedAttemptId === undefined) {
+      return refused("stale", "Escalating a waiting update requires its exact attempt id.");
+    }
     const asked = requestRuntimeUpdateNow(deps.stateDir, deps.now, request.expectedAttemptId);
     if (asked.stale === true) return refused("stale", asked.message);
     return asked.ok ? { ok: true, error: null, message: asked.message, id: active?.id ?? null } : refused(waiting ? "past-switch" : "nothing", asked.message);
+  }
+  if (freshBound && waiting) {
+    return refused("stale", "An update is already under way since you confirmed. Refresh and try again.");
   }
   const method = methodRefusal(deps.method);
   if (method !== null) return refused("method", method);
