@@ -3,7 +3,7 @@
 import { familyCompleted } from "./result-completion.js";
 import { windowLabel, type LimitWindow } from "./provider-limits.js";
 import { openAuthPauses, signInCommand, signInReason } from "./provider-auth.js";
-import { BUILT_IN, checkSuitesOf, type RunCheckSuite, type Store } from "./store.js";
+import { BUILT_IN, checkSuitesOf, unmetEdgeSql, type RunCheckSuite, type Store } from "./store.js";
 import { workIndexPage, workReadyForReview } from "./work-index.js";
 import { homeFiguresLine, homeFiguresOf, type HomeFigures } from "./home-groups.js";
 import { currentActor } from "./actor.js";
@@ -252,7 +252,7 @@ export function installationStatus(store: Store, now: Date, viewer: string | nul
       scope.profile_state,
       (scope.approved_at IS NOT NULL AND scope.approved_by IS NOT NULL AND scope.approved_digest = scope.digest) AS approved,
       EXISTS (SELECT 1 FROM task_edge WHERE task_edge.blocked = task.id
-        AND EXISTS (SELECT 1 FROM task AS blocker WHERE blocker.id = task_edge.blocker AND blocker.state <> 'done')) AS blocked,
+        AND EXISTS (SELECT 1 FROM task AS blocker WHERE blocker.id = task_edge.blocker AND ${unmetEdgeSql("task_edge", "blocker")})) AS blocked,
       (SELECT owner_kind FROM hold INDEXED BY hold_by_task WHERE hold.task_ref = ref.id AND (hold.until IS NULL OR hold.until > ?)
         ORDER BY CASE owner_kind WHEN 'decision' THEN 0 WHEN 'incident' THEN 1 WHEN 'operator' THEN 2 ELSE 3 END, id LIMIT 1) AS hold_kind
     FROM task INDEXED BY task_by_state

@@ -305,7 +305,7 @@ import { starterOf, startersFor, switchOnStarter } from "./flow-starters.js";
 
 type CapabilityKind = Capability["kind"];
 import {
-  acquire, acquireIfReady, heartbeat, release, reap, currentClaim, DEFAULT_LEASE_MS, SYNC_MAX_AGE_MS, finalize,
+  acquire, acquireIfReady, heartbeat, interruptIfStopped, release, reap, currentClaim, DEFAULT_LEASE_MS, SYNC_MAX_AGE_MS, finalize,
   type AcquireResult, type FenceResult,
 } from "./claim.js";
 import { moveTask } from "./task-moves.js";
@@ -357,7 +357,7 @@ import { mintCoordinator, revokeCoordinator, listCoordinators } from "./coordina
 import { serveMcp } from "./mcp.js";
 import { createInterface } from "node:readline";
 import { hashPassword } from "./scope.js";
-import { noticeDueOnce, CONTAINMENT_NOTICE_FACT, passwordResetRefusal, resetAccountPassword, runningAcpCheckForWatch, watchLeaseRow } from "./store.js";
+import { noticeDueOnce, CONTAINMENT_NOTICE_FACT, passwordResetRefusal, resetAccountPassword, runningAcpCheckForWatch, waitUntilLandedProblem, waitUntilLandedReason, watchLeaseRow } from "./store.js";
 import { propose, approve, addApprover, authenticateAccount, authenticateApprover as passwordApprover, approvalOf, hashToken as hashApproverToken, type ExecutionProfile, modeFilingCoverage, acceptanceLinesToInput, parseAcceptanceCriteria, splitAcceptanceRubric, rubricIsPlaceholder, isCommitSha, credentialProof, rememberedLogin, personApprovalOf } from "./scope.js";
 import { CHAT_APPROVE_ALL, presetTerms, modeTermsJson, modeDigestOf, modeTermsFromJson, modeWords, MODE_MAX_DAYS, type ModeName } from "./modes.js";
 import { WorktreePool, type BaseStanding } from "./worktree.js";
@@ -1189,6 +1189,8 @@ export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "checked",
   // storage clean --landed: work already in main.
   "landed",
+  // task block --on <id> --until-landed: wait until the blocker lands on main.
+  "until-landed",
   // storage clean --finished: the one-time clean-up of finished tasks' leftover folders.
   "finished",
   // up: the exact start-up details (containment) in the terminal too.
@@ -3490,6 +3492,63 @@ async function tickCommand(
         }
         continue;
       }
+      if (outcome.ok && "waiting" in outcome) {
+        const nowWait = clock();
+        const sealed = store.transact(() => {
+          const stopped = interruptIfStopped(store, { leaseId: lease, runId: planRunId, taskId: id, now: nowWait });
+          if (stopped !== null) {
+            if (outcome.waiting.repairRunId != null) {
+              store.finishRun(outcome.waiting.repairRunId, { outcome: "interrupted", reason: "stopped", now: nowWait });
+            }
+            return { ok: false as const, reason: "stopped" as const };
+          }
+          const released = release(store, lease, nowWait);
+          if (!released.ok) {
+            store.finishRun(planRunId, { outcome: "refused", reason: "fenced", now: nowWait });
+            if (outcome.waiting.repairRunId != null) {
+              store.finishRun(outcome.waiting.repairRunId, { outcome: "refused", reason: "fenced", now: nowWait });
+            }
+            return { ok: false as const, reason: "fenced" as const };
+          }
+          const waitProblems = outcome.waiting.parents.flatMap(parent => {
+            const issue = waitUntilLandedProblem(store, id, parent);
+            return issue === null ? [] : [waitUntilLandedReason(issue, parent, "waitsOn")];
+          });
+          if (waitProblems.length > 0) {
+            store.finishRun(planRunId, { outcome: "refused", reason: "invalid-wait-parent", now: nowWait });
+            if (outcome.waiting.repairRunId != null) {
+              store.finishRun(outcome.waiting.repairRunId, { outcome: "refused", reason: "invalid-wait-parent", now: nowWait });
+            }
+            return { ok: false as const, reason: "invalid-wait-parent" as const, detail: waitProblems.join("; ") };
+          }
+          for (const parent of outcome.waiting.parents) {
+            const added = store.addEdge(id, parent, { untilLanded: true });
+            if (!added.ok) throw new Error(`waitsOn edge refused after pre-check: ${added.reason}`);
+          }
+          store.finishRun(planRunId, { outcome: "refused", reason: "waiting-for-parent", now: nowWait });
+          if (outcome.waiting.repairRunId != null) {
+            store.finishRun(outcome.waiting.repairRunId, { outcome: "refused", reason: "waiting-for-parent", now: nowWait });
+          }
+          return { ok: true as const };
+        });
+        if (!sealed.ok && sealed.reason === "stopped") {
+          dispatched.push({ id, outcome: "stopped", reason: `stop:${planRunId}` });
+        } else if (!sealed.ok && sealed.reason === "invalid-wait-parent") {
+          dispatched.push({ id, outcome: "failed", reason: "invalid-wait-parent", detail: sealed.detail });
+          broke++;
+        } else if (!sealed.ok) {
+          dispatched.push({ id, outcome: "failed", reason: "fenced" });
+          broke++;
+        } else {
+          dispatched.push({
+            id,
+            outcome: "skipped",
+            reason: "waiting-for-parent",
+            detail: `Waiting for ${outcome.waiting.parents.join(", ")} to land`,
+          });
+        }
+        continue;
+      }
       if (outcome.ok) {
         const sealed = finalize(store, lease, {
           kind: "plan",
@@ -4544,7 +4603,9 @@ async function decideCommand(
             ? `decision ${id}: ${closedQuestionWords(store.getDecision(id)?.supersededReason ?? "cancelled")} Nothing to answer.`
           : answered.reason === "bad-note"
             ? "the note is too long or carries control characters"
-            : `no decision ${id}`;
+            : answered.reason === "unknown-decision"
+              ? `no decision ${id}`
+              : answered.reason;
     return fail(write, json, "decide", answered.reason, why, EXIT.refused);
   }
 
@@ -11442,11 +11503,14 @@ function showTask(positional: readonly string[], context: Context): number {
   const readiness = store.readinessLookupFor(ref.repo, ref.assignedRunner, now);
   const lens = context.principal?.lens ?? null;
   const access = { principal: "operator" as const, repos: lens, includeUnplaced: lens === null, dependencyRepos: lens };
-  const blockers = store.blockers(id);
-  const visibleBlockers = lens === null ? blockers : blockers.filter(blocker => {
-    const repo = store.lookupRef(blocker)?.repo;
+  const blockerEdges = store.blockerEdges(id);
+  const blockers = blockerEdges.map(one => one.blocker);
+  const visibleEdges = lens === null ? blockerEdges : blockerEdges.filter(one => {
+    const repo = store.lookupRef(one.blocker)?.repo;
     return repo != null && lens.includes(repo);
   });
+  const visibleBlockers = visibleEdges.map(one => one.blocker);
+  const waitingUntilLanded = visibleEdges.filter(one => one.untilLanded).map(one => one.blocker);
   const work = taskWorkSummaryOf(store, id, now, access);
   const current = assignmentOf(store, id, now, access, context.evidenceRoot);
   // Read the same saved facts and statusOf path as task list. File health remains
@@ -11466,6 +11530,7 @@ function showTask(positional: readonly string[], context: Context): number {
     ref: ref.id,
     // One phrase for every inaccessible blocker, so even their number stays private.
     blockedBy: visibleBlockers.length === blockers.length ? visibleBlockers : [...visibleBlockers, "a task in another project"],
+    ...(waitingUntilLanded.length > 0 ? { waitingUntilLanded } : {}),
     position: lens === null ? store.queuePosition(id) : null,
     reservedFor: ref.assignedRunner,
     hold: store.activeHold(ref.id, now),
@@ -11566,7 +11631,17 @@ function showTask(positional: readonly string[], context: Context): number {
         : [`  report: ${detail.report.problem} (build #${detail.report.run})`]),
     ...pullRequestLines(detail.pullRequest),
     ...(base === null ? [] : [`  base: ${baseStandingWords(base, landedNow !== null)}`]),
-    ...(detail.blockedBy.length > 0 ? [`  waits for ${detail.blockedBy.join(", ")}`] : []),
+    ...(detail.blockedBy.length > 0
+      ? (() => {
+          const untilLandedSet = new Set(waitingUntilLanded);
+          const landingWait = detail.blockedBy.filter(b => untilLandedSet.has(b));
+          const doneWait = detail.blockedBy.filter(b => !untilLandedSet.has(b));
+          return [
+            ...(landingWait.length > 0 ? [`  waiting for ${landingWait.join(", ")} to land`] : []),
+            ...(doneWait.length > 0 ? [`  waits for ${doneWait.join(", ")}`] : []),
+          ];
+        })()
+      : []),
     ...(detail.position === null
       ? []
       : [`  position  ${detail.position.position} of ${detail.position.total}${detail.position.column === null ? " in the shared queue" : ` in ${detail.position.column}'s queue`}`]),
@@ -11959,16 +12034,17 @@ function blockTask(
   const { store, write, json } = context;
   const id = positional[0];
   const on = text(flags, "on");
-  if (id === undefined || on === undefined) return fail(write, json, "task block", "usage", "`toolroll task block <id> --on <id>`", EXIT.usage);
+  const untilLanded = flags.get("until-landed") === true;
+  if (id === undefined || on === undefined) return fail(write, json, "task block", "usage", "`toolroll task block <id> --on <id> [--until-landed]`", EXIT.usage);
   for (const each of [id, on]) {
     if (store.getTask(each) === null) return fail(write, json, "task block", "unknown-task", `no task \`${each}\``, EXIT.refused);
   }
 
-  const result = store.addEdge(id, on, mutationFrom(flags, context.now));
+  const result = store.addEdge(id, on, { ...mutationFrom(flags, context.now), ...(untilLanded ? { untilLanded: true } : {}) });
   if (!result.ok) return fail(write, json, "task block", "rejected", result.reason, EXIT.refused);
 
-  return succeed(write, json, "task block", { blocked: id, blocker: on }, () => [
-    `${id} now waits for ${on}.`,
+  return succeed(write, json, "task block", { blocked: id, blocker: on, ...(untilLanded ? { untilLanded: true } : {}) }, () => [
+    untilLanded ? `${id} now waits for ${on} to land.` : `${id} now waits for ${on}.`,
   ]);
 }
 
@@ -18970,6 +19046,36 @@ export async function adoptStartupRunsForRepo(
           finalize(store, row.lease_id, {
             kind: "park", runId, taskId: row.task_id, decision: outcome.parked.decision,
             artifactIds: outcome.parked.artifactIds, repairRunId: outcome.parked.repairRunId, now: args.clock(),
+          });
+        } else if (outcome.ok && "waiting" in outcome) {
+          const nowWait = args.clock();
+          store.transact(() => {
+            const stopped = interruptIfStopped(store, { leaseId: row.lease_id, runId, taskId: row.task_id, now: nowWait });
+            if (stopped !== null) {
+              if (outcome.waiting.repairRunId != null) store.finishRun(outcome.waiting.repairRunId, { outcome: "interrupted", reason: "stopped", now: nowWait });
+              return;
+            }
+            const released = release(store, row.lease_id, nowWait);
+            if (!released.ok) {
+              store.finishRun(runId, { outcome: "refused", reason: "fenced", now: nowWait });
+              if (outcome.waiting.repairRunId != null) store.finishRun(outcome.waiting.repairRunId, { outcome: "refused", reason: "fenced", now: nowWait });
+              return;
+            }
+            const waitProblems = outcome.waiting.parents.flatMap(parent => {
+              const issue = waitUntilLandedProblem(store, row.task_id, parent);
+              return issue === null ? [] : [waitUntilLandedReason(issue, parent, "waitsOn")];
+            });
+            if (waitProblems.length > 0) {
+              store.finishRun(runId, { outcome: "refused", reason: "invalid-wait-parent", now: nowWait });
+              if (outcome.waiting.repairRunId != null) store.finishRun(outcome.waiting.repairRunId, { outcome: "refused", reason: "invalid-wait-parent", now: nowWait });
+              return;
+            }
+            for (const parent of outcome.waiting.parents) {
+              const added = store.addEdge(row.task_id, parent, { untilLanded: true });
+              if (!added.ok) throw new Error(`waitsOn edge refused after pre-check: ${added.reason}`);
+            }
+            store.finishRun(runId, { outcome: "refused", reason: "waiting-for-parent", now: nowWait });
+            if (outcome.waiting.repairRunId != null) store.finishRun(outcome.waiting.repairRunId, { outcome: "refused", reason: "waiting-for-parent", now: nowWait });
           });
         } else if (outcome.ok) {
           const sourceArtifact = store.artifactsFor(runId).find(a => a.kind === "plan-contract")?.id;

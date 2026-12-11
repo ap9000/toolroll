@@ -65,6 +65,8 @@ export type BoardFacts = {
    * blocker's repo is outside the ceiling (Codex round 2, finding 12);
    * the classifier never learns what it must not say. */
   blockerState: string | null;
+  /** Whether the unmet dependency waits for the blocker's work to land on main. */
+  blockerUntilLanded?: boolean;
   /** The first required capability not currently verified, as "kind:name". */
   missingRequirement: string | null;
   /** Queue rank — 0 is filing order. Scheduling only; ranks compare
@@ -217,12 +219,23 @@ export function classify(facts: BoardFacts, now: Date): BoardCard {
         reason: `waiting for ${facts.unmetDependency}, but it ${facts.blockerState === "cancelled" ? "was cancelled" : "failed"}`,
       };
     }
+    if (facts.blockerUntilLanded === true) {
+      const doing =
+        facts.blockerState === null || facts.blockerState === "done"
+          ? ""
+          : facts.blockerState === "running"
+            ? " — building now"
+            : ` — ${facts.blockerState}`;
+      return { ...base, lane: "waiting", reason: `waiting for ${facts.unmetDependency} to land${doing}` };
+    }
     const doing =
       facts.blockerState === null
         ? ""
         : facts.blockerState === "running"
           ? " — building now"
-          : ` — ${facts.blockerState}`;
+          : facts.blockerState === "done"
+            ? " — waiting to land"
+            : ` — ${facts.blockerState}`;
     return { ...base, lane: "waiting", reason: `waits on ${facts.unmetDependency}${doing}` };
   }
   if (facts.missingRequirement !== null) {

@@ -685,7 +685,7 @@ export type TaskViewInput = {
   coordinator?: { label: string; filedAgo: string | null } | null;
   holds: Hold[];
   claimed: boolean;
-  waitsFor?: { id: string; title: string | null; state: string | null; admitted: boolean }[];
+  waitsFor?: { id: string; title: string | null; state: string | null; admitted: boolean; untilLanded?: boolean }[];
   waitCandidates?: { id: string; title: string }[];
   liveRunId?: number | null;
   activity?: RunActivity | null;
@@ -1181,7 +1181,13 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
       kind: "waits-for",
       taskId: task.id,
       canAct: data.csrf !== "",
-      waitsFor: waitsFor.map(one => ({ id: one.id, state: one.state === null ? null : sentenceCase(one.state), admitted: one.admitted })),
+      waitsFor: waitsFor.map(one => ({
+        id: one.id,
+        state: one.untilLanded === true
+          ? (one.state === "done" || one.state === null ? "Waiting to land" : `${sentenceCase(one.state)} · waiting to land`)
+          : one.state === null ? null : sentenceCase(one.state),
+        admitted: one.admitted,
+      })),
       candidates: candidates.map(one => ({ id: one.id, title: one.title })),
     }, waitsFor.length > 0, waitsFor.length);
   }

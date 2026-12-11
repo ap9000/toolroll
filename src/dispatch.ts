@@ -25,7 +25,7 @@ import { buildReviewOf } from "./review-switch.js";
 import { vanishedStopOf, vanishedStopSentence } from "./vanished-retry.js";
 import { routeChangeOf } from "./route-change.js";
 import { wasInterrupted } from "./run-ending.js";
-import { BUILT_IN, PLANNER_INCIDENT_KINDS, refArchived, parseCapabilityKey, type ChatSnapshot, type ReviewRequestOrigin, type ReviewRetryState, type Store, type TaskState } from "./store.js";
+import { BUILT_IN, PLANNER_INCIDENT_KINDS, refArchived, parseCapabilityKey, unmetEdgeSql, type ChatSnapshot, type ReviewRequestOrigin, type ReviewRetryState, type Store, type TaskState } from "./store.js";
 import { shortWhen, viewerZone } from "./when.js";
 import { quietHolds, RELEASE_CHECK_WAIT_DETAIL, runningReleaseCheck } from "./release-quiet.js";
 import { notInstalledWords } from "./agent-detect.js";
@@ -35,7 +35,7 @@ export type TaskReadinessBlocker =
   | { code: "unknown-task"; message: string }
   | { code: "state"; state: TaskState; message: string }
   | { code: "hold"; ownerKind: string; until: string | null; message: string; ownerId?: string }
-  | { code: "dependency"; blockerId: string; blockerState: TaskState; message: string }
+  | { code: "dependency"; blockerId: string; blockerState: TaskState; untilLanded?: true; message: string }
   | { code: "archived"; message: string };
 
 export type DispatchAction =
@@ -193,19 +193,21 @@ export function taskReadinessBlocker(store: Store, taskRef: number, now: Date): 
 
   const blocker = db
     .prepare(
-      `SELECT blocker.id, blocker.state FROM task_edge
+      `SELECT blocker.id, blocker.state, task_edge.until_landed FROM task_edge
        JOIN task AS blocker ON blocker.id = task_edge.blocker
-       WHERE task_edge.blocked = ? AND blocker.state <> 'done'
+       WHERE task_edge.blocked = ? AND ${unmetEdgeSql("task_edge", "blocker")}
        ORDER BY blocker.id LIMIT 1`,
     )
     .get(String(task["id"]));
   if (blocker !== undefined) {
     const blockerId = String(blocker["id"]);
+    const untilLanded = Number(blocker["until_landed"]) === 1;
     return {
       code: "dependency",
       blockerId,
       blockerState: String(blocker["state"]) as TaskState,
-      message: `waiting on ${blockerId}`,
+      ...(untilLanded ? { untilLanded: true as const } : {}),
+      message: untilLanded ? `Waiting for ${blockerId} to land` : `waiting on ${blockerId}`,
     };
   }
   return null;
@@ -469,9 +471,13 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
     const hidden = readableRepos !== null && (blockerRepo == null || !readableRepos.includes(blockerRepo));
     const blocker = hidden ? "A task in another project" : local.blockerId;
     const blockerTaskId = hidden ? null : local.blockerId;
-    return terminal
-      ? answer("terminal-dependency", "waiting", "A required task did not finish", `${blocker} ${local.blockerState === "cancelled" ? "was cancelled" : "failed"} before it finished.`, { action: "repair-dependency", blockerTaskId })
-      : answer("waiting-dependency", "waiting", "Waiting for another task", `${blocker} must finish before this task can start.`, { blockerTaskId });
+    if (terminal) {
+      return answer("terminal-dependency", "waiting", "A required task did not finish", `${blocker} ${local.blockerState === "cancelled" ? "was cancelled" : "failed"} before it finished.`, { action: "repair-dependency", blockerTaskId });
+    }
+    if (local.untilLanded === true) {
+      return answer("waiting-dependency", "waiting", hidden ? "Waiting for another task to land" : `Waiting for ${blocker} to land`, `${blocker} must land on main before this task can start.`, { blockerTaskId });
+    }
+    return answer("waiting-dependency", "waiting", "Waiting for another task", `${blocker} must finish before this task can start.`, { blockerTaskId });
   }
 
   const role = dispatchRoleFor(store, ref.id, now);

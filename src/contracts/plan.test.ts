@@ -4,7 +4,7 @@ import { parsePlan } from "../plan.js";
 import { TEXT_LIMITS } from "../text-limits.js";
 import { toModelSchema } from "./contract.js";
 import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
-import { PLAN_MODEL_SCHEMA, planSchema } from "./plan.js";
+import { PLAN_MODEL_SCHEMA, PLAN_WAITS_ON, planSchema } from "./plan.js";
 
 type Sample = { name: string; payload: unknown; paths?: string[] };
 const saved = JSON.parse(readFileSync(new URL("../../test/fixtures/plans/plan-payloads.json", import.meta.url), "utf8")) as { valid: Sample[]; invalid: (Sample & { paths: string[] })[] };
@@ -35,12 +35,22 @@ describe("the plan contract", () => {
     expect(properties["goal"]?.["maxLength"]).toBe(TEXT_LIMITS.goal);
     expect(properties["plan"]?.["maxLength"]).toBe(TEXT_LIMITS.planDocumentBytes);
     expect(properties["amendment"]).toMatchObject({ anyOf: [{ maxLength: TEXT_LIMITS.planAmendment }, { type: "null" }] });
+    expect(properties["waitsOn"]).toMatchObject({ type: "array", maxItems: PLAN_WAITS_ON, items: { type: "string", minLength: 1, maxLength: TEXT_LIMITS.taskRef } });
     expect(PLAN_MODEL_SCHEMA).toMatchObject({ additionalProperties: false, required: ["version", "goal", "acceptance", "plan"] });
   });
 
   it("reads an old plan exactly as before: empty text is none, the criteria are scope.ts's", () => {
     const parsed = plan({ goal: "g", outOfScope: "", touches: null, acceptance: [{ ...c1, how: "" }], plan: document, amendment: "" });
-    expect(parsed).toEqual({ ok: true, plan: { goal: "g", outOfScope: null, touches: [], acceptance: [{ id: "c1", statement: "It works.", how: null, evidence: ["check"] }], plan: document, amendment: null } });
+    expect(parsed).toEqual({ ok: true, plan: { goal: "g", outOfScope: null, touches: [], acceptance: [{ id: "c1", statement: "It works.", how: null, evidence: ["check"] }], plan: document, amendment: null, waitsOn: [] } });
+  });
+
+  it("parses optional waitsOn with strict ids, deduping, and a cap of 8", () => {
+    const deduped = plan({ version: 1, goal: "g", acceptance: [c1], plan: document, waitsOn: ["parent-a", "parent-b", "parent-a"] });
+    expect(deduped).toMatchObject({ ok: true, plan: { waitsOn: ["parent-a", "parent-b"] } });
+    const badId = plan({ version: 1, goal: "g", acceptance: [c1], plan: document, waitsOn: ["not a task id"] });
+    expect(badId).toMatchObject({ ok: false, problems: [{ reason: "bad-waitsOn[0]" }] });
+    const tooMany = plan({ version: 1, goal: "g", acceptance: [c1], plan: document, waitsOn: Array.from({ length: PLAN_WAITS_ON + 1 }, (_, i) => `t-${i}`) });
+    expect(tooMany).toMatchObject({ ok: false, problems: [{ reason: "waitsOn-too-many" }] });
   });
 
   it("keeps the reason codes the planner relies on, and every message names its path", () => {

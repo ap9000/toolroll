@@ -27,6 +27,7 @@ import { adoptLeadStep, leadStepShapeProblem, V210_STEPS } from "./lead-step-sch
 import { adoptReviewLoopV1, reviewLoopV1ShapeProblem, V212_STEPS } from "./review-loop-schema.js";
 import { adoptRoadmapSchema, roadmapShapeProblem, V213_STEPS } from "./roadmap-schema.js";
 import { adoptStoragePolicy, storagePolicyShapeProblem, V214_STEPS } from "./storage-policy-schema.js";
+import { adoptWaitUntilLanded, V216_STEPS, waitUntilLandedShapeProblem } from "./wait-until-landed-schema.js";
 import { runHostPointerPath, runHostsRoot } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
 import { adoptLimitSamples, limitSampleShapeProblem, V200_STEPS } from "./limit-sample-schema.js";
@@ -300,15 +301,15 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 214;
+export const SCHEMA_VERSION = 216;
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
 /** v200: an unchanged usage-window reading this soon after the last is not sampled again; samples are kept 90 days. */
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214]);
-/** v201, v202, v204, v207, v208 and v211 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number];
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216]);
+/** v201, v202, v204, v207, v208, v211 and v215 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V216_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V216_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -1649,7 +1650,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? waitUntilLandedShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1704,6 +1705,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("review-loop-v1", adoptReviewLoopV1, reviewLoopV1ShapeProblem);
   runStep("roadmap", adoptRoadmapSchema, roadmapShapeProblem);
   runStep("storage-policy", adoptStoragePolicy, storagePolicyShapeProblem, true);
+  runStep("wait-until-landed", adoptWaitUntilLanded, waitUntilLandedShapeProblem);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -2183,6 +2185,15 @@ export class Store {
   /** What this task is waiting for, whether or not those are finished. */
   blockers(id: string): string[] { return this.mapAll("SELECT blocker FROM task_edge WHERE blocked = ? ORDER BY blocker", row => String(row["blocker"]), id); }
 
+  /** What this task is waiting for, with whether each edge waits until the blocker lands on main. */
+  blockerEdges(id: string): { blocker: string; untilLanded: boolean }[] {
+    return this.mapAll(
+      "SELECT blocker, until_landed FROM task_edge WHERE blocked = ? ORDER BY blocker",
+      row => ({ blocker: String(row["blocker"]), untilLanded: Number(row["until_landed"]) === 1 }),
+      id,
+    );
+  }
+
   /** The external id behind a reference, for reporting a claim back in words. */
   externalIdFor(taskRef: number): string | null { return this.mapOne("SELECT external_id FROM task_ref WHERE id = ?", (row) => String(row["external_id"]), taskRef); }
 
@@ -2364,15 +2375,27 @@ export class Store {
    * task in the ring stays un-ready forever and the ready set simply comes back
    * one task shorter each night, with nothing anywhere saying why.
    */
-  addEdge(blocked: string, blocker: string, mutation: Mutation = {}): { ok: true } | { ok: false; reason: string } {
+  addEdge(blocked: string, blocker: string, mutation: Mutation & { untilLanded?: boolean } = {}): { ok: true } | { ok: false; reason: string } {
+    const untilLanded = mutation.untilLanded === true;
     return this.once(mutation, "addEdge", () =>
       // The reachability check and the insert have to be one atomic step.
       // Apart, two callers adding `a waits on b` and `b waits on a` at the
       // same moment each see no cycle, and between them store one.
       this.transact(() => {
-        if (blocked === blocker) return { ok: false as const, reason: "a task cannot block itself" };
-        if (this.reaches(blocker, blocked)) return { ok: false as const, reason: `${blocker} already waits on ${blocked} — that is a cycle` };
-        this.runSql("INSERT OR IGNORE INTO task_edge (blocked, blocker) VALUES (?, ?)", blocked, blocker);
+        const blockedFamily = untilLanded ? this.taskFamilyOf(blocked, null, true) : null;
+        const blockerFamily = untilLanded ? this.taskFamilyOf(blocker, null, true) : null;
+        if (blocked === blocker || (untilLanded && blockedFamily !== null && blockerFamily !== null && blockedFamily.root.id === blockerFamily.root.id)) {
+          return { ok: false as const, reason: "a task cannot block itself" };
+        }
+        if (this.reaches(blocker, blocked) || (untilLanded && blockedFamily !== null && blockedFamily.versions.some(v => v.id !== blocked && this.reaches(blocker, v.id)))) {
+          return { ok: false as const, reason: `${blocker} already waits on ${blocked} — that is a cycle` };
+        }
+        this.runSql(
+          `INSERT INTO task_edge (blocked, blocker, until_landed) VALUES (?, ?, ?)
+           ON CONFLICT (blocked, blocker) DO UPDATE SET until_landed = MAX(task_edge.until_landed, excluded.until_landed)`,
+          blocked, blocker, untilLanded ? 1 : 0,
+        );
+        this.bumpWake();
         return { ok: true as const };
       }),
       result => result.ok,
@@ -2406,13 +2429,24 @@ export class Store {
   replaceEdge(blocked: string, blocker: string, replacement: string, mutation: Mutation = {},): { ok: true } | { ok: false; reason: string } {
     return this.once(mutation, "replaceEdge", () =>
       this.transact(() => {
-        const standing = this.getOne("SELECT 1 AS hit FROM task_edge WHERE blocked = ? AND blocker = ?", blocked, blocker);
+        const standing = this.getOne("SELECT until_landed FROM task_edge WHERE blocked = ? AND blocker = ?", blocked, blocker);
         if (standing === undefined) return { ok: false as const, reason: "not-waiting" };
-        if (blocked === replacement) return { ok: false as const, reason: "a task cannot block itself" };
+        const untilLanded = Number(standing["until_landed"]) === 1;
+        const blockedFamily = untilLanded ? this.taskFamilyOf(blocked, null, true) : null;
+        const replacementFamily = untilLanded ? this.taskFamilyOf(replacement, null, true) : null;
+        if (blocked === replacement || (untilLanded && blockedFamily !== null && replacementFamily !== null && blockedFamily.root.id === replacementFamily.root.id)) {
+          return { ok: false as const, reason: "a task cannot block itself" };
+        }
         if (this.getTask(replacement) === null) return { ok: false as const, reason: "unknown-replacement" };
-        if (this.reaches(replacement, blocked)) return { ok: false as const, reason: `${replacement} already waits on ${blocked} — that is a cycle` };
+        if (this.reaches(replacement, blocked) || (untilLanded && blockedFamily !== null && blockedFamily.versions.some(v => v.id !== blocked && this.reaches(replacement, v.id)))) {
+          return { ok: false as const, reason: `${replacement} already waits on ${blocked} — that is a cycle` };
+        }
         this.runSql("DELETE FROM task_edge WHERE blocked = ? AND blocker = ?", blocked, blocker);
-        this.runSql("INSERT OR IGNORE INTO task_edge (blocked, blocker) VALUES (?, ?)", blocked, replacement);
+        this.runSql(
+          `INSERT INTO task_edge (blocked, blocker, until_landed) VALUES (?, ?, ?)
+           ON CONFLICT (blocked, blocker) DO UPDATE SET until_landed = MAX(task_edge.until_landed, excluded.until_landed)`,
+          blocked, replacement, untilLanded ? 1 : 0,
+        );
         this.bumpWake();
         return { ok: true as const };
       }),
@@ -2575,7 +2609,7 @@ export class Store {
     return this.mapAll(
       `SELECT task.id AS id, task.title AS title, task_ref.repo AS repo, task_ref.assigned_runner AS assigned, task.created_at AS created_at, EXISTS (SELECT 1 FROM task_scope WHERE task_scope.task_id =
         task.id AND task_scope.approved_digest = task_scope.digest AND task_scope.approved_at IS NOT NULL) AS approved, (SELECT COUNT(*) FROM task_edge JOIN task AS blocker ON blocker.id =
-        task_edge.blocker WHERE task_edge.blocked = task.id AND blocker.state <> 'done') AS blockers, ${LIVE_CLAIM_PREDICATE()} AS taken FROM task JOIN task_ref ON task_ref.backend = ? AND
+        task_edge.blocker WHERE task_edge.blocked = task.id AND ${unmetEdgeSql("task_edge", "blocker")}) AS blockers, ${LIVE_CLAIM_PREDICATE()} AS taken FROM task JOIN task_ref ON task_ref.backend = ? AND
         task_ref.external_id = task.id WHERE task.state = 'queued' AND ${extraWhere} ORDER BY task.priority DESC, task.created_at, task_ref.id LIMIT ?`,
       row => ({
         id: String(row["id"]), title: String(row["title"]), repo: optStr(row["repo"]), assignedRunner: optStr(row["assigned"]),
@@ -2703,7 +2737,7 @@ export class Store {
            AND NOT EXISTS (
              SELECT 1 FROM task_edge
              JOIN task AS blocker ON blocker.id = task_edge.blocker
-             WHERE task_edge.blocked = task.id AND blocker.state <> 'done'
+             WHERE task_edge.blocked = task.id AND ${unmetEdgeSql("task_edge", "blocker")}
            )
            -- External mirrors ride only while cheap eligibility holds; the
            -- admission transaction is the law, this is the courtesy filter
@@ -10627,7 +10661,7 @@ export class Store {
     mutation: Mutation = {},
   ):
     | { ok: true; decision: Decision; duplicate?: boolean }
-    | { ok: false; reason: "unknown-decision" | "bad-option" | "already-answered" | "closed" | "bad-note" } {
+    | { ok: false; reason: "unknown-decision" | "bad-option" | "already-answered" | "closed" | "bad-note" | (string & {}) } {
     return this.once(mutation, "answerDecision", () => this.transact(() => this.answerDecisionLocked(answer, now)), result => result.ok);
   }
 
@@ -10643,7 +10677,7 @@ export class Store {
     now: Date,
   ):
     | { ok: true; decision: Decision; duplicate?: boolean }
-    | { ok: false; reason: "unknown-decision" | "bad-option" | "already-answered" | "closed" | "bad-note" } {
+    | { ok: false; reason: "unknown-decision" | "bad-option" | "already-answered" | "closed" | "bad-note" | (string & {}) } {
     const existing = this.getDecision(answer.id);
     if (existing === null) return { ok: false as const, reason: "unknown-decision" as const };
     // A question closed without an answer (v119) stays closed: its task's scope changed or the task was cancelled.
@@ -10653,13 +10687,36 @@ export class Store {
     // agent's brief. One shared validator, and this is its final gate.
     if (answer.note !== undefined && !validateNote(answer.note).ok) return { ok: false as const, reason: "bad-note" as const };
 
-    const { changes } = this.runSql(`UPDATE decision SET state = 'answered', answered_at = ?, answered_by = ?, answered_via = ?, choice = ?, note = ? WHERE id = ? AND state IN ('open','expired')`, now.toISOString(), answer.by, answer.via, answer.choice, answer.note?.trim() ?? null, answer.id);
-    if (Number(changes) === 0) {
+    if (existing.state !== "open" && existing.state !== "expired") {
       // Duplicate success requires the whole TUPLE — choice AND note. The
       // same option with a different note is not the same answer: reporting
       // success while the racing note was silently dropped would tell the
       // operator their constraint traveled when it never did (Codex
       // free-text review, finding 4).
+      return existing.choice === answer.choice && (existing.note ?? null) === (answer.note?.trim() ?? null)
+        ? { ok: true as const, decision: existing, duplicate: true }
+        : { ok: false as const, reason: "already-answered" as const };
+    }
+
+    const waitFor = waitForParentId(answer.choice);
+    let waitTaskId: string | null = null;
+    if (waitFor !== null) {
+      const owner = this.getOne(
+        `SELECT task_ref.external_id AS task_id
+         FROM run JOIN task_ref ON task_ref.id = run.task_ref
+         WHERE run.id = ? AND task_ref.backend = ?`,
+        existing.run, BUILT_IN,
+      );
+      if (owner === undefined) return { ok: false as const, reason: "bad-option" as const };
+      waitTaskId = String(owner["task_id"]);
+      const waitIssue = waitUntilLandedProblem(this, waitTaskId, waitFor);
+      if (waitIssue !== null) {
+        return { ok: false as const, reason: waitUntilLandedReason(waitIssue, waitFor, `option "${answer.choice}"`) };
+      }
+    }
+
+    const { changes } = this.runSql(`UPDATE decision SET state = 'answered', answered_at = ?, answered_by = ?, answered_via = ?, choice = ?, note = ? WHERE id = ? AND state IN ('open','expired')`, now.toISOString(), answer.by, answer.via, answer.choice, answer.note?.trim() ?? null, answer.id);
+    if (Number(changes) === 0) {
       const settled = this.getDecision(answer.id) as Decision;
       return settled.choice === answer.choice && (settled.note ?? null) === (answer.note?.trim() ?? null)
         ? { ok: true as const, decision: settled, duplicate: true }
@@ -10668,6 +10725,10 @@ export class Store {
 
     this.releaseOwnedHold("decision", String(answer.id));
     this.resolveEpisode(`decision:${answer.id}`, now);
+    if (waitTaskId !== null && waitFor !== null) {
+      const added = this.addEdge(waitTaskId, waitFor, { untilLanded: true });
+      if (!added.ok) throw new Error(`wait-for edge refused after pre-check: ${added.reason}`);
+    }
     this.bumpWake();
     return { ok: true as const, decision: this.getDecision(answer.id) as Decision };
   }
@@ -12789,10 +12850,11 @@ export class Store {
                       hold.owner_kind FROM hold WHERE hold.task_ref = task_ref.id AND (hold.until IS NULL OR hold.until > ?) ORDER BY CASE hold.owner_kind WHEN 'operator' THEN 0 WHEN 'backoff' THEN 1 WHEN 'decision'
                       THEN 2 ELSE 3 END, hold.id LIMIT 1) AS hold_kind, (SELECT hold.until FROM hold WHERE hold.task_ref = task_ref.id AND (hold.until IS NULL OR hold.until > ?) ORDER BY CASE hold.owner_kind WHEN
                       'operator' THEN 0 WHEN 'backoff' THEN 1 WHEN 'decision' THEN 2 ELSE 3 END, hold.id LIMIT 1) AS hold_until, (SELECT task_edge.blocker FROM task_edge JOIN task AS blocker_task ON blocker_task.id =
-                      task_edge.blocker WHERE task_edge.blocked = task.id AND blocker_task.state != 'done' ORDER BY task_edge.blocker LIMIT 1) AS unmet_dependency, (SELECT blocker_task.state FROM task_edge JOIN task
-                      AS blocker_task ON blocker_task.id = task_edge.blocker WHERE task_edge.blocked = task.id AND blocker_task.state != 'done' ORDER BY task_edge.blocker LIMIT 1) AS blocker_state, (SELECT
+                      task_edge.blocker WHERE task_edge.blocked = task.id AND ${unmetEdgeSql("task_edge", "blocker_task")} ORDER BY task_edge.blocker LIMIT 1) AS unmet_dependency, (SELECT blocker_task.state FROM task_edge JOIN task
+                      AS blocker_task ON blocker_task.id = task_edge.blocker WHERE task_edge.blocked = task.id AND ${unmetEdgeSql("task_edge", "blocker_task")} ORDER BY task_edge.blocker LIMIT 1) AS blocker_state, (SELECT task_edge.until_landed FROM task_edge JOIN task
+                      AS blocker_task ON blocker_task.id = task_edge.blocker WHERE task_edge.blocked = task.id AND ${unmetEdgeSql("task_edge", "blocker_task")} ORDER BY task_edge.blocker LIMIT 1) AS blocker_until_landed, (SELECT
                       blocker_ref.repo FROM task_edge JOIN task AS blocker_task ON blocker_task.id = task_edge.blocker JOIN task_ref AS blocker_ref ON blocker_ref.backend = task_ref.backend AND
-                      blocker_ref.external_id = task_edge.blocker WHERE task_edge.blocked = task.id AND blocker_task.state != 'done' ORDER BY task_edge.blocker LIMIT 1) AS blocker_repo, (SELECT requirement.value FROM
+                      blocker_ref.external_id = task_edge.blocker WHERE task_edge.blocked = task.id AND ${unmetEdgeSql("task_edge", "blocker_task")} ORDER BY task_edge.blocker LIMIT 1) AS blocker_repo, (SELECT requirement.value FROM
                       json_each(task_ref.capability_requirements) AS requirement WHERE task_ref.repo IS NOT NULL AND NOT EXISTS ( SELECT 1 FROM capability WHERE capability.repo = task_ref.repo AND capability.status =
                       'verified' AND (capability.expires_at IS NULL OR capability.expires_at > ?) AND capability.kind || ':' || capability.name = requirement.value) LIMIT 1) AS missing_requirement FROM task JOIN
                       task_ref ON task_ref.backend = ? AND task_ref.external_id = task.id LEFT JOIN claim AS live ON live.task_ref = task_ref.id AND live.released_at IS NULL AND live.expires_at > ? AND
@@ -12830,6 +12892,7 @@ export class Store {
         liveRunId: optNum(row["live_run_id"]), priority: num(row["priority"], 0), assignedRunner: optStr(row["assigned_runner"]),
         hold: row["hold_kind"] == null ? null : { ownerKind: String(row["hold_kind"]) as "operator" | "decision" | "incident" | "backoff", until: optStr(row["hold_until"]) },
         unmetDependency: optStr(row["unmet_dependency"]), blockerState: optStr(row["blocker_state"]),
+        ...(Number(row["blocker_until_landed"]) === 1 ? { blockerUntilLanded: true } : {}),
         blockerRepo: optStr(row["blocker_repo"]), missingRequirement: optStr(row["missing_requirement"]),
       }));
       return { tasks, saturated: newest.length === page, done: this.listCompletedWorkScoped(repo, 10, admitted) };
@@ -18874,4 +18937,80 @@ function notifyAcpCheckFailure(store: Store, request: AcpCheckRequest, words: st
     link: "/settings/agents#check-agent",
     source: request.repo !== null && request.repo !== "" ? { project: request.repo } : { installation: true },
   }, now);
+}
+
+/** Shared SQL predicate for an unmet dependency edge (v216): ordinary edges clear when the blocker finishes
+ * (`state = 'done'`); `until_landed = 1` edges clear only once landed-work reconcile records a trusted
+ * `landed_cleanup` row for a run of the blocker task version or a revision descending from it. */
+export function unmetEdgeSql(edgeAlias = "task_edge", blockerAlias = "blocker"): string {
+  return `((${edgeAlias}.until_landed = 0 AND ${blockerAlias}.state <> 'done') OR (${edgeAlias}.until_landed = 1 AND NOT EXISTS (WITH RECURSIVE until_landed_ver(ref_id, id, repo) AS (SELECT ul_tr0.id, ul_tr0.external_id, ul_tr0.repo FROM task_ref ul_tr0 WHERE ul_tr0.backend = '${BUILT_IN}' AND ul_tr0.external_id = ${blockerAlias}.id UNION SELECT ul_tr.id, ul_tr.external_id, ul_tr.repo FROM task_ref ul_tr JOIN until_landed_ver ul_v ON ul_tr.backend = '${BUILT_IN}' AND ul_tr.revision_of = ul_v.id AND ul_tr.repo IS ul_v.repo) SELECT 1 FROM until_landed_ver ul_v JOIN run ul_r ON ul_r.task_ref = ul_v.ref_id JOIN landed_cleanup ul_lc ON ul_lc.run_id = ul_r.id AND ul_lc.trusted = 1)))`;
+}
+
+/** Parse a `wait-for-<task-id>` decision option id into the parent task id it names, or null. */
+export function waitForParentId(choice: string): string | null {
+  if (!choice.startsWith("wait-for-")) return null;
+  const id = choice.slice("wait-for-".length);
+  return id.length > 0 ? id : null;
+}
+
+/** Whether landed-work reconcile has recorded a trusted `landed_cleanup` row for a run of `taskId` or any revision descending from it. */
+export function taskVersionLanded(store: Pick<Store, "handle">, taskId: string): boolean {
+  return (
+    store.handle
+      .prepare(
+        `WITH RECURSIVE until_landed_ver(ref_id, id, repo) AS (
+           SELECT ul_tr0.id, ul_tr0.external_id, ul_tr0.repo
+           FROM task_ref ul_tr0
+           WHERE ul_tr0.backend = ? AND ul_tr0.external_id = ?
+           UNION
+           SELECT ul_tr.id, ul_tr.external_id, ul_tr.repo
+           FROM task_ref ul_tr
+           JOIN until_landed_ver ul_v ON ul_tr.backend = ? AND ul_tr.revision_of = ul_v.id AND ul_tr.repo IS ul_v.repo
+         )
+         SELECT 1
+         FROM until_landed_ver ul_v
+         JOIN run ul_r ON ul_r.task_ref = ul_v.ref_id
+         JOIN landed_cleanup ul_lc ON ul_lc.run_id = ul_r.id AND ul_lc.trusted = 1
+         LIMIT 1`,
+      )
+      .get(BUILT_IN, taskId, BUILT_IN) !== undefined
+  );
+}
+
+/** Check whether `blocked` can record an `until_landed` edge on `blocker` (exists, not self/own family, not a cycle). */
+export function waitUntilLandedProblem(
+  store: Pick<Store, "handle" | "getTask" | "taskFamilyOf">,
+  blocked: string,
+  blocker: string,
+): "unknown-task" | "self-family" | "cycle" | null {
+  if (store.getTask(blocker) === null) return "unknown-task";
+  const blockedFamily = store.taskFamilyOf(blocked, null, true);
+  const blockerFamily = store.taskFamilyOf(blocker, null, true);
+  if (blocked === blocker || (blockedFamily !== null && blockerFamily !== null && blockedFamily.root.id === blockerFamily.root.id)) {
+    return "self-family";
+  }
+  const reaches = (from: string, to: string): boolean =>
+    store.handle
+      .prepare("WITH RECURSIVE waits(id) AS (SELECT ? UNION SELECT task_edge.blocker FROM task_edge JOIN waits ON task_edge.blocked = waits.id) SELECT 1 AS hit FROM waits WHERE id = ? LIMIT 1")
+      .get(from, to) !== undefined;
+  if (reaches(blocker, blocked) || (blockedFamily !== null && blockedFamily.versions.some(v => v.id !== blocked && reaches(blocker, v.id)))) {
+    return "cycle";
+  }
+  return null;
+}
+
+/** Plain-language refusal reason for an invalid until_landed wait (shared by waitsOn, wait-for options, and answerDecision). */
+export function waitUntilLandedReason(
+  issue: "unknown-task" | "self-family" | "cycle",
+  blocker: string,
+  subject: string = "waitsOn",
+): string {
+  switch (issue) {
+    case "unknown-task":
+      return `${subject} names unknown task "${blocker}" — use an existing task id`;
+    case "self-family":
+      return `${subject} names "${blocker}", which is this task or part of its own family`;
+    case "cycle":
+      return `${subject} names "${blocker}", which already waits on this task — that would be a cycle`;
+  }
 }

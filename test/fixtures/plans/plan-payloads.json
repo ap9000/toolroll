@@ -215,7 +215,10 @@
      }
     ],
     "plan": "## Approach\nMake the smallest change.\n## Milestones\n1. Make the change, with a test.\n## Dependencies\n- None found.\n## Risks\n- None found.\n## Proof\n- c1 — run the checks.",
-    "amendment": null
+    "amendment": null,
+    "waitsOn": [
+     "parent-task-v1"
+    ]
    }
   }
  ],
@@ -470,6 +473,30 @@
     "goal": "g",
     "acceptance": [],
     "plan": "## Approach\nMake the smallest change.\n## Milestones\n1. Make the change, with a test.\n## Dependencies\n- None found.\n## Risks\n- None found.\n## Proof\n- c1 — run the checks."
+   }
+  },
+  {
+   "name": "waitsOn entry is prose instead of a task id",
+   "source": "malformed",
+   "paths": [
+    "waitsOn[0]"
+   ],
+   "payload": {
+    "version": 1,
+    "goal": "g",
+    "acceptance": [
+     {
+      "id": "c1",
+      "statement": "The payout endpoint is rate limited.",
+      "evidence": [
+       "check"
+      ]
+     }
+    ],
+    "plan": "## Approach\nMake the smallest change.\n## Milestones\n1. Make the change, with a test.\n## Dependencies\n- None found.\n## Risks\n- None found.\n## Proof\n- c1 — run the checks.",
+    "waitsOn": [
+     "does not depend on foo"
+    ]
    }
   }
  ]

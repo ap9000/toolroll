@@ -10,7 +10,7 @@ import { feedbackImageProblem } from "../result-actions.js";
 import { parseFeedbackImage } from "../result-review.js";
 import { releaseViewOf } from "../release-view.js";
 import { RELEASE_STEPS } from "../release.js";
-import { agentSaidOf, releaseProgressFor, shipChecksForTask, type CiCheckRow, type ShipChecks } from "../store.js";
+import { agentSaidOf, releaseProgressFor, shipChecksForTask, taskVersionLanded, type CiCheckRow, type ShipChecks } from "../store.js";
 import type { TimingRow } from "../design/kit.js";
 import type { PageWork } from "../page-work-contract.js";
 import { releaseCiRunningOf } from "../release-ci-hold.js";
@@ -456,11 +456,12 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
         // The chain, both directions of trust: blockers outside the ceiling
         // are named but wear no state and no link (same redaction the board
         // applies to blockerState).
-        waitsFor: runtime.store.blockers(taskId).map(blockerId => {
+        waitsFor: runtime.store.blockerEdges(taskId).map(({ blocker: blockerId, untilLanded }) => {
           const blockerRef = runtime.store.lookupRef(blockerId);
           const admitted = blockerRef !== null && runtime.visible(blockerRef.repo);
           const blocker = admitted ? runtime.store.getTask(blockerId) : null;
-          return { id: !admitted && runtime.restricted() ? "restricted task" : blockerId, title: blocker === null ? null : blocker.title, state: blocker === null ? null : blocker.state, admitted };
+          const waitingToLand = admitted && untilLanded && !taskVersionLanded(runtime.store, blockerId);
+          return { id: !admitted && runtime.restricted() ? "restricted task" : blockerId, title: blocker === null ? null : blocker.title, state: blocker === null ? null : blocker.state, admitted, ...(waitingToLand ? { untilLanded: true } : {}) };
         }),
         // Candidates a "wait for" or replacement select may offer: this
         // TASK's own project, even when the sidebar is in all-project mode.

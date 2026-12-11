@@ -37,7 +37,7 @@ import { holdLanding } from "./landing-holds.js";
 import { homedir } from "node:os";
 import type { RemoteMainRead, RemoteMains } from "./remote-main.js";
 import { COMPLETION_ACTION, LANDED_ACTOR, familyChangedFiles, pullRequestMerge } from "./result-completion.js";
-import type { Store, WorktreeRow } from "./store.js";
+import { unmetEdgeSql, type Store, type WorktreeRow } from "./store.js";
 import { refusal, teardownGit, type Git } from "./teardown-git.js";
 import { SCOUT_PREFIX, branchCreatedMessage, type Runner, type WorktreePool } from "./worktree.js";
 
@@ -224,21 +224,23 @@ function familyBranches(versions: readonly { id: string }[]): Set<string> {
   return names;
 }
 
-type Row = { id: string; ref: number; run: number; head: string | null; finishedAt: string; completed: boolean };
+type Row = { id: string; ref: number; run: number; head: string | null; finishedAt: string; completed: boolean; untrustedCleanup: boolean };
 
-/** Finished results in a project whose family is settled on them (the current version, done), newest first, that no
- * teardown has taken yet. */
+/** Finished results in a project whose family is settled on them (the current version, done), newest first, that have
+ * no trusted teardown yet (untrusted teardowns remain visible in case an unmet until_landed waiter needs remote proof). */
 function settledResults(store: Store, repo: string): Row[] {
   return store.handle.prepare(`SELECT r.external_id AS id, r.id AS ref, res.id AS run, res.head_revision AS head, res.finished_at AS finished_at,
-      EXISTS (SELECT 1 FROM action_ledger a WHERE a.run_id = res.id AND a.action = ? AND a.source = 'work') AS completed
+      EXISTS (SELECT 1 FROM action_ledger a WHERE a.run_id = res.id AND a.action = ? AND a.source = 'work') AS completed,
+      EXISTS (SELECT 1 FROM landed_cleanup lc WHERE lc.run_id = res.id AND lc.trusted = 0) AS untrusted_cleanup
     FROM task_ref r JOIN task t ON t.id = r.external_id AND r.backend = 'built-in'
     JOIN run res ON res.id = (SELECT MAX(x.id) FROM run x WHERE x.task_ref = r.id AND x.finished_at IS NOT NULL AND x.role IN ('builder','scout'))
     WHERE r.repo = ? AND t.state = 'done' AND res.role = 'builder'
       AND NOT EXISTS (SELECT 1 FROM task_ref c WHERE c.backend = r.backend AND c.revision_of = r.external_id AND c.repo IS r.repo)
-      AND NOT EXISTS (SELECT 1 FROM landed_cleanup lc WHERE lc.run_id = res.id)
+      AND NOT EXISTS (SELECT 1 FROM landed_cleanup lc WHERE lc.run_id = res.id AND lc.trusted = 1)
     ORDER BY res.id DESC`).all(COMPLETION_ACTION, repo).map(row => ({
     id: String(row["id"]), ref: Number(row["ref"]), run: Number(row["run"]), head: row["head"] === null ? null : String(row["head"]),
     finishedAt: String(row["finished_at"]), completed: Number(row["completed"]) === 1,
+    untrustedCleanup: Number(row["untrusted_cleanup"]) === 1,
   }));
 }
 
@@ -303,19 +305,30 @@ export async function landedResults(store: Store, git: Git, remotes: RemoteMains
     const names = familyBranches(family.versions);
     const checkouts = worktrees.filter(one => names.has(one.branch));
     const present = [...names].filter(name => branches.has(name));
-    // Complete and nothing left to remove: nothing to do.
-    if (row.completed && present.length === 0 && checkouts.length === 0) continue;
+    const versionIds = family.versions.map(v => v.id);
+    const hasWaiter = versionIds.length > 0 && store.handle
+      .prepare(`SELECT 1 FROM task_edge JOIN task AS blocker ON blocker.id = task_edge.blocker JOIN task AS blocked ON blocked.id = task_edge.blocked
+        WHERE task_edge.until_landed = 1 AND blocked.state NOT IN ('done', 'cancelled')
+          AND task_edge.blocker IN (${versionIds.map(() => "?").join(",")})
+          AND ${unmetEdgeSql("task_edge", "blocker")} LIMIT 1`)
+      .get(...versionIds) !== undefined;
+    // Already torn down on local main: only re-check when an unmet until-landed waiter still needs remote proof to promote it.
+    if (row.untrustedCleanup && !hasWaiter) continue;
+    // Complete and nothing left to remove (and no unmet until-landed waiter): nothing to do.
+    if (row.completed && present.length === 0 && checkouts.length === 0 && !hasWaiter) continue;
     const pullRequest = pullRequestOf(store, row.run);
     const merged = pullRequest?.merged === true && pullRequest.headSha === row.head;
-    // A result to complete is read against the recorded remote's main; one a person completed, the local main.
-    const read = row.completed || merged ? null : await remote();
+    // A result to complete, or a family with an unmet until-landed waiter, is read against the recorded remote's main;
+    // a manually completed result with no waiter uses local main for teardown only.
+    const needsRemote = !row.completed || hasWaiter;
+    const read = !needsRemote || merged ? null : await remote();
     const against = read === null ? `local:${main}` : read.ok ? `remote:${read.remote.url}\u0000${read.remote.main}` : `none:${read.why}`;
     const key = `${repo}\u0000${row.run}`;
-    const seen = `${row.head}:${against}:${pullRequest?.merged === true}:${pullRequest?.headSha}:${row.completed}`;
+    const seen = `${row.head}:${against}:${pullRequest?.merged === true}:${pullRequest?.headSha}:${row.completed}:${needsRemote}`;
     if (options.memo === true && notLanded.get(key) === seen) continue;
     if (options.limit !== undefined && looked >= options.limit) break;
     looked++;
-    const proof = row.completed ? await landedProof(git, repo, row.head, pullRequest) : await remoteLandedProof(remote, repo, row.head, pullRequest);
+    const proof = needsRemote ? await remoteLandedProof(remote, repo, row.head, pullRequest) : await landedProof(git, repo, row.head, pullRequest);
     if (!proof.landed) {
       if (options.memo === true) notLanded.set(key, seen);
       kept.push({ repo, what: row.id, why: proof.why });
@@ -354,17 +367,20 @@ export async function landedResults(store: Store, git: Git, remotes: RemoteMains
  * teardown's id; a result already taken returns its existing teardown.
  */
 export function recordLandedIntent(store: Store, candidate: LandedCandidate, now: Date, root: string, actor: string = LANDED_ACTOR): { ok: true; id: number; completed: boolean } | { ok: false; why: string } {
-  const existing = (): number | null => { const row = store.handle.prepare("SELECT id FROM landed_cleanup WHERE run_id = ?").get(candidate.runId); return row === undefined ? null : Number(row["id"]); };
+  const existing = (): { id: number; trusted: boolean; head: string } | null => {
+    const row = store.handle.prepare("SELECT id, trusted, head FROM landed_cleanup WHERE run_id = ?").get(candidate.runId);
+    return row === undefined ? null : { id: Number(row["id"]), trusted: Number(row["trusted"]) === 1, head: String(row["head"]) };
+  };
   // The result is projected and its completion requirements (artifact checks included) are read before any write lock;
   // the transaction writes only while no meaningful commit landed since they were read (the workspace revision,
   // sweep-gate.ts), and otherwise they are read again outside it. Projecting inside the transaction held every other
   // writer (the control loop's included) behind artifact reads.
   for (let round = 0; round < OBSERVE_ROUNDS; round++) {
     const taken = existing();
-    if (taken !== null) return { ok: true, id: taken, completed: false };
+    if (taken !== null && (taken.trusted || !candidate.trusted)) return { ok: true, id: taken.id, completed: false };
     const revision = store.serviceCursor(WORKSPACE_REVISION_KEY);
     const assignment = assignmentOf(store, candidate.taskId, now, { principal: "operator", repos: null, includeUnplaced: true }, root);
-    if (assignment === null || assignment.receipt?.digest !== candidate.receipt || assignment.receipt.runId !== candidate.runId || assignment.receipt.head !== candidate.head || assignment.repo !== candidate.repo || assignment.activeTaskId !== candidate.taskId) {
+    if (assignment === null || assignment.receipt?.digest !== candidate.receipt || assignment.receipt.runId !== candidate.runId || assignment.receipt.head !== candidate.head || (taken !== null && taken.head !== candidate.head) || assignment.repo !== candidate.repo || assignment.activeTaskId !== candidate.taskId) {
       return { ok: false, why: "its result changed since it was read" };
     }
     const problem = resultProblem(store, candidate.runId, candidate.head) ?? completionProblem(store, assignment, root);
@@ -373,18 +389,32 @@ export function recordLandedIntent(store: Store, candidate: LandedCandidate, now
     if (completes && !candidate.trusted) return { ok: false, why: UNTRUSTED };
     const recorded = store.transact((): { ok: true; id: number; completed: boolean } | null => {
       const already = existing();
-      if (already !== null) return { ok: true, id: already, completed: false };
+      if (already !== null) {
+        if (already.trusted || !candidate.trusted) return { ok: true, id: already.id, completed: false };
+        if (store.serviceCursor(WORKSPACE_REVISION_KEY) !== revision || already.head !== candidate.head) return null;
+        if (completes) {
+          store.recordAction({ at: now.toISOString(), actor: LANDED_ACTOR, repo: candidate.repo, taskId: assignment.rootId, runId: candidate.runId,
+            action: COMPLETION_ACTION, outcome: candidate.receipt, source: "work", detail: candidate.reason });
+          const ref = store.lookupRef(assignment.rootId);
+          if (ref !== null) store.noteTaskAct(ref.id, "completed", now, undefined, { account: LANDED_ACTOR, lead: false });
+        }
+        store.handle.prepare("UPDATE landed_cleanup SET trusted = 1, completed = MAX(completed, ?), how = ?, reason = ? WHERE id = ? AND trusted = 0")
+          .run(completes ? 1 : 0, candidate.how, candidate.reason, already.id);
+        store.bumpWake();
+        return { ok: true, id: already.id, completed: completes };
+      }
       if (store.serviceCursor(WORKSPACE_REVISION_KEY) !== revision) return null;
       if (completes) {
         store.recordAction({ at: now.toISOString(), actor: LANDED_ACTOR, repo: candidate.repo, taskId: assignment.rootId, runId: candidate.runId,
           action: COMPLETION_ACTION, outcome: candidate.receipt, source: "work", detail: candidate.reason });
         const ref = store.lookupRef(assignment.rootId);
         if (ref !== null) store.noteTaskAct(ref.id, "completed", now, undefined, { account: LANDED_ACTOR, lead: false });
-        store.bumpWake();
       }
-      const id = Number(store.handle.prepare(`INSERT INTO landed_cleanup (repo, task_id, run_id, receipt, head, how, reason, completed, actor, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(candidate.repo, assignment.rootId, candidate.runId, candidate.receipt, candidate.head,
-        candidate.how, candidate.reason, completes ? 1 : 0, actor, now.toISOString()).lastInsertRowid);
+      const id = Number(store.handle.prepare(`INSERT INTO landed_cleanup (repo, task_id, run_id, receipt, head, how, reason, completed, trusted, actor, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(candidate.repo, assignment.rootId, candidate.runId, candidate.receipt, candidate.head,
+        candidate.how, candidate.reason, completes ? 1 : 0, candidate.trusted ? 1 : 0, actor, now.toISOString()).lastInsertRowid);
+      // Wake the scheduler whenever a trusted landing is recorded (completes the task or unblocks until_landed waiters).
+      if (completes || candidate.trusted) store.bumpWake();
       addItems(store, id, candidate.repo, candidate.targets, now.toISOString());
       return { ok: true, id, completed: completes };
     });

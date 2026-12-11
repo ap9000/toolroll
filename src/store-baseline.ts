@@ -9,6 +9,7 @@ import { V210_ALL_ADDED_DDL } from "./lead-step-schema.js";
 import { V212_ALL_ADDED_DDL, V212_FINDING_COLUMNS, V212_PASS_KIND_COLUMN, V212_REVIEW_INDEXES } from "./review-loop-schema.js";
 import { V213_ALL_ADDED_DDL } from "./roadmap-schema.js";
 import { V214_IDLE_CHECK, V214_LOW_DISK_COLUMN } from "./storage-policy-schema.js";
+import { V216_LANDED_CLEANUP_DDL, V216_LANDED_CLEANUP_TASK_INDEX_DDL, V216_TASK_EDGE_DDL } from "./wait-until-landed-schema.js";
 import { createHash } from "node:crypto";
 import { V195_ACP_PROVIDER_CHECK } from "./acp-providers-schema.js";
 import { V196_CHAT_CHECK, V196_CHAT_CONFIG_DDL, V196_DIRECT_CHAT_CHECK, V196_DIRECT_CHAT_CUSTODY_DDL, V196_DIRECT_CHAT_SPEND_DDL, V196_DIRECT_CHAT_TOOLS_DDL, V196_PI_IMPORT_DDL, V196_PROVIDER_CHECK } from "./every-agent-schema.js";
@@ -22,10 +23,10 @@ import type { Database } from "./store.js";
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 214;
+export const BASELINE_SCHEMA_VERSION = 216;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "dea5242a64b07796cb5754210d2ffefe8f52e1238a9ec9674b93b27a2943552c";
+export const BASELINE_SHAPE_SHA256 = "cd79fa0347114ab2d0a9b9b5833c1832ab73ed4bdd6680f25a51bd9f751f83e8";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -55,12 +56,7 @@ CREATE TABLE queue_state (
   id       INTEGER PRIMARY KEY CHECK (id = 1),
   revision INTEGER NOT NULL DEFAULT 0
 );
-CREATE TABLE task_edge (
-  blocked TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
-  blocker TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
-  PRIMARY KEY (blocked, blocker),
-  CHECK (blocked <> blocker)
-);
+${V216_TASK_EDGE_DDL};
 CREATE TABLE task_ref (
   id                      INTEGER PRIMARY KEY AUTOINCREMENT,
   backend                 TEXT NOT NULL,
@@ -2432,21 +2428,9 @@ CREATE TABLE storage_sweep (
   actor  TEXT NOT NULL,
   result TEXT NOT NULL
 );
-CREATE TABLE landed_cleanup (
-  id          INTEGER PRIMARY KEY,
-  repo        TEXT NOT NULL,
-  task_id     TEXT,
-  run_id      INTEGER,
-  receipt     TEXT,
-  head        TEXT NOT NULL,
-  how         TEXT NOT NULL CHECK (how IN ('merged', 'in-main', 'content-in-main')),
-  reason      TEXT NOT NULL,
-  completed   INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0, 1)),
-  actor       TEXT NOT NULL,
-  created_at  TEXT NOT NULL,
-  finished_at TEXT
-);
+${V216_LANDED_CLEANUP_DDL};
 CREATE UNIQUE INDEX landed_cleanup_result ON landed_cleanup(run_id) WHERE run_id IS NOT NULL;
+${V216_LANDED_CLEANUP_TASK_INDEX_DDL};
 CREATE TABLE landed_cleanup_item (
   id      INTEGER PRIMARY KEY,
   cleanup INTEGER NOT NULL REFERENCES landed_cleanup(id) ON DELETE CASCADE,

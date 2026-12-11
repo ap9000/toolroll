@@ -77,9 +77,11 @@ describe("update-safe migrations", () => {
     // v212 adds review-loop Slice 1 (review_pass, finding_event, finding_occurrence, review_check_receipt, finding columns, pass_kind), strictly additive.
     // v213 adds the Roadmap tables (boards, columns, items, labels, deps, comments, task links, events, views, idempotency, quotas, ingest receipts), strictly additive.
     // v214 widens checkout_cleanup_setting.idle CHECK to admit '2d' and adds low_disk_gb for low-disk cleanup.
+    // v215 is claimed by another open branch; this build has no step for it.
+    // v216 adds task_edge.until_landed, landed_cleanup.trusted, and landed_cleanup_by_task, strictly additive.
     expect(MIN_COMPAT_SCHEMA_VERSION).toBe(190);
-    expect(SCHEMA_VERSION).toBe(214);
-    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214]);
+    expect(SCHEMA_VERSION).toBe(216);
+    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216]);
   });
 
   test("a settled database reaches this build through update-safe migrations alone, or is refused", () => {
