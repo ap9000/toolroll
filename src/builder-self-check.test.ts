@@ -8,6 +8,7 @@
  * 3. A failure that remains after that one turn (or when the session cannot resume, or when main conflicts)
  *    is recorded explicitly as failed/conflict — never retried a second time, never silent.
  */
+import { openHarnessProblems } from "./harness-problems.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -246,6 +247,7 @@ describe("builder self-check on current main", () => {
           status: "completed",
           conclusion: "Fixed names to pass quick check on current main.",
           selfCheck: { tests: [{ command: "npx vitest run names.test.ts", result: "passed" }], notes: ["Fixed broken export."] },
+          harnessProblems: [{ kind: "tool-failure", summary: "quick-check binary printed no version", target: "quick-check" }],
         }));
         return { ...OK, stdout: JSON.stringify({ result: "Fixed.", session_id: "sess-fix" }) };
       };
@@ -292,6 +294,8 @@ describe("builder self-check on current main", () => {
         notes: ["Fixed broken export."],
       });
       expect(store.runsFor(taskRef).filter(one => one.parentRun === runId && one.reason === "self-check")).toHaveLength(1);
+      // A problem first reported in the repair turn still reaches Needs you.
+      expect(openHarnessProblems(store, {}).map(one => one.kind)).toContain("tool-failure");
     } finally {
       store.close();
     }

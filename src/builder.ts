@@ -4295,6 +4295,14 @@ async function selfCheckBuild(
   const read = readMailbox(join(worktree, done));
   try { unlinkSync(join(worktree, done)); } catch { /* missing: nothing handed off */ }
   const parsed = read.ok ? parseHandoff(read.raw.toString("utf8")) : null;
+  // Problems first reported during the self-check repair turn reach Needs you too (the first handoff's cleanup already ran).
+  if (parsed !== null && parsed.ok && parsed.handoff.harnessProblems.length > 0) {
+    try {
+      recordHarnessProblems(store, { problems: parsed.handoff.harnessProblems, source: { run: admitted.runId }, agentRole: "repair", taskId, runId: admitted.runId, now: clock() });
+    } catch {
+      // Advisory reporting must never block or fail settlement.
+    }
+  }
   store.finishRun(admitted.runId, { outcome: ranTurn && parsed?.ok === true ? "built" : "failed", reason: spoken.kind === "refused" ? spoken.reason : "self-check", now: clock() });
   if (spoken.kind === "refused" && spoken.acp?.failureKind === "resume-unsupported") recordRunAcpCapabilities(store, request.runId, { loadSession: false }, clock());
 
