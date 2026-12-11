@@ -21,6 +21,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { dirname } from "node:path";
 import { boardRunOf } from "../agent-board.js";
 import { agentRunFingerprint } from "../agents-board.js";
+import { hasForbiddenControls } from "../decision.js";
 import { createLiveRooms, KEEP_ALIVE_MS, LiveConnection, liveOrderAfter, type LiveBus, type LiveViewer } from "../live-bus.js";
 import { remoteAllows, reproveRemote } from "../operate-remote.js";
 import { verifyApproverStanding } from "../principal.js";
@@ -200,7 +201,10 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
   projectSummaryFor: (account: string, scope: string) => string | null;
   /** What one account may see now (serve.ts projectScopeFor); null: no such account. */
   projectScopeFor: (account: string) => string | null }) {
-  const { store, identify, liveCeiling, familyOf, taskRooms, flowRooms, clock, leadPrincipal, taskChatFocus, chatScopeOf, liveTurns, team, visible } = runtime;
+  const { store, identify, liveCeiling, familyOf, taskRooms, flowRooms, clock, leadPrincipal, chatScopeOf, liveTurns, team, visible } = runtime;
+  /** Resolve an admitted task-chat room's family root without rebuilding the full task page projection. */
+  const taskScopeRoot = (taskId: string | null): string | null =>
+    taskId === null || taskId.length === 0 || taskId.length > 64 || hasForbiddenControls(taskId) ? null : familyOf(taskId)?.root.id ?? null;
 
   // The reader's workspace: one room for everyone, nudged by any meaningful write or a clock-bound lapse.
   const workspaceRooms = createLiveRooms<"workspace", Viewer>(() => `${live.workspaceRevision.current()}:${live.workspaceRevision.expiresAt(clock())}`, null,
@@ -419,7 +423,6 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
 
   async function liveStream(ctx: EdgeContext): Promise<void> {
     const { url, who, request, response } = ctx;
-    const now = clock();
     if (who === null) return json(response, 401, { error: "session" });
     if (!adapterPolicy({ caller: who.via, capability: who.via === "bearer" && who.principal !== undefined ? who.principal.scope : who.role === "approver" ? "act" : "read" }).ok) return json(response, 403, { error: "session" });
     const names = url.searchParams.getAll("room");
@@ -542,11 +545,11 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
         };
         if (who.via === "cookie" && who.role !== "approver") return json(response, 403, { error: "session" });
         if (resolveChatPrincipal() === null) return json(response, 403, { error: "standing" });
-        const focusTask = room.task === null ? null : taskChatFocus(room.task, now, who, { mintNonce: false });
-        if (room.task !== null && focusTask === null) return json(response, 404, { error: "task" });
-        const chatProject = focusTask !== null ? null : live.chatProjectOf(room.project === null ? [] : [room.project]);
+        const focusRoot = room.task === null ? null : taskScopeRoot(room.task);
+        if (room.task !== null && focusRoot === null) return json(response, 404, { error: "task" });
+        const chatProject = focusRoot !== null ? null : live.chatProjectOf(room.project === null ? [] : [room.project]);
         if (chatProject === undefined) return json(response, 404, { error: "project" });
-        const scope = chatScopeOf(focusTask, chatProject);
+        const scope: LeadThreadScope = focusRoot !== null ? { kind: "task", key: focusRoot } : chatScopeOf(null, chatProject);
         const valid = (expectedThread?: number) => requestContext.run({ actor: who.name, csrf: "", returnTo: "/chat", ...(remotePrincipal === null ? {} : { tokenProjects: remotePrincipal.projects }) }, () => {
           let principal: ReturnType<typeof resolveChatPrincipal> = null;
           if (who.via === "cookie") {
@@ -562,8 +565,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
           if (thread !== null && thread.ceilingDigest !== principal.ceilingDigest) return false;
           if (expectedThread !== undefined && thread?.id !== expectedThread) return false;
           if (scope.kind === "task") {
-            const focus = taskChatFocus(room.task, clock(), who, { mintNonce: false });
-            return focus !== null && focus.id === scope.key;
+            return taskScopeRoot(room.task) === scope.key;
           }
           return scope.kind !== "project" || live.chatProjectOf([scope.key]) === scope.key;
         });

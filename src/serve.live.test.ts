@@ -203,6 +203,22 @@ describe("the task room on the bus", () => {
     robinOn.close(); alexOn.close();
   });
 
+  test("a task chat room admits by task family scope and drops when the viewer's projects narrow", async () => {
+    running("t-a", repoA);
+    running("t-b", repoB);
+    const robin = await login("robin", robinToken);
+    const outside = await stream(live("chat?task=t-a"), robin);
+    expect(outside.response.status).toBe(404);
+
+    const robinChat = await stream(live("chat?task=t-b"), robin, { [LIVE_FRAMES_HEADER]: "1" });
+    expect(robinChat.response.status).toBe(200);
+    await robinChat.until(all => all.some(one => one.event === "synced"), 2_000);
+    expect(store.setAccountProjects("robin", [repoA], "alex", new Date())).toEqual({ ok: true });
+    await robinChat.until(all => all.some(one => one.event === "ended"), 2_000);
+    expect(robinChat.events.slice(-2).map(one => one.event)).toEqual(["gone", "ended"]);
+    robinChat.close();
+  });
+
   test("redaction holds: a key-shaped string written at runtime never reaches the stream", async () => {
     const run = running("t-secret", repoA);
     const cookie = await login("alex", alexToken);

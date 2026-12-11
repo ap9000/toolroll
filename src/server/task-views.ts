@@ -681,7 +681,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       assignment: view?.assignment ?? assignmentOf(runtime.store, task.id, now, runtime.workAccess(), runtime.evidenceRoot),
       project: ref.repo === null ? null : projectName(ref.repo),
       now,
-      dispatch: diagnoseTaskDispatch(runtime.store, taskId, now, runtime.admissionList()),
+      dispatch: view?.dispatch ?? diagnoseTaskDispatch(runtime.store, taskId, now, runtime.admissionList()),
       scope: scope === null ? "none" : approval.approved ? "approved" : "needs approval",
       plan: ref.plan,
       // Adaptive execution plans (v44): the identical ledger/progress
