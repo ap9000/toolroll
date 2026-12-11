@@ -465,7 +465,7 @@ export function fastPrincipalOf(
 export function fastOwnerMay(act: unknown, principal: FastOwnerPrincipal | null | undefined, now = new Date()): boolean {
   if (!isFastOwnerAct(act)) return false;
   if (principal == null) return false;
-  if (activeRemote() !== null || currentActor()?.lead === true) return false;
+  if (activeRemote() !== null || currentActor()?.lead === true || currentActor()?.grok === true) return false;
   if (principal.via !== "cookie" || principal.live === false) return false;
   if (principal.authority !== "full" && principal.authority !== "local-owner") return false;
   try {

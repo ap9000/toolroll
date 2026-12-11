@@ -444,7 +444,7 @@ export const LOCAL_OWNER_ELSEWHERE = "This sign-in works only on the computer ru
  * `proveAccountNow` saying yes to any act.
  */
 export function localActNow(store: Pick<Store, "handle" | "accountOf" | "webSession">, act: LocalOwnerAct): LocalPrincipal | null {
-  if (activeRemote() !== null || currentActor()?.lead === true) return null;
+  if (activeRemote() !== null || currentActor()?.lead === true || currentActor()?.grok === true) return null;
   const local = currentLocalOwner();
   if (local === null || local.act !== act || !localOwnerInFlight(local) || !localOwnerStandsNow(store, local)) return null;
   return local;

@@ -149,6 +149,7 @@ export function changeKnowledge(store: Store, args: { repo:string; actor:string;
  */
 export function applySavedKnowledge(store: Store, repo: string, actor: string, now = new Date()): number | null {
   if (currentActor()?.lead === true) throw Error('Saved knowledge is applied by a person, not the lead.');
+  if (currentActor()?.grok === true) throw Error('Saved knowledge is applied by a person, not Grok Bot.');
   const { identity } = admission(store,repo,actor,true);
   return store.transact(()=>{
     const row = store.handle.prepare('SELECT identity FROM project_knowledge WHERE repo=?').get(repo);

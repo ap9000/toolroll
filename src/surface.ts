@@ -175,11 +175,14 @@ const GUIDE_ROWS: readonly GuideRow[] = [
 
   // ---- the queue (agent surface) ----
   { invocation: "status", synopsis: "running work, queued reasons, results to review, the latest release check and plan windows", audience: "agent", agentMayInvoke: true, mutation: "none", flags: [jsonFlag, dbFlag] },
+  { invocation: "needs", synopsis: "one line per item waiting on a person, with a deep console link to open and approve or review", audience: "agent", agentMayInvoke: true, mutation: "none",
+    flags: [jsonFlag, dbFlag, repoFlag, { name: "limit", takesValue: true, meaning: "maximum items to return (1–100; default 50)" }] },
   { invocation: 'health', synopsis: 'recent server latency, event-loop delay, SQLite writes and live streams from the saved connection; instance operators only', audience: 'agent', agentMayInvoke: true, mutation: 'none', flags: [jsonFlag, { name: 'profile', takesValue: true, meaning: 'saved server connection' }] },
   { invocation: "integrations", synopsis: "every integration as Connected, Not set up or Broken, with its last success and error, what uses it and what to do; --saved skips new checks; never a secret", audience: "agent", agentMayInvoke: true, mutation: "none",
     flags: [jsonFlag, dbFlag, { name: "saved", takesValue: false, meaning: "show the last checks without checking again" }] },
   { invocation: "ready", synopsis: "what could be dispatched right now (rows carry reservedFor)", audience: "agent", agentMayInvoke: true, mutation: "none", flags: [jsonFlag, dbFlag] },
-  { invocation: "brief", synopsis: "the lead's catch-up from the local database; --history selects the older operational report", audience: "agent", agentMayInvoke: true, mutation: "none", flags: [jsonFlag, dbFlag] },
+  { invocation: "brief", synopsis: "the lead's catch-up from the local database; --since <duration|ISO> returns finished, failed, needsYou, and spend", audience: "agent", agentMayInvoke: true, mutation: "none",
+    flags: [jsonFlag, dbFlag, repoFlag, { name: "since", takesValue: true, meaning: "window start as a relative duration (12h, 24h, 7d) or ISO timestamp" }] },
   { invocation: "gaps", synopsis: "requirement gaps blocking dispatch", audience: "agent", agentMayInvoke: true, mutation: "none", flags: [jsonFlag, dbFlag, repoFlag] },
   { invocation: "grants", synopsis: "list authority grants", audience: "agent", agentMayInvoke: true, mutation: "none", flags: [jsonFlag, dbFlag] },
   { invocation: "audit", synopsis: "what people did on this server with their API tokens, newest first: when, who, which token, from the CLI (api) or an agent (mcp), the command or tool, the project and the outcome (ok, refused, error); an approver sees everyone in their projects, anyone else only themselves",
@@ -312,6 +315,9 @@ const GUIDE_ROWS: readonly GuideRow[] = [
   })),
   operator("task state", "set a task's state by hand — an operator correction, not a workflow step (--replaced-by <id> with cancelled)"),
   operator("lead token", "mint the lead's credential behind your password (--revoke ends it): its own work pings nobody"),
+  operator("grok connect", "mint a scoped, revocable Grok Bot credential behind your password and save it to a private 0600 file (never printed)"),
+  operator("grok disconnect", "revoke your Grok Bot credential immediately behind your password and remove its private file"),
+  { invocation: "grok status", synopsis: "whether Grok Bot is connected, who it acts via, when it was last used, and its allowed/forbidden scope (never prints the credential)", audience: "agent", agentMayInvoke: true, mutation: "none", flags: [jsonFlag, dbFlag] },
   { invocation: "lead say", synopsis: "as the lead: one short message in its person's chat under the lead's name (Settings → Lead); several within two minutes are one message",
     audience: "agent", agentMayInvoke: true, mutation: "unkeyed",
     positionals: [{ name: "text", required: true, meaning: "one short line in plain words" }],
@@ -593,7 +599,7 @@ const REMOTE_NO: readonly string[] = [
   "", "pulls", "graph", "repos", "repos add", "repos remove", "repos add-from-github", "contract", "skills list", "skills get", "skills install",
   "link", "unlink", "update", "release", "demo", "chat",
   // This machine's checkout, saved profile, credentials and catch-up.
-  "project show", "project use", "brief", "lead token", "lead say", "health",
+  "project show", "project use", "brief", "lead token", "lead say", "grok connect", "grok disconnect", "grok status", "health",
   "assignment show", "assignment updates", "assignment claim", "assignment check", "assignment brief", "assignment inbox", "assignment ack",
   // Workers, the loop and the services that run here.
   "claim", "heartbeat", "worker release", "reap", "tick", "build", "reconcile",
@@ -646,7 +652,7 @@ const REMOTE_STEP_UP: readonly string[] = [
   "verify set", "verify clear", "verify level", "project checks", "project check-access", "project concurrency", "project fallback", "intake grant", "intake clear", "webhook primary",
 ];
 const REMOTE_YES: readonly string[] = [
-  "status", "integrations", "ready", "gaps", "grants", "sync", "audit",
+  "status", "needs", "integrations", "ready", "gaps", "grants", "sync", "audit",
   "task add", "task ask", "task checks", "task ship", "task ready", "task add-tests", "task list", "task show", "check-progress", "task wait", "task complete", "task revise",
   "task state", "task block", "task unblock", "task next", "task steer", "task pause", "task continue", "task assign", "task scope", "task plan", "task hold", "task unhold", "task require",
   "task requeue", "task review", "task repair", "task route", "task reopen", "task stop", "task resume",

@@ -76,6 +76,25 @@ Options
   --json      emit a machine-readable JSON envelope
   -h, --help  show this`;
 
+/** Dedicated per-noun help for `toolroll grok --help`. */
+export const GROK_HELP = `toolroll grok: manage the scoped Grok Bot credential
+
+  toolroll grok connect                       prove your password and mint a scoped Grok Bot credential (saved 0600, never printed)
+  toolroll grok status                        show connection state, principal, last use, and scope
+  toolroll grok disconnect                    revoke Grok Bot's credential immediately and remove its file
+
+Use \`--as grok\` or \`TOOLROLL_AS=grok\` with allowed commands:
+  Read:  status, needs, brief, task list/show/review, roadmap schema/list/show, spend, release status, grok status
+  File:  task add (queued, unapproved), roadmap add (Inbox only, agent provenance & quotas)
+  Steer: task steer, task send-back / revise (attributed "Grok Bot via <person>")
+
+Never allowed: approve, accept, close findings, release, settings/sandbox/network, terminals, spend, secrets.
+
+Options
+  --as <you> --token <t>  person proof for connect / disconnect
+  --json                  emit a machine-readable JSON envelope
+  -h, --help              show this`;
+
 /** Dedicated per-noun help for `toolroll card --help`. */
 export const CARD_HELP = `toolroll card: read live workspace data cards and declarative TUI panels
 
@@ -173,6 +192,9 @@ Starting and running
 Reports
   toolroll scan [path...]   report what is in flight (\`toolroll scan --help\`: its options)
   toolroll status           running, queued, ready results, release check and plan windows
+  toolroll needs            one line per item waiting on you, with its console link (--json)
+  toolroll brief --since 24h
+                               morning summary of finished, failed, needs-you, and spend (--json)
   toolroll pulls            report what is waiting on a person
   toolroll graph            report which work graph is already here
   toolroll integrations     which integrations work, and what to do about the ones that don't (--json)
@@ -195,6 +217,7 @@ Chat and the lead (\`toolroll lead --help\`, \`toolroll flows --help\`: every co
                                talk to your lead: one conversation across every
                                project; it proposes, you confirm (--say "…" for one turn)
   toolroll lead token       mint your lead agent's sign-in: its own work pings nobody
+  toolroll grok connect     connect Grok Bot with a scoped, revocable 0600 credential (\`toolroll grok --help\`)
   toolroll lead say "<text>"  (the lead) one short message in its person's chat
   toolroll card <source>    the data chat shows as a card: tasks, results, flows, spend,
                                projects, builders, mode, integrations, providers, findings, handover

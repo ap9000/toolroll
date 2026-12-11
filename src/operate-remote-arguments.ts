@@ -22,6 +22,7 @@ export const REMOTE_ARGUMENTS: ReadonlyMap<string, RemoteArguments> = new Map([
     'intake show', 'intake run', 'template list', 'webhook status', 'review show',
     'chat-approval show', 'chat-approval off'].map(row => [row, args()] as const),
   ['integrations', args('', 'saved')],
+  ['needs', args('', 'limit')],
   // --person and --token-name are names compared inside the reader's own view; --token stays a refused credential.
   ['audit', args('', 'person token-name source since limit cursor')],
   ['outbox list', args('', 'all')],

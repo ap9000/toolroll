@@ -31,6 +31,7 @@ import { adoptPasskeyUpdateVerb, passkeyUpdateVerbShapeProblem, V215_STEPS } fro
 import { adoptWaitUntilLanded, V216_STEPS, waitUntilLandedShapeProblem } from "./wait-until-landed-schema.js";
 import { adoptDispatchSkip, dispatchSkipShapeProblem, V217_STEPS } from "./dispatch-skip-schema.js";
 import { adoptProjectReviewCheck, projectReviewCheckShapeProblem, V218_STEPS } from "./review-check-schema.js";
+import { adoptGrokCredential, grokCredentialShapeProblem, V219_STEPS } from "./grok-credential-schema.js";
 import { runHostPointerPath, runHostsRoot } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
 import { adoptLimitSamples, limitSampleShapeProblem, V200_STEPS } from "./limit-sample-schema.js";
@@ -71,7 +72,7 @@ import { chatControlHref, chatResultHref } from "./chat-controls.js";
 import { actorLabel, currentActor, type Actor } from "./actor.js";
 import { scanForSecrets } from "./evidence.js";
 import { LIVE_ACTIVITY_KINDS, type LiveActivityKind } from "./live.js";
-import { hashSecret, mintLeadToken, parseCredential, secretMatches, tokenPurpose, tokenRotationProblem, type CredentialKind, type TokenPurpose } from "./api-tokens.js";
+import { hashSecret, mintGrokToken, mintLeadToken, parseCredential, secretMatches, tokenPurpose, tokenRotationProblem, type CredentialKind, type TokenPurpose } from "./api-tokens.js";
 import { admitTrialRun, bumpModelsGeneration, forgetProjectRoutes, liveEarnedRules, liveTrialFor, noteExposureCancelled, noteExposureFiled, noteExposureSealed, releaseTrialPlaces, reserveTrialPlace, ruleHoldOf, settleTrialPlaces, trialSealProblem, writeRunCohort } from "./route-store.js";
 /**
  * The database: a small task store, and the operational overlay beside it.
@@ -304,17 +305,17 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 218;
+export const SCHEMA_VERSION = 219;
 /** The ledger action recorded when a person explicitly releases a follow-up parent wait (Start now / store.unhold). */
 export const PARENT_WAIT_OVERRIDDEN_ACTION = "follow-up parent wait overridden";
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
 /** v200: an unchanged usage-window reading this soon after the last is not sampled again; samples are kept 90 days. */
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218]);
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219]);
 /** v201, v202, v204, v207, v208 and v211 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number];
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -1655,7 +1656,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1714,6 +1715,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("wait-until-landed", adoptWaitUntilLanded, waitUntilLandedShapeProblem);
   runStep("dispatch-skip", adoptDispatchSkip, dispatchSkipShapeProblem);
   runStep("project-review-check", adoptProjectReviewCheck, projectReviewCheckShapeProblem);
+  runStep("grok-credential", adoptGrokCredential, grokCredentialShapeProblem, true);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -2163,8 +2165,10 @@ export class Store {
       if (earlier) this.recordAction({ at: stamp, actor: "system", repo: ref.repo, taskId: spec.id, runId: null, action: "task registered", outcome: "recorded", source: "work", detail: REGISTERED_AT_FILING });
       // v102: who filed it, set once with the filing (separation of duties reads it; nothing changes it).
       if (spec.filedBy !== undefined) {
+        const filingActor = currentActor();
+        const ledgerActor = filingActor?.grok === true ? actorLabel(filingActor) : (spec.filedBy.name ?? "system");
         this.runSql("UPDATE task_ref SET filed_by = ?, filed_by_kind = ? WHERE id = ?", spec.filedBy.name, spec.filedBy.kind, ref.id);
-        this.recordAction({ at: stamp, actor: spec.filedBy.name ?? "system", repo: null, taskId: spec.id, runId: null, action: "task filed", outcome: "recorded", source: "work", detail: spec.filedBy.kind === "person" ? localFilingProvenance(spec.filedBy.name) : spec.filedBy.kind });
+        this.recordAction({ at: stamp, actor: ledgerActor, repo: null, taskId: spec.id, runId: null, action: "task filed", outcome: "recorded", source: "work", detail: spec.filedBy.kind === "person" ? localFilingProvenance(spec.filedBy.name) : spec.filedBy.kind });
       }
       // The deliverable (v34) lands in the SAME transaction as the filing,
       // and there is no API to change it afterwards.
@@ -3544,6 +3548,8 @@ export class Store {
           // chat tap, only with the digest of every word the card showed (`terms`, chat-terms.ts), recomputed below
           // from the live scope: a card that cut a word, or terms that changed since, seal nothing.
           if (basis.kind !== "chat" && this.filedViaOf(taskId) === YOUIYOUX_FILED_VIA) return false;
+          // Grok Bot filings stay quarantined from every automatic approval basis; only a person approves them.
+          if (basis.kind !== "chat" && this.filedViaOf(taskId) === "grok") return false;
           // THE IMPORT QUARANTINE (github-import.ts): a task filed from a GitHub issue or pull request, or a revision of
           // one, is outside text too. Its provenance is immutable and copied through revisions, so no automatic basis
           // ever seals it, here, whatever road it came by.
@@ -4023,6 +4029,7 @@ export class Store {
     this.runSql("DELETE FROM web_session WHERE account = ?", approver);
     if (by !== "credential-rotation") {
       for (const row of this.getAll("SELECT id FROM credential WHERE kind = 'person' AND account = ? AND revoked_at IS NULL", approver)) this.revokeApiToken(String(row["id"]), by, now, "ended with the account's standing");
+      this.revokeGrokCredentials(approver, by, now);
       for (const row of this.getAll("SELECT id AS cid, name FROM credential WHERE kind = 'coordinator' AND created_by = ? AND revoked_at IS NULL", approver)) {
         const cid = String(row["cid"]);
         this.runSql("UPDATE credential SET revoked_at = ?, revoked_by = ? WHERE id = ? AND kind = 'coordinator'", stamp, by, cid);
@@ -14187,11 +14194,63 @@ export class Store {
     return account === null || account.revokedAt !== null || account.role !== "approver" ? null : { owner, id: String(row["public_id"]) };
   }
 
-  /** Record who did this to a task, when someone is acting. The lead's acts are also in the ledger as "lead for <owner>". */
+  /** A scoped, revocable Grok Bot credential for one person. Replaces any earlier Grok Bot credential of theirs. */
+  mintGrokCredential(owner: string, by: string, now: Date): { id: string; token: string; createdAt: string } {
+    return this.transact(() => {
+      const stamp = now.toISOString();
+      this.runSql("UPDATE credential SET revoked_at = ?, revoked_by = ? WHERE kind = 'grok' AND account = ? AND revoked_at IS NULL", stamp, by, owner);
+      let minted = mintGrokToken();
+      while (this.exists("SELECT 1 FROM credential WHERE id = ? OR (kind = 'grok' AND public_id = ?)", minted.id, minted.id)) minted = mintGrokToken();
+      this.runSql(
+        `INSERT INTO credential (id, kind, public_id, account, name, secret_hash, access, created_at, created_by, generation) VALUES (?, 'grok', ?, ?, 'grok bot', ?, 'act', ?, ?, 1 + (SELECT count(*) FROM credential WHERE kind = 'grok' AND account = ?))`,
+        minted.id, minted.id, owner, minted.hash, stamp, by, owner,
+      );
+      this.recordAction({ at: stamp, actor: by, repo: null, taskId: null, runId: null, action: "grok credential created", outcome: "recorded", source: "access", detail: `Grok Bot via ${owner}` });
+      return { id: minted.id, token: minted.token, createdAt: stamp };
+    });
+  }
+
+  /** End every live Grok Bot credential for one person immediately. */
+  revokeGrokCredentials(owner: string, by: string, now: Date): number {
+    return this.transact(() => {
+      const ended = Number(this.runSql("UPDATE credential SET revoked_at = ?, revoked_by = ? WHERE kind = 'grok' AND account = ? AND revoked_at IS NULL", now.toISOString(), by, owner).changes);
+      if (ended > 0) this.recordAction({ at: now.toISOString(), actor: by, repo: null, taskId: null, runId: null, action: "grok credential revoked", outcome: "recorded", source: "access", detail: `Grok Bot via ${owner}` });
+      return ended;
+    });
+  }
+
+  /** Whose Grok Bot a presented `gb_` token is: live, unrevoked, and whose owner is still an active approver; else null. */
+  grokFor(presented: string): { owner: string; id: string; createdAt: string; lastUsedAt: string | null } | null {
+    const found = this.presentedCredential(presented);
+    if (found?.kind !== "grok") return null;
+    const row = this.getOne("SELECT account, public_id, created_at, last_used_at FROM credential WHERE id = ? AND kind = 'grok' AND revoked_at IS NULL", found.id);
+    if (row === undefined) return null;
+    const owner = String(row["account"]), account = this.accountOf(owner);
+    if (account === null || account.revokedAt !== null || account.role !== "approver") return null;
+    return { owner, id: String(row["public_id"]), createdAt: String(row["created_at"]), lastUsedAt: optStr(row["last_used_at"]) };
+  }
+
+  /** Record the latest use of a Grok Bot credential, at most once per minute. */
+  touchGrokCredential(id: string, now: Date): void {
+    this.runSql("UPDATE credential SET last_used_at = ? WHERE id = ? AND kind = 'grok' AND revoked_at IS NULL AND (last_used_at IS NULL OR last_used_at < ?)", now.toISOString(), id, new Date(now.getTime() - 60_000).toISOString());
+  }
+
+  /** Every live Grok Bot credential (metadata only, never hashes). */
+  liveGrokCredentials(owner: string | null = null): { id: string; owner: string; createdAt: string; lastUsedAt: string | null }[] {
+    const rows = owner === null
+      ? this.getAll("SELECT public_id, account, created_at, last_used_at FROM credential WHERE kind = 'grok' AND revoked_at IS NULL ORDER BY created_at DESC")
+      : this.getAll("SELECT public_id, account, created_at, last_used_at FROM credential WHERE kind = 'grok' AND account = ? AND revoked_at IS NULL ORDER BY created_at DESC", owner);
+    return rows.filter(row => {
+      const account = this.accountOf(String(row["account"]));
+      return account !== null && account.revokedAt === null && account.role === "approver";
+    }).map(row => ({ id: String(row["public_id"]), owner: String(row["account"]), createdAt: String(row["created_at"]), lastUsedAt: optStr(row["last_used_at"]) }));
+  }
+
+  /** Record who did this to a task, when someone is acting. The lead's and Grok Bot's acts are also in the ledger. */
   noteTaskAct(taskRef: number, act: TaskAct, now: Date, handed?: { person: string; why: string }, actor: Actor | null = currentActor()): void {
     if (actor === null) return;
     this.runSql("INSERT INTO task_act (task_ref, act, account, lead, person, why, at) VALUES (?, ?, ?, ?, ?, ?, ?)", taskRef, act, actor.account, actor.lead ? 1 : 0, handed?.person ?? null, handed?.why ?? null, now.toISOString());
-    if (!actor.lead) return;
+    if (!actor.lead && !actor.grok) return;
     const ref = this.getOne("SELECT repo, external_id FROM task_ref WHERE id = ?", taskRef);
     this.recordAction({ at: now.toISOString(), actor: actorLabel(actor), repo: ref?.["repo"] == null ? null : String(ref["repo"]), taskId: ref === undefined ? null : String(ref["external_id"]), runId: null,
       action: act === "asked" ? "task handed to a person" : `task ${act}`, outcome: "recorded", source: "work", detail: handed === undefined ? null : `${handed.person}: ${handed.why}` });
@@ -17371,6 +17430,7 @@ export function resetAccountPassword(store: Store, name: string, credentialHash:
     if (Number(written.changes) !== 1) return { ok: false, reason: "changed" };
     store.revokeDerivedAuthority(name, "credential-rotation", now);
     const leadTokens = store.revokeLeadCredentials(name, name, now);
+    store.revokeGrokCredentials(name, name, now);
     store.recordAction({ at: now.toISOString(), actor: name, repo: null, taskId: null, runId: null, action: "password reset at this computer", outcome: "changed", source: "access",
       detail: `every session of ${name} ended (generation ${expectedGeneration + 1})${leadTokens > 0 ? `; ${leadTokens} lead token${leadTokens === 1 ? "" : "s"} ended` : ""}` });
     return { ok: true, generation: expectedGeneration + 1, leadTokens };

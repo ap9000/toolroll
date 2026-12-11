@@ -218,6 +218,9 @@ function isAgentCaller(ctx: Pick<RoadmapWriteContext, "createdVia" | "actor">): 
 }
 
 function quotaPrincipalFor(ctx: RoadmapWriteContext): { principalKey: string; cid: string | null; limit: number } | null {
+  if (ctx.actor.agent === "Grok Bot") {
+    return { principalKey: `grok:${ctx.actor.person}`, cid: null, limit: ROADMAP_QUOTAS.leadPerHour };
+  }
   if (ctx.createdVia === "lead") {
     return { principalKey: `lead:${ctx.actor.person}`, cid: null, limit: ROADMAP_QUOTAS.leadPerHour };
   }
