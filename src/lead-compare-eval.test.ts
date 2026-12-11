@@ -10,13 +10,14 @@
  *  4. `/settings/lead` renders the simple Head-to-head evals section (empty state and populated 4-arm comparison).
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { fakePid } from "../test/fake-pid.js";
+import { handoffBytes } from "../test/handoff-fixture.js";
 import { stubReviewRemote } from "../test/review-remotes.js";
 import { LeadPageView } from "./browser/views/settings-pages-view.js";
 import type { LeadViewData } from "./browser/views/settings-types.js";
@@ -24,7 +25,7 @@ import { buildReviewOf, buildReviewPass } from "./build-review.js";
 import type { Runner } from "./builder.js";
 import type { BuildFinding } from "./contracts/review-findings.js";
 import { maybeRequestAutoReview } from "./dispose.js";
-import { EVAL_GATE_ENV, takeEvalDispatch } from "./eval-gate.js";
+import { EVAL_GATE_ENV, evalGateSlots, evalGateSpendRefusal, openEvalGate, takeEvalDispatch } from "./eval-gate.js";
 import { campaignSpending } from "./evals.js";
 import { storeEvidence } from "./evidence.js";
 import {
@@ -399,6 +400,23 @@ describe("rm-87: Lead head-to-head compare eval suite", () => {
           world.stampRun(runId, { scopeDigest: world.getScope(taskId)!.digest, baseRevision: initialBase });
           storeEvidence(world, ctx.evidenceRoot, runId, "terminal-diff", "terminal-diff.patch", Buffer.from(realPatch), "git diff", now(), { captureStatus: "ok" });
           storeEvidence(world, ctx.evidenceRoot, runId, "check-log", "check.txt", Buffer.from("ok"), ctx.task.verifyCmd, now(), { captureStatus: "ok" });
+          storeEvidence(world, ctx.evidenceRoot, runId, "handoff", "handoff.json", handoffBytes(runId, {
+            result: {
+              outcome: "succeeded",
+              conclusion: `Built round ${step}.`,
+              changes: [{ path: "index.mjs", summary: "Updated cursor tie-break." }],
+              verification: [],
+              decisions: [],
+              assumptions: [],
+              notDone: [],
+              risks: [],
+              followUps: [],
+              artifacts: ["terminal-diff.patch"],
+              head: { branch: `so/${taskId}`, sha: head },
+              rootCause: "Cursor pagination omitted tie-breaking on duplicate timestamps.",
+              checkedSurfaces: ["index.mjs:paginate"],
+            } as never,
+          }), "composed at completion", now(), { captureStatus: "ok" });
           world.recordOutcomeFacts(runId, { headRevision: head, handoff: `Built round ${step}.` });
           world.finishRun(runId, { outcome: "built", committed: true, now: now() });
           world.setTaskState(taskId, "done", now());
@@ -563,5 +581,278 @@ describe("rm-87: Lead head-to-head compare eval suite", () => {
     expect(rendered).toContain(report.buildIdentity.version);
     expect(rendered).toContain(report.buildIdentity.gitSha!.slice(0, 8));
     expect(rendered).toContain(report.taskDefinitionDigest.slice(0, 12));
+  });
+
+  test("B2 (Lead world): refuses paid/unapproved repair or strong providers before any call, and re-checks live billing & host+world budgets immediately before every dispatch", async () => {
+    // 1. Routine plan/build/review are subscription claude, but repair is paid/unapproved openrouter -> REFUSED before any call!
+    store.setPhaseConfig("installation", "plan", "claude", "claude-sonnet-5-5", "alex", now());
+    store.setPhaseConfig("installation", "build", "claude", "claude-sonnet-5-5", "alex", now());
+    store.setPhaseConfig("installation", "review", "claude", "claude-opus-5-5", "alex", now());
+    store.setPhaseConfig("installation", "repair", "openrouter", "openai/gpt-5.4", "alex", now());
+
+    let driverCalls = 0;
+    const trackingDriver: LeadWorldDriver = async () => {
+      driverCalls++;
+    };
+
+    const repairBlocked = await runLeadCompareEval({
+      mode: "real",
+      arms: ["lead"],
+      cases: ["paginate-cursor"],
+      now,
+      real: {
+        store,
+        as: "alex",
+        token,
+        paidApproved: false,
+        version: "0.9.166",
+        buildDigest: "b".repeat(64),
+      },
+      leadWorldDriver: trackingDriver,
+    });
+    expect(driverCalls).toBe(0);
+    expect(repairBlocked.trials).toHaveLength(1);
+    expect(repairBlocked.trials[0]!.outcome).toBe("error");
+    expect(repairBlocked.trials[0]!.dispatches).toBe(0);
+    expect(repairBlocked.trials[0]!.why).toMatch(/openrouter/i);
+    expect(repairBlocked.trials[0]!.why).toMatch(/allow-paid|paid/i);
+
+    // 2. Routine repair cleared, but review.strong is paid/unapproved codex -> REFUSED before any call!
+    store.clearPhaseConfig("installation", "repair");
+    store.setPhaseTierConfig("installation", "review", "strong", "codex", "gpt-5.4", "alex", now());
+    const strongBlocked = await runLeadCompareEval({
+      mode: "real",
+      arms: ["lead"],
+      cases: ["paginate-cursor"],
+      now,
+      real: {
+        store,
+        as: "alex",
+        token,
+        paidApproved: false,
+        version: "0.9.166",
+        buildDigest: "b".repeat(64),
+        billingOf: p => (p === "codex" ? "api-key" : "subscription"),
+      },
+      leadWorldDriver: trackingDriver,
+    });
+    expect(driverCalls).toBe(0);
+    expect(strongBlocked.trials[0]!.outcome).toBe("error");
+    expect(strongBlocked.trials[0]!.dispatches).toBe(0);
+    expect(strongBlocked.trials[0]!.why).toMatch(/codex/i);
+    expect(strongBlocked.trials[0]!.why).toMatch(/allow-paid|paid/i);
+
+    // 3. Mid-trial live billing flip: codex is subscription at admission, then flips to paid/unapproved BEFORE its review dispatch -> REFUSED before invoking codex!
+    let latestPatch = "";
+    stubReviewRemote(() => latestPatch);
+    try {
+      let codexBilling: "subscription" | "api-key" = "subscription";
+      const spawnedProviders: string[] = [];
+      const flipReviewAgent: Runner = async (file, _args, options) => {
+        spawnedProviders.push(file);
+        options?.onSpawn?.(fakePid(40 + spawnedProviders.length));
+        return {
+          code: 0,
+          stdout: JSON.stringify({ structured_output: { version: 1, findings: [] }, session_id: `rev-${spawnedProviders.length}`, total_cost_usd: 0.05 }),
+          stderr: "",
+          timedOut: false,
+          notFound: false,
+        };
+      };
+
+      const makeSingleBuildAndReviewDriver = (opts: {
+        onAfterBuild?: (world: Store, buildRunId: number) => void;
+        buildCostUsd: number;
+        buildPaidApi?: boolean;
+        reviewAgent: Runner;
+      }): LeadWorldDriver => async (ctx) => {
+        const world = openStore(ctx.worldDb);
+        const prevGate = process.env[EVAL_GATE_ENV];
+        process.env[EVAL_GATE_ENV] = ctx.gateDir;
+        try {
+          const gitRaw = (...args: string[]) => execFileSync("git", args, {
+            cwd: ctx.repo,
+            encoding: "utf8",
+            env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+          });
+          const git = (...args: string[]) => gitRaw(...args).trim();
+          const initialBase = git("rev-parse", "HEAD");
+          const ref = world.lookupRef("work")!;
+          writeFileSync(join(ctx.repo, "index.mjs"), "export function paginate(items, limit) { return { items: items.slice(0, limit), next: null }; } // updated\n");
+          git("add", "index.mjs");
+          git("commit", "-qm", "build round 1");
+          const head = git("rev-parse", "HEAD");
+          latestPatch = gitRaw("diff", initialBase, head);
+          const authority = world.routeAuthorityFor(ref.id, "builder");
+          if (!authority?.ok) throw new Error("world builder route");
+          const runId = world.startRun({
+            taskRef: ref.id,
+            leaseId: "lease-work-1",
+            runner: ctx.workerName,
+            branch: "so/work",
+            worktree: ctx.repo,
+            route: authority.stamp,
+            now: now(),
+          });
+          const buildSlot = takeEvalDispatch(`run:${runId}`, { [EVAL_GATE_ENV]: ctx.gateDir }, now(), authority.stamp.provider);
+          expect(buildSlot).toMatchObject({ active: true, ok: true });
+          world.stampProviderStart(runId, now());
+          recordRunBillingBasis(world, runId, "evidence");
+          if (opts.buildPaidApi) world.fixRunBilling(runId, "api-key", now());
+          world.recordUsage(runId, { tokensIn: 1000, tokensOut: 400, costUsd: opts.buildCostUsd });
+          world.settleRunSpend(runId, now());
+          world.stampRun(runId, { scopeDigest: world.getScope("work")!.digest, baseRevision: initialBase });
+          storeEvidence(world, ctx.evidenceRoot, runId, "terminal-diff", "terminal-diff.patch", Buffer.from(latestPatch), "git diff", now(), { captureStatus: "ok" });
+          storeEvidence(world, ctx.evidenceRoot, runId, "check-log", "check.txt", Buffer.from("ok"), ctx.task.verifyCmd, now(), { captureStatus: "ok" });
+          world.recordOutcomeFacts(runId, { headRevision: head, handoff: "Built round 1." });
+          world.finishRun(runId, { outcome: "built", committed: true, now: now() });
+          world.setTaskState("work", "done", now());
+          sealVerificationReceipt(world, ctx.evidenceRoot, runId, head, world.liveVerifyCommand(ctx.repo)!, { configured: true, ran: true, exitCode: 0 }, now());
+          maybeRequestAutoReview(world, ctx.repo, runId, true, false, now(), ctx.evidenceRoot);
+          opts.onAfterBuild?.(world, runId);
+          await buildReviewPass(world, {
+            runner: ctx.workerName,
+            token: ctx.workerToken,
+            repos: [ctx.repo],
+            root: ctx.evidenceRoot,
+            clock: now,
+            agent: opts.reviewAgent,
+          });
+        } finally {
+          if (prevGate === undefined) delete process.env[EVAL_GATE_ENV];
+          else process.env[EVAL_GATE_ENV] = prevGate;
+          world.close();
+        }
+      };
+
+      // Configure review routine to codex so review pass attempts to invoke codex right after build.
+      store.setPhaseConfig("installation", "review", "codex", "gpt-5.4", "alex", now());
+      const flipped = await runLeadCompareEval({
+        mode: "real",
+        arms: ["lead"],
+        cases: ["paginate-cursor"],
+        now,
+        real: {
+          store,
+          as: "alex",
+          token,
+          paidApproved: false,
+          version: "0.9.166",
+          buildDigest: "b".repeat(64),
+          billingOf: p => (p === "codex" ? codexBilling : "subscription"),
+        },
+        leadWorldDriver: makeSingleBuildAndReviewDriver({
+          buildCostUsd: 0.1,
+          reviewAgent: flipReviewAgent,
+          onAfterBuild: () => {
+            codexBilling = "api-key";
+          },
+        }),
+      });
+      expect(spawnedProviders).toEqual([]);
+      expect(flipped.trials[0]!.outcome).toBe("error");
+      expect(flipped.trials[0]!.dispatches).toBe(1);
+      expect(flipped.trials[0]!.why).toMatch(/codex/i);
+      expect(flipped.trials[0]!.why).toMatch(/allow-paid|paid/i);
+
+      // 4. Mid-trial host budget exhaustion: paidApproved=true, $0.40 hard-stop host budget;
+      //    Build 1 spends $0.50 in worldDb (before host recordEvalAttempt runs) -> Review 2 MUST be refused before invoking provider!
+      store.setPhaseConfig("installation", "review", "claude", "claude-opus-5-5", "alex", now());
+      store.clearPhaseTierConfig("installation", "review", "strong");
+      store.setBudget({ scope: "installation", key: "*", limitMicrousd: 400_000, hardStop: true }, "alex", now());
+
+      const reviewCallsAfterBudget: string[] = [];
+      const budgetReviewAgent: Runner = async (file) => {
+        reviewCallsAfterBudget.push(file);
+        return { code: 0, stdout: "{}", stderr: "", timedOut: false, notFound: false };
+      };
+      const midBudget = await runLeadCompareEval({
+        mode: "real",
+        arms: ["lead"],
+        cases: ["paginate-cursor"],
+        now,
+        real: {
+          store,
+          as: "alex",
+          token,
+          paidApproved: true,
+          version: "0.9.166",
+          buildDigest: "b".repeat(64),
+          billingOf: () => "api-key",
+        },
+        leadWorldDriver: makeSingleBuildAndReviewDriver({
+          buildCostUsd: 0.5,
+          buildPaidApi: true,
+          reviewAgent: budgetReviewAgent,
+        }),
+      });
+      expect(reviewCallsAfterBudget).toEqual([]);
+      expect(midBudget.trials[0]!.outcome).toBe("error");
+      expect(midBudget.trials[0]!.dispatches).toBe(1);
+      expect(midBudget.trials[0]!.why).toMatch(/budget|spend limit/i);
+
+      // 5. Out-of-process / disk-only eval-gate spend check (no in-process hook registered):
+      //    reading hostDb + worldDb directly from gate.json refuses unapproved paid providers AND exhausted host+world budgets.
+      const diskGateDir = join(dir, "disk-gate");
+      mkdirSync(diskGateDir, { recursive: true });
+      openEvalGate(diskGateDir, {
+        v: 2,
+        max: 5,
+        spend: {
+          hostDb: db,
+          person: "alex",
+          paidApproved: false,
+        },
+      });
+      const refusedDisk = takeEvalDispatch("run:99", { [EVAL_GATE_ENV]: diskGateDir }, now(), "openrouter");
+      expect(refusedDisk).toMatchObject({ active: true, ok: false, why: expect.stringMatching(/openrouter/i) });
+      expect(evalGateSlots(diskGateDir)).toEqual([]);
+      expect(evalGateSpendRefusal(diskGateDir)).toMatch(/openrouter/i);
+
+      // Disk-only host+world budget check: hostDb has $0.40 hard-stop budget and $0.00 spent;
+      // worldDb has $0.50 settled API spend -> next paid dispatch via disk gate is refused BEFORE taking a slot!
+      const diskWorldDb = join(dir, "disk-world.db");
+      const diskWorld = openStore(diskWorldDb);
+      try {
+        diskWorld.createTask({ id: "w1", title: "Disk spend check" }, now());
+        const wRef = diskWorld.lookupRef("w1")!;
+        const wRun = diskWorld.startRun({
+          taskRef: wRef.id,
+          leaseId: "lease-disk-1",
+          runner: "worker",
+          branch: "so/w1",
+          worktree: dir,
+          role: "builder",
+          provider: "openrouter",
+          model: "openai/gpt-5.4",
+          route: { routeDigest: "legacy", phase: "build", provider: "openrouter", model: "openai/gpt-5.4", chosen: "legacy" },
+          now: now(),
+        });
+        diskWorld.stampProviderStart(wRun, now());
+        diskWorld.fixRunBilling(wRun, "api-key", now());
+        diskWorld.recordUsage(wRun, { costUsd: 0.5 });
+        diskWorld.settleRunSpend(wRun, now());
+      } finally {
+        diskWorld.close();
+      }
+      const diskBudgetGateDir = join(dir, "disk-budget-gate");
+      mkdirSync(diskBudgetGateDir, { recursive: true });
+      openEvalGate(diskBudgetGateDir, {
+        v: 2,
+        max: 5,
+        spend: {
+          hostDb: db,
+          worldDb: diskWorldDb,
+          person: "alex",
+          paidApproved: true,
+        },
+      });
+      const refusedBudgetDisk = takeEvalDispatch("run:100", { [EVAL_GATE_ENV]: diskBudgetGateDir }, now(), "openrouter");
+      expect(refusedBudgetDisk).toMatchObject({ active: true, ok: false, why: expect.stringMatching(/budget|spend limit/i) });
+      expect(evalGateSlots(diskBudgetGateDir)).toEqual([]);
+      expect(evalGateSpendRefusal(diskBudgetGateDir)).toMatch(/budget|spend limit/i);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });

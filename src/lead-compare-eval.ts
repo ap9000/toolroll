@@ -21,18 +21,18 @@ import { fileURLToPath } from "node:url";
 import { resolveRouteCandidates } from "./agentconfig.js";
 import type { LeadCompareViewData } from "./browser/views/settings-types.js";
 import { buildReviewOf } from "./build-review.js";
-import { EVAL_GATE_ENV, evalGateOverLimit, evalGateSlots, openEvalGate, takeEvalDispatch } from "./eval-gate.js";
+import { EVAL_GATE_ENV, evalGateOverLimit, evalGateSlots, evalGateSpendRefusal, openEvalGate, registerEvalSpendGate, takeEvalDispatch } from "./eval-gate.js";
 import { evalCliEntry } from "./eval-world.js";
 import { admitEvalCampaign, EVALS_ROOT, finishEvalCampaign, installedBuildDigest, recordEvalAttempt, startEvalAttempt, type EvalDispatchRecord } from "./evals.js";
 import { run as execRun } from "./exec.js";
 import { candidateReviewStanding } from "./findings.js";
-import { readAuthModeStrict, SUBSCRIPTION_CAPABLE, type AuthMode } from "./keys.js";
+import type { AuthMode } from "./keys.js";
 import { modeDigestOf, modeTermsJson, presetTerms } from "./modes.js";
 import { withoutLeadTokenEnv } from "./names.js";
-import { ALL_CREDENTIAL_ENV, type ProviderId } from "./provider.js";
+import { ALL_CREDENTIAL_ENV } from "./provider.js";
 import { register } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
-import { billingOf, budgetHoldWords, monthOf, priceWork, type Billing } from "./spend.js";
+import { authorizeProviderSpend, billingOf, priceWork, type Billing } from "./spend.js";
 import { chatTurnAccounting, forgetSpendCache, openStore, runAccounting, type Store } from "./store.js";
 import { verificationEvidence } from "./verification-evidence.js";
 import { PACKAGE_VERSION } from "./version.js";
@@ -148,6 +148,7 @@ export type CompareArmRunner = (input: {
   gateDir?: string;
   billingByProvider?: ReadonlyMap<string, Billing>;
   clock?: () => Date;
+  realAuth?: RealCompareAuth;
   leadWorldDriver?: LeadWorldDriver;
 }) => Promise<Omit<CompareTrialResult, "arm" | "taskId" | "n" | "outcome"> & {
   outcome?: CompareTrialResult["outcome"];
@@ -364,62 +365,83 @@ function resolveCompareBuildIdentity(override?: Partial<CompareBuildIdentity>): 
   };
 }
 
-function armProvidersFor(store: Store, arm: CompareArm): { provider: string; model: string }[] {
+type RoutePair = { provider: string; model: string };
+
+type LeadWorldRoutes = {
+  planRoutine: RoutePair;
+  buildRoutine: RoutePair;
+  reviewRoutine: RoutePair;
+  repairRoutine: RoutePair | null;
+  repairStrong: RoutePair | null;
+  planStrong: RoutePair | null;
+  buildStrong: RoutePair | null;
+  buildLight: RoutePair | null;
+  reviewStrong: RoutePair | null;
+  planRoutineAlternates: RoutePair[];
+  planStrongAlternates: RoutePair[];
+};
+
+/** Single source of truth for every provider/model copied into a real Lead compare world (routine, strong, light, repair, alternates). */
+function leadWorldRoutesOf(hostStore: Store | undefined): LeadWorldRoutes {
+  const cand = hostStore === undefined ? null : resolveRouteCandidates(hostStore, null);
+  if (cand !== null && cand.ok) {
+    const { plan, build, repair, review } = cand.candidates;
+    return {
+      planRoutine: { provider: plan.routine.provider, model: plan.routine.model },
+      buildRoutine: { provider: build.routine.provider, model: build.routine.model },
+      reviewRoutine: { provider: review.routine.provider, model: review.routine.model },
+      repairRoutine: repair.routine === null ? null : { provider: repair.routine.provider, model: repair.routine.model },
+      repairStrong: repair.strong === null ? null : { provider: repair.strong.provider, model: repair.strong.model },
+      planStrong: plan.strong === null ? null : { provider: plan.strong.provider, model: plan.strong.model },
+      buildStrong: build.strong === null ? null : { provider: build.strong.provider, model: build.strong.model },
+      buildLight: build.light == null ? null : { provider: build.light.provider, model: build.light.model },
+      reviewStrong: review.strong === null ? null : { provider: review.strong.provider, model: review.strong.model },
+      planRoutineAlternates: (plan.alternates?.routine ?? []).map(a => ({ provider: a.provider, model: a.model })),
+      planStrongAlternates: (plan.alternates?.strong ?? []).map(a => ({ provider: a.provider, model: a.model })),
+    };
+  }
+  return {
+    planRoutine: { provider: "claude", model: COMPARE_ARM_META.claude.defaultModel },
+    buildRoutine: { provider: "claude", model: COMPARE_ARM_META.claude.defaultModel },
+    reviewRoutine: { provider: "claude", model: "claude-opus-5-5" },
+    repairRoutine: null,
+    repairStrong: null,
+    planStrong: null,
+    buildStrong: null,
+    buildLight: null,
+    reviewStrong: null,
+    planRoutineAlternates: [],
+    planStrongAlternates: [],
+  };
+}
+
+function armProvidersFor(store: Store, arm: CompareArm): RoutePair[] {
   if (arm !== "lead") {
     const meta = COMPARE_ARM_META[arm];
     return [{ provider: meta.provider, model: meta.defaultModel }];
   }
-  const cand = resolveRouteCandidates(store, null);
-  if (cand.ok) {
-    const out: { provider: string; model: string }[] = [];
-    for (const one of [cand.candidates.plan.routine, cand.candidates.build.routine, cand.candidates.review.routine]) {
-      if (!out.some(existing => existing.provider === one.provider)) {
-        out.push({ provider: one.provider, model: one.model });
-      }
-    }
-    if (out.length > 0) return out;
-  }
-  return [{ provider: "claude", model: COMPARE_ARM_META.claude.defaultModel }];
-}
-
-function liveTrialBilling(store: Store, provider: string, auth: RealCompareAuth): { ok: true; billing: Billing } | { ok: false; problem: string } {
-  if (auth.billingOf !== undefined) return { ok: true, billing: auth.billingOf(provider) };
-  if (Object.hasOwn(SUBSCRIPTION_CAPABLE, provider)) {
-    const mode = auth.authModeOf !== undefined
-      ? auth.authModeOf(provider)
-      : (() => {
-          const read = readAuthModeStrict(provider as ProviderId);
-          return read.ok ? read.mode : null;
-        })();
-    if (mode === null) {
-      return { ok: false, problem: `${provider} authentication settings cannot be read cleanly` };
-    }
-    const subCapable = SUBSCRIPTION_CAPABLE[provider as keyof typeof SUBSCRIPTION_CAPABLE] === true;
-    if (!subCapable || mode !== "subscription") return { ok: true, billing: "api-key" };
-    return { ok: true, billing: billingOf(provider, store.raw()) };
-  }
-  return { ok: true, billing: billingOf(provider, store.raw()) };
-}
-
-function subscriptionPlanLimitProblem(store: Store, provider: string, now: Date): string | null {
-  const limits = store.providerLimits().filter(one => one.provider === provider);
-  for (const one of limits) {
-    if (one.resetsAt !== null && Date.parse(one.resetsAt) <= now.getTime()) continue;
-    const age = now.getTime() - Date.parse(one.observedAt);
-    if (!Number.isFinite(age)) continue;
-    if (one.windowMinutes !== null && age > one.windowMinutes * 60_000) continue;
-    if (one.reached || one.usedPercent >= 100) {
-      const resetNote = one.resetsAt === null ? "" : ` (resets ${one.resetsAt})`;
-      return `${provider} ${one.window} plan limit is reached (${one.usedPercent}%)${resetNote}`;
+  const routes = leadWorldRoutesOf(store);
+  const all: (RoutePair | null)[] = [
+    routes.planRoutine,
+    routes.buildRoutine,
+    routes.reviewRoutine,
+    routes.repairRoutine,
+    routes.repairStrong,
+    routes.planStrong,
+    routes.buildStrong,
+    routes.buildLight,
+    routes.reviewStrong,
+    ...routes.planRoutineAlternates,
+    ...routes.planStrongAlternates,
+  ];
+  const out: RoutePair[] = [];
+  for (const one of all) {
+    if (one === null) continue;
+    if (!out.some(existing => existing.provider === one.provider)) {
+      out.push(one);
     }
   }
-  const quotaRow = store.handle.prepare(
-    "SELECT reason, reset_at FROM quota WHERE provider = ? AND auth_mode = 'subscription' AND state = 'exhausted' AND (reset_at IS NULL OR reset_at > ?) LIMIT 1",
-  ).get(provider, now.toISOString()) as { reason?: string; reset_at?: string | null } | undefined;
-  if (quotaRow !== undefined) {
-    return `${provider} subscription quota is exhausted (${quotaRow.reason ?? "limit reached"})`;
-  }
-  return null;
+  return out.length > 0 ? out : [{ provider: "claude", model: COMPARE_ARM_META.claude.defaultModel }];
 }
 
 function parseProviderUsage(arm: CompareArm, stdout: string): { costUsd: number | null; tokensIn: number | null; tokensOut: number | null } {
@@ -459,30 +481,24 @@ const HARDENED_EVAL_GIT_ENV = {
 };
 
 function copyHostPhaseRouting(hostStore: Store | undefined, world: Store, at: Date): void {
-  const cand = hostStore === undefined ? null : resolveRouteCandidates(hostStore, null);
-  if (cand !== null && cand.ok) {
-    const { plan, build, repair, review } = cand.candidates;
-    world.setPhaseConfig("installation", "plan", plan.routine.provider, plan.routine.model, "eval", at);
-    world.setPhaseConfig("installation", "build", build.routine.provider, build.routine.model, "eval", at);
-    world.setPhaseConfig("installation", "review", review.routine.provider, review.routine.model, "eval", at);
-    if (repair.routine !== null && (repair.routine.provider !== build.routine.provider || repair.routine.model !== build.routine.model)) {
-      world.setPhaseConfig("installation", "repair", repair.routine.provider, repair.routine.model, "eval", at);
-    }
-    if (plan.strong !== null) world.setPhaseTierConfig("installation", "plan", "strong", plan.strong.provider, plan.strong.model, "eval", at);
-    if (build.strong !== null) world.setPhaseTierConfig("installation", "build", "strong", build.strong.provider, build.strong.model, "eval", at);
-    if (build.light != null) world.setPhaseTierConfig("installation", "build", "light", build.light.provider, build.light.model, "eval", at);
-    if (review.strong !== null) world.setPhaseTierConfig("installation", "review", "strong", review.strong.provider, review.strong.model, "eval", at);
-    for (const alt of plan.alternates?.routine ?? []) {
-      world.setPhaseTierAlternate("installation", "plan", "routine", alt.provider, alt.model, "eval", at);
-    }
-    for (const alt of plan.alternates?.strong ?? []) {
-      world.setPhaseTierAlternate("installation", "plan", "strong", alt.provider, alt.model, "eval", at);
-    }
-    return;
+  const routes = leadWorldRoutesOf(hostStore);
+  world.setPhaseConfig("installation", "plan", routes.planRoutine.provider, routes.planRoutine.model, "eval", at);
+  world.setPhaseConfig("installation", "build", routes.buildRoutine.provider, routes.buildRoutine.model, "eval", at);
+  world.setPhaseConfig("installation", "review", routes.reviewRoutine.provider, routes.reviewRoutine.model, "eval", at);
+  if (routes.repairRoutine !== null && (routes.repairRoutine.provider !== routes.buildRoutine.provider || routes.repairRoutine.model !== routes.buildRoutine.model)) {
+    world.setPhaseConfig("installation", "repair", routes.repairRoutine.provider, routes.repairRoutine.model, "eval", at);
   }
-  world.setPhaseConfig("installation", "plan", "claude", COMPARE_ARM_META.claude.defaultModel, "eval", at);
-  world.setPhaseConfig("installation", "build", "claude", COMPARE_ARM_META.claude.defaultModel, "eval", at);
-  world.setPhaseConfig("installation", "review", "claude", "claude-opus-5-5", "eval", at);
+  if (routes.repairStrong !== null) world.setPhaseTierConfig("installation", "repair", "strong", routes.repairStrong.provider, routes.repairStrong.model, "eval", at);
+  if (routes.planStrong !== null) world.setPhaseTierConfig("installation", "plan", "strong", routes.planStrong.provider, routes.planStrong.model, "eval", at);
+  if (routes.buildStrong !== null) world.setPhaseTierConfig("installation", "build", "strong", routes.buildStrong.provider, routes.buildStrong.model, "eval", at);
+  if (routes.buildLight !== null) world.setPhaseTierConfig("installation", "build", "light", routes.buildLight.provider, routes.buildLight.model, "eval", at);
+  if (routes.reviewStrong !== null) world.setPhaseTierConfig("installation", "review", "strong", routes.reviewStrong.provider, routes.reviewStrong.model, "eval", at);
+  for (const alt of routes.planRoutineAlternates) {
+    world.setPhaseTierAlternate("installation", "plan", "routine", alt.provider, alt.model, "eval", at);
+  }
+  for (const alt of routes.planStrongAlternates) {
+    world.setPhaseTierAlternate("installation", "plan", "strong", alt.provider, alt.model, "eval", at);
+  }
 }
 
 function seedLeadCompareWorld(
@@ -601,7 +617,7 @@ async function defaultLeadWorldDriver(ctx: LeadWorldContext, workerTokenFile: st
       ],
       { cwd: ctx.worldDir, env: childEnv, timeoutMs: remainingMs, maxBuffer: 4 * 1024 * 1024 },
     );
-    if (evalGateOverLimit(ctx.gateDir)) break;
+    if (evalGateOverLimit(ctx.gateDir) || evalGateSpendRefusal(ctx.gateDir) !== null) break;
     const world = openStore(ctx.worldDb);
     try {
       const openTasks = Number(world.handle.prepare("SELECT COUNT(*) AS n FROM task WHERE state IN ('queued','running')").get()?.["n"] ?? 0);
@@ -678,6 +694,7 @@ function collectLeadWorldTrial(
 
     const dispatches = slots === null ? invocations.length : Math.max(invocations.length, slots.length);
     const overLimit = evalGateOverLimit(gateDir);
+    const spendRefusal = evalGateSpendRefusal(gateDir);
     const moneyUnknown = unaccounted || invocations.some(i => i.amount.kind === "unknown");
     const subUnknown = invocations.some(i => i.amount.kind === "subscription" && i.amount.reportedUsd === null);
     const apiMicrousd = moneyUnknown
@@ -705,8 +722,8 @@ function collectLeadWorldTrial(
         cost,
         wallMs: Math.max(1, Date.now() - startedMs),
         dispatches,
-        outcome: dispatches === 0 ? "error" : "fail",
-        why: dispatches === 0 ? "Lead orchestration did not start any run" : "Lead orchestration ended without a built commit",
+        outcome: spendRefusal !== null || dispatches === 0 ? "error" : "fail",
+        why: spendRefusal ?? (dispatches === 0 ? "Lead orchestration did not start any run" : "Lead orchestration ended without a built commit"),
         invocations,
       };
     }
@@ -738,6 +755,9 @@ function collectLeadWorldTrial(
     if (unaccounted) {
       outcome = "error";
       why = "a provider dispatch and the Lead world's records did not agree";
+    } else if (spendRefusal !== null) {
+      outcome = "error";
+      why = spendRefusal;
     } else if (overLimit) {
       outcome = "fail";
       why = "Lead orchestration exceeded its dispatch limit";
@@ -777,7 +797,7 @@ async function runLeadOrchestratedTrial(input: {
   task: CompareTask;
   n: number;
   store?: Store;
-  gateDir: string;
+  realAuth?: RealCompareAuth;
   clock: () => Date;
   leadWorldDriver?: LeadWorldDriver;
 }): Promise<Omit<CompareTrialResult, "arm" | "taskId" | "n" | "outcome"> & {
@@ -788,15 +808,43 @@ async function runLeadOrchestratedTrial(input: {
   const rawWorldDir = join(tmpdir(), `toolroll-compare-lead-${input.task.id}-${randomUUID().slice(0, 8)}`);
   mkdirSync(rawWorldDir, { recursive: true, mode: 0o700 });
   const worldDir = realpathSync(rawWorldDir);
+  let unregisterSpendGate: (() => void) | null = null;
   try {
     const seeded = seedLeadCompareWorld(input.store, input.task, worldDir, input.clock());
+    // Place the eval dispatch gate inside the world's fenced `toolroll/` state directory (denied to build agents)
+    // and bind it to live host spend authorization + this world's DB so EVERY invocation checks live billing,
+    // paid-model approval, and uncached host + in-trial budgets immediately before spawning any provider.
+    const gateDir = join(worldDir, "toolroll", "eval-gate");
+    mkdirSync(gateDir, { recursive: true, mode: 0o700 });
+    const hostStore = input.realAuth?.store ?? input.store;
+    const hostDbFile = hostStore?.databaseFile() ?? null;
+    const spend = input.realAuth === undefined
+      ? undefined
+      : {
+          hostDb: hostDbFile !== null && hostDbFile !== "" ? hostDbFile : ":memory:",
+          worldDb: seeded.worldDb,
+          person: input.realAuth.as,
+          paidApproved: input.realAuth.paidApproved === true,
+        };
+    openEvalGate(gateDir, { v: 2, max: 10, ...(spend === undefined ? {} : { spend }) });
+    if (input.realAuth !== undefined) {
+      const auth = input.realAuth;
+      unregisterSpendGate = registerEvalSpendGate(gateDir, {
+        hostDb: auth.store.raw(),
+        worldDbPath: seeded.worldDb,
+        person: auth.as,
+        paidApproved: auth.paidApproved === true,
+        ...(auth.authModeOf === undefined ? {} : { authModeOf: p => auth.authModeOf!(p) }),
+        ...(auth.billingOf === undefined ? {} : { billingOf: auth.billingOf }),
+      });
+    }
     const ctx: LeadWorldContext = {
       worldDir,
       worldDb: seeded.worldDb,
       evidenceRoot: seeded.evidenceRoot,
       repo: seeded.repo,
       pool: seeded.pool,
-      gateDir: input.gateDir,
+      gateDir,
       workerName: seeded.workerName,
       workerToken: seeded.workerToken,
       task: input.task,
@@ -807,33 +855,24 @@ async function runLeadOrchestratedTrial(input: {
     } else {
       await defaultLeadWorldDriver(ctx, seeded.workerTokenFile);
     }
-    return collectLeadWorldTrial(seeded.worldDb, seeded.evidenceRoot, input.gateDir, input.task, input.n, started);
+    return collectLeadWorldTrial(seeded.worldDb, seeded.evidenceRoot, gateDir, input.task, input.n, started);
   } finally {
+    unregisterSpendGate?.();
     rmSync(worldDir, { recursive: true, force: true });
   }
 }
 
 /** Opt-in real runner: Lead arm runs Toolroll's real orchestration + review world; standalone arms run their CLI in an isolated repo under the eval dispatch gate. */
-const realCompareRunner: CompareArmRunner = async ({ arm, task, n, store, gateDir, billingByProvider, clock, leadWorldDriver }) => {
+const realCompareRunner: CompareArmRunner = async ({ arm, task, n, store, gateDir, billingByProvider, clock, realAuth, leadWorldDriver }) => {
   if (arm === "lead") {
-    const effectiveGate = gateDir ?? join(tmpdir(), `toolroll-cmp-lead-gate-${randomUUID().slice(0, 8)}`);
-    const ownedGate = gateDir === undefined;
-    if (ownedGate) {
-      mkdirSync(effectiveGate, { recursive: true, mode: 0o700 });
-      openEvalGate(effectiveGate, { v: 2, max: 10 });
-    }
-    try {
-      return await runLeadOrchestratedTrial({
-        task,
-        n,
-        ...(store === undefined ? {} : { store }),
-        gateDir: effectiveGate,
-        clock: clock ?? (() => new Date()),
-        ...(leadWorldDriver === undefined ? {} : { leadWorldDriver }),
-      });
-    } finally {
-      if (ownedGate) rmSync(effectiveGate, { recursive: true, force: true });
-    }
+    return await runLeadOrchestratedTrial({
+      task,
+      n,
+      ...(store === undefined ? {} : { store }),
+      ...(realAuth === undefined ? {} : { realAuth }),
+      clock: clock ?? (() => new Date()),
+      ...(leadWorldDriver === undefined ? {} : { leadWorldDriver }),
+    });
   }
   const meta = COMPARE_ARM_META[arm];
   const started = Date.now();
@@ -862,7 +901,7 @@ const realCompareRunner: CompareArmRunner = async ({ arm, task, n, store, gateDi
     const binary = arm === "codex" ? "codex" : arm === "neon" ? "agy" : "claude";
     const provider = meta.provider;
     if (gateDir !== undefined) {
-      const slot = takeEvalDispatch(`${provider}:compare`, { [EVAL_GATE_ENV]: gateDir });
+      const slot = takeEvalDispatch(`${provider}:compare`, { [EVAL_GATE_ENV]: gateDir }, clock?.() ?? new Date(), provider);
       if (slot.active && !slot.ok) {
         return {
           provider: meta.provider,
@@ -1063,49 +1102,24 @@ export async function runLeadCompareEval(options: {
             const billingByProvider = new Map<string, Billing>();
             let gateFailure: string | null = null;
 
+            forgetSpendCache(realAuth.store);
             for (const entry of providers) {
-              const live = liveTrialBilling(realAuth.store, entry.provider, realAuth);
-              if (!live.ok) {
-                gateFailure = `Blocked by spend settings: ${live.problem}`;
-                break;
-              }
-              billingByProvider.set(entry.provider, live.billing);
-            }
-
-            if (gateFailure === null) {
-              const paidProviders = providers.filter(entry => billingByProvider.get(entry.provider) === "api-key");
-              if (paidProviders.length > 0 && realAuth.paidApproved !== true) {
-                const names = paidProviders.map(p => p.provider).join(", ");
-                gateFailure = `Blocked by spend settings: ${names} bills per use (API key) and paid eval spend is not approved. Pass --allow-paid to authorize paid models.`;
-              }
-            }
-
-            if (gateFailure === null) {
-              const agents = providers.map(entry => ({
+              const auth = authorizeProviderSpend(realAuth.store.raw(), {
                 provider: entry.provider,
-                billing: billingByProvider.get(entry.provider) ?? ("api-key" as const),
-              }));
-              forgetSpendCache(realAuth.store);
-              const hold = realAuth.store.budgetGate(at)({
+                paidApproved: realAuth.paidApproved === true,
                 project: null,
                 person: realAuth.as,
                 subagent: null,
-                agents,
+                now: at,
+                checkPlanLimits: true,
+                ...(realAuth.authModeOf === undefined ? {} : { authModeOf: p => realAuth.authModeOf!(p) }),
+                ...(realAuth.billingOf === undefined ? {} : { billingOf: realAuth.billingOf }),
               });
-              if (hold.over !== null) {
-                gateFailure = `Blocked by budget limit: ${budgetHoldWords(hold, monthOf(at).name)}`;
+              if (!auth.ok) {
+                gateFailure = auth.message;
+                break;
               }
-            }
-
-            if (gateFailure === null) {
-              for (const entry of providers) {
-                if (billingByProvider.get(entry.provider) !== "subscription") continue;
-                const planProblem = subscriptionPlanLimitProblem(realAuth.store, entry.provider, at);
-                if (planProblem !== null) {
-                  gateFailure = `Blocked by plan limit: ${planProblem}`;
-                  break;
-                }
-              }
+              billingByProvider.set(entry.provider, auth.billing);
             }
 
             const startedAttempt = startEvalAttempt(realAuth.store, {
@@ -1159,7 +1173,23 @@ export async function runLeadCompareEval(options: {
 
             const gateRoot = join(tmpdir(), `toolroll-cmp-gate-${randomUUID().slice(0, 8)}`);
             mkdirSync(gateRoot, { recursive: true, mode: 0o700 });
-            openEvalGate(gateRoot, { v: 2, max: arm === "lead" ? 10 : 1 });
+            const hostDbFile = realAuth.store.databaseFile();
+            openEvalGate(gateRoot, {
+              v: 2,
+              max: arm === "lead" ? 10 : 1,
+              spend: {
+                hostDb: hostDbFile !== null && hostDbFile !== "" ? hostDbFile : ":memory:",
+                person: realAuth.as,
+                paidApproved: realAuth.paidApproved === true,
+              },
+            });
+            const unregisterRootGate = registerEvalSpendGate(gateRoot, {
+              hostDb: realAuth.store.raw(),
+              person: realAuth.as,
+              paidApproved: realAuth.paidApproved === true,
+              ...(realAuth.authModeOf === undefined ? {} : { authModeOf: p => realAuth.authModeOf!(p) }),
+              ...(realAuth.billingOf === undefined ? {} : { billingOf: realAuth.billingOf }),
+            });
             let trial: CompareTrialResult;
             let trialInvocations: EvalDispatchRecord[] | undefined;
             try {
@@ -1172,6 +1202,7 @@ export async function runLeadCompareEval(options: {
                 gateDir: gateRoot,
                 billingByProvider,
                 clock,
+                realAuth,
                 ...(options.leadWorldDriver === undefined ? {} : { leadWorldDriver: options.leadWorldDriver }),
               });
               const outcome: CompareTrialResult["outcome"] = res.outcome ?? (res.checksPassed && res.reviewFindings.high === 0 ? "pass" : "fail");
@@ -1191,6 +1222,7 @@ export async function runLeadCompareEval(options: {
                 why: res.why,
               };
             } finally {
+              unregisterRootGate();
               rmSync(gateRoot, { recursive: true, force: true });
             }
 

@@ -386,7 +386,7 @@ export async function invokeAgent(
   // An eval world (eval-gate.ts, docs/plans/evals-nightly.md part C): every dispatch takes one of the attempt's slots,
   // named for this run so the runner can match it to the run's record; past the case's limit nothing spawns. Outside
   // an eval world this changes nothing.
-  const evalSlot = takeEvalDispatch(`run:${runId}`);
+  const evalSlot = takeEvalDispatch(`run:${runId}`, process.env, clock(), spec.provider);
   if (evalSlot.active && !evalSlot.ok) return { kind: "refused", reason: "containment", providerVersion: null, diagnostic: evalSlot.why };
 
   const adapter = adapterFor(spec.provider);

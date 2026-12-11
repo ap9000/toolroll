@@ -17,12 +17,12 @@ import { z } from "zod";
 import { resolveRouteCandidates } from "./agentconfig.js";
 import { fence } from "./brief-fence.js";
 import { readVerifiedArtifact, storeEvidence } from "./evidence.js";
-import { readAuthModeStrict, SUBSCRIPTION_CAPABLE, type AuthMode } from "./keys.js";
+import type { AuthMode } from "./keys.js";
 import { parsePlan, type ParsedPlan } from "./plan.js";
 import { exactModelId, phaseBar, type RouteCandidate } from "./phase-routing.js";
 import { plannerSourceOf, type PlannerSource } from "./planner-source.js";
 import { validateSpec, type ProviderId } from "./provider.js";
-import { billingOf, budgetHoldWords, monthOf, type Billing } from "./spend.js";
+import { authorizeProviderSpend, budgetHoldWords, monthOf, resolveLiveBilling, type Billing } from "./spend.js";
 import { forgetSpendCache, type Store } from "./store.js";
 
 const COMMITTEE_PLAN_ARTIFACT = "plan-committee.json";
@@ -112,16 +112,11 @@ function classifyBilling(
   provider: ProviderId,
   opts: ResolveCommitteeRosterOptions,
 ): Billing {
-  if (opts.billingOf !== undefined) return opts.billingOf(provider);
-  const authMode = opts.authModeOf !== undefined
-    ? opts.authModeOf(provider)
-    : (() => {
-        const read = readAuthModeStrict(provider);
-        return read.ok ? read.mode : null;
-      })();
-  const subCapable = SUBSCRIPTION_CAPABLE[provider as keyof typeof SUBSCRIPTION_CAPABLE] === true;
-  if (!subCapable || authMode !== "subscription") return "api-key";
-  return billingOf(provider, store.raw());
+  const live = resolveLiveBilling(store.raw(), provider, {
+    ...(opts.authModeOf === undefined ? {} : { authModeOf: opts.authModeOf }),
+    ...(opts.billingOf === undefined ? {} : { billingOf: p => opts.billingOf!(p as ProviderId) }),
+  });
+  return live.ok ? live.billing : "api-key";
 }
 
 /**
@@ -450,37 +445,33 @@ export function authorizeCommitteeMember(
     billingOf?: (provider: ProviderId) => Billing;
   },
 ): CommitteeMemberAuthResult {
-  const liveBilling = classifyBilling(store, input.member.provider, {
-    ...(input.authModeOf === undefined ? {} : { authModeOf: input.authModeOf }),
-    ...(input.billingOf === undefined ? {} : { billingOf: input.billingOf }),
-  });
   const livePaidApproved = input.paidApproved !== undefined
     ? input.paidApproved
     : store.taskPlanModeOf(input.taskRef).paidApproved;
-  if (liveBilling === "api-key" && !livePaidApproved) {
+  forgetSpendCache(store);
+  const subject = store.budgetSubject(input.taskRef);
+  const auth = authorizeProviderSpend(store.raw(), {
+    provider: input.member.provider,
+    paidApproved: livePaidApproved,
+    project: subject.project ?? (input.repo === "" ? null : input.repo),
+    person: subject.person,
+    subagent: subject.subagent,
+    now: input.now,
+    checkPlanLimits: false,
+    ...(input.authModeOf === undefined ? {} : { authModeOf: input.authModeOf }),
+    ...(input.billingOf === undefined ? {} : { billingOf: p => input.billingOf!(p as ProviderId) }),
+    paidDeniedMessage: () =>
+      `Committee ${input.member.role} blocked: ${input.member.provider} · ${input.member.model} bills per use and paid committee spend is not approved.`,
+    budgetDeniedPrefix: `Committee ${input.member.role} blocked by spend limit`,
+  });
+  if (!auth.ok) {
     return {
       ok: false,
-      reason: "paid-approval-required",
-      message: `Committee ${input.member.role} blocked: ${input.member.provider} · ${input.member.model} bills per use and paid committee spend is not approved.`,
+      reason: auth.reason === "budget" ? "budget" : "paid-approval-required",
+      message: auth.message,
     };
   }
-  if (liveBilling === "api-key") {
-    forgetSpendCache(store);
-    const subject = store.budgetSubject(input.taskRef);
-    const hold = store.budgetGate(input.now)({
-      ...subject,
-      project: subject.project ?? (input.repo === "" ? null : input.repo),
-      agents: [{ provider: input.member.provider, billing: liveBilling }],
-    });
-    if (hold.over !== null) {
-      return {
-        ok: false,
-        reason: "budget",
-        message: `Committee ${input.member.role} blocked by spend limit: ${budgetHoldWords(hold, monthOf(input.now).name)}`,
-      };
-    }
-  }
-  return { ok: true, member: { ...input.member, billing: liveBilling } };
+  return { ok: true, member: { ...input.member, billing: auth.billing } };
 }
 
 export type RunCommitteePlanInput = {
