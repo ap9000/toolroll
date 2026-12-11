@@ -414,6 +414,31 @@ describe("a chain, against real git", () => {
     expect(runs.map(one => one.model)).toEqual(["gpt-5.5", "sonnet"]);
   });
 
+  test("Opus-only weekly exhaustion advances pre-dispatch to an approved Sonnet fallback instead of blocking both", async () => {
+    await setUp(null);
+    await say(["config", "set", "build", "--provider", "claude", "--model", "opus", "--as", "alex", "--token", approver, "--json"]);
+    await say(["project", "fallback", "--repo", repo, "--agents", "claude:sonnet:plan", "--as", "alex", "--token", approver, "--json"]);
+    expect(payload().ok, lines.join("\n")).toBe(true);
+    await file("t-opus"); await approve("t-opus");
+    const reset = later(120);
+    withStore(store => store.recordProviderLimits({
+      provider: "claude", plan: "max",
+      windows: [{ window: "seven_day_opus", usedPercent: 100, windowMinutes: 10_080, resetsAt: reset.toISOString(), reached: true }],
+    }, T0));
+
+    expect(withStore(store => diagnoseTaskDispatch(store, "t-opus", T0))).toMatchObject({ code: "ready", role: "builder" });
+    await tick(byModel({ sonnet: finishes, opus: exhausted(false) }), T0);
+    expect(outcomeOf("t-opus").outcome, lines.join("\n")).toBe("built");
+    expect(runs.map(one => one.model)).toEqual(["sonnet"]);
+    expect(walks()).toMatchObject([{ cursor: 1, state: "open" }]);
+
+    // After seven_day_opus resets, a fresh build returns to Opus.
+    await file("t-opus-2"); await approve("t-opus-2");
+    await tick(finishes, new Date(reset.getTime() + 60_000));
+    expect(outcomeOf("t-opus-2").outcome, lines.join("\n")).toBe("built");
+    expect(runs.map(one => one.model)).toEqual(["sonnet", "opus"]);
+  });
+
   test("pre-dispatch skips paid fallback without live grant and never runs a paid per-task --builder without approval", async () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "sk-test-not-real");
     await setUp("claude:opus:api-key", false);

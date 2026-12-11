@@ -548,6 +548,44 @@ describe("Never Stuck dispatch diagnosis", () => {
     expect(outOfQuota(store, { provider: "antigravity", model: "gemini-3-pro" }, new Date(Date.parse(reset) + 1))).toBeNull();
   });
 
+  test("Claude model-specific windows bind only their model family while shared plan windows bind every Claude model", () => {
+    const reset = new Date(T0.getTime() + 2 * 86_400_000).toISOString();
+    // Opus-only weekly exhaustion blocks Opus models, never Sonnet or Haiku.
+    store.recordProviderLimits({ provider: "claude", plan: "max", windows: [
+      { window: "seven_day_opus", usedPercent: 100, windowMinutes: 10_080, resetsAt: reset, reached: true },
+    ] }, T0);
+    expect(outOfQuota(store, { provider: "claude", model: "opus", authMode: "subscription" }, T0)).toEqual({ window: "weekly", resetAt: reset });
+    expect(outOfQuota(store, { provider: "claude", model: "claude-opus-4-6", authMode: "subscription" }, T0)).toEqual({ window: "weekly", resetAt: reset });
+    expect(outOfQuota(store, { provider: "claude", model: "sonnet", authMode: "subscription" }, T0)).toBeNull();
+    expect(outOfQuota(store, { provider: "claude", model: "claude-sonnet-4-6", authMode: "subscription" }, T0)).toBeNull();
+    expect(outOfQuota(store, { provider: "claude", model: "haiku", authMode: "subscription" }, T0)).toBeNull();
+
+    // Opus base with an approved Sonnet fallback reports ready when only seven_day_opus is exhausted.
+    store.setPhaseConfig("installation", "build", "claude", "opus", "test", T0);
+    enroll(store);
+    expect(setFallbackChain(store, REPO, [{ provider: "claude", model: "sonnet", authMode: "subscription" }], "operator", T0)).toEqual({ ok: true });
+    file(store, "t-opus-to-sonnet");
+    expect(diagnoseTaskDispatch(store, "t-opus-to-sonnet", T0)).toMatchObject({ code: "ready", role: "builder" });
+
+    // Sonnet-only weekly exhaustion blocks Sonnet models, never Opus.
+    store.recordProviderLimits({ provider: "claude", plan: "max", windows: [
+      { window: "seven_day_sonnet", usedPercent: 100, windowMinutes: 10_080, resetsAt: reset, reached: true },
+    ] }, T0);
+    expect(outOfQuota(store, { provider: "claude", model: "sonnet", authMode: "subscription" }, T0)).toEqual({ window: "weekly", resetAt: reset });
+    expect(outOfQuota(store, { provider: "claude", model: "claude-sonnet-4-6", authMode: "subscription" }, T0)).toEqual({ window: "weekly", resetAt: reset });
+    expect(outOfQuota(store, { provider: "claude", model: "opus", authMode: "subscription" }, T0)).toBeNull();
+    expect(outOfQuota(store, { provider: "claude", model: "claude-opus-4-6", authMode: "subscription" }, T0)).toBeNull();
+
+    // Shared plan windows (five_hour / seven_day) still bind every Claude model.
+    store.recordProviderLimits({ provider: "claude", plan: "max", windows: [
+      { window: "seven_day", usedPercent: 100, windowMinutes: 10_080, resetsAt: reset, reached: true },
+    ] }, T0);
+    expect(outOfQuota(store, { provider: "claude", model: "opus", authMode: "subscription" }, T0)).toEqual({ window: "weekly", resetAt: reset });
+    expect(outOfQuota(store, { provider: "claude", model: "sonnet", authMode: "subscription" }, T0)).toEqual({ window: "weekly", resetAt: reset });
+    expect(outOfQuota(store, { provider: "claude", model: "haiku", authMode: "subscription" }, T0)).toEqual({ window: "weekly", resetAt: reset });
+    expect(diagnoseTaskDispatch(store, "t-opus-to-sonnet", T0)).toMatchObject({ code: "provider-quota", condition: "retrying" });
+  });
+
   test("\"No coding agent is signed in\" is only the first run's wait: anything routed, or an observation that proves no sign-out, keeps its own answer", () => {
     // A first run: no models chosen yet, ever (this file's fixture sets some; a fresh install has none).
     store.handle.exec("DELETE FROM phase_config; DELETE FROM models_generation;");

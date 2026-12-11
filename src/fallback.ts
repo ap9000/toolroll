@@ -286,12 +286,25 @@ function sealedChain(store: Store, taskId: string): Sealed {
 
 export type OutOfQuota = { window: "weekly" | "5-hour" | null; resetAt: string | null };
 
+const CLAUDE_MODEL_WINDOW = /^(?:five_hour|seven_day)_(opus|sonnet|haiku)$/;
+const CLAUDE_MODEL_FAMILY = /(?:^|[^a-z])(opus|sonnet|haiku)(?:$|[^a-z])/;
+
+function claudeModelFamily(model: string): "opus" | "sonnet" | "haiku" | null {
+  const match = CLAUDE_MODEL_FAMILY.exec(model.trim().toLowerCase());
+  return match === null ? null : (match[1] as "opus" | "sonnet" | "haiku");
+}
+
 /** The plan windows that bind this exact agent: Antigravity's non-Gemini models draw on its partner buckets, its Gemini
- * models and the Gemini CLI on the plan's own 5-hour and weekly windows (phase-routing.ts roomFor), and every other
- * provider on any window it reports. */
+ * models and the Gemini CLI on the plan's own 5-hour and weekly windows (phase-routing.ts roomFor), Claude's
+ * model-specific windows (`seven_day_opus`, `seven_day_sonnet`, etc.) bind only their model family while shared plan
+ * windows (`five_hour`, `seven_day`) bind every Claude model, and every other provider on any window it reports. */
 function bindingWindow(spec: { provider: string; model: string }, window: string): boolean {
   if (spec.provider === "antigravity" && !spec.model.trim().toLowerCase().startsWith("gemini")) return window === "five_hour_partner" || window === "seven_day_partner";
   if (spec.provider === "antigravity" || spec.provider === "gemini") return window === "five_hour" || window === "seven_day";
+  if (spec.provider === "claude") {
+    const modelWindow = CLAUDE_MODEL_WINDOW.exec(window);
+    if (modelWindow !== null) return claudeModelFamily(spec.model) === modelWindow[1];
+  }
   return true;
 }
 
