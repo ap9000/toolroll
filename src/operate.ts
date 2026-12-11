@@ -35,7 +35,7 @@ import { CHECK_LEVEL_HINTS, CHECK_LEVEL_WORDS, isCheckLevel, liveQuickCommand, p
 import { fileAddTestsTask, requestFollowUpChecks, runFollowUpCheck, runWaitingChecks } from "./result-follow-ups.js";
 import { runBatchChecks } from "./batch-checks.js";
 import { BATCH_HINT, BATCH_WINDOW_MS, projectBatchChecks, setProjectBatchChecks } from "./batch-policy.js";
-import { buildReviewPass, adoptReviewHost, canRetryBuildReview, retryBuildReview, REVIEW_BEAT_MS, REVIEW_SLOTS, startReviewSlots } from "./build-review.js";
+import { buildReviewPass, adoptReviewHost, canRetryBuildReview, finalReviewDisagreementOf, requestFinalBuildReview, retryBuildReview, REVIEW_BEAT_MS, REVIEW_SLOTS, startReviewSlots } from "./build-review.js";
 import { buildReviewLines, buildReviewOf } from "./review-switch.js";
 import { steerDestinationWords, steerStandingOf, steerStandingWords } from "./steer-status.js";
 import { utcMinute } from "./when.js";
@@ -1183,7 +1183,7 @@ export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "from-main", "full-check",
   // serve --rehearsal: the deploy check's console on a copy of the database, nothing else started.
   "rehearsal",
-  "json", "yes", "all", "brief", "retry", "local", "history", "latest-watch", "dry-run", "file",
+  "json", "yes", "all", "brief", "retry", "final", "local", "history", "latest-watch", "dry-run", "file",
   "clear", "follow", "ready", "all-tasks", "inbound-only", "help", "undo", "anyone", "allow-dispatch", "allow-merge", "merge-delete-branch",
   "no-open", "single-process", "laptop", "web", "remove", "no-verify", "no-follow", "end", "report", "off", "tmux",
   "self-heal", "plan-auto", "chat-approve", "full-access", "repair-auto", "review-retry-auto", "no-local",
@@ -5181,20 +5181,25 @@ async function reviewTaskCommand(
     if (flags.has("run") || flags.has("all")) return fail(write, json, "task review", "usage", "--run and --all require --brief.", EXIT.usage);
     const [runText] = positional;
     runId = Number(runText ?? "");
-    if (runText === undefined || !Number.isInteger(runId) || runId < 1) return fail(write, json, "task review", "usage", "`toolroll task review <run-id> [--retry]`", EXIT.usage);
-    if (flags.has("retry") && currentActor()?.grok === true) {
-      return fail(write, json, "task review", "grok-forbidden", "Grok Bot cannot retry reviews; retrying spends model tokens and requires a person.", EXIT.refused);
+    if (runText === undefined || !Number.isInteger(runId) || runId < 1) return fail(write, json, "task review", "usage", "`toolroll task review <run-id> [--retry | --final]`", EXIT.usage);
+    if (flags.has("retry") && flags.has("final")) {
+      return fail(write, json, "task review", "usage", "Use either --retry or --final, not both.", EXIT.usage);
     }
-    if (flags.has("retry")) {
-      const allowed = new Set(["retry", "json", "db", "as", "token"]);
-      for (const name of flags.keys()) if (!allowed.has(name)) return fail(write, json, "task review", "usage", `--${name} is not a task review --retry option.`, EXIT.usage);
+    if ((flags.has("retry") || flags.has("final")) && currentActor()?.grok === true) {
+      return fail(write, json, "task review", "grok-forbidden", "Grok Bot cannot request or retry reviews; reviewing spends model tokens and requires a person.", EXIT.refused);
+    }
+    if (flags.has("retry") || flags.has("final")) {
+      const modeFlag = flags.has("final") ? "final" : "retry";
+      const allowed = new Set([modeFlag, "json", "db", "as", "token"]);
+      for (const name of flags.keys()) if (!allowed.has(name)) return fail(write, json, "task review", "usage", `--${name} is not a task review --${modeFlag} option.`, EXIT.usage);
       const passwordFree = passwordFreeRefusal(store, flags, "r", context.principal !== undefined);
       if (passwordFree !== null) return fail(write, json, "task review", "local-owner", passwordFree, EXIT.refused);
     }
   }
 
   const wantsRetry = !wantsBrief && flags.has("retry");
-  if (wantsRetry || (wantsBrief && viewer === null && (flags.has("as") || flags.has("token")))) {
+  const wantsFinal = !wantsBrief && flags.has("final");
+  if (wantsRetry || wantsFinal || (wantsBrief && viewer === null && (flags.has("as") || flags.has("token")))) {
     const acting = await askCredentials(flags, context);
     if (acting === null || !authenticateApprover(store, acting.name, acting.token).ok) {
       return fail(write, json, "task review", "unauthenticated", "That sign-in is not valid.", EXIT.refused);
@@ -5210,22 +5215,26 @@ async function reviewTaskCommand(
     return succeed(write, json, "task review", { brief: result.brief }, () => renderReviewBrief(result.brief));
   }
 
-  if (wantsRetry) {
+  if (wantsRetry || wantsFinal) {
     const run = store.getRun(runId);
     const repo = run === null ? null : (store.refForId(run.taskRef)?.repo ?? null);
     if (repo !== null && !store.accountCanAccess(viewer!, repo)) {
       return fail(write, json, "task review", "forbidden", "Your account does not have access to this project.", EXIT.refused);
     }
-    const retried = retryBuildReview(store, { runId, by: viewer!, now: context.clock() });
-    if (!retried.ok) {
-      return fail(write, json, "task review", retried.reason === "retired" ? "model-review-retired" : retried.reason, retried.message, EXIT.refused);
+    const res = wantsFinal
+      ? requestFinalBuildReview(store, { runId, by: viewer!, now: context.clock() })
+      : retryBuildReview(store, { runId, by: viewer!, now: context.clock() });
+    if (!res.ok) {
+      return fail(write, json, "task review", res.reason === "retired" ? "model-review-retired" : res.reason, res.message, EXIT.refused);
     }
     return succeed(
       write,
       json,
       "task review",
-      { run: runId, requestId: retried.requestId, passKind: retried.passKind, attempt: retried.attempt, cap: retried.cap },
-      () => [`Queued ${retried.passKind} review retry (${retried.attempt}/${retried.cap}) for run ${runId} (request #${retried.requestId}).`],
+      { run: runId, requestId: res.requestId, passKind: res.passKind, attempt: res.attempt, cap: res.cap },
+      () => [wantsFinal
+        ? `Queued independent final review (${res.attempt}/${res.cap}) for run ${runId} (request #${res.requestId}).`
+        : `Queued ${res.passKind} review retry (${res.attempt}/${res.cap}) for run ${runId} (request #${res.requestId}).`],
     );
   }
   // Read-only: the run's one automatic review, when it had one.
@@ -5239,11 +5248,24 @@ async function reviewTaskCommand(
   const review = buildReviewOf(store, runId);
   if (review !== null) {
     const retryable = review.state === "not-reviewed" ? canRetryBuildReview(store, runId) : null;
-    return succeed(write, json, "task review", { run: runId, review, ...(retryable === null ? {} : { retryable }) }, () => [
-      `Run ${runId}`,
-      ...buildReviewLines(review),
-      ...(retryable === null ? [] : ["", `  → toolroll task review ${runId} --retry`]),
-    ]);
+    const disagreement = finalReviewDisagreementOf(store, context.evidenceRoot, runId);
+    return succeed(
+      write,
+      json,
+      "task review",
+      {
+        run: runId,
+        review,
+        ...(disagreement === null ? {} : { disagreement }),
+        ...(retryable === null ? {} : { retryable }),
+      },
+      () => [
+        `Run ${runId}`,
+        ...buildReviewLines(review),
+        ...(disagreement === null ? [] : ["", `  final review disagreement (escalated to person):`, `    primary: ${disagreement.primary.summary}`, `    final:   ${disagreement.final.summary}`]),
+        ...(retryable === null ? [] : ["", `  → toolroll task review ${runId} --retry`]),
+      ],
+    );
   }
   return fail(write, json, "task review", "model-review-retired",
     `Run ${runId} has no automatic review. Manual review requests have been removed; a project's builds are reviewed automatically when its switch is on (\`toolroll review on --repo <path>\`). Inspect the saved work and checks, then give feedback or request a revision.`, EXIT.refused);
@@ -14524,7 +14546,7 @@ async function reviewSwitchCommand(positional: readonly string[], flags: Map<str
   const changed = store.setReviewSwitch(repo, action === "on", acting.name, context.clock());
   return succeed(write, json, command, { repo, ...changed.after, before: changed.before }, () => [
     words(changed.after.on, changed.after.source),
-    changed.after.on ? "Each finished build whose check passes gets one read-only review; only HIGH findings send it back, once." : "Finished builds go straight to you.",
+    changed.after.on ? "Each finished build whose check passes gets a read-only review; HIGH findings send it back up to twice." : "Finished builds go straight to you.",
   ]);
 }
 

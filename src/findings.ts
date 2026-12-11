@@ -470,16 +470,69 @@ function liveRunOf(store: Store, taskId: string, now: Date): number | null {
   return store.runsFor(ref.id).find(one => one.outcome === null && one.leaseId === lease)?.id ?? null;
 }
 
-/** Tell a person a finding has used its rounds: once per round, never for a put-away task (enqueueNotification). */
-function handToPerson(store: Store, finding: Pick<Finding, "id" | "taskId" | "summary" | "file" | "rounds" | "deliveredRun" | "sourceRun">, now: Date, reason?: string): void {
+/** Active Lead or coordinator owner of a task family (matching assignment.ts ownerOf, read-only). */
+function activeLeadOwnerOf(store: Pick<Store, "handle" | "lookupRef">, familyRoot: string, repo: string | null): { kind: "lead" | "coordinator"; id: string; label: string } | null {
+  return readingFleet(() => {
+    const team = store.handle.prepare(
+      "SELECT l.id, l.name, l.status FROM team_task_owner o JOIN team_lead l ON l.id = o.lead JOIN task_ref r ON r.id = o.task_ref WHERE r.backend = 'built-in' AND r.external_id = ? AND r.repo IS ?",
+    ).get(familyRoot, repo);
+    if (team !== undefined) {
+      return team["status"] === "active"
+        ? { kind: "lead" as const, id: String(team["id"]), label: String(team["name"]) }
+        : null;
+    }
+    const claim = store.handle.prepare(
+      "SELECT actor FROM action_ledger WHERE task_id = ? AND action = 'assignment claimed' AND source = 'work' ORDER BY id DESC LIMIT 1",
+    ).get(familyRoot);
+    const origin = store.lookupRef(familyRoot)?.coordinatorCid ?? null;
+    const id = claim === undefined ? origin : String(claim["actor"]).replace(/^coordinator:/, "");
+    if (!id) return null;
+    const cred = store.handle.prepare(
+      "SELECT name, projects_json AS repos, revoked_at FROM credential WHERE kind = 'coordinator' AND (id = ? OR public_id = ?) ORDER BY id = ? DESC LIMIT 1",
+    ).get(id, id, id);
+    if (cred === undefined || cred["revoked_at"] !== null || repo === null) return null;
+    try {
+      const repos = JSON.parse(String(cred["repos"] ?? "[]"));
+      if (Array.isArray(repos) && repos.includes(repo)) {
+        return { kind: "coordinator" as const, id, label: String(cred["name"] ?? "Lead") };
+      }
+    } catch { /* unreadable grant stays inactive */ }
+    return null;
+  }, null);
+}
+
+function leadAlreadyEscalated(store: Pick<Store, "handle">, finding: Pick<Finding, "id" | "escalation">): boolean {
+  if (finding.escalation === "lead") return true;
+  return readingFleet(
+    () => store.handle.prepare("SELECT 1 FROM finding_event WHERE finding_id = ? AND kind = 'escalated' AND verdict = 'lead' LIMIT 1").get(finding.id) !== undefined,
+    false,
+  );
+}
+
+function leadUsedTriageHop(store: Pick<Store, "handle">, findingId: number): boolean {
+  return readingFleet(
+    () => store.handle.prepare("SELECT 1 FROM finding_event WHERE finding_id = ? AND actor_kind = 'lead' AND kind = 'reopened' LIMIT 1").get(findingId) !== undefined,
+    false,
+  );
+}
+
+/** Tell a person a finding needs their decision: once per round, never for a put-away task (enqueueNotification). */
+function handToPerson(
+  store: Store,
+  finding: Pick<Finding, "id" | "taskId" | "summary" | "file" | "rounds" | "deliveredRun" | "sourceRun">,
+  now: Date,
+  reason?: string,
+  actorKind: FindingEventActor = "system",
+): void {
   const taskRef = store.lookupRef(finding.taskId)?.id;
   store.handle.prepare("UPDATE finding SET state = 'with-person', escalation = 'person' WHERE id = ?").run(finding.id);
   appendFindingEvent(store, {
     findingId: finding.id,
-    actorKind: "system",
+    actorKind,
     runId: finding.deliveredRun ?? finding.sourceRun,
     round: finding.rounds,
     kind: "escalated",
+    verdict: "person",
     detail: reason ?? `Escalated to person after ${finding.rounds} round(s).`,
     at: now.toISOString(),
   });
@@ -490,6 +543,65 @@ function handToPerson(store: Store, finding: Pick<Finding, "id" | "taskId" | "su
     body: reason ?? `The reviewer and the agent have gone ${finding.rounds} rounds on ${finding.file ?? "this finding"} without settling it. Read both sides on ${finding.taskId} and decide.`,
     link: `/t/${encodeURIComponent(finding.taskId)}#findings`,
   }, now);
+}
+
+/**
+ * Escalate a finding (plan-v2 §2.6): if the task family has an active Lead owner AND the Lead has not already taken
+ * its 1 triage hop on this finding, route to Lead first (`escalation = 'lead'`). Solo mode or any post-Lead bounce
+ * escalates straight to the person (`escalation = 'person'`).
+ */
+function escalateFinding(
+  store: Store,
+  finding: Pick<Finding, "id" | "familyRoot" | "taskId" | "repo" | "summary" | "file" | "rounds" | "deliveredRun" | "sourceRun" | "escalation">,
+  now: Date,
+  reason?: string,
+): "lead" | "person" {
+  const owner = activeLeadOwnerOf(store, finding.familyRoot, finding.repo);
+  if (owner !== null && !leadAlreadyEscalated(store, finding)) {
+    const taskRef = store.lookupRef(finding.taskId)?.id;
+    store.handle.prepare("UPDATE finding SET state = 'with-person', escalation = 'lead' WHERE id = ?").run(finding.id);
+    appendFindingEvent(store, {
+      findingId: finding.id,
+      actorKind: "system",
+      runId: finding.deliveredRun ?? finding.sourceRun,
+      round: finding.rounds,
+      kind: "escalated",
+      verdict: "lead",
+      detail: reason ?? `Escalated to Lead (${owner.label}) for 1 triage hop.`,
+      at: now.toISOString(),
+    });
+    store.enqueueNotification({
+      ...(taskRef === undefined ? {} : { source: { taskRef } }),
+      dedupeKey: `finding-lead:${finding.id}:${finding.rounds}`, kind: "finding", pushClass: "attention",
+      subject: `Finding #${finding.id} needs Lead triage`,
+      body: reason ?? `Finding #${finding.id} on ${finding.taskId} needs triage by ${owner.label} (resend once or escalate to the person).`,
+      link: `/t/${encodeURIComponent(finding.taskId)}#findings`,
+    }, now);
+    return "lead";
+  }
+  handToPerson(store, finding, now, reason);
+  return "person";
+}
+
+/** Escalate an open or Lead-triaged finding directly to the person (Lead triage hop → person; never closes blockers). */
+export function escalateFindingToPerson(
+  store: Store,
+  id: number,
+  actor: string,
+  reason: string,
+  now: Date,
+): { ok: true } | { ok: false; reason: "not-found" | "closed" | "invalid"; message: string } {
+  const detail = cleanFindingText(reason, FINDING_TEXT_LIMIT);
+  if (detail === "") return { ok: false, reason: "invalid", message: "Say why this finding needs a person." };
+  return store.transact(() => {
+    const finding = getFinding(store, id);
+    if (finding === null) return { ok: false as const, reason: "not-found" as const, message: `no finding #${id}` };
+    if (finding.state === "closed") return { ok: false as const, reason: "closed" as const, message: `Finding #${id} is already closed.` };
+    const actorKind: FindingEventActor = actor.startsWith("lead:") || actor.startsWith("coordinator:") ? "lead" : actor === "system" ? "system" : "person";
+    handToPerson(store, finding, now, detail, actorKind);
+    store.bumpWake();
+    return { ok: true as const };
+  });
 }
 
 /** Send a finding, or count a repeat of one already sent as another round. The caller proves who is sending. */
@@ -620,13 +732,35 @@ export function sendFinding(store: Store, input: SendInput, now: Date): SendAnsw
 
 function resendLocked(store: Store, finding: Finding, now: Date, sourceRun: number | null = null, newRevision: string | null = null, allowWaivedReopen = false): SendAnswer {
   if (finding.state === "closed" && !allowWaivedReopen) return { ok: false, reason: "closed", message: `Finding #${finding.id} is closed.` };
-  if (finding.state === "with-person") return { ok: true, id: finding.id, standing: "with-person", round: finding.rounds };
-  if (finding.rounds >= FINDING_ROUND_LIMIT) {
+  if (finding.state === "with-person") {
+    // Active Lead owner gets exactly ONE triage resend hop before any further bounce escalates to person.
+    if (finding.escalation === "lead" && !leadUsedTriageHop(store, finding.id)) {
+      const round = finding.rounds + 1;
+      const bounces = finding.bounces + 1;
+      const updatedRevision = newRevision !== null && FULL_SHA.test(newRevision) ? newRevision : finding.revision;
+      store.handle.prepare("UPDATE finding SET state = 'open', closure_state = NULL, rounds = ?, bounces = ?, escalation = 'lead', revision = ?, delivered_run = NULL, delivered_how = NULL, delivered_at = NULL, read_at = NULL WHERE id = ?")
+        .run(round, bounces, updatedRevision, finding.id);
+      appendFindingEvent(store, {
+        findingId: finding.id,
+        actorKind: "lead",
+        runId: sourceRun ?? finding.sourceRun,
+        round,
+        kind: "reopened",
+        sha: updatedRevision,
+        detail: `Lead triage hop: reopened for round ${round}.`,
+        at: now.toISOString(),
+      });
+      store.bumpWake();
+      return { ok: true, id: finding.id, standing: liveRunOf(store, finding.taskId, now) === null ? "next-attempt" : "running", round };
+    }
+    return { ok: true, id: finding.id, standing: "with-person", round: finding.rounds };
+  }
+  if (finding.rounds >= FINDING_ROUND_LIMIT || finding.bounces >= FINDING_ROUND_LIMIT) {
     if (finding.state === "closed") {
-      store.handle.prepare("UPDATE finding SET state = 'with-person', closure_state = NULL, escalation = 'person', verified_sha = NULL, verified_by_run = NULL, waived_run = NULL, waived_head = NULL, waived_scope_digest = NULL WHERE id = ?")
+      store.handle.prepare("UPDATE finding SET state = 'with-person', closure_state = NULL, verified_sha = NULL, verified_by_run = NULL, waived_run = NULL, waived_head = NULL, waived_scope_digest = NULL WHERE id = ?")
         .run(finding.id);
     }
-    handToPerson(store, finding, now);
+    escalateFinding(store, finding, now);
     return { ok: true, id: finding.id, standing: "with-person", round: finding.rounds };
   }
   const round = finding.rounds + 1;
@@ -889,7 +1023,7 @@ export function saveFindingAnswer(store: Store, runId: number, answer: FindingAn
         detail,
         at: now.toISOString(),
       });
-      handToPerson(store, finding, now, `Builder asked a question on finding #${finding.id} (${finding.file ?? "this finding"}): ${detail}`);
+      escalateFinding(store, finding, now, `Builder asked a question on finding #${finding.id} (${finding.file ?? "this finding"}): ${detail}`);
       store.bumpWake();
       return true;
     }
@@ -1067,7 +1201,8 @@ export function settleFindingAnswers(store: Store, runId: number, worktree: stri
       }
       store.transact(() => {
         store.handle.prepare("UPDATE finding_answer SET state = 'counted', revision = ? WHERE id = ?").run(stampedHead, id);
-        store.handle.prepare("UPDATE finding SET state = ? WHERE id = ? AND state = 'open'").run(ans, finding.id);
+        const nextBounces = ans === "rejected" ? finding.bounces + 1 : finding.bounces;
+        store.handle.prepare("UPDATE finding SET state = ?, bounces = ? WHERE id = ? AND state = 'open'").run(ans, nextBounces, finding.id);
         appendFindingEvent(store, {
           findingId: finding.id,
           actorKind: "builder",
@@ -1081,6 +1216,9 @@ export function settleFindingAnswers(store: Store, runId: number, worktree: stri
           verdict: "counted",
           at: now.toISOString(),
         });
+        if (ans === "rejected" && nextBounces > FINDING_ROUND_LIMIT) {
+          escalateFinding(store, finding, now, `Builder disagreed after ${nextBounces} bounces on finding #${finding.id} (${finding.file ?? "this finding"}).`);
+        }
       });
       counted++;
     }
@@ -2134,7 +2272,10 @@ export function findingStandingWords(finding: Finding): string {
       if (finding.closureState === "proposed-close") return `Proposed close (needs confirmation)${answer?.revision == null ? "" : ` at ${answer.revision.slice(0, 7)}`}: ${answer?.detail ?? ""}`;
       return `Accepted${answer?.revision == null ? "" : ` at ${answer.revision.slice(0, 7)}`}: ${answer?.detail ?? ""}`;
     case "rejected": return `Rejected (${answer?.file ?? "no file"}${answer?.line == null ? "" : `:${answer.line}`}): ${answer?.detail ?? ""}`;
-    case "with-person": return `Needs you: ${finding.rounds} rounds without settling it.`;
+    case "with-person":
+      return finding.escalation === "lead"
+        ? `Needs Lead triage: ${finding.rounds} round${finding.rounds === 1 ? "" : "s"} without settling it.`
+        : `Needs you: ${finding.rounds} round${finding.rounds === 1 ? "" : "s"} without settling it.`;
     case "closed": return `Closed by ${finding.closedBy ?? "a person"}: ${finding.closedNote ?? ""}`;
   }
 }

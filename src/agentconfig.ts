@@ -585,6 +585,77 @@ export function configuredSpecsForPhase(store: Store, repo: string | null, phase
   return direct;
 }
 
+export type IndependentFinalReviewer = {
+  provider: ProviderId;
+  model: string;
+  tier: CandidateTier;
+  source: string;
+};
+
+/**
+ * Choose a review-eligible configured model DIFFERENT from `primarySpec` for an independent final review pass
+ * (plan-v2 §2.4, rm-86). Preference order:
+ *   1. Different review-eligible provider configured on `review` (`strong`, alternates, `routine`).
+ *   2. Different review-eligible provider configured on `plan` (`strong`, alternates, `routine`).
+ *   3. Different review-eligible model on the same provider configured on `review` (`strong`, alternates, `routine`).
+ * Returns null when no distinct configured review-eligible model exists.
+ */
+export function selectIndependentFinalReviewer(
+  store: Store,
+  repo: string | null,
+  primarySpec: { provider: string; model: string | null },
+): IndependentFinalReviewer | null {
+  const candidatesRes = resolveRouteCandidates(store, repo);
+  if (!candidatesRes.ok) return null;
+  const { review, plan } = candidatesRes.candidates;
+  const eligible = (one: RouteCandidate | null | undefined): one is RouteCandidate =>
+    one != null && phaseBar("review", one.provider) === null && exactModelId(one.model) && validateSpec({ provider: one.provider, model: one.model }).ok;
+  const isDifferent = (one: RouteCandidate): boolean =>
+    one.provider !== primarySpec.provider || one.model !== primarySpec.model;
+
+  type Tagged = { spec: RouteCandidate; tier: CandidateTier };
+  const fromPhase = (pc: typeof review): Tagged[] => [
+    ...(pc.strong !== null ? [{ spec: pc.strong, tier: "strong" as const }] : []),
+    ...(pc.alternates?.strong ?? []).map(spec => ({ spec, tier: "strong" as const })),
+    ...(pc.alternates?.routine ?? []).map(spec => ({ spec, tier: "routine" as const })),
+    { spec: pc.routine, tier: "routine" as const },
+  ].filter(item => eligible(item.spec) && isDifferent(item.spec));
+
+  const reviewPool = fromPhase(review);
+  const planPool = fromPhase(plan);
+  const diffProviderReview = reviewPool.find(item => item.spec.provider !== primarySpec.provider);
+  if (diffProviderReview !== undefined) {
+    return { provider: diffProviderReview.spec.provider, model: diffProviderReview.spec.model, tier: diffProviderReview.tier, source: diffProviderReview.spec.source };
+  }
+  const diffProviderPlan = planPool.find(item => item.spec.provider !== primarySpec.provider);
+  if (diffProviderPlan !== undefined) {
+    return { provider: diffProviderPlan.spec.provider, model: diffProviderPlan.spec.model, tier: diffProviderPlan.tier, source: diffProviderPlan.spec.source };
+  }
+  const diffModelReview = reviewPool.find(item => item.spec.model !== primarySpec.model);
+  if (diffModelReview !== undefined) {
+    return { provider: diffModelReview.spec.provider, model: diffModelReview.spec.model, tier: diffModelReview.tier, source: diffModelReview.spec.source };
+  }
+  return null;
+}
+
+/** Whether `(candidate.provider, candidate.model)` is authorized to execute an independent `final` review pass. */
+export function isAllowedFinalReviewSpec(
+  store: Store,
+  repo: string | null,
+  primarySpec: { provider: string; model: string | null },
+  candidate: { provider: string; model: string | null },
+  allowPrimaryFallback = false,
+): boolean {
+  if (!isProviderId(candidate.provider) || candidate.model === null || !exactModelId(candidate.model)) return false;
+  if (phaseBar("review", candidate.provider) !== null) return false;
+  if (!validateSpec({ provider: candidate.provider, model: candidate.model }).ok) return false;
+  const independent = selectIndependentFinalReviewer(store, repo, primarySpec);
+  if (independent !== null) {
+    return candidate.provider === independent.provider && candidate.model === independent.model;
+  }
+  return allowPrimaryFallback && candidate.provider === primarySpec.provider && candidate.model === primarySpec.model;
+}
+
 /** Validate a per-task `--builder` or `--reviewer` choice against the project's allowed candidates
  * (`phase_config`, tiers, alternates, and for builders `fallback_setting` under the same paid grant rules),
  * plus phaseBar, organisation policy, permission ceiling and auth-mode rules. */

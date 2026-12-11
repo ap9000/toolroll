@@ -125,7 +125,7 @@ import { currentLocalOwner, LOCAL_MODE_CONFINES, LOCAL_OWNER_LAPSED, localModeOn
 import { nightlyDebtHold } from "./nightly-github.js";
 import { releaseCiHoldOf, releaseCiRunningOf } from "./release-ci-hold.js";
 import { APPROVAL_BASES, approvalOf, machineActing, personProof, proofDetailOf, quarantinedAuthor, sealOriginOf, type ScopeAuthor, digestOf, canonicalProfileJson, chainFromJson, liveChainFromJson, CHAIN_DIGEST_VERSION, LIVE_CHAIN_VERSION, type ChainEntry, profileDigestOf, profileFromJson, scopeAuthorityOf, routeParityProblem, parseAcceptanceCriteria, exactAcceptance, exactStringList, exactSafeIntegerOrNull, type ExecutionProfile, type UnattendedPermissionMode, type AcceptanceCriterion } from "./scope.js";
-import { resolveScopeProfile, resolveRouteCandidates, exactPinOf, routeOfTask, agentChoicesFor, taskAgentChoicesOf } from "./agentconfig.js";
+import { resolveScopeProfile, resolveRouteCandidates, exactPinOf, routeOfTask, agentChoicesFor, taskAgentChoicesOf, isAllowedFinalReviewSpec } from "./agentconfig.js";
 import { bindRunToWalk, chainForFiling, chainJsonOf, chainSealProblem, fallbackStampProblem, taskBuilderFallbackProblem } from "./fallback.js";
 import {
   canonicalOverridesJson, canonicalRouteJson, isRiskLevel, isTaskSize, headroomFrom, makesNoPlan, legEffort, legOf, overridesFromJson, phaseOfRole, recommendRoute, routeDigestOf, routeFromJson, routeProblems, routeStampProblem, ROUTE_ERA, type ExactSpec, type ProviderRoom, type CandidateTier, PROVIDER_ID_LIST, type TaskSize, type TaskSizing, type PhaseRoute, type PublicationAuthority, type RouteStamp, type ReadinessLookup, type ReadinessObservation, type ReadinessState, type RouteEvidenceKind, type RouteOverride,
@@ -1015,6 +1015,8 @@ export type Run = {
   /** v50: a ROOT reviewer's attempt ordinal for its source run (1..3);
    * null on correction children and every other role. */
   reviewAttempt?: number | null;
+  /** v212: review pass kind ('primary' or 'final') on reviewer runs. */
+  passKind?: "primary" | "final";
   /** 'repair' = a resumed session mending its own park payload. Never
    * 'driver'; see the DDL. 'reviewer' (v29) = an artifact-only pass.
    * 'scout' (v34) = a read-only investigation whose deliverable is a report. */
@@ -5821,6 +5823,24 @@ export class Store {
    * allowance forever, one open root is the only live attempt, and the
    * third root is the last. A live request is the caller's own check.
    */
+  /** Whether `sourceRunId` has a completed clean primary review pass (required before any `final` pass). */
+  private hasCleanPrimaryReview(sourceRunId: number): boolean {
+    try {
+      const pass = this.getOne(
+        "SELECT 1 FROM review_pass WHERE source_run = ? AND pass_kind = 'primary' AND state = 'reviewed' AND sent_back_as IS NULL LIMIT 1",
+        sourceRunId,
+      );
+      if (pass !== undefined) return true;
+      const anyPass = this.getOne("SELECT 1 FROM review_pass WHERE source_run = ? AND pass_kind = 'primary' LIMIT 1", sourceRunId);
+      if (anyPass !== undefined) return false;
+    } catch { /* pre-v212 table fallback */ }
+    try {
+      return this.getOne("SELECT 1 FROM build_review WHERE run = ? AND state = 'reviewed' AND sent_back_as IS NULL LIMIT 1", sourceRunId) !== undefined;
+    } catch {
+      return false;
+    }
+  }
+
   private rootReviewAdmissionProblem(sourceRunId: number, passKind: "primary" | "final" = "primary"): { reason: "already-reviewed" | "review-running" | "retries-exhausted"; detail: string } | null {
     const roots = this.getAll("SELECT id, outcome, reason FROM run WHERE parent_run = ? AND role = 'reviewer' AND review_attempt IS NOT NULL AND pass_kind = ? ORDER BY review_attempt", sourceRunId, passKind) as { id: number | bigint; outcome: string | null; reason: string | null }[];
     const succeeded = roots.find(one => one.outcome === "no-change");
@@ -5901,6 +5921,9 @@ export class Store {
       // A review reviews work — never another review.
       if (run.role === "reviewer") return { ok: false as const, reason: "not-reviewable" as const };
       if (run.outcome === null) return { ok: false as const, reason: "unfinished" as const };
+      if (passKind === "final" && !this.hasCleanPrimaryReview(runId)) {
+        return { ok: false as const, reason: "not-reviewable" as const, detail: "a final review pass requires a clean primary review pass first" };
+      }
       const diff = this.artifactsFor(runId).find(one => one.kind === "terminal-diff");
       if (diff === undefined) return { ok: false as const, reason: "no-diff" as const };
       // A failed capture stores the failure's words AS the artifact —
@@ -6127,6 +6150,10 @@ export class Store {
       // model — before any run row exists. A legacy request (no route
       // digest) admits only while the row is still a proven pre-routing
       // row. The provider must not be one this runner reports unavailable.
+      if (passKind === "final" && !this.hasCleanPrimaryReview(sourceRun)) {
+        this.consumeReviewRequest(requestId, "primary-not-clean", now);
+        return { ok: false as const, reason: "route-changed" as const, detail: "a final review pass requires a clean primary review pass first" };
+      }
       let stamp: RouteStamp;
       if (row["route_digest"] !== null && row["route_digest"] !== undefined) {
         const sealedNow = this.sealedRouteOf(String(row["taskId"]));
@@ -6136,13 +6163,31 @@ export class Store {
         }
         const leg = legOf(sealedNow.route, "review");
         if (leg.problem !== null) return { ok: false as const, reason: "route-mismatch" as const, detail: leg.problem };
-        if (spec.provider !== leg.provider || spec.model === null || spec.model !== leg.model) {
-          return {
-                   ok: false as const, reason: "route-mismatch" as const,
-                   detail: `the approved route reviews on ${leg.provider} · ${leg.model}; this pass offered ${spec.provider}${spec.model === null ? " with no model" : ` · ${spec.model}`} — nothing substitutes`,
-                 };
+        if (passKind === "final") {
+          const allowFallback = reviewRequestOriginOf(row) === "operator";
+          if (!isAllowedFinalReviewSpec(this, repo, { provider: leg.provider, model: leg.model }, { provider: spec.provider, model: spec.model }, allowFallback)) {
+            return {
+              ok: false as const,
+              reason: "route-mismatch" as const,
+              detail: `the independent final review pass does not allow ${spec.provider}${spec.model === null ? " with no model" : ` · ${spec.model}`} — configure a review-eligible model`,
+            };
+          }
+          stamp = {
+            routeDigest: String(row["route_digest"]),
+            phase: "review",
+            provider: spec.provider,
+            model: spec.model,
+            chosen: allowFallback && spec.provider === leg.provider && spec.model === leg.model ? leg.chosen : "recommended",
+          };
+        } else {
+          if (spec.provider !== leg.provider || spec.model === null || spec.model !== leg.model) {
+            return {
+                     ok: false as const, reason: "route-mismatch" as const,
+                     detail: `the approved route reviews on ${leg.provider} · ${leg.model}; this pass offered ${spec.provider}${spec.model === null ? " with no model" : ` · ${spec.model}`} — nothing substitutes`,
+                   };
+          }
+          stamp = { routeDigest: String(row["route_digest"]), phase: "review", provider: leg.provider, model: leg.model, chosen: leg.chosen };
         }
-        stamp = { routeDigest: String(row["route_digest"]), phase: "review", provider: leg.provider, model: leg.model, chosen: leg.chosen };
       } else {
         const scope = this.getScope(String(row["taskId"]));
         if (scope !== null && scope.routeEra != null) {
@@ -7861,7 +7906,7 @@ export class Store {
    *   legacy — only a row proven to predate routing or a task with no
    *     scope; never a routed row.
    */
-  private routeAdmissionProblem(run: { taskRef: number; role: Run["role"] | "scout"; provider: string; model: string | null; parentRun?: number; runner?: string; }, stamp: unknown, now: Date,): string | null {
+  private routeAdmissionProblem(run: { taskRef: number; role: Run["role"] | "scout"; provider: string; model: string | null; parentRun?: number; runner?: string; passKind?: "primary" | "final" }, stamp: unknown, now: Date,): string | null {
     const shape = routeStampProblem(stamp);
     if (shape !== null) return shape;
     const leg = stamp as RouteStamp;
@@ -7878,6 +7923,12 @@ export class Store {
     const sameLeg = (route: PhaseRoute): string | null => {
       const expected = legOf(route, phase);
       if (leg.routeDigest !== routeDigestOf(route)) return `the stamp's route ${leg.routeDigest} is not the governing route ${routeDigestOf(route)}`;
+      if (run.role === "reviewer" && run.passKind === "final") {
+        if (!isAllowedFinalReviewSpec(this, ref.repo, { provider: expected.provider, model: expected.model }, { provider: leg.provider, model: leg.model }, true)) {
+          return `the independent final review pass cannot run ${leg.provider} · ${leg.model ?? "(none)"}`;
+        }
+        return null;
+      }
       if (expected.provider !== leg.provider || expected.model !== leg.model || expected.chosen !== leg.chosen) {
         return `the governing route's ${phase} leg is ${expected.provider} · ${expected.model} [${expected.chosen}], not ${leg.provider} · ${leg.model ?? "(none)"} [${leg.chosen}]`;
       }
@@ -8908,6 +8959,9 @@ export class Store {
         const open = this.getOne("SELECT basis, origin, pass_kind, mode_digest FROM review_request WHERE id = ? AND run = ? AND consumed_at IS NULL", request, parent.id) as Record<string, unknown> | undefined;
         if (open === undefined) refuse(`review request #${request} is not run #${parent.id}'s open request — nothing reviews without one`);
         passKind = open["pass_kind"] === "final" ? "final" : "primary";
+        if (passKind === "final" && !this.hasCleanPrimaryReview(parent.id)) {
+          refuse("a final review pass requires a clean primary review pass first");
+        }
         // THE BOUNDED ALLOWANCE (v50): a root opens only while its source
         // has no successful review, no root still open, and fewer than
         // REVIEW_ROOT_ATTEMPTS roots — and it takes the next ordinal, in
@@ -8970,7 +9024,7 @@ export class Store {
     const stampModel = (run.route as { model?: unknown }).model;
     provider = provider ?? stampProvider;
     model = model ?? (typeof stampModel === "string" ? stampModel : null);
-    const problem = this.routeAdmissionProblem({ taskRef: run.taskRef, role, provider: provider ?? "claude", model, runner: run.runner }, run.route, run.now);
+    const problem = this.routeAdmissionProblem({ taskRef: run.taskRef, role, provider: provider ?? "claude", model, runner: run.runner, passKind }, run.route, run.now);
     if (problem !== null) refuse(problem);
     // RESULTS ROUTING (route v3): a task approved under an earned rule that then switched itself off on its sealed
     // trigger is held — its first build never starts on that model (no strike: nothing ran). A rule a person turned
@@ -9127,7 +9181,7 @@ export class Store {
     const stamped = this.runRoute(runId);
     if (stamped === null) return { ok: false, problem: `run #${runId} carries no route provenance — nothing spends unstamped` };
     const { stampedAt: _stampedAt, ...leg } = stamped;
-    const problem = this.routeAdmissionProblem({ taskRef: run.taskRef, role: run.role, provider: run.provider, model: run.model, runner: run.runner }, leg, now);
+    const problem = this.routeAdmissionProblem({ taskRef: run.taskRef, role: run.role, provider: run.provider, model: run.model, runner: run.runner, ...(run.passKind === undefined ? {} : { passKind: run.passKind }) }, leg, now);
     return problem === null ? { ok: true } : { ok: false, problem };
   }
 
@@ -14968,6 +15022,7 @@ function readRun(row: Record<string, unknown>): Run {
   return {
            id: Number(row["id"]), taskRef: Number(row["task_ref"]), leaseId: String(row["lease_id"]), runner: String(row["runner"]),
            planningGeneration: num(row["planning_generation"], 0), watchIncarnation: optStr(row["watch_incarnation"]), reviewAttempt: wholeNumber(row["review_attempt"]),
+           ...(row["pass_kind"] === "final" || row["pass_kind"] === "primary" ? { passKind: row["pass_kind"] } : {}),
            role: String(row["role"] ?? "builder") as Run["role"], provider: String(row["provider"] ?? "claude"), parentRun: optNum(row["parent_run"]),
            sessionId: optStr(row["session_id"]), baseRevision: optStr(row["base_revision"]), scopeDigest: optStr(row["scope_digest"]),
            profileDigest: optStr(row["profile_digest"]), qualityMode: row["quality_mode"] === "strict" ? "strict" : "default", branch: optStr(row["branch"]),
