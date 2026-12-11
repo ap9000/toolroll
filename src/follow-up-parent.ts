@@ -17,7 +17,7 @@ import type { Store } from "./store.js";
 import { refArchived } from "./task-archive.js";
 
 /** The hold reason's prefix; the rest is the parent's task id. */
-const PARENT_WAIT_PREFIX = "waiting for its parent to land on main — ";
+export const PARENT_WAIT_PREFIX = "waiting for its parent to land on main — ";
 /** The hold owner id's prefix; the rest is the follow-up's task_ref id. */
 export const PARENT_WAIT_OWNER = "parent:";
 /** The ledger row that records a wait was placed (outcome: the parent). Once per task: never placed again. */
@@ -50,6 +50,24 @@ export const parentWaitWords = (parent: string): string => `Waiting for ${parent
 export function parentWaitOf(store: Pick<Store, "handle">, taskRef: number): string | null {
   const row = store.handle.prepare("SELECT reason FROM hold WHERE owner_kind = 'backoff' AND owner_id = ?").get(`${PARENT_WAIT_OWNER}${taskRef}`);
   return row === undefined ? null : parentOfWaitReason(String(row["reason"]));
+}
+
+/** Whether any active, non-terminal, unarchived follow-up holds a `parent:<ref>` wait on any task id in `versionIds`. */
+export function hasFollowUpParentWaiter(store: Pick<Store, "handle">, versionIds: readonly string[], now: Date): boolean {
+  if (versionIds.length === 0) return false;
+  const reasons = versionIds.map(id => `${PARENT_WAIT_PREFIX}${id}`);
+  return store.handle
+    .prepare(`SELECT 1 FROM hold h
+      JOIN task_ref r ON r.id = h.task_ref AND r.backend = 'built-in'
+      JOIN task t ON t.id = r.external_id
+      WHERE h.owner_kind = 'backoff'
+        AND h.owner_id = '${PARENT_WAIT_OWNER}' || h.task_ref
+        AND (h.until IS NULL OR h.until > ?)
+        AND t.state NOT IN ('done', 'cancelled')
+        AND NOT EXISTS (SELECT 1 FROM task_archive ta WHERE ta.task_ref = r.id)
+        AND h.reason IN (${reasons.map(() => "?").join(",")})
+      LIMIT 1`)
+    .get(now.toISOString(), ...reasons) !== undefined;
 }
 
 /**

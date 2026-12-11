@@ -5,7 +5,7 @@
  * a replaced parent moves the wait to its replacement. Isolated stores only.
  */
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { openStore, archiveTaskFamily, type Store } from "./store.js";
@@ -18,6 +18,8 @@ import { presented } from "../test/route-fixture.js";
 import { fileReviewFollowUp } from "./build-review.js";
 import { fileAddTestsTask } from "./result-follow-ups.js";
 import { COMPLETION_ACTION } from "./result-completion.js";
+import { landedResults, recordLandedIntent, type Git } from "./landed-cleanup.js";
+import type { RemoteMains } from "./remote-main.js";
 import { PARENT_WAIT_ACTION, parentWaitOf, reconcileFollowUpParents, replacementOf, waitOnParent } from "./follow-up-parent.js";
 
 const T0 = new Date("2026-12-07T10:00:00.000Z");
@@ -157,6 +159,92 @@ describe("it starts on its own when the parent lands", () => {
     store.handle.prepare("UPDATE landed_cleanup SET trusted = 1 WHERE run_id = ?").run(run);
     expect(pass()).toEqual([{ followUp: follow, parent: "work", change: "lifted" }]);
     expect(parentWaitOf(store, refOf(follow))).toBeNull();
+  });
+
+  test("landedResults discovers follow-up parent holds on untrusted teardowns and branchless completed parents, promotes trusted proof, and lifts the wait", async () => {
+    const BASE = "b".repeat(40);
+    const diskRepo = realpathSync(dir);
+    register(store, { name: "disk-builder", host: "here", capacity: 4, repos: [diskRepo], now: T0, newToken: () => "tok-disk" });
+    const seedOnDisk = (id: string): number => {
+      store.createTask({ id, title: `Fix ${id}` }, T0);
+      const ref = store.refFor("built-in", id, "ours").id;
+      store.placeTask(ref, diskRepo);
+      propose(store, { taskId: id, goal: `fix ${id}`, now: T0 });
+      const agreed = approve(store, id, "alex", T0, store.getScope(id)!.digest, token);
+      if (!agreed.ok) throw new Error(`approval refused: ${agreed.reason}`);
+      return ref;
+    };
+    const buildOnDisk = (id: string, ref: number): number => {
+      const taken = acquire(store, ref, "disk-builder", { token: "tok-disk", now: T0, ttlMs: 3_600_000 });
+      if (!taken.ok) throw new Error(`claim refused: ${taken.reason}`);
+      const run = store.startRun({ taskRef: ref, leaseId: taken.claim.leaseId, runner: "disk-builder", provider: "claude", branch: `toolroll/${id}`, worktree: diskRepo, now: T0, ...presented(store, ref) });
+      store.stampRun(run, { scopeDigest: store.getScope(id)!.digest, baseRevision: BASE });
+      store.handle.prepare("UPDATE run SET outcome = 'built', finished_at = ?, head_revision = ? WHERE id = ?").run(T0.toISOString(), HEAD, run);
+      store.handle.prepare("UPDATE claim SET released_at = ? WHERE task_ref = ?").run(T0.toISOString(), ref);
+      store.setTaskState(id, "done", T0);
+      // Manually completed with its branches already gone (the case local-main teardown and branchless completion share).
+      store.recordAction({ at: T0.toISOString(), actor: "operator:alex", repo: diskRepo, taskId: id, runId: run, action: COMPLETION_ACTION, outcome: "0".repeat(64), source: "work" });
+      return run;
+    };
+    const fakeGit: Git = async (_cwd, args) => {
+      if (args[0] === "for-each-ref") return { code: 0, stdout: `refs/heads/main\0${HEAD}\n`, stderr: "" };
+      if (args[0] === "worktree") return { code: 0, stdout: "", stderr: "" };
+      if (args[0] === "rev-parse") return { code: 0, stdout: `${HEAD}\n`, stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    let remoteReads = 0;
+    const fakeRemotes = {
+      read: async () => {
+        remoteReads++;
+        return {
+          ok: true as const,
+          remote: {
+            url: "https://trusted.example/repo.git",
+            main: HEAD,
+            bring: async () => true,
+            git: async () => ({ code: 0, stdout: "", stderr: "" }),
+          },
+        };
+      },
+      close: async () => {},
+    } as unknown as RemoteMains;
+
+    // Case 1: parent already had an untrusted local-main teardown (trusted = 0) and a follow-up waits on it.
+    const untrustedRef = seedOnDisk("work-untrusted");
+    const untrustedRun = buildOnDisk("work-untrusted", untrustedRef);
+    const untrustedFollow = fileReviewFollowUp(store, { run: untrustedRun, taskId: "work-untrusted", repo: diskRepo, findings: [MEDIUM] }, T0)!;
+    store.handle.prepare(`INSERT INTO landed_cleanup (repo, task_id, run_id, receipt, head, how, reason, completed, actor, created_at, trusted)
+      VALUES (?, 'work-untrusted', ?, 'r', ?, 'in-main', 'its commits are in main', 0, 'landed', ?, 0)`).run(diskRepo, untrustedRun, HEAD, T0.toISOString());
+
+    // Case 2: parent was manually completed with its branches already gone and no landed_cleanup row yet.
+    const branchlessRef = seedOnDisk("work-branchless");
+    const branchlessRun = buildOnDisk("work-branchless", branchlessRef);
+    const branchlessFollow = fileReviewFollowUp(store, { run: branchlessRun, taskId: "work-branchless", repo: diskRepo, findings: [MEDIUM] }, T0)!;
+
+    const { found } = await landedResults(store, fakeGit, fakeRemotes, diskRepo, diskRepo, T0);
+    expect(remoteReads).toBe(1);
+    expect(found.map(one => ({ taskId: one.taskId, trusted: one.trusted }))).toEqual(
+      expect.arrayContaining([
+        { taskId: "work-untrusted", trusted: true },
+        { taskId: "work-branchless", trusted: true },
+      ]),
+    );
+
+    for (const candidate of found) {
+      expect(recordLandedIntent(store, candidate, T0, diskRepo).ok).toBe(true);
+    }
+    expect(store.handle.prepare("SELECT trusted FROM landed_cleanup WHERE run_id = ?").get(untrustedRun)?.["trusted"]).toBe(1);
+    expect(store.handle.prepare("SELECT trusted FROM landed_cleanup WHERE run_id = ?").get(branchlessRun)?.["trusted"]).toBe(1);
+
+    const lifted = reconcileFollowUpParents(store, diskRepo, T0);
+    expect(lifted).toEqual(
+      expect.arrayContaining([
+        { followUp: untrustedFollow, parent: "work-untrusted", change: "lifted" },
+        { followUp: branchlessFollow, parent: "work-branchless", change: "lifted" },
+      ]),
+    );
+    expect(parentWaitOf(store, refOf(untrustedFollow))).toBeNull();
+    expect(parentWaitOf(store, refOf(branchlessFollow))).toBeNull();
   });
 
   test("a parent a person completed that never lands keeps it waiting; Start now releases it and it is never held again", () => {

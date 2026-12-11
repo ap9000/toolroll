@@ -34,6 +34,7 @@ import { commitObserved, OBSERVE_ROUNDS } from "./sweep-gate.js";
 import { WORKSPACE_REVISION_KEY } from "./workspace-revision.js";
 import { CheckoutBusy, withCheckoutLock } from "./git-views.js";
 import { holdLanding } from "./landing-holds.js";
+import { hasFollowUpParentWaiter } from "./follow-up-parent.js";
 import { homedir } from "node:os";
 import type { RemoteMainRead, RemoteMains } from "./remote-main.js";
 import { COMPLETION_ACTION, LANDED_ACTOR, familyChangedFiles, pullRequestMerge } from "./result-completion.js";
@@ -306,19 +307,20 @@ export async function landedResults(store: Store, git: Git, remotes: RemoteMains
     const checkouts = worktrees.filter(one => names.has(one.branch));
     const present = [...names].filter(name => branches.has(name));
     const versionIds = family.versions.map(v => v.id);
-    const hasWaiter = versionIds.length > 0 && store.handle
+    const hasEdgeWaiter = versionIds.length > 0 && store.handle
       .prepare(`SELECT 1 FROM task_edge JOIN task AS blocker ON blocker.id = task_edge.blocker JOIN task AS blocked ON blocked.id = task_edge.blocked
         WHERE task_edge.until_landed = 1 AND blocked.state NOT IN ('done', 'cancelled')
           AND task_edge.blocker IN (${versionIds.map(() => "?").join(",")})
           AND ${unmetEdgeSql("task_edge", "blocker")} LIMIT 1`)
       .get(...versionIds) !== undefined;
-    // Already torn down on local main: only re-check when an unmet until-landed waiter still needs remote proof to promote it.
+    const hasWaiter = hasEdgeWaiter || hasFollowUpParentWaiter(store, versionIds, now);
+    // Already torn down on local main: only re-check when an unmet until-landed or follow-up waiter still needs remote proof to promote it.
     if (row.untrustedCleanup && !hasWaiter) continue;
-    // Complete and nothing left to remove (and no unmet until-landed waiter): nothing to do.
+    // Complete and nothing left to remove (and no unmet until-landed or follow-up waiter): nothing to do.
     if (row.completed && present.length === 0 && checkouts.length === 0 && !hasWaiter) continue;
     const pullRequest = pullRequestOf(store, row.run);
     const merged = pullRequest?.merged === true && pullRequest.headSha === row.head;
-    // A result to complete, or a family with an unmet until-landed waiter, is read against the recorded remote's main;
+    // A result to complete, or a family with an unmet until-landed or follow-up waiter, is read against the recorded remote's main;
     // a manually completed result with no waiter uses local main for teardown only.
     const needsRemote = !row.completed || hasWaiter;
     const read = !needsRemote || merged ? null : await remote();
