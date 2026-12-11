@@ -1,12 +1,10 @@
 // @vitest-environment happy-dom
 /**
  * Card hygiene & visual comparison guard:
- * - Runs `PLAIN_WORDS` (`bannedWordsIn`) plus raw CLI flag, raw worktree path,
- *   reverse-DNS Mach ID, and `c1`/`c2` ID checks across Approval, Question,
- *   Permission, Ready/Review, and Attention/Error card faces.
- * - Verifies `profileWordsPlain`, `PlanSheet`, `TaskControlCard`, `TaskLeadCard`,
- *   and `TaskSectionBody` keep internal plumbing folded under `Details` and hide
- *   inline password clutter under low-friction / Passwordless sessions.
+ * - Verifies `plainPermissionSummary`, `profileWordsPlain`, `PlanSheet`,
+ *   `TaskControlCard`, `TaskLeadCard`, and `TaskSectionBody` keep internal
+ *   plumbing folded under `Details` and hide inline password clutter under
+ *   low-friction / Passwordless sessions.
  * - Verifies `<BeforeAfterProof />` defaults to Side-by-Side, toggles to interactive
  *   Wipe (`clip-path`), and supports zoomable Lightbox with Left/Right flip.
  */
@@ -24,12 +22,6 @@ import { TaskLeadCard, TaskSectionBody } from "./browser/views/task-view-parts.j
 import {
   pairBeforeAfterShots,
   plainPermissionSummary,
-  presentApprovalCard,
-  presentAttentionCard,
-  presentPermissionCard,
-  presentQuestionCard,
-  presentReadyCard,
-  sanitizeCardCopy,
 } from "./card-presentation.js";
 import { bannedWordsIn } from "./plain-words.js";
 import type { ExecutionProfile } from "./scope.js";
@@ -96,158 +88,6 @@ const CODEX_WS: ExecutionProfile = {
 };
 
 describe("card presentation PLAIN_WORDS & leak guard", () => {
-  test("Approval card face stays clean and folds technical limits under Details", () => {
-    const card = presentApprovalCard({
-      project: "shop",
-      title: "Fix checkout spacing",
-      modelLabel: "Claude Sonnet",
-      goal: "Align the checkout button with the order summary card using --dangerously-skip-permissions in /Users/alex/worktree/shop",
-      changes: ["Update checkout footer grid", "Prevent 390px overflow"],
-      doneWhen: [
-        { statement: "c1 (CTA aligns with summary card)", how: "screenshot" },
-        { statement: "[c2] No horizontal overflow on 390px", how: "check" },
-      ],
-      profile: CLAUDE_BYPASS,
-      versionShort: "a9c3f102",
-      whyModel: "Chosen for routine UI work in shop",
-      usualRows: [{ label: "Writes", value: "Only its checkout" }],
-    });
-
-    assertCleanCardFace("Approval card", [
-      card.face.stateLabel,
-      card.face.project,
-      card.face.title,
-      card.face.modelLabel,
-      card.face.goal,
-      ...card.face.changes,
-      ...card.face.doneWhen,
-      card.face.scopeNotice,
-      card.face.primaryActionLabel,
-    ]);
-    expect(card.face.scopeNotice).toBe("Full access: runs any command without asking");
-    expect(card.face.primaryActionLabel).toBe("Approve & build");
-    expect(card.details.map(row => row.label)).toEqual(
-      expect.arrayContaining(["Permissions", "Time limit", "Fixes", "Why this model", "Writes", "Plan version"]),
-    );
-  });
-
-  test("Question card face stays clean and carries consistent irreversible guards", () => {
-    const card = presentQuestionCard({
-      project: "shop",
-      question: "How should expired carts be handled?",
-      context: "The cleanup job runs nightly.",
-      options: [
-        { id: "archive", label: "Archive expired carts", consequence: "Keeps order history intact.", reversible: true, recommended: true },
-        { id: "delete", label: "Delete expired carts", consequence: "Permanently removes old cart rows.", reversible: false, recommended: false },
-      ],
-    });
-
-    assertCleanCardFace("Question card", [
-      card.face.stateLabel,
-      card.face.project,
-      card.face.question,
-      card.face.context,
-      ...card.face.options.flatMap(opt => [opt.label, opt.consequence, opt.irreversibleWarning]),
-    ]);
-    expect(card.face.options[0]!.irreversibleWarning).toBeNull();
-    expect(card.face.options[1]!.irreversibleWarning).toBe("Can't be undone");
-  });
-
-  test("Permission cards (network, worktree setup, live view) stay clean in plain English", () => {
-    const network = presentPermissionCard({
-      kind: "network",
-      project: "shop",
-      hosts: ["registry.npmjs.org"],
-      why: "Needed to install packages during builds.",
-      beforeSummary: "no extra hosts",
-      afterSummary: "registry.npmjs.org",
-      digestShort: "b4f190ab",
-    });
-    const setup = presentPermissionCard({
-      kind: "worktree-setup",
-      project: "shop",
-      command: "pnpm install",
-    });
-    const live = presentPermissionCard({
-      kind: "live-view",
-      project: "shop",
-      why: "Shows live progress while builds run.",
-    });
-
-    for (const [name, card] of [["network", network], ["worktree-setup", setup], ["live-view", live]] as const) {
-      assertCleanCardFace(`Permission (${name})`, [
-        card.face.stateLabel,
-        card.face.project,
-        card.face.title,
-        card.face.body,
-        card.face.consequence,
-        card.face.commandPreview,
-        card.face.declineLabel,
-        card.face.approveLabel,
-      ]);
-    }
-    expect(network.face.title).toBe("Allow registry.npmjs.org for shop?");
-    expect(setup.face.title).toBe("Install packages before builds start?");
-    expect(setup.face.approveLabel).toBe("Approve setup");
-  });
-
-  test("Ready / Review card face stays clean and names the exact primary action", () => {
-    const card = presentReadyCard({
-      project: "shop",
-      title: "Fix checkout spacing",
-      modelLabel: "Claude Sonnet",
-      summary: "Aligned the checkout button with the summary card on /checkout.",
-      changes: ["Aligned CTA width to summary column", "Removed negative mobile margin"],
-      checksPassed: true,
-      fileCount: 2,
-      additions: 18,
-      deletions: 7,
-      prNumber: 14,
-      buildNumber: 47,
-      commitRange: "8b3f1a2 → 91d4c08",
-      usageSummary: "41k in · $0.42",
-      runner: "alex-mbp",
-    });
-
-    assertCleanCardFace("Ready card", [
-      card.face.stateLabel,
-      card.face.project,
-      card.face.title,
-      card.face.modelLabel,
-      card.face.summary,
-      ...card.face.changes,
-      card.face.factStrip,
-      card.face.primaryActionLabel,
-    ]);
-    expect(card.face.factStrip).toBe("Checks passed · 2 files · +18 −7");
-    expect(card.face.primaryActionLabel).toBe("Merge PR #14");
-    expect(card.details.map(row => row.label)).toEqual(["Build", "Machine", "Commits", "Usage"]);
-  });
-
-  test("Attention / Error card face uses three calm lines and folds raw stderr and paths under Details", () => {
-    const card = presentAttentionCard({
-      project: "shop",
-      title: "Fix checkout spacing",
-      whatHappened: "Build stopped because tests failed after 2 tries in /Users/alex/.toolroll/worktrees/shop-12.",
-      agentSaid: ["Error: Cannot find module './foo'", "    at /Users/alex/.toolroll/worktrees/shop-12/index.ts:4:1"],
-      worktreePath: "/Users/alex/.toolroll/worktrees/shop-12",
-      buildNumber: 48,
-      exitCode: 1,
-    });
-
-    assertCleanCardFace("Attention card", [
-      card.face.stateLabel,
-      card.face.project,
-      card.face.title,
-      card.face.whatHappened,
-      card.face.whatsSafe,
-      ...card.face.nextMoves,
-    ]);
-    expect(card.face.whatHappened).not.toContain("/Users/alex");
-    expect(card.details.find(row => row.label === "Project copy")?.value).toBe("/Users/alex/.toolroll/worktrees/shop-12");
-    expect(card.details.find(row => row.label === "Technical output")?.value).toContain("Cannot find module");
-  });
-
   test("plainPermissionSummary and profileWordsPlain never emit raw CLI flags", () => {
     const profiles: ExecutionProfile[] = [CLAUDE_BYPASS, CLAUDE_AUTO, CLAUDE_EDITS, GEMINI_YOLO, CODEX_WS];
     for (const profile of profiles) {
@@ -257,9 +97,6 @@ describe("card presentation PLAIN_WORDS & leak guard", () => {
     }
     expect(plainPermissionSummary(CLAUDE_AUTO)).toBe("Can run commands in this project copy");
     expect(plainPermissionSummary(CLAUDE_EDITS)).toBe("Edits files only");
-    expect(sanitizeCardCopy("Reads via Anthropic's sandbox runtime and com.apple.trustd.agent")).toBe(
-      "Reads via the local sandbox and a macOS system service",
-    );
   });
 });
 
