@@ -268,7 +268,16 @@ export type ParsedHandoff = {
   assumptions: string[];
   notDone: string[];
   risks: string[];
+  /** The builder's own self-check notes (builder-self-check.ts): agent-reported display text, never a check. */
+  selfCheck?: HandoffSelfCheck;
 };
+
+/** One test the builder says it ran in its self-check, and how it says it went. */
+type SelfCheckTest = { command: string; result: "passed" | "failed" | "not-run" };
+export type HandoffSelfCheck = { tests: SelfCheckTest[]; notes: string[] };
+/** At most this many self-check tests, each command one line. */
+export const SELF_CHECK_TEST_CAP = 8;
+const SELF_CHECK_RESULTS = new Set(["passed", "failed", "not-run"]);
 
 export const HANDOFF_VERSION = 2;
 export const HANDOFF_CONCLUSION_MAX_TOKENS = HANDOFF_RESULT_MAX_TOKENS;
@@ -463,6 +472,26 @@ export function handoffReportOf(handoff: Pick<ParsedHandoff, (typeof HANDOFF_REP
   return Object.fromEntries(HANDOFF_REPORT_FIELDS.filter(field => handoff[field].length > 0).map(field => [field, [...handoff[field]]]));
 }
 
+/**
+ * The handoff's optional `selfCheck` block: at most 8 tests (a one-line command and passed, failed or not-run) and at
+ * most 5 one-line notes, compacted like the report lists. A malformed entry is dropped, never the handoff; a block
+ * with nothing valid left is no block.
+ */
+function handoffSelfCheckOf(value: unknown): HandoffSelfCheck | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const body = value as Record<string, unknown>;
+  const tests = (Array.isArray(body["tests"]) ? body["tests"] : [])
+    .filter((one): one is { command: string; result: SelfCheckTest["result"] } => {
+      if (typeof one !== "object" || one === null) return false;
+      const { command, result } = one as Record<string, unknown>;
+      return typeof command === "string" && command.trim() !== "" && !hasDisguisedText(command) && typeof result === "string" && SELF_CHECK_RESULTS.has(result);
+    })
+    .slice(0, SELF_CHECK_TEST_CAP)
+    .map(one => ({ command: compactHandoffText(one.command, HANDOFF_ITEM_CAP), result: one.result }));
+  const notes = handoffReportList(body["notes"]);
+  return tests.length === 0 && notes.length === 0 ? undefined : { tests, notes };
+}
+
 export function parseHandoff(
   raw: string,
 ): { ok: true; handoff: ParsedHandoff } | { ok: false; problems: Problem[] } {
@@ -533,6 +562,7 @@ export function parseHandoff(
 
   const parsedChanges = parseHandoffChanges(body["changes"]);
   const parsedVerification = parseHandoffVerification(body["verification"]);
+  const selfCheck = handoffSelfCheckOf(body["selfCheck"]);
   const resolvedStatus = status as ParsedHandoff["status"];
   return {
     ok: true,
@@ -551,6 +581,7 @@ export function parseHandoff(
       assumptions: handoffReportList(body["assumptions"]),
       notDone: handoffReportList(body["notDone"]),
       risks: handoffReportList(body["risks"]),
+      ...(selfCheck === undefined ? {} : { selfCheck }),
     },
   };
 }

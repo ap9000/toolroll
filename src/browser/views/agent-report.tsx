@@ -11,6 +11,7 @@ import { threadWhen, whenTitle } from "./when.js";
 type Selected = NonNullable<BrowserResultView["selected"]>;
 type Report = NonNullable<Selected["agentReport"]>;
 type Said = NonNullable<Selected["youSaid"]>[number];
+type Check = NonNullable<Selected["selfCheck"]>;
 
 /** Decisions and assumptions shown before the rest fold; what's undone and every risk always show. */
 const REPORT_SHOWN = 3;
@@ -49,8 +50,26 @@ function SaidLine({ one }: { one: Said }) {
   </li>;
 }
 
+const RESULT_WORDS = { passed: "Passed", failed: "Failed", "not-run": "Not run" } as const;
+
+/** The builder's self-check: one line (where it was checked, how its quick check went), failed items visible, notes on demand. */
+function SelfCheck({ check }: { check: Check }) {
+  const failed = check.tests.filter(one => one.result === "failed");
+  const rest = check.tests.filter(one => one.result !== "failed");
+  return <div className="so-report-check" data-self-check={!check.ran ? "not-checked" : check.failed ? "failed" : "checked"}>
+    <ul className="so-report-lines">
+      <li className="so-report-line"><KChip word="Self-check" tone={check.failed ? "failed" : ""} dot={false} /><span className="so-report-text">{check.line}</span></li>
+      {failed.map((one, at) => <li key={at} className="so-report-line" data-self-check-test="failed"><KChip word="Failed" tone="failed" dot={false} /><span className="so-report-text"><bdi>{one.command}</bdi></span></li>)}
+    </ul>
+    {rest.length + check.notes.length > 0 && <KDisclose summary="The agent's tests and notes"><ul className="so-report-lines">
+      {rest.map((one, at) => <li key={`t${at}`} className="so-report-line" data-self-check-test={one.result}><KChip word={RESULT_WORDS[one.result]} dot={false} /><span className="so-report-text"><bdi>{one.command}</bdi></span></li>)}
+      {check.notes.map((text, at) => <ReportLine key={`n${at}`} line={{ tag: "Note", text }} />)}
+    </ul></KDisclose>}
+  </div>;
+}
+
 /** The section itself; nothing at all when there is no finished build to report on. */
-export function AgentReport({ report, said }: { report: Selected["agentReport"]; said: Selected["youSaid"] }) {
+export function AgentReport({ report, said, selfCheck }: { report: Selected["agentReport"]; said: Selected["youSaid"]; selfCheck?: Selected["selfCheck"] }) {
   if (report == null) return null;
   const quotes = said ?? [];
   const { always, more } = reportLines(report);
@@ -59,6 +78,7 @@ export function AgentReport({ report, said }: { report: Selected["agentReport"];
   const reported = always.length + more.length > 0;
   const yours = quotes.every(one => one.you);
   return <section className="k-sec so-report" aria-label="Decisions, risks and notes" data-agent-report={reported ? "reported" : "none"}>
+    {selfCheck != null && <SelfCheck check={selfCheck} />}
     {reported && <h3>The agent says</h3>}
     {reported && <ul className="so-report-lines">
       {always.map((line, at) => <ReportLine key={`a${at}`} line={line} />)}

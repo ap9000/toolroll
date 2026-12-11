@@ -28,6 +28,29 @@ export const HANDOFF_RESULT_MAX_TOKENS = 2_000;
 /** Conservative 4 chars/token character ceiling matching the 2,000-token conclusion cap. */
 export const HANDOFF_RESULT_CONCLUSION_MAX_CHARS = HANDOFF_RESULT_MAX_TOKENS * 4;
 
+export const SELF_CHECK_BASE_STATES = ["current", "merged", "conflict", "not-refreshed", "unavailable"] as const;
+export const SELF_CHECK_STATUSES = ["passed", "failed", "not-run"] as const;
+
+/**
+ * The builder's self-check before handoff (builder-self-check.ts). `base`, `main`, `baseState`, `checkStatus`,
+ * `checkCommand`, `checkExitCode`, `ran`, `repairAttempted` and `reason` are the machine's facts; `tests` and `notes`
+ * are agent-reported display text, never a check.
+ */
+const handoffSelfCheckSchema = z.strictObject({
+  base: z.string(),
+  main: z.string().nullable(),
+  baseState: z.enum(SELF_CHECK_BASE_STATES),
+  checkStatus: z.enum(SELF_CHECK_STATUSES),
+  checkCommand: z.string().nullable(),
+  checkExitCode: z.int().nullable(),
+  ran: z.boolean(),
+  repairAttempted: z.boolean(),
+  reason: z.string().nullable(),
+  tests: z.array(z.strictObject({ command: z.string(), result: z.enum(SELF_CHECK_STATUSES) })),
+  notes: z.array(z.string()),
+});
+export type HandoffSelfCheckRecord = z.infer<typeof handoffSelfCheckSchema>;
+
 const handoffChangeSchema = z.strictObject({
   path: z.string().min(1).max(300),
   summary: z.string().min(1).max(300),
@@ -73,6 +96,8 @@ export const handoffResultSchema = z.strictObject({
   artifacts: z.array(z.string().min(1).max(300)).max(32),
   head: handoffHeadSchema,
   findingReplies: z.array(handoffFindingReplySchema).max(64).optional(),
+  /** Machine-recorded self-check on current main before handoff; absent on historical results. */
+  selfCheck: handoffSelfCheckSchema.optional(),
 });
 export type HandoffResult = z.infer<typeof handoffResultSchema>;
 
@@ -106,6 +131,8 @@ export const handoffSchema = versioned(HANDOFF_VERSION, {
   risks: z.array(z.string()).optional(),
   /** Wave 2 typed HandoffResult. Absent on historical handoffs written before Wave 2. */
   result: handoffResultSchema.optional(),
+  /** Absent on handoffs written before the self-check existed (and on roads that never run one), read as not checked. */
+  selfCheck: handoffSelfCheckSchema.optional(),
   freshness: z.strictObject({
     stampedAt: z.string(),
     /** A successor proves this against the branch before trusting anything above. */

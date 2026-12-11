@@ -522,7 +522,7 @@ function TaskPanel({ item, kicker, onDone, onSettled }: { item: Item; kicker: Re
       : caveats.map(one => <p key={one} className="so-work-caveat" data-work-caveat>{one}</p>)}
     {checks && <p className={`so-work-checks${checks.problem ? " is-problem" : ""}`} data-work-checks>{checks.detail}</p>}
     {/* What the agent says about its own work, and what a person said (one-workspace S5): before the act. */}
-    {result !== null && <AgentReport report={result.agentReport} said={result.youSaid} />}
+    {result !== null && <AgentReport report={result.agentReport} said={result.youSaid} selfCheck={result.selfCheck} />}
     {act !== null && <div className="so-work-act-dock" data-work-act-dock="">{act}</div>}
     {view.plan?.lead && <section className="so-work-sec" aria-label="Plan"><h3 className="so-work-sec-h">Plan</h3><p className="so-open-x">{view.plan.lead}</p></section>}
     {view.progress?.steps && view.progress.steps.length > 0 && <ol className="so-work-steps" aria-label="Steps">{view.progress.steps.map((step, at) =>

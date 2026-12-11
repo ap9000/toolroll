@@ -15,6 +15,7 @@ import { attachFindings, getFinding, sendFinding } from "./findings.js";
 import { storeEvidence } from "./evidence.js";
 import { markTypedByPerson, openStore, typedNotesFor, verifiedAuthor, type Store } from "./store.js";
 import { handoffBytes, handoffFixture } from "../test/handoff-fixture.js";
+import { selfCheckLine } from "./self-check-words.js";
 
 const done = (extra: Record<string, unknown>) => JSON.stringify({ version: 2, status: "completed", conclusion: "Rounded at cent precision.", ...extra });
 
@@ -69,6 +70,34 @@ describe("the agent's report in the handoff it writes", () => {
     const before = readHandoffArtifact(handoffFixture(1));
     expect(before.ok && before.value.decisions).toBeUndefined();
     expect(readHandoffArtifact({ ...handoffFixture(1), risks: "not a list" }).ok).toBe(false);
+  });
+
+  const test9 = Array.from({ length: 9 }, (_, at) => ({ command: `npx vitest run src/t${at}.test.ts`, result: "passed" }));
+  test.each<[string, unknown, unknown]>([
+    ["absent", undefined, undefined],
+    ["not an object", ["a list"], undefined],
+    ["nothing valid left", { tests: [{ command: "", result: "passed" }, { command: "x", result: "great" }], notes: [42] }, undefined],
+    ["tests capped at 8, results kept", { tests: test9 }, { tests: test9.slice(0, 8), notes: [] }],
+    ["malformed tests dropped", { tests: [{ command: "npm test", result: "failed" }, { command: "npm test" }, "npm test", { command: "a\u0007b", result: "passed" }, { command: "npx tsc", result: "not-run" }] },
+      { tests: [{ command: "npm test", result: "failed" }, { command: "npx tsc", result: "not-run" }], notes: [] }],
+    ["notes capped at 5, one line, disguised dropped", { notes: ["one", "two\nlines", "reads ‮drawkcab", "three", "four", "five", "six"] }, { tests: [], notes: ["one", "two lines", "three", "four", "five"] }],
+    ["a long command is shortened", { tests: [{ command: "y".repeat(500), result: "passed" }] }, { tests: [{ command: `${"y".repeat(HANDOFF_ITEM_CAP - 1)}…`, result: "passed" }], notes: [] }],
+  ])("self-check block: %s", (_name, block, expected) => {
+    const parsed = parseHandoff(done(block === undefined ? {} : { selfCheck: block }));
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.handoff.selfCheck).toEqual(expected);
+    expect(parsed.handoff.conclusion).toBe("Rounded at cent precision.");
+  });
+
+  test.each<[string, Record<string, unknown>, string]>([
+    ["merged, quick check passed", { baseState: "merged", checkStatus: "passed", checkCommand: "npm run check:quick", checkExitCode: 0, ran: true, repairAttempted: false }, "Checked on main cccccccc (merged in) · quick check passed"],
+    ["merged, passed after retry", { baseState: "merged", checkStatus: "passed", checkCommand: "npm run check:quick", checkExitCode: 0, ran: true, repairAttempted: true, notes: ["Fixed type error."] }, "Checked on main cccccccc (merged in) · quick check passed after 1 retry · 1 note"],
+    ["current, quick check failed", { baseState: "current", checkStatus: "failed", checkCommand: "npm run check:quick", checkExitCode: 1, ran: true, repairAttempted: true, reason: "quick check still failed" }, "Checked on main cccccccc · quick check failed (exit 1) after 1 retry · quick check still failed"],
+    ["conflict", { baseState: "conflict", checkStatus: "not-run", ran: false, reason: "main conflicts with this work in a.ts" }, "Not checked: main conflicts with this work in a.ts"],
+    ["no fresh main", { baseState: "not-refreshed", main: null, checkStatus: "not-run", ran: false, reason: "no recent read" }, "Not checked: no recent read"],
+  ])("the self-check line says it plainly: %s", (_name, over, line) => {
+    expect(selfCheckLine({ base: "c".repeat(40), main: "c".repeat(40), baseState: "current", checkStatus: "not-run", checkCommand: null, checkExitCode: null, ran: true, repairAttempted: false, reason: null, tests: [], notes: [], ...over } as never)).toBe(line);
   });
 });
 

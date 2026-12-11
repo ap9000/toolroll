@@ -1,8 +1,9 @@
 /** Shared verified readers for result screens and the compact CLI review. */
 import type { Artifact } from "./store.js";
 import { readVerifiedArtifact } from "./evidence.js";
-import { estimateHandoffTokens, HANDOFF_CONCLUSION_MAX_TOKENS, HANDOFF_REPORT_CAP, hasDisguisedText, hasForbiddenControls, isSafeHandoffPath } from "./decision.js";
+import { estimateHandoffTokens, HANDOFF_CONCLUSION_MAX_TOKENS, HANDOFF_REPORT_CAP, SELF_CHECK_TEST_CAP, hasDisguisedText, hasForbiddenControls, isSafeHandoffPath } from "./decision.js";
 import { parseHandoffArtifact, readHandoffResult, type HandoffResult } from "./contracts/handoff.js";
+import { selfCheckLine } from "./self-check-words.js";
 
 const CAPTURE_EXIT = /\(exit ([0-9]{1,4})\)\s*$/;
 export const SCREENSHOT_CAPTURE = /^agent-claimed screenshot at (.+) \(validated (?:png|jpeg)\)/;
@@ -40,10 +41,21 @@ export type StructuredHandoffView = {
   /** The agent's report (one-workspace S5), read again by the same rule the parser keeps: one line each, nothing
    * disguised, at most five. An empty list is "not reported", never "none". */
   report: AgentReport;
+  /** The builder's self-check on current main; null on handoffs written before it existed. */
+  selfCheck: SelfCheckView | null;
 };
 
 /** What the agent says about its own work: agent-written display text, never a check, never a link. */
 export type AgentReport = { decisions: string[]; assumptions: string[]; notDone: string[]; risks: string[] };
+
+/** The builder's self-check (builder-self-check.ts): one machine-made line, quick-check status, and any agent notes. */
+export type SelfCheckView = {
+  line: string;
+  failed: boolean;
+  ran: boolean;
+  tests: { command: string; result: "passed" | "failed" | "not-run" }[];
+  notes: string[];
+};
 
 /**
  * Verified reader for a run's typed `HandoffResult` (Wave 2).
@@ -140,6 +152,14 @@ export function parseHandoffResult(
         ...(rep.file === undefined ? {} : { file: rep.file }),
       })),
     }),
+    ...(r.selfCheck === undefined ? {} : {
+      selfCheck: {
+        ...r.selfCheck,
+        ...(r.selfCheck.reason === null ? {} : { reason: cleanLine(r.selfCheck.reason) }),
+        tests: r.selfCheck.tests.filter(one => !hasDisguisedText(one.command)).slice(0, SELF_CHECK_TEST_CAP).map(one => ({ command: cleanLine(one.command), result: one.result })),
+        notes: r.selfCheck.notes.filter(one => one.trim() !== "" && !hasDisguisedText(one)).slice(0, HANDOFF_REPORT_CAP).map(cleanLine),
+      },
+    }),
   };
   return { ok: true, result };
 }
@@ -170,6 +190,14 @@ export function structuredHandoffView(artifacts: Artifact[], root: string, displ
       .slice(0, HANDOFF_REPORT_CAP)
       .map(one => oneLineOf(displayText(one), 240))
       .filter(one => one !== "" && !hasDisguisedText(one));
+  const check = handoff.selfCheck ?? handoff.result?.selfCheck;
+  const selfCheck: SelfCheckView | null = check === undefined ? null : {
+    line: oneLineOf(displayText(selfCheckLine(check) ?? ""), 400),
+    failed: check.checkStatus === "failed" || check.baseState === "conflict" || check.tests.some(one => one.result === "failed"),
+    ran: check.ran,
+    tests: check.tests.filter(one => !hasDisguisedText(one.command)).slice(0, SELF_CHECK_TEST_CAP).map(one => ({ command: oneLineOf(displayText(one.command), 240), result: one.result })),
+    notes: reported(check.notes),
+  };
   return {
     conclusion,
     changes: list(changesRaw),
@@ -181,6 +209,7 @@ export function structuredHandoffView(artifacts: Artifact[], root: string, displ
       notDone: reported(handoff.notDone ?? handoff.result?.notDone),
       risks: reported(handoff.risks ?? handoff.result?.risks),
     },
+    selfCheck,
   };
 }
 
