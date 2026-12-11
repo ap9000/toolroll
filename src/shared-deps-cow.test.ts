@@ -3,6 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { fenceGrants, srtTermsOf } from "./agent-fence.js";
 import {
   cloneInto,
   linkInto,
@@ -52,6 +53,32 @@ describe("shared-deps copy-on-write, integrity manifest and CoW caches", () => {
   afterEach(() => {
     try { execFileSync("chmod", ["-R", "u+w", root]); } catch { /* ignore */ }
     rmSync(root, { recursive: true, force: true });
+  });
+
+  test("the fence grants a promoted install without npm's hidden lock only while its manifest verifies", () => {
+    const worktree = makeCheckout(root, "linked");
+    fakeInstall(worktree);
+    rmSync(join(worktree, "node_modules", ".package-lock.json"));
+    const key = "a".repeat(24);
+    const linked = { repo: REPO, setupDigest: "s1" };
+    expect(promoteInstall({ root: deps, worktree, key, lock: lockDigest(worktree)!, node: "v22", now: T0, ...linked })).toBe("link");
+
+    const dir = join(deps, key);
+    const modules = join(dir, "node_modules");
+    const grants = () => fenceGrants({ databaseFile: join(root, "orders.db"), worktree, linked });
+    const granted = grants();
+    expect(granted.readable).toEqual([modules]);
+    const terms = srtTermsOf([deps], granted);
+    expect(terms.readConfig.allowWithinDeny).toEqual([dir, modules]);
+    expect(terms.writeConfig.denyWithinAllow).toContain(deps);
+
+    // The same link and setup stamp cannot authorize a pre-manifest copy, even with tree: null.
+    const note = join(dir, "ready.json");
+    const ready = JSON.parse(readFileSync(note, "utf8"));
+    delete ready.manifest;
+    writeFileSync(note, JSON.stringify(ready));
+    expect(grants().readable).toEqual([]);
+    expect(existsSync(join(dir, "retired"))).toBe(true);
   });
 
   test("manifestDigest detects tampering in .bin or top-level entries even when .package-lock.json is unchanged", () => {
