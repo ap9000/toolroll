@@ -9,7 +9,7 @@ import { modeFilingCoverage, propose, quarantinedAuthor } from "./scope.js";
 function plainPlan(store: Store, taskId: string): boolean {
   const ref = store.lookupRef(taskId);
   return ref !== null && ref.deliverable === "branch" && ref.coordinatorCid === null &&
-    store.mirrorByTask(taskId) === null;
+    store.mirrorByTask(taskId) === null && !store.isCommitteePlanTask(taskId);
 }
 
 /** Join the console's authority-free proposal to the authenticated filing

@@ -42,7 +42,7 @@ import { withoutLeadTokenEnv } from "./names.js";
 import { combineReportedModels, type ReportedAmount } from "./reported-usage.js";
 import { authenticateApprover } from "./scope.js";
 import { deriveRunEfficiency } from "./run-efficiency.js";
-import { chatTurnAccounting, runAccounting, Store } from "./store.js";
+import { chatTurnAccounting, forgetSpendCache, runAccounting, Store } from "./store.js";
 import { drainPipesAfterExit } from "./pipes-after-exit.js";
 
 // Loaded on first use, like the store: a static import prints Node's SQLite warning and can't be bundled.
@@ -280,7 +280,7 @@ function recordWorldProcesses(store: Store, attempt: number, processes: WorldPro
 type EvalOutcome = "pass" | "fail" | "error" | "unevaluated";
 /** One provider dispatch an attempt's world made: its record (`run:<id>`, `chat_turn:<id>`) or the gate slot no record
  * accounts for (`slot:<n>`), what it was billed as, and the model it reported. */
-type EvalDispatchRecord = { kind: string; worldRef: string; recorded: boolean; amount: ReportedAmount; modelReported: string | null };
+export type EvalDispatchRecord = { kind: string; worldRef: string; recorded: boolean; amount: ReportedAmount; modelReported: string | null };
 export type AttemptResult = {
   outcome: EvalOutcome; why: string | null; modelReported: string | null; dispatches: number | null;
   apiMicrousd: number | null; subscriptionMicrousd: number | null; usageUnknown: boolean;
@@ -289,7 +289,7 @@ export type AttemptResult = {
 };
 
 /** Record a finished attempt, once: its outcome, each dispatch as it was billed, and its totals. */
-function recordEvalAttempt(store: Store, attempt: number, result: AttemptResult, now: Date): void {
+export function recordEvalAttempt(store: Store, attempt: number, result: AttemptResult, now: Date): void {
   store.transact(() => {
     const row = store.handle.prepare("SELECT outcome FROM eval_attempt WHERE id = ?").get(attempt);
     if (row === undefined) throw new Error(`no eval attempt ${attempt}`);
@@ -306,10 +306,11 @@ function recordEvalAttempt(store: Store, attempt: number, result: AttemptResult,
       .run(result.outcome, result.why === null ? null : result.why.slice(0, 500), result.modelReported, result.dispatches, result.apiMicrousd, result.subscriptionMicrousd,
         result.usageUnknown ? 1 : 0, result.turns, result.tokensIn, result.cacheRead, result.cacheWrite, result.tokensOut, result.toolCalls, result.wallMs, now.toISOString(), attempt);
   });
+  forgetSpendCache(store);
 }
 
 /** End a campaign, once: complete or incomplete. */
-function finishEvalCampaign(store: Store, id: string, state: "complete" | "incomplete", why: string | null, now: Date): void {
+export function finishEvalCampaign(store: Store, id: string, state: "complete" | "incomplete", why: string | null, now: Date): void {
   store.handle.prepare("UPDATE eval_campaign SET state = ?, why = ?, finished_at = ? WHERE id = ? AND state = 'running'").run(state, why, now.toISOString(), id);
 }
 

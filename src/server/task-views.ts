@@ -59,6 +59,7 @@ import { computeGaps } from "../gaps.js";
 import { projectRoute } from "../phase-routing.js";
 import { milestonesOf,parseExecutionPlanDocument } from "../plan.js";
 import { contractChangesOf,decodePlanContractRecord,describeContractChanges } from "../planner-source.js";
+import { planCommitteeRecordOf } from "../plan-committee.js";
 import {
 projectName
 } from "../project.js";
@@ -433,6 +434,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
         planDocument: planView?.document ?? null,
         planSha: planView?.sha256 ?? null,
         planContract: ref === null || planView === null ? null : planContractViewOf(ref.id, scope),
+        planCommittee: ref === null || planView === null ? null : planCommitteeRecordOf(runtime.store, runtime.evidenceRoot, ref.id),
         deliverable: ref?.deliverable ?? "branch",
         report: ref === null ? null : readVerifiedReport(runtime.store, runtime.evidenceRoot, ref.id),
         revision,

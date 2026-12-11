@@ -33,6 +33,7 @@ import { adoptDispatchSkip, dispatchSkipShapeProblem, V217_STEPS } from "./dispa
 import { adoptProjectReviewCheck, projectReviewCheckShapeProblem, V218_STEPS } from "./review-check-schema.js";
 import { adoptGrokCredential, grokCredentialShapeProblem, V219_STEPS } from "./grok-credential-schema.js";
 import { adoptMoveToRoadmap, moveToRoadmapShapeProblem, V220_STEPS } from "./move-to-roadmap-schema.js";
+import { adoptPlanCommittee, planCommitteeShapeProblem, V221_STEPS } from "./plan-committee-schema.js";
 import { runHostPointerPath, runHostsRoot } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
 import { adoptLimitSamples, limitSampleShapeProblem, V200_STEPS } from "./limit-sample-schema.js";
@@ -125,7 +126,7 @@ import { currentLocalOwner, LOCAL_MODE_CONFINES, LOCAL_OWNER_LAPSED, localModeOn
 import { nightlyDebtHold } from "./nightly-github.js";
 import { releaseCiHoldOf, releaseCiRunningOf } from "./release-ci-hold.js";
 import { APPROVAL_BASES, approvalOf, machineActing, personProof, proofDetailOf, quarantinedAuthor, sealOriginOf, type ScopeAuthor, digestOf, canonicalProfileJson, chainFromJson, liveChainFromJson, CHAIN_DIGEST_VERSION, LIVE_CHAIN_VERSION, type ChainEntry, profileDigestOf, profileFromJson, scopeAuthorityOf, routeParityProblem, parseAcceptanceCriteria, exactAcceptance, exactStringList, exactSafeIntegerOrNull, type ExecutionProfile, type UnattendedPermissionMode, type AcceptanceCriterion } from "./scope.js";
-import { resolveScopeProfile, resolveRouteCandidates, exactPinOf, routeOfTask, agentChoicesFor, taskAgentChoicesOf } from "./agentconfig.js";
+import { resolveScopeProfile, resolveRouteCandidates, resolvePhaseAgent, exactPinOf, routeOfTask, agentChoicesFor, taskAgentChoicesOf, isAllowedFinalReviewSpec, selectIndependentFinalReviewer, missingIndependentReviewerReason } from "./agentconfig.js";
 import { bindRunToWalk, chainForFiling, chainJsonOf, chainSealProblem, fallbackStampProblem, taskBuilderFallbackProblem } from "./fallback.js";
 import {
   canonicalOverridesJson, canonicalRouteJson, isRiskLevel, isTaskSize, headroomFrom, makesNoPlan, legEffort, legOf, overridesFromJson, phaseOfRole, recommendRoute, routeDigestOf, routeFromJson, routeProblems, routeStampProblem, ROUTE_ERA, type ExactSpec, type ProviderRoom, type CandidateTier, PROVIDER_ID_LIST, type TaskSize, type TaskSizing, type PhaseRoute, type PublicationAuthority, type RouteStamp, type ReadinessLookup, type ReadinessObservation, type ReadinessState, type RouteEvidenceKind, type RouteOverride,
@@ -306,17 +307,17 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 220;
+export const SCHEMA_VERSION = 221;
 /** The ledger action recorded when a person explicitly releases a follow-up parent wait (Start now / store.unhold). */
 export const PARENT_WAIT_OVERRIDDEN_ACTION = "follow-up parent wait overridden";
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
 /** v200: an unchanged usage-window reading this soon after the last is not sampled again; samples are kept 90 days. */
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220]);
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221]);
 /** v201, v202, v204, v207, v208 and v211 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number];
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -1015,6 +1016,8 @@ export type Run = {
   /** v50: a ROOT reviewer's attempt ordinal for its source run (1..3);
    * null on correction children and every other role. */
   reviewAttempt?: number | null;
+  /** v212: review pass kind ('primary' or 'final') on reviewer runs. */
+  passKind?: "primary" | "final";
   /** 'repair' = a resumed session mending its own park payload. Never
    * 'driver'; see the DDL. 'reviewer' (v29) = an artifact-only pass.
    * 'scout' (v34) = a read-only investigation whose deliverable is a report. */
@@ -1657,7 +1660,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1718,6 +1721,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("project-review-check", adoptProjectReviewCheck, projectReviewCheckShapeProblem);
   runStep("grok-credential", adoptGrokCredential, grokCredentialShapeProblem, true);
   runStep("move-to-roadmap", adoptMoveToRoadmap, moveToRoadmapShapeProblem, true);
+  runStep("plan-committee", adoptPlanCommittee, planCommitteeShapeProblem);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -3533,6 +3537,10 @@ export class Store {
           personReadTerms = liveScope !== null && typeof basis.shownTerms === "string" && basis.cardDigest === cardTermsDigest(basis.shownTerms) && cardShowsScope(liveScope, basis.shownTerms);
           const filedByCoordinator = this.getOne("SELECT 1 AS hit FROM task_ref WHERE backend = ? AND external_id = ? AND coordinator_cid IS NOT NULL", BUILT_IN, taskId);
           if (filedByCoordinator !== undefined && !personReadTerms) return false;
+          // COMMITTEE MODE QUARANTINE (rm-88): a committee plan NEVER auto-approves under any automatic basis
+          // (`mode`, `grant`, `schedule`, `auto-check`, `auto-green`, `lead-for-owner`). Only a person's explicit yes
+          // (or chat seal where the person read the terms) may seal it.
+          if (this.isCommitteePlanTask(taskId) && !personReadTerms) return false;
           // THE MATE QUARANTINE (mate arc, ruling 2): a scope a confirmed
           // lead proposal wrote is model-authored text; mode coverage never
           // seals it. Only the password ceremony — which shows the operator
@@ -5821,6 +5829,50 @@ export class Store {
    * allowance forever, one open root is the only live attempt, and the
    * third root is the last. A live request is the caller's own check.
    */
+  /** The provider and model that executed the rounds' primary review of `sourceRunId`, falling back to `fallback`. */
+  private primaryReviewerSpecOf(
+    sourceRunId: number,
+    fallback: { provider: string; model: string | null } | null,
+  ): { provider: string; model: string | null } | null {
+    try {
+      const pass = this.getOne(
+        "SELECT reviewer_run FROM review_pass WHERE source_run = ? AND pass_kind = 'primary' AND state = 'reviewed' AND reviewer_run IS NOT NULL ORDER BY id DESC LIMIT 1",
+        sourceRunId,
+      );
+      const revRunId = pass?.["reviewer_run"] == null ? null : Number(pass["reviewer_run"]);
+      if (revRunId !== null) {
+        const revRun = this.getRun(revRunId);
+        if (revRun !== null) return { provider: revRun.provider, model: revRun.model };
+      }
+    } catch { /* pre-v212 table fallback */ }
+    try {
+      const revRow = this.getOne(
+        "SELECT provider, model FROM run WHERE parent_run = ? AND role = 'reviewer' AND pass_kind = 'primary' AND outcome = 'no-change' ORDER BY id DESC LIMIT 1",
+        sourceRunId,
+      );
+      if (revRow !== undefined) return { provider: String(revRow["provider"]), model: optStr(revRow["model"]) };
+    } catch { /* fallback */ }
+    return fallback;
+  }
+
+  /** Whether `sourceRunId` has a completed clean primary review pass (required before any `final` pass). */
+  private hasCleanPrimaryReview(sourceRunId: number): boolean {
+    try {
+      const pass = this.getOne(
+        "SELECT 1 FROM review_pass WHERE source_run = ? AND pass_kind = 'primary' AND state = 'reviewed' AND sent_back_as IS NULL LIMIT 1",
+        sourceRunId,
+      );
+      if (pass !== undefined) return true;
+      const anyPass = this.getOne("SELECT 1 FROM review_pass WHERE source_run = ? AND pass_kind = 'primary' LIMIT 1", sourceRunId);
+      if (anyPass !== undefined) return false;
+    } catch { /* pre-v212 table fallback */ }
+    try {
+      return this.getOne("SELECT 1 FROM build_review WHERE run = ? AND state = 'reviewed' AND sent_back_as IS NULL LIMIT 1", sourceRunId) !== undefined;
+    } catch {
+      return false;
+    }
+  }
+
   private rootReviewAdmissionProblem(sourceRunId: number, passKind: "primary" | "final" = "primary"): { reason: "already-reviewed" | "review-running" | "retries-exhausted"; detail: string } | null {
     const roots = this.getAll("SELECT id, outcome, reason FROM run WHERE parent_run = ? AND role = 'reviewer' AND review_attempt IS NOT NULL AND pass_kind = ? ORDER BY review_attempt", sourceRunId, passKind) as { id: number | bigint; outcome: string | null; reason: string | null }[];
     const succeeded = roots.find(one => one.outcome === "no-change");
@@ -5901,6 +5953,9 @@ export class Store {
       // A review reviews work — never another review.
       if (run.role === "reviewer") return { ok: false as const, reason: "not-reviewable" as const };
       if (run.outcome === null) return { ok: false as const, reason: "unfinished" as const };
+      if (passKind === "final" && !this.hasCleanPrimaryReview(runId)) {
+        return { ok: false as const, reason: "not-reviewable" as const, detail: "a final review pass requires a clean primary review pass first" };
+      }
       const diff = this.artifactsFor(runId).find(one => one.kind === "terminal-diff");
       if (diff === undefined) return { ok: false as const, reason: "no-diff" as const };
       // A failed capture stores the failure's words AS the artifact —
@@ -5940,6 +5995,21 @@ export class Store {
         return { ok: false as const, reason: "route-unreadable" as const, detail: sealed.detail };
       } else if (sealed !== null && sealed.reason === "unapproved" && this.getScope(owner!.externalId)?.routeEra != null) {
         return { ok: false as const, reason: "route-unapproved" as const, detail: `${sealed.detail} — the approval seals which reviewer runs` };
+      }
+      if (passKind === "final") {
+        let fallbackSpec: { provider: string; model: string | null } | null = null;
+        if (sealed !== null && sealed.ok) {
+          const leg = legOf(sealed.route, "review");
+          fallbackSpec = { provider: leg.provider, model: leg.model };
+        } else {
+          const reviewRef = owner === null ? undefined : { agentProvider: null, agentModel: null, reviewerProvider: owner.reviewerProvider ?? null, reviewerModel: owner.reviewerModel ?? null };
+          const resolved = resolvePhaseAgent(this, "review", owner?.repo ?? null, {}, reviewRef);
+          if (resolved.ok) fallbackSpec = resolved.spec;
+        }
+        const roundsSpec = this.primaryReviewerSpecOf(runId, fallbackSpec);
+        if (roundsSpec === null || selectIndependentFinalReviewer(this, owner?.repo ?? null, roundsSpec) === null) {
+          return { ok: false as const, reason: "review-leg-problem" as const, detail: missingIndependentReviewerReason(roundsSpec) };
+        }
       }
       const inserted = this.runSql(`INSERT INTO review_request (run, requested_by, basis, mode_digest, requested_at, route_digest, origin, pass_kind) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM review_request WHERE run = ? AND pass_kind = ? AND consumed_at IS NULL)`, runId, by, basis === undefined ? "human" : "mode", basis === undefined ? null : basis.digest, now.toISOString(), routeDigest, automatic ? "automatic" : "operator", passKind, runId, passKind);
       if (Number(inserted.changes) === 0) return { ok: false as const, reason: "already-requested" as const };
@@ -6127,6 +6197,10 @@ export class Store {
       // model — before any run row exists. A legacy request (no route
       // digest) admits only while the row is still a proven pre-routing
       // row. The provider must not be one this runner reports unavailable.
+      if (passKind === "final" && !this.hasCleanPrimaryReview(sourceRun)) {
+        this.consumeReviewRequest(requestId, "primary-not-clean", now);
+        return { ok: false as const, reason: "route-changed" as const, detail: "a final review pass requires a clean primary review pass first" };
+      }
       let stamp: RouteStamp;
       if (row["route_digest"] !== null && row["route_digest"] !== undefined) {
         const sealedNow = this.sealedRouteOf(String(row["taskId"]));
@@ -6136,18 +6210,49 @@ export class Store {
         }
         const leg = legOf(sealedNow.route, "review");
         if (leg.problem !== null) return { ok: false as const, reason: "route-mismatch" as const, detail: leg.problem };
-        if (spec.provider !== leg.provider || spec.model === null || spec.model !== leg.model) {
-          return {
-                   ok: false as const, reason: "route-mismatch" as const,
-                   detail: `the approved route reviews on ${leg.provider} · ${leg.model}; this pass offered ${spec.provider}${spec.model === null ? " with no model" : ` · ${spec.model}`} — nothing substitutes`,
-                 };
+        if (passKind === "final") {
+          const roundsSpec = this.primaryReviewerSpecOf(sourceRun, { provider: leg.provider, model: leg.model }) ?? { provider: leg.provider, model: leg.model };
+          if (!isAllowedFinalReviewSpec(this, repo, roundsSpec, { provider: spec.provider, model: spec.model })) {
+            return {
+              ok: false as const,
+              reason: "route-mismatch" as const,
+              detail: `the independent final review pass cannot run ${spec.provider}${spec.model === null ? " with no model" : ` · ${spec.model}`} — it must use a configured review-eligible model different from ${roundsSpec.provider}${roundsSpec.model ? ` · ${roundsSpec.model}` : ""}`,
+            };
+          }
+          stamp = {
+            routeDigest: String(row["route_digest"]),
+            phase: "review",
+            provider: spec.provider,
+            model: spec.model,
+            chosen: "recommended",
+          };
+        } else {
+          if (spec.provider !== leg.provider || spec.model === null || spec.model !== leg.model) {
+            return {
+                     ok: false as const, reason: "route-mismatch" as const,
+                     detail: `the approved route reviews on ${leg.provider} · ${leg.model}; this pass offered ${spec.provider}${spec.model === null ? " with no model" : ` · ${spec.model}`} — nothing substitutes`,
+                   };
+          }
+          stamp = { routeDigest: String(row["route_digest"]), phase: "review", provider: leg.provider, model: leg.model, chosen: leg.chosen };
         }
-        stamp = { routeDigest: String(row["route_digest"]), phase: "review", provider: leg.provider, model: leg.model, chosen: leg.chosen };
       } else {
         const scope = this.getScope(String(row["taskId"]));
         if (scope !== null && scope.routeEra != null) {
           this.consumeReviewRequest(requestId, "route-changed", now);
           return { ok: false as const, reason: "route-changed" as const, detail: "the task has been re-filed under an agent route since this review was asked for — ask again" };
+        }
+        if (passKind === "final") {
+          const owner = this.refForId(Number(row["taskRef"]));
+          const reviewRef = owner === null ? undefined : { agentProvider: null, agentModel: null, reviewerProvider: owner.reviewerProvider ?? null, reviewerModel: owner.reviewerModel ?? null };
+          const resolved = resolvePhaseAgent(this, "review", repo, {}, reviewRef);
+          const roundsSpec = this.primaryReviewerSpecOf(sourceRun, resolved.ok ? resolved.spec : null);
+          if (roundsSpec === null || !isAllowedFinalReviewSpec(this, repo, roundsSpec, { provider: spec.provider, model: spec.model })) {
+            return {
+              ok: false as const,
+              reason: "route-mismatch" as const,
+              detail: missingIndependentReviewerReason(roundsSpec),
+            };
+          }
         }
         stamp = { routeDigest: scope?.approvedProfile == null ? "legacy" : `profile:${profileDigestOf(scope.approvedProfile)}`, phase: "review", provider: spec.provider, model: spec.model, chosen: "legacy" };
       }
@@ -7409,6 +7514,48 @@ export class Store {
    * generation, so a restarted plan's revisions never collide with the history they follow. */
   nextPlanRevisionNumber(taskRef: number): number { const row = this.getOne("SELECT coalesce(max(revision), 0) AS n FROM plan_revision WHERE task_ref = ?", taskRef); return Number(row?.["n"] ?? 0) + 1; }
 
+  /** Read a task's opt-in planning mode (`single` default, or `committee` with optional explicit paid-model approval). */
+  taskPlanModeOf(taskRef: number): { mode: "single" | "committee"; paidApproved: boolean; approvedBy: string | null } {
+    try {
+      const row = this.getOne("SELECT mode, paid_approved, approved_by FROM task_plan_mode WHERE task_ref = ?", taskRef);
+      if (row === undefined) return { mode: "single", paidApproved: false, approvedBy: null };
+      return {
+        mode: row["mode"] === "committee" ? "committee" : "single",
+        paidApproved: Number(row["paid_approved"]) === 1,
+        approvedBy: optStr(row["approved_by"]),
+      };
+    } catch {
+      return { mode: "single", paidApproved: false, approvedBy: null };
+    }
+  }
+
+  /** Whether `taskId` opted into committee planning mode (v221, rm-88). */
+  isCommitteePlanTask(taskId: string): boolean {
+    const ref = this.lookupRef(taskId);
+    return ref !== null && this.taskPlanModeOf(ref.id).mode === "committee";
+  }
+
+  /** Record a task's planning mode (`single` | `committee`) and optional explicit person paid-model approval. */
+  setTaskPlanMode(
+    taskRef: number,
+    mode: "single" | "committee",
+    now: Date,
+    options: { paidApproved?: boolean; approvedBy?: string | null } = {},
+  ): void {
+    const paid = options.paidApproved === true ? 1 : 0;
+    const by = paid === 1 ? (options.approvedBy ?? null) : null;
+    this.runSql(
+      `INSERT INTO task_plan_mode (task_ref, mode, paid_approved, approved_by, updated_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(task_ref) DO UPDATE SET mode = excluded.mode, paid_approved = excluded.paid_approved, approved_by = excluded.approved_by, updated_at = excluded.updated_at`,
+      taskRef,
+      mode,
+      paid,
+      by,
+      now.toISOString(),
+    );
+    this.bumpWake();
+  }
+
   /** Move the planning state; null clears it. Caller owns the transaction story. */
   setPlanState(taskRef: number, state: "requested" | "drafted" | null): void { this.runSql("UPDATE task_ref SET plan = ? WHERE id = ?", state, taskRef); }
 
@@ -7861,7 +8008,7 @@ export class Store {
    *   legacy — only a row proven to predate routing or a task with no
    *     scope; never a routed row.
    */
-  private routeAdmissionProblem(run: { taskRef: number; role: Run["role"] | "scout"; provider: string; model: string | null; parentRun?: number; runner?: string; }, stamp: unknown, now: Date,): string | null {
+  private routeAdmissionProblem(run: { taskRef: number; role: Run["role"] | "scout"; provider: string; model: string | null; parentRun?: number; runner?: string; passKind?: "primary" | "final" }, stamp: unknown, now: Date,): string | null {
     const shape = routeStampProblem(stamp);
     if (shape !== null) return shape;
     const leg = stamp as RouteStamp;
@@ -7878,6 +8025,27 @@ export class Store {
     const sameLeg = (route: PhaseRoute): string | null => {
       const expected = legOf(route, phase);
       if (leg.routeDigest !== routeDigestOf(route)) return `the stamp's route ${leg.routeDigest} is not the governing route ${routeDigestOf(route)}`;
+      if (run.role === "reviewer" && run.passKind === "final") {
+        const roundsSpec = run.parentRun === undefined
+          ? { provider: expected.provider, model: expected.model }
+          : (this.primaryReviewerSpecOf(run.parentRun, { provider: expected.provider, model: expected.model }) ?? { provider: expected.provider, model: expected.model });
+        if (!isAllowedFinalReviewSpec(this, ref.repo, roundsSpec, { provider: leg.provider, model: leg.model })) {
+          return `the independent final review pass cannot run ${leg.provider} · ${leg.model ?? "(none)"}`;
+        }
+        return null;
+      }
+      if (run.role === "planner" && this.isCommitteePlanTask(taskId)) {
+        const cand = resolveRouteCandidates(this, ref.repo);
+        if (!cand.ok) return cand.problem;
+        const allowed = [
+          cand.candidates.plan.routine,
+          ...(cand.candidates.plan.strong === null ? [] : [cand.candidates.plan.strong]),
+          ...(cand.candidates.plan.alternates?.routine ?? []),
+          ...(cand.candidates.plan.alternates?.strong ?? []),
+        ];
+        if (allowed.some(one => one.provider === leg.provider && one.model === leg.model)) return null;
+        return `committee planning cannot run unconfigured planner ${leg.provider} · ${leg.model ?? "(none)"}`;
+      }
       if (expected.provider !== leg.provider || expected.model !== leg.model || expected.chosen !== leg.chosen) {
         return `the governing route's ${phase} leg is ${expected.provider} · ${expected.model} [${expected.chosen}], not ${leg.provider} · ${leg.model ?? "(none)"} [${leg.chosen}]`;
       }
@@ -7924,6 +8092,16 @@ export class Store {
       const expectedModel = phase === "repair" ? (governing.repairModel === "inherit" ? governing.model : governing.repairModel) : governing.model;
       if (governing.provider !== leg.provider || expectedModel !== leg.model) {
         return `the sealed profile's ${phase} agent is ${governing.provider} · ${expectedModel}, not ${leg.provider} · ${leg.model ?? "(none)"}`;
+      }
+    }
+    if (run.role === "reviewer" && run.passKind === "final") {
+      const reviewRef = { agentProvider: null, agentModel: null, reviewerProvider: ref.reviewerProvider ?? null, reviewerModel: ref.reviewerModel ?? null };
+      const resolved = resolvePhaseAgent(this, "review", ref.repo, {}, reviewRef);
+      const roundsSpec = run.parentRun === undefined
+        ? (resolved.ok ? resolved.spec : null)
+        : this.primaryReviewerSpecOf(run.parentRun, resolved.ok ? resolved.spec : null);
+      if (roundsSpec === null || !isAllowedFinalReviewSpec(this, ref.repo, roundsSpec, { provider: leg.provider, model: leg.model })) {
+        return `the independent final review pass cannot run ${leg.provider} · ${leg.model ?? "(none)"}`;
       }
     }
     return null;
@@ -8908,6 +9086,9 @@ export class Store {
         const open = this.getOne("SELECT basis, origin, pass_kind, mode_digest FROM review_request WHERE id = ? AND run = ? AND consumed_at IS NULL", request, parent.id) as Record<string, unknown> | undefined;
         if (open === undefined) refuse(`review request #${request} is not run #${parent.id}'s open request — nothing reviews without one`);
         passKind = open["pass_kind"] === "final" ? "final" : "primary";
+        if (passKind === "final" && !this.hasCleanPrimaryReview(parent.id)) {
+          refuse("a final review pass requires a clean primary review pass first");
+        }
         // THE BOUNDED ALLOWANCE (v50): a root opens only while its source
         // has no successful review, no root still open, and fewer than
         // REVIEW_ROOT_ATTEMPTS roots — and it takes the next ordinal, in
@@ -8970,7 +9151,7 @@ export class Store {
     const stampModel = (run.route as { model?: unknown }).model;
     provider = provider ?? stampProvider;
     model = model ?? (typeof stampModel === "string" ? stampModel : null);
-    const problem = this.routeAdmissionProblem({ taskRef: run.taskRef, role, provider: provider ?? "claude", model, runner: run.runner }, run.route, run.now);
+    const problem = this.routeAdmissionProblem({ taskRef: run.taskRef, role, provider: provider ?? "claude", model, runner: run.runner, passKind, ...(run.parentRun === undefined ? {} : { parentRun: run.parentRun }) }, run.route, run.now);
     if (problem !== null) refuse(problem);
     // RESULTS ROUTING (route v3): a task approved under an earned rule that then switched itself off on its sealed
     // trigger is held — its first build never starts on that model (no strike: nothing ran). A rule a person turned
@@ -9127,7 +9308,7 @@ export class Store {
     const stamped = this.runRoute(runId);
     if (stamped === null) return { ok: false, problem: `run #${runId} carries no route provenance — nothing spends unstamped` };
     const { stampedAt: _stampedAt, ...leg } = stamped;
-    const problem = this.routeAdmissionProblem({ taskRef: run.taskRef, role: run.role, provider: run.provider, model: run.model, runner: run.runner }, leg, now);
+    const problem = this.routeAdmissionProblem({ taskRef: run.taskRef, role: run.role, provider: run.provider, model: run.model, runner: run.runner, ...(run.parentRun === null ? {} : { parentRun: run.parentRun }), ...(run.passKind === undefined ? {} : { passKind: run.passKind }) }, leg, now);
     return problem === null ? { ok: true } : { ok: false, problem };
   }
 
@@ -14968,6 +15149,7 @@ function readRun(row: Record<string, unknown>): Run {
   return {
            id: Number(row["id"]), taskRef: Number(row["task_ref"]), leaseId: String(row["lease_id"]), runner: String(row["runner"]),
            planningGeneration: num(row["planning_generation"], 0), watchIncarnation: optStr(row["watch_incarnation"]), reviewAttempt: wholeNumber(row["review_attempt"]),
+           ...(row["pass_kind"] === "final" || row["pass_kind"] === "primary" ? { passKind: row["pass_kind"] } : {}),
            role: String(row["role"] ?? "builder") as Run["role"], provider: String(row["provider"] ?? "claude"), parentRun: optNum(row["parent_run"]),
            sessionId: optStr(row["session_id"]), baseRevision: optStr(row["base_revision"]), scopeDigest: optStr(row["scope_digest"]),
            profileDigest: optStr(row["profile_digest"]), qualityMode: row["quality_mode"] === "strict" ? "strict" : "default", branch: optStr(row["branch"]),

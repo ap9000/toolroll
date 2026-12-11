@@ -69,7 +69,7 @@ function PlanConsentTerms({
   const summaryWarnings = before.summaryWarnings.filter(one => !hiddenWarnings.has(one));
   const hasBefore = before.amendment !== null || summaryWarnings.length > 0 || before.revisionNotes.length > 0
     || before.revisionChanges.length > 0 || before.warnings.length > 0 || before.riskyRows.length > 0
-    || before.contractNote !== null;
+    || before.contractNote !== null || before.committee != null;
   if (sheet.coordinator === null && sheet.release === null && !hasBefore && mayDo.decisions.length === 0) return null;
 
   return <div className="so-decide-terms" data-decide-terms="">
@@ -103,6 +103,14 @@ function PlanConsentTerms({
         {before.riskyRows.length > 0 && <dl className="approval-rows" data-terms-risky="">
           {before.riskyRows.map((row, index) => <PlanTermRow key={index} row={row} />)}
         </dl>}
+        {before.committee != null && <div className="approval-amendment" data-plan-committee="">
+          <p><strong>{before.committee.disagreements.length > 0 ? "Committee disagreement" : "Committee plan"}</strong> — {before.committee.agreementSummary}</p>
+          {before.committee.disagreements.length > 0 && <ul>
+            {before.committee.disagreements.map((one, index) => <li key={index}>
+              <strong>{one.topic}:</strong> Drafter A proposed {one.drafterA} · Drafter B proposed {one.drafterB} · Resolution: {one.resolution}
+            </li>)}
+          </ul>}
+        </div>}
         {before.contractNote !== null && <p className="meta">{before.contractNote.text}{before.contractNote.run !== null && <> · <a href={`/r/${before.contractNote.run}`}>Planner&apos;s record</a></>}</p>}
       </div>
     </section>}

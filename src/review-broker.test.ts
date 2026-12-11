@@ -673,7 +673,7 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
     });
     expect(reports2[0]).toMatchObject({ outcome: "reviewed" });
     // Round 2 ran as incremental referencing prior_reviewed_head = head1!
-    const pass2 = store.handle.prepare("SELECT pass_mode, prior_reviewed_head, invariants_json FROM review_pass WHERE source_run = ?").get(run2) as {
+    const pass2 = store.handle.prepare("SELECT pass_mode, prior_reviewed_head, invariants_json FROM review_pass WHERE source_run = ? AND pass_kind = 'primary'").get(run2) as {
       pass_mode: string;
       prior_reviewed_head: string | null;
       invariants_json: string | null;
@@ -776,7 +776,7 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
       },
     });
     expect(reports3[0]).toMatchObject({ outcome: "reviewed" });
-    const pass3 = store.handle.prepare("SELECT pass_mode, comparison_gap FROM review_pass WHERE source_run = ?").get(run3) as {
+    const pass3 = store.handle.prepare("SELECT pass_mode, comparison_gap FROM review_pass WHERE source_run = ? AND pass_kind = 'primary'").get(run3) as {
       pass_mode: string;
       comparison_gap: string | null;
     };

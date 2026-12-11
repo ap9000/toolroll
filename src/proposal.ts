@@ -56,6 +56,7 @@ export type ProposalRefusal = {
     | "outside-ceiling"
     | "bad-provenance"
     | "bad-acceptance"
+    | "bad-plan-mode"
     | "acceptance-required"
     | "backlog-full"
     | "duplicate";
@@ -110,6 +111,10 @@ export type TaskProposalInput = {
   /** Per-task CLI agent choices (`--builder` / `--reviewer`), validated before filing. */
   builderAgent?: { provider: string; model: string } | null;
   reviewerAgent?: { provider: string; model: string } | null;
+  /** Opt-in planning mode (`single` default, or `committee` for hard plans: 2 independent drafters + 3rd synthesizer). */
+  planMode?: "single" | "committee";
+  /** Explicit person approval to allow paid API models during committee planning. */
+  paidCommitteeApprovedBy?: string | null;
 };
 
 /** A bug fix: a repair word (fix, bug, regression, crash, broken) in the title or the goal, or a symptom in the title
@@ -187,6 +192,13 @@ export function fileTaskProposal(
   }
   const badText = validateTaskText(input);
   if (badText !== null) return badText;
+  const committee = input.planMode === "committee";
+  if (committee && input.planning === "skip") {
+    return refuse("bad-plan-mode", "committee planning requires planning first — remove --just-code / planning: skip");
+  }
+  if (committee && input.deliverable === "report") {
+    return refuse("bad-plan-mode", "committee planning applies to code builds, not research reports");
+  }
   // Sized at once from the description; filing never waits for a model.
   const sizing = input.sizing ?? filingSizing(store, input);
   const outOfScope = input.outOfScope ?? null;
@@ -230,11 +242,23 @@ export function fileTaskProposal(
     );
   }
   let planning = false;
-  const placed = { ...input, ...(repo.repo === undefined ? {} : { repo: repo.repo }) };
+  const placed = {
+    ...input,
+    ...(repo.repo === undefined ? {} : { repo: repo.repo }),
+    ...(committee ? { planning: "required" as const } : {}),
+  };
   const fastPlanDefault = repo.repo !== undefined && ownerMode(store, now) === "fast" && hasExplicitPlanner(store, repo.repo);
-  if (shouldPlanTask(placed, sizing, { fastPlanDefault })) {
+  if (committee || shouldPlanTask(placed, sizing, { fastPlanDefault })) {
     const ref = store.lookupRef(made.id);
-    if (ref !== null) planning = store.requestPlan(ref.id, now).ok;
+    if (ref !== null) {
+      if (committee) {
+        store.setTaskPlanMode(ref.id, "committee", now, {
+          paidApproved: Boolean(input.paidCommitteeApprovedBy),
+          approvedBy: input.paidCommitteeApprovedBy ?? null,
+        });
+      }
+      planning = store.requestPlan(ref.id, now).ok;
+    }
   }
   // The classifier (when this process has one) answers within five seconds
   // and re-files the still-unapproved scope with its size. Never for work

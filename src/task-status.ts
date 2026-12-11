@@ -140,10 +140,10 @@ export type CompletionBlocker = { key: "check-failed" | "check-missing" | "crite
 export type ReviewStandingInput = {
   reviewState: "none" | "pending" | "reviewed" | "not-reviewed";
   primary: { state: "pending" | "reviewed" | "not-reviewed" } | null;
-  final: { state: "pending" | "reviewed" | "not-reviewed" } | null;
+  final: { state: "pending" | "reviewed" | "not-reviewed"; reason?: string | null } | null;
   sentBackAs: string | null;
   unresolvedBlockers: readonly unknown[];
-  finalPassBlocker: "pending" | "not-reviewed" | null;
+  finalPassBlocker: "pending" | "not-reviewed" | "blocked" | null;
   primaryRetriesExhausted?: boolean;
   finalRetriesExhausted?: boolean;
   mismatchReason: string | null;
@@ -230,6 +230,14 @@ export function reviewStandingBlockers(
     blockers.push({
       key: "review-final",
       message: "The required final review pass is still running. Wait for it to finish before accepting.",
+    });
+  } else if (standing.finalPassBlocker === "blocked") {
+    const detail = standing.final?.reason?.trim();
+    blockers.push({
+      key: "review-final",
+      message: detail && detail.length > 0
+        ? detail
+        : "Final review blocked: no independent second review model is configured. Configure a different review model with `toolroll config set review --tier strong --provider <provider> --model <model>` or in Settings → Models, then retry the final review.",
     });
   } else if (standing.finalPassBlocker === "not-reviewed") {
     blockers.push({
@@ -673,7 +681,7 @@ export function requirementsOf(matrix: readonly RequirementRow[] | null | undefi
 export function completionBlockersOf(f: {
   report: boolean; checks: Pick<ChecksFact, "status" | "exitCode" | "level" | "release" | "running" | "batch" | "cause"> | null; checkRequired: boolean;
   matrix: readonly RequirementRow[] | null | undefined; verdict: string | null | undefined; accepted: boolean; high: number;
-  finalPassBlocker?: "pending" | "not-reviewed" | null;
+  finalPassBlocker?: "pending" | "not-reviewed" | "blocked" | null;
   standing?: ReviewStandingInput | null;
 }): CompletionBlocker[] {
   const blockers: CompletionBlocker[] = [];
@@ -701,6 +709,7 @@ export function completionBlockersOf(f: {
   } else {
     if (f.high > 0) blockers.push({ key: "high", message: `The automatic review found ${f.high === 1 ? "a high-severity problem" : `${f.high} high-severity problems`}. Send it back before accepting it.` });
     if (f.finalPassBlocker === "pending") blockers.push({ key: "review-final", message: "The required final review pass is still running. Wait for it to finish before accepting." });
+    else if (f.finalPassBlocker === "blocked") blockers.push({ key: "review-final", message: "Final review blocked: no independent second review model is configured. Configure a different review model with `toolroll config set review --tier strong --provider <provider> --model <model>` or in Settings → Models, then retry the final review." });
     else if (f.finalPassBlocker === "not-reviewed") blockers.push({ key: "review-final", message: "The required final review pass did not finish. Retry the final review before accepting." });
   }
   return blockers;

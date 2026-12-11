@@ -3358,6 +3358,37 @@ export function LeadPageView({ data, said, problem }: { data: LeadViewData; said
 
       {!data.subagentMode ? <StandingDirectionsSection /> : null}
 
+      {!data.subagentMode ? (
+        <KSettingsSection
+          id="lead-evals"
+          title="Head-to-head evals"
+          lead={data.compareEval == null
+            ? undefined
+            : `${data.compareEval.mode === "real" ? "Real" : "Scripted"} · ${data.compareEval.taskCount} tasks · k=${data.compareEval.k}`}
+        >
+          {data.compareEval == null ? (
+            <KNote>No head-to-head runs saved yet. Run toolroll evals compare to compare Lead against Claude, Codex and Neon.</KNote>
+          ) : (
+            <>
+              {data.compareEval.arms.map(arm => (
+                <KSettingsRecord
+                  key={arm.arm}
+                  title={arm.label}
+                  sub={`${arm.checksSummary} · ${arm.findingsSummary} · ${arm.medianTime} · ${arm.costSummary}`}
+                />
+              ))}
+              {data.compareEval.tasks.length > 0 ? (
+                <KDisclose summary="Task breakdown">
+                  {data.compareEval.tasks.map(row => (
+                    <KSettingsRecord key={row.taskId} title={row.taskId} sub={row.outcomes} />
+                  ))}
+                </KDisclose>
+              ) : null}
+            </>
+          )}
+        </KSettingsSection>
+      ) : null}
+
       <KDisclose summary="Advanced">
       <KSettingsSection
         id="lead-config"
