@@ -185,8 +185,11 @@ describe("shared-deps copy-on-write, integrity manifest and CoW caches", () => {
     expect(promoteInstall({ root: deps, repo: REPO, worktree: first, key, lock: lockDigest(first)!, node: "v22 darwin arm64", setupDigest: "s1", now: T0 })).toBe("link");
     const shared = readyCopy(deps, key)!;
 
-    const modeA = linkInto(checkoutA, shared, { mode: "cow" });
-    const modeB = linkInto(checkoutB, shared, { mode: "cow" });
+    // Where the filesystem can't reflink (Linux ext4 runners) nothing is linked by default; prove isolation via the full copy.
+    const first0 = linkInto(checkoutA, shared, { mode: "cow" });
+    const fallback = first0 === null ? { allowFullCopyFallback: true } : {};
+    const modeA = first0 ?? linkInto(checkoutA, shared, { mode: "cow", ...fallback });
+    const modeB = linkInto(checkoutB, shared, { mode: "cow", ...fallback });
     expect(modeA).toBe("clone");
     expect(modeB).toBe("clone");
 
