@@ -151,14 +151,19 @@ public actor ToolrollClient {
     }
 
     func send<T: Decodable>(_ request: URLRequest, as type: T.Type) async throws -> T {
+        let base = try Self.normalizedOrigin(transport.origin)
+        let delegate = SameOriginRedirectSessionDelegate(expectedOrigin: base, requireLoopback: transport.isLocalSession)
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await session.data(for: request, delegate: delegate)
         } catch {
             throw ToolrollClientError.unreachable(error.localizedDescription)
         }
         guard let http = response as? HTTPURLResponse else {
             throw ToolrollClientError.unreachable("No HTTP response")
+        }
+        guard LocalConsoleConnector.matchesOrigin(http.url, expected: base) else {
+            throw ToolrollClientError.refused("Refused response from unexpected host.")
         }
         if http.statusCode == 401 {
             throw ToolrollClientError.unauthenticated
@@ -206,10 +211,15 @@ public actor ToolrollClient {
         guard case .localSession(let s) = transport else {
             throw ToolrollClientError.refused("Set a password from Toolroll on this Mac.")
         }
+        let base = try LocalConsoleConnector.validatedLoopbackOrigin(s.origin)
         let body = Self.formEncoded([("csrf", s.csrf), ("password", password), ("again", password)])
         let req = try makeRequest(path: "/password/set", method: "POST", body: Data(body.utf8),
                                   contentType: "application/x-www-form-urlencoded", accept: "text/html", includeMutationKey: true)
-        do { _ = try await session.data(for: req) } catch { throw ToolrollClientError.unreachable(error.localizedDescription) }
+        let (_, response): (Data, URLResponse)
+        do { (_, response) = try await session.data(for: req, delegate: NoRedirectSessionDelegate.shared) } catch { throw ToolrollClientError.unreachable(error.localizedDescription) }
+        if let http = response as? HTTPURLResponse, !LocalConsoleConnector.matchesOrigin(http.url, expected: base) {
+            throw ToolrollClientError.refused("Refused response from unexpected host.")
+        }
     }
 
     private struct LocalLoginPayload: Decodable {
@@ -226,9 +236,16 @@ public actor ToolrollClient {
         let passwordSet: Bool?
     }
 
-    public func signInWithPassword(account: String, password: String) async throws -> LocalSessionCredentials {
+    public func signInWithPassword(account: String, password: String, expectedOrigin: String? = nil) async throws -> LocalSessionCredentials {
         guard case .localSession(let current) = transport else {
             throw ToolrollClientError.refused("Sign in with your password on a local workspace.")
+        }
+        let base = try LocalConsoleConnector.validatedLoopbackOrigin(current.origin)
+        if let expectedOrigin {
+            let expected = try LocalConsoleConnector.validatedLoopbackOrigin(expectedOrigin)
+            guard LocalConsoleConnector.matchesOrigin(base, expected: expected) else {
+                throw ToolrollClientError.refused("Workspace host changed. Sign in again.")
+            }
         }
         let body = Self.formEncoded([("name", account), ("token", password)])
         var req = try makeRequest(
@@ -238,16 +255,25 @@ public actor ToolrollClient {
             contentType: "application/x-www-form-urlencoded",
             accept: "application/json"
         )
+        req.httpShouldHandleCookies = false
         req.setValue("terminal", forHTTPHeaderField: "X-Toolroll-Client")
         req.setValue(nil, forHTTPHeaderField: "Cookie")
+        req.setValue(nil, forHTTPHeaderField: "x-toolroll-key")
+        req.setValue(nil, forHTTPHeaderField: "x-csrf-token")
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await session.data(for: req)
+            (data, response) = try await session.data(for: req, delegate: NoRedirectSessionDelegate.shared)
         } catch {
             throw ToolrollClientError.unreachable(error.localizedDescription)
         }
         guard let http = response as? HTTPURLResponse else {
             throw ToolrollClientError.unreachable("No HTTP response from Toolroll.")
+        }
+        if (300...399).contains(http.statusCode) {
+            throw ToolrollClientError.refused("Refused unexpected redirect during sign-in.")
+        }
+        guard LocalConsoleConnector.matchesOrigin(http.url, expected: base) else {
+            throw ToolrollClientError.refused("Refused response from unexpected host during sign-in.")
         }
         if http.statusCode != 200 {
             struct ErrorPayload: Decodable { let error: String }
@@ -348,14 +374,19 @@ public actor ToolrollClient {
             includeMutationKey: true
         )
 
+        let base = try Self.normalizedOrigin(transport.origin)
+        let delegate = SameOriginRedirectSessionDelegate(expectedOrigin: base, requireLoopback: transport.isLocalSession)
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await session.data(for: req)
+            (data, response) = try await session.data(for: req, delegate: delegate)
         } catch {
             throw ToolrollClientError.unreachable(error.localizedDescription)
         }
         guard let http = response as? HTTPURLResponse else {
             throw ToolrollClientError.unreachable("No HTTP response")
+        }
+        guard LocalConsoleConnector.matchesOrigin(http.url, expected: base) else {
+            throw ToolrollClientError.refused("Refused response from unexpected host.")
         }
         if http.statusCode == 401 {
             throw ToolrollClientError.unauthenticated
@@ -873,7 +904,16 @@ public actor ToolrollClient {
             accept: "application/json",
             includeMutationKey: true
         )
-        let (data, response) = try await session.data(for: req)
+        let base = try LocalConsoleConnector.validatedLoopbackOrigin(s.origin)
+        let (data, response) = try await session.data(for: req, delegate: NoRedirectSessionDelegate.shared)
+        if let http = response as? HTTPURLResponse {
+            if (300...399).contains(http.statusCode) {
+                throw ToolrollClientError.refused("Refused unexpected redirect while starting agent \(kind).")
+            }
+            guard LocalConsoleConnector.matchesOrigin(http.url, expected: base) else {
+                throw ToolrollClientError.refused("Refused response from unexpected host.")
+            }
+        }
         let reply = try? JSONDecoder().decode(TermStartReply.self, from: data)
         if let id = reply?.id, !id.isEmpty {
             return id
@@ -2255,7 +2295,16 @@ public actor ToolrollClient {
             accept: "application/json",
             includeMutationKey: true
         )
-        let (data, response) = try await session.data(for: req)
+        let base = try Self.normalizedOrigin(transport.origin)
+        let (data, response) = try await session.data(for: req, delegate: NoRedirectSessionDelegate.shared)
+        if let http = response as? HTTPURLResponse {
+            if (300...399).contains(http.statusCode) {
+                throw ToolrollClientError.refused("Refused unexpected redirect while starting \(program) terminal.")
+            }
+            guard LocalConsoleConnector.matchesOrigin(http.url, expected: base) else {
+                throw ToolrollClientError.refused("Refused response from unexpected host.")
+            }
+        }
         struct LocalTermReply: Codable {
             let ok: Bool?
             let id: String?

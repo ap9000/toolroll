@@ -47,6 +47,50 @@ public struct LocalConsoleDescriptor: Sendable, Equatable {
     }
 }
 
+public final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    public static let shared = NoRedirectSessionDelegate()
+
+    public func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+public final class SameOriginRedirectSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let expectedOrigin: URL
+    private let requireLoopback: Bool
+
+    public init(expectedOrigin: URL, requireLoopback: Bool) {
+        self.expectedOrigin = expectedOrigin
+        self.requireLoopback = requireLoopback
+    }
+
+    public func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let nextURL = request.url,
+              LocalConsoleConnector.matchesOrigin(nextURL, expected: expectedOrigin)
+        else {
+            completionHandler(nil)
+            return
+        }
+        if requireLoopback && !LocalConsoleConnector.isLoopbackHost(nextURL.host) {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+}
+
 public enum LocalConsoleConnector {
     private struct InstanceRow {
         let secret: String
@@ -70,10 +114,57 @@ public enum LocalConsoleConnector {
         let passwordSet: Bool?
     }
 
+    public static func isLoopbackHost(_ host: String?) -> Bool {
+        guard let normalized = host?.lowercased() else { return false }
+        return normalized == "127.0.0.1" || normalized == "localhost" || normalized == "::1"
+    }
+
+    public static func validatedLoopbackOrigin(_ raw: String) throws -> URL {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
+        guard !stripped.isEmpty,
+              let comps = URLComponents(string: stripped),
+              let scheme = comps.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              comps.user == nil,
+              comps.password == nil,
+              isLoopbackHost(comps.host),
+              comps.path.isEmpty,
+              comps.query == nil,
+              comps.fragment == nil,
+              let url = comps.url
+        else {
+            throw ToolrollClientError.invalidOrigin(raw)
+        }
+        return url
+    }
+
+    public static func matchesOrigin(_ url: URL?, expected: URL) -> Bool {
+        guard let url,
+              let scheme = url.scheme?.lowercased(),
+              let expectedScheme = expected.scheme?.lowercased(),
+              scheme == expectedScheme,
+              let host = url.host?.lowercased(),
+              let expectedHost = expected.host?.lowercased(),
+              host == expectedHost
+        else { return false }
+        return effectivePort(url) == effectivePort(expected)
+    }
+
+    private static func effectivePort(_ url: URL) -> Int {
+        if let port = url.port { return port }
+        return url.scheme?.lowercased() == "https" ? 443 : 80
+    }
+
+    private static func isSafeSocketFilename(_ name: String) -> Bool {
+        !name.isEmpty && !name.contains("/") && !name.contains("\\") && name != "." && name != ".."
+    }
+
     public static func discoverAndConnect(session: URLSession = .shared) async -> LocalSessionCredentials? {
         for dbPath in candidateDatabasePaths() {
             guard FileManager.default.fileExists(atPath: dbPath),
-                  let row = readConsoleInstance(databasePath: dbPath)
+                  let row = readConsoleInstance(databasePath: dbPath),
+                  isSafeSocketFilename(row.socket)
             else { continue }
 
             let dir = (dbPath as NSString).deletingLastPathComponent
@@ -102,7 +193,8 @@ public enum LocalConsoleConnector {
     public static func discoverPasswordProtectedConsole() -> LocalConsoleDescriptor? {
         for dbPath in candidateDatabasePaths() {
             guard FileManager.default.fileExists(atPath: dbPath),
-                  let row = readConsoleInstance(databasePath: dbPath)
+                  let row = readConsoleInstance(databasePath: dbPath),
+                  isSafeSocketFilename(row.socket)
             else { continue }
 
             let dir = (dbPath as NSString).deletingLastPathComponent
@@ -129,23 +221,30 @@ public enum LocalConsoleConnector {
         databasePath: String,
         session: URLSession = .shared
     ) async throws -> LocalSessionCredentials {
-        guard let url = URL(string: "\(origin)/login"),
-              let host = url.host?.lowercased(),
-              host == "127.0.0.1" || host == "localhost" || host == "::1"
-        else {
+        let base = try validatedLoopbackOrigin(origin)
+        var comps = URLComponents(url: base, resolvingAgainstBaseURL: false)
+        comps?.path = "/login"
+        guard let url = comps?.url, matchesOrigin(url, expected: base) else {
             throw ToolrollClientError.invalidOrigin(origin)
         }
         let encoded = formEncode([("name", account), ("token", password)])
         var req = URLRequest(url: url, timeoutInterval: 15)
         req.httpMethod = "POST"
+        req.httpShouldHandleCookies = false
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("terminal", forHTTPHeaderField: "X-Toolroll-Client")
         req.httpBody = Data(encoded.utf8)
 
-        let (data, resp) = try await session.data(for: req)
+        let (data, resp) = try await session.data(for: req, delegate: NoRedirectSessionDelegate.shared)
         guard let http = resp as? HTTPURLResponse else {
             throw ToolrollClientError.unreachable("Non-HTTP response")
+        }
+        if (300...399).contains(http.statusCode) {
+            throw ToolrollClientError.refused("Refused unexpected redirect during local sign-in.")
+        }
+        guard matchesOrigin(http.url, expected: base) else {
+            throw ToolrollClientError.refused("Refused response from unexpected host during local sign-in.")
         }
         if http.statusCode != 200 {
             if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -156,7 +255,7 @@ public enum LocalConsoleConnector {
         }
         let redeemed = try JSONDecoder().decode(RedeemPayload.self, from: data)
         return LocalSessionCredentials(
-            origin: origin,
+            origin: base.absoluteString,
             account: redeemed.account,
             cookieHeader: "\(redeemed.cookie.name)=\(redeemed.cookie.value)",
             csrf: redeemed.csrf,
@@ -382,23 +481,31 @@ public enum LocalConsoleConnector {
         databasePath: String,
         session: URLSession
     ) async throws -> LocalSessionCredentials {
-        guard let url = URL(string: "\(origin)/login/once") else {
+        let base = try validatedLoopbackOrigin(origin)
+        var comps = URLComponents(url: base, resolvingAgainstBaseURL: false)
+        comps?.path = "/login/once"
+        guard let url = comps?.url, matchesOrigin(url, expected: base) else {
             throw ToolrollClientError.invalidOrigin(origin)
         }
         var req = URLRequest(url: url, timeoutInterval: 10)
         req.httpMethod = "POST"
+        req.httpShouldHandleCookies = false
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("terminal", forHTTPHeaderField: "x-toolroll-client")
         req.httpBody = try JSONSerialization.data(withJSONObject: ["code": code])
 
-        let (data, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
+        let (data, resp) = try await session.data(for: req, delegate: NoRedirectSessionDelegate.shared)
+        guard let http = resp as? HTTPURLResponse,
+              !(300...399).contains(http.statusCode),
+              matchesOrigin(http.url, expected: base),
+              http.statusCode == 200
+        else {
             throw ToolrollClientError.unauthenticated
         }
         let redeemed = try JSONDecoder().decode(RedeemPayload.self, from: data)
         return LocalSessionCredentials(
-            origin: origin,
+            origin: base.absoluteString,
             account: redeemed.account,
             cookieHeader: "\(redeemed.cookie.name)=\(redeemed.cookie.value)",
             csrf: redeemed.csrf,

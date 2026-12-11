@@ -3176,7 +3176,15 @@ public final class WorkbenchStore {
             signInProblem = "Enter your password."
             return false
         }
-        if client == nil, let pending = pendingLocalConsole {
+        if let pending = pendingLocalConsole {
+            guard pending.origin == activeProfile.origin,
+                  pending.account == activeProfile.account
+            else {
+                pendingLocalConsole = nil
+                signInProblem = Self.reconnectedWords
+                return false
+            }
+            let expectedGen = terminalStore.sessionGeneration
             signInBusy = true
             defer { signInBusy = false }
             do {
@@ -3186,6 +3194,14 @@ public final class WorkbenchStore {
                     password: password,
                     databasePath: pending.databasePath
                 )
+                guard pendingLocalConsole == pending,
+                      terminalStore.sessionGeneration == expectedGen,
+                      activeProfile.origin == pending.origin,
+                      activeProfile.account == pending.account
+                else {
+                    signInProblem = Self.reconnectedWords
+                    return false
+                }
                 pendingLocalConsole = nil
                 isSignInSheetOpen = false
                 await adoptConnectedLocalSession(creds, silent: false)
@@ -3198,14 +3214,34 @@ public final class WorkbenchStore {
                 return false
             }
         }
-        guard let client, isLocalSession else {
+        guard let boundClient = client, isLocalSession else {
             signInProblem = "Toolroll isn't connected locally. Run `toolroll up`, then try again."
+            return false
+        }
+        let expectedOrigin = activeProfile.origin
+        let expectedAccount = activeProfile.account
+        let expectedGen = terminalStore.sessionGeneration
+        let transportOrigin = await boundClient.transport.origin
+        let transportAccount = await boundClient.transport.account
+        guard transportOrigin == expectedOrigin, transportAccount == expectedAccount else {
+            signInProblem = Self.reconnectedWords
             return false
         }
         signInBusy = true
         defer { signInBusy = false }
         do {
-            let upgraded = try await client.signInWithPassword(account: activeProfile.account, password: password)
+            let upgraded = try await boundClient.signInWithPassword(
+                account: expectedAccount,
+                password: password,
+                expectedOrigin: expectedOrigin
+            )
+            guard terminalStore.isCurrent(generation: expectedGen, client: boundClient),
+                  activeProfile.origin == expectedOrigin,
+                  activeProfile.account == expectedAccount
+            else {
+                signInProblem = Self.reconnectedWords
+                return false
+            }
             adoptRenewedSession(upgraded)
             passwordSet = upgraded.passwordSet ?? true
             var touchMsg = ""
@@ -3293,8 +3329,13 @@ public final class WorkbenchStore {
         self.activeProfile = localProf
         localReconnectTask?.cancel()
         localReconnectTask = nil
+        sseTask?.cancel()
+        sseTask = nil
+        sseConnected = false
         isAutoConnectingLocal = false
         self.pendingLocalConsole = nil
+        self.isSignInSheetOpen = false
+        self.signInProblem = nil
         self.isLocalSession = true
         self.localDatabasePath = creds.databasePath
         self.missingRuntimeInstallCommand = nil
@@ -3356,22 +3397,7 @@ public final class WorkbenchStore {
             return true
         }
         if let descriptor = LocalConsoleConnector.discoverPasswordProtectedConsole() {
-            pendingLocalConsole = descriptor
-            let localProf = ConnectionProfile(
-                name: "local",
-                origin: descriptor.origin,
-                account: descriptor.account,
-                token: "",
-                label: "Local Toolroll (\(descriptor.origin.replacingOccurrences(of: "http://", with: "")))",
-                isDemo: false
-            )
-            let loaded = profileStore.load()
-            profiles = [localProf] + loaded.profiles.filter { $0.name != "local" }
-            activeProfile = localProf
-            isLocalSession = true
-            localDatabasePath = descriptor.databasePath
-            passwordSet = true
-            isSignInSheetOpen = true
+            resetWorkspaceForPendingLocalSignIn(descriptor)
             return true
         }
         if !silent {
@@ -3380,11 +3406,68 @@ public final class WorkbenchStore {
         return false
     }
 
+    private func resetWorkspaceForPendingLocalSignIn(_ descriptor: LocalConsoleDescriptor) {
+        sseTask?.cancel()
+        sseTask = nil
+        sseConnected = false
+        localReconnectTask?.cancel()
+        localReconnectTask = nil
+        agentRequestPollTask?.cancel()
+        agentRequestPollTask = nil
+        leadBusyPollTask?.cancel()
+        leadBusyPollTask = nil
+        directChatPollTask?.cancel()
+        directChatPollTask = nil
+        isAutoConnectingLocal = false
+        client = nil
+        localSessionCookie = nil
+        resetTerminalWorkspaceState(for: nil)
+        selectedTaskId = nil
+        selectedChatThreadId = nil
+        approvalCard = nil
+        approvalPasswordPrompt = nil
+        workRowsResponse = WorkRowsResponse()
+        archivedRows = []
+        presence = PresenceSnapshot()
+        leadChat = LeadChatResponse()
+        stepCards = nil
+        taskResult = nil
+        taskOverview = nil
+        notice = nil
+        pendingLocalConsole = descriptor
+        let localProf = ConnectionProfile(
+            name: "local",
+            origin: descriptor.origin,
+            account: descriptor.account,
+            token: "",
+            label: "Local Toolroll (\(descriptor.origin.replacingOccurrences(of: "http://", with: "")))",
+            isDemo: false
+        )
+        let loaded = profileStore.load()
+        profiles = [localProf] + loaded.profiles.filter { $0.name != "local" }
+        activeProfile = localProf
+        isLocalSession = true
+        localDatabasePath = descriptor.databasePath
+        passwordSet = true
+        signInProblem = nil
+        syncRoadmapAndDecideClient()
+        isSignInSheetOpen = true
+    }
+
     public func switchProfile(name: String) async {
         if name == "local" {
             _ = await connectToLocalConsoleIfAvailable(silent: false)
             return
         }
+        sseTask?.cancel()
+        sseTask = nil
+        sseConnected = false
+        localReconnectTask?.cancel()
+        localReconnectTask = nil
+        pendingLocalConsole = nil
+        localSessionCookie = nil
+        isSignInSheetOpen = false
+        signInProblem = nil
         let loaded = profileStore.load()
         if let target = loaded.profiles.first(where: { $0.name == name }) {
             try? profileStore.setActive(name: name)
@@ -3412,6 +3495,15 @@ public final class WorkbenchStore {
     public func savePairedProfile(_ profile: ConnectionProfile) async {
         do {
             try profileStore.save(profile: profile, makeActive: true)
+            sseTask?.cancel()
+            sseTask = nil
+            sseConnected = false
+            localReconnectTask?.cancel()
+            localReconnectTask = nil
+            pendingLocalConsole = nil
+            localSessionCookie = nil
+            isSignInSheetOpen = false
+            signInProblem = nil
             let loaded = profileStore.load()
             profiles = loaded.profiles
             activeProfile = profile

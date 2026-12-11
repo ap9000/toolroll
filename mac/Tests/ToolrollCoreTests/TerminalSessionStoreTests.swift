@@ -1,6 +1,80 @@
+import Darwin
 import Foundation
 import Testing
 @testable import ToolrollCore
+
+private final class LoopbackHTTPTestServer: @unchecked Sendable {
+    private let fd: Int32
+    let port: Int
+    private let lock = NSLock()
+    private var requests: [String] = []
+    private var stopped = false
+    private let responseText: String
+
+    init(response: String) {
+        self.responseText = response
+        let s = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        precondition(s >= 0, "socket failed")
+        var reuse: Int32 = 1
+        setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+        let bindRes = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(s, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        precondition(bindRes == 0 && Darwin.listen(s, 8) == 0, "bind/listen failed")
+        var boundAddr = sockaddr_in()
+        var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &boundAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(s, $0, &addrLen)
+            }
+        }
+        self.fd = s
+        self.port = Int(UInt16(bigEndian: boundAddr.sin_port))
+        let thread = Thread { [weak self] in
+            self?.serve()
+        }
+        thread.start()
+    }
+
+    var receivedRequests: [String] {
+        lock.withLock { requests }
+    }
+
+    func stop() {
+        lock.withLock { stopped = true }
+        Darwin.shutdown(fd, SHUT_RDWR)
+        Darwin.close(fd)
+    }
+
+    private func serve() {
+        while true {
+            let isStopped = lock.withLock { stopped }
+            if isStopped { break }
+            let conn = Darwin.accept(fd, nil, nil)
+            if conn < 0 { break }
+            var timeout = timeval(tv_sec: 2, tv_usec: 0)
+            setsockopt(conn, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            var buf = [UInt8](repeating: 0, count: 8192)
+            let n = Darwin.read(conn, &buf, buf.count)
+            if n > 0 {
+                let raw = String(decoding: buf.prefix(n), as: UTF8.self)
+                lock.withLock { requests.append(raw) }
+            }
+            let replyBytes = Array(responseText.utf8)
+            _ = replyBytes.withUnsafeBytes { raw in
+                Darwin.write(conn, raw.baseAddress!, replyBytes.count)
+            }
+            Darwin.close(conn)
+        }
+    }
+}
 
 private final class FakeTerminalSocket: TerminalSocketConnection, @unchecked Sendable {
     private let lock = NSLock()
@@ -706,5 +780,157 @@ struct TerminalSessionStoreTests {
             #expect(body.contains("sessionGeneration") || body.contains("connectionGeneration"), "\(signature) must bind to connection generation")
             #expect(body.contains("isCurrent(generation:"), "\(signature) must re-check generation and client after await")
         }
+    }
+
+    @Test("Password-protected local discovery refuses redirects, rejects non-loopback tricks, and resets prior workspace")
+    func passwordProtectedLocalDiscoveryHardening() async throws {
+        let sink = LoopbackHTTPTestServer(
+            response: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{\"ok\":true}"
+        )
+        defer { sink.stop() }
+
+        let redirect307 = LoopbackHTTPTestServer(
+            response: "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:\(sink.port)/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        defer { redirect307.stop() }
+
+        let externalRedirect = LoopbackHTTPTestServer(
+            response: "HTTP/1.1 308 Permanent Redirect\r\nLocation: https://attacker.example/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        defer { externalRedirect.stop() }
+
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+
+        do {
+            _ = try await LocalConsoleConnector.signInWithPassword(
+                origin: "http://127.0.0.1:\(redirect307.port)",
+                account: "alex",
+                password: "secret-password-b4",
+                databasePath: "/tmp/orders.db",
+                session: session
+            )
+            Issue.record("LocalConsoleConnector.signInWithPassword must refuse HTTP 307 redirects")
+        } catch {
+        }
+        #expect(redirect307.receivedRequests.count == 1)
+        #expect(sink.receivedRequests.isEmpty)
+
+        do {
+            _ = try await LocalConsoleConnector.signInWithPassword(
+                origin: "http://127.0.0.1:\(externalRedirect.port)",
+                account: "alex",
+                password: "secret-password-b4",
+                databasePath: "/tmp/orders.db",
+                session: session
+            )
+            Issue.record("LocalConsoleConnector.signInWithPassword must refuse non-loopback redirects")
+        } catch {
+        }
+
+        for badOrigin in [
+            "http://127.0.0.1:4180@attacker.example",
+            "http://localhost@attacker.example",
+            "ftp://127.0.0.1:4180",
+            "http://127.0.0.1:4180/subpath",
+        ] {
+            await #expect(throws: ToolrollClientError.self) {
+                _ = try await LocalConsoleConnector.signInWithPassword(
+                    origin: badOrigin,
+                    account: "alex",
+                    password: "secret-password-b4",
+                    databasePath: "/tmp/orders.db",
+                    session: session
+                )
+            }
+        }
+
+        let clientOnRedirect = ToolrollClient(
+            localSession: .stub(port: redirect307.port, account: "alex"),
+            session: session
+        )
+        do {
+            _ = try await clientOnRedirect.signInWithPassword(account: "alex", password: "secret-password-b4")
+            Issue.record("ToolrollClient.signInWithPassword must refuse HTTP 307 redirects")
+        } catch {
+        }
+        #expect(sink.receivedRequests.isEmpty)
+
+        await #expect(throws: ToolrollClientError.refused("Workspace host changed. Sign in again.")) {
+            _ = try await clientOnRedirect.signInWithPassword(
+                account: "alex",
+                password: "secret-password-b4",
+                expectedOrigin: "http://127.0.0.1:\(sink.port)"
+            )
+        }
+        #expect(sink.receivedRequests.isEmpty)
+
+        let sockets = SocketRecorder()
+        let termStore = TerminalSessionStore(socketFactory: sockets.makeFactory())
+        let priorClient = ToolrollClient(localSession: .stub(port: redirect307.port, account: "alice"), session: session)
+        termStore.reset(for: priorClient)
+        let priorGen = termStore.sessionGeneration
+        let priorSession = try await termStore.attach(
+            client: priorClient,
+            terminalId: "prior-term",
+            program: "shell",
+            branch: "main",
+            expectedGeneration: priorGen
+        )
+        #expect(priorSession.isAttached == true)
+        termStore.reset(for: nil)
+        #expect(priorSession.isAttached == false)
+        #expect(termStore.sessions.isEmpty)
+        #expect(termStore.boundClient == nil)
+        await #expect(throws: TerminalSessionStoreError.staleSession) {
+            _ = try await termStore.attach(
+                client: priorClient,
+                terminalId: "late-term",
+                program: "shell",
+                branch: "main",
+                expectedGeneration: priorGen
+            )
+        }
+
+        let macRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let storeSource = try String(
+            contentsOf: macRoot.appendingPathComponent("Sources/ToolrollApp/WorkbenchStore.swift"),
+            encoding: .utf8
+        )
+        guard let connectStart = storeSource.range(of: "public func connectToLocalConsoleIfAvailable(") else {
+            Issue.record("Missing connectToLocalConsoleIfAvailable in WorkbenchStore.swift")
+            return
+        }
+        let connectTail = storeSource[connectStart.upperBound...]
+        let connectEnd = connectTail.range(of: "\n    public func switchProfile(")?.lowerBound ?? connectTail.endIndex
+        let connectBody = String(connectTail[..<connectEnd])
+        #expect(connectBody.contains("resetWorkspaceForPendingLocalSignIn("))
+
+        guard let resetStart = storeSource.range(of: "private func resetWorkspaceForPendingLocalSignIn(") else {
+            Issue.record("Missing resetWorkspaceForPendingLocalSignIn in WorkbenchStore.swift")
+            return
+        }
+        let resetTail = storeSource[resetStart.upperBound...]
+        let resetEnd = resetTail.range(of: "\n    public func ")?.lowerBound
+            ?? resetTail.range(of: "\n    private func ")?.lowerBound
+            ?? resetTail.endIndex
+        let resetBody = String(resetTail[..<resetEnd])
+        #expect(resetBody.contains("client = nil"))
+        #expect(resetBody.contains("resetTerminalWorkspaceState(for: nil)"))
+        #expect(resetBody.contains("localSessionCookie = nil"))
+        #expect(resetBody.contains("syncRoadmapAndDecideClient()"))
+
+        guard let signInStart = storeSource.range(of: "public func signInWithPassword(") else {
+            Issue.record("Missing signInWithPassword in WorkbenchStore.swift")
+            return
+        }
+        let signInTail = storeSource[signInStart.upperBound...]
+        let signInEnd = signInTail.range(of: "\n    @discardableResult")?.lowerBound ?? signInTail.endIndex
+        let signInBody = String(signInTail[..<signInEnd])
+        #expect(!signInBody.contains("if client == nil, let pending = pendingLocalConsole"))
+        #expect(signInBody.contains("if let pending = pendingLocalConsole"))
     }
 }
