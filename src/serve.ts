@@ -2520,7 +2520,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     codingActorAllowed, codingProjectAllowed, store, sendScreen, chromeFor, visible, managedRepos, unscopedMode, admissionList, routeViewOf,
     workAccess, evidenceRoot, firstRunStepsNow, restricted, revisionDocOf, familyOf, failureOf, dockedConversation, planViewOf, mintApprovalNonce,
     planContractViewOf, familiesInView, runIsTaskResult, explainAttempt, taskChatFocus, familyTasksInView, clock, taskRooms, identify, liveCeiling,
-    taskScreen, runVisible, runIsLive, options, reviewFactsFor, resultDetailOf, taskRepoOf, ceiling, taskViewData, consoleProjects, blockedProjectVisible, flowRooms,
+    taskScreen, runVisible, runIsLive, options, reviewFactsFor, resultDetailOf, taskRepoOf, ceiling, taskViewData, consoleProjects, deferredProjectVisible, blockedProjectVisible, flowRooms,
     providerHome, toolHome, leadPrincipal, chatScopeOf, liveTurns, personalQueue, leadConversationRows, demoLeadHere, teamBrowserReply, team,
     teamChatProvider, pullRequestTargetOf, chatEnablement, startLeadConversation, projectFamilyPeek, needsYouBadge, liveRefreshSeconds,
     sharedIndexPage, chatKeyFor, chatCatalog, chatCatalogKnown, checkLocalAgents, localAgentsSettled, agentSignInCommand, connectionCheck,

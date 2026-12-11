@@ -3,7 +3,7 @@
  * a drawer (a bottom sheet on a phone) with the server's add forms; a clone review a preview minted sits above the
  * list. Opening a project stays the server's POST (the session's project changes there). */
 import { useEffect, useRef, useState } from "react";
-import type { BrowserProjectCloneReview, BrowserProjectRow, BrowserProjectsView } from "../../browser-workspace.js";
+import type { BrowserCheckingProject, BrowserProjectCloneReview, BrowserProjectRow, BrowserProjectsView } from "../../browser-workspace.js";
 import { PostForm, ReauthProof } from "../ui/index.js";
 import { KActs, KButton, KChip, KCount, KDock, KEmpty, KFacts, KField, KGroup, KInfoLine, KInput, KLinkButton, KNeedsPanel, KNote, KNotice, KOverlay, KPageHeader, KRow, KSelect, KSlots, KStatus } from "../ui/kit/index.js";
 import { threadWhen } from "./when.js";
@@ -47,6 +47,12 @@ function Row({ row, returnTo, choosing }: { row: BrowserProjectRow; returnTo: st
     action={choosing || !row.open
       ? <OpenForm path={row.path} destination={returnTo} label={choosing ? "Choose" : "Open"} />
       : <KLinkButton sm href="/tasks/new" label="New task" />} />;
+}
+
+function CheckingRow({ row }: { row: BrowserCheckingProject }) {
+  const path = middlePath(row.shortPath, 36);
+  return <KRow chip={<KChip word="checking…" dot={false} />} title={row.name}
+    desc={<span className="k-mono" title={row.path}>{path.head}{path.tail}</span>} />;
 }
 
 function CloneReview({ review }: { review: BrowserProjectCloneReview }) {
@@ -113,7 +119,8 @@ export function ProjectsView({ view }: { view: BrowserProjectsView; csrf: string
   const [adding, setAdding] = useState(false);
   const header = useRef<HTMLSpanElement>(null);
   const blocked = view.blocked ?? [];
-  const empty = view.recent.length === 0 && view.available.length === 0 && blocked.length === 0;
+  const checking = view.checking ?? [];
+  const empty = view.recent.length === 0 && view.available.length === 0 && blocked.length === 0 && checking.length === 0;
   // A clone review waiting is the screen's one primary; Add project steps back to outline (and, on a phone, to the
   // header's trailing button, since the dock is the review's).
   const primary = view.add.review === null;
@@ -160,6 +167,10 @@ export function ProjectsView({ view }: { view: BrowserProjectsView; csrf: string
     {view.available.length > 0 && <section aria-label="Available" data-project-list="">
       <KGroup label="Available" count={<KCount n={view.available.length} />} />
       {view.available.map(row => <Row key={row.path} row={row} returnTo={view.returnTo} choosing={view.choosing} />)}
+    </section>}
+    {checking.length > 0 && <section aria-label="Checking" data-project-list="">
+      <KGroup label="Checking" count={<KCount n={checking.length} />} />
+      {checking.map(row => <CheckingRow key={row.path} row={row} />)}
     </section>}
     {empty && <KEmpty title="No projects yet." text="A project is a git repository your agents work in. Add one from GitHub or from a folder on this computer."
       action={<KButton sm label="Add project" lead="plus" aria-haspopup="dialog" onClick={open} />} />}

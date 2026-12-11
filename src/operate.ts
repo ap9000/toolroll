@@ -9083,9 +9083,6 @@ async function upCommand(
   // saved list for backwards compatibility. Starting elsewhere is valid as
   // soon as a projects folder or saved repository exists.
   const repos: string[] = [];
-  const knownPermissionBlocked = new Set<string>(
-    (() => { try { return listDeferredProjectBlocks(store).map(one => one.path); } catch { return []; } })(),
-  );
   const proveSavedAtStart = (input: string, deadlineMs: number = UP_STARTUP_REPO_PROBE_MS): Promise<SavedRepoProbe> =>
     context.gitRunner === undefined ? lookSavedRepo(input, { deadlineMs }) : upProveSavedDetailed(gitRun, input);
   const proveRepo = async (input: string): Promise<string | null> => {
@@ -9094,38 +9091,14 @@ async function upCommand(
     const probed = await proveSavedAtStart(input, 10_000);
     return probed.kind === "ok" ? probed.root : null;
   };
-  // A saved project that doesn't answer now (a drive not connected, a folder macOS is holding) is looked at again
-  // while this start runs, and connects once it answers (upDeferredRetry).
+  // Saved projects are not probed before binding and serving the console: unavailable or TCC-blocked folders must
+  // never delay first HTTP response. Each saved line starts in deferredRepos (shown as "checking…" until probed) and
+  // is probed concurrently by the worker as soon as surfaces are up.
   const deferredRepos: string[] = [];
   const deferredGenerations: Record<string, number> = {};
+  const startupProbeRepos: string[] = [];
   // The saved line(s) each project was proved from, so its removal is judged by its own line alone.
   const repoLines: Record<string, string[]> = {};
-  // Probe saved repositories concurrently under a tight per-repo startup budget so N TCC-protected or unmounted
-  // folders never stack N × 10 s serially before port binding, console startup, and worker adoption.
-  const startupProbes = await probeSavedReposBounded(
-    loadedRegistry.repos,
-    input => proveSavedAtStart(input, knownPermissionBlocked.has(input) ? UP_STARTUP_BLOCKED_PROBE_MS : UP_STARTUP_REPO_PROBE_MS),
-    UP_STARTUP_PROBE_CONCURRENCY,
-  );
-  for (let i = 0; i < loadedRegistry.repos.length; i++) {
-    const input = loadedRegistry.repos[i]!;
-    const probed = startupProbes[i]!;
-    if (probed.kind !== "ok") {
-      if (probed.kind === "permission") {
-        const noticed = recordDeferredProjectBlocked(store, { path: input, detail: probed.detail, now: clock() });
-        progress(noticed.message);
-      } else {
-        progress(`saved project unavailable — skipped ${input}; it connects when it's back`);
-      }
-      deferredRepos.push(input);
-      // An unreadable removal record leaves no count that could match later: the authority can't be used.
-      deferredGenerations[input] = removalsAtStart === null ? -1 : removalsAtStart[input] ?? 0;
-    } else {
-      clearDeferredProjectBlocked(store, input);
-      if (!repos.includes(probed.root)) repos.push(probed.root);
-      (repoLines[probed.root] ??= []).push(input);
-    }
-  }
   const explicitRepos = context.repoList ?? [];
   // Repositories this start was told to serve stay served while it runs: removing one from the saved list takes
   // effect at the next start, never under the process that was pinned to it.
@@ -9141,6 +9114,17 @@ async function upCommand(
     const cwdRepo = await proveRepo(process.cwd());
     if (cwdRepo !== null && !repos.includes(cwdRepo)) repos.push(cwdRepo);
     if (cwdRepo !== null) pinnedRepos.add(cwdRepo);
+  }
+  for (const input of loadedRegistry.repos) {
+    if (repos.includes(input)) {
+      clearDeferredProjectBlocked(store, input);
+      (repoLines[input] ??= []).push(input);
+    } else {
+      deferredRepos.push(input);
+      startupProbeRepos.push(input);
+      // An unreadable removal record leaves no count that could match later: the authority can't be used.
+      deferredGenerations[input] = removalsAtStart === null ? -1 : removalsAtStart[input] ?? 0;
+    }
   }
   // Saved projects that are only away for now still start the service: it serves an empty, restrictive set until they
   // answer (never the unscoped mode), and connects each as it comes back.
@@ -9484,7 +9468,9 @@ async function upCommand(
             runner: runnerName, token: runnerToken, repos: generation === 1 ? [...repos] : [...currentRepos], pinnedRepos: [...pinnedRepos], projectRoots, registryPath, pool,
             // What this start still holds for its saved projects that were away: a restarted worker never gets back an
             // authority an earlier one gave up (connected, or removed from the saved list).
-            deferredRepos: [...deferredRepos], deferredGenerations: { ...deferredGenerations }, repoLines,
+            deferredRepos: [...deferredRepos], deferredGenerations: { ...deferredGenerations },
+            ...(generation === 1 && startupProbeRepos.length > 0 ? { startupProbeRepos: [...startupProbeRepos] } : {}),
+            repoLines,
             forMs: forGiven === undefined ? null : Number(forGiven), publicUrl: publicUrlFlag ?? null, stopGraceMs, verbose: flags.has("verbose"),
             terminal: context.upSeams?.terminal ?? process.stdout.isTTY === true,
             // A restart waits out a crashed predecessor's lease (at most a minute), then recovers it: as a fresh `up` after a crash.
@@ -9575,7 +9561,7 @@ async function upCommand(
             ok: true,
             command: "up",
             url,
-            repos,
+            repos: [...currentRepos],
             runner: runnerName,
             approver: approverPlan2.approver,
             approvers: approverPlan2.approvers,
@@ -15330,6 +15316,9 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     const initialPermissionBlocked = (() => {
       try { return listDeferredProjectBlocks(store).map(one => one.path); } catch { return []; }
     })();
+    const initialPermissionBlockedSet = new Set(initialPermissionBlocked);
+    const proveSavedAtWorkerStart = (input: string, deadlineMs: number): Promise<SavedRepoProbe> =>
+      context.gitRunner === undefined ? lookSavedRepo(input, { deadlineMs }) : upProveSavedDetailed(gitRun, input);
     const releaseDeferredBinding = (repo: string): void => {
       if (stopping || activeRepos.has(repo)) return;
       deferredAdoptionRepos.delete(repo);
@@ -15367,6 +15356,37 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     );
     const deferredGenerations = config.deferredGenerations ?? {};
     const reportDeferred = (): void => port.send({ type: "deferred", repos: deferred.list() });
+    const startupProbeList = (config.startupProbeRepos ?? []).filter(one => deferred.has(one));
+    const inFlightStartupProbes = new Set<string>(startupProbeList);
+    // Probe saved repositories concurrently AFTER the console is already bound and serving, so unavailable or
+    // TCC-protected folders never block first HTTP response. Each repo fills in as soon as its probe finishes.
+    const startupProbeTask: Promise<void> = startupProbeList.length === 0
+      ? Promise.resolve()
+      : probeSavedReposBounded(
+          startupProbeList,
+          async input => {
+            try {
+              if (stopping || !deferred.has(input)) return;
+              const deadlineMs = initialPermissionBlockedSet.has(input) ? UP_STARTUP_BLOCKED_PROBE_MS : UP_STARTUP_REPO_PROBE_MS;
+              const probed = await proveSavedAtWorkerStart(input, deadlineMs);
+              if (stopping || !deferred.has(input)) return;
+              if (probed.kind === "ok") {
+                await connectProvedDeferred(input, { line: probed.line, root: probed.root }, true);
+              } else if (probed.kind === "permission") {
+                deferred.markPermissionBlocked(input);
+                try {
+                  const noticed = briefly(store, () => recordDeferredProjectBlocked(store, { path: input, detail: probed.detail, now: clock() }));
+                  progress(noticed.message);
+                } catch { /* advisory when database is busy */ }
+              } else {
+                progress(`saved project unavailable — skipped ${input}; it connects when it's back`);
+              }
+            } finally {
+              inFlightStartupProbes.delete(input);
+            }
+          },
+          UP_STARTUP_PROBE_CONCURRENCY,
+        ).then(() => undefined, () => undefined);
     // The saved-projects pass, named in the worker's event-loop monitor (loop-lag.ts) like every other pass.
     const registryLag = joinLoopLag("registry", line => progress(`watch: ${line}`));
     registrySupervisor = (async (): Promise<void> => {
@@ -15401,6 +15421,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
           if (stopping) break;
           // Skipped at start because it didn't answer: connected on the start's own authority once it does.
           if (deferred.has(candidate)) {
+            if (inFlightStartupProbes.has(candidate)) continue;
             try { if (briefly(store, () => consumeDeferredProjectRetry(store, candidate))) deferred.retryNow(candidate); } catch { /* busy: try next beat */ }
             if (deferred.isDue(candidate)) await registryLag.during("deferred", () => connectDeferred(candidate));
             continue;
@@ -15456,6 +15477,11 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     async function connectDeferred(candidate: string): Promise<void> {
       const proved = await deferred.retry(candidate);
       if (proved === null || stopping) return;
+      await connectProvedDeferred(candidate, proved, false);
+    }
+
+    async function connectProvedDeferred(candidate: string, proved: { line: string; root: string }, isStartup: boolean): Promise<void> {
+      if (stopping) return;
       // Only the very folder that was saved: the saved line must still resolve to itself, and git's checkout must be that
       // folder. A parent checkout, or the saved path now leading somewhere else, is another project needing admission.
       if (proved.line !== candidate || proved.root !== candidate) {
@@ -15503,7 +15529,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       if (launching === null) return;
       try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
       reportDeferred();
-      progress(`saved project is back — connecting ${root}`);
+      if (!isStartup) progress(`saved project is back — connecting ${root}`);
       await launching;
     }
 
@@ -15550,10 +15576,25 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       ? startLiveBackups(store, context.databaseFile, () => [...new Set([...activeRepos, ...store.knownRepos(), pool])])
       : null;
 
+    // Let fast local saved-repo probes settle briefly after the console is already serving so healthy installs list
+    // their projects in the startup envelope, without ever waiting on slow or unavailable folders.
+    if (startupProbeList.length > 0 && !stopping && fatal === null) {
+      let settleTimer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        startupProbeTask,
+        stopped,
+        new Promise<void>(resolveSettle => {
+          settleTimer = setTimeout(resolveSettle, UP_STARTUP_PROBE_SETTLE_MS);
+          settleTimer.unref?.();
+        }),
+      ]);
+      if (settleTimer !== undefined) clearTimeout(settleTimer);
+    }
+
     // For startups with zero non-draining watch loops, write the empty-adoption health marker only after worker
     // initialization completes AND an authenticated runner heartbeat actually succeeds (never on a thrown error or auth refusal).
     // If the marker write itself fails transiently, keep retrying on subsequent heartbeats with bounded backoff.
-    if (needsEmptyAdoptionMarker && fatal === null && !stopping && context.databaseFile !== ":memory:") {
+    if (needsEmptyAdoptionMarker && loopResults.size === 0 && fatal === null && !stopping && context.databaseFile !== ":memory:") {
       const stateDir = dirname(context.databaseFile);
       const marker = { version: PACKAGE_VERSION, runner: runnerName, carried: { adopted: 0, closedOut: 0, retired: 0 } };
       const adoptionRetry = new AdoptionMarkerRetry();
@@ -15563,7 +15604,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         shouldStop: () => stopping,
       });
       if (beatRes.ok) {
-        if (!stopping && fatal === null && !adoptionRetry.tryRecord(stateDir, marker, clock())) {
+        if (!stopping && fatal === null && loopResults.size === 0 && !adoptionRetry.tryRecord(stateDir, marker, clock())) {
           needRetry = true;
         }
       } else if (beatRes.kind === "auth") {
@@ -15575,10 +15616,10 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       } else if (!stopping) {
         needRetry = true;
       }
-      if (needRetry && !stopping && fatal === null) {
+      if (needRetry && !stopping && fatal === null && loopResults.size === 0) {
         let retryingBeat = false;
         zeroLoopMarkerTimer = setInterval(() => {
-          if (stopping || fatal !== null) {
+          if (stopping || fatal !== null || loopResults.size > 0) {
             if (zeroLoopMarkerTimer !== undefined) { clearInterval(zeroLoopMarkerTimer); zeroLoopMarkerTimer = undefined; }
             return;
           }
@@ -15587,7 +15628,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
           try {
             const beat = briefly(store, () => heartbeatRunner(store, runnerName, runnerToken, clock()), 25);
             if (beat.ok) {
-              if (!stopping && fatal === null && adoptionRetry.tryRecord(stateDir, marker, clock())) {
+              if (!stopping && fatal === null && (loopResults.size > 0 || adoptionRetry.tryRecord(stateDir, marker, clock()))) {
                 if (zeroLoopMarkerTimer !== undefined) { clearInterval(zeroLoopMarkerTimer); zeroLoopMarkerTimer = undefined; }
               }
             } else {
@@ -15836,6 +15877,7 @@ export function upDeferredRetry<T>(
   list: () => string[];
   isDue: (input: string) => boolean;
   retryNow: (input: string) => void;
+  markPermissionBlocked: (input: string) => void;
   retry: (input: string) => Promise<T | null>;
   revoke: (input: string) => void;
   keepOnly: (saved: readonly string[]) => boolean;
@@ -15855,6 +15897,11 @@ export function upDeferredRetry<T>(
     retryNow: input => {
       if (!nextAt.has(input)) return;
       nextAt.set(input, now());
+    },
+    markPermissionBlocked: input => {
+      if (!nextAt.has(input)) return;
+      waits.set(input, permissionEveryMs);
+      nextAt.set(input, now() + permissionEveryMs);
     },
     retry: async input => {
       const due = nextAt.get(input);
@@ -20214,6 +20261,8 @@ export const UP_STARTUP_REPO_PROBE_MS = 3_000;
 const UP_STARTUP_BLOCKED_PROBE_MS = 1_000;
 /** Concurrent startup repo probes, kept safely below `FOLDER_LOOK_CHILDREN` (8) so healthy folders never starve. */
 const UP_STARTUP_PROBE_CONCURRENCY = 6;
+/** Bounded settle window (ms) after the console is already serving so fast healthy repos join before worker ready. */
+const UP_STARTUP_PROBE_SETTLE_MS = 500;
 /** Whole-store startup adoption sweeps (run-host pruning, processless claim settlement) run once per worker store. */
 const startupAdoptionSwept = new WeakSet<Store>();
 

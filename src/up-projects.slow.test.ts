@@ -274,6 +274,69 @@ describe("toolroll up — saved and hot projects", () => {
       expect(upNarrowDeferred(["/a", "/b"], ["/b", "/c"])).toEqual(["/b"]);
       expect(upNarrowDeferred(["/a"], [])).toEqual([]);
     });
+
+    test("console answers and shows checking… for unavailable saved projects before all probes finish, then fills in", async ({ onTestFinished }) => {
+      const [p14] = await freePorts(1);
+      const saved: string[] = [];
+      for (let i = 1; i <= 10; i++) {
+        const one = join(elsewhere, `unavailable-${i}`);
+        if (i === 1) makeRepo(one);
+        else execFileSync("mkdir", ["-p", one]);
+        saved.push(one);
+      }
+      // Replace `later` with the 10 saved projects so we prove startup against 10 held probes.
+      expect(await updateRepos(registry(), () => saved)).toMatchObject({ ok: true });
+      let releaseProbes: () => void = () => {};
+      const probesHeld = new Promise<void>(done => { releaseProbes = done; });
+      const gitRunner: CommandRunner = async (file, args, options) => {
+        if (options?.cwd !== undefined && saved.includes(options.cwd)) {
+          await probesHeld;
+        }
+        return execRun(file, [...args], { ...(options?.cwd === undefined ? {} : { cwd: options.cwd }), timeoutMs: 10_000 });
+      };
+      const up = startUp(p14, { gitRunner });
+      onTestFinished(async () => { releaseProbes(); await up.stop(); });
+
+      // Console must bind and answer /healthz BEFORE the 10 saved-project probes are released.
+      const baseUrl = `http://127.0.0.1:${p14}`;
+      await vi.waitFor(async () => {
+        const res = await fetch(`${baseUrl}/healthz`);
+        expect(res.status).toBe(200);
+      }, { timeout: 4_000, interval: 50 });
+
+      await up.said(line => line.startsWith("{"));
+      const envelope = fx.envelope();
+      const runnerName = String(envelope["runner"]);
+      const [owner = "", password = ""] = readFileSync(String(envelope["passwordFile"]), "utf8").trim().split(" ");
+      const cookie = ((await fetch(`${baseUrl}/login`, {
+        method: "POST",
+        body: new URLSearchParams({ name: owner, token: password }),
+        redirect: "manual",
+      })).headers.get("set-cookie") ?? "").split(";")[0]!;
+
+      // While probes are still blocked, /projects answers immediately and marks unavailable projects "checking…".
+      const beforeProjects = await fetch(`${baseUrl}/projects`, { headers: { cookie } });
+      expect(beforeProjects.status).toBe(200);
+      const beforeHtml = await beforeProjects.text();
+      expect(beforeHtml).toContain("checking…");
+      expect(beforeHtml).toContain("unavailable-1");
+      expect(beforeHtml).toContain("unavailable-10");
+
+      // Release all 10 probes: unavailable-1 (valid git repo) fills in; unavailable-2..10 stay deferred/checking….
+      releaseProbes();
+      await vi.waitFor(() => {
+        expect(runnerRepos(runnerName)).toContain(saved[0]);
+      }, { timeout: 10_000, interval: 50 });
+      expect(runnerDeferredRepos(runnerName)).not.toContain(saved[0]);
+      expect(runnerDeferredRepos(runnerName)).toContain(saved[9]);
+      const afterProjects = await fetch(`${baseUrl}/projects`, { headers: { cookie } });
+      expect(afterProjects.status).toBe(200);
+      const afterHtml = await afterProjects.text();
+      expect(afterHtml).toContain("/projects/unavailable-1");
+      expect(afterHtml).toContain("checking…");
+      expect(afterHtml).toContain("unavailable-10");
+      expect(await up.stop()).toBe(0);
+    });
   });
 
   test("a project added from the command line or by the lead is in every console list at once, and removing it hides it", async ({ onTestFinished }) => {
