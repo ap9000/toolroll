@@ -1,6 +1,7 @@
 import { readTaskHandoffMode } from "./agent-handoff.js";
 import { endedInterrupted } from "./run-ending.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
+import { recordHarnessProblems } from "./harness-problems.js";
 import { builderRevisionContext } from "./builder-revision.js";
 import { legacyNetwork, repositoryEcosystems, type NetworkProfile } from "./egress.js";
 import { STRUCTURED_REPAIR_ATTEMPTS, STRUCTURED_REPAIR_MAX_TURNS, STRUCTURED_REPAIR_TIMEOUT_MS } from "./structured-output.js";
@@ -2497,6 +2498,7 @@ function typedHandoffResultOf(
     artifacts,
     head: { branch, sha },
     ...(handoff.findingReplies.length === 0 ? {} : { findingReplies: handoff.findingReplies }),
+    ...(handoff.harnessProblems.length === 0 ? {} : { harnessProblems: handoff.harnessProblems }),
   };
   const checked = readHandoffResult(candidate);
   return checked.ok ? checked.value : undefined;
@@ -2726,6 +2728,21 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     };
   }
   const handoff = parsedHandoff.handoff;
+  if (handoff.harnessProblems.length > 0) {
+    try {
+      const role = store.getRun(request.runId)?.role === "repair" ? "repair" : "builder";
+      recordHarnessProblems(store, {
+        problems: handoff.harnessProblems,
+        source: { run: request.runId },
+        agentRole: role,
+        taskId,
+        runId: request.runId,
+        now: clock(),
+      });
+    } catch {
+      // Advisory reporting must never block or fail settlement.
+    }
+  }
 
   if (handoff.status === "failed") {
     // The model's own verdict, in its own words — gnhf's agent-reported
@@ -4879,6 +4896,13 @@ function brief(
     '  took as true without checking), "notDone" (what the goal asked for that',
     '  you left out) and "risks" (what could go wrong). Leave a list out rather',
     "  than pad it; the person sees these before deciding, labelled as yours.",
+    '  If the harness itself gets in your way (a failing credential, a missing',
+    '  file you were told exists, a silent tool failure, or a sandbox refusal',
+    '  you cannot work around), you can add an optional "harnessProblems" list:',
+    '  [{ "kind": "credential" | "missing-file" | "tool-failure" | "sandbox-refusal" | "other",',
+    '  "summary": "<what broke>", "target": "<optional file/tool/var>",',
+    '  "detail": "<optional context>" }]. Reporting one flags it for a person',
+    "  without blocking or failing your run.",
     `  The whole file must be under ${HANDOFF_PAYLOAD_CAP} bytes, and the conclusion and every`,
     "  list item should be one line of plain text. Allowed whitespace is flattened",
     "  and long prose is shortened; invalid optional list items are omitted.",

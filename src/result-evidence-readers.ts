@@ -140,6 +140,14 @@ export function parseHandoffResult(
         ...(rep.file === undefined ? {} : { file: rep.file }),
       })),
     }),
+    ...(r.harnessProblems === undefined || r.harnessProblems.length === 0 ? {} : {
+      harnessProblems: r.harnessProblems.map(one => ({
+        kind: one.kind,
+        summary: cleanLine(one.summary),
+        ...(one.target === undefined ? {} : { target: cleanLine(one.target) }),
+        ...(one.detail === undefined ? {} : { detail: cleanLine(one.detail) }),
+      })),
+    }),
   };
   return { ok: true, result };
 }

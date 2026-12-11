@@ -8,6 +8,7 @@
 import { z } from "zod";
 import { ACCEPTANCE_LIMITS, EVIDENCE_KINDS, type EvidenceKind } from "../scope.js";
 import { limited, pickKnown, readVersioned, toModelSchema, versioned, type ContractResult } from "./contract.js";
+import { HARNESS_PROBLEMS_MAX, harnessProblemSchema, sanitizeHarnessProblems } from "./harness-problem.js";
 import { isRecord } from "../is-record.js";
 
 /** How many paths a plan may say it touches. */
@@ -39,6 +40,7 @@ export const planSchema = versioned(PLAN_VERSION, {
   waitsOn: z.array(
     limited("waitsOn task id", "taskRef").min(1).regex(PLAN_WAIT_TASK_ID, { error: "must be a task id: letters, digits, ., _ or -, starting with a letter or digit" }),
   ).max(PLAN_WAITS_ON).optional(),
+  harnessProblems: z.array(harnessProblemSchema).max(HARNESS_PROBLEMS_MAX).optional(),
 });
 
 export type PlanPayload = z.infer<typeof planSchema>;
@@ -46,7 +48,7 @@ export type PlanPayload = z.infer<typeof planSchema>;
 /** What the planner's `--json-schema` is: the plan schema, exactly. */
 export const PLAN_MODEL_SCHEMA: Readonly<Record<string, unknown>> = toModelSchema(planSchema);
 
-const PLAN_FIELDS = ["goal", "outOfScope", "touches", "acceptance", "plan", "amendment", "waitsOn"] as const;
+const PLAN_FIELDS = ["goal", "outOfScope", "touches", "acceptance", "plan", "amendment", "waitsOn", "harnessProblems"] as const;
 const CRITERION_FIELDS = ["id", "statement", "how", "evidence"] as const;
 
 const pick = (body: Record<string, unknown>, fields: readonly string[]) => pickKnown(body, fields);
@@ -77,5 +79,12 @@ export function planPayloadBody(input: unknown): Record<string, unknown> | null 
 
 /** Read a plan payload: version 1 as itself, an unversioned one upgraded, a newer one refused plainly. */
 export function readPlanPayload(input: unknown): ContractResult<PlanPayload> {
+  if (isRecord(input) && "harnessProblems" in input) {
+    const cleanProblems = sanitizeHarnessProblems(input["harnessProblems"]);
+    const copy = { ...input };
+    if (cleanProblems.length > 0) copy["harnessProblems"] = cleanProblems;
+    else delete copy["harnessProblems"];
+    input = copy;
+  }
   return readVersioned(planSchema, input, PLAN_UPGRADES);
 }

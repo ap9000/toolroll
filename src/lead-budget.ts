@@ -27,8 +27,8 @@ export const LEAD_BUDGET_BASELINES = Object.freeze({
   openRouterCorePrefixBytes: 45_041,
   /** Real `composeSubscriptionLeadParts` static `systemPrompt` + any prefix before `DATA:\n` (directions + protocol + core tools). */
   subscriptionPrefixBytes: 44_432,
-  /** Real `subscriptionLeadSessionOutputSchema` JSON schema envelope sent on every live subscription Lead session. */
-  subscriptionOutputSchemaBytes: 1_780,
+  /** Real `subscriptionLeadSessionOutputSchema` JSON schema envelope sent on every live subscription Lead session (updated for rm-157 `report_harness_problem`). */
+  subscriptionOutputSchemaBytes: 1_891,
   /** Longest core tool description baseline (`remember` at 778 B). */
   toolDescriptionBytes: 778,
 } as const);

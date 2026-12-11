@@ -14,7 +14,7 @@ import { consentDoorOf } from "../task-projection.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest, sendTerminalConnectionRefusal } from "../terminal-connection.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
-import { blockedProjectAsks, flowAsks, NO_HOME_ASKS, releaseAsks, setupAsks } from "./home-asks.js";
+import { blockedProjectAsks, flowAsks, harnessProblemAsks, NO_HOME_ASKS, releaseAsks, setupAsks } from "./home-asks.js";
 import { respond } from "./http.js";
 import { rereadBrowser } from "./live.js";
 import type { ServerRuntime } from "./runtime.js";
@@ -97,6 +97,7 @@ export function createDecideHandlers(runtime: ServerRuntime) {
                 true,
               ),
           projects: blockedProjectAsks(store, project, !runtime.restricted(), runtime.blockedProjectVisible),
+          harnessProblems: harnessProblemAsks(store, project, true, repo => store.accountCanAccess(viewer.name, repo), store.accountOf(viewer.name)?.projects === null),
         }
       : NO_HOME_ASKS;
 

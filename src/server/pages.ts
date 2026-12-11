@@ -100,7 +100,7 @@ import { type Who } from "./session.js";
 import { rereadBrowser } from "./live.js";
 import { workNeeds } from "./home.js";
 import type { WorkList } from "./tasks.js";
-import { blockedProjectAsks, flowAsks, NO_HOME_ASKS, releaseAsks, setupAsks, type HomeAsks } from "./home-asks.js";
+import { blockedProjectAsks, flowAsks, harnessProblemAsks, NO_HOME_ASKS, releaseAsks, setupAsks, type HomeAsks } from "./home-asks.js";
 import { movedToRoadmapLabel } from "../move-to-roadmap.js";
 import { workIndexPage } from "../work-index.js";
 import { checkEngineResponse, ENGINE_API_VERSION, type WorkRows } from "../contracts/engine-api.js";
@@ -1368,7 +1368,8 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     const approver = who.role === "approver";
     const steps = withBuilderStep(firstRunStepsNow(now), builderReadyFor(store, firstRunBuilderRepo(store, project, visible, runtime.managedRepos()), now));
     return { ...releaseAsks(store, now, access, project, approver), flows: flowAsks(store, consoleProjects(), { name: who.name, approver }, project),
-      setup: setupAsks(steps, approver), projects: blockedProjectAsks(store, project, approver && !restricted(), blockedProjectVisible) };
+      setup: setupAsks(steps, approver), projects: blockedProjectAsks(store, project, approver && !restricted(), blockedProjectVisible),
+      harnessProblems: harnessProblemAsks(store, project, approver, repo => store.accountCanAccess(who.name, repo), store.accountOf(who.name)?.projects === null) };
   }
 
   // ---- Adding a repository: the picker and the checks every addition passes ---------------------------------------

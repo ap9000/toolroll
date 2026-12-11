@@ -176,6 +176,7 @@ import { agentQuestion, openAgentQuestions } from "./agent-board.js";
 import { utcMinute } from "./when.js";
 import { RECORD_WHOLE_MAX, recordActionWhole } from "./action-ledger.js";
 import { VIEW_CHANGES_PER_MINUTE, VIEW_LEDGER_ACTION, type ViewRunner } from "./view-tools.js";
+import { recordHarnessProblems } from "./harness-problems.js";
 
 const REPO_ID = /^r[0-9]{1,3}$/;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -610,6 +611,7 @@ const LEAD_TOOL_KEYWORDS: Partial<Record<LeadToolName, readonly string[]>> = {
   roadmap_add: ["roadmap", "backlog", "add", "file", "idea", "bug", "feature", "inbox"],
   roadmap_update: ["roadmap", "backlog", "edit", "update", "label", "priority"],
   propose_roadmap_task: ["roadmap", "promote", "turn into task", "backlog", "start task"],
+  report_harness_problem: ["harness", "problem", "broken", "credential", "missing file", "tool failure", "sandbox", "refusal", "environment", "flag"],
 };
 
 /** At most this many find_tools searches per reply, results per search, and bytes of found tool schemas per reply. */
@@ -3148,6 +3150,63 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         ...(args.reviewer !== undefined ? { reviewer: args.reviewer } : {}),
         ...(args.allow_additional === true ? { allowAdditionalTask: true } : {}),
       }, { awaiting: "human confirmation", fallback: "That promotion card could not be drafted." });
+    },
+  },
+  report_harness_problem: {
+    description: "Flag a harness problem once.",
+    handle: (ctx, args) => {
+      if (!honest(args.summary, 240)) {
+        return { ok: false, message: "summary must be plain text under 240 characters without controls or secret values." };
+      }
+      if (args.target !== undefined && !honest(args.target, 200)) {
+        return { ok: false, message: "target must be plain text under 200 characters without controls or secret values." };
+      }
+      if (args.detail !== undefined && !honest(args.detail, 500)) {
+        return { ok: false, message: "detail must be plain text under 500 characters without controls or secret values." };
+      }
+      let source: { taskRef: number } | { project: string } | { installation: true };
+      let taskId: string | null = null;
+      if (args.task !== undefined) {
+        const admitted = admittedRef(ctx, args.task);
+        if (admitted === null) return { ok: false, message: `Task ${args.task} was not found in your projects.` };
+        source = { taskRef: admitted.id };
+        taskId = args.task;
+      } else if (args.repo !== undefined) {
+        const repo = repoPathOf(ctx.who, args.repo);
+        if (repo === null) return { ok: false, message: "Pick a project (repo from list_repos) inside your admitted projects." };
+        source = { project: repo };
+      } else {
+        const acct = ctx.store.accountOf(ctx.who.name);
+        if (acct?.projects === null) {
+          source = { installation: true };
+        } else if (ctx.who.repos.length === 1 && ctx.who.repos[0] !== undefined) {
+          source = { project: ctx.who.repos[0] };
+        } else {
+          return { ok: false, message: "Pass task or repo (from list_repos) so this report stays scoped to your projects." };
+        }
+      }
+      const res = recordHarnessProblems(ctx.store, {
+        problems: [{
+          kind: args.kind,
+          summary: args.summary.trim(),
+          ...(args.target === undefined ? {} : { target: args.target.trim() }),
+          ...(args.detail === undefined ? {} : { detail: args.detail.trim() }),
+        }],
+        source,
+        agentRole: "lead",
+        taskId,
+        turnId: ctx.turn ?? null,
+        now: ctx.now,
+      });
+      return {
+        ok: true,
+        body: {
+          recorded: res.recorded > 0,
+          deduplicated: res.deduplicated > 0,
+          hint: res.hints[0] ?? "",
+          key: res.keys[0] ?? "",
+        },
+      };
     },
   },
 };

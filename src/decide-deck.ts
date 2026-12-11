@@ -1531,6 +1531,7 @@ export function buildDecideDeck(input: BuildDecideDeckInput): DecideDeckRead {
     for (const h of asks.held) askCards.push(buildAskRowCard(h, "release", "Release", canAct, now, surface));
     for (const f of asks.flows) askCards.push(buildAskRowCard(f, "flow", "Flow", canAct, now, surface));
     for (const p of asks.projects ?? []) askCards.push(buildAskRowCard(p, "unblock", "Folder access", canAct, now, surface));
+    for (const h of asks.harnessProblems ?? []) askCards.push(buildAskRowCard(h, "unblock", "Harness problem", canAct, now, surface));
     for (const s of asks.setup) {
       if (s.key === "builder" && needsPage.builderWaits > 0) continue;
       askCards.push(buildAskRowCard(s, "unblock", "Setup", canAct, now, surface));

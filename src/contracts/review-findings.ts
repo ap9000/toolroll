@@ -11,6 +11,7 @@
 import { z } from "zod";
 import { TEXT_LIMITS } from "../text-limits.js";
 import { limited, readVersioned, toModelSchema, versioned, type ContractResult } from "./contract.js";
+import { HARNESS_PROBLEMS_MAX, harnessProblemSchema, sanitizeHarnessProblems } from "./harness-problem.js";
 
 export const FINDING_SEVERITIES = ["HIGH", "MEDIUM", "LOW"] as const;
 export type FindingSeverity = (typeof FINDING_SEVERITIES)[number];
@@ -61,6 +62,7 @@ export const buildFindingsSchema = versioned(FINDINGS_VERSION, {
   findings: z.array(buildFindingSchema).max(FINDINGS_MAX),
   invariants: z.array(reviewInvariantSchema).max(64).optional(),
   resolutions: z.array(findingResolutionSchema).max(FINDINGS_MAX).optional(),
+  harnessProblems: z.array(harnessProblemSchema).max(HARNESS_PROBLEMS_MAX).optional(),
 }).strip();
 
 export type BuildFindings = z.infer<typeof buildFindingsSchema>;
@@ -105,6 +107,11 @@ export function readBuildFindings(input: unknown): ContractResult<BuildFindings>
         if (typeof item["note"] === "string") item["note"] = cleanLine(item["note"]);
         return item;
       });
+    }
+    if ("harnessProblems" in body) {
+      const cleanProblems = sanitizeHarnessProblems(body["harnessProblems"]);
+      if (cleanProblems.length > 0) body["harnessProblems"] = cleanProblems;
+      else delete body["harnessProblems"];
     }
     input = body;
   }

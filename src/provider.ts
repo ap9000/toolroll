@@ -27,6 +27,7 @@ import { type ExecResult, type RunOptions } from "./exec.js";
 import { runStreamJsonl, runClaudeStreamJsonl, runGeminiStreamJsonl, runAcpSession, CLAUDE_COST_UNKNOWN } from "./exec.js";
 import { scanForSecrets } from "./evidence.js";
 import { FINDINGS_MODEL_SCHEMA, INVARIANTS_MODEL_SCHEMA, RESOLUTIONS_MODEL_SCHEMA } from "./contracts/review-findings.js";
+import { HARNESS_PROBLEMS_MODEL_SCHEMA } from "./contracts/harness-problem.js";
 import { REVIEW_OUTPUT_LIMITS } from "./structured-output.js";
 import { ACP_AGENTS, isAcpProvider, PI_AGENT, withAcp, type AcpProviderId, type NativeProviderId } from "./acp-agents.js";
 import { PI_BUILD_ENV, PI_BUILD_ISOLATION_ARGV, PI_INHERITED_ENV, piBuildArgv, piFinishedCleanly, piModelProblem, piTerminal, readPiOutcome, runPiStreamJsonl } from "./pi-build.js";
@@ -393,6 +394,7 @@ const CLAUDE_REVIEW_JSON_SCHEMA = {
     findings: FINDINGS_MODEL_SCHEMA,
     invariants: INVARIANTS_MODEL_SCHEMA,
     resolutions: RESOLUTIONS_MODEL_SCHEMA,
+    harnessProblems: HARNESS_PROBLEMS_MODEL_SCHEMA,
     // The read request rides the same structured reply channel and
     // session. The machine validates the exact allowlist/hash/range
     // before supplying bytes; this only shapes the request.

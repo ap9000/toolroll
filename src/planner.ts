@@ -1,5 +1,6 @@
 import { buildsOnly, ownSignInOf } from "./acp-agents.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
+import { recordHarnessProblems } from "./harness-problems.js";
 import type { ProviderId } from "./contracts/provider.js";
 import { skillsContext } from "./project-skills.js";
 import type { LaunchSkills } from "./skills-manifest.js";
@@ -310,6 +311,7 @@ function plannerBrief(
     "below. amendment says why the FILED contract must change (or null when",
     "your goal, outOfScope, touches, and acceptance reproduce it exactly).",
     `waitsOn is an optional array of up to ${PLAN_WAITS_ON} task ids whose work must land on main before this task proceeds.`,
+    "If the planning harness itself breaks (a failing credential, a missing expected file, a silent tool failure, or a sandbox refusal you cannot work around), you can include an optional `harnessProblems` array (`[{kind, summary, target?, detail?}]`) in the plan JSON to flag it for a person without blocking the plan.",
     ...(structured
       ? [
           "Your final structured output is the same plan object. When you ask a",
@@ -1216,6 +1218,20 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
       }
     }
     if (payload.state === "plan") {
+      if (payload.plan.harnessProblems !== undefined && payload.plan.harnessProblems.length > 0) {
+        try {
+          recordHarnessProblems(store, {
+            problems: payload.plan.harnessProblems,
+            source: { run: request.runId },
+            agentRole: "planner",
+            taskId,
+            runId: request.runId,
+            now: clock(),
+          });
+        } catch {
+          // Advisory reporting must never block or fail planning.
+        }
+      }
       const waitingParents = unlandedWaitsOn(store, payload.plan.waitsOn);
       if (waitingParents.length > 0) return { ok: true, waiting: { parents: waitingParents } };
       return draftedOutcome(root, request.runId, payload.plan);
@@ -1438,6 +1454,20 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         return accepted;
       }
       if (corrected.state === "plan") {
+        if (corrected.plan.harnessProblems !== undefined && corrected.plan.harnessProblems.length > 0) {
+          try {
+            recordHarnessProblems(store, {
+              problems: corrected.plan.harnessProblems,
+              source: { run: correctionRun },
+              agentRole: "planner",
+              taskId,
+              runId: correctionRun,
+              now: clock(),
+            });
+          } catch {
+            // Advisory reporting must never block or fail planning.
+          }
+        }
         const waitingParents = unlandedWaitsOn(store, corrected.plan.waitsOn);
         if (waitingParents.length > 0) return { ok: true, waiting: { parents: waitingParents, repairRunId: correctionRun } };
         return draftedOutcome(root, request.runId, corrected.plan, correctionRun);

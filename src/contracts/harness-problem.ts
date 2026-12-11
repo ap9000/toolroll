@@ -1,0 +1,102 @@
+/**
+ * Typed harness problem report (rm-157): one small contract shared by every agent channel Toolroll runs
+ * (builder/repair handoff, reviewer structured reply, planner plan JSON, and the Lead's `report_harness_problem` tool).
+ *
+ * Agents use this to report problems with the harness itself — a failing credential, a missing file they were told
+ * exists, a silent tool failure, or a sandbox refusal they cannot work around. Reports are advisory side-channel
+ * signals: invalid or malformed entries are dropped by `sanitizeHarnessProblems` and never block or fail a run.
+ */
+
+import { z } from "zod";
+import { toModelSchema } from "./contract.js";
+
+export const HARNESS_PROBLEM_KINDS = [
+  "credential",
+  "missing-file",
+  "tool-failure",
+  "sandbox-refusal",
+  "other",
+] as const;
+
+export type HarnessProblemKind = (typeof HARNESS_PROBLEM_KINDS)[number];
+
+/** Maximum distinct harness problems accepted from a single agent payload. */
+export const HARNESS_PROBLEMS_MAX = 8;
+
+const HARNESS_PROBLEM_LIMITS = {
+  summary: 240,
+  target: 200,
+  detail: 500,
+} as const;
+
+export const harnessProblemSchema = z.strictObject({
+  kind: z.enum(HARNESS_PROBLEM_KINDS),
+  summary: z.string().min(1).max(HARNESS_PROBLEM_LIMITS.summary),
+  target: z.string().min(1).max(HARNESS_PROBLEM_LIMITS.target).optional(),
+  detail: z.string().min(1).max(HARNESS_PROBLEM_LIMITS.detail).optional(),
+});
+
+export type HarnessProblem = z.infer<typeof harnessProblemSchema>;
+
+/** JSON Schema exposed to model structured-output channels (planner, reviewer). */
+export const HARNESS_PROBLEMS_MODEL_SCHEMA: Readonly<Record<string, unknown>> = toModelSchema(
+  z.array(harnessProblemSchema).max(HARNESS_PROBLEMS_MAX),
+);
+
+/** Control characters (other than CR/LF/TAB) and bidi/line-separator invisibles that can disguise text. */
+const DISGUISED_OR_CONTROL = /[\u0000-\u0008\u000B-\u000C\u000E-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/;
+
+const KIND_SET: ReadonlySet<string> = new Set(HARNESS_PROBLEM_KINDS);
+
+function cleanField(raw: unknown, max: number): string | null {
+  if (typeof raw !== "string") return null;
+  if (DISGUISED_OR_CONTROL.test(raw)) return null;
+  const collapsed = raw.replace(/\s+/g, " ").trim();
+  if (collapsed === "") return null;
+  return collapsed.length <= max ? collapsed : `${collapsed.slice(0, max - 1)}…`;
+}
+
+function normalizeKind(raw: unknown): HarnessProblemKind | null {
+  if (typeof raw !== "string") return null;
+  const key = raw.trim().toLowerCase();
+  if (key === "") return null;
+  return KIND_SET.has(key) ? (key as HarnessProblemKind) : "other";
+}
+
+/** Normalized fingerprint key text for deduplicating reports of the same underlying problem. */
+export function harnessProblemIdentityText(problem: Pick<HarnessProblem, "target" | "summary">): string {
+  const source = problem.target !== undefined && problem.target.trim() !== "" ? problem.target : problem.summary;
+  return source.toLowerCase().replace(/\s+/g, " ").trim().replace(/[.!?:;]+$/, "");
+}
+
+/**
+ * Best-effort parser/sanitizer for an agent's optional `harnessProblems` array.
+ * Never throws and never fails a run: malformed, blank, or disguised entries are silently dropped,
+ * oversized fields are clipped, and duplicate entries within the same payload are collapsed.
+ */
+export function sanitizeHarnessProblems(raw: unknown): HarnessProblem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: HarnessProblem[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (out.length >= HARNESS_PROBLEMS_MAX) break;
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    const kind = normalizeKind(rec["kind"]);
+    const summary = cleanField(rec["summary"], HARNESS_PROBLEM_LIMITS.summary);
+    if (kind === null || summary === null) continue;
+    const target = cleanField(rec["target"], HARNESS_PROBLEM_LIMITS.target);
+    const detail = cleanField(rec["detail"], HARNESS_PROBLEM_LIMITS.detail);
+    const problem: HarnessProblem = {
+      kind,
+      summary,
+      ...(target === null ? {} : { target }),
+      ...(detail === null ? {} : { detail }),
+    };
+    const key = `${kind}\0${harnessProblemIdentityText(problem)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(problem);
+  }
+  return out;
+}

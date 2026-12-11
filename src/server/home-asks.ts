@@ -5,6 +5,7 @@
  * there. `homeView` (home.ts) assembles these with the work index's rows.
  */
 import { listDeferredProjectBlocks } from "../deferred-project-access.js";
+import { openHarnessProblems } from "../harness-problems.js";
 import { flowCardHref, flowDefinitionOf } from "../flow-engine.js";
 import { browserViewOf } from "../flow-browser.js";
 import type { FirstRunStep } from "../first-run.js";
@@ -32,9 +33,11 @@ export type HomeAsks = {
   setup: (HomeAskRow & { key: FirstRunStep["key"] })[];
   /** Saved projects blocked from reading (e.g. macOS TCC refusal), waiting on a person to grant access or remove. */
   projects?: HomeAskRow[];
+  /** Open agent-reported harness problems (rm-157): one Needs-you row per distinct unresolved problem. */
+  harnessProblems?: HomeAskRow[];
 };
 
-export const NO_HOME_ASKS: HomeAsks = { release: () => null, held: [], flows: [], setup: [], projects: [] };
+export const NO_HOME_ASKS: HomeAsks = { release: () => null, held: [], flows: [], setup: [], projects: [], harnessProblems: [] };
 
 /** The release sheet: where a release is read and approved, never Home. */
 export const releaseSheetHref = (taskId: string): string => `/t/${encodeURIComponent(taskId)}/release`;
@@ -125,6 +128,35 @@ export function blockedProjectAsks(store: Store, project: string | null, approve
       line: block.message,
       action: { label: "Try again", href: "/projects" },
     }));
+}
+
+/** Open agent-reported harness problems (rm-157): surfaced as one Needs-you row per distinct unresolved problem
+ * for approvers whose project access admits the report's scope. */
+export function harnessProblemAsks(
+  store: Store,
+  project: string | null,
+  approver: boolean,
+  allow: (repo: string) => boolean = () => true,
+  allowUnscoped: boolean = true,
+): HomeAskRow[] {
+  if (!approver) return [];
+  return openHarnessProblems(store, { project })
+    .filter(item => {
+      if (item.project === null) return project === null && allowUnscoped;
+      return (project === null || item.project === project) && allow(item.project);
+    })
+    .map(item => {
+      const href = item.link ?? "/system";
+      return {
+        id: `harness-problem:${item.id}`,
+        title: item.subject,
+        href,
+        repo: item.project,
+        at: item.createdAt,
+        line: item.body,
+        action: { label: item.taskId !== null ? "Open task" : "Open system", href },
+      };
+    });
 }
 
 /** The first-run steps (first-run.ts, with the builder step) still to do, for an approver. A step that is done, or only

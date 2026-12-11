@@ -10,6 +10,7 @@
 
 import { z } from "zod";
 import { parseContract, readJson, pickKnown, readVersioned, versioned, type ContractResult } from "./contract.js";
+import { HARNESS_PROBLEMS_MAX, harnessProblemSchema } from "./harness-problem.js";
 
 export const ROUTE_PHASES = ["plan", "build", "repair", "review"] as const;
 const ROUTE_CHOICES = ["recommended", "override", "pinned", "legacy", "fallback"] as const;
@@ -73,6 +74,7 @@ export const handoffResultSchema = z.strictObject({
   artifacts: z.array(z.string().min(1).max(300)).max(32),
   head: handoffHeadSchema,
   findingReplies: z.array(handoffFindingReplySchema).max(64).optional(),
+  harnessProblems: z.array(harnessProblemSchema).max(HARNESS_PROBLEMS_MAX).optional(),
 });
 export type HandoffResult = z.infer<typeof handoffResultSchema>;
 
