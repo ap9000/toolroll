@@ -338,11 +338,19 @@ describe("the provider wrapper — layer one", () => {
 describe("money — pinned prices, integer micro-dollars, fail closed", () => {
   test("worst case covers every prompt byte and the whole output allowance", () => {
     const price = priceOf("claude-sonnet-5")!;
-    expect(worstCaseForPrice(price, 3_000)).toBe(1_000 * 3 + MAX_OUTPUT_TOKENS * 15);
-    expect(worstCaseForPrice(price, 3_000, maxOutputTokensForModel("claude-sonnet-5"))).toBe(1_000 * 3 + 32_000 * 15);
-    expect(leadWorstCaseForPrice(price, 3_000, { steps: 1, maxOutputTokens: 32_000, thinkingCap: 0 })).toBe(1_000 * 3 + 32_000 * 15);
+    expect(price).toEqual({ inMicrousd: 2, outMicrousd: 10 });
+    expect(priceOf("anthropic/claude-sonnet-5")).toEqual({ inMicrousd: 2, outMicrousd: 10 });
+    expect(priceOf("claude-opus-5")).toEqual({ inMicrousd: 5, outMicrousd: 25 });
+    expect(worstCaseForPrice(price, 3_000)).toBe(1_000 * 2 + MAX_OUTPUT_TOKENS * 10);
+    expect(worstCaseForPrice(price, 3_000, maxOutputTokensForModel("claude-sonnet-5"))).toBe(1_000 * 2 + 32_000 * 10);
+    expect(leadWorstCaseForPrice(price, 3_000, { steps: 1, maxOutputTokens: 32_000, thinkingCap: 0 })).toBe(1_000 * 2 + 32_000 * 10);
     expect(priceOf("some-unpriced-model")).toBeNull();
-    expect(settleForPrice(price, 100, 10)).toBe(300 + 150);
+    // Models without a confirmed static fallback price stay live-price only (null here).
+    for (const liveOnly of ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1", "claude-fable-5-2"]) {
+      expect(priceOf(liveOnly)).toBeNull();
+    }
+    expect(settleForPrice(price, 100, 10)).toBe(200 + 100);
+    expect(settleForPrice(priceOf("claude-opus-5")!, 100, 10)).toBe(500 + 250);
   });
 
   test("the credential identity is full-width and domain-separated", () => {

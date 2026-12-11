@@ -626,6 +626,22 @@ describe("the lead's turn", () => {
     expect(orRefusal).toMatchObject({ ok: false, failed: "refusal", unknownSpend: false });
   });
 
+  test("fallback price settlement charges corrected claude-opus-5 ($5/$25) and claude-sonnet-5 ($2/$10) rates when no live pin is saved", async () => {
+    const opusFallback: ChatConfig = { ...CONFIG, model: "claude-opus-5", weeklyCeilingMicrousd: 200_000_000, priceInMicrousd: null, priceOutMicrousd: null };
+    const opusScript = scripted([
+      answer([{ type: "text", text: "Done." }], { input_tokens: 1_000, output_tokens: 200 }),
+    ]);
+    const opusOut = await turn("summarize", opusScript.fetcher, { config: opusFallback, session: session(200_000_000) });
+    expect(opusOut).toMatchObject({ ok: true, settledMicrousd: 1_000 * 5 + 200 * 25 });
+
+    const sonnetFallback: ChatConfig = { ...CONFIG, model: "claude-sonnet-5", priceInMicrousd: null, priceOutMicrousd: null };
+    const sonnetScript = scripted([
+      answer([{ type: "text", text: "Done." }], { input_tokens: 1_000, output_tokens: 200 }),
+    ]);
+    const sonnetOut = await turn("summarize", sonnetScript.fetcher, { config: sonnetFallback, session: session(25_000_000) });
+    expect(sonnetOut).toMatchObject({ ok: true, settledMicrousd: 1_000 * 2 + 200 * 10 });
+  });
+
   test("secret scan inspects decoded multiline thinking text before JSON escaping and refuses dispatch without mutating signed blocks", async () => {
     // In JSON, `\nAKIA...` serializes as `\\nAKIA...` where `n` destroys `\b` in AWS/GitHub/etc. patterns.
     const newlineScript = scripted([

@@ -150,7 +150,7 @@ import { checkLeadIdentity } from "../lead-identity.js";
 import { mailboxAccess,readThroughImap } from "../mailbox.js";
 import { startConnect } from "../mcp-connect.js";
 import { decideProposal,defaultTidyAnalyzer,listProposals } from "../memory-pass.js";
-import { checkModels,isNewModel,modelOptions,modelWords,RUNTIME_TOOLS,runtimeStates,seenModels,setWatch,updateRuntime,watchState,type RuntimeTool } from "../model-catalog.js";
+import { checkModels,isNewModel,livePin,modelOptions,modelWords,RUNTIME_TOOLS,runtimeStates,seenModels,setWatch,updateRuntime,watchState,type RuntimeTool } from "../model-catalog.js";
 import { acceptSuggestion, dismissSuggestion, grantWords, keepRule, modelName, ruleWords, rulesOf, setSuggestModels, startTrial, stopTrial, suggestionsFor, suggestionWords, suggestModelsOn, trialOffersFor, trialOfferWords, trialsOf, trialWords, turnOffRule } from "../route-rules.js";
 import type { RuleDoor } from "../route-store.js";
 import { AGENT_PRESETS,ALL_SLOTS,applyModelChoices,browserWords,checkScope,DEFAULT_PRESET,defaultAgentOf,fillDefaultRouting,GEMINI_NEON,isPresetName,newerModels,PRESETS,presetChange,presetInUse,previewModelChange,recentRuns,rowAt,slotKey,SLOTS,slotWords,stateDigest,switchChange,verifyModelAuthority,type ModelAuthority,type ModelChange } from "../model-choices.js";
@@ -2787,7 +2787,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
           store.setChatConfig({ provider, model: "default", dailyTurns: carriedChatDailyTurns(provider, fromLeadChat ? current : null), weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, who.name, now);
         } else {
           const defaultModel = provider === "openrouter-api" ? "anthropic/claude-sonnet-5" : "claude-sonnet-5";
-          const price = priceOf(defaultModel) ?? { inMicrousd: 3, outMicrousd: 15 };
+          const price = livePin(store, provider, defaultModel) ?? priceOf(defaultModel);
+          if (price === null) return;
           // A cap already set is kept (switching providers never raises it); a first paid lead starts at $25 a week.
           const ceiling = current !== null && current.weeklyCeilingMicrousd > 0 ? current.weeklyCeilingMicrousd : 25_000_000;
           store.setChatConfig({ provider, model: defaultModel, dailyTurns: carriedChatDailyTurns(provider, fromLeadChat ? current : null), weeklyCeilingMicrousd: ceiling, priceInMicrousd: price.inMicrousd, priceOutMicrousd: price.outMicrousd }, who.name, now);
@@ -4138,7 +4139,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     return null;
   }
 
-  /** "The lead now uses OpenRouter (anthropic/claude-sonnet-5): $3 in / $15 out per million tokens, up to $25 a week." */
+  /** "The lead now uses OpenRouter (anthropic/claude-sonnet-5): $2 in / $10 out per million tokens, up to $25 a week." */
   function leadSwitchWords(provider: ChatProviderId, model: string, ceilingMicrousd: number, price: { inMicrousd: number; outMicrousd: number }): string {
     const dollars = (micro: number) => `$${(micro / 1_000_000).toFixed(micro % 1_000_000 === 0 ? 0 : 2)}`;
     return `The lead now uses ${leadProviderLabel(provider)} (${model}): $${price.inMicrousd} in / $${price.outMicrousd} out per million tokens, up to ${dollars(ceilingMicrousd)} a week. Change the cap in Settings → Lead.`;
@@ -4205,7 +4206,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
           available: availableLeadProviders(),
         }));
       }
-      const price = priceOf(model);
+      const price = livePin(store, provider, model) ?? priceOf(model);
       if (price === null) {
         return respond(response, 400, "application/json", JSON.stringify({ ok: false, error: `Model "${model}" has no pinned price for ${leadProviderLabel(provider)}.` }));
       }

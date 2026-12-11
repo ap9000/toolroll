@@ -60,14 +60,16 @@ export function maxOutputTokensForModel(model: string): number {
 
 /** Integer micro-dollars per SINGLE token, rounded UP from list prices.
  * Conservative by construction: reservations overcharge, settlement uses
- * the provider's reported usage at these same pinned rates. */
+ * the provider's reported usage at these same pinned rates. Live catalog
+ * prices (`livePin` / `model_seen`) take precedence; newer models without a
+ * verified static rate (e.g. Opus/Sonnet/Haiku 5.5, Fable 5.1/5.2) rely on
+ * live catalog pricing rather than guessed fallback numbers. */
 const PRICES: Record<string, { inMicrousd: number; outMicrousd: number }> = {
-  "claude-sonnet-5": { inMicrousd: 3, outMicrousd: 15 },
-  "claude-opus-5": { inMicrousd: 15, outMicrousd: 75 },
+  "claude-sonnet-5": { inMicrousd: 2, outMicrousd: 10 },
+  "claude-opus-5": { inMicrousd: 5, outMicrousd: 25 },
   "claude-haiku-4-5": { inMicrousd: 1, outMicrousd: 5 },
-  // OpenRouter routes many models; only these exact ids are priced, so
-  // only these exact ids can be configured for chat.
-  "anthropic/claude-sonnet-5": { inMicrousd: 3, outMicrousd: 15 },
+  // OpenRouter routes many models; fallback rows apply only when live pricing has not been fetched.
+  "anthropic/claude-sonnet-5": { inMicrousd: 2, outMicrousd: 10 },
   "openai/gpt-5.2": { inMicrousd: 2, outMicrousd: 8 },
 };
 
