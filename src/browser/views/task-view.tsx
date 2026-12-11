@@ -7,7 +7,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode, type SyntheticEvent } from "react";
 import { freshDraft, loadDraft, saveDraft, SteerNote, UnsentNote, type SteerDraft } from "./steer-composer.js";
 import { HEADLINE_TONE, HEADLINES, type Headline } from "../../task-status.js";
-import { PlanEditor, PlanSheet, PostForm, StepUpContext } from "../ui/index.js";
+import { PlanSheet, PostForm, StepUpContext } from "../ui/index.js";
 import { CheckProgressLine, CompletionReceiptCard, MilestoneProgress, TaskStatusFallbackCard } from "../ui/task-parts.js";
 import type { AssignmentCard } from "../../assignment-presentation.js";
 import type { BrowserPlanSheet, BrowserTaskApproval, BrowserTaskLeadBlock, BrowserTaskMore, BrowserTaskSection, BrowserTaskThreadItem, BrowserTaskView } from "../../browser-workspace.js";
@@ -17,7 +17,7 @@ import type { StepRow } from "../../workspace-projection.js";
 import { replaceAddress } from "../navigate.js";
 import { useApprovalPost } from "./approval-form.js";
 import { DecisionCard, type TaskDecideData } from "./decision-card.js";
-import { TaskApprovalCard, TaskCancelForm, TaskLeadCard, TaskPlanCard, TaskSectionBody } from "./task-view-parts.js";
+import { PlanEditor, TaskApprovalCard, TaskCancelForm, TaskLeadCard, TaskPlanCard, TaskSectionBody } from "./task-view-parts.js";
 import {
   KApprove, KButton, KChip, KCount, KDisclose, KDocHeader, KDock, KEmpty, KFacts, KHeadlineChip, KInfoLine, KLinkButton, KNote, KOverlay, KRow, KSelect,
   KNotice, KSlots, KStepRows, KTextarea, KTiming, KWork, KWorkRecords, KWorkSubagents, openOverlay, useConversation, useKMenu, usePasswordAsked, type KStepRowItem,

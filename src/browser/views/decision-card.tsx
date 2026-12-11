@@ -5,11 +5,11 @@
  */
 import { useEffect, useId, useState, type MutableRefObject } from "react";
 import type { ApprovalDecision } from "../../approval-summary.js";
-import type { BrowserTaskView } from "../../browser-workspace.js";
+import type { BrowserPlanSheet, BrowserTaskView } from "../../browser-workspace.js";
 import { TEXT_LIMITS } from "../../text-limits.js";
 import { ACT_TIMEOUT_MS, sentence } from "../act.js";
 import { keyed } from "../mutation-key.js";
-import { PlanConsentTerms, PlanSheet, PostForm } from "../ui/index.js";
+import { PlanSheet, PlanTermRow, PostForm } from "../ui/index.js";
 import { KApprove, KButton, KChip, KDisclose, KIcon, KLinkButton, KSlots, KTextarea } from "../ui/kit/index.js";
 import { cn } from "../ui/kit/utils.js";
 import type { ApprovalController } from "./approval-form.js";
@@ -52,6 +52,67 @@ function DecisionRiskChart({ risk }: { risk: ApprovalDecision["risk"] }) {
       })}
     </ul>
   );
+}
+
+/** Consent-critical terms from a `BrowserPlanSheet` (amendments, warnings, risky access, deviations, release terms,
+ * and what it may do/cost), shown directly above Approve on the Decision Card so nothing consent-critical is folded.
+ * Kept in the lazy `task` chunk so non-task pages never pay its wire cost. */
+function PlanConsentTerms({
+  sheet,
+  omitWarnings = [],
+}: {
+  sheet: BrowserPlanSheet;
+  omitWarnings?: readonly string[];
+}) {
+  const { before, mayDo } = sheet;
+  const hiddenWarnings = new Set(omitWarnings);
+  const summaryWarnings = before.summaryWarnings.filter(one => !hiddenWarnings.has(one));
+  const hasBefore = before.amendment !== null || summaryWarnings.length > 0 || before.revisionNotes.length > 0
+    || before.revisionChanges.length > 0 || before.warnings.length > 0 || before.riskyRows.length > 0
+    || before.contractNote !== null;
+  if (sheet.coordinator === null && sheet.release === null && !hasBefore && mayDo.decisions.length === 0) return null;
+
+  return <div className="so-decide-terms" data-decide-terms="">
+    {sheet.coordinator !== null && <p className="approval-note">
+      An agent filed this: <span className="mono">{sheet.coordinator.label}</span>{sheet.coordinator.filedAgo === null ? "" : `, ${sheet.coordinator.filedAgo}`}. Nothing runs until you approve, and approving runs its request.
+    </p>}
+    {sheet.release !== null && <section className="plan-sheet-part" data-plan-release="">
+      <h3 className="plan-sheet-h">Release</h3>
+      {sheet.release.texts.map((text, index) => <p key={`rt-${index}`}>{text}</p>)}
+      {sheet.release.ciRunningNote !== null && <p className="meta">{sheet.release.ciRunningNote}</p>}
+      {sheet.release.asksAgain.length > 0 && <>
+        <p className="plan-sheet-sub">What asks again</p>
+        <ul className="plan-sheet-list">{sheet.release.asksAgain.map((line, index) => <li key={index}>{line}</li>)}</ul>
+      </>}
+      {sheet.release.extraLines.map((line, index) => <p key={`re-${index}`}>{line}</p>)}
+    </section>}
+    {hasBefore && <section className="plan-group plan-group-before" data-plan-group="before">
+      <h3 className="plan-sheet-h">Before you approve</h3>
+      <div className="plan-notice">
+        {before.amendment !== null && <div className="approval-amendment" id="contract-amendment">
+          <p><strong>{before.amendment.heading}</strong></p>
+          <ul>{before.amendment.lines.map((line, index) => <li key={index}>{line.prefix}{line.mono !== null && <> <span className="mono">{line.mono}</span></>}</li>)}</ul>
+          {before.amendment.why !== null && <p className="meta">Why: {before.amendment.why}</p>}
+        </div>}
+        {summaryWarnings.map((one, index) => <p key={`sw-${index}`} className="plan-sheet-warn" data-terms-warning="">{one}</p>)}
+        {before.revisionNotes.map((one, index) => <p key={`rn-${index}`} data-plan-revision-note="">{one}</p>)}
+        {before.revisionChanges.length > 0 && <dl className="approval-rows" data-plan-revision-changes="">
+          {before.revisionChanges.map((row, index) => <PlanTermRow key={index} row={row} />)}
+        </dl>}
+        {before.warnings.map((one, index) => <p key={`w-${index}`} className="plan-sheet-warn" data-plan-warning="">{one.charAt(0).toUpperCase()}{one.slice(1)}.</p>)}
+        {before.riskyRows.length > 0 && <dl className="approval-rows" data-terms-risky="">
+          {before.riskyRows.map((row, index) => <PlanTermRow key={index} row={row} />)}
+        </dl>}
+        {before.contractNote !== null && <p className="meta">{before.contractNote.text}{before.contractNote.run !== null && <> · <a href={`/r/${before.contractNote.run}`}>Planner&apos;s record</a></>}</p>}
+      </div>
+    </section>}
+    {mayDo.decisions.length > 0 && <section className="plan-group" data-plan-group="may-do">
+      <h3 className="plan-sheet-h">What it may do</h3>
+      <dl className="approval-rows" data-terms-summary="">
+        {mayDo.decisions.map((row, index) => <PlanTermRow key={index} row={row} />)}
+      </dl>
+    </section>}
+  </div>;
 }
 
 /** Format `<build> builds → <review> reviews · ~N min` and optional step/file counts for the Plan details disclosure. */

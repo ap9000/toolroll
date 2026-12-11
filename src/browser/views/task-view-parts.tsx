@@ -4,6 +4,7 @@
  */
 import { Fragment, type ReactElement } from "react";
 import type {
+  BrowserPlanEditor,
   BrowserScopeFormData,
   BrowserTaskAgentsCard,
   BrowserTaskApproval,
@@ -786,4 +787,81 @@ export function TaskSectionBody({ section, className }: { section: BrowserTaskSe
     case "record":
       return <div className={className}><RecordSection pack={c.pack} /></div>;
   }
+}
+
+const EVIDENCE_PLAIN: Record<string, string> = {
+  check: "automated check",
+  "changed-path": "changed files",
+  screenshot: "screenshot",
+  "manual-review": "manual review",
+};
+const HOW_WE_KNOW: readonly { value: string; words: string }[] = [
+  { value: "check", words: "By running checks" },
+  { value: "changed-path", words: "By checking the changed files" },
+  { value: "screenshot", words: "By taking a screenshot" },
+  { value: "manual-review", words: "By checking it myself" },
+];
+const lineRows = (value: string, minRows: number): number =>
+  Math.min(10, Math.max(minRows, value.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 80)), 0)));
+
+/** In-place plan editor (`#plan-editor` + separate `<PostForm id="plan-editor-form">` so forms never nest).
+ * Kept in the lazy `task` chunk so non-task pages never download editor markup. */
+export function PlanEditor({ editor, className }: { editor: BrowserPlanEditor; className?: string }) {
+  const editForm = "plan-editor-form";
+  return <div className={className}>
+    <details className="approval-edit" id="plan-editor" open={editor.open || undefined}>
+      <summary className="approval-link">
+        <span className="approval-edit-open">Request changes</span>
+        <span className="approval-edit-close">Cancel</span>
+      </summary>
+      <div className="approval-editor">
+        {editor.problem !== null && <p className="problem" role="alert">{editor.problem}</p>}
+        <label className="approval-field">
+          <span className="approval-field-label">Goal</span>
+          <KTextarea name="goal" rows={lineRows(editor.goal, 3)} form={editForm} defaultValue={editor.goal} />
+        </label>
+        <label className="approval-field">
+          <span className="approval-field-label">Changes</span>
+          <span className="approval-field-hint">Only in these paths, one per line. Leave empty for any file.</span>
+          <KTextarea name="touches" rows={lineRows(editor.touches, 2)} form={editForm} defaultValue={editor.touches} />
+        </label>
+        <label className="approval-field">
+          <span className="approval-field-label">Won’t touch</span>
+          <KTextarea name="not" rows={lineRows(editor.not, 2)} form={editForm} defaultValue={editor.not} />
+        </label>
+        <fieldset className="approval-field">
+          <legend className="approval-field-label">Done when</legend>
+          <span className="approval-field-hint">Clear a line to drop it. Beside each, how we&apos;ll know it is met.</span>
+          <ul className="approval-requirements">
+            {editor.requirements.map((req, index) => <li key={index}>
+              <KInput type="text" name="requirement" defaultValue={req.value} aria-label={`Requirement ${index + 1}`} form={editForm} />
+              <select name="requirement-how" defaultValue={req.how} aria-label={`How we'll know requirement ${index + 1} is met`} form={editForm} className="approval-how">
+                {req.plannedEvidence !== null && req.plannedEvidence.length > 1 && (
+                  <option value="keep">As planned: {req.plannedEvidence.map(kind => EVIDENCE_PLAIN[kind] ?? kind).join(", ")}</option>
+                )}
+                {HOW_WE_KNOW.map(one => <option key={one.value} value={one.value}>{one.words}</option>)}
+              </select>
+            </li>)}
+            <li>
+              <KInput type="text" name="requirement-new" defaultValue={editor.added} aria-label="Add a requirement" placeholder="Add a requirement" form={editForm} />
+              <select name="requirement-new-how" defaultValue={editor.addedHow} aria-label="How we'll know the new requirement is met" form={editForm} className="approval-how">
+                {HOW_WE_KNOW.map(one => <option key={one.value} value={one.value}>{one.words}</option>)}
+              </select>
+            </li>
+          </ul>
+        </fieldset>
+        <div className="approval-edit-act">
+          <KButton variant="outline" type="submit" form={editForm} label="Save plan" />
+          {editor.stepsHref !== null && <a className="approval-link" href={editor.stepsHref}>Edit steps</a>}
+        </div>
+      </div>
+    </details>
+    <PostForm action={editor.action} id={editForm} className="approval-editor-form">
+      <input type="hidden" name="sawDigest" value={editor.sawDigest} />
+      {editor.goalBrief !== null && <input type="hidden" name="goal-brief" value={editor.goalBrief} />}
+      {editor.permissionMode !== null && <input type="hidden" name="permission-mode" value={editor.permissionMode} />}
+      <input type="hidden" name="quality-mode" value={editor.qualityMode} />
+      <input type="hidden" name="budget-microusd" value={editor.budgetMicrousd} />
+    </PostForm>
+  </div>;
 }
