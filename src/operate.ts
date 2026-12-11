@@ -15146,13 +15146,13 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     relaunches.set(repo, pending);
   };
 
-  const launchRepo = async (repo: string, bind: boolean, drain = false, relaunching = false, exactRepo = false): Promise<void> => {
+  const launchRepo = async (repo: string, bind: boolean | "bound", drain = false, relaunching = false, exactRepo = false): Promise<void> => {
     if (stopping) return;
     let readyAt: number | null = null;
     // A predecessor's watch on a project this start doesn't name (it was being removed): take it over, recovering what
     // the predecessor held, and let it go (round 1, finding 2).
     if (drain) releasedRepos.add(repo);
-    if (bind) {
+    if (bind === true) {
       const bound = addRunnerReposAuthed(store, { name: runnerName, token: runnerToken, repos: [repo] }, clock());
       if (!bound.ok) {
         fatal = `the builder identity changed while adding ${repo} (${bound.reason})`;
@@ -15194,7 +15194,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       onReady: () => {
         readyAt = Date.now();
         markReady();
-        if (bind) progress(`${prefix(repo)}builder connected — queued work can start`);
+        if (bind !== false) progress(`${prefix(repo)}builder connected — queued work can start`);
         // Said only once the replacement holds its lease: recovery succeeded, not merely began.
         if (relaunching) progress(`${prefix(repo)}builder restarted automatically — ${activeRepos.has(repo) ? "queued work can start" : "waiting for its folder to return"}`);
         builderBack(repo, relaunching);
@@ -15396,12 +15396,30 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
               } else {
                 progress(`saved project unavailable — skipped ${input}; it connects when it's back`);
               }
+            } catch (error) {
+              if (!stopping) {
+                if (isDatabaseBusy(error)) {
+                  markWriterBusy(store);
+                  deferred.backoff(input, false);
+                  progress(`saved project connection delayed (database busy) — will retry ${input}`);
+                } else {
+                  fatal ??= `could not connect saved project ${input} (${describe(error)})`;
+                  stop();
+                }
+              }
             } finally {
               inFlightStartupProbes.delete(input);
             }
           },
           UP_STARTUP_PROBE_CONCURRENCY,
-        ).then(() => undefined, () => undefined);
+        ).then(() => undefined).catch(error => {
+          if (!stopping) {
+            fatal ??= `startup project probe failed (${describe(error)})`;
+            stop();
+          }
+        }).finally(() => {
+          for (const input of startupProbeList) inFlightStartupProbes.delete(input);
+        });
     // The saved-projects pass, named in the worker's event-loop monitor (loop-lag.ts) like every other pass.
     const registryLag = joinLoopLag("registry", line => progress(`watch: ${line}`));
     registrySupervisor = (async (): Promise<void> => {
@@ -15495,12 +15513,32 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       await connectProvedDeferred(candidate, proved, false);
     }
 
+    let registryBindQueue: Promise<void> = Promise.resolve();
+    const withRegistryBindLock = async <T>(work: () => Promise<T>): Promise<T> => {
+      const prev = registryBindQueue;
+      let release: () => void = () => {};
+      registryBindQueue = new Promise<void>(done => { release = done; });
+      await prev;
+      try { return await work(); } finally { release(); }
+    };
+
     async function connectProvedDeferred(candidate: string, proved: { line: string; root: string }, isStartup: boolean): Promise<void> {
       if (stopping) return;
       // Only the very folder that was saved: the saved line must still resolve to itself, and git's checkout must be that
       // folder. A parent checkout, or the saved path now leading somewhere else, is another project needing admission.
       if (proved.line !== candidate || proved.root !== candidate) {
-        releaseDeferredBinding(candidate);
+        try {
+          releaseDeferredBinding(candidate);
+        } catch (error) {
+          if (isDatabaseBusy(error)) {
+            markWriterBusy(store);
+            deferred.backoff(candidate, !isStartup);
+            return;
+          }
+          fatal = `could not release deferred project ${candidate} (${describe(error)})`;
+          stop();
+          return;
+        }
         deferred.revoke(candidate);
         try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
         reportDeferred();
@@ -15518,22 +15556,44 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       }
       // Bound under the saved list's lock: the line is still saved AND has not been removed since this start read it
       // (its removal count unchanged, so a removal and a save again during the proof still counts as removed).
-      let launching: Promise<void> | null = null;
+      // Retain deferred authority until the authenticated runner binding write actually commits.
+      let boundNow = false;
       let removedSince = false;
-      await updateProjectRegistry(registryPath, current => {
+      let bindError: unknown = null;
+      let bindAuthFailure: string | null = null;
+      const regResult = await withRegistryBindLock(() => updateProjectRegistry(registryPath, current => {
         if (stopping || !deferred.has(candidate)) return current;
-        const count = registryRemovals(registryPath)?.[candidate] ?? (registryRemovals(registryPath) === null ? -2 : 0);
+        const removals = registryRemovals(registryPath);
+        const count = removals?.[candidate] ?? (removals === null ? -2 : 0);
         if (!current.repos.includes(candidate) || count !== deferredGenerations[candidate]) {
+          try {
+            releaseDeferredBinding(candidate);
+          } catch (error) {
+            bindError = error;
+            return current;
+          }
           deferred.revoke(candidate);
-          releaseDeferredBinding(candidate);
           removedSince = true;
+          return current;
+        }
+        let bound: ReturnType<typeof addRunnerReposAuthed>;
+        try {
+          bound = addRunnerReposAuthed(store, { name: runnerName, token: runnerToken, repos: [root] }, clock());
+        } catch (error) {
+          bindError = error;
+          return current;
+        }
+        if (!bound.ok) {
+          bindAuthFailure = bound.reason;
           return current;
         }
         deferred.revoke(candidate);
         admittedLines.set(root, [candidate]);
-        launching = launchRepo(root, true);
+        activeRepos.add(root);
+        deferredAdoptionRepos.delete(root);
+        boundNow = true;
         return current;
-      });
+      }));
       if (stopping) return;
       if (removedSince) {
         try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
@@ -15541,11 +15601,47 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         progress(`saved project not connected — ${candidate} was removed while it was away; add it again to connect it`);
         return;
       }
-      if (launching === null) return;
+      if (bindAuthFailure !== null) {
+        fatal = `the builder identity changed while adding ${root} (${bindAuthFailure})`;
+        stop();
+        return;
+      }
+      if (bindError !== null) {
+        if (isDatabaseBusy(bindError)) {
+          markWriterBusy(store);
+          deferred.backoff(candidate, !isStartup);
+          progress(`saved project connection delayed (database busy) — will retry ${candidate}`);
+          return;
+        }
+        fatal = `could not connect saved project ${root} (${describe(bindError)})`;
+        stop();
+        return;
+      }
+      if (!boundNow) {
+        if (!regResult.ok) {
+          if (regResult.reason === "registry") {
+            fatal = regResult.message;
+            stop();
+            return;
+          }
+          deferred.backoff(candidate, !isStartup);
+          progress(`saved project connection delayed (registry busy) — will retry ${candidate}`);
+        }
+        return;
+      }
       try { briefly(store, () => clearDeferredProjectBlocked(store, candidate)); } catch { /* advisory */ }
+      reportRepos();
       reportDeferred();
+      try {
+        if (!store.listProjects().some(one => one.path === root)) {
+          store.upsertProject(root, projectName(root), clock());
+        }
+      } catch (error) {
+        if (isDatabaseBusy(error)) markWriterBusy(store);
+        else throw error;
+      }
       if (!isStartup) progress(`saved project is back — connecting ${root}`);
-      await launching;
+      await launchRepo(root, "bound");
     }
 
     // Provider readiness (v47): this machine's non-spending observations, recorded under its own runner name at start
@@ -15892,6 +15988,7 @@ export function upDeferredRetry<T>(
   list: () => string[];
   isDue: (input: string) => boolean;
   retryNow: (input: string) => void;
+  backoff: (input: string, double?: boolean) => void;
   markPermissionBlocked: (input: string) => void;
   retry: (input: string) => Promise<T | null>;
   revoke: (input: string) => void;
@@ -15912,6 +16009,13 @@ export function upDeferredRetry<T>(
     retryNow: input => {
       if (!nextAt.has(input)) return;
       nextAt.set(input, now());
+    },
+    backoff: (input, double = true) => {
+      if (!nextAt.has(input)) return;
+      const wait = waits.get(input) ?? everyMs;
+      const next = double ? Math.min(maxEveryMs, wait * 2) : wait;
+      waits.set(input, next);
+      nextAt.set(input, now() + next);
     },
     markPermissionBlocked: input => {
       if (!nextAt.has(input)) return;
@@ -20293,14 +20397,20 @@ export async function probeSavedReposBounded<T>(
   const results: T[] = [];
   if (inputs.length === 0) return results;
   let next = 0;
+  const errors: unknown[] = [];
   const workers = Math.max(1, Math.min(concurrency, inputs.length));
   await Promise.all(Array.from({ length: workers }, async () => {
     for (;;) {
       const idx = next++;
       if (idx >= inputs.length) return;
-      results[idx] = await probe(inputs[idx]!);
+      try {
+        results[idx] = await probe(inputs[idx]!);
+      } catch (error) {
+        errors.push(error);
+      }
     }
   }));
+  if (errors.length > 0) throw errors[0];
   return results;
 }
 
