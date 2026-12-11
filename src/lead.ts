@@ -38,6 +38,7 @@ import {
   LEAD_THINKING_CAP_BYTES,
   LEAD_TOOL_RESULT_CAP_BYTES,
   TURN_WALL_CLOCK_MS,
+  attachLeadStepBudget,
   composeLeadRequest,
   credentialKeyOf,
   isDirectChatProvider,
@@ -49,6 +50,7 @@ import {
   settleWithCache,
   subscriptionCredentialKey,
   supportsAnthropicDeferredTools,
+  type LeadEffort,
   type LeadHistoryMessage,
   type LeadImageAttachment,
   type LeadProviderAnswer,
@@ -57,6 +59,7 @@ import {
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { redactSecretAssignments } from "./builder.js";
 import { LEAD_CONTRACT } from "./lead-contract.js";
+import { livePin, reconcileStaleChatPricePin } from "./model-catalog.js";
 import { renderStandingDirectionsPrompt } from "./standing-directions.js";
 import { repoPathOf, LEAD_CORE_TOOLS, LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOL_SCHEMAS, executeLeadTool, isLeadTool, leadViewContextFor, projectLabelForLead, redactForLead, sharedBrowserInputOf, startInputOf, toolResultBytes, type LeadToolContext, type LeadToolResult } from "./lead-tools.js";
 import { prepareChatStart, type FastPreview } from "./fast-start.js";
@@ -216,7 +219,7 @@ export type LeadTurnInput = {
   attachmentFiles?: readonly AttachmentDataEntry[];
   /** Where attachments are kept, for get_attachment (absent: it says it can't read them here). */
   attachments?: AttachmentFiles;
-  /** Thinking effort override for Claude subscription turns (`low` for wake/status turns, `medium` for operator turns). */
+  /** Thinking effort override for Claude subscription and direct Anthropic API turns (`low` for wake/status turns, `medium` for operator turns). */
   effort?: SubscriptionLeadEffort;
 };
 
@@ -245,7 +248,7 @@ export type LeadRefusal =
   | "request-changed"
   | "channel";
 
-export type LeadFailure = "provider-error" | "timeout" | "malformed-reply" | "secret-refused" | "latched" | "revoked" | "superseded" | "over-reservation";
+export type LeadFailure = "provider-error" | "timeout" | "malformed-reply" | "secret-refused" | "latched" | "revoked" | "superseded" | "over-reservation" | "max-tokens" | "refusal";
 
 export type LeadTurnOutcome =
   | { ok: true; replayed?: false; turn: number; reply: string; activity: string; proposals: number; steps: number; stoppedAtCap: boolean; settledMicrousd: number }
@@ -306,6 +309,8 @@ export const LEAD_FAILURE_COPY = {
   overReserved: "This reply reported more use than was set aside for it, so its cost is counted as unknown and chat is paused. Nothing it proposed was kept. Confirm the cost on the Chat page to turn chat back on.",
   empty: "The lead sent back an empty answer. Nothing was kept. Send your message again.",
   unusable: "The lead's answer couldn't be used, so it was thrown away. Nothing was kept. Send your message again.",
+  cutOff: "The reply was cut off before it finished (output limit reached). Nothing it proposed was kept. Ask me to continue or retry with a narrower request.",
+  declined: "The chat provider declined to answer that request. Nothing was kept. Rephrase your message and try again.",
 } as const;
 
 /** A failed turn's saved reason as plain words, for a surface that reads the turn back later (a restart, a delivery retry).
@@ -331,6 +336,8 @@ export function leadFailureText(reason: string | null, unknownSpend = false, det
     case "revoked": return LEAD_FAILURE_COPY.ended;
     case "superseded": return LEAD_FAILURE_COPY.stopped;
     case "provider-error": return LEAD_FAILURE_COPY.refused;
+    case "max-tokens": return LEAD_FAILURE_COPY.cutOff;
+    case "refusal": return LEAD_FAILURE_COPY.declined;
     default: return "The lead's reply didn't finish. Nothing it proposed was kept. Send your message again.";
   }
 }
@@ -432,6 +439,7 @@ function hasSecretInHistory(history: readonly LeadHistoryMessage[]): boolean {
   for (const entry of history) {
     if (entry.role === "operator") {
       if (scanForSecrets(entry.text).length > 0) return true;
+      if (entry.stepBudget !== undefined && scanForSecrets(entry.stepBudget).length > 0) return true;
     } else if (entry.role === "assistant") {
       if (scanForSecrets(entry.text).length > 0) return true;
       if (entry.thinking !== undefined) {
@@ -451,11 +459,13 @@ function hasSecretInHistory(history: readonly LeadHistoryMessage[]): boolean {
       }
     } else if (entry.role === "tool") {
       if (scanForSecrets(entry.result).length > 0) return true;
+      if (entry.stepBudget !== undefined && scanForSecrets(entry.stepBudget).length > 0) return true;
       try {
         if (hasSecretInDecodedValue(JSON.parse(entry.result))) return true;
       } catch { /* non-JSON tool result already scanned raw above */ }
     } else if (entry.role === "data_delta") {
       if (scanForSecrets(entry.document).length > 0) return true;
+      if (entry.stepBudget !== undefined && scanForSecrets(entry.stepBudget).length > 0) return true;
       try {
         if (hasSecretInDecodedValue(JSON.parse(entry.document))) return true;
       } catch { /* non-JSON attachment text already scanned raw above */ }
@@ -544,7 +554,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const directProvider = isDirectChatProvider(config.provider) ? config.provider : null;
   const subscriptionProvider = directProvider === null ? config.provider as SubscriptionChatProviderId : null;
   const direct = directProvider !== null;
-  const price = direct ? priceForConfig(config) : null;
+  const price = direct ? priceForConfig(config, livePin(store, directProvider, config.model)) : null;
   if (direct && price === null) return refuse("unpriced");
   if (direct && input.key === null) return refuse("unpriced");
   // API accounting binds to the secret credential. A subscription has no
@@ -713,7 +723,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       || scanForSecrets(redactForLead(one.name, view)).length > 0
       || (one.text !== undefined && (scanForSecrets(one.text).length > 0 || scanForSecrets(redactForLead(one.text, view)).length > 0))))
     || scanForSecrets(document).length > 0;
-  const historyTextOnly = (): LeadHistoryMessage[] => history.map(one => (one.role === "operator" && "images" in one ? { role: one.role, text: one.text } : one));
+  const historyTextOnly = (): LeadHistoryMessage[] => history.map(one => (one.role === "operator" && "images" in one ? { role: one.role, text: one.text, ...(one.stepBudget === undefined ? {} : { stepBudget: one.stepBudget }) } : one));
   // Tools on demand (docs/plans/lead-deferred-tools.md): a request advertises the core tools, then the ones find_tools
   // found earlier in this reply, in that order (so the core prefix stays the same as tools are found).
   const findTools = { searches: 0, found: new Set<string>() };
@@ -734,7 +744,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const deferredToolNames: ReadonlySet<string> = useDeferredToolAdditions
     ? new Set(LEAD_TOOL_SCHEMAS.filter(one => !LEAD_CORE_TOOLS.has(one.name)).map(one => one.name))
     : new Set();
-  const composeDirect = (key: string, tools: readonly LeadToolSchema[], includeImages = true, stepBudget?: string): { url: string; headers: Record<string, string>; body: string; maxOutputTokens: number } => {
+  const composeDirect = (key: string, tools: readonly LeadToolSchema[], includeImages = true, stepBudget?: string): { url: string; headers: Record<string, string>; body: string; maxOutputTokens: number; effortSent: LeadEffort | null } => {
     if (!direct) throw new Error("not a direct chat provider");
     // Anthropic prompt caching (direct and via OpenRouter): core tools end the first breakpoint (or all tools on the
     // fixed-tools deferred path), system the second, history before DATA the third, and the growing tail the fourth.
@@ -751,6 +761,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       dataAnchor,
       ...(cache === undefined ? {} : { cache }),
       ...(useDeferredToolAdditions ? { deferredTools: deferredToolNames } : {}),
+      ...(replyEffort === null ? {} : { effort: replyEffort }),
       ...(stepBudget === undefined ? {} : { stepBudget }),
     });
   };
@@ -811,6 +822,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       now,
     );
     if (!opened.ok) return opened;
+    if (direct) reconcileStaleChatPricePin(store, now);
     const turnId = opened.id;
     const started = store.startLeadTurn(turnId, now);
     if (!started.ok) throw new Error("new lead turn could not start");
@@ -1021,6 +1033,8 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       lastAdvertisedPrefix = advertisedPrefix;
     }
     const stepBudget = leadStepBudget(steps + 1, maxSteps, remainingMs, localTimeOf(now, contextData.you.timeZone));
+    // Pin each step's stamp onto the trailing history entry so later steps never edit earlier messages before thinking blocks.
+    if (direct) attachLeadStepBudget(history, stepBudget);
     const newToolsForSession = !direct ? wireTools.filter(one => !subSessionToolsSent.has(one.name)) : [];
     const stepFollowUp: SubscriptionFollowUpInput | undefined = !direct && steps > 0
       ? {
@@ -1037,9 +1051,10 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     if (hasSecretInData() || (standingDirections !== "" && scanForSecrets(standingDirections).length > 0) || hasSecretInHistory(history)) {
       return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
     }
-    const request = direct ? composeDirect(input.key as string, wireTools, true, stepBudget) : composeSubscription(wireTools, coreToolsCount, stepBudget);
+    const request = direct ? composeDirect(input.key as string, wireTools, true) : composeSubscription(wireTools, coreToolsCount, stepBudget);
+    const stepEffort = direct ? (request as { effortSent: LeadEffort | null }).effortSent : replyEffort;
     // Tool results join the outbound body: scanned again before every dispatch (text-only so base64 image pixels never false-positive).
-    const outboundForScan = direct ? composeDirect(input.key as string, wireTools, false, stepBudget).body : (request as string);
+    const outboundForScan = direct ? composeDirect(input.key as string, wireTools, false).body : (request as string);
     const outbound = typeof request === "string" ? request : request.body;
     if (scanForSecrets(outboundForScan).length > 0) {
       return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
@@ -1080,7 +1095,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
           path: replyPlan.path,
           provider: config.provider,
           model: modelName,
-          effort: replyEffort,
+          effort: stepEffort,
           cacheRead: null,
           cacheWrite: null,
           uncachedIn: null,
@@ -1115,7 +1130,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         path: replyPlan.path,
         provider: config.provider,
         model: modelName,
-        effort: replyEffort,
+        effort: stepEffort,
         cacheRead,
         cacheWrite,
         uncachedIn,
@@ -1243,7 +1258,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     }
     const answer = result.answer;
     // The streamed reply's finished text, once, secret-checked whole: only now may its last word show live.
-    if (!direct && input.onProgress !== undefined && !controller.signal.aborted && answer.text !== "") {
+    if (!direct && input.onProgress !== undefined && !controller.signal.aborted && answer.text !== "" && answer.stopReason !== "refusal" && answer.stopReason !== "max_tokens") {
       if (scanForSecrets(answer.text).length === 0) progress({ kind: "text", turn: turnId, step: steps, text: answer.text, final: true });
       else blockPreview();
     }
@@ -1256,7 +1271,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     }
     // The pinned math, or the provider's own reported charge when HIGHER.
     const stepSettled = direct
-      ? Math.max(settleWithCache(price as NonNullable<typeof price>, answer), answer.reportedCostMicrousd ?? 0)
+      ? Math.max(settleWithCache(price as NonNullable<typeof price>, answer, config.model), answer.reportedCostMicrousd ?? 0)
       : 0;
     // The reservation is the bound: a step whose reported usage would settle past what this reply reserved (the
     // estimate counts a token per three bytes; a provider may report more) ends the turn with its cost unknown, which
@@ -1266,6 +1281,29 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       finishStep({ state: "failed", failureReason: "over-budget", settledMicrousd: null, unknownSpend: true });
       queueStepLedger(answer);
       return fail("over-reservation", LEAD_FAILURE_COPY.overReserved, true);
+    }
+    if (answer.stopReason === "refusal" || answer.stopReason === "max_tokens") {
+      finishStep({
+        state: "failed",
+        failureReason: answer.stopReason === "max_tokens" ? "over-cap" : "provider-error",
+        ...(answer.stopReason === "refusal" ? { failureDetail: "refused" as const } : {}),
+        tokensIn: answer.tokensIn,
+        tokensOut: answer.tokensOut,
+        settledMicrousd: stepSettled,
+        cacheReadTokens: answer.cacheReadTokens ?? null,
+        cacheWriteTokens: answer.cacheWriteTokens ?? null,
+        modelReported: answer.modelReported ?? null,
+        providerTurns: answer.providerTurns ?? null,
+        reportedCostUsd: answer.reportedCostUsd ?? null,
+        billingReported: answer.billingReported ?? null,
+      });
+      queueStepLedger(answer);
+      tokensIn += answer.tokensIn;
+      tokensOut += answer.tokensOut;
+      settled += stepSettled;
+      return answer.stopReason === "refusal"
+        ? fail("refusal", LEAD_FAILURE_COPY.declined, false)
+        : fail("max-tokens", LEAD_FAILURE_COPY.cutOff, false);
     }
     finishStep({ state: "answered", tokensIn: answer.tokensIn, tokensOut: answer.tokensOut, settledMicrousd: stepSettled, replyBytes: Buffer.byteLength(answer.text, "utf8"),
       cacheReadTokens: answer.cacheReadTokens ?? null, cacheWriteTokens: answer.cacheWriteTokens ?? null,

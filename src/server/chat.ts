@@ -40,6 +40,7 @@ import {
 buildDataDocument,
 composeRequest,
 isSubscriptionChatProvider,
+isSupersededFallbackPrice,
 LEAD_MAX_IMAGES_PER_MESSAGE,
 parseAssistantEnvelope,
 parseLeadImagesField,
@@ -763,7 +764,7 @@ export function createChatHandlers(
     if (provider === "openrouter-api") {
       const catalog = await chatCatalog();
       const hit = catalog?.find(one => one.id === model);
-      if (hit !== undefined) pin = hit.price;
+      if (hit !== undefined && !isSupersededFallbackPrice(model, hit.price.inMicrousd, hit.price.outMicrousd)) pin = hit.price;
     }
     if (!subscription && pin === null) {
       return redirect(response, chatRefusal(back, provider === "openrouter-api" ? "that model is not in OpenRouter's catalog (or the catalog is unreachable) — chat cannot reserve spend it cannot bound" : "that model has no pinned price — chat cannot reserve spend it cannot bound"));
@@ -1736,9 +1737,33 @@ export function createChatHandlers(
     // HIGHER — the ledger never undercounts what actually left the wallet.
     const pinnedSettle = settleForPrice(enabled.price, result.answer.tokensIn, result.answer.tokensOut);
     const settled = Math.max(pinnedSettle, result.answer.reportedCostMicrousd ?? 0);
-    const envelope = parseAssistantEnvelope(result.answer.text);
     // v140: what the provider's response body itself reported (absent: unreported, kept NULL).
     const reported = { modelReported: result.answer.modelReported ?? null, reportedCostUsd: result.answer.reportedCostUsd ?? null };
+    if (result.answer.stopReason === "refusal") {
+      finish({
+        state: "failed",
+        failureReason: "provider-error",
+        tokensIn: result.answer.tokensIn,
+        tokensOut: result.answer.tokensOut,
+        settledMicrousd: settled,
+        ...reported,
+      });
+      tell(null, "The chat provider declined to answer that request. Nothing was kept. Rephrase your message and try again.");
+      return;
+    }
+    if (result.answer.stopReason === "max_tokens") {
+      finish({
+        state: "failed",
+        failureReason: "over-cap",
+        tokensIn: result.answer.tokensIn,
+        tokensOut: result.answer.tokensOut,
+        settledMicrousd: settled,
+        ...reported,
+      });
+      tell(null, "The reply was cut off before it finished (output limit reached). Ask to continue or retry with a narrower request.");
+      return;
+    }
+    const envelope = parseAssistantEnvelope(result.answer.text);
     if (!envelope.ok) {
       finish({
         state: "failed",

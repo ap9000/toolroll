@@ -8,11 +8,16 @@ import {
   performLeadRequest,
   composeRequest,
   composeLeadRequest,
+  attachLeadStepBudget,
   supportsAnthropicDeferredTools,
+  supportsAnthropicEffort,
+  type LeadHistoryMessage,
   ANTHROPIC_MID_CONVERSATION_TOOL_CHANGES_BETA,
   priceOf,
+  priceForConfig,
   worstCaseForPrice,
   settleForPrice,
+  settleWithCache,
   credentialKeyOf,
   fetchOpenRouterCatalog,
   leadWorstCaseForPrice,
@@ -155,10 +160,15 @@ describe("the provider wrapper — layer one", () => {
     const reqFor = (provider: "anthropic-api" | "openrouter-api", model: string) =>
       JSON.parse(composeLeadRequest({ provider, model, key: "k", system: "s", dataDocument: "{}", history: [{ role: "operator", text: "hi" }], tools: [] }).body) as { max_tokens: number };
     expect(reqFor("anthropic-api", "claude-opus-5-5").max_tokens).toBe(32_000);
-    expect(reqFor("anthropic-api", "claude-sonnet-5").max_tokens).toBe(16_384);
+    expect(reqFor("anthropic-api", "claude-sonnet-5").max_tokens).toBe(32_000);
+    expect(reqFor("anthropic-api", "claude-sonnet-5-5").max_tokens).toBe(32_000);
+    expect(reqFor("anthropic-api", "claude-fable-5-1").max_tokens).toBe(32_000);
+    expect(reqFor("anthropic-api", "claude-fable-5-2").max_tokens).toBe(32_000);
+    expect(reqFor("anthropic-api", "claude-haiku-5-5").max_tokens).toBe(16_384);
     expect(reqFor("anthropic-api", "claude-haiku-4-5").max_tokens).toBe(8_192);
     expect(reqFor("anthropic-api", "claude-3-opus-20240229").max_tokens).toBe(4_096);
     expect(reqFor("openrouter-api", "anthropic/claude-opus-5.5").max_tokens).toBe(32_000);
+    expect(reqFor("openrouter-api", "anthropic/claude-haiku-5.5").max_tokens).toBe(16_384);
     expect(reqFor("openrouter-api", "openai/gpt-5.2").max_tokens).toBe(16_384);
     expect(reqFor("openrouter-api", "openai/gpt-4-turbo").max_tokens).toBe(4_096);
     expect(maxOutputTokensForModel("unknown-custom-model")).toBe(MAX_OUTPUT_TOKENS);
@@ -330,11 +340,113 @@ describe("the provider wrapper — layer one", () => {
 describe("money — pinned prices, integer micro-dollars, fail closed", () => {
   test("worst case covers every prompt byte and the whole output allowance", () => {
     const price = priceOf("claude-sonnet-5")!;
-    expect(worstCaseForPrice(price, 3_000)).toBe(1_000 * 3 + MAX_OUTPUT_TOKENS * 15);
-    expect(worstCaseForPrice(price, 3_000, maxOutputTokensForModel("claude-sonnet-5"))).toBe(1_000 * 3 + 16_384 * 15);
-    expect(leadWorstCaseForPrice(price, 3_000, { steps: 1, maxOutputTokens: 32_000, thinkingCap: 0 })).toBe(1_000 * 3 + 32_000 * 15);
+    expect(price).toEqual({ inMicrousd: 2, outMicrousd: 10 });
+    expect(priceOf("anthropic/claude-sonnet-5")).toEqual({ inMicrousd: 2, outMicrousd: 10 });
+    expect(priceOf("claude-opus-5")).toEqual({ inMicrousd: 5, outMicrousd: 25 });
+    expect(worstCaseForPrice(price, 3_000)).toBe(1_000 * 2 + MAX_OUTPUT_TOKENS * 10);
+    expect(worstCaseForPrice(price, 3_000, maxOutputTokensForModel("claude-sonnet-5"))).toBe(1_000 * 2 + 32_000 * 10);
+    expect(leadWorstCaseForPrice(price, 3_000, { steps: 1, maxOutputTokens: 32_000, thinkingCap: 0 })).toBe(1_000 * 2 + 32_000 * 10);
     expect(priceOf("some-unpriced-model")).toBeNull();
-    expect(settleForPrice(price, 100, 10)).toBe(300 + 150);
+    // Models without a confirmed static fallback price stay live-price only (null here).
+    for (const liveOnly of ["openai/gpt-5.2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1", "claude-fable-5-2"]) {
+      expect(priceOf(liveOnly)).toBeNull();
+    }
+    expect(settleForPrice(price, 100, 10)).toBe(200 + 100);
+    expect(settleForPrice(priceOf("claude-opus-5")!, 100, 10)).toBe(500 + 250);
+    // Exact fractional per-million prices (e.g. GPT-5.2 $1.75/$14): settlement and reservation use exact rates, rounded up once at the end.
+    const gpt52 = { inMicrousd: 1.75, outMicrousd: 14 };
+    expect(settleForPrice(gpt52, 1_000_000, 0)).toBe(1_750_000);
+    expect(settleForPrice(gpt52, 1, 0)).toBe(2);
+    expect(settleWithCache(gpt52, { tokensIn: 1_000_000, tokensOut: 0 }, "openai/gpt-5.2")).toBe(1_750_000);
+    expect(settleWithCache(gpt52, { tokensIn: 1, tokensOut: 0 }, "openai/gpt-5.2")).toBe(2);
+    expect(worstCaseForPrice(gpt52, 3_000, 16_384)).toBe(1_000 * 1.75 + 16_384 * 14);
+    expect(worstCaseForPrice(gpt52, 3, 0)).toBe(2);
+    expect(leadWorstCaseForPrice(gpt52, 3_000_000, { steps: 1, maxOutputTokens: 0, thinkingCap: 0 })).toBe(1_750_000);
+    expect(leadWorstCaseForPrice(gpt52, 3, { steps: 1, maxOutputTokens: 0, thinkingCap: 0 })).toBe(2);
+  });
+
+  test("priceForConfig replaces known-superseded fallback pins with cached live price or corrected fallback and keeps non-stale pins", () => {
+    expect(priceForConfig({ model: "claude-opus-5", priceInMicrousd: 15, priceOutMicrousd: 75 })).toEqual({ inMicrousd: 5, outMicrousd: 25 });
+    expect(priceForConfig({ model: "claude-sonnet-5", priceInMicrousd: 3, priceOutMicrousd: 15 })).toEqual({ inMicrousd: 2, outMicrousd: 10 });
+    expect(priceForConfig({ model: "anthropic/claude-sonnet-5", priceInMicrousd: 3, priceOutMicrousd: 15 })).toEqual({ inMicrousd: 2, outMicrousd: 10 });
+    // Removed unverified GPT-5.2 fallback ($2/$8): replaced by exact cached live price when present, else null (fail closed).
+    expect(priceForConfig({ model: "openai/gpt-5.2", priceInMicrousd: 2, priceOutMicrousd: 8 }, { inMicrousd: 1.75, outMicrousd: 14 })).toEqual({ inMicrousd: 1.75, outMicrousd: 14 });
+    expect(priceForConfig({ model: "openai/gpt-5.2", priceInMicrousd: 2, priceOutMicrousd: 8 })).toBeNull();
+    // A cached catalog entry repeating a known-superseded price is treated as stale too and never defeats correction.
+    expect(priceForConfig({ model: "claude-opus-5", priceInMicrousd: 15, priceOutMicrousd: 75 }, { inMicrousd: 15, outMicrousd: 75 })).toEqual({ inMicrousd: 5, outMicrousd: 25 });
+    expect(priceForConfig({ model: "claude-opus-5", priceInMicrousd: null, priceOutMicrousd: null }, { inMicrousd: 15, outMicrousd: 75 })).toEqual({ inMicrousd: 5, outMicrousd: 25 });
+    expect(priceForConfig({ model: "claude-sonnet-5", priceInMicrousd: 3, priceOutMicrousd: 15 }, { inMicrousd: 3, outMicrousd: 15 })).toEqual({ inMicrousd: 2, outMicrousd: 10 });
+    expect(priceForConfig({ model: "openai/gpt-5.2", priceInMicrousd: 2, priceOutMicrousd: 8 }, { inMicrousd: 2, outMicrousd: 8 })).toBeNull();
+    expect(priceForConfig({ model: "openai/gpt-5.2", priceInMicrousd: null, priceOutMicrousd: null }, { inMicrousd: 2, outMicrousd: 8 })).toBeNull();
+    // A pin the catalog's former whole-dollar rounding wrote ($2/$14 for $1.75/$14) gives way to the exact catalog price.
+    expect(priceForConfig({ model: "openai/gpt-5.2", priceInMicrousd: 2, priceOutMicrousd: 14 }, { inMicrousd: 1.75, outMicrousd: 14 })).toEqual({ inMicrousd: 1.75, outMicrousd: 14 });
+    // Non-stale pins (e.g. from a live catalog) stay intact.
+    expect(priceForConfig({ model: "claude-opus-5", priceInMicrousd: 4, priceOutMicrousd: 20 })).toEqual({ inMicrousd: 4, outMicrousd: 20 });
+    expect(priceForConfig({ model: "claude-opus-5-5", priceInMicrousd: 4, priceOutMicrousd: 20 })).toEqual({ inMicrousd: 4, outMicrousd: 20 });
+  });
+
+  test("settleWithCache computes exact cache read/write cost and rounds once at the end", () => {
+    const sonnet5 = priceOf("claude-sonnet-5")!;
+    // 1M cached reads at Sonnet 5 ($2/MTok * 0.1) = $0.20 (200_000 microusd), not $1.00.
+    expect(settleWithCache(sonnet5, { tokensIn: 1_000_000, tokensOut: 0, cacheReadTokens: 1_000_000 }, "claude-sonnet-5")).toBe(200_000);
+    // 1M cached writes at Sonnet 5 ($2/MTok * 1.25) = $2.50 (2_500_000 microusd), not $3.00.
+    expect(settleWithCache(sonnet5, { tokensIn: 1_000_000, tokensOut: 0, cacheWriteTokens: 1_000_000 }, "claude-sonnet-5")).toBe(2_500_000);
+    // 1M 1h cached writes at Sonnet 5 ($2/MTok * 2.0) = $4.00 (4_000_000 microusd).
+    expect(settleWithCache(sonnet5, { tokensIn: 1_000_000, tokensOut: 0, cacheWriteTokens: 1_000_000, cacheTtl: "1h" }, "claude-sonnet-5")).toBe(4_000_000);
+    // Mixed-TTL cache writes (500k 5m @ 1.25x + 500k 1h @ 2.0x) at Sonnet 5 ($2/MTok) = $1.25 + $2.00 = $3.25 (3_250_000 µ$), not $4.00.
+    const mixedParsed = parseLeadProviderWrapper("anthropic-api", Buffer.from(JSON.stringify({
+      type: "message",
+      model: "claude-sonnet-5",
+      stop_reason: "end_turn",
+      content: [{ type: "text", text: "ok" }],
+      usage: {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_creation_input_tokens: 1_000_000,
+        cache_creation: { ephemeral_5m_input_tokens: 500_000, ephemeral_1h_input_tokens: 500_000 },
+      },
+    })));
+    expect(mixedParsed.ok).toBe(true);
+    if (!mixedParsed.ok) throw new Error(mixedParsed.problem);
+    expect(mixedParsed.answer).toMatchObject({
+      tokensIn: 1_000_000,
+      cacheWriteTokens: 1_000_000,
+      cacheWrite5mTokens: 500_000,
+      cacheWrite1hTokens: 500_000,
+      cacheTtl: "1h",
+    });
+    expect(settleWithCache(sonnet5, mixedParsed.answer, "claude-sonnet-5")).toBe(3_250_000);
+    // Partial split (500k 5m reported out of 1M total writes): unclassified remainder falls back to conservative 2.0x rate.
+    expect(settleWithCache(sonnet5, { tokensIn: 1_000_000, tokensOut: 0, cacheWriteTokens: 1_000_000, cacheWrite5mTokens: 500_000 }, "claude-sonnet-5")).toBe(3_250_000);
+    // Contradictory split (5m + 1h > cache_creation_input_tokens): wrapper omits split and settles conservatively at 1h rate.
+    const contradictory = parseLeadProviderWrapper("anthropic-api", Buffer.from(JSON.stringify({
+      type: "message",
+      model: "claude-sonnet-5",
+      stop_reason: "end_turn",
+      content: [{ type: "text", text: "ok" }],
+      usage: {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_creation_input_tokens: 500_000,
+        cache_creation: { ephemeral_5m_input_tokens: 400_000, ephemeral_1h_input_tokens: 400_000 },
+      },
+    })));
+    expect(contradictory.ok).toBe(true);
+    if (!contradictory.ok) throw new Error(contradictory.problem);
+    expect(contradictory.answer.cacheWrite5mTokens).toBeUndefined();
+    expect(contradictory.answer.cacheWrite1hTokens).toBeUndefined();
+    expect(settleWithCache(sonnet5, contradictory.answer, "claude-sonnet-5")).toBe(2_000_000);
+    // Fractional micro-dollars combine before rounding up once at the end (2.5 + 0.2 = 2.7 -> 3, not 3 + 1 = 4).
+    expect(settleWithCache(sonnet5, { tokensIn: 2, tokensOut: 0, cacheWriteTokens: 1, cacheReadTokens: 1 })).toBe(3);
+    expect(settleWithCache(sonnet5, { tokensIn: 1, tokensOut: 0, cacheReadTokens: 1 })).toBe(1);
+    // Model-specific published cache read multipliers: Opus/Sonnet 5.5 -> 0.05x, Fable/Mythos 5.1+ -> 0.025x, others (incl. dated Opus 5 and Haiku 5.5) -> 0.1x.
+    expect(settleWithCache({ inMicrousd: 5, outMicrousd: 25 }, { tokensIn: 1_000_000, tokensOut: 0, cacheReadTokens: 1_000_000 }, "claude-opus-5-20260501")).toBe(500_000);
+    expect(settleWithCache({ inMicrousd: 4, outMicrousd: 20 }, { tokensIn: 1_000_000, tokensOut: 0, cacheReadTokens: 1_000_000 }, "claude-opus-5-5")).toBe(200_000);
+    expect(settleWithCache({ inMicrousd: 4, outMicrousd: 20 }, { tokensIn: 1_000_000, tokensOut: 0, cacheReadTokens: 1_000_000 }, "anthropic/claude-opus-5.5")).toBe(200_000);
+    expect(settleWithCache({ inMicrousd: 2, outMicrousd: 10 }, { tokensIn: 1_000_000, tokensOut: 0, cacheReadTokens: 1_000_000 }, "claude-sonnet-5-5")).toBe(100_000);
+    expect(settleWithCache({ inMicrousd: 1, outMicrousd: 5 }, { tokensIn: 1_000_000, tokensOut: 0, cacheReadTokens: 1_000_000 }, "claude-haiku-5-5")).toBe(100_000);
+    expect(settleWithCache({ inMicrousd: 4, outMicrousd: 20 }, { tokensIn: 1_000_000, tokensOut: 0, cacheReadTokens: 1_000_000 }, "claude-fable-5-2")).toBe(100_000);
+    expect(settleWithCache({ inMicrousd: 4, outMicrousd: 20 }, { tokensIn: 1_000_000, tokensOut: 0, cacheReadTokens: 1_000_000 }, "anthropic/claude-mythos-5.1")).toBe(100_000);
   });
 
   test("the credential identity is full-width and domain-separated", () => {
@@ -403,10 +515,11 @@ describe("the OpenRouter catalog — every model arrives with the price that wil
   const catalog = (data: unknown) =>
     new Response(JSON.stringify({ data }), { status: 200, headers: { "content-type": "application/json" } });
 
-  test("models parse with ceil'd micro-dollar prices; dynamic pricing is excluded, not guessed", async () => {
+  test("models parse with exact per-million prices; dynamic pricing is excluded, not guessed", async () => {
     const got = await fetchOpenRouterCatalog("sk-or-test", async () =>
       catalog([
         { id: "anthropic/claude-sonnet-5", pricing: { prompt: "0.000003", completion: "0.000015" } },
+        { id: "openai/gpt-5.2", pricing: { prompt: "0.00000175", completion: "0.000014" } },
         { id: "cheap/model", pricing: { prompt: "0.0000001", completion: "0.0000002" } },
         { id: "free/model", pricing: { prompt: "0", completion: "0" } },
         { id: "openrouter/auto", pricing: { prompt: "-1", completion: "-1" } },
@@ -416,14 +529,19 @@ describe("the OpenRouter catalog — every model arrives with the price that wil
     if (!got.ok) throw new Error(got.problem);
     const ids = got.models.map(one => one.id);
     expect(ids).toContain("anthropic/claude-sonnet-5");
+    expect(ids).toContain("openai/gpt-5.2");
     expect(ids).toContain("free/model");
     expect(ids).not.toContain("openrouter/auto");
     expect(ids).not.toContain("broken/model");
     const sonnet = got.models.find(one => one.id === "anthropic/claude-sonnet-5");
     expect(sonnet?.price).toEqual({ inMicrousd: 3, outMicrousd: 15 });
-    // Sub-micro-dollar prices round UP to 1 — a paid model never reads free.
+    const gpt52 = got.models.find(one => one.id === "openai/gpt-5.2");
+    expect(gpt52?.price).toEqual({ inMicrousd: 1.75, outMicrousd: 14 });
+    // Sub-micro-dollar prices stay exact per million tokens, and settlement rounds up once so a paid model never reads free.
     const cheap = got.models.find(one => one.id === "cheap/model");
-    expect(cheap?.price).toEqual({ inMicrousd: 1, outMicrousd: 1 });
+    expect(cheap?.price).toEqual({ inMicrousd: 0.1, outMicrousd: 0.2 });
+    expect(settleForPrice(cheap!.price, 1, 0)).toBe(1);
+    expect(settleForPrice(cheap!.price, 1_000_000, 0)).toBe(100_000);
     const free = got.models.find(one => one.id === "free/model");
     expect(free?.price).toEqual({ inMicrousd: 0, outMicrousd: 0 });
   });
@@ -567,5 +685,189 @@ describe("direct Anthropic deferred tools and mid-conversation tool_addition", (
         { type: "text", text: "[Step 1/8 · 240s left · 09:30 PST]" },
       ],
     });
+  });
+
+  test("composeLeadRequest keeps earlier step stamps byte-identical across steps 1–3 on Anthropic and OpenRouter while preserving caching", () => {
+    const tools = [
+      { name: "find_tools", description: "find", inputSchema: { type: "object" } },
+      { name: "get_flows", description: "flows", inputSchema: { type: "object" } },
+    ];
+    type MsgBlock = Record<string, unknown>;
+    type ReqBody = {
+      system?: MsgBlock[];
+      tools: MsgBlock[];
+      messages: { role: string; content: MsgBlock[] | string }[];
+    };
+    const stripCache = (msgs: ReqBody["messages"]) =>
+      msgs.map(m => ({
+        role: m.role,
+        content: Array.isArray(m.content)
+          ? m.content.map(b => {
+              const copy = { ...b };
+              delete copy["cache_control"];
+              return copy;
+            })
+          : m.content,
+      }));
+
+    for (const provider of ["anthropic-api", "openrouter-api"] as const) {
+      const model = provider === "anthropic-api" ? "claude-opus-5-5" : "anthropic/claude-opus-5.5";
+      const history: LeadHistoryMessage[] = [{ role: "operator", text: "what flows?" }];
+      attachLeadStepBudget(history, "[Step 1/8 · 240s left · 09:30 PST]");
+      const step1 = JSON.parse(composeLeadRequest({
+        provider, model, key: "k", system: "sys", dataDocument: "{}",
+        tools, cache: { coreTools: 1 },
+        ...(provider === "anthropic-api" ? { deferredTools: new Set(["get_flows"]) } : {}),
+        history,
+      }).body) as ReqBody;
+
+      history.push(
+        {
+          role: "assistant",
+          text: "Looking.",
+          calls: [{ id: "c1", name: "find_tools", args: { query: "flows" } }],
+          blocks: [
+            { type: "thinking", thinking: "Find flow tools.", signature: "sig-1" },
+            { type: "text", text: "Looking." },
+            { type: "tool_use", id: "c1", name: "find_tools", input: { query: "flows" } },
+          ],
+        },
+        { role: "tool", callId: "c1", name: "find_tools", result: '{"found":["get_flows"]}' },
+        { role: "tool_addition", tools: ["get_flows"] },
+      );
+      attachLeadStepBudget(history, "[Step 2/8 · 200s left · 09:31 PST]");
+      const step2 = JSON.parse(composeLeadRequest({
+        provider, model, key: "k", system: "sys", dataDocument: "{}",
+        tools, cache: { coreTools: 1 },
+        ...(provider === "anthropic-api" ? { deferredTools: new Set(["get_flows"]) } : {}),
+        history,
+      }).body) as ReqBody;
+
+      history.push(
+        {
+          role: "assistant",
+          text: "",
+          calls: [{ id: "c2", name: "get_flows", args: {} }],
+          blocks: [
+            { type: "thinking", thinking: "Read flows.", signature: "sig-2" },
+            { type: "tool_use", id: "c2", name: "get_flows", input: {} },
+          ],
+        },
+        { role: "tool", callId: "c2", name: "get_flows", result: '{"flows":[]}' },
+      );
+      attachLeadStepBudget(history, "[Step 3/8 · 160s left · 09:32 PST]");
+      const step3 = JSON.parse(composeLeadRequest({
+        provider, model, key: "k", system: "sys", dataDocument: "{}",
+        tools, cache: { coreTools: 1 },
+        ...(provider === "anthropic-api" ? { deferredTools: new Set(["get_flows"]) } : {}),
+        history,
+      }).body) as ReqBody;
+
+      expect(JSON.stringify(stripCache(step2.messages.slice(0, step1.messages.length)))).toBe(JSON.stringify(stripCache(step1.messages)));
+      expect(JSON.stringify(stripCache(step3.messages.slice(0, step2.messages.length)))).toBe(JSON.stringify(stripCache(step2.messages)));
+      // Without caching, earlier messages are strictly byte-identical with zero fields stripped.
+      const uncached1 = JSON.parse(composeLeadRequest({ provider, model, key: "k", system: "sys", dataDocument: "{}", tools, history: history.slice(0, 1) }).body) as ReqBody;
+      const uncached2 = JSON.parse(composeLeadRequest({ provider, model, key: "k", system: "sys", dataDocument: "{}", tools, history: history.slice(0, 4) }).body) as ReqBody;
+      const uncached3 = JSON.parse(composeLeadRequest({ provider, model, key: "k", system: "sys", dataDocument: "{}", tools, history }).body) as ReqBody;
+      expect(JSON.stringify(uncached2.messages.slice(0, uncached1.messages.length))).toBe(JSON.stringify(uncached1.messages));
+      expect(JSON.stringify(uncached3.messages.slice(0, uncached2.messages.length))).toBe(JSON.stringify(uncached2.messages));
+
+      // Cache breakpoints stay at 4 per step on cached Anthropic/OpenRouter-Anthropic requests.
+      for (const req of [step1, step2, step3]) {
+        const systemBp = Array.isArray(req.system) ? req.system.filter(b => b["cache_control"] !== undefined) : [];
+        const toolBp = req.tools.filter(t => t["cache_control"] !== undefined);
+        const msgBp = req.messages.flatMap(m => (Array.isArray(m.content) ? m.content.filter(b => b["cache_control"] !== undefined) : []));
+        expect(systemBp.length + toolBp.length + msgBp.length).toBe(4);
+      }
+    }
+  });
+
+  test("composeLeadRequest sends output_config.effort on supported direct Anthropic models and omits it elsewhere", () => {
+    expect(supportsAnthropicEffort("anthropic-api", "claude-opus-5-5")).toBe(true);
+    expect(supportsAnthropicEffort("anthropic-api", "claude-sonnet-5-5")).toBe(true);
+    expect(supportsAnthropicEffort("anthropic-api", "claude-haiku-5-5")).toBe(true);
+    expect(supportsAnthropicEffort("anthropic-api", "claude-fable-5-2")).toBe(true);
+    expect(supportsAnthropicEffort("anthropic-api", "claude-haiku-4-5")).toBe(false);
+    expect(supportsAnthropicEffort("anthropic-api", "claude-3-opus-20240229")).toBe(false);
+    expect(supportsAnthropicEffort("openrouter-api", "anthropic/claude-opus-5.5")).toBe(false);
+
+    const supported = composeLeadRequest({
+      provider: "anthropic-api", model: "claude-sonnet-5-5", key: "k", system: "s", dataDocument: "{}",
+      history: [{ role: "operator", text: "hi" }], tools: [], effort: "low",
+    });
+    expect(supported.effortSent).toBe("low");
+    expect((JSON.parse(supported.body) as { output_config?: unknown }).output_config).toEqual({ effort: "low" });
+
+    const unsupported = composeLeadRequest({
+      provider: "anthropic-api", model: "claude-haiku-4-5", key: "k", system: "s", dataDocument: "{}",
+      history: [{ role: "operator", text: "hi" }], tools: [], effort: "high",
+    });
+    expect(unsupported.effortSent).toBeNull();
+    expect((JSON.parse(unsupported.body) as { output_config?: unknown }).output_config).toBeUndefined();
+
+    const orReq = composeLeadRequest({
+      provider: "openrouter-api", model: "anthropic/claude-sonnet-5", key: "k", system: "s", dataDocument: "{}",
+      history: [{ role: "operator", text: "hi" }], tools: [], effort: "low",
+    });
+    expect(orReq.effortSent).toBeNull();
+    expect((JSON.parse(orReq.body) as { output_config?: unknown }).output_config).toBeUndefined();
+  });
+
+  test("parseLeadProviderWrapper and parseProviderWrapper read stop_reason / finish_reason for max_tokens and refusal without losing usage", () => {
+    // Lead wrapper (Anthropic): max_tokens with thinking-only or partial text or truncated tool_use; refusal with [] or partial text.
+    expect(parseLeadProviderWrapper("anthropic-api", Buffer.from(JSON.stringify({
+      type: "message", stop_reason: "max_tokens",
+      content: [{ type: "thinking", thinking: "long thought", signature: "sig" }],
+      usage: { input_tokens: 100, output_tokens: 8_192 },
+    })))).toMatchObject({ ok: true, answer: { stopReason: "max_tokens", text: "", calls: [], tokensIn: 100, tokensOut: 8_192 } });
+    expect(parseLeadProviderWrapper("anthropic-api", Buffer.from(JSON.stringify({
+      type: "message", stop_reason: "refusal",
+      content: [],
+      usage: { input_tokens: 80, output_tokens: 0 },
+    })))).toMatchObject({ ok: true, answer: { stopReason: "refusal", text: "", calls: [], tokensIn: 80, tokensOut: 0 } });
+    expect(parseLeadProviderWrapper("anthropic-api", Buffer.from(JSON.stringify({
+      type: "message", stop_reason: "refusal",
+      content: [{ type: "text", text: "partial refusal text" }],
+      usage: { input_tokens: 80, output_tokens: 12 },
+    })))).toMatchObject({ ok: true, answer: { stopReason: "refusal", text: "", calls: [], tokensIn: 80, tokensOut: 12 } });
+    expect(parseLeadProviderWrapper("anthropic-api", Buffer.from(JSON.stringify({
+      type: "message", stop_reason: 42,
+      content: [{ type: "text", text: "ok" }],
+      usage: { input_tokens: 10, output_tokens: 1 },
+    })))).toMatchObject({ ok: false, problem: "bad-stop-reason" });
+
+    // Lead wrapper (OpenRouter): length -> max_tokens; content_filter / message.refusal -> refusal.
+    expect(parseLeadProviderWrapper("openrouter-api", Buffer.from(JSON.stringify({
+      choices: [{ finish_reason: "length", message: { content: "cut off", tool_calls: [{ id: "c1", function: { name: "recap", arguments: "{broken" } }] } }],
+      usage: { prompt_tokens: 50, completion_tokens: 500 },
+    })))).toMatchObject({ ok: true, answer: { stopReason: "max_tokens", calls: [], tokensIn: 50, tokensOut: 500 } });
+    expect(parseLeadProviderWrapper("openrouter-api", Buffer.from(JSON.stringify({
+      choices: [{ finish_reason: "content_filter", message: { content: "partial" } }],
+      usage: { prompt_tokens: 50, completion_tokens: 10 },
+    })))).toMatchObject({ ok: true, answer: { stopReason: "refusal", text: "", calls: [] } });
+    expect(parseLeadProviderWrapper("openrouter-api", Buffer.from(JSON.stringify({
+      choices: [{ finish_reason: "stop", message: { content: null, refusal: "Policy declined." } }],
+      usage: { prompt_tokens: 50, completion_tokens: 10 },
+    })))).toMatchObject({ ok: true, answer: { stopReason: "refusal", text: "", calls: [] } });
+
+    // Fleet chat wrapper (Anthropic + OpenRouter): max_tokens & refusal parsed cleanly with usage while tool_use stays refused.
+    expect(parseProviderWrapper("anthropic-api", Buffer.from(JSON.stringify({
+      type: "message", stop_reason: "max_tokens",
+      content: [{ type: "text", text: "{\"chatEnvelope\":1,\"reply\":\"cut" }],
+      usage: { input_tokens: 40, output_tokens: 8_192 },
+    })))).toMatchObject({ ok: true, answer: { stopReason: "max_tokens", tokensIn: 40, tokensOut: 8_192 } });
+    expect(parseProviderWrapper("anthropic-api", Buffer.from(JSON.stringify({
+      type: "message", stop_reason: "refusal",
+      content: [],
+      usage: { input_tokens: 40, output_tokens: 0 },
+    })))).toMatchObject({ ok: true, answer: { stopReason: "refusal", text: "", tokensIn: 40, tokensOut: 0 } });
+    expect(parseProviderWrapper("openrouter-api", Buffer.from(JSON.stringify({
+      choices: [{ finish_reason: "length", message: { content: "cut" } }],
+      usage: { prompt_tokens: 30, completion_tokens: 500 },
+    })))).toMatchObject({ ok: true, answer: { stopReason: "max_tokens", tokensIn: 30, tokensOut: 500 } });
+    expect(parseProviderWrapper("openrouter-api", Buffer.from(JSON.stringify({
+      choices: [{ finish_reason: "content_filter", message: { content: "partial" } }],
+      usage: { prompt_tokens: 30, completion_tokens: 5 },
+    })))).toMatchObject({ ok: true, answer: { stopReason: "refusal", text: "" } });
   });
 });

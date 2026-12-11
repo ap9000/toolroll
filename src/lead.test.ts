@@ -36,12 +36,12 @@ const CONFIG: ChatConfig = {
   model: "claude-sonnet-5",
   dailyTurns: 50,
   weeklyCeilingMicrousd: 25_000_000,
-  priceInMicrousd: 3,
-  priceOutMicrousd: 15,
+  priceInMicrousd: 2,
+  priceOutMicrousd: 10,
   updatedAt: T0.toISOString(),
   updatedBy: "alex",
 };
-const PRICE = { inMicrousd: 3, outMicrousd: 15 };
+const PRICE = { inMicrousd: 2, outMicrousd: 10 };
 const PER_STEP = 100 * PRICE.inMicrousd + 20 * PRICE.outMicrousd;
 
 type Block =
@@ -258,7 +258,7 @@ describe("the lead's turn", () => {
     const outcome = await turn("what is in r1?", script.fetcher, { session: live });
     expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, steps: 2, reply: "Three tasks are queued in r1." });
     const req1 = JSON.parse(script.bodies[0]!) as { max_tokens: number };
-    expect(req1.max_tokens).toBe(16_384);
+    expect(req1.max_tokens).toBe(32_000);
     const req2 = JSON.parse(script.bodies[1]!) as { messages: { role: string; content: unknown }[] };
     const assistantMsg = req2.messages.find(m => m.role === "assistant")!;
     expect(assistantMsg.content).toEqual([
@@ -386,6 +386,325 @@ describe("the lead's turn", () => {
     const refused = await turn("make a flow", unfoundScript.fetcher, { config: supportedConfig, session: session(200_000_000) });
     expect(refused).toMatchObject({ ok: true, proposals: 0 });
     expect(unfoundScript.bodies[1]).toContain("propose_flow isn't available in this step");
+  });
+
+  test("per-step stamps stay pinned in history across steps 1–3 so earlier messages before replayed thinking blocks stay byte-identical and caching stays intact", async () => {
+    const redacted = { type: "redacted_thinking" as const, data: "EmwKAhgB_stamp_pin_blob" };
+    const thought1 = { type: "thinking" as const, thinking: "Step 1 reasoning.", signature: "sig-stamp-1" };
+    const thought2 = { type: "thinking" as const, thinking: "Step 2 reasoning.", signature: "sig-stamp-2" };
+    const bodies: string[] = [];
+    const responses = [
+      answer([redacted, thought1, { type: "text", text: "Checking tools." }, call("find_tools", { query: "read the flows" }, "toolu_s1")]),
+      answer([thought2, call("get_flows", {}, "toolu_s2")]),
+      text("All caught up."),
+    ];
+    const fetcher = (async (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(String(init?.body ?? ""));
+      clockAt += 40_000; // Advance wall clock so each step produces a distinct stamp.
+      return responses.shift()!;
+    }) as unknown as typeof fetch;
+    const opusConfig: ChatConfig = { ...CONFIG, model: "claude-opus-5", weeklyCeilingMicrousd: 200_000_000, priceInMicrousd: 15, priceOutMicrousd: 75 };
+    const outcome = await turn("what flows do I have?", fetcher, { config: opusConfig, session: session(200_000_000) });
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, steps: 3, reply: "All caught up." });
+    expect(bodies).toHaveLength(3);
+
+    type MsgBlock = Record<string, unknown>;
+    type ReqBody = {
+      system: MsgBlock[];
+      tools: MsgBlock[];
+      messages: { role: string; content: MsgBlock[] | string }[];
+    };
+    const stripCache = (msgs: ReqBody["messages"]) =>
+      msgs.map(m => ({
+        role: m.role,
+        content: Array.isArray(m.content)
+          ? m.content.map(b => {
+              const copy = { ...b };
+              delete copy["cache_control"];
+              return copy;
+            })
+          : m.content,
+      }));
+    const req1 = JSON.parse(bodies[0]!) as ReqBody;
+    const req2 = JSON.parse(bodies[1]!) as ReqBody;
+    const req3 = JSON.parse(bodies[2]!) as ReqBody;
+
+    // Every earlier message (and its exact order) must be byte-identical across steps 1 -> 2 -> 3 (modulo moved cache_control).
+    expect(JSON.stringify(stripCache(req2.messages.slice(0, req1.messages.length)))).toBe(JSON.stringify(stripCache(req1.messages)));
+    expect(JSON.stringify(stripCache(req3.messages.slice(0, req2.messages.length)))).toBe(JSON.stringify(stripCache(req2.messages)));
+    // Step 1's stamp stays on messages[0] in steps 2 and 3; step 2's stamp stays on its tool_result message in step 3.
+    const step1Stamp = (req1.messages[0]!.content as MsgBlock[]).at(-1)!["text"] as string;
+    const step2Stamp = (req2.messages[2]!.content as MsgBlock[]).at(-1)!["text"] as string;
+    const step3Stamp = (req3.messages.at(-1)!.content as MsgBlock[]).at(-1)!["text"] as string;
+    expect(step1Stamp).toMatch(/^\[Step 1\/8 · 240s left · /);
+    expect(step2Stamp).toMatch(/^\[Step 2\/8 · 200s left · /);
+    expect(step3Stamp).toMatch(/^\[Step 3\/8 · 160s left · /);
+    expect((req2.messages[0]!.content as MsgBlock[]).at(-1)).toEqual({ type: "text", text: step1Stamp });
+    expect((req3.messages[0]!.content as MsgBlock[]).at(-1)).toEqual({ type: "text", text: step1Stamp });
+    expect((req3.messages[2]!.content as MsgBlock[]).at(-1)).toEqual({ type: "text", text: step2Stamp });
+
+    // Caching stays intact: <= 4 breakpoints per step, never on thinking blocks, and the tail breakpoint sits before each step's stamp.
+    for (const req of [req1, req2, req3]) {
+      const breakpoints = [
+        ...req.system.filter(b => b["cache_control"] !== undefined),
+        ...req.tools.filter(t => t["cache_control"] !== undefined),
+        ...req.messages.flatMap(m => (Array.isArray(m.content) ? m.content.filter(b => b["cache_control"] !== undefined) : [])),
+      ];
+      expect(breakpoints).toHaveLength(4);
+      for (const m of req.messages) {
+        if (!Array.isArray(m.content)) continue;
+        for (const b of m.content) {
+          if (b["type"] === "thinking" || b["type"] === "redacted_thinking") {
+            expect(b["cache_control"]).toBeUndefined();
+          }
+        }
+      }
+    }
+    expect((req2.messages[2]!.content as MsgBlock[])[0]?.["cache_control"]).toEqual({ type: "ephemeral" });
+    expect((req3.messages.at(-1)!.content as MsgBlock[])[0]?.["cache_control"]).toEqual({ type: "ephemeral" });
+  });
+
+  test("direct Anthropic API sends output_config.effort and records the exact sent effort in lead_step, while OpenRouter and legacy models omit it and record null", async () => {
+    const { listLeadSteps } = await import("./lead-cache.js");
+    // 1. Default direct Anthropic turn on a supported model sends output_config.effort = "medium" and records "medium".
+    const defaultScript = scripted([text("Ready.")]);
+    const defaultOut = await turn("what is running?", defaultScript.fetcher);
+    expect(defaultOut).toMatchObject({ ok: true });
+    if (!defaultOut.ok || defaultOut.replayed) throw new Error("expected answered turn");
+    expect((JSON.parse(defaultScript.bodies[0]!) as { output_config?: { effort?: string } }).output_config).toEqual({ effort: "medium" });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(listLeadSteps(store, defaultOut.turn)).toEqual([expect.objectContaining({ effort: "medium" })]);
+
+    // 2. Explicit effort ("low" for wakes, "high" for deep turns) reaches output_config.effort and lead_step.
+    const lowScript = scripted([text("Quiet.")]);
+    const lowOut = await turn("status check", lowScript.fetcher, { effort: "low" });
+    expect(lowOut).toMatchObject({ ok: true });
+    if (!lowOut.ok || lowOut.replayed) throw new Error("expected answered turn");
+    expect((JSON.parse(lowScript.bodies[0]!) as { output_config?: { effort?: string } }).output_config).toEqual({ effort: "low" });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(listLeadSteps(store, lowOut.turn)).toEqual([expect.objectContaining({ effort: "low" })]);
+
+    const highScript = scripted([text("Detailed plan.")]);
+    const highOut = await turn("plan the rollout", highScript.fetcher, { effort: "high" });
+    expect(highOut).toMatchObject({ ok: true });
+    if (!highOut.ok || highOut.replayed) throw new Error("expected answered turn");
+    expect((JSON.parse(highScript.bodies[0]!) as { output_config?: { effort?: string } }).output_config).toEqual({ effort: "high" });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(listLeadSteps(store, highOut.turn)).toEqual([expect.objectContaining({ effort: "high" })]);
+
+    // 3. OpenRouter (even with explicit effort) omits output_config and records effort: null in lead_step.
+    const orBodies: string[] = [];
+    const orFetcher = (async (_url: unknown, init?: RequestInit) => {
+      orBodies.push(String(init?.body ?? ""));
+      return json({ choices: [{ message: { content: "Hi." } }], usage: { prompt_tokens: 10, completion_tokens: 5 } });
+    }) as unknown as typeof fetch;
+    const orOut = await turn("hello", orFetcher, {
+      session: session(10_000_000, "alex", credentialKeyOf("openrouter-api", "sk-or-effort")),
+      config: { ...CONFIG, provider: "openrouter-api", model: "anthropic/claude-sonnet-5" },
+      key: "sk-or-effort",
+      effort: "low",
+    });
+    expect(orOut).toMatchObject({ ok: true });
+    if (!orOut.ok || orOut.replayed) throw new Error("expected answered turn");
+    expect((JSON.parse(orBodies[0]!) as { output_config?: unknown }).output_config).toBeUndefined();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(listLeadSteps(store, orOut.turn)).toEqual([expect.objectContaining({ effort: null })]);
+
+    // 4. Legacy Anthropic model without effort support omits output_config and records effort: null.
+    const legacyScript = scripted([text("Legacy ok.")]);
+    const legacyOut = await turn("check", legacyScript.fetcher, {
+      config: { ...CONFIG, model: "claude-haiku-4-5", priceInMicrousd: 1, priceOutMicrousd: 5 },
+      effort: "high",
+    });
+    expect(legacyOut).toMatchObject({ ok: true });
+    if (!legacyOut.ok || legacyOut.replayed) throw new Error("expected answered turn");
+    expect((JSON.parse(legacyScript.bodies[0]!) as { output_config?: unknown }).output_config).toBeUndefined();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(listLeadSteps(store, legacyOut.turn)).toEqual([expect.objectContaining({ effort: null })]);
+  });
+
+  test("stop_reason max_tokens and refusal fail with explicit plain outcomes, settle usage cleanly, and never treat truncated or refused text as a finished answer", async () => {
+    // 1. max_tokens cut-off with partial text: never treated as finished; reports cut-off and offers continue/retry; settles spend cleanly.
+    const cutoffScript = scripted([
+      json({
+        type: "message",
+        stop_reason: "max_tokens",
+        content: [
+          { type: "thinking", thinking: "Thinking through the full plan...", signature: "sig-cut" },
+          { type: "text", text: "Here is part one of the answer that cuts off mid-" },
+        ],
+        usage: { input_tokens: 150, output_tokens: 8_000 },
+      }),
+    ]);
+    const cutoffThread = thread();
+    const cutoffOut = await turn("give me a full breakdown", cutoffScript.fetcher, { thread: cutoffThread });
+    expect(cutoffOut).toMatchObject({
+      ok: false,
+      failed: "max-tokens",
+      unknownSpend: false,
+      message: expect.stringMatching(/cut off.*(continue|retry)/i),
+    });
+    if (cutoffOut.ok || "refused" in cutoffOut) throw new Error("expected failed turn");
+    expect(store.getLeadTurn(cutoffOut.turn)).toMatchObject({ state: "failed", failureReason: "max-tokens", tokensIn: 150, tokensOut: 8_000 });
+    expect(store.latchedChatTurns(CREDENTIAL)).toEqual([]);
+    expect(store.listLeadMessages(cutoffThread.id, 10).filter(m => m.role === "assistant")).toEqual([]);
+    expect(leadFailureText("max-tokens")).toMatch(/cut off.*(continue|retry)/i);
+
+    // 2. max_tokens with a truncated tool_use must NOT run the tool.
+    const cutoffToolScript = scripted([
+      json({
+        type: "message",
+        stop_reason: "max_tokens",
+        content: [
+          { type: "tool_use", id: "toolu_cut", name: "propose_task", input: { repo: "r1", title: "truncated" } },
+        ],
+        usage: { input_tokens: 100, output_tokens: 4_000 },
+      }),
+    ]);
+    const cutoffToolOut = await turn("file a task", cutoffToolScript.fetcher);
+    expect(cutoffToolOut).toMatchObject({ ok: false, failed: "max-tokens", unknownSpend: false });
+    expect(cutoffToolScript.bodies).toHaveLength(1);
+
+    // 3. refusal with partial text: tells person it was declined, never returns partial text as a normal answer, settles usage cleanly.
+    const refusalPartialScript = scripted([
+      json({
+        type: "message",
+        stop_reason: "refusal",
+        content: [{ type: "text", text: "Partial sensitive text that must never be shown" }],
+        usage: { input_tokens: 120, output_tokens: 30 },
+      }),
+    ]);
+    const refusalThread = thread();
+    const refusalOut = await turn("something declined", refusalPartialScript.fetcher, { thread: refusalThread });
+    expect(refusalOut).toMatchObject({
+      ok: false,
+      failed: "refusal",
+      unknownSpend: false,
+      message: expect.stringMatching(/declined/i),
+    });
+    if (refusalOut.ok || "refused" in refusalOut) throw new Error("expected failed turn");
+    expect(refusalOut.message).not.toContain("Partial sensitive text");
+    expect(store.getLeadTurn(refusalOut.turn)).toMatchObject({ state: "failed", failureReason: "refusal", tokensIn: 120, tokensOut: 30 });
+    expect(store.latchedChatTurns(CREDENTIAL)).toEqual([]);
+    expect(store.listLeadMessages(refusalThread.id, 10).filter(m => m.role === "assistant")).toEqual([]);
+    expect(leadFailureText("refusal")).toMatch(/declined/i);
+
+    // 4. refusal with empty content array ([]): must NOT fail as bad-content / unknownSpend latch.
+    const refusalEmptyScript = scripted([
+      json({
+        type: "message",
+        stop_reason: "refusal",
+        content: [],
+        usage: { input_tokens: 90, output_tokens: 0 },
+      }),
+    ]);
+    const refusalEmptyOut = await turn("empty refusal", refusalEmptyScript.fetcher);
+    expect(refusalEmptyOut).toMatchObject({
+      ok: false,
+      failed: "refusal",
+      unknownSpend: false,
+      message: expect.stringMatching(/declined/i),
+    });
+    expect(store.latchedChatTurns(CREDENTIAL)).toEqual([]);
+
+    // 5. OpenRouter finish_reason "length" and "content_filter" map to the same cut-off / declined outcomes.
+    const orCutoff = await turn("long answer", scripted([
+      json({ choices: [{ finish_reason: "length", message: { content: "truncated" } }], usage: { prompt_tokens: 50, completion_tokens: 500 } }),
+    ]).fetcher, {
+      session: session(10_000_000, "alex", credentialKeyOf("openrouter-api", "sk-or-stop")),
+      config: { ...CONFIG, provider: "openrouter-api", model: "anthropic/claude-sonnet-5" },
+      key: "sk-or-stop",
+    });
+    expect(orCutoff).toMatchObject({ ok: false, failed: "max-tokens", unknownSpend: false });
+    const orRefusal = await turn("declined", scripted([
+      json({ choices: [{ finish_reason: "content_filter", message: { content: "hidden" } }], usage: { prompt_tokens: 50, completion_tokens: 10 } }),
+    ]).fetcher, {
+      session: session(10_000_000, "alex", credentialKeyOf("openrouter-api", "sk-or-stop")),
+      config: { ...CONFIG, provider: "openrouter-api", model: "anthropic/claude-sonnet-5" },
+      key: "sk-or-stop",
+    });
+    expect(orRefusal).toMatchObject({ ok: false, failed: "refusal", unknownSpend: false });
+  });
+
+  test("fallback price settlement charges corrected claude-opus-5 ($5/$25) and claude-sonnet-5 ($2/$10) rates when no live pin is saved", async () => {
+    const opusFallback: ChatConfig = { ...CONFIG, model: "claude-opus-5", weeklyCeilingMicrousd: 200_000_000, priceInMicrousd: null, priceOutMicrousd: null };
+    const opusScript = scripted([
+      answer([{ type: "text", text: "Done." }], { input_tokens: 1_000, output_tokens: 200 }),
+    ]);
+    const opusOut = await turn("summarize", opusScript.fetcher, { config: opusFallback, session: session(200_000_000) });
+    expect(opusOut).toMatchObject({ ok: true, settledMicrousd: 1_000 * 5 + 200 * 25 });
+
+    const sonnetFallback: ChatConfig = { ...CONFIG, model: "claude-sonnet-5", priceInMicrousd: null, priceOutMicrousd: null };
+    const sonnetScript = scripted([
+      answer([{ type: "text", text: "Done." }], { input_tokens: 1_000, output_tokens: 200 }),
+    ]);
+    const sonnetOut = await turn("summarize", sonnetScript.fetcher, { config: sonnetFallback, session: session(25_000_000) });
+    expect(sonnetOut).toMatchObject({ ok: true, settledMicrousd: 1_000 * 2 + 200 * 10 });
+  });
+
+  test("stale saved pins matching superseded fallbacks settle at live catalog price when cached, else corrected fallback, and reconcile chat_config once", async () => {
+    // 1. No cached live price (and even when cached model_seen repeats the superseded $15/$75 rate):
+    // saved claude-opus-5 $15/$75 pin settles at corrected $5/$25 and updates chat_config once.
+    const stamp = T0.toISOString();
+    store.handle.prepare(
+      `INSERT INTO model_seen (source, id, name, input_usd, output_usd, context, tools, released_at, first_seen_at, last_seen_at)
+       VALUES ('claude', 'claude-opus-5', 'Claude Opus 5', 15, 75, 200000, 1, ?, ?, ?)`,
+    ).run(stamp, stamp, stamp);
+    store.setChatConfig({ provider: "anthropic-api", model: "claude-opus-5", dailyTurns: 50, weeklyCeilingMicrousd: 200_000_000, priceInMicrousd: 15, priceOutMicrousd: 75 }, "alex", T0);
+    const staleOpus = store.getChatConfig()!;
+    const opusOut = await turn("summarize", scripted([answer([{ type: "text", text: "Done." }], { input_tokens: 1_000, output_tokens: 200 })]).fetcher, {
+      config: staleOpus,
+      session: session(200_000_000),
+    });
+    expect(opusOut).toMatchObject({ ok: true, settledMicrousd: 1_000 * 5 + 200 * 25 });
+    expect(store.getChatConfig()).toMatchObject({ model: "claude-opus-5", priceInMicrousd: 5, priceOutMicrousd: 25 });
+
+    // 2. Cached live price present: saved claude-sonnet-5 $3/$15 pin uses cached live price ($2/$8) instead of $3/$15 or $2/$10.
+    store.handle.prepare(
+      `INSERT INTO model_seen (source, id, name, input_usd, output_usd, context, tools, released_at, first_seen_at, last_seen_at)
+       VALUES ('claude', 'claude-sonnet-5', 'Claude Sonnet 5', 2, 8, 200000, 1, ?, ?, ?)`,
+    ).run(stamp, stamp, stamp);
+    store.setChatConfig({ provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 }, "alex", T0);
+    const staleSonnet = store.getChatConfig()!;
+    const sonnetOut = await turn("summarize", scripted([answer([{ type: "text", text: "Done." }], { input_tokens: 1_000, output_tokens: 200 })]).fetcher, {
+      config: staleSonnet,
+      session: session(25_000_000),
+    });
+    expect(sonnetOut).toMatchObject({ ok: true, settledMicrousd: 1_000 * 2 + 200 * 8 });
+    expect(store.getChatConfig()).toMatchObject({ model: "claude-sonnet-5", priceInMicrousd: 2, priceOutMicrousd: 8 });
+
+    // 3. Removed unverified GPT-5.2 fallback ($2/$8): refuses unpriced without live cache;
+    // settles and reserves at exact live $1.75/$14 when cached (never rounded up to $2/$14).
+    const orCred = credentialKeyOf("openrouter-api", "sk-or-gpt52");
+    store.setChatConfig({ provider: "openrouter-api", model: "openai/gpt-5.2", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 2, priceOutMicrousd: 8 }, "alex", T0);
+    const staleGpt = store.getChatConfig()!;
+    const uncachedGpt = await turn("summarize", scripted([]).fetcher, { config: staleGpt, key: "sk-or-gpt52", session: session(25_000_000, "alex", orCred) });
+    expect(uncachedGpt).toMatchObject({ ok: false, refused: "unpriced" });
+    store.handle.prepare(
+      `INSERT INTO model_seen (source, id, name, input_usd, output_usd, context, tools, released_at, first_seen_at, last_seen_at)
+       VALUES ('openrouter', 'openai/gpt-5.2', 'OpenAI: GPT-5.2', 1.75, 14, 400000, 1, ?, ?, ?)`,
+    ).run(stamp, stamp, stamp);
+    const liveGpt = await turn("summarize", scripted([
+      json({ choices: [{ finish_reason: "stop", message: { content: "Done." } }], usage: { prompt_tokens: 1_000, completion_tokens: 200, cost: 0.00455 } }),
+    ]).fetcher, { config: staleGpt, key: "sk-or-gpt52", session: session(25_000_000, "alex", orCred) });
+    expect(liveGpt).toMatchObject({ ok: true, settledMicrousd: 1_000 * 1.75 + 200 * 14 });
+    expect(store.getChatConfig()).toMatchObject({ model: "openai/gpt-5.2", priceInMicrousd: 1.75, priceOutMicrousd: 14 });
+
+    // Input-only GPT-5.2 turn settles at exact $1.75/MTok (1_750 µ$ for 1_000 tokens, not 2_000 µ$)
+    // and reserves using exact $1.75 (strictly less than rounded $2 reservation).
+    const exactGptConfig = store.getChatConfig()!;
+    const exactGpt = await turn("summarize", scripted([
+      json({ choices: [{ finish_reason: "stop", message: { content: "Done." } }], usage: { prompt_tokens: 1_000, completion_tokens: 0, cost: 0.00175 } }),
+    ]).fetcher, { config: exactGptConfig, key: "sk-or-gpt52", session: session(25_000_000, "alex", orCred) });
+    expect(exactGpt).toMatchObject({ ok: true, settledMicrousd: 1_750 });
+    if (!exactGpt.ok || exactGpt.replayed) throw new Error("expected exact GPT-5.2 turn");
+    const exactReserved = store.getLeadTurn(exactGpt.turn)!.reservedMicrousd;
+    expect(Number.isInteger(exactReserved)).toBe(true);
+    const roundedGpt = await turn("summarize", scripted([
+      json({ choices: [{ finish_reason: "stop", message: { content: "Done." } }], usage: { prompt_tokens: 1_000, completion_tokens: 0, cost: 0.00175 } }),
+    ]).fetcher, { config: { ...exactGptConfig, priceInMicrousd: 2, priceOutMicrousd: 14 }, key: "sk-or-gpt52", session: session(25_000_000, "alex", orCred) });
+    if (!roundedGpt.ok || roundedGpt.replayed) throw new Error("expected rounded comparison turn");
+    expect(exactReserved).toBeLessThan(store.getLeadTurn(roundedGpt.turn)!.reservedMicrousd);
   });
 
   test("secret scan inspects decoded multiline thinking text before JSON escaping and refuses dispatch without mutating signed blocks", async () => {
@@ -658,8 +977,8 @@ describe("the lead's turn", () => {
     expect(script.bodies).toHaveLength(2);
     expect(script.bodies[0]).toMatch(/\[Step 1\/8 · 240s left · \d{2}:\d{2} [^\]]+\]/);
     expect(script.bodies[1]).toMatch(/\[Step 2\/8 · 205s left · \d{2}:\d{2} [^\]]+\]/);
-    // Step 1's opening operator message + DATA block stays byte-identical on step 2, with the step-1 stamp dropped
-    // after the DATA cache breakpoint so step 2 hits the cache entry written at DATA.
+    // Step 1's opening operator message, DATA block, and step-1 stamp stay byte-identical on step 2 (modulo moved
+    // cache_control) so step 2 hits the cache entry written at DATA without editing history before thinking blocks.
     type Block = { type: string; text?: string; cache_control?: unknown };
     const firstReq = JSON.parse(script.bodies[0]!) as { messages: { role: string; content: Block[] }[] };
     const secondReq = JSON.parse(script.bodies[1]!) as { messages: { role: string; content: Block[] }[] };
@@ -668,9 +987,10 @@ describe("the lead's turn", () => {
     expect(firstReq.messages[0]!.content[2]).toEqual({ type: "text", text: expect.stringMatching(/^\[Step 1\/8 · 240s left · \d{2}:\d{2} [^\]]+\]$/) });
     // DATA carries only the date (no minute clock), while current time sits in the volatile tail after the last breakpoint.
     expect(firstReq.messages[0]!.content[1]!.text).not.toMatch(/"today":"[^"]+\d{2}:\d{2}"/);
-    expect(secondReq.messages[0]!.content).toHaveLength(2);
+    expect(secondReq.messages[0]!.content).toHaveLength(3);
     expect(secondReq.messages[0]!.content[0]).toEqual(firstReq.messages[0]!.content[0]);
     expect(secondReq.messages[0]!.content[1]!.text).toBe(firstReq.messages[0]!.content[1]!.text);
+    expect(secondReq.messages[0]!.content[2]).toEqual(firstReq.messages[0]!.content[2]);
     expect(secondReq.messages.at(-1)!.content).toEqual([
       expect.objectContaining({ type: "tool_result", cache_control: { type: "ephemeral" } }),
       { type: "text", text: expect.stringMatching(/^\[Step 2\/8 · 205s left · \d{2}:\d{2} [^\]]+\]$/) },
@@ -1231,7 +1551,7 @@ describe("the lead's turn", () => {
       expect(orBody.messages.at(-1)!.content).toEqual([
         expect.objectContaining({ type: "text", text: "hello", cache_control: { type: "ephemeral" } }),
         expect.objectContaining({ type: "text", text: expect.stringContaining("DATA:\n"), cache_control: { type: "ephemeral" } }),
-        { type: "text", text: expect.stringMatching(/^\[Step 1\/7 \(budget-reduced\) · 240s left · \d{2}:\d{2} [^\]]+\]$/) },
+        { type: "text", text: expect.stringMatching(/^\[Step 1\/8 · 240s left · \d{2}:\d{2} [^\]]+\]$/) },
       ]);
     });
     test("cache usage is read and settled per category; the reservation (at the cache-write rate) covers the worst settlement", async () => {
@@ -1241,10 +1561,29 @@ describe("the lead's turn", () => {
       const outcome = await turn("hello", script.fetcher, { session: live });
       expect(outcome).toMatchObject({ ok: true });
       if (!outcome.ok || outcome.replayed) throw new Error("unreachable");
-      const expected = settleWithCache(PRICE, { tokensIn: 3_010, tokensOut: 20, cacheWriteTokens: 1_000, cacheReadTokens: 2_000 });
-      expect(expected).toBe(10 * PRICE.inMicrousd + 1_000 * Math.ceil(PRICE.inMicrousd * 1.25) + 2_000 * Math.ceil(PRICE.inMicrousd * 0.1) + 20 * PRICE.outMicrousd);
+      const expected = settleWithCache(PRICE, { tokensIn: 3_010, tokensOut: 20, cacheWriteTokens: 1_000, cacheReadTokens: 2_000 }, CONFIG.model);
+      // Exact aggregate math: 10*2 + (1_000*2*1.25 + 2_000*2*0.1) + 20*10 = 20 + 2_900 + 200 = 3_120 (not per-token ceil 5_220).
+      expect(expected).toBe(10 * PRICE.inMicrousd + Math.ceil(1_000 * PRICE.inMicrousd * 1.25 + 2_000 * PRICE.inMicrousd * 0.1) + 20 * PRICE.outMicrousd);
+      expect(expected).toBe(3_120);
       expect(outcome.settledMicrousd).toBe(expected);
-      expect(store.getLeadTurn(outcome.turn)!.reservedMicrousd).toBeGreaterThanOrEqual(settleWithCache(PRICE, { tokensIn: 3_010, tokensOut: 20, cacheWriteTokens: 3_010 }));
+      expect(store.getLeadTurn(outcome.turn)!.reservedMicrousd).toBeGreaterThanOrEqual(settleWithCache(PRICE, { tokensIn: 3_010, tokensOut: 20, cacheWriteTokens: 3_010 }, CONFIG.model));
+      // Newer models apply their model-specific cache read multiplier (Opus 5.5 reads at 0.05x: 2_000 * $4 * 0.05 = 400 µ$).
+      const opus55: ChatConfig = { ...CONFIG, model: "claude-opus-5-5", weeklyCeilingMicrousd: 200_000_000, priceInMicrousd: 4, priceOutMicrousd: 20 };
+      const opus55Out = await turn("hello", scripted([answer([{ type: "text", text: "hi" }], { input_tokens: 10, cache_creation_input_tokens: 1_000, cache_read_input_tokens: 2_000, output_tokens: 20 })]).fetcher, {
+        config: opus55,
+        session: session(200_000_000),
+      });
+      expect(opus55Out).toMatchObject({ ok: true, settledMicrousd: 10 * 4 + (1_000 * 5 + 2_000 * 0.2) + 20 * 20 });
+      // Mixed-TTL Anthropic cache writes (500 5m @ 1.25x + 500 1h @ 2.0x) settle each bucket at its own multiplier
+      // (10*2 + 500*2*1.25 + 500*2*2.0 + 2_000*2*0.1 + 20*10 = 3_870 µ$, not 4_620 µ$ from collapsing all writes to 1h).
+      const mixedOut = await turn("hello", scripted([answer([{ type: "text", text: "hi" }], {
+        input_tokens: 10,
+        cache_creation_input_tokens: 1_000,
+        cache_creation: { ephemeral_5m_input_tokens: 500, ephemeral_1h_input_tokens: 500 },
+        cache_read_input_tokens: 2_000,
+        output_tokens: 20,
+      })]).fetcher, { session: session() });
+      expect(mixedOut).toMatchObject({ ok: true, settledMicrousd: 3_870 });
       // A cache count that isn't a token count is malformed usage: unknown cost, never a guess.
       const bad = scripted([answer([{ type: "text", text: "hi" }], { ...cached, cache_read_input_tokens: "2000" })]);
       expect(await turn("hello", bad.fetcher, { session: session() })).toMatchObject({ ok: false, unknownSpend: true });
@@ -1252,7 +1591,7 @@ describe("the lead's turn", () => {
     test("a reply is never charged past its reservation: usage reported beyond it ends the turn with its cost unknown", async () => {
       // Every byte reported as a token and as a cache write: more than the reservation's estimate allows.
       // A tight ceiling leaves room for one step, so the reservation is one step's worst case (as in Codex's probe).
-      const live = session(500_000);
+      const live = session(700_000);
       const script = overReporting();
       const outcome = await turn("hello", script.fetcher, { session: live });
       expect(script.bodies).toHaveLength(1);
@@ -1278,7 +1617,7 @@ describe("the lead's turn", () => {
       expect(findLeadTools("sweeps").map(one => one.name)).toEqual(expect.arrayContaining(["propose_sweep", "get_sweep", "propose_sweep_cancel"]));
     });
     test("the person paused by an unknown cost is told to confirm it, and the confirmation names the reply's real charge", async () => {
-      const live = session(500_000);
+      const live = session(700_000);
       const outcome = await turn("hello", overReporting().fetcher, { session: live });
       if (outcome.ok || !("failed" in outcome) || outcome.failed !== "over-reservation") throw new Error("expected the over-reservation path: " + JSON.stringify(outcome));
       expect(store.leadTurnCostUnconfirmed(outcome.turn)).toBe(true);
