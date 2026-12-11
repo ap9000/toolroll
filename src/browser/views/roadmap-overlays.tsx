@@ -38,7 +38,7 @@ import {
   type RoadmapSplitBoardRead,
   type RoadmapSubGrouping,
 } from "../../roadmap-types.js";
-import { keyed } from "../mutation-key.js";
+import { apiFetch } from "./roadmap-shared.js";
 import {
   KButton,
   KField,
@@ -87,31 +87,6 @@ const CREATED_VIA_LABELS: Readonly<Record<RoadmapCreatedVia, string>> = {
   "auto-handoff": "Auto handoff",
   import: "Markdown import",
 };
-
-async function overlayFetch<T>(
-  method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
-  url: string,
-  csrf: string,
-  body?: unknown,
-): Promise<{ ok: boolean; status: number; data: T | null; error: string }> {
-  try {
-    const headers = method === "GET"
-      ? { accept: "application/json" }
-      : keyed({ "content-type": "application/json", "x-csrf-token": csrf, accept: "application/json" });
-    const res = await fetch(url, {
-      method,
-      credentials: "same-origin",
-      headers,
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    });
-    const data = (await res.json().catch(() => null)) as T | null;
-    const errRecord = data as { message?: string | null; error?: string | null } | null;
-    const error = errRecord?.message || errRecord?.error || (res.ok ? "" : `Request failed (${res.status}).`);
-    return { ok: res.ok, status: res.status, data, error };
-  } catch {
-    return { ok: false, status: 0, data: null, error: "Could not reach Toolroll. Check your connection and try again." };
-  }
-}
 
 export type RoadmapQuickActionKind =
   | "status"
@@ -264,7 +239,7 @@ function CreateItemSheet({
       ...(Object.keys(fields).length > 0 ? { fields } : {}),
       ...(dueDate !== "" ? { dueAt: `${dueDate}T00:00:00.000Z` } : {}),
     };
-    const res = await overlayFetch<RoadmapMutatedRead>("POST", "/engine/roadmap/items", csrf, payload);
+    const res = await apiFetch<RoadmapMutatedRead>("POST", "/engine/roadmap/items", csrf, payload);
     setBusy(false);
     if (!res.ok || !res.data?.ok) {
       setProblem(res.error || "Could not create item.");
@@ -450,7 +425,7 @@ function PromoteItemSheet({
     setLoading(true);
     setProblem(null);
     setStale(false);
-    const res = await overlayFetch<RoadmapPromotePreviewRead>(
+    const res = await apiFetch<RoadmapPromotePreviewRead>(
       "POST",
       `/engine/roadmap/items/${encodeURIComponent(itemId)}/promote-preview`,
       csrf,
@@ -518,7 +493,7 @@ function PromoteItemSheet({
     let commitDigest = preview.proposalDigest;
     const openedVersion = preview.itemVersion;
     if (edited) {
-      const re = await overlayFetch<RoadmapPromotePreviewRead>(
+      const re = await apiFetch<RoadmapPromotePreviewRead>(
         "POST",
         `/engine/roadmap/items/${encodeURIComponent(itemId)}/promote-preview`,
         csrf,
@@ -538,7 +513,7 @@ function PromoteItemSheet({
       commitDigest = re.data.proposalDigest;
     }
 
-    const res = await overlayFetch<RoadmapPromotedRead>(
+    const res = await apiFetch<RoadmapPromotedRead>(
       "POST",
       `/engine/roadmap/items/${encodeURIComponent(itemId)}/promote`,
       csrf,
@@ -719,7 +694,7 @@ function DisplayOptionsPopover({
   const saveDefaultForEveryone = async () => {
     setSavingDefault(true);
     setNote(null);
-    const res = await overlayFetch<RoadmapMutatedRead>("PATCH", "/engine/roadmap/config", csrf, {
+    const res = await apiFetch<RoadmapMutatedRead>("PATCH", "/engine/roadmap/config", csrf, {
       boardId: board.board.id,
       defaultDisplay: display,
     });
@@ -894,7 +869,7 @@ function FilterMenuPopover({
     if (!prompt) return;
     setAiBusy(true);
     setAiError(null);
-    const res = await overlayFetch<RoadmapFilterPreviewRead>("POST", "/engine/roadmap/filter-preview", csrf, {
+    const res = await apiFetch<RoadmapFilterPreviewRead>("POST", "/engine/roadmap/filter-preview", csrf, {
       prompt,
       boardId: board.board.id,
     });
@@ -1129,7 +1104,7 @@ function SaveViewSheet({
     if (!clean) { setProblem("Enter a short view name."); return; }
     setBusy(true);
     setProblem(null);
-    const res = await overlayFetch<RoadmapMutatedRead>("PUT", "/engine/roadmap/views", csrf, {
+    const res = await apiFetch<RoadmapMutatedRead>("PUT", "/engine/roadmap/views", csrf, {
       ...(editingViewId ? { id: editingViewId } : {}),
       boardId: board.board.id,
       name: clean,
@@ -1226,7 +1201,7 @@ function ImportMarkdownSheet({
     if (!markdown.trim()) { setProblem("Paste Markdown headings or bullet items first."); return; }
     setBusy(true);
     setProblem(null);
-    const res = await overlayFetch<RoadmapImportPreviewRead>("POST", "/engine/roadmap/import", csrf, {
+    const res = await apiFetch<RoadmapImportPreviewRead>("POST", "/engine/roadmap/import", csrf, {
       markdown,
       boardId: board.board.id,
       repo: repo || null,
@@ -1246,7 +1221,7 @@ function ImportMarkdownSheet({
     if (!preview || preview.validCount === 0 || preview.invalidCount > 0) return;
     setBusy(true);
     setProblem(null);
-    const res = await overlayFetch<RoadmapImportPreviewRead>("POST", "/engine/roadmap/import", csrf, {
+    const res = await apiFetch<RoadmapImportPreviewRead>("POST", "/engine/roadmap/import", csrf, {
       markdown,
       boardId: board.board.id,
       repo: repo || null,
@@ -1380,7 +1355,7 @@ function BoardManageSheet({
     e.preventDefault();
     setBusy(true);
     setProblem(null);
-    const res = await overlayFetch<RoadmapMutatedRead>("PATCH", "/engine/roadmap/config", csrf, {
+    const res = await apiFetch<RoadmapMutatedRead>("PATCH", "/engine/roadmap/config", csrf, {
       boardId: board.board.id,
       name: name.trim() || board.board.name,
       agentInboxColumnId: inboxId,
@@ -1399,7 +1374,7 @@ function BoardManageSheet({
     if (!splitRepo) { setProblem("Choose a project to split."); return; }
     setBusy(true);
     setProblem(null);
-    const res = await overlayFetch<RoadmapSplitBoardRead>("POST", "/engine/roadmap/split", csrf, {
+    const res = await apiFetch<RoadmapSplitBoardRead>("POST", "/engine/roadmap/split", csrf, {
       repo: splitRepo,
       ...(splitName.trim() !== "" ? { name: splitName.trim() } : {}),
     });
@@ -1554,7 +1529,7 @@ function QuickActionPopover({
     if (!item) return;
     setBusy(true);
     setProblem(null);
-    const res = await overlayFetch<RoadmapMutatedRead>(
+    const res = await apiFetch<RoadmapMutatedRead>(
       "PATCH",
       `/engine/roadmap/items/${encodeURIComponent(item.id)}`,
       csrf,
@@ -1576,7 +1551,7 @@ function QuickActionPopover({
     }
     setBusy(true);
     setProblem(null);
-    const res = await overlayFetch<RoadmapMutatedRead>(
+    const res = await apiFetch<RoadmapMutatedRead>(
       "POST",
       `/engine/roadmap/items/${encodeURIComponent(item.id)}/move`,
       csrf,
@@ -1594,7 +1569,7 @@ function QuickActionPopover({
     if (!item) return;
     setBusy(true);
     setProblem(null);
-    const res = await overlayFetch<RoadmapMutatedRead>(
+    const res = await apiFetch<RoadmapMutatedRead>(
       "POST",
       `/engine/roadmap/items/${encodeURIComponent(item.id)}/labels`,
       csrf,
@@ -1618,7 +1593,7 @@ function QuickActionPopover({
     const urlItemId = action === "dep-blocked-by" ? target : item.id;
     const bodyTargetId = action === "dep-blocked-by" ? item.id : target;
     const kind = action === "dep-relates" ? "relates" : "blocks";
-    const res = await overlayFetch<RoadmapMutatedRead>(
+    const res = await apiFetch<RoadmapMutatedRead>(
       "POST",
       `/engine/roadmap/items/${encodeURIComponent(urlItemId)}/deps`,
       csrf,
