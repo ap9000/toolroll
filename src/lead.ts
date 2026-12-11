@@ -1570,12 +1570,13 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       : thread.scope.kind === "task"
         ? (store.lookupRef(thread.scope.key)?.repo ?? null)
         : null;
-    autoResolveHarnessProblemsOnSuccess(store, {
+    // No wait at a locked database: the reply never pays for advisory cleanup, and the expiry sweep catches up.
+    briefly(store, () => autoResolveHarnessProblemsOnSuccess(store, {
       project: leadScopeProject,
       agentRole: "lead",
       currentStartedAt: new Date(turnStartedAt),
       now,
-    });
+    }), 0);
   } catch {
     // Advisory cleanup never affects a finalized Lead reply.
   }
