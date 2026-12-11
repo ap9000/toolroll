@@ -101,28 +101,29 @@ describe("CLI task move-to-roadmap", () => {
   test("links to an existing --item rm-N and refuses lead/agent tokens", async () => {
     const store = openStore(db);
     const created = createRoadmapItem(store, { actor: { person: "alex", agent: null }, role: "approver", createdVia: "cli", provenance: "person", repos: null, includeUnscoped: true, now: NOW }, { title: "Q3 reliability", repo });
-    if (!created.ok) throw new Error(created.message);
+    if (!created.ok || created.itemId === null) throw new Error(created.message ?? "failed to create roadmap item");
+    const targetItemId = created.itemId;
     const lead = store.mintLeadCredential("alex", "alex", NOW).token;
     store.close();
 
     // Lead token is refused by flag and by env
-    const byFlag = await run(["move-to-roadmap", "task-alpha", "--item", created.itemId, "--yes", "--json", "--token", lead]);
+    const byFlag = await run(["move-to-roadmap", "task-alpha", "--item", targetItemId, "--yes", "--json", "--token", lead]);
     expect(byFlag.code).toBe(3);
     expect(parseJson(byFlag.out)).toMatchObject({ ok: false, reason: "person-only" });
     process.env["TOOLROLL_LEAD_TOKEN"] = lead;
-    const byEnv = await run(["move-to-roadmap", "task-alpha", "--item", created.itemId, "--yes", "--json", ...as, token]);
+    const byEnv = await run(["move-to-roadmap", "task-alpha", "--item", targetItemId, "--yes", "--json", ...as, token]);
     delete process.env["TOOLROLL_LEAD_TOKEN"];
     expect(byEnv.code).toBe(3);
     expect(parseJson(byEnv.out)).toMatchObject({ ok: false, reason: "person-only" });
 
     // Person links both tasks to the existing Roadmap item
-    const preview = parseJson((await run(["move-to-roadmap", "task-alpha", "task-beta", "--item", created.itemId, "--json"])).out);
-    const applied = await run(["move-to-roadmap", "task-alpha", "task-beta", "--item", created.itemId, "--yes", "--digest", String(preview["digest"]), "--json", ...as, token]);
+    const preview = parseJson((await run(["move-to-roadmap", "task-alpha", "task-beta", "--item", targetItemId, "--json"])).out);
+    const applied = await run(["move-to-roadmap", "task-alpha", "task-beta", "--item", targetItemId, "--yes", "--digest", String(preview["digest"]), "--json", ...as, token]);
     expect(applied.code).toBe(0);
     const body = parseJson(applied.out) as { moved: { rootId: string; itemId: string; created: boolean }[] };
     expect(body.moved).toEqual([
-      expect.objectContaining({ rootId: "task-alpha", itemId: created.itemId, created: false }),
-      expect.objectContaining({ rootId: "task-beta", itemId: created.itemId, created: false }),
+      expect.objectContaining({ rootId: "task-alpha", itemId: targetItemId, created: false }),
+      expect.objectContaining({ rootId: "task-beta", itemId: targetItemId, created: false }),
     ]);
   });
 });
@@ -275,5 +276,14 @@ describe("Console HTTP Archive third place & Move to Roadmap", () => {
     const stepsJson = await stepsRes.json() as { headline: string; movedToRoadmap: { itemId: string; by: string } };
     expect(stepsJson.headline).toBe(`Moved to Roadmap → ${itemId}`);
     expect(stepsJson.movedToRoadmap).toMatchObject({ itemId, by: "alex" });
+
+    // Search page finds the moved task with its Moved to Roadmap chip (no 500)
+    const searchRes = await get(alex, `/search?q=${encodeURIComponent(itemId)}`);
+    expect(searchRes.status).toBe(200);
+    const searchWs = workspaceOf(await searchRes.text());
+    expect(searchWs.view?.kind).toBe("search");
+    if (searchWs.view?.kind === "search") {
+      expect(searchWs.view.tasks.some(t => t.id === "t-move-1" && t.chip.word === `Moved to Roadmap → ${itemId}`)).toBe(true);
+    }
   });
 });

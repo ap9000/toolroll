@@ -140,7 +140,7 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
       at: latest.finishedAt, needsYou: false, inChain: true, ...runFacts(reviews),
     });
   }
-  const moved = movedToRoadmapOf(store, current.id);
+  const moved = item?.status.token === "moved-to-roadmap" ? movedToRoadmapOf(store, current.id) : null;
   const movedMeta = moved === null ? null : (() => {
     const parsedId = parseRoadmapItemId(moved.roadmapItemId);
     const row = parsedId === null ? undefined : store.handle.prepare("SELECT title, repo FROM roadmap_item WHERE id = ?").get(parsedId) as { title?: unknown; repo?: unknown } | undefined;

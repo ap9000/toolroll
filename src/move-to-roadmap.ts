@@ -33,7 +33,7 @@ import {
 import { approverStandsNow, familyRepoOf } from "./tidy.js";
 import type { WorkSummaryAccess } from "./work-summary.js";
 
-export const MOVE_TO_ROADMAP_MAX_BULK = ROADMAP_LIMITS.maxBulkItems;
+const MOVE_TO_ROADMAP_MAX_BULK = ROADMAP_LIMITS.maxBulkItems;
 
 export type MoveToRoadmapActor = {
   person: string;
@@ -45,11 +45,11 @@ export type MoveToRoadmapActor = {
   now: Date;
 };
 
-export type MoveToRoadmapTargetPreview =
+type MoveToRoadmapTargetPreview =
   | { kind: "new"; boardId: string }
   | { kind: "existing"; itemId: string; itemVersion: number; itemTitle: string; boardId: string; repo: string | null };
 
-export type MoveToRoadmapItemPreview = {
+type MoveToRoadmapItemPreview = {
   taskId: string;
   rootId: string;
   title: string;
@@ -60,13 +60,13 @@ export type MoveToRoadmapItemPreview = {
   goal: string | null;
 };
 
-export type MoveToRoadmapSkipped = {
+type MoveToRoadmapSkipped = {
   taskId: string;
   reason: string;
   message: string;
 };
 
-export type MoveToRoadmapPreview = {
+type MoveToRoadmapPreview = {
   digest: string;
   target: MoveToRoadmapTargetPreview;
   reason: string;
@@ -78,7 +78,7 @@ export type MoveToRoadmapPreviewResult =
   | { ok: true; preview: MoveToRoadmapPreview }
   | { ok: false; status: number; error: string; message: string };
 
-export type MoveToRoadmapMoved = {
+type MoveToRoadmapMoved = {
   taskId: string;
   rootId: string;
   title: string;
@@ -112,7 +112,7 @@ function sanitizeMultiline(raw: string, maxChars: number): string {
 }
 
 /** Deterministic 32-hex digest binding the exact eligible families, target item/version, and reason. */
-export function moveToRoadmapDigest(input: {
+function moveToRoadmapDigest(input: {
   target: MoveToRoadmapTargetPreview;
   reason: string;
   eligible: readonly MoveToRoadmapItemPreview[];

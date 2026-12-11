@@ -308,7 +308,7 @@ describe("Move to Roadmap core behaviour", () => {
     if (verified.ok) {
       const prepared = prepareSharedAction(store, verified.who, "task_move_to_roadmap", { task: "agent-blocked", reason: "Track on roadmap" }, REPO, T1);
       expect(prepared.title).toContain("Move Fix agent-blocked to Roadmap");
-      expect(isSafeInstantLocalProposal("action", { action: prepared.action })).toBe(false);
+      expect(isSafeInstantLocalProposal("action", { action: prepared })).toBe(false);
     }
     expect(movedToRoadmapOf(store, "agent-blocked")).toBeNull();
   });

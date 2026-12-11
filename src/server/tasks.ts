@@ -3712,8 +3712,8 @@ export function createTidyHandlers(runtime: ServerRuntime) {
     const chrome = chromeFor(lens, "archive", undefined, lens === null ? "all" : "project");
     const known = chrome.projects ?? [];
     const multiProject = known.length > 1 || lens === null;
-    const archiveHref = (over: { project?: string | null | "all"; q?: string; cursor?: string | null } = {}): string => {
-      const nextProj = over.project === undefined ? lens : over.project === "all" ? null : over.project;
+    const archiveHref = (over: { project?: string | null; all?: boolean; q?: string; cursor?: string | null } = {}): string => {
+      const nextProj = over.all === true ? null : over.project === undefined ? lens : over.project;
       const nextQ = over.q === undefined ? rawQ : over.q;
       const nextCursor = over.cursor === undefined ? null : over.cursor;
       const params = new URLSearchParams();
@@ -3742,7 +3742,7 @@ export function createTidyHandlers(runtime: ServerRuntime) {
       }];
     });
     const projects = known.length < 2 ? null : [
-      { key: "", label: "All", href: archiveHref({ project: "all" }), active: lens === null },
+      { key: "", label: "All", href: archiveHref({ all: true }), active: lens === null },
       ...known.map(one => ({ key: one.path, label: one.name, href: archiveHref({ project: one.path }), active: lens === one.path })),
     ];
     return sendScreen(response, 200, viewScreen("Archive", {

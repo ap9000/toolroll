@@ -1675,7 +1675,7 @@ export type BrowserRoadmapItemView = {
   viewer?: string;
 };
 
-export type BrowserArchiveRow = {
+type BrowserArchiveRow = {
   id: string;
   title: string;
   href: string;

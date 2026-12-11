@@ -246,14 +246,14 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     const live = workIndexPage(store, now, access, { view: "all", limit: 100, root: evidenceRoot });
     const archived = workIndexPage(store, now, access, { view: "archived", limit: 40, root: evidenceRoot });
     const movedRows = words.length === 0 ? [] : (store.handle.prepare(`
-      SELECT r.external_id AS task_id, t.title, r.repo, a.roadmap_item_id, a.archived_at
+      SELECT r.external_id AS task_id, t.title, r.repo, a.roadmap_item_id, a.at
       FROM task_archive a
       JOIN task_ref r ON r.id = a.task_ref AND r.backend = 'built-in'
       JOIN task t ON t.id = r.external_id
-      WHERE a.roadmap_item_id IS NOT NULL AND t.parent_task IS NULL
-      ORDER BY a.archived_at DESC
+      WHERE a.roadmap_item_id IS NOT NULL AND r.revision_of IS NULL
+      ORDER BY a.at DESC
       LIMIT 40
-    `).all() as { task_id: string; title: string; repo: string | null; roadmap_item_id: number; archived_at: string }[])
+    `).all() as { task_id: string; title: string; repo: string | null; roadmap_item_id: number; at: string }[])
       .filter(one => (one.repo === null ? access.principal === "operator" && access.includeUnplaced === true : access.repos === null || access.repos.includes(one.repo)));
     const multi = new Set([...live.items.map(one => one.repo ?? ""), ...movedRows.map(one => one.repo ?? "")]).size > 1;
     const tasks = words.length === 0 ? [] : [
@@ -273,7 +273,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
           title: one.title,
           href: taskHref(one.task_id),
           project: multi || one.repo === null ? (one.repo === null ? "Unplaced" : projectName(one.repo)) : null,
-          age: relativeAgeOf(one.archived_at, now),
+          age: relativeAgeOf(one.at, now),
           chip: { word: movedToRoadmapLabel(`rm-${one.roadmap_item_id}`), tone: "" as const },
           archived: false,
         })),

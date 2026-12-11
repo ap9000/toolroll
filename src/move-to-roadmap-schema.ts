@@ -13,7 +13,7 @@ export const V213_ROADMAP_ITEM_TASK_RELATION_CHECK =
 export const V219_ROADMAP_ITEM_TASK_RELATION_CHECK =
   "relation IN ('promoted','follow-up','related','moved-from')";
 
-export const V219_TASK_ARCHIVE_ROADMAP_COLUMN =
+const V219_TASK_ARCHIVE_ROADMAP_COLUMN =
   "roadmap_item_id INTEGER REFERENCES roadmap_item(id)";
 
 export const V217_TASK_ARCHIVE_DDL = `CREATE TABLE task_archive (
