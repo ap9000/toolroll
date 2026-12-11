@@ -79,6 +79,7 @@ describe("the machine envelope", () => {
       // The usage road terminates without binding a port or minting anything.
       up: ["--for", "not-a-number", "--json"],
       onboard: ["--agent", "nope", "--json"],
+      canvas: ["list", "--json"],
       status: ["--json"],
       needs: ["--json"],
       "chat-approval": ["show", "--json"],
