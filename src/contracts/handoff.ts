@@ -28,8 +28,8 @@ export const HANDOFF_RESULT_MAX_TOKENS = 2_000;
 /** Conservative 4 chars/token character ceiling matching the 2,000-token conclusion cap. */
 export const HANDOFF_RESULT_CONCLUSION_MAX_CHARS = HANDOFF_RESULT_MAX_TOKENS * 4;
 
-export const SELF_CHECK_BASE_STATES = ["current", "merged", "conflict", "not-refreshed", "unavailable"] as const;
-export const SELF_CHECK_STATUSES = ["passed", "failed", "not-run"] as const;
+const SELF_CHECK_BASE_STATES = ["current", "merged", "conflict", "not-refreshed", "unavailable"] as const;
+const SELF_CHECK_STATUSES = ["passed", "failed", "not-run"] as const;
 
 /**
  * The builder's self-check before handoff (builder-self-check.ts). `base`, `main`, `baseState`, `checkStatus`,
