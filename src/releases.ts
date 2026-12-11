@@ -10,6 +10,7 @@
  * check off entirely.
  */
 
+import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { envValue } from "./names.js";
@@ -231,13 +232,72 @@ function writeAtomic(file: string, content: string): void {
 }
 
 /** The latest version, asked of npm now: for an explicit update (the command, Check now), not the once-a-day
- * notice, so neither its cache nor its switch applies. Throws with npm's own reason. */
-export async function latestVersionNow(io: { fetch?: typeof fetch } = {}): Promise<{ version: string }> {
-  const answer = await (io.fetch ?? fetch)(REGISTRY_URL, { signal: AbortSignal.timeout(10_000), headers: { accept: "application/json" } });
-  if (!answer.ok) throw new Error(`npm answered ${answer.status}`);
-  const version = (await answer.json() as { version?: unknown }).version;
-  if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error("npm did not name a version");
-  return { version };
+ * notice, so neither its cache nor its switch applies. Tries CDN-bypass headers + cache-busting query first,
+ * falling back to the normal registry read when unavailable; refuses any response from a non-registry host. */
+export async function latestVersionNow(io: { fetch?: typeof fetch; cacheBust?: () => string } = {}): Promise<{ version: string }> {
+  const fetcher = io.fetch ?? fetch;
+  const bust = (io.cacheBust ?? (() => `${Date.now()}-${randomBytes(4).toString("hex")}`))();
+  const isRegistryHost = (url: string): boolean => {
+    try {
+      const parsed = new URL(url);
+      const base = new URL(REGISTRY);
+      return parsed.protocol === "https:" && parsed.port === "" && parsed.username === "" && parsed.password === "" && parsed.hostname.toLowerCase() === base.hostname.toLowerCase();
+    } catch {
+      return false;
+    }
+  };
+  const read = async (url: string, cdnBypass: boolean): Promise<{ ok: true; version: string } | { ok: false; fatal?: true; error: Error }> => {
+    let answer: Response;
+    try {
+      answer = await fetcher(url, {
+        signal: AbortSignal.timeout(10_000),
+        redirect: "error",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        headers: cdnBypass
+          ? { accept: "application/json", "cache-control": "no-cache", pragma: "no-cache" }
+          : { accept: "application/json" },
+      });
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error : new Error(String(error)) };
+    }
+    if (typeof answer.url === "string" && answer.url !== "" && !isRegistryHost(answer.url)) {
+      await answer.body?.cancel().catch(() => {});
+      return { ok: false, fatal: true, error: new Error(`npm metadata response came from an untrusted host (${answer.url.slice(0, 120)})`) };
+    }
+    if (answer.status >= 300 && answer.status < 400) {
+      await answer.body?.cancel().catch(() => {});
+      const location = answer.headers.get("location");
+      if (location !== null && location.trim() !== "") {
+        try {
+          const next = new URL(location, url).href;
+          if (!isRegistryHost(next)) return { ok: false, fatal: true, error: new Error(`npm metadata redirected to an untrusted host (${next.slice(0, 120)})`) };
+        } catch {
+          return { ok: false, fatal: true, error: new Error("npm metadata redirected to an invalid URL") };
+        }
+      }
+      return { ok: false, error: new Error(`npm redirected ${answer.status}`) };
+    }
+    if (!answer.ok) {
+      await answer.body?.cancel().catch(() => {});
+      return { ok: false, error: new Error(`npm answered ${answer.status}`) };
+    }
+    let version: unknown;
+    try {
+      version = ((await answer.json()) as { version?: unknown }).version;
+    } catch {
+      return { ok: false, error: new Error("npm returned unreadable JSON") };
+    }
+    if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version)) return { ok: false, error: new Error("npm did not name a version") };
+    return { ok: true, version };
+  };
+
+  const bypassed = await read(`${REGISTRY_URL}?_=${encodeURIComponent(bust)}`, true);
+  if (bypassed.ok) return { version: bypassed.version };
+  if (bypassed.fatal) throw bypassed.error;
+  const fallback = await read(REGISTRY_URL, false);
+  if (fallback.ok) return { version: fallback.version };
+  throw fallback.error;
 }
 
 /** What a release says about itself in one line ("Release 0.9.9: lighter tests, cleaner status"), when its notes

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cachedRelease, CHECK_EVERY_MS, isNewer, isSecurityRelease, latestRelease, notifySecurityRelease, RELEASE_CACHE_FILE, recordRunnerVersion, runnerVersions, setUpdateChecks, updateChecksOff, type Release } from "./releases.js";
+import { cachedRelease, CHECK_EVERY_MS, isNewer, isSecurityRelease, latestRelease, latestVersionNow, notifySecurityRelease, RELEASE_CACHE_FILE, recordRunnerVersion, runnerVersions, setUpdateChecks, updateChecksOff, type Release } from "./releases.js";
 import { openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
 import { runOperate } from "./operate.js";
@@ -124,6 +124,52 @@ describe("c1: latestRelease", () => {
       { runner: "builder-2", version: "0.5.0", at: T0.toISOString() },
       { runner: "laptop", version: "0.7.0", at: at(1_000).toISOString() },
     ]);
+  });
+
+  test("latestVersionNow tries fresh CDN-bypass query with no-cache headers first, falls back to normal registry read, and refuses untrusted hosts", async () => {
+    // 1. Fresh read succeeds with no-cache headers and cache-busting query.
+    const seen: { url: string; headers: Headers }[] = [];
+    const fresh = await latestVersionNow({
+      cacheBust: () => "now-1",
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        seen.push({ url, headers: new Headers(init?.headers) });
+        if (url === "https://registry.npmjs.org/toolroll/latest?_=now-1") {
+          return Response.json({ name: "toolroll", version: "0.9.167" });
+        }
+        throw new Error(`unexpected URL: ${url}`);
+      }) as typeof fetch,
+    });
+    expect(fresh).toEqual({ version: "0.9.167" });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.headers.get("cache-control")).toBe("no-cache");
+    expect(seen[0]!.headers.get("pragma")).toBe("no-cache");
+
+    // 2. Fresh endpoint unavailable -> falls back to normal registry URL.
+    const fallbackUrls: string[] = [];
+    const fallback = await latestVersionNow({
+      cacheBust: () => "now-2",
+      fetch: (async (input: string | URL | Request) => {
+        const url = String(input);
+        fallbackUrls.push(url);
+        if (url === "https://registry.npmjs.org/toolroll/latest?_=now-2") return new Response("unavailable", { status: 503 });
+        if (url === "https://registry.npmjs.org/toolroll/latest") return Response.json({ name: "toolroll", version: "0.9.167" });
+        throw new Error(`unexpected URL: ${url}`);
+      }) as typeof fetch,
+    });
+    expect(fallback).toEqual({ version: "0.9.167" });
+    expect(fallbackUrls).toEqual(["https://registry.npmjs.org/toolroll/latest?_=now-2", "https://registry.npmjs.org/toolroll/latest"]);
+
+    // 3. Untrusted redirect host is refused immediately without falling back.
+    const redirectUrls: string[] = [];
+    await expect(latestVersionNow({
+      cacheBust: () => "now-3",
+      fetch: (async (input: string | URL | Request) => {
+        redirectUrls.push(String(input));
+        return new Response(null, { status: 302, headers: { location: "https://evil.example/toolroll/latest" } });
+      }) as typeof fetch,
+    })).rejects.toThrow(/untrusted host/);
+    expect(redirectUrls).toEqual(["https://registry.npmjs.org/toolroll/latest?_=now-3"]);
   });
 });
 
