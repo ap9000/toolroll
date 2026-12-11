@@ -452,7 +452,8 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
     // A follow-up waiting for its parent's work to land on main (follow-up-parent.ts): no question, it starts on its own.
     const parent = local.ownerKind === "backoff" && (local.ownerId ?? "").startsWith(PARENT_WAIT_OWNER) ? parentOfWaitReason(local.message.replace(/^held: /, "")) : null;
     if (parent !== null) {
-      const hidden = readableRepos !== null && !readableRepos.includes(store.lookupRef(parent)?.repo ?? "");
+      const parentRepo = readableRepos === null ? null : store.lookupRef(parent)?.repo ?? null;
+      const hidden = readableRepos !== null && (parentRepo === null || !readableRepos.includes(parentRepo));
       return answer("waiting-dependency", "waiting", "Waiting for another task", parentWaitWords(hidden ? "a task in another project" : parent), { blockerTaskId: hidden ? null : parent });
     }
     // A planner's own backoff (claim.ts sealPlanFailure, owner plan:<ref>): the plan is tried again, never a build.

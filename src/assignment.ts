@@ -34,6 +34,7 @@ import { deviceApprovalWindowMinutes, usesPasskeyLease, verifyPasskeyAction, ver
 import { acceptBindingOf, passkeyProofDetail, publishDestinationForRun } from "./companion/webauthn.js";
 import { isProtectedWork, protectedChanges } from "./approval-policy.js";
 import { currentStallNotification } from "./dispatch-skip.js";
+import { redactParentWaitHold } from "./follow-up-parent.js";
 
 export type AssignmentAccess = WorkSummaryAccess;
 export type AssignmentOwner = { kind: "coordinator" | "lead"; id: string; label: string };
@@ -425,7 +426,11 @@ export function assignmentOf(given: Store, taskId: string, now: Date, access: As
     if (current.state === "done" && work.status.tone !== "attention" && work.status.tone !== "problem") detail = result?.role === "scout"
       ? completionKind === null ? "The research report is missing or incomplete. Inspect the saved report before checking this handoff."
         : "The saved report is awaiting resolution of its current scope or hold."
-      : resultHoldUpSentence({ hold: store.activeHolds(current.refId, now)[0]?.reason ?? null,
+      : resultHoldUpSentence({ hold: (() => {
+            const first = store.activeHolds(current.refId, now)[0];
+            if (first === undefined) return null;
+            return redactParentWaitHold(store, first, repo => access.repos === null ? true : repo === null ? (access.principal === "operator" && access.includeUnplaced === true) : access.repos.includes(repo)).reason;
+          })(),
           planChanged: result !== null && scope !== null && !!result.scopeDigest && scope.digest !== result.scopeDigest,
           unapproved: scope === null || scope.termsProblem != null || !approvalOf(scope).approved, question: questions.length > 0,
           running: store.currentLiveLease(current.refId, now) !== null, unfinished: unfinished !== null,

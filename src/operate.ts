@@ -48,7 +48,7 @@ import { idleStorageSweep, sweepSchedule, sweepScheduleWords } from "./storage-s
 import { lastSweep, saveSweep, sweepDetails, sweepWords as storageSweepWords, type SweepPart, type SweepRecord } from "./storage-sweep.js";
 import { removeShared, sharedDepsRoot, sharedUse, unusedShared, type SharedUse } from "./shared-deps.js";
 import { cleanLandedBacklog, deleteBranchHere, gitOf, landedBacklog, reconcileLanded, setBranchDeleter, BACKLOG_DAYS, type LandedPlan, type LandedStep } from "./landed-cleanup.js";
-import { reconcileFollowUpParents } from "./follow-up-parent.js";
+import { reconcileFollowUpParents, redactParentWaitHold } from "./follow-up-parent.js";
 import { accessOf, applyTidy, approverStandsNow, withinLens, familyRepoOf, releaseFactsFor, runTidy, tidyDays, tidyDigest, tidyGroups, tidyPreview, TIDY_DEFAULT_DAYS, TIDY_PASS_LIMIT, type TidyItem } from "./tidy.js";
 import { personProof } from "./person-proof.js";
 import { NO_RECORDED_REMOTE, RemoteMains, sweepRemoteMainLeftovers } from "./remote-main.js";
@@ -11577,7 +11577,10 @@ function showTask(positional: readonly string[], context: Context): number {
     ...(waitingUntilLanded.length > 0 ? { waitingUntilLanded } : {}),
     position: lens === null ? store.queuePosition(id) : null,
     reservedFor: ref.assignedRunner,
-    hold: store.activeHold(ref.id, now),
+    hold: (() => {
+      const active = store.activeHold(ref.id, now);
+      return active === null || lens === null ? active : redactParentWaitHold(store, active, repo => repo !== null && lens.includes(repo));
+    })(),
     claim: currentClaim(store, ref.id, now),
     scope,
     approval: approvalOf(scope),

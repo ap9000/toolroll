@@ -53,6 +53,7 @@ import { agentChoicesFor,routeOfTask } from "../agentconfig.js";
 import { rulesSummary } from "../approval-policy.js";
 import { hasForbiddenControls } from "../decision.js";
 import { diagnoseTaskDispatch } from "../dispatch.js";
+import { redactParentWaitHold } from "../follow-up-parent.js";
 import { readVerifiedArtifact,readVerifiedReport } from "../evidence.js";
 import { computeGaps } from "../gaps.js";
 import { projectRoute } from "../phase-routing.js";
@@ -122,6 +123,10 @@ export interface TaskViewsRuntime {
   dockedConversation: (who: Who, focusTask: TaskChatFocus | null, chatProject: string | null, now: Date, back: string, resultRunId?: number | null) => import("../browser-workspace.js").BrowserConversation | null;
   liveRefreshSeconds: () => number;
 }
+function redactTaskViewHolds(runtime: Pick<TaskViewsRuntime, "store" | "visible">, holds: readonly import("../store.js").Hold[]): import("../store.js").Hold[] {
+  return holds.map(hold => redactParentWaitHold(runtime.store, hold, runtime.visible));
+}
+
 export function createTaskViews(runtime: TaskViewsRuntime) {
   // The task page's base line reads Git through a frozen view of the project (~0.2-0.5 s on a large repository) and
   // the page renders it twice per view and again on every live refresh: its answers are kept for a moment.
@@ -187,7 +192,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       repo: task.repo,
       state: task.state,
       updatedAt: task.updatedAt,
-      dispatch: diagnoseTaskDispatch(runtime.store, task.id, now),
+      dispatch: diagnoseTaskDispatch(runtime.store, task.id, now, runtime.admissionList()),
       result:
         task.state !== "done"
           ? null
@@ -378,7 +383,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
         checkProgress: progressRun === null ? null : runtime.store.checkProgress(progressRun),
         task: found,
         status: workRowOf({ ...found, repo: ref?.repo ?? null }, now, completion?.receipt).status,
-        dispatch: diagnoseTaskDispatch(runtime.store, taskId, now),
+        dispatch: diagnoseTaskDispatch(runtime.store, taskId, now, runtime.admissionList()),
         // v52: the exact-run control — the same projection the focused
         // chat and `task show` read.
         control: ref === null ? { kind: "none" as const } : taskControlOf(runtime.store, ref.id, now),
@@ -451,7 +456,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
                 })();
           return { label: who.label, filedAgo: ago };
         })(),
-        holds: ref === null ? [] : runtime.store.activeHolds(ref.id, now),
+        holds: ref === null ? [] : redactTaskViewHolds(runtime, runtime.store.activeHolds(ref.id, now)),
         claimed: ref === null ? false : runtime.store.hasLiveClaim(ref.id, now),
         // The chain, both directions of trust: blockers outside the ceiling
         // are named but wear no state and no link (same redaction the board
@@ -672,7 +677,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       assignment: view?.assignment ?? assignmentOf(runtime.store, task.id, now, runtime.workAccess(), runtime.evidenceRoot),
       project: ref.repo === null ? null : projectName(ref.repo),
       now,
-      dispatch: diagnoseTaskDispatch(runtime.store, taskId, now),
+      dispatch: diagnoseTaskDispatch(runtime.store, taskId, now, runtime.admissionList()),
       scope: scope === null ? "none" : approval.approved ? "approved" : "needs approval",
       plan: ref.plan,
       // Adaptive execution plans (v44): the identical ledger/progress
@@ -1073,7 +1078,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       now,
     );
     if (!minted.ok) return taskScreen(response, who, taskId, "too many unfinished confirmations are open — finish or let them expire", 429);
-    const gate = diagnoseTaskDispatch(runtime.store, taskId, now);
+    const gate = diagnoseTaskDispatch(runtime.store, taskId, now, runtime.admissionList());
     const scope = runtime.store.getScope(taskId);
     const approved = scope !== null && approvalOf(scope).approved;
     const blocked = !approved ? "The plan isn't approved as it stands, so nothing builds until it is approved again."

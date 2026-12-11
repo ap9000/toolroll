@@ -19,6 +19,7 @@ import { CHAT_ACTIONS, CHAT_ACTION_FIELDS, isChatAction, prepareSharedAction, sh
 import { conversationSkills } from "./project-skills.js";
 import { readAcceptanceEvidence } from "./chat-acceptance.js";
 import { taskControlOf } from "./task-control.js";
+import { redactParentWaitHold } from "./follow-up-parent.js";
 import { taskWorkSummaryOf } from "./work-summary.js";
 import { assignmentOf, assignmentBrief } from "./assignment.js";
 import { validateScopeText, validateTaskText } from "./task-text.js";
@@ -1870,7 +1871,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       if (ref === null || task === null) return notFound();
       const family = ctx.store.taskFamilyOf(taskId, ctx.who.repos, false);
       const runs = ctx.store.runsFor(ref.id);
-      const holds = ctx.store.activeHolds(ref.id, ctx.now);
+      const holds = ctx.store.activeHolds(ref.id, ctx.now).map(one => redactParentWaitHold(ctx.store, one, repo => repo !== null && ctx.who.repos.includes(repo)));
       const position = ctx.store.queuePosition(taskId);
       const decisionsOpen = ctx.store.decisionsForTask(ref.id).filter(one => one.state === "open").length;
       return {
@@ -1886,7 +1887,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
           state: task.state,
           work: taskWorkSummaryOf(ctx.store, taskId, ctx.now, { principal: "coordinator", repos: ctx.who.repos }),
           assignment: assignmentBrief(assignmentOf(ctx.store, taskId, ctx.now, { principal: "coordinator", repos: ctx.who.repos }, ctx.evidenceRoot)),
-          dispatch: diagnoseTaskDispatch(ctx.store, taskId, ctx.now),
+          dispatch: diagnoseTaskDispatch(ctx.store, taskId, ctx.now, ctx.who.repos),
           control: (() => {
             const control = taskControlOf(ctx.store, ref.id, ctx.now);
             return { state: control.kind, run: control.kind === "none" ? null : control.run,

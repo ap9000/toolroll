@@ -13,7 +13,10 @@ import { acquire, acquireIfReady } from "./claim.js";
 import { register } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { diagnoseTaskDispatch, taskReadinessBlocker } from "./dispatch.js";
-import { workIndexTask } from "./work-index.js";
+import { workIndexPage, workIndexTask } from "./work-index.js";
+import { taskWorkSummaryOf } from "./work-summary.js";
+import { buildTaskView } from "./server/task-view-data.js";
+import { createTaskViews, type TaskViewsRuntime } from "./server/task-views.js";
 import { presented } from "../test/route-fixture.js";
 import { fileReviewFollowUp } from "./build-review.js";
 import { fileAddTestsTask } from "./result-follow-ups.js";
@@ -595,5 +598,85 @@ describe("a moved wait points the follow-up's goal at the replacement", () => {
     expect(moved.goal).not.toMatch(/(?<![\w-])work(?![\w-])/);
     expect(moved.acceptance).toEqual(before.acceptance);
     expect(store.getTask(filed.id)!.title).toBe("Add tests for Fix work-2");
+  });
+
+  test("a cross-project replacement never leaks its id or title into restricted Work, task views, or follow-up goal/title", async () => {
+    const PRIVATE_REPO = resolve("/repo/private");
+    const run = finishedBuild(seed("work"));
+    const follow = fileReviewFollowUp(store, { run, taskId: "work", repo: REPO, findings: [MEDIUM] }, T0)!;
+    const beforeScope = store.getScope(follow)!;
+    const beforeTitle = store.getTask(follow)!.title;
+
+    // Replacement lives in a different project with a sensitive id and title.
+    store.createTask({ id: "private-merger", title: "Secret private merger plan" }, T0);
+    const privRef = store.refFor("built-in", "private-merger", "ours").id;
+    store.placeTask(privRef, PRIVATE_REPO);
+    propose(store, { taskId: "private-merger", goal: "secret work", now: T0 });
+    expect(store.setTaskState("work", "cancelled", T0, {}, "Redone elsewhere", "private-merger").ok).toBe(true);
+
+    expect(pass()).toEqual([{ followUp: follow, parent: "work", change: "moved", to: "private-merger" }]);
+    expect(parentWaitOf(store, refOf(follow))).toBe("private-merger");
+
+    // 1. Goal, title, and public-project ledger detail must NOT copy restricted details into REPO.
+    expect(store.getScope(follow)!.goal).toBe(beforeScope.goal);
+    expect(store.getScope(follow)!.goal).not.toContain("private-merger");
+    expect(store.getTask(follow)!.title).toBe(beforeTitle);
+    expect(store.getTask(follow)!.title).not.toContain("Secret private merger plan");
+    const movedLedger = store.handle
+      .prepare("SELECT detail FROM action_ledger WHERE task_id = ? AND action = 'follow-up parent moved' ORDER BY id DESC LIMIT 1")
+      .get(follow);
+    expect(String(movedLedger?.["detail"] ?? "")).not.toContain("private-merger");
+
+    // 2. Dispatch diagnosis redacts for a reader limited to REPO.
+    const diagnosis = diagnoseTaskDispatch(store, follow, T0, [REPO])!;
+    expect(diagnosis.detail).toContain("a task in another project");
+    expect(diagnosis.detail).not.toContain("private-merger");
+    expect(diagnosis.blockerTaskId).toBeNull();
+
+    // 3. Work index (single item and page) redacts for a restricted reader, while unrestricted still sees it.
+    const restrictedAccess = { principal: "operator" as const, repos: [REPO] };
+    const workItem = workIndexTask(store, follow, T0, restrictedAccess)!;
+    expect(workItem.status.detail).toContain("a task in another project");
+    expect(workItem.status.detail).not.toContain("private-merger");
+    const pageItem = workIndexPage(store, T0, restrictedAccess, { view: "all", limit: 20 }).items.find(one => one.activeTaskId === follow)!;
+    expect(pageItem.status.detail).toContain("a task in another project");
+    expect(pageItem.status.detail).not.toContain("private-merger");
+    expect(workIndexTask(store, follow, T0, ALL)!.status.detail).toContain("private-merger");
+
+    // 4. Coordinator work summary also redacts against its admitted repos.
+    const coordSummary = taskWorkSummaryOf(store, follow, T0, { principal: "coordinator", repos: [REPO] })!;
+    expect(JSON.stringify(coordSummary)).not.toContain("private-merger");
+
+    // 5. Task view data + rendered browser task view under a restricted project ceiling redacts both holds and dispatch.
+    const views = createTaskViews({
+      store,
+      projectCounts: () => [],
+      admissionList: () => [REPO],
+      visible: repo => repo === REPO,
+      familyOf: id => store.taskFamilyOf(id, [REPO], false),
+      clock: () => T0,
+      reviewFactsFor: () => null,
+      evidenceRoot: dir,
+      workAccess: () => ({ principal: "operator", repos: [REPO], includeUnplaced: false, viewer: "alex" }),
+      mintApprovalNonce: () => "nonce",
+      restricted: () => true,
+      options: { store, evidenceRoot: dir } as TaskViewsRuntime["options"],
+      sendScreen: () => {},
+      chromeFor: () => ({} as ReturnType<TaskViewsRuntime["chromeFor"]>),
+      unscopedMode: false,
+      dockedConversation: () => null,
+      liveRefreshSeconds: () => 5,
+    });
+    const viewInput = views.taskViewData(follow, { name: "alex", via: "bearer", role: "approver", generation: 1 }, null, { mintNonce: false })!;
+    expect(viewInput).not.toBeNull();
+    expect(JSON.stringify(viewInput.holds)).toContain("a task in another project");
+    expect(JSON.stringify(viewInput.holds)).not.toContain("private-merger");
+    expect(JSON.stringify(viewInput.dispatch)).toContain("a task in another project");
+    expect(JSON.stringify(viewInput.dispatch)).not.toContain("private-merger");
+
+    const rendered = buildTaskView(viewInput);
+    expect(JSON.stringify(rendered)).toContain("a task in another project");
+    expect(JSON.stringify(rendered)).not.toContain("private-merger");
+    expect(JSON.stringify(rendered)).not.toContain("Secret private merger plan");
   });
 });

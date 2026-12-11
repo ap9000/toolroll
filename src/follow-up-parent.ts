@@ -52,6 +52,27 @@ export function parentOfWaitReason(reason: string): string | null {
 /** How every surface says the wait. */
 export const parentWaitWords = (parent: string): string => `Waiting for ${parent} to land on main. It starts on its own when it does.`;
 
+/** Redact a follow-up parent wait hold when its named parent is outside the viewer's admitted projects. */
+export function redactParentWaitHold<T extends { ownerKind: string; reason: string }>(
+  store: Pick<Store, "lookupRef">,
+  hold: T,
+  canSeeRepo: (repo: string | null) => boolean,
+): T {
+  if (hold.ownerKind !== "backoff") return hold;
+  const parentId = parentOfWaitReason(hold.reason);
+  if (parentId === null) return hold;
+  const parentRef = store.lookupRef(parentId);
+  if (parentRef !== null && canSeeRepo(parentRef.repo)) return hold;
+  return { ...hold, reason: `${PARENT_WAIT_PREFIX}a task in another project` };
+}
+
+/** Label a parent task id for text stored in `followRepo`: never copy a task id from another project into broader text. */
+function projectSafeParentLabel(store: Pick<Store, "lookupRef">, followRepo: string | null, taskId: string, capitalized = false): string {
+  const ref = store.lookupRef(taskId);
+  if (followRepo !== null && ref !== null && ref.repo === followRepo) return taskId;
+  return capitalized ? "A task in another project" : "a task in another project";
+}
+
 /** The parent a follow-up waits on right now, or null when it isn't waiting. */
 export function parentWaitOf(store: Pick<Store, "handle">, taskRef: number): string | null {
   const row = store.handle.prepare("SELECT reason FROM hold WHERE owner_kind = 'backoff' AND owner_id = ?").get(`${PARENT_WAIT_OWNER}${taskRef}`);
@@ -238,6 +259,7 @@ function placeWait(store: Store, followUpId: string, parentId: string, now: Date
       // later cancellation or replacement is caught at claim admission and reconcile.
       const tracked = trackedFollowUpParent(store, followUpId, ref.id);
       if (tracked === null || (!tracked.overridden && tracked.parent !== standing.parent)) {
+        const shown = projectSafeParentLabel(store, ref.repo, standing.parent, true);
         store.recordAction({
           at: now.toISOString(),
           actor: ACTOR,
@@ -247,7 +269,7 @@ function placeWait(store: Store, followUpId: string, parentId: string, now: Date
           action: PARENT_LANDED_ACTION,
           outcome: standing.parent,
           source: "work",
-          detail: `${standing.parent} already landed on main`,
+          detail: `${shown} already landed on main`,
         });
       }
       return "none";
@@ -257,6 +279,7 @@ function placeWait(store: Store, followUpId: string, parentId: string, now: Date
     store.holdOwned({ taskRef: ref.id, ownerKind: "backoff", ownerId: `${PARENT_WAIT_OWNER}${ref.id}`, reason: `${PARENT_WAIT_PREFIX}${targetParent}`, until: null }, now);
     let closed = closeQuestions ? openQuestions(store, ref.id) : 0;
     if (closed > 0 && !store.restartPlanning(ref.id, now)) closed = store.closeOpenQuestions(ref.id, "scope-changed", now).length;
+    const shownTarget = projectSafeParentLabel(store, ref.repo, targetParent);
     store.recordAction({
       at: now.toISOString(),
       actor: ACTOR,
@@ -267,8 +290,8 @@ function placeWait(store: Store, followUpId: string, parentId: string, now: Date
       outcome: targetParent,
       source: "work",
       detail: closed === 0
-        ? `Waits for ${targetParent} to land on main`
-        : `Waits for ${targetParent} to land on main; its ${closed} open question${closed === 1 ? "" : "s"} closed unanswered, because the wait settles whether ${targetParent} is on main`,
+        ? `Waits for ${shownTarget} to land on main`
+        : `Waits for ${shownTarget} to land on main; its ${closed} open question${closed === 1 ? "" : "s"} closed unanswered, because the wait settles whether ${shownTarget} is on main`,
     });
     store.bumpWake();
     return "placed";
@@ -318,8 +341,12 @@ function settleOne(store: Store, taskRef: number, now: Date): FollowUpParentChan
       ({ followUp, parent, change: closeWithParent(store, followUp, parent, why, now) ? "cancelled" : "waiting" });
     // Archival and cancellation/replacement always resolve BEFORE accepting landing.
     const standing = resolveParentStanding(store, parent);
-    if (standing.kind === "archived") return cancel(putAwayWords(standing.parent));
-    if (standing.kind === "cancelled") return cancel(`${standing.parent} was cancelled with nothing replacing it, so this follow-up closed by itself.`);
+    const shownParent = projectSafeParentLabel(store, follow.repo, parent);
+    const shownParentCap = projectSafeParentLabel(store, follow.repo, parent, true);
+    const shownTarget = projectSafeParentLabel(store, follow.repo, standing.parent);
+    const shownTargetCap = projectSafeParentLabel(store, follow.repo, standing.parent, true);
+    if (standing.kind === "archived") return cancel(putAwayWords(shownTargetCap));
+    if (standing.kind === "cancelled") return cancel(`${shownTargetCap} was cancelled with nothing replacing it, so this follow-up closed by itself.`);
     if (standing.kind === "unresolved") {
       if (!held) {
         store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: owner, reason: `${PARENT_WAIT_PREFIX}${parent}`, until: null }, now);
@@ -337,8 +364,8 @@ function settleOne(store: Store, taskRef: number, now: Date): FollowUpParentChan
           PARENT_LANDED_ACTION,
           standing.parent,
           standing.parent === parent
-            ? `${parent} landed on main; ${followUp} can start`
-            : `${parent} was replaced by ${standing.parent}, which landed on main; ${followUp} can start`,
+            ? `${shownParentCap} landed on main; ${followUp} can start`
+            : `${shownParentCap} was replaced by ${shownTarget}, which landed on main; ${followUp} can start`,
         );
         store.bumpWake();
         return standing.parent === parent
@@ -347,7 +374,7 @@ function settleOne(store: Store, taskRef: number, now: Date): FollowUpParentChan
       }
       if (standing.parent !== parent) {
         repointSafely(store, followUp, parent, standing.parent, now);
-        note(PARENT_LANDED_ACTION, standing.parent, `${parent} was replaced by ${standing.parent}, which landed on main; ${followUp} can start`);
+        note(PARENT_LANDED_ACTION, standing.parent, `${shownParentCap} was replaced by ${shownTarget}, which landed on main; ${followUp} can start`);
         store.bumpWake();
         return { followUp, parent, change: "lifted", to: standing.parent };
       }
@@ -357,13 +384,13 @@ function settleOne(store: Store, taskRef: number, now: Date): FollowUpParentChan
     if (standing.parent === parent) {
       if (held) return null;
       store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: owner, reason: `${PARENT_WAIT_PREFIX}${parent}`, until: null }, now);
-      note(PARENT_WAIT_ACTION, parent, `Waits for ${parent} to land on main`);
+      note(PARENT_WAIT_ACTION, parent, `Waits for ${shownParent} to land on main`);
       store.bumpWake();
       return { followUp, parent, change: "waiting" };
     }
     store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: owner, reason: `${PARENT_WAIT_PREFIX}${standing.parent}`, until: null }, now);
     repointSafely(store, followUp, parent, standing.parent, now);
-    note(PARENT_MOVED_ACTION, standing.parent, `${parent} was replaced by ${standing.parent}; ${followUp} now waits for it`);
+    note(PARENT_MOVED_ACTION, standing.parent, `${shownParentCap} was replaced by ${shownTarget}; ${followUp} now waits for it`);
     store.bumpWake();
     return { followUp, parent, change: "moved", to: standing.parent };
   });
@@ -412,8 +439,11 @@ const NO_BUILD = { build: "its latest build", commit: "its latest commit" } as c
 function repointFollowUp(store: Store, followUpId: string, from: string, to: string, now: Date): boolean {
   return store.transact(() => {
     const scope = store.getScope(followUpId);
+    const followRef = store.lookupRef(followUpId);
     const toRef = store.lookupRef(to);
-    if (scope === null || toRef === null) return false;
+    if (scope === null || followRef === null || toRef === null) return false;
+    // Never copy a replacement's id, build/commit pointer, or title across project boundaries (or unplaced tasks).
+    if (followRef.repo === null || toRef.repo !== followRef.repo) return false;
     const run = store.handle.prepare("SELECT id, head_revision FROM run WHERE task_ref = ? AND role = 'builder' AND finished_at IS NOT NULL ORDER BY id DESC LIMIT 1").get(toRef.id);
     const head = run === undefined || run["head_revision"] === null ? null : String(run["head_revision"]);
     const pointer = (kind: "build" | "commit"): string =>
