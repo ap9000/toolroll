@@ -285,10 +285,8 @@ function probePortOnLoopback(port: number): Promise<boolean> {
 }
 
 async function probeRangeFree(portBase: number, count: number, isPortFree: (port: number) => Promise<boolean>): Promise<boolean> {
-  for (let offset = 0; offset < count; offset++) {
-    if (!(await isPortFree(portBase + offset))) return false;
-  }
-  return true;
+  const checks = Array.from({ length: count }, (_, offset) => isPortFree(portBase + offset));
+  return (await Promise.all(checks)).every(Boolean);
 }
 
 function preferredSlotFor(worktree: string): number {

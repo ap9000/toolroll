@@ -241,7 +241,7 @@ describe("warm worktree pool & .worktreeinclude", () => {
     expect(listWarmSlots(poolRoot, repo)).toHaveLength(2);
 
     // Simulate low disk that recovers as soon as the 2 warm slots are evicted: task checkout MUST stay untouched!
-    let free = 5 * GIB;
+    const free = 5 * GIB;
     const clean = await cleanCheckouts(store, pool, () => at(1), {
       manual: false,
       actor: "worker",
@@ -314,5 +314,23 @@ describe("warm worktree pool & .worktreeinclude", () => {
     const res = await refreshWarmPool(store, pool, repo, () => T0, { targetPerRepo: 1, freeBytes: async () => 50 * GIB });
     expect(existsSync(join(decoy, ".git"))).toBe(false);
     expect(res.kept).toBeGreaterThanOrEqual(0);
+  });
+
+  test("claimWarmSlot skips standby slots carrying untracked or non-regenerable ignored files", async () => {
+    await refreshWarmPool(store, pool, repo, () => T0, { targetPerRepo: 2, freeBytes: async () => 50 * GIB });
+    const slots = listWarmSlots(poolRoot, repo);
+    expect(slots).toHaveLength(2);
+    // Dirty slot 0 with a non-regenerable gitignored file and slot 1 with an untracked file.
+    writeFileSync(join(slots[0]!.path, ".env.local"), "SECRET=1\n");
+    writeFileSync(join(slots[1]!.path, "stray.txt"), "keep\n");
+
+    const leased = await pool.lease({ repo, branch: "toolroll/skip-dirty-warm", base: "main", runner: "builder-1", now: T0 });
+    expect(leased.ok).toBe(true);
+    if (!leased.ok) return;
+    // Neither dirty warm slot was claimed; lease fell back cleanly to a fresh cold checkout and preserved both dirty slots.
+    expect(leased.warmClaimed).toBeUndefined();
+    expect(existsSync(join(slots[0]!.path, ".env.local"))).toBe(true);
+    expect(existsSync(join(slots[1]!.path, "stray.txt"))).toBe(true);
+    await pool.release(leased.worktree.path, T0);
   });
 });

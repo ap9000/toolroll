@@ -29,6 +29,7 @@
  *   unmodified copies do not block cleanup while user/agent edits are preserved.
  */
 
+import { trustedWorktreeBinding } from "./agent-fence.js";
 import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
@@ -606,6 +607,50 @@ export async function refreshWarmPool(
 }
 
 /**
+ * Single-call cleanliness + HEAD inspection of a detached warm standby slot.
+ * Parses `git status --porcelain=v2 -z --branch --untracked-files=all --ignored=matching --ignore-submodules=all`
+ * to prove the slot is detached, has zero tracked/untracked changes, zero non-regenerable ignored files,
+ * and returns its exact HEAD commit oid. Fails closed (`null`) on any unexpected entry or error.
+ */
+async function inspectWarmSlotFast(
+  runCheckoutGit: (repo: string, cwd: string, gitArgs: readonly string[], prefix?: readonly string[]) => Promise<ExecResult>,
+  repo: string,
+  slotPath: string,
+): Promise<{ head: string } | null> {
+  const res = await runCheckoutGit(
+    repo,
+    slotPath,
+    ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=all"],
+    READ_ONLY,
+  );
+  if (res.code !== 0) return null;
+  let head: string | null = null;
+  let detached = false;
+  for (const entry of res.stdout.split("\0")) {
+    if (entry === "") continue;
+    if (entry.startsWith("# branch.oid ")) {
+      const candidate = entry.slice("# branch.oid ".length).trim();
+      if (!/^[0-9a-f]{40,64}$/.test(candidate)) return null;
+      head = candidate;
+      continue;
+    }
+    if (entry.startsWith("# branch.head ")) {
+      detached = entry.slice("# branch.head ".length).trim() === "(detached)";
+      continue;
+    }
+    if (entry.startsWith("# ")) continue;
+    if (entry.startsWith("! ")) {
+      const ignored = entry.slice(2);
+      if (!isRegenerableIgnoredPath(ignored)) return null;
+      continue;
+    }
+    // Any tracked change, conflict, rename, or untracked file means the slot is dirty.
+    return null;
+  }
+  return detached && head !== null ? { head } : null;
+}
+
+/**
  * Atomically claim a clean warm standby checkout for a new branch `(branch, oid)` during `WorktreePool.lease()`.
  * Never creates new warm slots (that belongs strictly to housekeeping). Falls back cleanly on any mismatch.
  */
@@ -640,17 +685,16 @@ export async function claimWarmSlot(args: {
     let branchCreated = false;
     try {
       try { if (worktreeProcessOccupancy(slot.path).held) continue; } catch { continue; }
-      if (await args.inspect(slot.path) !== "clean") continue;
-
-      const headOut = await args.runCheckoutGit(args.repo, slot.path, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], READ_ONLY);
-      if (headOut.code !== 0) continue;
-      const slotHead = headOut.stdout.trim();
+      const checked = await inspectWarmSlotFast(args.runCheckoutGit, args.repo, slot.path);
+      if (checked === null) continue;
+      const slotHead = checked.head;
       let fastForwarded = false;
       if (slotHead !== args.oid) {
-        // Only fast-forward / reset a clean detached slot that is still clean before and after.
+        // When moving a slot's HEAD, run full inspect first (proves HEAD has no orphaned commits) before reset --keep.
+        if (await args.inspect(slot.path) !== "clean") continue;
         const moved = await args.runCheckoutGit(args.repo, slot.path, ["reset", "--keep", args.oid]);
-        const headAfter = await args.runCheckoutGit(args.repo, slot.path, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], READ_ONLY);
-        if (moved.code !== 0 || headAfter.code !== 0 || headAfter.stdout.trim() !== args.oid || await args.inspect(slot.path) !== "clean") {
+        const after = moved.code === 0 ? await inspectWarmSlotFast(args.runCheckoutGit, args.repo, slot.path) : null;
+        if (after === null || after.head !== args.oid) {
           continue;
         }
         fastForwarded = true;
@@ -677,15 +721,17 @@ export async function claimWarmSlot(args: {
 
       // Attach moved detached worktree directly to the newly created branch (same commit, zero tree rewrite).
       const attachRes = await args.runCheckoutGit(args.repo, args.target, ["symbolic-ref", "HEAD", `refs/heads/${args.branch}`]);
-      const verifiedSym = await args.runCheckoutGit(args.repo, args.target, ["symbolic-ref", "-q", "HEAD"], READ_ONLY);
-      const verifiedHead = await args.runCheckoutGit(args.repo, args.target, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], READ_ONLY);
-      if (
-        attachRes.code !== 0 ||
-        verifiedSym.code !== 0 ||
-        verifiedSym.stdout.trim() !== `refs/heads/${args.branch}` ||
-        verifiedHead.code !== 0 ||
-        verifiedHead.stdout.trim() !== args.oid
-      ) {
+      let attached = false;
+      if (attachRes.code === 0) {
+        try {
+          const binding = trustedWorktreeBinding(args.repo, args.target, [args.poolRoot]);
+          const headBytes = readRegularBounded(join(binding.gitdir, "HEAD"), 1024);
+          attached = headBytes !== null && headBytes.toString("utf8").trim() === `ref: refs/heads/${args.branch}`;
+        } catch {
+          attached = false;
+        }
+      }
+      if (!attached) {
         // Move already happened; try to remove target and roll back branch so cold fallback stays clean.
         await args.teardown(args.repo, ["worktree", "remove", "--force", args.target]);
         await args.teardown(args.repo, ["update-ref", "-d", `refs/heads/${args.branch}`, args.oid]);
@@ -696,13 +742,18 @@ export async function claimWarmSlot(args: {
       try { rmSync(slot.metaPath, { force: true }); } catch { /* best-effort */ }
 
       // Re-verify pre-linked shared dependencies right at claim time (never trust stale sidecar metadata!).
+      // Fast path checks exact computed key once (single readyCopy/manifestDigest) before falling back to legacy scan.
       let prelinkedSetupDigest: string | null = null;
       if (args.depsRoot !== null) {
         const linked = linkedKey(args.target, args.depsRoot);
         const liveSetup = args.store.liveWorktreeSetup(args.repo);
         if (linked !== null) {
-          const sharing = liveSetup === null ? null : sharingFor({ repo: args.repo, worktree: args.target, setup: liveSetup, root: args.depsRoot });
-          if (liveSetup !== null && sharing !== null && sharing.key === linked && readyCopy(args.depsRoot, linked) !== null) {
+          const direct = liveSetup === null ? null : sharingFor({ repo: args.repo, worktree: args.target, setup: liveSetup });
+          const matched = liveSetup !== null && direct !== null && (
+            (direct.key === linked && readyCopy(args.depsRoot, linked) !== null) ||
+            (direct.key !== linked && sharingFor({ repo: args.repo, worktree: args.target, setup: liveSetup, root: args.depsRoot })?.key === linked)
+          );
+          if (matched && liveSetup !== null) {
             prelinkedSetupDigest = liveSetup.digest;
           } else {
             // Lockfile or setup changed since warming: detach stale link cleanly so builder runs fresh link/setup.
