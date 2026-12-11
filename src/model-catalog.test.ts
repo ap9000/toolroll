@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { configHelp } from "./cli-help.js";
-import { checkModels, modelOptions, parseAgyCatalog } from "./model-catalog.js";
+import { checkModels, modelOptions, parseAgyCatalog, reconcileStaleChatPricePin, recordCatalog } from "./model-catalog.js";
 import { PROVIDER_IDS } from "./provider.js";
 import { register } from "./runner.js";
 import { openStore } from "./store.js";
@@ -151,6 +151,40 @@ describe("ACP and Antigravity model catalog options", () => {
     for (const provider of ["antigravity", "pi", "opencode", "cursor", "grok"]) {
       expect(help).toContain(provider);
     }
+  });
+
+  test("reconcileStaleChatPricePin replaces superseded fallback pins once (live cache first, else corrected fallback) and leaves non-stale pins alone", () => {
+    // 1. Without cached live price: claude-opus-5 $15/$75 -> $5/$25 once with one policy ledger entry.
+    const s1 = openStore(":memory:");
+    try {
+      s1.setChatConfig({ provider: "anthropic-api", model: "claude-opus-5", dailyTurns: 50, weeklyCeilingMicrousd: 100_000_000, priceInMicrousd: 15, priceOutMicrousd: 75 }, "alex", T0);
+      expect(reconcileStaleChatPricePin(s1, T0)).toBe(true);
+      expect(s1.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-opus-5", priceInMicrousd: 5, priceOutMicrousd: 25, updatedBy: "system" });
+      expect(reconcileStaleChatPricePin(s1, T0)).toBe(false);
+      const entries = s1.actionLedger({ repos: null, instance: true, source: "policy" }).filter(e => e.action === "lead price pin corrected");
+      expect(entries).toHaveLength(1);
+    } finally { s1.close(); }
+
+    // 2. With cached live price: claude-sonnet-5 $3/$15 -> cached live $2/$8 once.
+    const s2 = openStore(":memory:");
+    try {
+      s2.setChatConfig({ provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 }, "alex", T0);
+      recordCatalog(s2, [{ source: "claude", id: "claude-sonnet-5", name: "Claude Sonnet 5", inputUsd: 1.5, outputUsd: 8, context: 200_000, tools: true, releasedAt: T0.toISOString() }], T0);
+      expect(s2.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-sonnet-5", priceInMicrousd: 2, priceOutMicrousd: 8 });
+      expect(reconcileStaleChatPricePin(s2, T0)).toBe(false);
+      expect(s2.actionLedger({ repos: null, instance: true, source: "policy" }).filter(e => e.action === "lead price pin corrected")).toHaveLength(1);
+    } finally { s2.close(); }
+
+    // 3. Non-stale custom/live pins and subscription rows are untouched.
+    const s3 = openStore(":memory:");
+    try {
+      s3.setChatConfig({ provider: "anthropic-api", model: "claude-opus-5", dailyTurns: 50, weeklyCeilingMicrousd: 100_000_000, priceInMicrousd: 4, priceOutMicrousd: 20 }, "alex", T0);
+      expect(reconcileStaleChatPricePin(s3, T0)).toBe(false);
+      expect(s3.getChatConfig()).toMatchObject({ priceInMicrousd: 4, priceOutMicrousd: 20, updatedBy: "alex" });
+      s3.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 0, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+      expect(reconcileStaleChatPricePin(s3, T0)).toBe(false);
+      expect(s3.actionLedger({ repos: null, instance: true, source: "policy" }).filter(e => e.action === "lead price pin corrected")).toHaveLength(0);
+    } finally { s3.close(); }
   });
 });
 

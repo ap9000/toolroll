@@ -584,6 +584,12 @@ describe("HTTP/Engine handoff & universal coordinator endpoints", () => {
     const viaEngine = await sendHttp(port, "/engine/lead/provider", "POST", { token: actToken, body: { provider: "anthropic", model: "claude-opus-5-5" } });
     expect(viaEngine.status).toBe(200);
     expect(store.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-opus-5-5", priceInMicrousd: 4, priceOutMicrousd: 20 });
+
+    // 4. Same-provider /settings/lead/on still reconciles a stale superseded pin to the cached live price.
+    store.setChatConfig({ provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 }, "operator", new Date(now));
+    const sameProvider = await sendHttp(port, "/settings/lead/on", "POST", { cookie, form: new URLSearchParams({ csrf, agent: "anthropic", return: "/chat" }) });
+    expect(sameProvider.status).toBe(303);
+    expect(store.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-sonnet-5", priceInMicrousd: 2, priceOutMicrousd: 8 });
   });
 
   test("hands off a Direct Chat thread in-place on the exact same clone/branch and injects Handoff Packet on next turn", async () => {

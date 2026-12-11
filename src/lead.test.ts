@@ -36,12 +36,12 @@ const CONFIG: ChatConfig = {
   model: "claude-sonnet-5",
   dailyTurns: 50,
   weeklyCeilingMicrousd: 25_000_000,
-  priceInMicrousd: 3,
-  priceOutMicrousd: 15,
+  priceInMicrousd: 2,
+  priceOutMicrousd: 10,
   updatedAt: T0.toISOString(),
   updatedBy: "alex",
 };
-const PRICE = { inMicrousd: 3, outMicrousd: 15 };
+const PRICE = { inMicrousd: 2, outMicrousd: 10 };
 const PER_STEP = 100 * PRICE.inMicrousd + 20 * PRICE.outMicrousd;
 
 type Block =
@@ -640,6 +640,33 @@ describe("the lead's turn", () => {
     ]);
     const sonnetOut = await turn("summarize", sonnetScript.fetcher, { config: sonnetFallback, session: session(25_000_000) });
     expect(sonnetOut).toMatchObject({ ok: true, settledMicrousd: 1_000 * 2 + 200 * 10 });
+  });
+
+  test("stale saved pins matching superseded fallbacks settle at live catalog price when cached, else corrected fallback, and reconcile chat_config once", async () => {
+    // 1. No cached live price: saved claude-opus-5 $15/$75 pin settles at corrected $5/$25 and updates chat_config once.
+    store.setChatConfig({ provider: "anthropic-api", model: "claude-opus-5", dailyTurns: 50, weeklyCeilingMicrousd: 200_000_000, priceInMicrousd: 15, priceOutMicrousd: 75 }, "alex", T0);
+    const staleOpus = store.getChatConfig()!;
+    const opusOut = await turn("summarize", scripted([answer([{ type: "text", text: "Done." }], { input_tokens: 1_000, output_tokens: 200 })]).fetcher, {
+      config: staleOpus,
+      session: session(200_000_000),
+    });
+    expect(opusOut).toMatchObject({ ok: true, settledMicrousd: 1_000 * 5 + 200 * 25 });
+    expect(store.getChatConfig()).toMatchObject({ model: "claude-opus-5", priceInMicrousd: 5, priceOutMicrousd: 25 });
+
+    // 2. Cached live price present: saved claude-sonnet-5 $3/$15 pin uses cached live price ($2/$8) instead of $3/$15 or $2/$10.
+    const stamp = T0.toISOString();
+    store.handle.prepare(
+      `INSERT INTO model_seen (source, id, name, input_usd, output_usd, context, tools, released_at, first_seen_at, last_seen_at)
+       VALUES ('claude', 'claude-sonnet-5', 'Claude Sonnet 5', 2, 8, 200000, 1, ?, ?, ?)`,
+    ).run(stamp, stamp, stamp);
+    store.setChatConfig({ provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 }, "alex", T0);
+    const staleSonnet = store.getChatConfig()!;
+    const sonnetOut = await turn("summarize", scripted([answer([{ type: "text", text: "Done." }], { input_tokens: 1_000, output_tokens: 200 })]).fetcher, {
+      config: staleSonnet,
+      session: session(25_000_000),
+    });
+    expect(sonnetOut).toMatchObject({ ok: true, settledMicrousd: 1_000 * 2 + 200 * 8 });
+    expect(store.getChatConfig()).toMatchObject({ model: "claude-sonnet-5", priceInMicrousd: 2, priceOutMicrousd: 8 });
   });
 
   test("secret scan inspects decoded multiline thinking text before JSON escaping and refuses dispatch without mutating signed blocks", async () => {
@@ -1486,7 +1513,7 @@ describe("the lead's turn", () => {
       expect(orBody.messages.at(-1)!.content).toEqual([
         expect.objectContaining({ type: "text", text: "hello", cache_control: { type: "ephemeral" } }),
         expect.objectContaining({ type: "text", text: expect.stringContaining("DATA:\n"), cache_control: { type: "ephemeral" } }),
-        { type: "text", text: expect.stringMatching(/^\[Step 1\/6 \(budget-reduced\) · 240s left · \d{2}:\d{2} [^\]]+\]$/) },
+        { type: "text", text: expect.stringMatching(/^\[Step 1\/8 · 240s left · \d{2}:\d{2} [^\]]+\]$/) },
       ]);
     });
     test("cache usage is read and settled per category; the reservation (at the cache-write rate) covers the worst settlement", async () => {

@@ -150,7 +150,7 @@ import { checkLeadIdentity } from "../lead-identity.js";
 import { mailboxAccess,readThroughImap } from "../mailbox.js";
 import { startConnect } from "../mcp-connect.js";
 import { decideProposal,defaultTidyAnalyzer,listProposals } from "../memory-pass.js";
-import { checkModels,isNewModel,livePin,modelOptions,modelWords,RUNTIME_TOOLS,runtimeStates,seenModels,setWatch,updateRuntime,watchState,type RuntimeTool } from "../model-catalog.js";
+import { checkModels,isNewModel,livePin,modelOptions,modelWords,reconcileStaleChatPricePin,RUNTIME_TOOLS,runtimeStates,seenModels,setWatch,updateRuntime,watchState,type RuntimeTool } from "../model-catalog.js";
 import { acceptSuggestion, dismissSuggestion, grantWords, keepRule, modelName, ruleWords, rulesOf, setSuggestModels, startTrial, stopTrial, suggestionsFor, suggestionWords, suggestModelsOn, trialOffersFor, trialOfferWords, trialsOf, trialWords, turnOffRule } from "../route-rules.js";
 import type { RuleDoor } from "../route-store.js";
 import { AGENT_PRESETS,ALL_SLOTS,applyModelChoices,browserWords,checkScope,DEFAULT_PRESET,defaultAgentOf,fillDefaultRouting,GEMINI_NEON,isPresetName,newerModels,PRESETS,presetChange,presetInUse,previewModelChange,recentRuns,rowAt,slotKey,SLOTS,slotWords,stateDigest,switchChange,verifyModelAuthority,type ModelAuthority,type ModelChange } from "../model-choices.js";
@@ -2794,6 +2794,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
           store.setChatConfig({ provider, model: defaultModel, dailyTurns: carriedChatDailyTurns(provider, fromLeadChat ? current : null), weeklyCeilingMicrousd: ceiling, priceInMicrousd: price.inMicrousd, priceOutMicrousd: price.outMicrousd }, who.name, now);
           switched = leadSwitchWords(provider, defaultModel, ceiling, price);
         }
+      } else if (!isSubscriptionChatProvider(provider)) {
+        reconcileStaleChatPricePin(store, now);
       }
       const agent = defaultAgentOf(provider);
       if (!fromLeadChat && who.via === "cookie" && who.authority === "local-owner" && agent !== null) fillDefaultRouting(store, agent, who.name, { kind: "local-owner" }, now);

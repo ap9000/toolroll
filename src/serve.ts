@@ -159,7 +159,7 @@ import { installMethod } from "./install-method.js";
 import { createIntegrationMonitor } from "./integrations.js";
 import { logEvent } from "./log.js";
 import { LEAD_MESSAGE_MAX_CHARS, leadFailureText } from "./lead.js";
-import { type CatalogSeams } from "./model-catalog.js";
+import { livePin, reconcileStaleChatPricePin, type CatalogSeams } from "./model-catalog.js";
 import { modeTermsFromJson } from "./modes.js";
 import { envValue } from "./names.js";
 import { discoverOidc,type OidcClaims,type OidcProvider,type OidcVisit } from "./oidc.js";
@@ -1515,6 +1515,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // One-time upgrade: lift the old 50-turn automatic default on a subscription lead to no limit (0). A kept demo
   // database upgrades too, so its lead row and action ledger match a real installation.
   liftOldSubscriptionTurnDefault(store, clock());
+  // Reconcile any saved direct-API price pin matching a known-superseded wrong fallback (idempotent, writes once).
+  reconcileStaleChatPricePin(store, clock());
   // Look once at start, so the lead is on by the time the browser opens.
   if (options.leadByDefault === true && !store.isDemo() && store.getChatConfig() === null) void checkLocalAgents();
   /** What the lead runs on, in words for one line ("your Claude Code sign-in"); null for a direct API or no lead. */
@@ -1714,7 +1716,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         credentialKey: subscriptionCredentialKey(config.provider),
       };
     }
-    const price = priceForConfig(config);
+    const price = priceForConfig(config, livePin(store, config.provider, config.model));
     if (price === null) return { ok: false, code: "unpriced", why: `no pinned price for ${config.model} — re-save the configuration to pin one` };
     const key = chatKeyFor(config.provider);
     if (key === null) return { ok: false, code: "no-key", why: `no ${config.provider} key — paste one below (stored 0600 beside the database, never in it), or export ${CHAT_KEY_ENV[config.provider]} in the serve environment` };

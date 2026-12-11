@@ -14,6 +14,7 @@ import {
   type LeadHistoryMessage,
   ANTHROPIC_MID_CONVERSATION_TOOL_CHANGES_BETA,
   priceOf,
+  priceForConfig,
   worstCaseForPrice,
   settleForPrice,
   credentialKeyOf,
@@ -351,6 +352,15 @@ describe("money — pinned prices, integer micro-dollars, fail closed", () => {
     }
     expect(settleForPrice(price, 100, 10)).toBe(200 + 100);
     expect(settleForPrice(priceOf("claude-opus-5")!, 100, 10)).toBe(500 + 250);
+  });
+
+  test("priceForConfig replaces known-superseded fallback pins with cached live price or corrected fallback and keeps non-stale pins", () => {
+    expect(priceForConfig({ model: "claude-opus-5", priceInMicrousd: 15, priceOutMicrousd: 75 })).toEqual({ inMicrousd: 5, outMicrousd: 25 });
+    expect(priceForConfig({ model: "claude-sonnet-5", priceInMicrousd: 3, priceOutMicrousd: 15 })).toEqual({ inMicrousd: 2, outMicrousd: 10 });
+    expect(priceForConfig({ model: "anthropic/claude-sonnet-5", priceInMicrousd: 3, priceOutMicrousd: 15 })).toEqual({ inMicrousd: 2, outMicrousd: 10 });
+    // Non-stale pins (e.g. from a live catalog) stay intact.
+    expect(priceForConfig({ model: "claude-opus-5", priceInMicrousd: 4, priceOutMicrousd: 20 })).toEqual({ inMicrousd: 4, outMicrousd: 20 });
+    expect(priceForConfig({ model: "claude-opus-5-5", priceInMicrousd: 4, priceOutMicrousd: 20 })).toEqual({ inMicrousd: 4, outMicrousd: 20 });
   });
 
   test("the credential identity is full-width and domain-separated", () => {

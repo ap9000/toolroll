@@ -59,6 +59,7 @@ import {
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { redactSecretAssignments } from "./builder.js";
 import { LEAD_CONTRACT } from "./lead-contract.js";
+import { livePin, reconcileStaleChatPricePin } from "./model-catalog.js";
 import { renderStandingDirectionsPrompt } from "./standing-directions.js";
 import { repoPathOf, LEAD_CORE_TOOLS, LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOL_SCHEMAS, executeLeadTool, isLeadTool, leadViewContextFor, projectLabelForLead, redactForLead, sharedBrowserInputOf, startInputOf, toolResultBytes, type LeadToolContext, type LeadToolResult } from "./lead-tools.js";
 import { prepareChatStart, type FastPreview } from "./fast-start.js";
@@ -553,7 +554,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const directProvider = isDirectChatProvider(config.provider) ? config.provider : null;
   const subscriptionProvider = directProvider === null ? config.provider as SubscriptionChatProviderId : null;
   const direct = directProvider !== null;
-  const price = direct ? priceForConfig(config) : null;
+  const price = direct ? priceForConfig(config, livePin(store, directProvider, config.model)) : null;
   if (direct && price === null) return refuse("unpriced");
   if (direct && input.key === null) return refuse("unpriced");
   // API accounting binds to the secret credential. A subscription has no
@@ -821,6 +822,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       now,
     );
     if (!opened.ok) return opened;
+    if (direct) reconcileStaleChatPricePin(store, now);
     const turnId = opened.id;
     const started = store.startLeadTurn(turnId, now);
     if (!started.ok) throw new Error("new lead turn could not start");

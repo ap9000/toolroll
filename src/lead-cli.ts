@@ -18,6 +18,7 @@ import { dirname, join } from "node:path";
 import { adoptLeadOpenRouterKey, readOpenRouterKey } from "./openrouter-key.js";
 import { LEAD_ASK_OTHER, type ChatConfig, type DirectChatProviderId, type LeadProposal, type Store, type SubscriptionChatProviderId } from "./store.js";
 import { CHAT_KEY_ENV, credentialKeyOf, isDirectChatProvider, priceForConfig, subscriptionCredentialKey } from "./converse.js";
+import { livePin, reconcileStaleChatPricePin } from "./model-catalog.js";
 import { reproveApprover, verifyApproverByPassword, type VerifiedApprover } from "./principal.js";
 import { runLeadTurn, type LeadTurnOutcome } from "./lead.js";
 import { voiceReply, type ShapeOptions } from "./reply-shape.js";
@@ -194,12 +195,13 @@ export async function runLeadCli(input: LeadCliInput): Promise<LeadCliResult> {
   };
 
   if (store.isDemo()) return refuse("demo", "this is a demo database — chat cannot contact an external model");
+  reconcileStaleChatPricePin(store, clock());
   const config = store.getChatConfig();
   if (config === null) return refuse("unconfigured", "chat is not configured — choose a membership or direct API provider with toolroll config set chat");
   const directProvider = isDirectChatProvider(config.provider) ? config.provider : null;
   const subscriptionProvider = directProvider === null ? config.provider as SubscriptionChatProviderId : null;
   const direct = directProvider !== null;
-  if (direct && priceForConfig(config) === null) return refuse("unpriced", `no pinned price for ${config.model} — re-save the chat configuration`);
+  if (direct && priceForConfig(config, livePin(store, directProvider, config.model)) === null) return refuse("unpriced", `no pinned price for ${config.model} — re-save the chat configuration`);
   // The lead's old OpenRouter key file is folded into the shared key first (never overwriting a different one).
   if (directProvider === "openrouter-api") adoptLeadOpenRouterKey(store, { configDir: dirname(input.databaseFile), env });
   const key = direct ? keyFor(config as ChatConfig & { provider: DirectChatProviderId }, input.databaseFile, env) : null;

@@ -77,6 +77,26 @@ export function priceOf(model: string): { inMicrousd: number; outMicrousd: numbe
   return PRICES[model] ?? null;
 }
 
+/** Historical fallback prices that were wrong and have been superseded.
+ * Any saved `chat_config` pin matching one of these exact model+rate pairs
+ * is replaced by the live catalog price when cached, else the current fallback
+ * (or null if the fallback was removed). */
+const SUPERSEDED_FALLBACK_PRICES: Readonly<Record<string, ModelPrice>> = {
+  "claude-sonnet-5": { inMicrousd: 3, outMicrousd: 15 },
+  "claude-opus-5": { inMicrousd: 15, outMicrousd: 75 },
+  "anthropic/claude-sonnet-5": { inMicrousd: 3, outMicrousd: 15 },
+};
+
+export function isSupersededFallbackPrice(
+  model: string,
+  priceInMicrousd: number | null,
+  priceOutMicrousd: number | null,
+): boolean {
+  if (priceInMicrousd === null || priceOutMicrousd === null) return false;
+  const superseded = SUPERSEDED_FALLBACK_PRICES[model];
+  return superseded !== undefined && superseded.inMicrousd === priceInMicrousd && superseded.outMicrousd === priceOutMicrousd;
+}
+
 /** For the config error message: what CAN be configured today. */
 export const PRICED_MODELS: readonly string[] = Object.keys(PRICES);
 
@@ -145,17 +165,24 @@ export async function fetchOpenRouterCatalog(
   return { ok: true, models };
 }
 
-/** The price a configured chat actually runs on: the pin when present,
- * the compiled table for pre-v13b rows, nothing otherwise. */
-export function priceForConfig(config: {
-  model: string;
-  priceInMicrousd: number | null;
-  priceOutMicrousd: number | null;
-}): ModelPrice | null {
+/** The price a configured chat actually runs on: the pin when present (unless it
+ * matches a known-superseded wrong fallback, in which case the cached live price or
+ * corrected compiled fallback replaces it), otherwise the live price or compiled table. */
+export function priceForConfig(
+  config: {
+    model: string;
+    priceInMicrousd: number | null;
+    priceOutMicrousd: number | null;
+  },
+  livePrice?: ModelPrice | null,
+): ModelPrice | null {
   if (config.priceInMicrousd !== null && config.priceOutMicrousd !== null) {
+    if (isSupersededFallbackPrice(config.model, config.priceInMicrousd, config.priceOutMicrousd)) {
+      return livePrice ?? priceOf(config.model);
+    }
     return { inMicrousd: config.priceInMicrousd, outMicrousd: config.priceOutMicrousd };
   }
-  return priceOf(config.model);
+  return livePrice ?? priceOf(config.model);
 }
 
 export function worstCaseForPrice(price: ModelPrice, promptBytes: number, maxOutputTokens = MAX_OUTPUT_TOKENS): number {
