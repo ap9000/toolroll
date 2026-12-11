@@ -41,6 +41,9 @@ beforeAll(async () => {
   await git(["init", "-q", "-b", "main"]);
   await git(["config", "user.email", "test@example.com"]);
   await git(["config", "user.name", "Test"]);
+  // Disable background maintenance/gc so Git 2.56+ never creates/unlinks .git/objects/maintenance.lock during copyTree.
+  await git(["config", "maintenance.auto", "false"]);
+  await git(["config", "gc.auto", "0"]);
   writeFileSync(join(repo, "README.md"), "hello\n");
   await git(["add", "."]);
   await git(["commit", "-qm", "first"]);

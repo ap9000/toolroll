@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import ToolrollRoadmapUI
 
 public struct InspectorView: View {
     @Bindable var store: WorkbenchStore
@@ -10,29 +11,41 @@ public struct InspectorView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                tabBar(showsNames: true)
-                tabBar(showsNames: false)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
-            .background(ToolrollPalette.ground)
+        Group {
+            if store.workspaceMode == .roadmap {
+                RoadmapInspectorView(
+                    controller: store.roadmapController,
+                    onOpenTask: { taskId in
+                        store.workspaceMode = .workbench
+                        Task { await store.selectTask(taskId) }
+                    }
+                )
+            } else {
+                VStack(spacing: 0) {
+                    ViewThatFits(in: .horizontal) {
+                        tabBar(showsNames: true)
+                        tabBar(showsNames: false)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 7)
+                    .background(ToolrollPalette.ground)
 
-            HairlineDivider()
+                    HairlineDivider()
 
-            switch store.inspectorTab {
-            case .artifact:
-                ArtifactPaneView(store: store)
-            case .terminal:
-                LiveTerminalPaneView(store: store, session: store.terminalSession)
-            case .diff:
-                DiffInspectorView(store: store)
-            case .lead:
-                LeadThreadView(store: store)
+                    switch store.inspectorTab {
+                    case .artifact:
+                        ArtifactPaneView(store: store)
+                    case .terminal:
+                        LiveTerminalPaneView(store: store, session: store.terminalSession)
+                    case .diff:
+                        DiffInspectorView(store: store)
+                    case .lead:
+                        LeadThreadView(store: store)
+                    }
+                }
+                .background(ToolrollPalette.paper)
             }
         }
-        .background(ToolrollPalette.paper)
     }
 
     private func tabBar(showsNames: Bool) -> some View {

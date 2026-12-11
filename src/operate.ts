@@ -7497,6 +7497,8 @@ async function runWatchLoop(args: {
   let ticks = 0;
   let built = 0;
   let brokeCount = 0;
+  // Rate-limit identical broken/refused dispatch log lines: one line per distinct cause per 5 min with a count.
+  const brokenLog = new BrokenLogLimiter();
   let episodeEnded = false;
   let leaseReleased = false;
   let acpCheckCleared = true;
@@ -8037,7 +8039,9 @@ async function runWatchLoop(args: {
     },
     onBroke: lines => {
       brokeCount++;
-      progress(`watch: build — ${brokenWords(lines)}`);
+      const broken = brokenCause(lines);
+      const line = brokenLog.record("watch: build — ", broken.text, Date.now(), broken.key);
+      if (line !== null) progress(line);
     },
     ...(dispatchWorker !== null ? {} : {
       inProcessDispatch: async (taskRef, dispatchFlags) => {
@@ -8167,7 +8171,9 @@ async function runWatchLoop(args: {
             // and the line says WHAT broke, from the pass's own envelope.
             brokeCount++;
             tickBroke = true;
-            progress(`watch: pass ${ticks} — ${brokenWords(quiet)}`);
+            const broken = brokenCause(quiet);
+            const line = brokenLog.record(`watch: pass ${ticks} — `, broken.text, Date.now(), broken.key);
+            if (line !== null) progress(line);
           }
         }
       }
@@ -8431,6 +8437,7 @@ async function runWatchLoop(args: {
       }
     }
     cleanupStage = null;
+    for (const line of brokenLog.flush()) progress(line);
   }
   if (failed) throw failure;
 
@@ -8455,17 +8462,154 @@ async function runWatchLoop(args: {
   return { ok: true, ticks, built, broke: brokeCount, incarnation };
 }
 
-/** The failed and skipped entries of a quiet tick, as one line. */
-function brokenWords(lines: readonly string[]): string {
-  try {
-    const envelope = JSON.parse(lines[lines.length - 1] ?? "") as { dispatched?: { id: string; outcome: string; reason?: string; detail?: string }[] };
-    const failed = (envelope.dispatched ?? []).filter(one => one.outcome === "failed");
-    if (failed.length === 0) return "a pass broke something — the run records have it";
-    const named = failed.slice(0, 3).map(one => `${one.id} failed (${one.reason ?? "?"}${one.detail === undefined ? "" : `: ${one.detail}`})`);
-    return `${named.join("; ")}${failed.length > 3 ? `; and ${failed.length - 3} more` : ""}`;
-  } catch {
-    return "a pass broke something — the run records have it";
+/** Rate-limit window for identical watch failure log lines (5 minutes). */
+export const BROKEN_LOG_WINDOW_MS = 5 * 60_000;
+
+/**
+ * Rate-limits identical watch failure log lines: emits the first occurrence of each distinct cause immediately,
+ * suppresses identical repeats within `windowMs`, and reports the suppressed count on the next emission after
+ * the window or on `flush()`.
+ */
+export class BrokenLogLimiter {
+  private readonly seen = new Map<string, { lastEmitAt: number; suppressed: number; lastPrefix: string; lastCause: string }>();
+  constructor(private readonly windowMs = BROKEN_LOG_WINDOW_MS) {}
+
+  record(prefix: string, cause: string, nowMs: number = Date.now(), key: string = cause): string | null {
+    const existing = this.seen.get(key);
+    if (existing === undefined) {
+      if (this.seen.size >= 256) {
+        for (const [entryKey, entry] of this.seen) {
+          if (nowMs - entry.lastEmitAt >= this.windowMs) this.seen.delete(entryKey);
+        }
+        if (this.seen.size >= 256) {
+          const oldest = this.seen.keys().next().value;
+          if (oldest !== undefined) this.seen.delete(oldest);
+        }
+      }
+      this.seen.set(key, { lastEmitAt: nowMs, suppressed: 0, lastPrefix: prefix, lastCause: cause });
+      return `${prefix}${cause}`;
+    }
+    if (nowMs - existing.lastEmitAt < this.windowMs) {
+      existing.suppressed++;
+      existing.lastPrefix = prefix;
+      existing.lastCause = cause;
+      return null;
+    }
+    const count = existing.suppressed + 1;
+    existing.lastEmitAt = nowMs;
+    existing.suppressed = 0;
+    existing.lastPrefix = prefix;
+    existing.lastCause = cause;
+    const mins = Math.round(this.windowMs / 60_000);
+    return count > 1 ? `${prefix}${cause} (${count}× in last ${mins} min)` : `${prefix}${cause}`;
   }
+
+  flush(): string[] {
+    const out: string[] = [];
+    const mins = Math.round(this.windowMs / 60_000);
+    for (const entry of this.seen.values()) {
+      if (entry.suppressed > 0) {
+        out.push(`${entry.lastPrefix}${entry.lastCause} (+${entry.suppressed} more in last ${mins} min)`);
+        entry.suppressed = 0;
+      }
+    }
+    return out;
+  }
+}
+
+type BrokenDispatchedEntry = { id?: string; outcome?: string; reason?: string; detail?: string };
+
+function formatBrokenEntries(entries: readonly BrokenDispatchedEntry[]): string {
+  const named = entries.slice(0, 3).map(one => {
+    const detail = typeof one.detail === "string" && one.detail.trim() !== "" ? `: ${one.detail.trim().replace(/\s+/g, " ").slice(0, 160)}` : "";
+    return `${one.id ?? "?"} ${one.outcome ?? "failed"} (${one.reason ?? "?"}${detail})`;
+  });
+  return `${named.join("; ")}${entries.length > 3 ? `; and ${entries.length - 3} more` : ""}`;
+}
+
+function hashBrokenKey(payload: unknown): string {
+  return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+}
+
+function canonicalBrokenEntries(entries: readonly BrokenDispatchedEntry[]): { id: string | null; outcome: string | null; reason: string | null; detail: string | null }[] {
+  return entries.map(one => ({
+    id: typeof one.id === "string" ? one.id : null,
+    outcome: typeof one.outcome === "string" ? one.outcome : null,
+    reason: typeof one.reason === "string" ? one.reason : null,
+    detail: typeof one.detail === "string" ? one.detail.trim().replace(/\s+/g, " ") : null,
+  }));
+}
+
+/**
+ * The failed, refused, or skipped entries (or top-level error/snippet) of a quiet tick:
+ * `text` is the shortened human-readable log line; `key` is a SHA-256 hash of the complete
+ * un-truncated failure data so distinct causes past the 3-entry or 160-char display cap are never suppressed.
+ */
+export function brokenCause(lines: readonly string[]): { text: string; key: string } {
+  type TickEnvelope = { dispatched?: BrokenDispatchedEntry[]; reason?: string; message?: string; error?: string };
+  let envelope: TickEnvelope | null = null;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const raw = lines[i]?.trim();
+    if (!raw || !raw.startsWith("{")) continue;
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+        envelope = parsed as TickEnvelope;
+        break;
+      }
+    } catch { /* ignore non-JSON line */ }
+  }
+  if (envelope !== null) {
+    const dispatched = Array.isArray(envelope.dispatched) ? envelope.dispatched : [];
+    const failedOrRefused = dispatched.filter(one => one.outcome === "failed" || one.outcome === "refused");
+    if (failedOrRefused.length > 0) {
+      return {
+        text: formatBrokenEntries(failedOrRefused),
+        key: hashBrokenKey({ kind: "failed-or-refused", entries: canonicalBrokenEntries(failedOrRefused) }),
+      };
+    }
+    const skipped = dispatched.filter(one => one.outcome === "skipped" && typeof one.reason === "string" && one.reason !== "");
+    if (skipped.length > 0) {
+      return {
+        text: formatBrokenEntries(skipped),
+        key: hashBrokenKey({ kind: "skipped", entries: canonicalBrokenEntries(skipped) }),
+      };
+    }
+    const reason = typeof envelope.reason === "string" && envelope.reason.trim() !== "" ? envelope.reason.trim() : null;
+    const rawMessage = typeof envelope.message === "string" && envelope.message.trim() !== ""
+      ? envelope.message.trim().replace(/\s+/g, " ")
+      : null;
+    const rawError = typeof envelope.error === "string" && envelope.error.trim() !== ""
+      ? envelope.error.trim().replace(/\s+/g, " ")
+      : null;
+    const shortMessage = rawMessage !== null ? rawMessage.slice(0, 160) : rawError !== null ? rawError.slice(0, 160) : null;
+    if (reason !== null && shortMessage !== null) {
+      return { text: `${reason}: ${shortMessage}`, key: hashBrokenKey({ kind: "envelope", reason, message: rawMessage, error: rawError }) };
+    }
+    if (reason !== null) {
+      return { text: reason, key: hashBrokenKey({ kind: "envelope", reason, message: rawMessage, error: rawError }) };
+    }
+    if (shortMessage !== null) {
+      return { text: shortMessage, key: hashBrokenKey({ kind: "envelope", reason, message: rawMessage, error: rawError }) };
+    }
+    return { text: "a pass broke something — the run records have it", key: hashBrokenKey({ kind: "envelope-fallback", envelope }) };
+  }
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const raw = lines[i]?.trim();
+    if (raw) {
+      const normalized = raw.replace(/\s+/g, " ");
+      return {
+        text: `unparseable pass output: ${normalized.slice(0, 200)}`,
+        key: hashBrokenKey({ kind: "unparseable", raw: normalized }),
+      };
+    }
+  }
+  return { text: "empty pass output — no envelope written", key: hashBrokenKey({ kind: "empty" }) };
+}
+
+/** The failed, refused, or skipped entries (or top-level error/snippet) of a quiet tick, as one line. */
+export function brokenWords(lines: readonly string[]): string {
+  return brokenCause(lines).text;
 }
 
 async function watchCommand(

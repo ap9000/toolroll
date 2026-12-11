@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "d74f6fbe20d02af3f1c2b474a37e886ba2a84f7e60f9625744cccf4f8d07ce91"
+    public static let engineContractDigest = "f8056080f8d2ffd625902a175a9a1b638f4fd895e1d088e28abba44b7cef4e51"
     public static let engineAPIVersion = 1
 }
 
@@ -3044,6 +3044,32 @@ public struct RoadmapColumnView: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public struct RoadmapGroupView: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let name: String
+    public let role: String?
+    public let wipLimit: Int?
+    public let isColumn: Bool
+    public let totalCount: Int
+    public let shownCount: Int
+    public let hasMore: Bool
+    public let nextCursor: String?
+    public let items: [RoadmapCard]
+
+    public init(id: String, name: String, role: String? = nil, wipLimit: Int? = nil, isColumn: Bool, totalCount: Int, shownCount: Int, hasMore: Bool, nextCursor: String? = nil, items: [RoadmapCard] = []) {
+        self.id = id
+        self.name = name
+        self.role = role
+        self.wipLimit = wipLimit
+        self.isColumn = isColumn
+        self.totalCount = totalCount
+        self.shownCount = shownCount
+        self.hasMore = hasMore
+        self.nextCursor = nextCursor
+        self.items = items
+    }
+}
+
 public struct RoadmapProjectOption: Codable, Equatable, Sendable {
     public let path: String
     public let name: String
@@ -3058,16 +3084,18 @@ public struct RoadmapBoardResponse: Codable, Equatable, Sendable {
     public let version: Int
     public let board: RoadmapBoardSummary
     public let columns: [RoadmapColumnView]
+    public let groups: [RoadmapGroupView]?
     public let projects: [RoadmapProjectOption]
     public let latestSeq: Int
     public let canEdit: Bool
     public let totalCount: Int
     public let shownCount: Int
 
-    public init(version: Int = 1, board: RoadmapBoardSummary, columns: [RoadmapColumnView] = [], projects: [RoadmapProjectOption] = [], latestSeq: Int, canEdit: Bool, totalCount: Int, shownCount: Int) {
+    public init(version: Int = 1, board: RoadmapBoardSummary, columns: [RoadmapColumnView] = [], groups: [RoadmapGroupView]? = nil, projects: [RoadmapProjectOption] = [], latestSeq: Int, canEdit: Bool, totalCount: Int, shownCount: Int) {
         self.version = version
         self.board = board
         self.columns = columns
+        self.groups = groups
         self.projects = projects
         self.latestSeq = latestSeq
         self.canEdit = canEdit
@@ -3084,8 +3112,9 @@ public struct RoadmapColumnPageResponse: Codable, Equatable, Sendable {
     public let totalCount: Int
     public let hasMore: Bool
     public let nextCursor: String?
+    public let reset: Bool?
 
-    public init(version: Int = 1, boardId: String, columnId: String, items: [RoadmapCard] = [], totalCount: Int, hasMore: Bool, nextCursor: String? = nil) {
+    public init(version: Int = 1, boardId: String, columnId: String, items: [RoadmapCard] = [], totalCount: Int, hasMore: Bool, nextCursor: String? = nil, reset: Bool? = nil) {
         self.version = version
         self.boardId = boardId
         self.columnId = columnId
@@ -3093,6 +3122,7 @@ public struct RoadmapColumnPageResponse: Codable, Equatable, Sendable {
         self.totalCount = totalCount
         self.hasMore = hasMore
         self.nextCursor = nextCursor
+        self.reset = reset
     }
 }
 

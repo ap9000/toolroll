@@ -6,6 +6,7 @@ import { crc32, deflateRawSync } from "node:zlib";
 import { afterEach, describe, expect, test } from "vitest";
 import { engineReportMismatches, expectedContract } from "../scripts/engine-build.mjs";
 import {
+  binaryInputsChanged,
   binaryJobProblem,
   classifyMainRun,
   inputFingerprint,
@@ -504,5 +505,27 @@ describe("package-reuse end-to-end tryReuseKind & materializeAndVerify", () => {
     });
     expect(res.ok).toBe(false);
     expect(called.some(p => p.includes("/compare/") || p.includes("/timeline") || p.includes("/git/commits/"))).toBe(false);
+  });
+
+  test("binaryInputsChanged detects any tui or engine build input and ignores unrelated TS/version bumps; classifyMainRun accepts tui-bundle push on main", () => {
+    expect(binaryInputsChanged(["package.json", "package-lock.json", "src/operate.ts", "CHANGELOG.md"])).toBe(false);
+    expect(binaryInputsChanged(["tui/crates/toolroll-api/src/models.rs"])).toBe(true);
+    expect(binaryInputsChanged(["tui/crates/toolroll-engine/src/schema-contract.json"])).toBe(true);
+    expect(binaryInputsChanged(["src/lfs-allowlist.json"])).toBe(true);
+    expect(binaryInputsChanged([".github/workflows/package-build.yml"])).toBe(true);
+    expect(binaryInputsChanged(["scripts/engine-build.mjs"])).toBe(true);
+
+    const pushOnMain = {
+      id: 888, run_attempt: 1, status: "completed", conclusion: "success",
+      path: ".github/workflows/tui-bundle.yml", event: "push",
+      head_sha: SHA_A, head_branch: "main",
+      repository: { full_name: REPO }, head_repository: { full_name: REPO },
+    };
+    expect(classifyMainRun(pushOnMain, { repo: REPO, ancestors: new Set([SHA_A]), platform: "darwin-x64" })).toEqual({
+      ok: true,
+      workflow: ".github/workflows/tui-bundle.yml",
+      jobName: "workbench bundle / binary · darwin-x64",
+    });
+    expect(classifyMainRun({ ...pushOnMain, head_branch: "feature" }, { repo: REPO, ancestors: new Set([SHA_A]), platform: "darwin-x64" }).ok).toBe(false);
   });
 });

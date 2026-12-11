@@ -2628,6 +2628,9 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       if (mainTemplate === null) {
         const made = realpathSync(mkdtempSync(join(tmpdir(), "so-telegram-main-")));
         await exec("git", ["init", "-q", "-b", "main"], { cwd: made });
+        // No background maintenance: the template is copied file by file, and a repack mid-copy loses objects.
+        await exec("git", ["config", "maintenance.auto", "false"], { cwd: made });
+        await exec("git", ["config", "gc.auto", "0"], { cwd: made });
         await exec("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "first"], { cwd: made });
         mainTemplate = made;
       }

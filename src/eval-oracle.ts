@@ -69,7 +69,9 @@ export type GradeRunner = (input: { cwd: string; stdin: string; timeoutMs: numbe
 const fencedGradeRunner: GradeRunner = async ({ cwd, stdin, timeoutMs, deny }) => {
   if (!macosFenceAvailable() && !linuxFenceAvailable()) throw new Error("this machine can't fence the graded program");
   // The storage check, awaited off this thread (protected-storage.ts); a refusal keeps its words.
-  const storage = await prepareProtectedStorage();
+  const storage = await prepareProtectedStorage(undefined, undefined, undefined, undefined, undefined, {
+    sandboxEnforced: true,
+  });
   const egress = await startEgressProxy({ hosts: [] });
   try {
     const network: NetworkFence = { mode: "allowlist", proxyPort: egress.port, brokerPorts: [], loopback: "proxy-only", socketRoots: [cwd], token: egress.secret };

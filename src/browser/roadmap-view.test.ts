@@ -146,17 +146,19 @@ afterEach(() => {
     root = null;
   }
   document.body.innerHTML = "";
+  window.history.replaceState(null, "", "/roadmap");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
-async function mountBoard(board = sampleBoard(), layout: "board" | "list" = "board") {
+async function mountBoard(board = sampleBoard(), layout: "board" | "list" = "board", viewer = "alex") {
   const view: BrowserRoadmapView = {
     kind: "roadmap",
     layout,
     board,
     room: "roadmap:global",
     selectedItem: null,
+    viewer,
     query: { repo: null, q: "", archived: false },
   };
   const host = document.createElement("div");
@@ -167,8 +169,8 @@ async function mountBoard(board = sampleBoard(), layout: "board" | "list" = "boa
   });
 }
 
-async function mountItem(detail = sampleDetail()) {
-  const view: BrowserRoadmapItemView = { kind: "roadmap-item", detail, room: "roadmap:global" };
+async function mountItem(detail = sampleDetail(), viewer = "alex") {
+  const view: BrowserRoadmapItemView = { kind: "roadmap-item", detail, room: "roadmap:global", viewer };
   const host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -827,4 +829,231 @@ test("ensureRoadmapStyles does not block hydration when a server-linked styleshe
     if (prevHref === undefined) delete g.__SO_ROADMAP_CSS__;
     else g.__SO_ROADMAP_CSS__ = prevHref;
   }
+});
+
+test("server-grouped board switches grouping via API and Load more paginates via /engine/roadmap/column/_group", async () => {
+  const urls: string[] = [];
+  const prioBoard = sampleBoard({
+    columns: sampleBoard().columns.map(c => ({ ...c, items: [], shownCount: 0, hasMore: false, nextCursor: null })),
+    groups: [
+      {
+        id: "3",
+        name: "High",
+        role: null,
+        wipLimit: null,
+        isColumn: false,
+        totalCount: 3,
+        shownCount: 1,
+        hasMore: true,
+        nextCursor: "cur-high-1",
+        items: [sampleCard({ id: "rm-1", priority: 3 })],
+      },
+      {
+        id: "1",
+        name: "Low",
+        role: null,
+        wipLimit: null,
+        isColumn: false,
+        totalCount: 1,
+        shownCount: 1,
+        hasMore: false,
+        nextCursor: null,
+        items: [sampleCard({ id: "rm-2", priority: 1, title: "Low item" })],
+      },
+    ],
+    totalCount: 4,
+    shownCount: 2,
+  });
+
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input.toString();
+    urls.push(url);
+    if (url.startsWith("/engine/roadmap/views")) {
+      return new Response(JSON.stringify({ version: 1, boardId: "global", views: [], defaultDisplay: null, boards: [], schemas: [], ingestNotice: null }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.startsWith("/engine/roadmap/column/_group")) {
+      return new Response(JSON.stringify({
+        version: 1,
+        boardId: "global",
+        columnId: "3",
+        items: [sampleCard({ id: "rm-3", priority: 3, title: "High page 2" })],
+        totalCount: 3,
+        hasMore: false,
+        nextCursor: null,
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url.startsWith("/engine/roadmap?")) {
+      return new Response(JSON.stringify(prioBoard), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+  }));
+
+  await mountBoard();
+  const displayBtn = [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Display")!;
+  await act(async () => { displayBtn.click(); });
+  await vi.waitFor(() => {
+    expect(document.querySelector('select[aria-label="Grouping"]')).not.toBeNull();
+  });
+  const groupingSel = document.querySelector('select[aria-label="Grouping"]') as HTMLSelectElement;
+  await act(async () => {
+    groupingSel.value = "priority";
+    groupingSel.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await vi.waitFor(() => {
+    expect(urls.some(u => u.includes("/engine/roadmap?") && u.includes("groupBy=priority"))).toBe(true);
+    expect(document.querySelector('[data-column-id="3"]')).not.toBeNull();
+  });
+
+  const loadMoreBtn = [...document.querySelectorAll<HTMLButtonElement>('[data-column-id="3"] button')].find(b => b.textContent?.includes("Load more"))!;
+  expect(loadMoreBtn).toBeDefined();
+  await act(async () => { loadMoreBtn.click(); });
+  await vi.waitFor(() => {
+    expect(urls.some(u => u.includes("/engine/roadmap/column/_group?") && u.includes("groupBy=priority") && u.includes("groupKey=3") && u.includes("cursor=cur-high-1"))).toBe(true);
+    expect(document.querySelector('[data-roadmap-card="rm-3"]')).not.toBeNull();
+  });
+});
+
+test("Shift+F clears only the last filter, Opt+Shift+F clears all, and every item/navigation shortcut acts directly", async () => {
+  const calls: Array<{ url: string; method: string; body: Record<string, unknown> | undefined }> = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.toString();
+    const method = init?.method ?? "GET";
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : undefined;
+    calls.push({ url, method, body });
+    if (url.startsWith("/engine/roadmap/views")) {
+      return new Response(JSON.stringify({ version: 1, boardId: "global", views: [], defaultDisplay: null, boards: [], schemas: [], ingestNotice: null }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.startsWith("/engine/roadmap?")) {
+      return new Response(JSON.stringify(sampleBoard()), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ version: 1, ok: true, error: null, message: null, itemId: "rm-1", itemVersion: 2, seq: 15, affected: 1, replayed: false }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }));
+
+  await mountBoard();
+
+  // 1. Apply two filters sequentially, verify Shift+F pops ONLY the second filter and Opt+Shift+F clears all.
+  const filterBtn = [...document.querySelectorAll("button")].find(b => b.textContent?.includes("Filter"))!;
+  await act(async () => { filterBtn.click(); });
+  await vi.waitFor(() => { expect(document.querySelector("[data-roadmap-filter-popover]")).not.toBeNull(); });
+  const prioSel = document.querySelector('select[aria-label="Filter priority"]') as HTMLSelectElement;
+  await act(async () => {
+    prioSel.value = "3";
+    prioSel.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const blockedSel = document.querySelector('select[aria-label="Filter blocked state"]') as HTMLSelectElement;
+  await act(async () => {
+    blockedSel.value = "only";
+    blockedSel.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const closeFilter = document.querySelector(".k-pop [data-k-close]") as HTMLButtonElement | null;
+  if (closeFilter) await act(async () => { closeFilter.click(); });
+
+  await vi.waitFor(() => {
+    expect(document.body.textContent).toContain("Priority: High");
+    expect(document.body.textContent).toContain("Blocked only");
+  });
+
+  // Shift+F -> removes ONLY "Blocked only"; "Priority: High" remains!
+  await act(async () => { fireKey("filter-clear-last"); });
+  await vi.waitFor(() => {
+    expect(document.body.textContent).not.toContain("Blocked only");
+    expect(document.body.textContent).toContain("Priority: High");
+  });
+
+  // Opt+Shift+F -> clears remaining filter too
+  await act(async () => { fireKey("filter-clear-all"); });
+  await vi.waitFor(() => {
+    expect(document.body.textContent).not.toContain("Priority: High");
+  });
+
+  // 2. Focus rm-1 (j), press i (assign-me) -> immediate PATCH { assignee: "alex" }
+  await act(async () => { fireKey("move-down"); });
+  await act(async () => { fireKey("assign-me"); });
+  await vi.waitFor(() => {
+    expect(calls.some(c => c.method === "PATCH" && c.url.includes("/items/rm-1") && c.body?.["assignee"] === "alex")).toBe(true);
+  });
+
+  // 3. Press p (priority) -> opens quick action popover -> click High -> PATCH { priority: 3 }
+  await act(async () => { fireKey("priority"); });
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-roadmap-quick-action="priority"]')).not.toBeNull();
+  });
+  const highBtn = [...document.querySelectorAll<HTMLButtonElement>('[data-roadmap-quick-action="priority"] button')].find(b => b.textContent?.trim() === "High")!;
+  await act(async () => { highBtn.click(); });
+  await vi.waitFor(() => {
+    expect(calls.some(c => c.method === "PATCH" && c.url.includes("/items/rm-1") && c.body?.["priority"] === 3)).toBe(true);
+  });
+
+  // 4. Press m b (dep-blocked-by) -> posts on target item with targetItemId: "rm-1"
+  await act(async () => { fireKey("dep-blocked-by"); });
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-roadmap-quick-action="dep-blocked-by"]')).not.toBeNull();
+  });
+  const depInput = document.querySelector('[data-roadmap-quick-action="dep-blocked-by"] input') as HTMLInputElement;
+  await act(async () => {
+    Reflect.set(HTMLInputElement.prototype, "value", "rm-2", depInput);
+    depInput.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const linkBtn = [...document.querySelectorAll<HTMLButtonElement>('[data-roadmap-quick-action="dep-blocked-by"] button')].find(b => b.textContent?.trim() === "Link")!;
+  await act(async () => { linkBtn.click(); });
+  await vi.waitFor(() => {
+    expect(calls.some(c => c.method === "POST" && c.url.includes("/items/rm-2/deps") && c.body?.["kind"] === "blocks" && c.body?.["targetItemId"] === "rm-1")).toBe(true);
+  });
+
+  // 5. Verify g m toggles actor=alex filter, and g b focuses rm-2 in Next up
+  await act(async () => { fireKey("go-mine"); });
+  await vi.waitFor(() => {
+    expect(document.body.textContent).toContain("Actor: alex");
+  });
+  await act(async () => { fireKey("go-mine"); });
+  await vi.waitFor(() => {
+    expect(document.body.textContent).not.toContain("Actor: alex");
+  });
+  await act(async () => { fireKey("go-next"); });
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-roadmap-card="rm-2"]')?.classList.contains("rm-focused")).toBe(true);
+  });
+
+  // 6. Verify g p and g s open project & saved-views quick pickers
+  await act(async () => { fireKey("go-project"); });
+  await vi.waitFor(() => { expect(document.querySelector('[data-roadmap-quick-action="go-project"]')).not.toBeNull(); });
+  await act(async () => { fireKey("go-views"); });
+  await vi.waitFor(() => { expect(document.querySelector('[data-roadmap-quick-action="go-views"]')).not.toBeNull(); });
+});
+
+test("standalone RoadmapItemView handles item quick-action shortcuts (i and p)", async () => {
+  const calls: Array<{ url: string; method: string; body: Record<string, unknown> | undefined }> = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.toString();
+    const method = init?.method ?? "GET";
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : undefined;
+    calls.push({ url, method, body });
+    if (method === "GET") {
+      return new Response(JSON.stringify(sampleDetail()), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ version: 1, ok: true, error: null, message: null, itemId: "rm-1", itemVersion: 2, seq: 15, affected: 1, replayed: false }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }));
+
+  await mountItem();
+  await act(async () => { fireKey("assign-me"); });
+  await vi.waitFor(() => {
+    expect(calls.some(c => c.method === "PATCH" && c.url.includes("/items/rm-1") && c.body?.["assignee"] === "alex")).toBe(true);
+  });
+
+  await act(async () => { fireKey("priority"); });
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-roadmap-quick-action="priority"]')).not.toBeNull();
+  });
 });

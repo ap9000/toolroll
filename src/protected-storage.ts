@@ -23,7 +23,8 @@
  * every launch's environment (`withoutProtectedEnv`, exec.ts).
  */
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, fstatSync, lstatSync, openSync, constants as fsConstants, readSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, fstatSync, lstatSync, openSync, constants as fsConstants, readSync, readdirSync, readlinkSync, realpathSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -109,11 +110,10 @@ function tooWide(path: string, home: string): boolean {
   return !isAbsolute(path) || path === dirname(path) || path === home || within(home, path);
 }
 
-/** The roots by name, under the (real) home folder and the overrides the plane's environment names. */
-export function protectedStorageNames(home: string = homedir(), env: Readonly<Record<string, string | undefined>> = process.env, platform: NodeJS.Platform = process.platform): string[] {
+/** The static roots by name (no filesystem reads, safe on any thread): listed apps + plane env overrides. */
+function staticProtectedStorageNames(base: string, env: Readonly<Record<string, string | undefined>>, platform: NodeJS.Platform): string[] {
   const os = platformOf(platform);
   if (os === null) return [];
-  const base = real(home);
   const names = new Set<string>();
   const add = (path: string) => { if (!tooWide(path, base)) names.add(path); };
   const relatives = PROTECTED_STORAGE.flatMap(row => row[os]);
@@ -130,6 +130,16 @@ export function protectedStorageNames(home: string = homedir(), env: Readonly<Re
     const value = env[name];
     if (value !== undefined && isAbsolute(value)) add(resolve(value));
   }
+  return [...names].sort();
+}
+
+/** The roots by name, under the (real) home folder and the overrides the plane's environment names. */
+export function protectedStorageNames(home: string = homedir(), env: Readonly<Record<string, string | undefined>> = process.env, platform: NodeJS.Platform = process.platform): string[] {
+  const os = platformOf(platform);
+  if (os === null) return [];
+  const base = real(home);
+  const names = new Set<string>(staticProtectedStorageNames(base, env, platform));
+  const add = (path: string) => { if (!tooWide(path, base)) names.add(path); };
   for (const index of PROFILE_INDEXES[os]) for (const profile of profilesElsewhere(join(base, index))) add(profile);
   return [...names].sort();
 }
@@ -162,6 +172,15 @@ const unwalkedSaid = new Set<string>();
 /** What one launch keeps out: every root by name (`names`), and every protected path it denies (`denies`). */
 export type ProtectedStorage = { names: string[]; denies: string[] };
 
+/** One root's walk result reported by `protectedStorageHere` / `protected-storage-look.ts`. */
+export type ProtectedRootWalk = {
+  name: string;
+  root: string;
+  status: "walked" | "bounded" | "absent" | "unreadable" | "unfinished" | "skipped";
+  denies: string[];
+  detail?: string;
+};
+
 /**
  * The storage check, run right here: every root by name and by real path, every link inside a present root that leads
  * outward (where it leads, by real path and as spelled), and the overrides. `unfinished` names each present root whose
@@ -175,7 +194,7 @@ export type ProtectedStorage = { names: string[]; denies: string[] };
  */
 export function protectedStorageHere(home: string = homedir(), env: Readonly<Record<string, string | undefined>> = process.env, platform: NodeJS.Platform = process.platform,
   say: (line: string) => void = () => {}, list: (path: string) => import("node:fs").Dirent[] = path => readdirSync(path, { withFileTypes: true }),
-  at: (root: string) => void = () => {}): ProtectedStorage & { unfinished: string[] } {
+  at: (root: string) => void = () => {}, options?: { skipRoots?: ReadonlySet<string>; onRoot?: (entry: ProtectedRootWalk) => void }): ProtectedStorage & { unfinished: string[] } {
   const base = real(home);
   const names = protectedStorageNames(base, env, platform);
   const out = new Set<string>();
@@ -183,13 +202,51 @@ export function protectedStorageHere(home: string = homedir(), env: Readonly<Rec
   const unfinished: string[] = [];
   for (const name of names) {
     add(name);
-    try { lstatSync(name); } catch { continue; /* denied by name only */ }
+    const rootDenies = new Set<string>();
+    const addRoot = (path: string) => {
+      if (!tooWide(path, base)) {
+        out.add(path);
+        rootDenies.add(path);
+      }
+    };
+    addRoot(name);
+    try { lstatSync(name); } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code ?? "";
+      if (code === "EPERM" || code === "EACCES") {
+        if (!unfinished.includes(name)) unfinished.push(name);
+        options?.onRoot?.({ name, root: name, status: "unreadable", denies: [...rootDenies].sort(), detail: code });
+      } else if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "") {
+        if (!unfinished.includes(name)) unfinished.push(name);
+        options?.onRoot?.({ name, root: name, status: "unfinished", denies: [...rootDenies].sort(), detail: code });
+      } else {
+        options?.onRoot?.({ name, root: name, status: "absent", denies: [...rootDenies].sort() });
+      }
+      continue; /* denied by name only */
+    }
     const root = real(name);
-    add(root);
+    addRoot(root);
+    if (options?.skipRoots?.has(root) || options?.skipRoots?.has(name)) {
+      options?.onRoot?.({ name, root, status: "skipped", denies: [...rootDenies].sort() });
+      continue;
+    }
     at(root);
-    const walked = { complete: true };
-    for (const target of outwardLinks(name, root, base, say, list, walked)) add(target);
-    if (!walked.complete && !unfinished.includes(root)) unfinished.push(root);
+    const walked: OutwardWalkState = { complete: true, errored: false, unreadable: false, unreadableRoot: false, bounded: false };
+    for (const target of outwardLinks(name, root, base, say, list, walked)) addRoot(target);
+    if ((!walked.complete || walked.unreadableRoot) && !unfinished.includes(root)) unfinished.push(root);
+    const status: ProtectedRootWalk["status"] = walked.errored
+      ? "unfinished"
+      : walked.unreadable
+        ? "unreadable"
+        : walked.bounded
+          ? "bounded"
+          : "walked";
+    options?.onRoot?.({
+      name,
+      root,
+      status,
+      denies: [...rootDenies].sort(),
+      ...(walked.detail === undefined ? {} : { detail: walked.detail }),
+    });
   }
   return { names, denies: [...out].sort(), unfinished };
 }
@@ -200,8 +257,17 @@ export function protectedStorageDenies(home: string = homedir(), env: Readonly<R
   return protectedStorageHere(home, env, platform, say, list).denies;
 }
 
+type OutwardWalkState = {
+  complete: boolean;
+  errored: boolean;
+  unreadable: boolean;
+  unreadableRoot: boolean;
+  bounded: boolean;
+  detail?: string;
+};
+
 /** Where the links inside a present root lead, when outside it: a walk that never follows a link, bounded. */
-function outwardLinks(name: string, root: string, home: string, say: (line: string) => void, list: (path: string) => import("node:fs").Dirent[], walked?: { complete: boolean }): string[] {
+function outwardLinks(name: string, root: string, home: string, say: (line: string) => void, list: (path: string) => import("node:fs").Dirent[], walked?: OutwardWalkState): string[] {
   const found: string[] = [];
   let seen = 0;
   const queue: { path: string; depth: number }[] = [{ path: root, depth: 0 }];
@@ -209,24 +275,61 @@ function outwardLinks(name: string, root: string, home: string, say: (line: stri
     const { path, depth } = queue.shift()!;
     let entries: import("node:fs").Dirent[];
     try { entries = list(path); } catch (error) {
-      if (walked !== undefined && !ANSWERED.has((error as NodeJS.ErrnoException)?.code ?? "")) walked.complete = false;
+      const code = (error as NodeJS.ErrnoException)?.code ?? "";
+      if (walked !== undefined) {
+        if (code === "EPERM" || code === "EACCES") {
+          walked.unreadable = true;
+          if (depth === 0) walked.unreadableRoot = true;
+          walked.detail ??= code;
+        } else if (!ANSWERED.has(code)) {
+          walked.complete = false;
+          walked.errored = true;
+          walked.detail ??= code || "error";
+        }
+      }
       continue;
     }
     for (const entry of entries) {
       if (++seen > PROTECTED_WALK.entries) {
         if (!unwalkedSaid.has(root)) { unwalkedSaid.add(root); say(`toolroll: fence: ${name} holds more than ${PROTECTED_WALK.entries.toLocaleString("en-US")} entries; links past that weren't checked (not fully walked)`); }
+        if (walked !== undefined) {
+          walked.complete = false;
+          walked.bounded = true;
+          walked.detail ??= `entry limit: ${PROTECTED_WALK.entries.toLocaleString("en-US")}`;
+        }
         return found;
       }
       const child = join(path, entry.name);
       if (entry.isSymbolicLink()) {
         let spelled: string;
-        try { spelled = resolve(dirname(child), readlinkSync(child)); } catch { continue; }
+        try { spelled = resolve(dirname(child), readlinkSync(child)); } catch (error) {
+          const code = (error as NodeJS.ErrnoException)?.code ?? "";
+          if (walked !== undefined) {
+            if (code === "EPERM" || code === "EACCES") {
+              walked.unreadable = true;
+              walked.detail ??= code;
+            } else if (!ANSWERED.has(code) && code !== "") {
+              walked.complete = false;
+              walked.errored = true;
+              walked.detail ??= code;
+            }
+          }
+          continue;
+        }
         if (systemMirror(child, root, spelled, home)) continue;
         const target = real(spelled);
         if (target === root || within(target, root)) continue;
         found.push(target);
         if (spelled !== target) found.push(spelled);
-      } else if (entry.isDirectory() && depth + 1 < PROTECTED_WALK.depth) queue.push({ path: child, depth: depth + 1 });
+      } else if (entry.isDirectory()) {
+        if (depth + 1 < PROTECTED_WALK.depth) {
+          queue.push({ path: child, depth: depth + 1 });
+        } else if (walked !== undefined) {
+          walked.complete = false;
+          walked.bounded = true;
+          walked.detail ??= `depth limit: ${PROTECTED_WALK.depth}`;
+        }
+      }
     }
   }
   return found;
@@ -262,21 +365,87 @@ const ANSWERED: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR", "EPERM", "EA
 
 // ---- the check, off the thread ---------------------------------------------------------------------------------
 
-/** How long the storage check may take before the launch is refused. 10 s refused 39 launches on a busy Mac on 2026-12-07
- * (protected storage, Safari): a busy machine needs longer; a check that cannot finish still refuses. */
+/** How long the storage check may take before the launch is refused (or whole-root denied when sandboxed). 10 s
+ * refused 39 launches on a busy Mac on 2026-12-07 (protected storage, Safari): a busy machine needs longer. */
 const STORAGE_LOOK_MS = 30_000;
+/** Timeout for follow-up passes walking remaining roots after a root timed out. */
+const STORAGE_FOLLOWUP_LOOK_MS = 10_000;
+/** Maximum follow-up child passes in one launch after a root hangs. */
+const MAX_FOLLOWUP_PASSES = 2;
+/** How long an unwalkable/hung root is remembered per holder program before re-checking (10 min). */
+export const STORAGE_UNWALKED_TTL_MS = 10 * 60_000;
 /** At most this much of the check's answer is read. */
 const LOOK_OUTPUT_MAX = 8 * 1024 * 1024;
+/** Maximum bytes read from the persisted diagnostic snapshot (`protected-storage-state.json`). */
+const STATE_FILE_MAX_BYTES = 512 * 1024;
 /** The plane's own variables the check reads (protectedStorageNames), handed to its child as they are here. */
 const STORAGE_ENV = ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "OP_CONFIG_DIR", "BITWARDENCLI_APPDATA_DIR"] as const;
 
 /** What the check asked of its child, and how the child's run ended. */
-type StorageLookRequest = { home: string; env: Record<string, string>; platform: NodeJS.Platform };
+type StorageLookRequest = { home: string; env: Record<string, string>; platform: NodeJS.Platform; skipRoots?: string[] };
 export type StorageLookResult =
-  | { kind: "done"; storage: ProtectedStorage; unfinished: string[] }
-  | { kind: "timed-out"; at: string | null }
-  | { kind: "failed"; detail: string };
+  | { kind: "done"; storage: ProtectedStorage; unfinished: string[]; roots?: ProtectedRootWalk[] }
+  | { kind: "timed-out"; at: string | null; completed?: ProtectedRootWalk[] }
+  | { kind: "failed"; detail: string; completed?: ProtectedRootWalk[] };
 export type StorageLook = (request: StorageLookRequest) => Promise<StorageLookResult>;
+
+type ProtectedRootStatus = "walked" | "bounded" | "absent" | "unreadable" | "unfinished" | "timed-out" | "failed";
+export type ProtectedRootState = {
+  app: string;
+  name: string;
+  root: string;
+  status: ProtectedRootStatus;
+  wholeRootDenied: boolean;
+  checkedAt: string;
+  expiresAt: string | null;
+  detail?: string;
+};
+export type ProtectedStorageState = {
+  version: 1;
+  checkedAt: string;
+  holder: string;
+  platform: NodeJS.Platform;
+  home: string;
+  denyingWholeRoots: boolean;
+  wholeRootApps: string[];
+  roots: ProtectedRootState[];
+};
+
+type WholeRootDenyNotice = { apps: string[]; holder: string; message: string };
+export type ProtectedStorageNoticeStore = {
+  enqueueNotification: (
+    notification: {
+      source: { installation: true };
+      dedupeKey: string;
+      kind: "protected-storage";
+      pushClass: "attention";
+      link: string;
+      subject: string;
+      body: string;
+    },
+    now: Date,
+  ) => boolean;
+  resolveEpisode?: (dedupeKey: string, now: Date) => void;
+};
+type PrepareProtectedStorageOptions = {
+  /**
+   * Whether this launch runs inside an OS sandbox that enforces the read-deny list.
+   * Defaults to false (fail closed): when false, any root that cannot be walked throws ProtectedStorageRefusal.
+   * When true, roots that cannot be fully walked are denied whole (name + realpath) in `denies` and remembered
+   * per root for a bounded window keyed to `holder`.
+   */
+  sandboxEnforced?: boolean;
+  /** Clock for bounded per-root memory and notifications (tests override for deterministic timing). */
+  now?: () => Date;
+  /** How long an unwalked root is remembered before re-checking (default STORAGE_UNWALKED_TTL_MS = 10 min). */
+  rememberMs?: number;
+  /** Database path: persists the latest diagnostic snapshot beside it for `toolroll doctor`. */
+  databaseFile?: string | null;
+  /** Store: records the once-only Needs-you notification when builds deny whole roots. */
+  store?: ProtectedStorageNoticeStore | null;
+  /** Optional callback when builds deny whole roots. */
+  onWholeRootDeny?: (notice: WholeRootDenyNotice) => void;
+};
 
 /** Why a launch didn't start: the storage check couldn't finish. Its words survive every catch (storageRefusalOf). */
 export class ProtectedStorageRefusal extends Error {
@@ -292,9 +461,20 @@ export function storageRefusalOf(error: unknown): ProtectedStorageRefusal | null
   return error instanceof ProtectedStorageRefusal ? error : null;
 }
 
+/** The app behind one root path (matched against listed paths or falling back to basename). */
+function appOfRoot(root: string, name: string, home: string): string {
+  const row = PROTECTED_STORAGE.find(candidate =>
+    [...candidate.darwin, ...candidate.linux].some(one => {
+      const joined = join(home, one);
+      return joined === name || joined === root || real(joined) === root;
+    }),
+  );
+  return row?.app ?? basename(root);
+}
+
 /** The apps behind these roots, by name, for the words a person reads. */
 function appsOf(roots: readonly string[], home: string): string[] {
-  const names = roots.map(root => PROTECTED_STORAGE.find(row => [...row.darwin, ...row.linux].some(one => real(join(home, one)) === root || join(home, one) === root))?.app ?? basename(root));
+  const names = roots.map(root => appOfRoot(root, root, home));
   return [...new Set(names)];
 }
 
@@ -317,43 +497,483 @@ export function storageRefusalWords(apps: readonly string[], why: ProtectedStora
     + `macOS may need to let ${holder} read it: in System Settings → Privacy & Security → Full Disk Access, turn it on for ${holder}, then try again.`;
 }
 
+/** Plain explanation when builds keep running with whole-root denies: names which program needs Full Disk Access
+ * if the owner wants finer-grained outward-link checks instead; never claims macOS is asking. */
+export function storageWholeRootWords(apps: readonly string[], holder: string): string {
+  const named = apps.length === 0 ? "other apps'" : apps.length === 1 ? `${apps[0]!}'s` : `${apps.slice(0, -1).join(", ")} and ${apps.at(-1)!}'s`;
+  return `Builds are still running, with ${named} whole data folders denied in the sandbox because Toolroll couldn't walk inside them for outward links. `
+    + `If you want finer-grained link checks instead of whole-root deny, turn on Full Disk Access for ${holder} in System Settings → Privacy & Security → Full Disk Access.`;
+}
+
+/** Plain explanation when whole-root denies are solely due to traversal limits (depth or entry cap). */
+export function storageBoundedWords(apps: readonly string[]): string {
+  const named = apps.length === 0 ? "other apps'" : apps.length === 1 ? `${apps[0]!}'s` : `${apps.slice(0, -1).join(", ")} and ${apps.at(-1)!}'s`;
+  return `Builds are still running, with ${named} whole data folders denied in the sandbox because the walk reached Toolroll's traversal limit.`;
+}
+
+const WHOLE_ROOT_NOTICE_PREFIX = "protected-storage-whole-root:";
+function wholeRootDedupeKey(holder: string): string {
+  return `${WHOLE_ROOT_NOTICE_PREFIX}${createHash("sha256").update(holder).digest("hex").slice(0, 16)}`;
+}
+
+type RememberedRoot = {
+  root: string;
+  status: "timed-out" | "unfinished" | "unreadable" | "failed";
+  checkedAt: number;
+  expiresAt: number;
+  detail?: string;
+};
+
 const inFlight = new Map<string, Promise<StorageLookResult>>();
+/** Per-holder bounded memory of roots that hung or couldn't be walked. Kept strictly in plane memory (never loaded
+ * from untrusted disk state) so a hung root isn't retried on every dispatch tick, while healthy roots are walked fresh. */
+const rememberedUnwalked = new Map<string, Map<string, RememberedRoot>>();
+
+/** Clear the in-process per-root unwalked memory (used by tests for isolation). */
+export function clearProtectedStorageMemory(): void {
+  rememberedUnwalked.clear();
+}
+
+/** Path to the diagnostic protected-storage state file beside the database (read-only input for `toolroll doctor`). */
+export function protectedStorageStateFile(databaseFile: string): string {
+  return join(dirname(databaseFile), "protected-storage-state.json");
+}
+
+function writeProtectedStorageState(databaseFile: string | null | undefined, state: ProtectedStorageState): void {
+  if (typeof databaseFile !== "string" || databaseFile === "" || databaseFile === ":memory:") return;
+  const target = protectedStorageStateFile(databaseFile);
+  const tmp = `${target}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 10)}`;
+  try {
+    const fd = openSync(tmp, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0), 0o600);
+    try { writeSync(fd, `${JSON.stringify(state, null, 2)}\n`, 0, "utf8"); } finally { closeSync(fd); }
+    renameSync(tmp, target);
+  } catch {
+    try { unlinkSync(tmp); } catch { /* best-effort diagnostic cleanup */ }
+  }
+}
+
+const VALID_ROOT_STATUS: ReadonlySet<string> = new Set(["walked", "bounded", "absent", "unreadable", "unfinished", "timed-out", "failed"]);
+
+/** Read the persisted diagnostic protected-storage state for `toolroll doctor`. Never throws; returns null if missing or malformed. */
+export function readProtectedStorageState(databaseFile: string | null | undefined): ProtectedStorageState | null {
+  if (typeof databaseFile !== "string" || databaseFile === "" || databaseFile === ":memory:") return null;
+  const file = protectedStorageStateFile(databaseFile);
+  let fd: number;
+  try { fd = openSync(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)); } catch { return null; }
+  let raw: string;
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size <= 0 || st.size > STATE_FILE_MAX_BYTES) return null;
+    const buf = Buffer.alloc(st.size);
+    const read = readSync(fd, buf, 0, buf.length, 0);
+    raw = buf.subarray(0, read).toString("utf8");
+  } catch { return null; }
+  finally { closeSync(fd); }
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    if (parsed["version"] !== 1 || typeof parsed["checkedAt"] !== "string" || typeof parsed["holder"] !== "string"
+      || typeof parsed["platform"] !== "string" || typeof parsed["home"] !== "string"
+      || typeof parsed["denyingWholeRoots"] !== "boolean" || !Array.isArray(parsed["wholeRootApps"]) || !Array.isArray(parsed["roots"])) return null;
+    const wholeRootApps = parsed["wholeRootApps"].filter((one): one is string => typeof one === "string");
+    const roots: ProtectedRootState[] = [];
+    for (const item of parsed["roots"]) {
+      if (item === null || typeof item !== "object" || Array.isArray(item)) return null;
+      const row = item as Record<string, unknown>;
+      if (typeof row["app"] !== "string" || typeof row["name"] !== "string" || typeof row["root"] !== "string"
+        || typeof row["status"] !== "string" || !VALID_ROOT_STATUS.has(row["status"])
+        || typeof row["wholeRootDenied"] !== "boolean" || typeof row["checkedAt"] !== "string"
+        || (row["expiresAt"] !== null && typeof row["expiresAt"] !== "string")) return null;
+      roots.push({
+        app: row["app"],
+        name: row["name"],
+        root: row["root"],
+        status: row["status"] as ProtectedRootStatus,
+        wholeRootDenied: row["wholeRootDenied"],
+        checkedAt: row["checkedAt"],
+        expiresAt: row["expiresAt"],
+        ...(typeof row["detail"] === "string" ? { detail: row["detail"] } : {}),
+      });
+    }
+    return {
+      version: 1,
+      checkedAt: parsed["checkedAt"],
+      holder: parsed["holder"],
+      platform: parsed["platform"] as NodeJS.Platform,
+      home: parsed["home"],
+      denyingWholeRoots: parsed["denyingWholeRoots"],
+      wholeRootApps,
+      roots,
+    };
+  } catch { return null; }
+}
+
+function activeMemoryFor(holderKey: string, nowMs: number): Map<string, RememberedRoot> {
+  const existing = rememberedUnwalked.get(holderKey);
+  if (existing === undefined) return new Map();
+  for (const [key, entry] of existing) {
+    if (entry.expiresAt <= nowMs) existing.delete(key);
+  }
+  if (existing.size === 0) {
+    rememberedUnwalked.delete(holderKey);
+    return new Map();
+  }
+  return existing;
+}
+
+function rememberRootOutcome(
+  holderKey: string,
+  root: string,
+  status: RememberedRoot["status"],
+  nowMs: number,
+  rememberMs: number,
+  detail?: string,
+): void {
+  let bucket = rememberedUnwalked.get(holderKey);
+  if (bucket === undefined) {
+    bucket = new Map();
+    rememberedUnwalked.set(holderKey, bucket);
+  }
+  bucket.set(root, {
+    root,
+    status,
+    checkedAt: nowMs,
+    expiresAt: nowMs + rememberMs,
+    ...(detail === undefined ? {} : { detail }),
+  });
+}
+
+/** Build whole-root denies from static root names + their realpaths (if stat'able) + any additional verified denies. */
+function buildWholeRootStorage(base: string, env: Readonly<Record<string, string | undefined>>, platform: NodeJS.Platform, extraNames: Iterable<string>, extraDenies: Iterable<string>): ProtectedStorage {
+  const names = new Set<string>(staticProtectedStorageNames(base, env, platform));
+  const denies = new Set<string>();
+  const addDeny = (path: string) => { if (!tooWide(path, base)) denies.add(path); };
+  for (const name of extraNames) if (!tooWide(name, base)) names.add(name);
+  for (const name of names) {
+    addDeny(name);
+    try { lstatSync(name); addDeny(real(name)); } catch { /* denied by name only */ }
+  }
+  for (const deny of extraDenies) addDeny(deny);
+  return { names: [...names].sort(), denies: [...denies].sort() };
+}
 
 /**
  * The storage check for one launch, awaited: what it denies, from a walk that finished just now. On a Mac the whole check
  * (finding the roots, reading profiles.ini, every walk) runs in a child process, so a listing that waits on a privacy
- * prompt holds up only that child; the thread that asked keeps serving. A check that doesn't finish within
- * STORAGE_LOOK_MS, fails, or leaves a present root's walk unfinished refuses the launch (ProtectedStorageRefusal): no
- * earlier walk stands in for it, since a link can move inside a root at any time. Checks asked for at once share one child.
+ * prompt holds up only that child; the thread that asked keeps serving.
+ *
+ * Trust boundary:
+ * - When `options?.sandboxEnforced !== true` (default: fail closed, or sandbox unavailable), a check that doesn't finish
+ *   within STORAGE_LOOK_MS, fails, or leaves a present root's walk unfinished refuses the launch (ProtectedStorageRefusal).
+ * - When `options?.sandboxEnforced === true`, any root that times out, fails, or cannot be walked is denied WHOLE
+ *   (both its name and its realpath) in the sandbox's read-deny list rather than stopping all work. Unwalked roots are
+ *   remembered per root for a bounded time (default 10 min) keyed to `holder` so hung roots aren't retried on every tick
+ *   while healthy roots are still walked fresh; a once-only Needs-you notification explains Full Disk Access.
  */
 export async function prepareProtectedStorage(home: string = homedir(), env: Readonly<Record<string, string | undefined>> = process.env, platform: NodeJS.Platform = process.platform,
-  look: StorageLook = lookInChild, holder: string = storageAccessHolder(env)): Promise<ProtectedStorage> {
+  look: StorageLook = lookInChild, holder: string = storageAccessHolder(env), options?: PrepareProtectedStorageOptions): Promise<ProtectedStorage> {
   const base = real(home);
-  const request: StorageLookRequest = { home: base, env: Object.fromEntries(STORAGE_ENV.flatMap(name => env[name] === undefined ? [] : [[name, env[name]!]])), platform };
-  let answer: StorageLookResult;
-  if (platform !== "darwin") {
-    // No privacy prompt can hold a listing here: the check runs as it is.
-    const here = protectedStorageHere(base, env, platform, line => process.stderr.write(`${line}\n`));
-    answer = { kind: "done", storage: { names: here.names, denies: here.denies }, unfinished: here.unfinished };
-  } else {
+  const storageEnv = Object.fromEntries(STORAGE_ENV.flatMap(name => env[name] === undefined ? [] : [[name, env[name]!]]));
+  const sandboxEnforced = options?.sandboxEnforced === true;
+
+  // Fail-closed path when sandbox enforcement is not proven (or unavailable).
+  if (!sandboxEnforced) {
+    const request: StorageLookRequest = { home: base, env: storageEnv, platform };
+    let answer: StorageLookResult;
+    if (platform !== "darwin") {
+      // No privacy prompt can hold a listing here: the check runs as it is.
+      const roots: ProtectedRootWalk[] = [];
+      const here = protectedStorageHere(base, env, platform, line => process.stderr.write(`${line}\n`), undefined, () => {}, {
+        onRoot: entry => roots.push(entry),
+      });
+      answer = { kind: "done", storage: { names: here.names, denies: here.denies }, unfinished: here.unfinished, roots };
+    } else {
+      const key = JSON.stringify(request);
+      let pending = inFlight.get(key);
+      if (pending === undefined) {
+        pending = look(request).finally(() => inFlight.delete(key));
+        inFlight.set(key, pending);
+      }
+      answer = await pending;
+    }
+    if (answer.kind === "timed-out") {
+      const apps = answer.at === null ? [] : appsOf([answer.at], base);
+      throw new ProtectedStorageRefusal(apps, "timed-out", storageRefusalWords(apps, "timed-out", holder));
+    }
+    if (answer.kind === "failed") throw new ProtectedStorageRefusal([], "failed", storageRefusalWords([], "failed", holder));
+    const incomplete = new Set<string>(answer.unfinished);
+    for (const entry of answer.roots ?? []) {
+      if (entry.status === "unreadable" || entry.status === "unfinished" || entry.status === "bounded" || entry.status === "skipped") {
+        incomplete.add(entry.root);
+      }
+    }
+    if (incomplete.size > 0) {
+      const apps = appsOf([...incomplete], base);
+      throw new ProtectedStorageRefusal(apps, "unfinished", storageRefusalWords(apps, "unfinished", holder));
+    }
+    return answer.storage;
+  }
+
+  // Sandboxed path: whole-root deny for any root that can't be walked; bounded per-root memory keyed to `holder`.
+  const clock = options?.now ?? (() => new Date());
+  const now = clock();
+  const nowMs = now.getTime();
+  const rememberMs = options?.rememberMs ?? STORAGE_UNWALKED_TTL_MS;
+  const holderKey = JSON.stringify({ holder, home: base, platform, env: storageEnv });
+  const active = activeMemoryFor(holderKey, nowMs);
+
+  const finalize = (storage: ProtectedStorage, rootRecords: ProtectedRootState[], wholeWalkEntry: RememberedRoot | null): ProtectedStorage => {
+    const sortedRoots = [...rootRecords].sort((a, b) => a.app.localeCompare(b.app) || a.root.localeCompare(b.root));
+    const denyingWholeRoots = wholeWalkEntry !== null || sortedRoots.some(one => one.wholeRootDenied);
+    const wholeRootApps = [...new Set(sortedRoots.filter(one => one.wholeRootDenied).map(one => one.app))].sort();
+    const accessDeniedApps = [...new Set(sortedRoots.filter(one => one.wholeRootDenied && one.status !== "bounded").map(one => one.app))].sort();
+    const accessBlocked = wholeWalkEntry !== null || sortedRoots.some(one => one.wholeRootDenied && one.status !== "bounded");
+    const state: ProtectedStorageState = {
+      version: 1,
+      checkedAt: now.toISOString(),
+      holder,
+      platform,
+      home: base,
+      denyingWholeRoots,
+      wholeRootApps,
+      roots: sortedRoots,
+    };
+    writeProtectedStorageState(options?.databaseFile, state);
+    const dedupeKey = wholeRootDedupeKey(holder);
+    if (accessBlocked) {
+      const message = storageWholeRootWords(accessDeniedApps, holder);
+      if (options?.store != null) {
+        try {
+          options.store.enqueueNotification(
+            {
+              source: { installation: true },
+              dedupeKey,
+              kind: "protected-storage",
+              pushClass: "attention",
+              link: "/system",
+              subject: "Builds are denying whole app folders",
+              body: message,
+            },
+            now,
+          );
+        } catch { /* notification is best-effort; sandbox deny still stands */ }
+      }
+      options?.onWholeRootDeny?.({ apps: wholeRootApps, holder, message });
+    } else {
+      if (options?.store?.resolveEpisode !== undefined) {
+        try { options.store.resolveEpisode(dedupeKey, now); } catch { /* best-effort */ }
+      }
+      if (denyingWholeRoots) {
+        options?.onWholeRootDeny?.({ apps: wholeRootApps, holder, message: storageBoundedWords(wholeRootApps) });
+      }
+    }
+    return storage;
+  };
+
+  // Whole-walk timeout/failure remembered within TTL: deny all roots whole immediately, no per-tick spawn.
+  const wholeRemembered = active.get("*") ?? null;
+  if (wholeRemembered !== null) {
+    const storage = buildWholeRootStorage(base, env, platform, [], []);
+    const rootRecords: ProtectedRootState[] = [];
+    for (const name of storage.names) {
+      try { lstatSync(name); } catch { continue; }
+      const root = real(name);
+      rootRecords.push({
+        app: appOfRoot(root, name, base),
+        name,
+        root,
+        status: wholeRemembered.status,
+        wholeRootDenied: true,
+        checkedAt: new Date(wholeRemembered.checkedAt).toISOString(),
+        expiresAt: new Date(wholeRemembered.expiresAt).toISOString(),
+        ...(wholeRemembered.detail === undefined ? {} : { detail: wholeRemembered.detail }),
+      });
+    }
+    return finalize(storage, rootRecords, wholeRemembered);
+  }
+
+  const initialSkip = new Set<string>(active.keys());
+  const runOnce = async (skip: ReadonlySet<string>, timeoutMs?: number): Promise<StorageLookResult> => {
+    const skipList = [...skip].sort();
+    const request: StorageLookRequest = { home: base, env: storageEnv, platform, ...(skipList.length > 0 ? { skipRoots: skipList } : {}) };
+    if (platform !== "darwin") {
+      const roots: ProtectedRootWalk[] = [];
+      const here = protectedStorageHere(base, env, platform, line => process.stderr.write(`${line}\n`), undefined, () => {}, {
+        skipRoots: skip,
+        onRoot: entry => roots.push(entry),
+      });
+      return { kind: "done", storage: { names: here.names, denies: here.denies }, unfinished: here.unfinished, roots };
+    }
+    if (timeoutMs !== undefined && look === lookInChild) {
+      return lookInChildWithLimit(request, timeoutMs);
+    }
     const key = JSON.stringify(request);
     let pending = inFlight.get(key);
     if (pending === undefined) {
       pending = look(request).finally(() => inFlight.delete(key));
       inFlight.set(key, pending);
     }
-    answer = await pending;
+    return pending;
+  };
+
+  const completedByRoot = new Map<string, ProtectedRootWalk>();
+  const extraNames = new Set<string>();
+  const extraDenies = new Set<string>();
+  const addWalks = (walks: readonly ProtectedRootWalk[] | undefined): void => {
+    for (const entry of walks ?? []) {
+      completedByRoot.set(entry.root, entry);
+      extraNames.add(entry.name);
+      for (const deny of entry.denies) extraDenies.add(deny);
+    }
+  };
+
+  const recordDone = (done: Extract<StorageLookResult, { kind: "done" }>): void => {
+    addWalks(done.roots);
+    for (const name of done.storage.names) extraNames.add(name);
+    for (const deny of done.storage.denies) extraDenies.add(deny);
+    const rootByPath = new Map<string, ProtectedRootWalk>();
+    for (const entry of done.roots ?? []) {
+      rootByPath.set(entry.root, entry);
+      rootByPath.set(entry.name, entry);
+      if (entry.status === "unfinished" || entry.status === "unreadable") {
+        rememberRootOutcome(holderKey, entry.root, entry.status, nowMs, rememberMs, entry.detail);
+      }
+    }
+    for (const unfinishedRoot of done.unfinished) {
+      if (rootByPath.has(unfinishedRoot)) continue;
+      rememberRootOutcome(holderKey, unfinishedRoot, "unfinished", nowMs, rememberMs);
+    }
+  };
+
+  const answer = await runOnce(initialSkip);
+  let wholeWalkEntry: RememberedRoot | null = null;
+
+  if (answer.kind === "timed-out" && answer.at !== null) {
+    addWalks(answer.completed);
+    rememberRootOutcome(holderKey, answer.at, "timed-out", nowMs, rememberMs, "timed out");
+    extraDenies.add(answer.at);
+    extraDenies.add(real(answer.at));
+    // With the real child helper, finish walking the remaining roots past the hung one so healthy apps still get
+    // full outward-link protection (bounded to MAX_FOLLOWUP_PASSES so a launch never stalls).
+    if (look === lookInChild) {
+      for (let pass = 0; pass < MAX_FOLLOWUP_PASSES; pass++) {
+        const memNow = activeMemoryFor(holderKey, nowMs);
+        const nextSkip = new Set<string>([...initialSkip, ...memNow.keys(), ...completedByRoot.keys()]);
+        const next = await runOnce(nextSkip, STORAGE_FOLLOWUP_LOOK_MS);
+        if (next.kind === "done") {
+          recordDone(next);
+          break;
+        }
+        if (next.kind === "timed-out" && next.at !== null) {
+          addWalks(next.completed);
+          rememberRootOutcome(holderKey, next.at, "timed-out", nowMs, rememberMs, "timed out");
+          extraDenies.add(next.at);
+          extraDenies.add(real(next.at));
+          if (nextSkip.has(next.at)) break;
+        } else {
+          addWalks(next.completed);
+          break;
+        }
+      }
+    }
+  } else if (answer.kind === "timed-out" || answer.kind === "failed") {
+    addWalks(answer.completed);
+    const status = answer.kind === "timed-out" ? "timed-out" : "failed";
+    const detail = answer.kind === "failed" ? answer.detail : "timed out";
+    rememberRootOutcome(holderKey, "*", status, nowMs, rememberMs, detail);
+    wholeWalkEntry = activeMemoryFor(holderKey, nowMs).get("*") ?? null;
+  } else {
+    recordDone(answer);
   }
-  if (answer.kind === "timed-out") {
-    const apps = answer.at === null ? [] : appsOf([answer.at], base);
-    throw new ProtectedStorageRefusal(apps, "timed-out", storageRefusalWords(apps, "timed-out", holder));
+
+  // Ensure every root (by name and realpath) and every discovered outward link is denied.
+  const storage = buildWholeRootStorage(base, env, platform, extraNames, extraDenies);
+  const currentMem = activeMemoryFor(holderKey, nowMs);
+  const stateByRoot = new Map<string, ProtectedRootState>();
+
+  for (const entry of completedByRoot.values()) {
+    if (entry.status === "absent") continue;
+    const remembered = currentMem.get(entry.root) ?? currentMem.get(entry.name);
+    if (entry.status === "skipped" && remembered !== undefined) {
+      stateByRoot.set(entry.root, {
+        app: appOfRoot(entry.root, entry.name, base),
+        name: entry.name,
+        root: entry.root,
+        status: remembered.status,
+        wholeRootDenied: true,
+        checkedAt: new Date(remembered.checkedAt).toISOString(),
+        expiresAt: new Date(remembered.expiresAt).toISOString(),
+        ...(remembered.detail === undefined ? {} : { detail: remembered.detail }),
+      });
+    } else if (entry.status === "unfinished" || entry.status === "unreadable") {
+      stateByRoot.set(entry.root, {
+        app: appOfRoot(entry.root, entry.name, base),
+        name: entry.name,
+        root: entry.root,
+        status: entry.status,
+        wholeRootDenied: true,
+        checkedAt: now.toISOString(),
+        expiresAt: new Date(nowMs + rememberMs).toISOString(),
+        ...(entry.detail === undefined ? {} : { detail: entry.detail }),
+      });
+    } else if (entry.status === "bounded") {
+      stateByRoot.set(entry.root, {
+        app: appOfRoot(entry.root, entry.name, base),
+        name: entry.name,
+        root: entry.root,
+        status: "bounded",
+        wholeRootDenied: true,
+        checkedAt: now.toISOString(),
+        expiresAt: null,
+        ...(entry.detail === undefined ? {} : { detail: entry.detail }),
+      });
+    } else if (entry.status === "walked") {
+      stateByRoot.set(entry.root, {
+        app: appOfRoot(entry.root, entry.name, base),
+        name: entry.name,
+        root: entry.root,
+        status: "walked",
+        wholeRootDenied: false,
+        checkedAt: now.toISOString(),
+        expiresAt: null,
+      });
+    }
   }
-  if (answer.kind === "failed") throw new ProtectedStorageRefusal([], "failed", storageRefusalWords([], "failed", holder));
-  if (answer.unfinished.length > 0) {
-    const apps = appsOf(answer.unfinished, base);
-    throw new ProtectedStorageRefusal(apps, "unfinished", storageRefusalWords(apps, "unfinished", holder));
+
+  for (const [key, remembered] of currentMem) {
+    if (key === "*" || stateByRoot.has(remembered.root)) continue;
+    const matchedName = storage.names.find(n => n === remembered.root || real(n) === remembered.root) ?? remembered.root;
+    stateByRoot.set(remembered.root, {
+      app: appOfRoot(remembered.root, matchedName, base),
+      name: matchedName,
+      root: remembered.root,
+      status: remembered.status,
+      wholeRootDenied: true,
+      checkedAt: new Date(remembered.checkedAt).toISOString(),
+      expiresAt: new Date(remembered.expiresAt).toISOString(),
+      ...(remembered.detail === undefined ? {} : { detail: remembered.detail }),
+    });
   }
-  return answer.storage;
+
+  if (wholeWalkEntry !== null) {
+    for (const name of storage.names) {
+      try { lstatSync(name); } catch { continue; }
+      const root = real(name);
+      if (stateByRoot.has(root)) continue;
+      stateByRoot.set(root, {
+        app: appOfRoot(root, name, base),
+        name,
+        root,
+        status: wholeWalkEntry.status,
+        wholeRootDenied: true,
+        checkedAt: new Date(wholeWalkEntry.checkedAt).toISOString(),
+        expiresAt: new Date(wholeWalkEntry.expiresAt).toISOString(),
+        ...(wholeWalkEntry.detail === undefined ? {} : { detail: wholeWalkEntry.detail }),
+      });
+    }
+  }
+
+  return finalize(storage, [...stateByRoot.values()], wholeWalkEntry);
 }
 
 /** Where the check's child script is: beside this module once built, else the built copy (a run from source). */
@@ -362,9 +982,43 @@ export function storageLookScript(): string {
   return existsSync(beside) ? beside : fileURLToPath(new URL("../dist/protected-storage-look.js", import.meta.url));
 }
 
+const VALID_WALK_STATUS: ReadonlySet<string> = new Set(["walked", "bounded", "absent", "unreadable", "unfinished", "skipped"]);
+
+/** Parse per-root `root\t<json>` progress lines written by `protected-storage-look.ts`. */
+function parseRootLines(stdout: string): ProtectedRootWalk[] {
+  const roots: ProtectedRootWalk[] = [];
+  for (const line of stdout.split("\n")) {
+    if (!line.startsWith("root\t")) continue;
+    try {
+      const value = JSON.parse(line.slice(5)) as Record<string, unknown>;
+      if (value === null || typeof value !== "object" || Array.isArray(value)) continue;
+      const name = value["name"], root = value["root"], status = value["status"], denies = value["denies"];
+      if (typeof name !== "string" || !isAbsolute(name) || typeof root !== "string" || !isAbsolute(root)) continue;
+      if (typeof status !== "string" || !VALID_WALK_STATUS.has(status)) continue;
+      if (!Array.isArray(denies) || !denies.every(one => typeof one === "string" && isAbsolute(one))) continue;
+      roots.push({
+        name,
+        root,
+        status: status as ProtectedRootWalk["status"],
+        denies: denies as string[],
+        ...(typeof value["detail"] === "string" ? { detail: value["detail"] } : {}),
+      });
+    } catch { /* ignore malformed progress line */ }
+  }
+  return roots;
+}
+
+async function lookInChildWithLimit(request: StorageLookRequest, limitMs: number): Promise<StorageLookResult> {
+  const ran = await spawnLook(process.execPath, [storageLookScript(), JSON.stringify(request)], limitMs);
+  const parsed = readLook(ran);
+  const roots = parseRootLines(ran.stdout);
+  if (parsed.kind === "done") return roots.length > 0 ? { ...parsed, roots } : parsed;
+  return roots.length > 0 ? { ...parsed, completed: roots } : parsed;
+}
+
 /** The default check: node (or Electron as node) runs protected-storage-look.js, killed at STORAGE_LOOK_MS. */
 async function lookInChild(request: StorageLookRequest): Promise<StorageLookResult> {
-  return readLook(await spawnLook(process.execPath, [storageLookScript(), JSON.stringify(request)], STORAGE_LOOK_MS));
+  return lookInChildWithLimit(request, STORAGE_LOOK_MS);
 }
 
 /** A finished child's lines as the check's answer: `at\t<root>` before each walk, `done\t<answer>` once at the end. */

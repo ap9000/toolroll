@@ -29,6 +29,7 @@ import {
   KSelect,
   KTextarea,
 } from "../ui/kit/index.js";
+import type { RoadmapQuickActionKind, RoadmapQuickActionTarget } from "./roadmap-overlays.js";
 import { actorText, apiFetch, ColumnGlyph, isoDateInput, PRIORITY_LABELS, shortDate } from "./roadmap-shared.js";
 export { ensureRoadmapStyles as ensureStyles } from "./roadmap-shared.js";
 
@@ -757,7 +758,11 @@ export function RoadmapItemView({ view, csrf }: { view: BrowserRoadmapItemView; 
   const [showProps, setShowProps] = useState(true);
   const [focusCommentSignal, setFocusCommentSignal] = useState(0);
   const [editSignal, setEditSignal] = useState(0);
-  const [promoteOpen, setPromoteOpen] = useState<{ itemId: string; trigger: HTMLElement | null } | null>(null);
+  const [overlay, setOverlay] = useState<
+    | { kind: "promote"; itemId: string; trigger: HTMLElement | null }
+    | { kind: "quick-action"; action: RoadmapQuickActionKind; item: RoadmapQuickActionTarget; trigger: HTMLElement | null }
+    | null
+  >(null);
 
   useEffect(() => { setDetail(view.detail); }, [view.detail]);
 
@@ -771,22 +776,105 @@ export function RoadmapItemView({ view, csrf }: { view: BrowserRoadmapItemView; 
   });
 
   useEffect(() => {
+    const quickTarget = (): RoadmapQuickActionTarget => ({
+      id: detail.item.id,
+      version: detail.item.version,
+      title: detail.item.title,
+      columnId: detail.item.columnId,
+      priority: detail.item.priority,
+      assignee: detail.item.assignee,
+      dueAt: detail.item.dueAt,
+      repo: detail.item.repo,
+      labels: detail.item.allLabels,
+    });
     const onKey = (ev: Event) => {
       const action = (ev as CustomEvent<{ action: RoadmapShortcutAction }>).detail?.action;
       if (!action) return;
-      if (action === "toggle-inspector") setShowProps(v => !v);
-      else if (action === "promote" && detail.canPromote) setPromoteOpen({ itemId: detail.item.id, trigger: null });
-      else if (action === "edit" || action === "rename") setEditSignal(n => n + 1);
-      else if (action === "comment") setFocusCommentSignal(n => n + 1);
-      else if (action === "copy-id" && navigator.clipboard) {
-        void navigator.clipboard.writeText(detail.item.id).then(() => toast.success(`Copied ${detail.item.id}`), () => {});
-      } else if (action === "copy-url" && navigator.clipboard) {
-        void navigator.clipboard.writeText(window.location.href).then(() => toast.success(`Copied link to ${detail.item.id}`), () => {});
+      switch (action) {
+        case "toggle-inspector": setShowProps(v => !v); return;
+        case "promote":
+          if (detail.canPromote) setOverlay({ kind: "promote", itemId: detail.item.id, trigger: null });
+          return;
+        case "edit": setEditSignal(n => n + 1); return;
+        case "comment": setFocusCommentSignal(n => n + 1); return;
+        case "copy-id":
+          if (navigator.clipboard) {
+            void navigator.clipboard.writeText(detail.item.id).then(() => toast.success(`Copied ${detail.item.id}`), () => {});
+          }
+          return;
+        case "copy-url":
+          if (navigator.clipboard) {
+            void navigator.clipboard.writeText(window.location.href).then(() => toast.success(`Copied link to ${detail.item.id}`), () => {});
+          }
+          return;
+        case "go-inbox":
+        case "go-next":
+        case "go-done":
+        case "go-project":
+        case "go-views":
+          window.location.assign("/roadmap");
+          return;
+        case "go-mine": {
+          const me = view.viewer?.trim();
+          window.location.assign(me ? `/roadmap?actor=${encodeURIComponent(me)}` : "/roadmap");
+          return;
+        }
+        case "assign-me": {
+          if (!detail.canEdit) return;
+          const me = view.viewer?.trim();
+          if (!me) {
+            setOverlay({ kind: "quick-action", action: "assign", item: quickTarget(), trigger: null });
+            return;
+          }
+          void apiFetch<RoadmapMutatedRead>(
+            "PATCH",
+            `/engine/roadmap/items/${encodeURIComponent(detail.item.id)}`,
+            csrf,
+            { version: detail.item.version, assignee: me },
+          ).then(res => {
+            if (!res.ok || !res.data?.ok) {
+              toast.error(res.error || "Could not assign item.");
+              return;
+            }
+            toast.success(`Assigned ${detail.item.id} to ${me}`);
+            void refresh();
+          });
+          return;
+        }
+        case "status":
+        case "priority":
+        case "label-add":
+        case "label-remove":
+        case "assign":
+        case "rename":
+        case "due":
+        case "project":
+        case "dep-relates":
+        case "dep-blocks":
+        case "dep-blocked-by":
+          if (detail.canEdit) {
+            setOverlay({ kind: "quick-action", action: action as RoadmapQuickActionKind, item: quickTarget(), trigger: null });
+          }
+          break;
+        case "create":
+        case "escape":
+        case "filter":
+        case "filter-clear-all":
+        case "filter-clear-last":
+        case "move-down":
+        case "move-up":
+        case "open":
+        case "peek":
+        case "search":
+        case "select":
+        case "submit":
+        case "toggle-layout":
+          break;
       }
     };
     window.addEventListener(ROADMAP_KEY_EVENT, onKey);
     return () => window.removeEventListener(ROADMAP_KEY_EVENT, onKey);
-  }, [detail.item.id, detail.canPromote]);
+  }, [csrf, detail, refresh, view.viewer]);
 
   return (
     <div className="rm-detail-page" data-roadmap-item={detail.item.id}>
@@ -804,17 +892,28 @@ export function RoadmapItemView({ view, csrf }: { view: BrowserRoadmapItemView; 
         showProps={showProps}
         onToggleProps={() => setShowProps(v => !v)}
         onRefresh={refresh}
-        onPromote={trigger => setPromoteOpen({ itemId: detail.item.id, trigger })}
+        onPromote={trigger => setOverlay({ kind: "promote", itemId: detail.item.id, trigger })}
         focusCommentSignal={focusCommentSignal}
         editSignal={editSignal}
       />
-      {promoteOpen && (
+      {overlay && (
         <Suspense fallback={null}>
-          <LazyRoadmapOverlays
-            overlay={{ kind: "promote", itemId: promoteOpen.itemId, trigger: promoteOpen.trigger }}
-            csrf={csrf}
-            onClose={() => setPromoteOpen(null)}
-          />
+          {overlay.kind === "promote" ? (
+            <LazyRoadmapOverlays
+              overlay={overlay}
+              csrf={csrf}
+              onClose={() => setOverlay(null)}
+            />
+          ) : (
+            <LazyRoadmapOverlays
+              overlay={overlay}
+              columns={detail.columns}
+              projects={detail.projects}
+              csrf={csrf}
+              onClose={() => setOverlay(null)}
+              onMutated={() => { void refresh(); }}
+            />
+          )}
         </Suspense>
       )}
     </div>

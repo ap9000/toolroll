@@ -7,7 +7,8 @@ import { join, resolve } from "node:path";
 import { insidePlaneFence, journeyEnv, upgradeChanges, needsUpgrade, partRunner, planFor, releaseTagProblem, versionOnly } from "../scripts/release-check.mjs";
 import { historicalSchema, atLeast, completionProblems, FIRST_RELEASE, installPublished, lastPublished, ownedCacheDir, LONG_TEXT, missingTables, ROLLBACK_FROM, selectedVersions, upgradeLanes, upgradeVersions } from "../scripts/upgrade-path.mjs";
 import { openGate, providerCap } from "../scripts/provider-gate.mjs";
-import { ciJobNames, ciSucceeded, macUnitFiles, passedCandidateCI } from "../scripts/release-check-ci.mjs";
+import { CI_PART_EVIDENCE, ciCoverage, ciJobNames, ciSucceeded, codexUnitFiles, macUnitFiles, passedCandidateCI, passedCandidateProofs } from "../scripts/release-check-ci.mjs";
+import { parse as parseYaml } from "yaml";
 import { fakePid } from "../test/fake-pid.js";
 
 const pkg = (version: string, dependencies: Record<string, string> = { zod: "^3.23.0" }) => JSON.stringify({ name: "toolroll", version, type: "module", dependencies }, null, 2) + "\n";
@@ -170,16 +171,33 @@ describe("node scripts/release-check.mjs", () => {
   test("exact CI reuse runs macOS files locally, while --full still invokes the entire unit suite", () => {
     const at = fresh();
     const manifest = JSON.stringify({ name: "fixture", scripts: { typecheck: "node -e 0", build: "node -e 0", "test:all": "node units.cjs" } });
+    const linuxOnlyCiYml = [
+      "jobs:",
+      "  test-shard:",
+      "    name: node 24 · shard ${{ matrix.shard }}/12",
+      "    strategy:",
+      "      matrix:",
+      "        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]",
+      "  test:",
+      "    name: node 24 · ubuntu-latest",
+    ].join("\n") + "\n";
+    const linuxJobsSpec = JSON.stringify(
+      CI_PART_EVIDENCE.units.map(({ job, steps }) => ({
+        name: job,
+        steps: steps.map(req => ({ name: Array.isArray(req) ? req[0]! : req, status: "completed", conclusion: "success" })),
+      })),
+    );
     const gh = `#!/usr/bin/env node
 const { execFileSync } = require('node:child_process');
 const sha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 const common = { event: "push", head_sha: sha, status: 'completed', conclusion: 'success' };
+const specs = ${linuxJobsSpec};
 console.log(JSON.stringify(process.argv.at(-1).includes('/attempts/')
-  ? [{ jobs: [{ ...common, name: 'units' }] }]
+  ? [{ jobs: specs.map(spec => ({ ...common, run_id: 1, name: spec.name, steps: spec.steps })) }]
   : [{ workflow_runs: [{ ...common, id: 1, run_attempt: 1, path: '.github/workflows/ci.yml' }] }]));
 `;
     const base = repoWith(at, { "package.json": manifest, "units.cjs": "console.log('LOCAL_UNITS ' + JSON.stringify(process.argv.slice(2)))",
-      ".github/workflows/ci.yml": "jobs:\n  test:\n    name: units\n", "tools/gh": gh,
+      ".github/workflows/ci.yml": linuxOnlyCiYml, "tools/gh": gh,
       "src/native.test.ts": "// macOS-only test fixture", "src/common.test.ts": "// portable test fixture" }, { "src/code.ts": "export {};" });
     // Executable mode is part of this fixture's candidate, so it remains clean for CI reuse.
     chmodSync(join(at, "tools/gh"), 0o755);
@@ -192,6 +210,158 @@ console.log(JSON.stringify(process.argv.at(-1).includes('/attempts/')
     const full = execFileSync(process.execPath, [script, "--base", base, "--full"], { cwd: at, env, encoding: "utf8" });
     expect(full).not.toContain("unit suite reused:");
     expect(full).toContain('LOCAL_UNITS ["--run","--reporter=dot","--maxWorkers=8"]');
+  });
+
+  test("exact-commit green CI across ci.yml, journeys.yml and upgrade-path.yml runs only what CI does not cover", () => {
+    const at = fresh();
+    const manifest = JSON.stringify({
+      name: "fixture",
+      scripts: {
+        typecheck: "node -e \"console.log('LOCAL_TYPECHECK')\"",
+        build: "node -e \"console.log('LOCAL_BUILD')\"",
+        "test:all": "node units.cjs",
+      },
+    });
+    const ciYml = readFileSync(resolve(import.meta.dirname, "../.github/workflows/ci.yml"), "utf8");
+    const journeysYml = readFileSync(resolve(import.meta.dirname, "../.github/workflows/journeys.yml"), "utf8");
+    const upgradeYml = readFileSync(resolve(import.meta.dirname, "../.github/workflows/upgrade-path.yml"), "utf8");
+    const collectSteps = (reqs: readonly { job: string; steps: readonly (string | readonly string[])[] }[]) => {
+      const map: Record<string, string[]> = {};
+      for (const { job, steps } of reqs) {
+        const list = (map[job] ??= []);
+        for (const req of steps) {
+          const name = Array.isArray(req) ? req[0]! : req;
+          if (!list.includes(name)) list.push(name);
+        }
+      }
+      return map;
+    };
+    const ciNames = ciJobNames(ciYml);
+    const journeyNames = ciJobNames(journeysYml);
+    const upgradeNames = ciJobNames(upgradeYml);
+    const ciSteps = collectSteps([...CI_PART_EVIDENCE.typecheck, ...CI_PART_EVIDENCE.build.darwin, ...CI_PART_EVIDENCE.build.linux, ...CI_PART_EVIDENCE.units, ...CI_PART_EVIDENCE.macos]);
+    const journeySteps = collectSteps(CI_PART_EVIDENCE.journeys);
+    const upgradeSteps = collectSteps(CI_PART_EVIDENCE.upgrade);
+    const gh = `#!/usr/bin/env node
+const { execFileSync } = require('node:child_process');
+const sha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+const path = process.argv.at(-1);
+const repo = { full_name: 'ap9000/toolroll' };
+const ok = (extra) => ({ event: 'pull_request', head_sha: sha, status: 'completed', conclusion: 'success', repository: repo, head_repository: repo, ...extra });
+const upgradeConclusion = process.env.FAKE_UPGRADE_CONCLUSION || 'success';
+const stepConclusion = process.env.FAKE_STEP_CONCLUSION || 'success';
+const makeSteps = (names) => (names || []).map(name => ({ name, status: 'completed', conclusion: name === 'Tested commit' ? 'success' : stepConclusion }));
+const ciNames = ${JSON.stringify(ciNames)};
+const ciSteps = ${JSON.stringify(ciSteps)};
+const journeyNames = ${JSON.stringify(journeyNames)};
+const journeySteps = ${JSON.stringify(journeySteps)};
+const upgradeNames = ${JSON.stringify(upgradeNames)};
+const upgradeSteps = ${JSON.stringify(upgradeSteps)};
+if (path.includes('/workflows/ci.yml/runs')) {
+  console.log(JSON.stringify([{ workflow_runs: [ok({ id: 101, run_attempt: 1, path: '.github/workflows/ci.yml' })] }]));
+} else if (path.includes('/runs/101/attempts/1/jobs')) {
+  console.log(JSON.stringify([{ jobs: ciNames.map(name => ok({ name, run_id: 101, steps: makeSteps(ciSteps[name]) })) }]));
+} else if (path.includes('/workflows/journeys.yml/runs')) {
+  console.log(JSON.stringify([{ workflow_runs: [ok({ id: 102, run_attempt: 1, path: '.github/workflows/journeys.yml' })] }]));
+} else if (path.includes('/runs/102/attempts/1/jobs')) {
+  console.log(JSON.stringify([{ jobs: journeyNames.map(name => ok({ name, run_id: 102, steps: makeSteps(journeySteps[name]) })) }]));
+} else if (path.includes('/workflows/upgrade-path.yml/runs')) {
+  console.log(JSON.stringify([{ workflow_runs: [ok({ id: 103, run_attempt: 1, path: '.github/workflows/upgrade-path.yml' })] }]));
+} else if (path.includes('/runs/103/attempts/1/jobs')) {
+  console.log(JSON.stringify([{ jobs: upgradeNames.map(name => ok({ name, run_id: 103, conclusion: name === 'upgrade path' ? upgradeConclusion : 'success', steps: makeSteps(upgradeSteps[name]) })) }]));
+} else {
+  console.log('[]');
+}
+`;
+    const base = repoWith(at, {
+      "package.json": manifest,
+      "units.cjs": "console.log('LOCAL_UNITS ' + JSON.stringify(process.argv.slice(2)))",
+      "scripts/flows-e2e.mjs": "",
+      "scripts/app-e2e.mjs": "",
+      "scripts/e2e-parallel.mjs": "console.log('LOCAL_JOURNEY ' + process.argv.slice(2).join(' '))",
+      "scripts/upgrade-path.mjs": "console.log('LOCAL_UPGRADE ' + process.argv.slice(2).join(' '))",
+      ".github/workflows/ci.yml": ciYml,
+      ".github/workflows/journeys.yml": journeysYml,
+      ".github/workflows/upgrade-path.yml": upgradeYml,
+      "src/native.test.ts": "// macOS-only test fixture (covered by ci.yml macos-latest)\n",
+      "src/codex-only.test.ts": "// uses codexSandbox()\n",
+      "src/store.ts": "export const v = 1;\n",
+    }, {
+      "src/store.ts": "export const v = 2;\n",
+    });
+    gitIn(at, "tag", "v0.9.5", base);
+    // Keep stand-in binaries outside the repo so `git status` stays clean.
+    const toolDir = mkdtempSync(join(tmpdir(), "so-rc-tools-"));
+    try {
+      writeFileSync(join(toolDir, "gh"), gh, { mode: 0o755 });
+      for (const bin of ["git", "sh", "env"]) {
+        const resolved = execFileSync("/bin/sh", ["-c", `command -v ${bin}`], { encoding: "utf8" }).trim();
+        symlinkSync(resolved, join(toolDir, bin));
+      }
+      symlinkSync(process.execPath, join(toolDir, "node"));
+      const npmBin = execFileSync("/bin/sh", ["-c", "command -v npm"], { encoding: "utf8" }).trim();
+      symlinkSync(npmBin, join(toolDir, "npm"));
+      const env = { ...LOCAL_TAGS, PATH: toolDir, TOOLROLL_TEST_CODEX_SANDBOX: "" };
+
+      // 1. All three CI workflows green on exact commit with step execution evidence: nothing left to run locally.
+      const allCovered = execFileSync(process.execPath, [script, "--base", base], { cwd: at, env, encoding: "utf8" });
+      expect(allCovered).toContain("unit suite reused:");
+      expect(allCovered).toContain("scripted journeys reused:");
+      expect(allCovered).toContain("upgrade path reused:");
+      expect(allCovered).toContain("typecheck reused:");
+      expect(allCovered).toContain("build reused:");
+      expect(allCovered).not.toContain("LOCAL_TYPECHECK");
+      expect(allCovered).not.toContain("LOCAL_BUILD");
+      expect(allCovered).not.toContain("LOCAL_UNITS");
+      expect(allCovered).not.toContain("LOCAL_JOURNEY");
+      expect(allCovered).not.toContain("LOCAL_UPGRADE");
+
+      // 2. Jobs all conclude success, but their test/typecheck/build/journey/upgrade STEPS are skipped -> everything runs locally.
+      const skippedSteps = execFileSync(process.execPath, [script, "--base", base], { cwd: at, env: { ...env, FAKE_STEP_CONCLUSION: "skipped" }, encoding: "utf8" });
+      expect(skippedSteps).not.toContain("unit suite reused:");
+      expect(skippedSteps).not.toContain("scripted journeys reused:");
+      expect(skippedSteps).not.toContain("upgrade path reused:");
+      expect(skippedSteps).not.toContain("typecheck reused:");
+      expect(skippedSteps).not.toContain("build reused:");
+      expect(skippedSteps).toContain("LOCAL_TYPECHECK");
+      expect(skippedSteps).toContain("LOCAL_BUILD");
+      expect(skippedSteps).toContain('LOCAL_UNITS ["--run","--reporter=dot","--maxWorkers=8"]');
+      expect(skippedSteps).toContain("LOCAL_JOURNEY scripts/flows-e2e.mjs --journeys scripted");
+      expect(skippedSteps).toContain("LOCAL_JOURNEY scripts/app-e2e.mjs --skip-build --journeys scripted");
+      expect(skippedSteps).toContain("LOCAL_UPGRADE");
+
+      // 3. When local `codex` IS installed, only the Codex-sandbox test files (+ local build) run locally; CI-covered parts skip.
+      writeFileSync(join(toolDir, "codex"), "#!/bin/sh\necho codex 0.0.0\n", { mode: 0o755 });
+      const withCodex = execFileSync(process.execPath, [script, "--base", base], { cwd: at, env, encoding: "utf8" });
+      expect(withCodex).toContain("LOCAL_BUILD");
+      expect(withCodex).toContain('LOCAL_UNITS ["--run","--reporter=dot","--maxWorkers=8","src/codex-only.test.ts"]');
+      expect(withCodex).not.toContain("LOCAL_TYPECHECK");
+      expect(withCodex).not.toContain("LOCAL_JOURNEY");
+      expect(withCodex).not.toContain("LOCAL_UPGRADE");
+      rmSync(join(toolDir, "codex"));
+
+      // 4. Skipped upgrade job in upgrade-path.yml fails closed: build + upgrade run locally, rest stays reused.
+      const skippedUpgrade = execFileSync(process.execPath, [script, "--base", base], { cwd: at, env: { ...env, FAKE_UPGRADE_CONCLUSION: "skipped" }, encoding: "utf8" });
+      expect(skippedUpgrade).toContain("LOCAL_BUILD");
+      expect(skippedUpgrade).toContain("LOCAL_UPGRADE");
+      expect(skippedUpgrade).not.toContain("LOCAL_TYPECHECK");
+      expect(skippedUpgrade).not.toContain("LOCAL_UNITS");
+      expect(skippedUpgrade).not.toContain("LOCAL_JOURNEY");
+
+      // 5. Model-facing change: real-model journeys (flows-real, app-real) and local build still run; CI-covered parts skip.
+      writeFileSync(join(at, "src/lead.ts"), "export const lead = true;\n");
+      gitIn(at, "add", "."); gitIn(at, "commit", "-qm", "model-facing");
+      const realOnly = execFileSync(process.execPath, [script, "--base", base], { cwd: at, env, encoding: "utf8" });
+      expect(realOnly).toContain("LOCAL_BUILD");
+      expect(realOnly).toContain("LOCAL_JOURNEY scripts/flows-e2e.mjs --journeys real");
+      expect(realOnly).toContain("LOCAL_JOURNEY scripts/app-e2e.mjs --skip-build --journeys real");
+      expect(realOnly).not.toContain("--journeys scripted");
+      expect(realOnly).not.toContain("LOCAL_TYPECHECK");
+      expect(realOnly).not.toContain("LOCAL_UNITS");
+      expect(realOnly).not.toContain("LOCAL_UPGRADE");
+    } finally {
+      rmSync(toolDir, { recursive: true, force: true });
+    }
   });
 
   /** A checkout with journey scripts and a stand-in runner that logs how it is asked to run (and whether it was handed
@@ -566,16 +736,115 @@ describe("release check speed without weakening checks", () => {
     expect(() => upgradeLanes("0", 4)).toThrow();
   });
 
-  test("CI requires every workflow job on exactly the candidate, with no skipped or pending jobs", () => {
-    const expected = ciJobNames(readFileSync(resolve(import.meta.dirname, "../.github/workflows/ci.yml"), "utf8"));
+  test("CI requires every workflow job on exactly the candidate, with step-level execution evidence (no skipped/cancelled/missing steps)", () => {
+    const ciText = readFileSync(resolve(import.meta.dirname, "../.github/workflows/ci.yml"), "utf8");
+    const journeysText = readFileSync(resolve(import.meta.dirname, "../.github/workflows/journeys.yml"), "utf8");
+    const upgradeText = readFileSync(resolve(import.meta.dirname, "../.github/workflows/upgrade-path.yml"), "utf8");
+
+    // Contract: every job and step name in CI_PART_EVIDENCE matches the real workflow definitions.
+    const workflowStepsByJob = (workflowText: string): Map<string, Set<string>> => {
+      const parsed = parseYaml(workflowText) as { jobs?: Record<string, { name?: string; strategy?: { matrix?: Record<string, unknown[]> }; steps?: { name?: string; run?: string }[] }> };
+      const map = new Map<string, Set<string>>();
+      for (const [id, job] of Object.entries(parsed?.jobs ?? {})) {
+        let rows: Record<string, unknown>[] = [{}];
+        for (const [axis, values] of Object.entries(job.strategy?.matrix ?? {})) {
+          rows = rows.flatMap(row => values.map(value => ({ ...row, [axis]: value })));
+        }
+        for (const row of rows) {
+          const expand = (s: string) => s.replace(/\$\{\{\s*matrix\.(\w+)\s*\}\}/g, (_, k: string) => String(row[k]));
+          const jobName = expand(job.name ?? id);
+          const stepNames = new Set<string>();
+          for (const step of job.steps ?? []) {
+            if (typeof step.name === "string") stepNames.add(expand(step.name));
+            else if (typeof step.run === "string") stepNames.add(`Run ${expand(step.run.split("\n")[0] ?? "")}`);
+          }
+          map.set(jobName, stepNames);
+        }
+      }
+      return map;
+    };
+    const ciStepMap = workflowStepsByJob(ciText);
+    for (const reqs of [CI_PART_EVIDENCE.typecheck, CI_PART_EVIDENCE.build.darwin, CI_PART_EVIDENCE.build.linux, CI_PART_EVIDENCE.units, CI_PART_EVIDENCE.macos]) {
+      for (const { job, steps } of reqs) {
+        const defined = ciStepMap.get(job);
+        expect(defined, `ci.yml missing job ${job}`).toBeDefined();
+        for (const req of steps) {
+          for (const stepName of Array.isArray(req) ? req : [req]) {
+            expect(defined!.has(stepName), `ci.yml job ${job} missing step ${stepName}`).toBe(true);
+          }
+        }
+      }
+    }
+    const journeyStepMap = workflowStepsByJob(journeysText);
+    for (const { job, steps } of CI_PART_EVIDENCE.journeys) {
+      for (const req of steps) {
+        for (const stepName of Array.isArray(req) ? req : [req]) {
+          expect(journeyStepMap.get(job)?.has(stepName), `journeys.yml job ${job} missing step ${stepName}`).toBe(true);
+        }
+      }
+    }
+    const upgradeStepMap = workflowStepsByJob(upgradeText);
+    for (const { job, steps } of CI_PART_EVIDENCE.upgrade) {
+      for (const req of steps) {
+        for (const stepName of Array.isArray(req) ? req : [req]) {
+          expect(upgradeStepMap.get(job)?.has(stepName), `upgrade-path.yml job ${job} missing step ${stepName}`).toBe(true);
+        }
+      }
+    }
+
+    const expected = ciJobNames(ciText);
     expect(expected).toContain("node 24 · ubuntu-latest");
     expect(expected).toContain("node 24 · macos-latest");
+    // Without execution jobs/steps, coverage stays completely false (fail closed).
+    expect(ciCoverage(ciText, null as never, "darwin")).toEqual({ typecheck: false, build: false, units: false, macos: false });
+
+    const allCiReqs = [...CI_PART_EVIDENCE.typecheck, ...CI_PART_EVIDENCE.build.darwin, ...CI_PART_EVIDENCE.build.linux, ...CI_PART_EVIDENCE.units, ...CI_PART_EVIDENCE.macos];
+    const stepsByJob = new Map<string, { name: string; status: string; conclusion: string }[]>();
+    for (const { job, steps } of allCiReqs) {
+      const list = stepsByJob.get(job) ?? [];
+      for (const req of steps) {
+        const name = Array.isArray(req) ? req[0]! : req;
+        if (!list.some(one => one.name === name)) list.push({ name, status: "completed", conclusion: "success" });
+      }
+      stepsByJob.set(job, list);
+    }
     const sha = "a".repeat(40);
-    const run = { event: "push", head_sha: sha, path: ".github/workflows/ci.yml", status: "completed", conclusion: "success" };
-    const jobs = expected.map(name => ({ name, head_sha: sha, status: "completed", conclusion: "success" }));
+    const repo = { full_name: "ap9000/toolroll" };
+    const run = { event: "pull_request", head_sha: sha, path: ".github/workflows/ci.yml", status: "completed", conclusion: "success", repository: repo, head_repository: repo };
+    const jobs = expected.map(name => ({ name, head_sha: sha, status: "completed", conclusion: "success", steps: stepsByJob.get(name) ?? [] }));
+    expect(ciCoverage(ciText, jobs, "darwin", { sha })).toEqual({ typecheck: true, build: true, units: true, macos: true });
+    expect(ciCoverage(ciText, jobs, "linux", { sha })).toEqual({ typecheck: true, build: true, units: true, macos: true });
+    expect(ciCoverage(ciText, jobs, "win32", { sha })).toEqual({ typecheck: true, build: false, units: true, macos: true });
+    // Engine cache-miss path (Verify skipped, Build succeeded) still proves build; both skipped refuses build.
+    const cacheMissJobs = jobs.map(j => j.name === "engine · darwin-arm64"
+      ? {
+          ...j,
+          steps: [
+            { name: "Tested commit", status: "completed", conclusion: "success" },
+            { name: "Verify cached host engine binary", status: "completed", conclusion: "skipped" },
+            { name: "Build, sign and self-check host engine binary", status: "completed", conclusion: "success" },
+          ],
+        }
+      : j);
+    expect(ciCoverage(ciText, cacheMissJobs, "darwin", { sha }).build).toBe(true);
+    const engineSkippedJobs = jobs.map(j => j.name === "engine · darwin-arm64"
+      ? {
+          ...j,
+          steps: [
+            { name: "Tested commit", status: "completed", conclusion: "success" },
+            { name: "Verify cached host engine binary", status: "completed", conclusion: "skipped" },
+            { name: "Build, sign and self-check host engine binary", status: "completed", conclusion: "skipped" },
+          ],
+        }
+      : j);
+    expect(ciCoverage(ciText, engineSkippedJobs, "darwin", { sha }).build).toBe(false);
+
     expect(ciSucceeded(sha, run, jobs, expected)).toBe(true);
-    for (const event of ["pull_request", "pull_request_target", "workflow_dispatch", undefined])
+    expect(ciSucceeded(sha, { ...run, event: "push" }, jobs, expected)).toBe(true);
+    for (const event of ["pull_request_target", "workflow_dispatch", "schedule", undefined])
       expect(ciSucceeded(sha, { ...run, event }, jobs, expected)).toBe(false);
+    // Fork runs never count as exact-commit CI proof.
+    expect(ciSucceeded(sha, { ...run, head_repository: { full_name: "fork/toolroll" } }, jobs, expected)).toBe(false);
     expect(ciSucceeded("b".repeat(40), run, jobs, expected)).toBe(false);
     expect(ciSucceeded(sha, { ...run, path: ".github/workflows/other.yml" }, jobs, expected)).toBe(false);
     for (const conclusion of ["skipped", "failure", "cancelled", null])
@@ -586,31 +855,189 @@ describe("release check speed without weakening checks", () => {
     expect(ciSucceeded(sha, run, [...jobs, jobs[0]], expected)).toBe(false);
   });
 
-  test("CI API is pinned by sha and latest attempt; unknown, dirty and full fall back", () => {
+  test("CI API is pinned by sha and latest attempt; unknown workflows, skipped steps, dirty trees and --full run locally", () => {
     const sha = "a".repeat(40), requests: string[][] = [];
-    const workflow = () => "jobs:\n  test:\n    name: units\n";
-    const run = { event: "push", id: 7, run_attempt: 2, head_sha: sha, path: ".github/workflows/ci.yml", status: "completed", conclusion: "success" };
+    const ciText = readFileSync(resolve(import.meta.dirname, "../.github/workflows/ci.yml"), "utf8");
+    const ciNames = ciJobNames(ciText);
+    const allCiReqs = [...CI_PART_EVIDENCE.typecheck, ...CI_PART_EVIDENCE.build.darwin, ...CI_PART_EVIDENCE.build.linux, ...CI_PART_EVIDENCE.units, ...CI_PART_EVIDENCE.macos];
+    const stepMap = new Map<string, { name: string; status: string; conclusion: string }[]>();
+    for (const { job, steps } of allCiReqs) {
+      const list = stepMap.get(job) ?? [];
+      for (const req of steps) {
+        const name = Array.isArray(req) ? req[0]! : req;
+        if (!list.some(one => one.name === name)) list.push({ name, status: "completed", conclusion: "success" });
+      }
+      stepMap.set(job, list);
+    }
+    const workflow = () => ciText;
+    const run = { event: "pull_request", id: 7, run_attempt: 2, head_sha: sha, path: ".github/workflows/ci.yml", status: "completed", conclusion: "success" };
+    const makeJobs = (stepConclusion = "success") => ciNames.map(name => ({
+      name,
+      head_sha: sha,
+      run_id: 7,
+      status: "completed",
+      conclusion: "success",
+      steps: (stepMap.get(name) ?? []).map(step => ({ ...step, conclusion: step.name === "Tested commit" ? "success" : stepConclusion })),
+    }));
+    let jobMode: "ok" | "skipped-steps" | "cancelled-steps" | "no-steps" = "ok";
     const exec = (_: string, args: string[]) => {
       requests.push(args);
-      return JSON.stringify(args.at(-1)!.includes("/attempts/") ? [{ jobs: [{ name: "units", head_sha: sha, status: "completed", conclusion: "success" }] }] : [{ workflow_runs: [run] }]);
+      if (args.at(-1)!.includes("/attempts/")) {
+        const jobs = jobMode === "ok" ? makeJobs("success")
+          : jobMode === "skipped-steps" ? makeJobs("skipped")
+          : jobMode === "cancelled-steps" ? makeJobs("cancelled")
+          : ciNames.map(name => ({ name, head_sha: sha, run_id: 7, status: "completed", conclusion: "success" }));
+        return JSON.stringify([{ jobs }]);
+      }
+      return JSON.stringify([{ workflow_runs: [run] }]);
     };
     const git = (...args: string[]) => args[0] === "status" ? "" : sha;
-    expect(passedCandidateCI({ git, exec, workflow }).passed).toBe(true);
+    expect(passedCandidateCI({ git, exec, workflow, platform: "darwin" })).toMatchObject({
+      passed: true,
+      covers: { typecheck: true, build: true, units: true, macos: true },
+    });
     expect(requests[0]!.at(-1)).toContain(`head_sha=${sha}`);
     expect(requests[1]!.at(-1)).toContain("/runs/7/attempts/2/jobs");
-    run.event = "pull_request";
-    expect(passedCandidateCI({ git, exec, workflow }).passed).toBe(false);
+
+    // Jobs succeed on exact commit, but test/typecheck/build steps are skipped, cancelled, or missing -> MUST run locally.
+    for (const mode of ["skipped-steps", "cancelled-steps", "no-steps"] as const) {
+      jobMode = mode;
+      const refused = passedCandidateCI({ git, exec, workflow, platform: "darwin" });
+      expect(refused.passed, mode).toBe(false);
+      expect(refused.covers, mode).toEqual({ typecheck: false, build: false, units: false, macos: false });
+    }
+    jobMode = "ok";
+
+    // Unknown minimal workflow with no recognized execution evidence runs locally.
+    const unknownWorkflow = () => "jobs:\n  test:\n    name: units\n";
+    const unknownExec = (_: string, args: string[]) => JSON.stringify(
+      args.at(-1)!.includes("/attempts/")
+        ? [{ jobs: [{ name: "units", head_sha: sha, run_id: 7, status: "completed", conclusion: "success", steps: [{ name: "Run tests", status: "completed", conclusion: "success" }] }] }]
+        : [{ workflow_runs: [run] }],
+    );
+    expect(passedCandidateCI({ git, exec: unknownExec, workflow: unknownWorkflow })).toMatchObject({
+      passed: false,
+      covers: { typecheck: false, build: false, units: false, macos: false },
+    });
+
+    run.event = "workflow_dispatch";
+    expect(passedCandidateCI({ git, exec, workflow, platform: "darwin" }).passed).toBe(false);
     run.event = "push";
+    expect(passedCandidateCI({ git, exec, workflow, platform: "darwin" }).passed).toBe(true);
     expect(passedCandidateCI({ git, exec: () => { throw Error("offline"); }, workflow }).passed).toBe(false);
     expect(passedCandidateCI({ git: () => "dirty", exec, workflow }).passed).toBe(false);
     expect(passedCandidateCI({ full: true, git, exec, workflow }).passed).toBe(false);
     expect(() => ciJobNames("jobs:\n  unit:\n    strategy:\n      matrix:\n        include: []\n")).toThrow();
   });
 
-  test("CI reuse keeps native macOS tests including sandbox and browser coverage", () => {
+  test("passedCandidateProofs requires step execution evidence across ci.yml, journeys.yml and upgrade-path.yml; skipped steps fall back locally", () => {
+    const sha = "c".repeat(40);
+    const repo = { full_name: "ap9000/toolroll" };
+    const workflows = {
+      ci: () => readFileSync(resolve(import.meta.dirname, "../.github/workflows/ci.yml"), "utf8"),
+      journeys: () => readFileSync(resolve(import.meta.dirname, "../.github/workflows/journeys.yml"), "utf8"),
+      upgrade: () => readFileSync(resolve(import.meta.dirname, "../.github/workflows/upgrade-path.yml"), "utf8"),
+    };
+    const ciNames = ciJobNames(workflows.ci());
+    const journeyNames = ciJobNames(workflows.journeys());
+    const upgradeNames = ciJobNames(workflows.upgrade());
+    const buildSteps = (reqs: readonly { job: string; steps: readonly (string | readonly string[])[] }[]) => {
+      const map = new Map<string, { name: string; status: string; conclusion: string }[]>();
+      for (const { job, steps } of reqs) {
+        const list = map.get(job) ?? [];
+        for (const req of steps) {
+          const name = Array.isArray(req) ? req[0]! : req;
+          if (!list.some(one => one.name === name)) list.push({ name, status: "completed", conclusion: "success" });
+        }
+        map.set(job, list);
+      }
+      return map;
+    };
+    const ciStepMap = buildSteps([...CI_PART_EVIDENCE.typecheck, ...CI_PART_EVIDENCE.build.darwin, ...CI_PART_EVIDENCE.build.linux, ...CI_PART_EVIDENCE.units, ...CI_PART_EVIDENCE.macos]);
+    const journeyStepMap = buildSteps(CI_PART_EVIDENCE.journeys);
+    const upgradeStepMap = buildSteps(CI_PART_EVIDENCE.upgrade);
+
+    const ok = (extra: Record<string, unknown>) => ({ event: "pull_request", head_sha: sha, status: "completed", conclusion: "success", repository: repo, head_repository: repo, ...extra });
+    let upgradeConclusion = "success";
+    let skipStepsFor: { job: string; stepSubstr: string }[] = [];
+    const applySkips = (jobName: string, steps: { name: string; status: string; conclusion: string }[]) =>
+      steps.map(step => skipStepsFor.some(rule => rule.job === jobName && step.name.includes(rule.stepSubstr))
+        ? { ...step, conclusion: "skipped" }
+        : step);
+
+    const exec = (_: string, args: string[]) => {
+      const endpoint = args.at(-1)!;
+      if (endpoint.includes("/workflows/ci.yml/runs")) return JSON.stringify([{ workflow_runs: [ok({ id: 1, run_attempt: 1, path: ".github/workflows/ci.yml" })] }]);
+      if (endpoint.includes("/runs/1/attempts/1/jobs")) {
+        return JSON.stringify([{ jobs: ciNames.map(name => ok({ name, run_id: 1, steps: applySkips(name, ciStepMap.get(name) ?? []) })) }]);
+      }
+      if (endpoint.includes("/workflows/journeys.yml/runs")) return JSON.stringify([{ workflow_runs: [ok({ id: 2, run_attempt: 1, path: ".github/workflows/journeys.yml" })] }]);
+      if (endpoint.includes("/runs/2/attempts/1/jobs")) {
+        return JSON.stringify([{ jobs: journeyNames.map(name => ok({ name, run_id: 2, steps: applySkips(name, journeyStepMap.get(name) ?? []) })) }]);
+      }
+      if (endpoint.includes("/workflows/upgrade-path.yml/runs")) return JSON.stringify([{ workflow_runs: [ok({ id: 3, run_attempt: 1, path: ".github/workflows/upgrade-path.yml" })] }]);
+      if (endpoint.includes("/runs/3/attempts/1/jobs")) {
+        return JSON.stringify([{ jobs: upgradeNames.map(name => ok({ name, run_id: 3, conclusion: name === "upgrade path" ? upgradeConclusion : "success", steps: applySkips(name, upgradeStepMap.get(name) ?? []) })) }]);
+      }
+      throw Error(`unexpected endpoint ${endpoint}`);
+    };
+    const git = (...args: string[]) => args[0] === "status" ? "" : sha;
+
+    // 1. All jobs AND execution steps succeed -> every part covered.
+    const all = passedCandidateProofs({ git, exec, workflows, want: { ci: true, journeys: true, upgrade: true }, platform: "darwin" });
+    expect(all.ci.passed).toBe(true);
+    expect(all.ci.covers).toEqual({ typecheck: true, build: true, units: true, macos: true });
+    expect(all.journeys.passed).toBe(true);
+    expect(all.upgrade.passed).toBe(true);
+
+    // 2. Jobs all conclude success, but test/typecheck/build/journey/upgrade steps are skipped -> every part runs locally.
+    skipStepsFor = [
+      { job: "node 24 · shard 1/12", stepSubstr: "typecheck" },
+      { job: "node 24 · shard 5/12", stepSubstr: "test:all" },
+      { job: "node 24 · macos shard 2/5", stepSubstr: "test:all" },
+      { job: "build · dist", stepSubstr: "build:dist" },
+      { job: "journeys · flows (scripted)", stepSubstr: "Scripted journeys" },
+      { job: "upgrade path", stepSubstr: "upgrade-path.mjs" },
+    ];
+    const allSkippedSteps = passedCandidateProofs({ git, exec, workflows, want: { ci: true, journeys: true, upgrade: true }, platform: "darwin" });
+    expect(allSkippedSteps.ci.passed).toBe(false);
+    expect(allSkippedSteps.ci.covers).toEqual({ typecheck: false, build: false, units: false, macos: false });
+    expect(allSkippedSteps.journeys.passed).toBe(false);
+    expect(allSkippedSteps.upgrade.passed).toBe(false);
+
+    // 3. Skipping only typecheck step forces typecheck local while units/macos/build still have evidence.
+    skipStepsFor = [{ job: "node 24 · shard 1/12", stepSubstr: "typecheck" }];
+    const noTypecheck = passedCandidateProofs({ git, exec, workflows, want: { ci: true, journeys: false, upgrade: false }, platform: "darwin" });
+    expect(noTypecheck.ci.passed).toBe(true);
+    expect(noTypecheck.ci.covers).toEqual({ typecheck: false, build: true, units: true, macos: true });
+
+    // 4. Skipping only the Linux join verification step forces units local.
+    skipStepsFor = [{ job: "node 24 · ubuntu-latest", stepSubstr: "Every shard ran the whole suite" }];
+    const noUnitsJoin = passedCandidateProofs({ git, exec, workflows, want: { ci: true, journeys: false, upgrade: false }, platform: "darwin" });
+    expect(noUnitsJoin.ci.covers).toEqual({ typecheck: true, build: true, units: false, macos: true });
+
+    // 5. Skipped upgrade job refuses upgrade proof while ci & journeys remain valid.
+    skipStepsFor = [];
+    upgradeConclusion = "skipped";
+    const skipped = passedCandidateProofs({ git, exec, workflows, want: { ci: true, journeys: true, upgrade: true }, platform: "darwin" });
+    expect(skipped.ci.passed).toBe(true);
+    expect(skipped.journeys.passed).toBe(true);
+    expect(skipped.upgrade.passed).toBe(false);
+
+    // 6. --full disables every CI proof without querying GitHub.
+    const fullProofs = passedCandidateProofs({ full: true, git, exec: () => { throw Error("should not query"); }, workflows, want: { ci: true, journeys: true, upgrade: true } });
+    expect(fullProofs.ci.passed).toBe(false);
+    expect(fullProofs.journeys.passed).toBe(false);
+    expect(fullProofs.upgrade.passed).toBe(false);
+  });
+
+  test("CI reuse keeps native macOS tests and finds Codex-sandbox tests that CI runners cannot run", () => {
     const files = macUnitFiles(resolve(import.meta.dirname));
     for (const file of ["agent-fence.slow.test.ts", "boot-identity.test.ts", "scout-browser.test.ts"])
       expect(files).toContain(resolve(import.meta.dirname, file));
+    const codex = codexUnitFiles([resolve(import.meta.dirname), resolve(import.meta.dirname, "../test/attacks")]);
+    expect(codex).toContain(resolve(import.meta.dirname, "agent-fence.slow.test.ts"));
+    expect(codex).toContain(resolve(import.meta.dirname, "../test/attacks/fence-protected-storage.test.ts"));
   });
 
   test("passing unit regressions can print a synthetic journey failure without failing the outer check", async () => {

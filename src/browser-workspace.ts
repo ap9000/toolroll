@@ -1640,6 +1640,7 @@ export type BrowserRoadmapView = {
   board: RoadmapBoardRead;
   selectedItem: RoadmapItemDetailRead | null;
   room: string;
+  viewer?: string;
   query: { q: string; repo: string | null; archived: boolean };
 };
 
@@ -1647,6 +1648,7 @@ export type BrowserRoadmapItemView = {
   kind: 'roadmap-item';
   detail: RoadmapItemDetailRead;
   room: string;
+  viewer?: string;
 };
 
 export type BrowserView =

@@ -17,15 +17,57 @@
  * Usage:
  *   node scripts/roadmap-e2e.mjs --journeys scripted --skip-build [--shots-dir <dir>] [--output <dir>]
  */
+import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { option, SCRIPTED, world } from "./e2e-kit.mjs";
+
+/** page.goto, tolerating the page's own live update navigating it at the same moment: the interrupted visit is made once
+ * more, so a journey checks the page rather than a race between two navigations. */
+async function gotoSettled(target, url, options) {
+  try {
+    return await target.goto(url, options);
+  } catch (error) {
+    if (!String(error?.message ?? error).includes("interrupted by another navigation")) throw error;
+    await target.waitForLoadState("domcontentloaded").catch(() => {});
+    return await target.goto(url, options);
+  }
+}
+import { flag, groupList, option, SCRIPTED, world } from "./e2e-kit.mjs";
+
+const GROUPS = {
+  board: {
+    journeys: 8,
+    real: 0,
+    shared: 0,
+    about: "Desktop & phone board/list, server grouping/sorting, Linear shortcuts, filters, saved views, Markdown import, project split, and viewer isolation",
+  },
+  promote: {
+    journeys: 2,
+    real: 0,
+    shared: 0,
+    about: "Turn roadmap item into task (stale 409 reload), scripted plan & build, inspect Ready result, leave feedback, and Send back revision",
+  },
+};
+const group = option("--group", null);
+if (flag("--groups")) {
+  const list = groupList(GROUPS);
+  console.log(flag("--json") ? JSON.stringify(list) : list.map(one => `${one.name.padEnd(9)} ${String(one.journeys).padStart(2)} journeys (${one.real} real-model)  ${one.about}`).join("\n"));
+  process.exit(0);
+}
+if (group !== null && !(group in GROUPS)) {
+  console.error(`No group "${group}". The groups: ${Object.keys(GROUPS).join(", ")}`);
+  process.exit(2);
+}
 
 const shotsDir = option("--shots-dir", null) ? resolve(option("--shots-dir", "")) : null;
-if (shotsDir !== null) mkdirSync(shotsDir, { recursive: true });
 
-const w = await world("roadmap", {});
-const { base, page, cli, rows, auth, signIn } = w;
+const w = await world(group === null ? "roadmap" : `roadmap-${group}`, { groups: GROUPS });
+const { base, page, cli, rows, until, script, repo, auth, signIn } = w;
+if (!w.listing && shotsDir !== null) mkdirSync(shotsDir, { recursive: true });
+
+function journey(groupName, title, needs, body) {
+  return w.check(title, needs, body, { mode: SCRIPTED, groups: [groupName] });
+}
 
 async function saveShot(on, name) {
   await on.evaluate(() => Promise.race([
@@ -84,14 +126,14 @@ async function assertRoadmapCssLoaded(on, label, selector, expectedDisplay) {
 
 // ---- 1. Empty state (desktop) ---------------------------------------------------------------------------------------
 
-await w.check("Roadmap empty state at desktop viewport", [], async () => {
+await journey("board", "Roadmap empty state at desktop viewport", [], async () => {
   // Non-Roadmap page must not load the lazy Roadmap CSS chunk.
-  await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
+  await gotoSettled(page, `${base}/`, { waitUntil: "domcontentloaded" });
   const workHasRoadmapCss = await page.evaluate(() =>
     [...document.querySelectorAll('link[rel="stylesheet"]')].some(link => (link.getAttribute("href") ?? "").includes("chunk-roadmap.")));
   assert(!workHasRoadmapCss, "Work page (/) unexpectedly linked lazy Roadmap stylesheet");
 
-  await page.goto(`${base}/roadmap`, { waitUntil: "domcontentloaded" });
+  await gotoSettled(page, `${base}/roadmap`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector(".rm-page", { timeout: 15_000 });
   await assertRoadmapCssLoaded(page, "desktop /roadmap", ".rm-page", "flex");
   const text = await page.locator(".rm-page").innerText();
@@ -99,11 +141,11 @@ await w.check("Roadmap empty state at desktop viewport", [], async () => {
   assert(text.includes("Inbox") && text.includes("Next up") && text.includes("In progress") && text.includes("Done"), "missing default columns");
   await assertNoHorizontalOverflow(page, "desktop empty");
   await saveShot(page, "01-desktop-empty");
-}, { mode: SCRIPTED });
+});
 
 // ---- 2. Create items, secret refusal preserves draft, long-content --------------------------------------------------
 
-await w.check("Create items via sheet, secret refusal keeps draft, and long-content item renders cleanly", ["Roadmap empty state at desktop viewport"], async () => {
+await journey("board", "Create items via sheet, secret refusal keeps draft, and long-content item renders cleanly", ["Roadmap empty state at desktop viewport"], async () => {
   await page.locator('.rm-page button:has-text("New item")').first().click();
   const dialog = page.locator("[data-roadmap-create-form]");
   await dialog.waitFor({ state: "visible", timeout: 10_000 });
@@ -138,11 +180,11 @@ await w.check("Create items via sheet, secret refusal keeps draft, and long-cont
   await page.waitForSelector('[data-roadmap-card="rm-5"]', { timeout: 10_000 });
   await assertNoHorizontalOverflow(page, "desktop board");
   await saveShot(page, "02-desktop-board");
-}, { mode: SCRIPTED });
+});
 
 // ---- 3. Drag-and-drop move + Undo bar -------------------------------------------------------------------------------
 
-await w.check("Drag card between columns and Undo returns it", ["Create items via sheet, secret refusal keeps draft, and long-content item renders cleanly"], async () => {
+await journey("board", "Drag card between columns and Undo returns it", ["Create items via sheet, secret refusal keeps draft, and long-content item renders cleanly"], async () => {
   const card = page.locator('[data-roadmap-card="rm-1"]');
   const nextUpCol = page.locator('.rm-col[aria-label="Next up"]');
   await card.dragTo(nextUpCol);
@@ -153,11 +195,11 @@ await w.check("Drag card between columns and Undo returns it", ["Create items vi
   await undoBar.locator('button:has-text("Undo")').click();
   await undoBar.waitFor({ state: "hidden", timeout: 10_000 });
   await page.locator('.rm-col[aria-label="Inbox"] [data-roadmap-card="rm-1"]').waitFor({ state: "visible", timeout: 10_000 });
-}, { mode: SCRIPTED });
+});
 
 // ---- 4. Board <-> Grouped List + Multi-select + Floating Bulk bar ---------------------------------------------------
 
-await w.check("Switch Board to Grouped List and use floating Bulk action bar", ["Drag card between columns and Undo returns it"], async () => {
+await journey("board", "Switch Board to Grouped List and use floating Bulk action bar", ["Drag card between columns and Undo returns it"], async () => {
   await page.locator('[aria-label="Layout"] button:has-text("List")').click();
   await page.waitForSelector(".rm-list", { timeout: 10_000 });
   await page.locator('[data-roadmap-row="rm-1"] input[type="checkbox"]').check();
@@ -172,11 +214,11 @@ await w.check("Switch Board to Grouped List and use floating Bulk action bar", [
   await bulkBar.waitFor({ state: "hidden", timeout: 10_000 });
   await page.locator('[aria-label="Layout"] button:has-text("Board")').click();
   await page.waitForSelector(".rm-board", { timeout: 10_000 });
-}, { mode: SCRIPTED });
+});
 
 // ---- 5. Detail sheet (sub-item, dep, comment, activity) + Long-content full page ------------------------------------
 
-await w.check("Inspect detail sheet, add sub-item/dep/comment, and check long-content standalone page", ["Switch Board to Grouped List and use floating Bulk action bar"], async () => {
+await journey("board", "Inspect detail sheet, add sub-item/dep/comment, and check long-content standalone page", ["Switch Board to Grouped List and use floating Bulk action bar"], async () => {
   await page.locator('[data-roadmap-card="rm-1"] .rm-card-link').click();
   const detail = page.locator('[data-roadmap-detail="rm-1"]');
   await detail.waitFor({ state: "visible", timeout: 10_000 });
@@ -205,7 +247,7 @@ await w.check("Inspect detail sheet, add sub-item/dep/comment, and check long-co
   // Create a typed bug@1 item via CLI, move it to Next up, and inspect its typed fields + Activity.
   cli(["roadmap", "add", "Duplicate webhook receipt on retry timeout", "--repo", w.repo, "--column", "inbox", "--priority", "3", "--schema", "bug@1", "--field", "severity=high", "--field", "repro=Trigger retry twice within 1s", "--label", "area=api", ...auth]);
   cli(["roadmap", "move", "rm-7", "--to", "next_up", ...auth]);
-  await page.goto(`${base}/roadmap/rm-7`, { waitUntil: "domcontentloaded" });
+  await gotoSettled(page, `${base}/roadmap/rm-7`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector('[data-roadmap-detail="rm-7"]', { timeout: 10_000 });
   const bugText = await page.locator('[data-roadmap-detail="rm-7"]').innerText();
   assert(bugText.includes("bug@1") && bugText.includes("Trigger retry twice within 1s"), `typed bug@1 fields missing: ${bugText}`);
@@ -213,17 +255,17 @@ await w.check("Inspect detail sheet, add sub-item/dep/comment, and check long-co
   await saveShot(page, "12-desktop-typed-detail-activity");
 
   // Open standalone long-content item page (/roadmap/rm-5).
-  await page.goto(`${base}/roadmap/rm-5`, { waitUntil: "domcontentloaded" });
+  await gotoSettled(page, `${base}/roadmap/rm-5`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector('[data-roadmap-detail="rm-5"]', { timeout: 10_000 });
   await assertRoadmapCssLoaded(page, "desktop /roadmap/rm-5", ".rm-detail-grid", "grid");
   await assertNoHorizontalOverflow(page, "desktop long-content item");
   await saveShot(page, "06-desktop-long-content");
-}, { mode: SCRIPTED });
+});
 
-// ---- 5b. Slice 1B: Display options, + Filter + AI filter preview, Saved views, Markdown import, Project split -------
+// ---- 5b. Slice 1B + 0.9.163: Server grouping/sorting, Linear shortcuts, filters, saved views, import, project split -
 
-await w.check("Slice 1B: Display options, + Filter AI preview, Saved views Revert/Save, Markdown import, and project split", ["Inspect detail sheet, add sub-item/dep/comment, and check long-content standalone page"], async () => {
-  await page.goto(`${base}/roadmap`, { waitUntil: "domcontentloaded" });
+await journey("board", "Slice 1B: Display options, + Filter AI preview, Saved views Revert/Save, Markdown import, and project split", ["Inspect detail sheet, add sub-item/dep/comment, and check long-content standalone page"], async () => {
+  await gotoSettled(page, `${base}/roadmap`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector('[data-roadmap-card="rm-7"]', { timeout: 15_000 });
 
   // 1. Display options popover: Grouping + Swimlanes + Property toggles + Reset + Set default for everyone
@@ -233,6 +275,7 @@ await w.check("Slice 1B: Display options, + Filter AI preview, Saved views Rever
   await saveShot(page, "13-desktop-display-popover");
 
   await displayPop.locator('select[aria-label="Grouping"]').selectOption("priority");
+  await until("URL to reflect server groupBy=priority", () => page.url().includes("groupBy=priority"), { timeoutMs: 10_000, everyMs: 100 });
   await displayPop.locator('select[aria-label="Sub-grouping"]').selectOption("project");
   await displayPop.getByRole("button", { name: "ID", exact: true }).click();
   await page.waitForSelector('[data-roadmap-swimlanes="project"]', { timeout: 10_000 });
@@ -247,6 +290,30 @@ await w.check("Slice 1B: Display options, + Filter AI preview, Saved views Rever
   await displayPop.locator('.k-notice.info:has-text("Saved as default")').waitFor({ state: "visible", timeout: 10_000 });
   await page.locator(".k-pop [data-k-close]").click();
   await displayPop.waitFor({ state: "hidden", timeout: 10_000 });
+
+  // 1b. Linear keyboard shortcuts: Shift+F pops ONLY the last applied filter, Opt+Shift+F clears all, and p acts directly.
+  await page.locator('.rm-toolbar button:has-text("Filter")').click();
+  const quickFilterPop = page.locator("[data-roadmap-filter-popover]");
+  await quickFilterPop.waitFor({ state: "visible", timeout: 10_000 });
+  await quickFilterPop.locator('select[aria-label="Filter priority"]').selectOption("3");
+  await quickFilterPop.locator('select[aria-label="Filter schema"]').selectOption("bug@1");
+  await page.locator(".k-pop [data-k-close]").click();
+  await quickFilterPop.waitFor({ state: "hidden", timeout: 10_000 });
+  await page.waitForSelector("[data-roadmap-active-filters]", { timeout: 10_000 });
+  await page.keyboard.press("Shift+F");
+  await until("Shift+F to clear only schema filter while keeping priority=3", async () => {
+    const chips = await page.locator("[data-roadmap-active-filters]").innerText();
+    return chips.includes("Priority: High") && !chips.includes("bug@1");
+  }, { timeoutMs: 10_000, everyMs: 100 });
+  await page.keyboard.press("Alt+Shift+F");
+  await until("Opt+Shift+F to clear all filters", async () => (await page.locator("[data-roadmap-active-filters]").count()) === 0, { timeoutMs: 10_000, everyMs: 100 });
+
+  // Focus first item with j and open priority quick action with p, then dismiss with Escape.
+  await page.keyboard.press("j");
+  await page.keyboard.press("p");
+  await page.locator('[data-roadmap-quick-action="priority"]').waitFor({ state: "visible", timeout: 10_000 });
+  await page.keyboard.press("Escape");
+  await page.locator('[data-roadmap-quick-action="priority"]').waitFor({ state: "hidden", timeout: 10_000 });
 
   // 2. + Filter menu + Lead AI filter preview -> Apply preview + removable filter chips + URL sync
   await page.locator('.rm-toolbar button:has-text("Filter")').click();
@@ -325,47 +392,11 @@ await w.check("Slice 1B: Display options, + Filter AI preview, Saved views Rever
   // Switch back to global board so subsequent journeys see rm-1 cleanly
   await boardSwitcher.selectOption("global");
   await page.waitForSelector('[data-roadmap-board="global"]', { timeout: 10_000 });
-}, { mode: SCRIPTED });
+});
 
-// ---- 6. Stale 409 promote + Turn into task -> /t/:id -> linked badge on /roadmap ------------------------------------
+// ---- 6. Phone viewport (390x844): KSeg pager, Display/Filter sheets, 44px targets, 16px inputs, KDock ---------------
 
-await w.check("Stale 409 promote reloads preview and Turn into task files a linked task", ["Inspect detail sheet, add sub-item/dep/comment, and check long-content standalone page"], async () => {
-  await page.goto(`${base}/roadmap/rm-1`, { waitUntil: "domcontentloaded" });
-  await page.waitForSelector('[data-roadmap-detail="rm-1"]', { timeout: 10_000 });
-  await page.locator('[data-roadmap-detail="rm-1"] button:has-text("Turn into task")').first().click();
-
-  const promoteDialog = page.locator("[data-roadmap-promote-sheet]");
-  await promoteDialog.waitFor({ state: "visible", timeout: 10_000 });
-  await promoteDialog.locator('button:has-text("Create task")').waitFor({ state: "visible", timeout: 10_000 });
-  await saveShot(page, "07-desktop-promote-sheet");
-
-  // Mutate rm-1 behind the open preview so the server rejects with 409 stale-proposal.
-  cli(["roadmap", "label", "rm-1", "--add", "stage=ready", ...auth]);
-  await promoteDialog.locator('button:has-text("Create task")').click();
-  await promoteDialog.locator('button:has-text("Reload preview")').waitFor({ state: "visible", timeout: 10_000 });
-
-  // Reload preview to get fresh digest, then create task.
-  await promoteDialog.locator('button:has-text("Reload preview")').click();
-  await promoteDialog.locator('button:has-text("Reload preview")').waitFor({ state: "hidden", timeout: 10_000 });
-  await Promise.all([
-    page.waitForURL(/\/t\//, { timeout: 15_000 }),
-    promoteDialog.locator('button:has-text("Create task")').click(),
-  ]);
-  await page.waitForSelector("main", { timeout: 10_000 });
-  const taskUrl = page.url();
-  assert(/\/t\/[a-z0-9-]+/i.test(taskUrl), `expected navigation to /t/:id, got ${taskUrl}`);
-  await saveShot(page, "08-desktop-promoted-task");
-
-  // Return to /roadmap and verify linked task badge appears on rm-1.
-  await page.goto(`${base}/roadmap`, { waitUntil: "domcontentloaded" });
-  await page.waitForSelector(".rm-page", { timeout: 10_000 });
-  const linkedCount = rows("SELECT COUNT(*) AS n FROM roadmap_item_task WHERE item_id = 1 AND relation = 'promoted'")[0]?.n ?? 0;
-  assert(Number(linkedCount) === 1, `expected 1 promoted link in DB, got ${linkedCount}`);
-}, { mode: SCRIPTED });
-
-// ---- 7. Phone viewport (390x844): KSeg pager, Display/Filter sheets, 44px targets, 16px inputs, KDock ---------------
-
-await w.check("Phone 390x844 viewport: KSeg pager, Display/Filter bottom sheets, tap targets, 16px inputs, and item detail", ["Stale 409 promote reloads preview and Turn into task files a linked task"], async () => {
+await journey("board", "Phone 390x844 viewport: KSeg pager, Display/Filter bottom sheets, tap targets, 16px inputs, and item detail", ["Slice 1B: Display options, + Filter AI preview, Saved views Revert/Save, Markdown import, and project split"], async () => {
   const phone = await signIn("alex", { width: 390, height: 844 });
   // Navigate to the split board (or global) where items live after project split
   const projBoard = rows("SELECT id FROM roadmap_board WHERE id != 'global' LIMIT 1")[0]?.id ?? "global";
@@ -421,11 +452,11 @@ await w.check("Phone 390x844 viewport: KSeg pager, Display/Filter bottom sheets,
   await assertRoadmapCssLoaded(phone, "phone /roadmap/rm-1", ".rm-detail-grid", "grid");
   await assertNoHorizontalOverflow(phone, "phone item detail");
   await saveShot(phone, "11-phone-detail");
-}, { mode: SCRIPTED });
+});
 
-// ---- 8. Read-only viewer isolation (can preview filters, cannot edit/import/split/promote) --------------------------
+// ---- 7. Read-only viewer isolation (can preview filters, cannot edit/import/split/promote) --------------------------
 
-await w.check("Read-only viewer can preview filters without seeing edit, import, or promote controls", ["Stale 409 promote reloads preview and Turn into task files a linked task"], async () => {
+await journey("board", "Read-only viewer can preview filters without seeing edit, import, or promote controls", ["Slice 1B: Display options, + Filter AI preview, Saved views Revert/Save, Markdown import, and project split"], async () => {
   w.sql("UPDATE approver SET role = 'viewer' WHERE name = 'sam'");
   const viewerPage = await signIn("sam", { width: 1440, height: 900 });
   await viewerPage.goto(`${base}/roadmap`, { waitUntil: "domcontentloaded" });
@@ -451,6 +482,199 @@ await w.check("Read-only viewer can preview filters without seeing edit, import,
   await viewerPage.waitForSelector('[data-roadmap-detail="rm-1"]', { timeout: 10_000 });
   const promoteButtons = await viewerPage.locator('button:has-text("Turn into task")').count();
   assert(promoteButtons === 0, `read-only viewer saw ${promoteButtons} Turn into task button(s)`);
-}, { mode: SCRIPTED });
+});
+
+// ---- 8. Promote group: Turn into task -> build -> inspect Ready result -> feedback -> Send back revision ------------
+
+const refOf = id => rows(`SELECT id, plan FROM task_ref WHERE external_id = '${id}'`)[0] ?? null;
+const taskState = id => rows(`SELECT state FROM task WHERE id = '${id}'`)[0]?.state ?? null;
+const latestBuild = id => rows(`SELECT r.id, r.outcome, r.finished_at, r.branch FROM run r JOIN task_ref t ON t.id = r.task_ref WHERE t.external_id = '${id}' AND r.role = 'builder' ORDER BY r.id DESC LIMIT 1`)[0] ?? null;
+const branchFile = (branch, file) => execFileSync("git", ["-C", repo, "show", `refs/heads/${branch}:${file}`], { encoding: "utf8" });
+
+function mathFiles({ negative = false } = {}) {
+  return {
+    "src/math.js": ["export const add = (a, b) => a + b;", "export const subtract = (a, b) => a - b;", ""].join("\n"),
+    "test/math.test.js": [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { add, subtract } from '../src/math.js';",
+      "",
+      "test('adds', () => assert.equal(add(2, 3), 5));",
+      "test('subtracts', () => {",
+      "  assert.equal(subtract(5, 2), 3);",
+      ...(negative ? ["  assert.equal(subtract(2, 5), -3);"] : []),
+      "});",
+      "",
+    ].join("\n"),
+  };
+}
+
+async function approveTaskOnPage(id) {
+  await gotoSettled(page, `${base}/t/${encodeURIComponent(id)}`, { waitUntil: "domcontentloaded" });
+  const form = page.locator("form[data-task-approval]");
+  await form.waitFor({ timeout: 15_000 });
+  const navigated = page.waitForNavigation({ timeout: 20_000 }).then(() => true, () => false);
+  await form.locator(".k-slots button.k-btn-primary:visible, button.k-btn-primary:visible").first().click();
+  const pop = page.getByRole("dialog", { name: "Confirm with your password" });
+  if (await pop.waitFor({ state: "visible", timeout: 3_000 }).then(() => true, () => false)) {
+    await pop.locator('input[name="token"]').fill(w.passwords.alex);
+    await pop.locator('button[type="submit"]').click();
+    await navigated;
+  }
+  await until(`${id} to be approved`, async () => rows(`SELECT approved_by FROM task_scope WHERE task_id = '${id}'`)[0]?.approved_by != null, { timeoutMs: 30_000, everyMs: 300 });
+  const approved = rows(`SELECT approved_by FROM task_scope WHERE task_id = '${id}'`)[0];
+  assert(approved?.approved_by === "alex", `${id} was not approved by alex`);
+}
+
+async function waitBuiltAndChecked(id, afterRunId = 0) {
+  const run = await until(`${id} to be built`, async () => {
+    const one = latestBuild(id);
+    return one?.finished_at && one.id > afterRunId ? one : null;
+  }, { timeoutMs: 60_000, everyMs: 500 });
+  assert(run.outcome === "built", `${id} build ended ${run.outcome}`);
+  await until(`${id} to be done`, async () => taskState(id) === "done", { timeoutMs: 45_000, everyMs: 500 });
+  await until(`${id} review to settle`, async () => rows(`SELECT state FROM build_review WHERE run = ${run.id}`).every(one => one.state !== "pending"), { timeoutMs: 30_000, everyMs: 300 });
+  return run;
+}
+
+let promotedItemId = null;
+let promotedTaskId = null;
+
+await journey("promote", "Stale 409 promote reloads preview, turns item into task, builds, and opens Ready result", [], async () => {
+  script({
+    role: "builder",
+    when: [/subtract/i],
+    unless: [/subtract\(2, 5\) is -3/],
+    answer: { files: mathFiles(), conclusion: "Added subtract(a, b) to src/math.js with a unit test." },
+  });
+
+  cli([
+    "roadmap", "add", "Add a subtract function to src/math.js, with a test",
+    "--repo", repo,
+    "--column", "next_up",
+    "--priority", "3",
+    "--body", "Implement subtract(a, b) in src/math.js and cover it in test/math.test.js.",
+    ...auth,
+  ]);
+  const addedRow = rows("SELECT id FROM roadmap_item ORDER BY id DESC LIMIT 1")[0];
+  assert(addedRow?.id != null, "failed to create roadmap item for promotion");
+  promotedItemId = `rm-${addedRow.id}`;
+
+  await gotoSettled(page, `${base}/roadmap/${promotedItemId}`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector(`[data-roadmap-detail="${promotedItemId}"]`, { timeout: 10_000 });
+  await page.locator(`[data-roadmap-detail="${promotedItemId}"] button:has-text("Turn into task")`).first().click();
+
+  const promoteDialog = page.locator("[data-roadmap-promote-sheet]");
+  await promoteDialog.waitFor({ state: "visible", timeout: 10_000 });
+  await promoteDialog.locator('button:has-text("Create task")').waitFor({ state: "visible", timeout: 10_000 });
+  await saveShot(page, "07-desktop-promote-sheet");
+
+  // Mutate item behind the open preview so the server rejects with 409 stale-proposal.
+  cli(["roadmap", "label", promotedItemId, "--add", "stage=ready", ...auth]);
+  await promoteDialog.locator('button:has-text("Create task")').click();
+  await promoteDialog.locator('button:has-text("Reload preview")').waitFor({ state: "visible", timeout: 10_000 });
+
+  // Reload preview to get fresh digest, select Skip plan so approval is immediate, then create task.
+  await promoteDialog.locator('button:has-text("Reload preview")').click();
+  await promoteDialog.locator('button:has-text("Reload preview")').waitFor({ state: "hidden", timeout: 10_000 });
+  await promoteDialog.getByLabel("Planning").selectOption("skip");
+  await Promise.all([
+    page.waitForURL(/\/t\//, { timeout: 15_000 }),
+    promoteDialog.locator('button:has-text("Create task")').click(),
+  ]);
+  await page.waitForSelector("main", { timeout: 10_000 });
+  promotedTaskId = /\/t\/([^/?#]+)/.exec(page.url())?.[1] ?? null;
+  assert(promotedTaskId !== null, `expected navigation to /t/:id, got ${page.url()}`);
+
+  const linkedCount = rows(`SELECT COUNT(*) AS n FROM roadmap_item_task WHERE item_id = ${Number(addedRow.id)} AND relation = 'promoted'`)[0]?.n ?? 0;
+  assert(Number(linkedCount) === 1, `expected 1 promoted link in DB, got ${linkedCount}`);
+
+  // Approve the promoted task scope, wait for the scripted build + checks, and inspect Ready result & diff.
+  await approveTaskOnPage(promotedTaskId);
+  const run = await waitBuiltAndChecked(promotedTaskId);
+  const mathSrc = branchFile(run.branch, "src/math.js");
+  assert(mathSrc.includes("subtract"), `expected subtract in built branch src/math.js, got: ${mathSrc}`);
+
+  await gotoSettled(page, `${base}/t/${encodeURIComponent(promotedTaskId)}`, { waitUntil: "domcontentloaded" });
+  await until("Ready result panel on promoted task page", async () => (await page.locator("[data-task-outcome] [data-result-panel]").count()) > 0, { timeoutMs: 15_000, everyMs: 200 });
+  await assertNoHorizontalOverflow(page, "desktop promoted task result");
+  await saveShot(page, "08-desktop-promoted-result");
+});
+
+await journey("promote", "Leave feedback on promoted task result and Send back creates a revision linked back to Roadmap", ["Stale 409 promote reloads preview, turns item into task, builds, and opens Ready result"], async () => {
+  assert(promotedTaskId !== null && promotedItemId !== null, "missing promoted task from previous check");
+  script(
+    {
+      role: "planner",
+      when: [/subtract\(2, 5\) is -3/],
+      answer: {
+        plan: {
+          goal: "Add a subtract function to src/math.js, with a test that also checks a negative result: subtract(2, 5) is -3.",
+          amendment: "Cover negative subtraction in test/math.test.js as requested.",
+        },
+      },
+    },
+    {
+      role: "builder",
+      when: [/subtract\(2, 5\) is -3/],
+      answer: { files: mathFiles({ negative: true }), conclusion: "Updated test/math.test.js to verify subtract(2, 5) is -3." },
+    },
+  );
+
+  const firstRun = latestBuild(promotedTaskId);
+  assert(firstRun !== null, "missing initial build run");
+  await gotoSettled(page, `${base}/t/${encodeURIComponent(promotedTaskId)}?tab=result&run=${firstRun.id}`, { waitUntil: "domcontentloaded" });
+  await page.locator("[data-result-panel]").first().waitFor({ state: "visible", timeout: 15_000 });
+  // Inspect the Changes tab on the Ready result before leaving feedback.
+  const changesTab = page.locator('[role="tab"]:has-text("Changes"), button[data-result-tab="changes"]').first();
+  if (await changesTab.isVisible().catch(() => false)) {
+    await changesTab.click();
+    await until("src/math.js diff visible in Changes tab", async () => (await page.locator('[data-result-view="changes"]').innerText()).includes("src/math.js"), { timeoutMs: 10_000, everyMs: 150 });
+  }
+  const notRight = page.locator("button[data-not-right]").first();
+  const sendBackLink = page.locator('a[href="#request-changes"]').first();
+  if (await notRight.isVisible().catch(() => false)) {
+    await notRight.click();
+  } else {
+    await sendBackLink.waitFor({ state: "visible", timeout: 10_000 });
+    await sendBackLink.click();
+  }
+  const noteBox = page.locator('#comment-form textarea[name="note"]');
+  await noteBox.waitFor({ state: "visible", timeout: 10_000 });
+  await noteBox.fill("The subtract test should also check a negative result: subtract(2, 5) is -3.");
+  await Promise.all([
+    page.waitForNavigation({ timeout: 20_000 }),
+    page.locator("button[data-request-changes]").click(),
+  ]);
+
+  const revisionId = new URL(page.url()).searchParams.get("version")
+    ?? rows(`SELECT external_id AS id FROM task_ref WHERE revision_of IS NOT NULL ORDER BY id DESC LIMIT 1`)[0]?.id;
+  assert(revisionId && revisionId !== promotedTaskId, `Send back did not create a revision: ${page.url()}`);
+
+  // Wait for planner's updated scope on the revision, approve it, and wait for the rebuilt result.
+  await until(`${revisionId} planner draft`, async () => refOf(revisionId)?.plan === "drafted" && rows(`SELECT 1 FROM task_scope WHERE task_id = '${revisionId}'`).length > 0, { timeoutMs: 45_000, everyMs: 300 });
+  await approveTaskOnPage(revisionId);
+  const revRun = await waitBuiltAndChecked(revisionId);
+  const revTest = branchFile(revRun.branch, "test/math.test.js");
+  assert(revTest.includes("-3"), `expected revision test to verify -3, got: ${revTest}`);
+
+  await gotoSettled(page, `${base}/t/${encodeURIComponent(revisionId)}`, { waitUntil: "domcontentloaded" });
+  await until("Ready result panel on revision", async () => (await page.locator("[data-task-outcome] [data-result-panel]").count()) > 0, { timeoutMs: 15_000, everyMs: 200 });
+  await assertNoHorizontalOverflow(page, "desktop promoted revision result");
+  await saveShot(page, "23-desktop-promoted-revision");
+
+  // Phone viewport check on the Ready revision result.
+  const phone = await signIn("alex", { width: 390, height: 844 });
+  await phone.goto(`${base}/t/${encodeURIComponent(revisionId)}`, { waitUntil: "domcontentloaded" });
+  await phone.locator("[data-result-panel]").first().waitFor({ state: "visible", timeout: 10_000 });
+  await assertNoHorizontalOverflow(phone, "phone promoted revision result");
+  await saveShot(phone, "24-phone-promoted-revision");
+
+  // Return to Roadmap item detail and verify linked task badge is present.
+  await gotoSettled(page, `${base}/roadmap/${promotedItemId}`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector(`[data-roadmap-detail="${promotedItemId}"]`, { timeout: 10_000 });
+  const detailText = await page.locator(`[data-roadmap-detail="${promotedItemId}"]`).innerText();
+  assert(detailText.includes("Linked tasks") && detailText.includes(promotedTaskId), `expected linked task ${promotedTaskId} on ${promotedItemId}: ${detailText}`);
+});
 
 await w.finish();

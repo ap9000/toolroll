@@ -159,7 +159,11 @@ struct ToolrollMacApp: App {
                 .keyboardShortcut("n", modifiers: [.command])
 
                 Button("Switch Chat / Task Mode") {
-                    store.toggleOrchestrationMode()
+                    if store.workspaceMode == .roadmap {
+                        store.roadmapController.performShortcutAction(.copyId)
+                    } else {
+                        store.toggleOrchestrationMode()
+                    }
                 }
                 .keyboardShortcut(".", modifiers: [.command])
 
@@ -205,10 +209,30 @@ struct ToolrollMacApp: App {
                     store.setLayoutPreset(sidebar: true, inspector: true)
                 }
 
-                Button("Toggle Sidebar") {
-                    store.isSidebarVisible.toggle()
+                Button("Roadmap") {
+                    if store.workspaceMode == .roadmap {
+                        store.workspaceMode = .workbench
+                    } else {
+                        store.openRoadmap()
+                    }
+                }
+                .keyboardShortcut("5", modifiers: [.command])
+
+                Button("Toggle Sidebar / Roadmap Layout") {
+                    if store.workspaceMode == .roadmap {
+                        store.roadmapController.performShortcutAction(.toggleLayout)
+                    } else {
+                        store.isSidebarVisible.toggle()
+                    }
                 }
                 .keyboardShortcut("b", modifiers: [.command])
+
+                Button("Toggle Roadmap Inspector") {
+                    if store.workspaceMode == .roadmap {
+                        store.isInspectorVisible.toggle()
+                    }
+                }
+                .keyboardShortcut("i", modifiers: [.command])
 
                 Button("Shared Browser") {
                     store.isSharedBrowserSheetOpen.toggle()

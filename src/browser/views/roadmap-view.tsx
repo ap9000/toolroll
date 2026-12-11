@@ -12,6 +12,8 @@ import {
   ROADMAP_DEFAULT_DISPLAY_OPTIONS,
   ROADMAP_DISPLAY_PROPERTIES,
   ROADMAP_GLOBAL_BOARD_ID,
+  ROADMAP_GROUPING_VALUES,
+  ROADMAP_ORDERING_VALUES,
   ROADMAP_PROVENANCE,
   type RoadmapBoardRead,
   type RoadmapCard,
@@ -21,8 +23,10 @@ import {
   type RoadmapDisplayOptions,
   type RoadmapDisplayProperty,
   type RoadmapFilterSpec,
+  type RoadmapGrouping,
   type RoadmapItemDetailRead,
   type RoadmapMutatedRead,
+  type RoadmapOrdering,
   type RoadmapPriority,
   type RoadmapProvenance,
   type RoadmapSavedViewRead,
@@ -48,7 +52,7 @@ import {
   KSelect,
   useKMenu,
 } from "../ui/kit/index.js";
-import type { RoadmapOverlayState } from "./roadmap-overlays.js";
+import type { RoadmapOverlayState, RoadmapQuickActionKind, RoadmapQuickActionTarget } from "./roadmap-overlays.js";
 import { actorText, apiFetch, ColumnGlyph, PRIORITY_LABELS, PriorityBars, shortDate } from "./roadmap-shared.js";
 export { ensureRoadmapStyles as ensureStyles } from "./roadmap-shared.js";
 
@@ -102,6 +106,18 @@ function sameSpec(a: RoadmapSavedViewSpec, b: RoadmapSavedViewSpec): boolean {
   return JSON.stringify(na) === JSON.stringify(nb);
 }
 
+function serverDisplayKey(d: RoadmapDisplayOptions): string {
+  return JSON.stringify([
+    d.grouping,
+    d.grouping === "label" ? d.groupLabelKey : "",
+    d.ordering,
+    d.orderCompletedByRecency,
+    d.showCompleted,
+    d.showSubItems,
+    d.showEmptyGroups,
+  ]);
+}
+
 function buildQueryParams(
   boardId: string,
   display: RoadmapDisplayOptions,
@@ -115,6 +131,15 @@ function buildQueryParams(
     if (display.layout === "list") params.set("view", "list");
     if (activeViewId) params.set("viewId", activeViewId);
   }
+  if (display.grouping !== "column") params.set("groupBy", display.grouping);
+  if (display.grouping === "label" && display.groupLabelKey && display.groupLabelKey !== "area") {
+    params.set("groupLabelKey", display.groupLabelKey);
+  }
+  if (display.ordering !== "manual") params.set("sort", display.ordering);
+  if (display.orderCompletedByRecency) params.set("orderCompletedByRecency", "1");
+  if (display.showCompleted === "hide") params.set("showCompleted", "hide");
+  if (!display.showSubItems) params.set("showSubItems", "0");
+  if (!display.showEmptyGroups) params.set("showEmptyGroups", "0");
   const f = normalizeFilter(filter);
   if (f.q) params.set("q", f.q);
   if (f.repo) params.set("project", f.repo);
@@ -133,7 +158,12 @@ function buildQueryParams(
   return params;
 }
 
-function parseFilterFromParams(params: URLSearchParams): { filter: RoadmapFilterSpec; viewId: string | null; hasExtra: boolean } {
+function parseFilterFromParams(params: URLSearchParams): {
+  filter: RoadmapFilterSpec;
+  displayPatch: Partial<RoadmapDisplayOptions>;
+  viewId: string | null;
+  hasExtra: boolean;
+} {
   const split = (k: string) => params.getAll(k).flatMap(v => v.split(",")).map(s => s.trim()).filter(Boolean);
   const f: RoadmapFilterSpec = {};
   const q = params.get("q")?.trim();
@@ -162,8 +192,26 @@ function parseFilterFromParams(params: URLSearchParams): { filter: RoadmapFilter
   const links = params.get("hasLinks");
   if (links === "any" || links === "needs-you" || links === "none") f.hasLinks = links;
   if (params.get("archived") === "1" || params.get("archived") === "true") f.includeArchived = true;
-  const hasExtra = Boolean(cols.length || prios.length || where.length || provs.length || actor || vias.length || schemas.length || blocked || f.hasSubItems || due || links);
-  return { filter: f, viewId: params.get("viewId")?.trim() || null, hasExtra };
+
+  const displayPatch: Partial<RoadmapDisplayOptions> = {};
+  const groupBy = params.get("groupBy")?.trim();
+  if (groupBy && (ROADMAP_GROUPING_VALUES as readonly string[]).includes(groupBy)) displayPatch.grouping = groupBy as RoadmapGrouping;
+  const groupLabelKey = params.get("groupLabelKey")?.trim();
+  if (groupLabelKey) displayPatch.groupLabelKey = groupLabelKey;
+  const sort = params.get("sort")?.trim();
+  if (sort && (ROADMAP_ORDERING_VALUES as readonly string[]).includes(sort)) displayPatch.ordering = sort as RoadmapOrdering;
+  if (params.get("orderCompletedByRecency") === "1" || params.get("orderCompletedByRecency") === "true") {
+    displayPatch.orderCompletedByRecency = true;
+  }
+  if (params.get("showCompleted") === "hide") displayPatch.showCompleted = "hide";
+  if (params.get("showSubItems") === "0" || params.get("showSubItems") === "false") displayPatch.showSubItems = false;
+  if (params.get("showEmptyGroups") === "0" || params.get("showEmptyGroups") === "false") displayPatch.showEmptyGroups = false;
+
+  const hasExtra = Boolean(
+    cols.length || prios.length || where.length || provs.length || actor || vias.length || schemas.length ||
+    blocked || f.hasSubItems || due || links || Object.keys(displayPatch).length > 0,
+  );
+  return { filter: f, displayPatch, viewId: params.get("viewId")?.trim() || null, hasExtra };
 }
 
 type DisplayGroup = {
@@ -179,97 +227,61 @@ type DisplayGroup = {
   items: RoadmapCard[];
 };
 
-function sortCards(cards: RoadmapCard[], display: RoadmapDisplayOptions, colRoles: ReadonlyMap<string, RoadmapColumnRole>): RoadmapCard[] {
-  const list = [...cards];
-  list.sort((a, b) => {
-    if (display.orderCompletedByRecency) {
-      const aDone = colRoles.get(a.columnId) === "done";
-      const bDone = colRoles.get(b.columnId) === "done";
-      if (aDone && bDone) return (b.completedAt ?? b.updatedAt).localeCompare(a.completedAt ?? a.updatedAt);
-    }
-    switch (display.ordering) {
-      case "priority": return b.priority - a.priority || a.position - b.position;
-      case "updated": return b.updatedAt.localeCompare(a.updatedAt);
-      case "created": return b.createdAt.localeCompare(a.createdAt);
-      case "due": {
-        if (a.dueAt && b.dueAt) return a.dueAt.localeCompare(b.dueAt);
-        if (a.dueAt) return -1;
-        if (b.dueAt) return 1;
-        return a.position - b.position;
-      }
-      case "manual":
-      default:
-        return a.position - b.position;
-    }
-  });
-  return list;
-}
-
-function groupCards(
+function groupsFromBoard(
   board: RoadmapBoardRead,
-  cards: RoadmapCard[],
   display: RoadmapDisplayOptions,
   hiddenCols: readonly string[],
-  colRoles: ReadonlyMap<string, RoadmapColumnRole>,
 ): DisplayGroup[] {
-  const isColumnDefault = display.grouping === "column" && display.subGrouping === "none";
-  if (display.grouping === "column") {
-    const out: DisplayGroup[] = [];
-    for (const col of board.columns) {
-      if (isColumnDefault && hiddenCols.includes(col.id)) continue;
-      if (display.showCompleted === "hide" && col.role === "done") continue;
-      const colCards = sortCards(cards.filter(c => c.columnId === col.id), display, colRoles);
-      if (!display.showEmptyGroups && colCards.length === 0) continue;
-      out.push({
-        id: col.id,
-        name: col.name,
-        role: col.role,
-        wipLimit: col.wipLimit,
-        totalCount: isColumnDefault ? col.totalCount : colCards.length,
-        shownCount: isColumnDefault ? col.shownCount : colCards.length,
-        hasMore: isColumnDefault && col.hasMore,
-        nextCursor: isColumnDefault ? col.nextCursor : null,
-        isColumn: true,
-        items: colCards,
-      });
-    }
-    return out;
+  if (board.groups !== undefined) {
+    return board.groups
+      .filter(g => display.showEmptyGroups || g.totalCount > 0 || g.items.length > 0)
+      .map(g => ({
+        id: g.id,
+        name: g.name,
+        ...(g.role !== null ? { role: g.role } : {}),
+        wipLimit: g.wipLimit,
+        totalCount: g.totalCount,
+        shownCount: g.shownCount,
+        hasMore: g.hasMore,
+        nextCursor: g.nextCursor,
+        isColumn: g.isColumn,
+        items: g.items,
+      }));
   }
-
-  const buckets = new Map<string, { name: string; items: RoadmapCard[] }>();
-  if (display.grouping === "priority") {
-    for (const p of [3, 2, 1, 0] as const) buckets.set(String(p), { name: PRIORITY_LABELS[p], items: [] });
-    for (const c of cards) buckets.get(String(c.priority))!.items.push(c);
-  } else if (display.grouping === "project") {
-    for (const p of board.projects) buckets.set(p.path, { name: p.name, items: [] });
-    buckets.set("__none__", { name: "No project", items: [] });
-    for (const c of cards) {
-      const k = c.repo ?? "__none__";
-      if (!buckets.has(k)) buckets.set(k, { name: c.projectName ?? k, items: [] });
-      buckets.get(k)!.items.push(c);
-    }
-  } else if (display.grouping === "label") {
-    const key = display.groupLabelKey || "area";
-    for (const c of cards) {
-      const hit = c.labels.find(l => l.k === key);
-      const id = hit ? `${key}=${hit.v}` : `__no_${key}__`;
-      const name = hit ? `${key}=${hit.v}` : `No ${key}`;
-      if (!buckets.has(id)) buckets.set(id, { name, items: [] });
-      buckets.get(id)!.items.push(c);
-    }
-  } else {
-    for (const c of cards) {
-      const who = actorText(c.actor);
-      if (!buckets.has(who)) buckets.set(who, { name: who, items: [] });
-      buckets.get(who)!.items.push(c);
-    }
-  }
-
   const out: DisplayGroup[] = [];
-  for (const [id, b] of buckets) {
-    if (!display.showEmptyGroups && b.items.length === 0) continue;
-    const sorted = sortCards(b.items, display, colRoles);
-    out.push({ id, name: b.name, totalCount: sorted.length, shownCount: sorted.length, hasMore: false, nextCursor: null, isColumn: false, items: sorted });
+  for (const col of board.columns) {
+    if (display.subGrouping === "none" && hiddenCols.includes(col.id)) continue;
+    if (display.showCompleted === "hide" && col.role === "done") continue;
+    if (!display.showEmptyGroups && col.totalCount === 0 && col.items.length === 0) continue;
+    out.push({
+      id: col.id,
+      name: col.name,
+      role: col.role,
+      wipLimit: col.wipLimit,
+      totalCount: col.totalCount,
+      shownCount: col.shownCount,
+      hasMore: col.hasMore,
+      nextCursor: col.nextCursor,
+      isColumn: true,
+      items: col.items,
+    });
+  }
+  return out;
+}
+
+function projectSwimlaneGroups(baseGroups: readonly DisplayGroup[], laneCardIds: ReadonlySet<string>, showEmptyGroups: boolean): DisplayGroup[] {
+  const out: DisplayGroup[] = [];
+  for (const g of baseGroups) {
+    const items = g.items.filter(c => laneCardIds.has(c.id));
+    if (!showEmptyGroups && items.length === 0) continue;
+    out.push({
+      ...g,
+      totalCount: items.length,
+      shownCount: items.length,
+      hasMore: false,
+      nextCursor: null,
+      items,
+    });
   }
   return out;
 }
@@ -344,6 +356,9 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
   const boardReqRef = useRef(0);
   const detailReqRef = useRef(0);
   const viewsReqRef = useRef(0);
+  const filterHistoryRef = useRef<RoadmapFilterSpec[]>([]);
+  const focusedIdRef = useRef<string | null>(focusedId);
+  focusedIdRef.current = focusedId;
   const openMenu = useKMenu();
 
   useEffect(() => {
@@ -370,14 +385,19 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
     window.history.replaceState(window.history.state, "", `/roadmap${qs ? `?${qs}` : ""}`);
   }, []);
 
-  const reloadBoard = useCallback(async (nextFilter?: RoadmapFilterSpec, nextBoardId?: string) => {
+  const reloadBoard = useCallback(async (
+    nextFilter?: RoadmapFilterSpec,
+    nextBoardId?: string,
+    nextDisplay?: RoadmapDisplayOptions,
+  ) => {
     const seq = ++boardReqRef.current;
     const f = nextFilter ?? filter;
     const bid = nextBoardId ?? board.board.id;
-    const params = buildQueryParams(bid, display, f, null, true);
+    const d = nextDisplay ?? display;
+    const params = buildQueryParams(bid, d, f, null, true);
     const res = await apiFetch<RoadmapBoardRead>("GET", `/engine/roadmap?${params.toString()}`, csrf);
     if (seq !== boardReqRef.current) return;
-    if (res.ok && res.data) {
+    if (res.ok && res.data && res.data.board) {
       setBoard(res.data);
       setBannerError(null);
     } else if (!res.ok && res.status !== 0) {
@@ -397,7 +417,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
     return res.data;
   }, [csrf]);
 
-  // Hydrate URL params (`?new=1`, `?viewId=...`, typed filters) and load views/schemas/boards lazily after mount
+  // Hydrate URL params (`?new=1`, `?viewId=...`, typed filters & server grouping/sort) and load views/schemas/boards lazily after mount
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
@@ -408,10 +428,14 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
       window.history.replaceState(window.history.state, "", `/roadmap${next ? `?${next}` : ""}`);
     }
     const parsed = parseFilterFromParams(params);
+    const hydratedDisplay = Object.keys(parsed.displayPatch).length > 0
+      ? normalizeDisplay({ ...display, ...parsed.displayPatch })
+      : null;
     if (parsed.hasExtra) {
       setFilter(parsed.filter);
       setQueryDraft(parsed.filter.q ?? "");
-      void reloadBoard(parsed.filter, board.board.id);
+      if (hydratedDisplay) setDisplay(hydratedDisplay);
+      void reloadBoard(parsed.filter, board.board.id, hydratedDisplay ?? display);
     }
     let cancelled = false;
     void loadViewsMeta(board.board.id).then(meta => {
@@ -425,12 +449,16 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
           setDisplay(nd);
           setFilter(nf);
           setQueryDraft(nf.q ?? "");
-          void reloadBoard(nf, board.board.id);
+          void reloadBoard(nf, board.board.id, nd);
           return;
         }
       }
-      if (meta.defaultDisplay && !params.has("view")) {
-        setDisplay(normalizeDisplay(meta.defaultDisplay));
+      if (meta.defaultDisplay && !params.has("view") && !hydratedDisplay) {
+        const nd = normalizeDisplay(meta.defaultDisplay);
+        setDisplay(nd);
+        if (serverDisplayKey(nd) !== serverDisplayKey(display)) {
+          void reloadBoard(parsed.hasExtra ? parsed.filter : filter, board.board.id, nd);
+        }
       }
     });
     return () => { cancelled = true; };
@@ -439,19 +467,33 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
 
   const applyDisplay = useCallback((next: RoadmapDisplayOptions) => {
     const clean = normalizeDisplay(next);
+    const needsServerReload = serverDisplayKey(clean) !== serverDisplayKey(display);
     setDisplay(clean);
     syncUrl(board.board.id, clean, filter, activeViewId);
-  }, [activeViewId, board.board.id, filter, syncUrl]);
+    if (needsServerReload) {
+      void reloadBoard(filter, board.board.id, clean);
+    }
+  }, [activeViewId, board.board.id, display, filter, reloadBoard, syncUrl]);
 
-  const applyFilter = useCallback((next: RoadmapFilterSpec) => {
+  const applyFilter = useCallback((next: RoadmapFilterSpec, opts?: { recordHistory?: boolean }) => {
     const clean = normalizeFilter(next);
+    const prevJson = JSON.stringify(filter);
+    const nextJson = JSON.stringify(clean);
+    if (opts?.recordHistory !== false && prevJson !== nextJson) {
+      if (Object.keys(clean).length === 0) {
+        filterHistoryRef.current = [];
+      } else {
+        filterHistoryRef.current = [...filterHistoryRef.current.slice(-19), filter];
+      }
+    }
     setFilter(clean);
     setQueryDraft(clean.q ?? "");
     syncUrl(board.board.id, display, clean, activeViewId);
-    void reloadBoard(clean, board.board.id);
-  }, [activeViewId, board.board.id, display, reloadBoard, syncUrl]);
+    void reloadBoard(clean, board.board.id, display);
+  }, [activeViewId, board.board.id, display, filter, reloadBoard, syncUrl]);
 
   const selectSavedView = useCallback((saved: RoadmapSavedViewRead | null) => {
+    filterHistoryRef.current = [];
     if (!saved) {
       const nextD = normalizeDisplay(viewsMeta?.defaultDisplay ?? ROADMAP_DEFAULT_DISPLAY_OPTIONS);
       setActiveViewId(null);
@@ -459,7 +501,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
       setFilter({});
       setQueryDraft("");
       syncUrl(board.board.id, nextD, {}, null);
-      void reloadBoard({}, board.board.id);
+      void reloadBoard({}, board.board.id, nextD);
       return;
     }
     const nextD = normalizeDisplay(saved.spec.display);
@@ -469,10 +511,11 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
     setFilter(nextF);
     setQueryDraft(nextF.q ?? "");
     syncUrl(board.board.id, nextD, nextF, saved.id);
-    void reloadBoard(nextF, board.board.id);
+    void reloadBoard(nextF, board.board.id, nextD);
   }, [board.board.id, reloadBoard, syncUrl, viewsMeta?.defaultDisplay]);
 
   const switchBoard = useCallback(async (nextBoardId: string) => {
+    filterHistoryRef.current = [];
     setActiveViewId(null);
     setHiddenCols([]);
     setSelectedIds([]);
@@ -480,7 +523,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
     setFilter(nextF);
     setQueryDraft("");
     syncUrl(nextBoardId, display, nextF, null);
-    await reloadBoard(nextF, nextBoardId);
+    await reloadBoard(nextF, nextBoardId, display);
     await loadViewsMeta(nextBoardId);
   }, [display, loadViewsMeta, reloadBoard, syncUrl]);
 
@@ -523,22 +566,14 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
   const isViewDirty = activeView !== null && !sameSpec({ display, filter }, activeView.spec);
   const canSaveActiveView = activeView !== null && (!activeView.shared || board.canEdit);
 
-  const visibleCards = useMemo(() => {
-    const all = board.columns.flatMap(c => c.items);
-    return all.filter(card => {
-      if (display.showCompleted === "hide" && colRoleMap.get(card.columnId) === "done") return false;
-      if (!display.showSubItems && card.parentItemId !== null) return false;
-      return true;
-    });
-  }, [board.columns, colRoleMap, display.showCompleted, display.showSubItems]);
-
+  const topGroups = useMemo(
+    () => groupsFromBoard(board, display, hiddenCols),
+    [board, display, hiddenCols],
+  );
+  const visibleCards = useMemo(() => topGroups.flatMap(g => g.items), [topGroups]);
   const swimlanes = useMemo(
     () => buildSwimlanes(board, visibleCards, display.subGrouping),
     [board, visibleCards, display.subGrouping],
-  );
-  const topGroups = useMemo(
-    () => groupCards(board, visibleCards, display, hiddenCols, colRoleMap),
-    [board, visibleCards, display, hiddenCols, colRoleMap],
   );
   const hiddenColumnList = useMemo(
     () => display.grouping === "column" && display.subGrouping === "none"
@@ -546,7 +581,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
       : [],
     [board.columns, display.grouping, display.subGrouping, hiddenCols],
   );
-  const flatItems = useMemo(() => topGroups.flatMap(g => g.items), [topGroups]);
+  const flatItems = visibleCards;
 
   const activePhoneGroupId = topGroups.some(g => g.id === phoneGroupId) ? phoneGroupId : (topGroups[0]?.id ?? "");
   const hasProp = (prop: RoadmapDisplayProperty) => display.properties.includes(prop);
@@ -579,7 +614,8 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
       setUndoMove({ itemId: item.id, toName: targetCol.name, fromColumnId: item.columnId, fromPosition: item.position });
     }
     await reloadBoard();
-  }, [board.columns, csrf, reloadBoard]);
+    if (sheetDetail?.item.id === item.id) await refreshDetail();
+  }, [board.columns, csrf, refreshDetail, reloadBoard, sheetDetail]);
 
   const performUndoMove = async () => {
     if (!undoMove) return;
@@ -645,15 +681,17 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
     await loadViewsMeta(board.board.id);
   };
 
-  const loadMoreColumn = async (columnId: string, cursor: string | null) => {
+  const loadMoreGroup = async (group: DisplayGroup) => {
     const seq = boardReqRef.current;
     const bid = board.board.id;
-    setLoadingCol(columnId);
+    setLoadingCol(group.id);
     const params = buildQueryParams(bid, display, filter, null, true);
-    if (cursor) params.set("cursor", cursor);
+    if (group.nextCursor) params.set("cursor", group.nextCursor);
+    if (!group.isColumn) params.set("groupKey", group.id);
+    const pathSegment = group.isColumn ? encodeURIComponent(group.id) : "_group";
     const res = await apiFetch<RoadmapColumnPageRead>(
       "GET",
-      `/engine/roadmap/column/${encodeURIComponent(columnId)}?${params.toString()}`,
+      `/engine/roadmap/column/${pathSegment}?${params.toString()}`,
       csrf,
     );
     setLoadingCol(null);
@@ -663,10 +701,32 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
       return;
     }
     const page = res.data;
-    setBoard(prev => prev.board.id !== bid ? prev : ({
-      ...prev,
-      columns: prev.columns.map(col => col.id !== columnId ? col : (() => {
-        const merged = [...col.items, ...page.items.filter(n => !col.items.some(e => e.id === n.id))];
+    setBoard(prev => {
+      if (prev.board.id !== bid) return prev;
+      if (!group.isColumn && prev.groups !== undefined) {
+        const nextGroups = prev.groups.map(g => g.id !== group.id ? g : (() => {
+          const merged = page.reset === true
+            ? [...page.items]
+            : [...g.items, ...page.items.filter(n => !g.items.some(e => e.id === n.id))];
+          return {
+            ...g,
+            items: merged,
+            shownCount: merged.length,
+            totalCount: page.totalCount,
+            hasMore: page.hasMore,
+            nextCursor: page.nextCursor,
+          };
+        })());
+        return {
+          ...prev,
+          groups: nextGroups,
+          shownCount: nextGroups.reduce((sum, g) => sum + g.shownCount, 0),
+        };
+      }
+      const nextCols = prev.columns.map(col => col.id !== group.id ? col : (() => {
+        const merged = page.reset === true
+          ? [...page.items]
+          : [...col.items, ...page.items.filter(n => !col.items.some(e => e.id === n.id))];
         return {
           ...col,
           items: merged,
@@ -675,8 +735,13 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
           hasMore: page.hasMore,
           nextCursor: page.nextCursor,
         };
-      })()),
-    }));
+      })());
+      return {
+        ...prev,
+        columns: nextCols,
+        shownCount: nextCols.reduce((sum, col) => sum + col.shownCount, 0),
+      };
+    });
   };
 
   const openCardActionsMenu = (trigger: HTMLElement, item: RoadmapCard) => {
@@ -701,19 +766,105 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
     openMenu(trigger, `${item.id} actions`, items);
   };
 
+  // Active filter chips for clear visibility & one-click removal
+  const filterChips = useMemo(() => {
+    const chips: { key: string; label: string; remove: () => void }[] = [];
+    const omit = (k: keyof RoadmapFilterSpec) => {
+      const next = { ...filter };
+      delete next[k];
+      applyFilter(next, { recordHistory: false });
+    };
+    if (filter.q) chips.push({ key: "q", label: `Search: ${filter.q}`, remove: () => omit("q") });
+    if (filter.repo) chips.push({ key: "repo", label: `Project: ${projNameMap.get(filter.repo) ?? filter.repo}`, remove: () => omit("repo") });
+    if (filter.columns?.length) chips.push({ key: "col", label: `Column: ${filter.columns.map(c => colNameMap.get(c) ?? c).join(", ")}`, remove: () => omit("columns") });
+    if (filter.priorities?.length) chips.push({ key: "prio", label: `Priority: ${filter.priorities.map(p => PRIORITY_LABELS[p]).join(", ")}`, remove: () => omit("priorities") });
+    if (filter.schemas?.length) chips.push({ key: "schema", label: `Type: ${filter.schemas.join(", ")}`, remove: () => omit("schemas") });
+    if (filter.provenances?.length) chips.push({ key: "prov", label: `Origin: ${filter.provenances.join(", ")}`, remove: () => omit("provenances") });
+    if (filter.createdVia?.length) chips.push({ key: "via", label: `Via: ${filter.createdVia.join(", ")}`, remove: () => omit("createdVia") });
+    if (filter.actor) chips.push({ key: "actor", label: `Actor: ${filter.actor}`, remove: () => omit("actor") });
+    if (filter.labels?.length) {
+      for (const lbl of filter.labels) {
+        chips.push({
+          key: `lbl:${lbl}`,
+          label: lbl,
+          remove: () => applyFilter({ ...filter, labels: (filter.labels ?? []).filter(x => x !== lbl) }, { recordHistory: false }),
+        });
+      }
+    }
+    if (filter.blocked) chips.push({ key: "blocked", label: filter.blocked === "only" ? "Blocked only" : "Not blocked", remove: () => omit("blocked") });
+    if (filter.hasSubItems) chips.push({ key: "subs", label: "Has sub-items", remove: () => omit("hasSubItems") });
+    if (filter.due) chips.push({ key: "due", label: `Due: ${filter.due}`, remove: () => omit("due") });
+    if (filter.hasLinks) chips.push({ key: "links", label: `Links: ${filter.hasLinks}`, remove: () => omit("hasLinks") });
+    if (filter.includeArchived) chips.push({ key: "archived", label: "Includes archived", remove: () => omit("includeArchived") });
+    return chips;
+  }, [applyFilter, colNameMap, filter, projNameMap]);
+
   // Wire Linear keyboard shortcuts dispatched by `src/browser/shortcuts.ts`
   useEffect(() => {
+    const focusItem = (id: string | null) => {
+      focusedIdRef.current = id;
+      setFocusedId(id);
+    };
+
+    const focusColumnByRole = (role: RoadmapColumnRole) => {
+      const col = board.columns.find(c => c.role === role) ?? board.columns[0];
+      if (!col) return;
+      setPhoneGroupId(col.id);
+      const firstInCol = flatItems.find(i => i.columnId === col.id);
+      if (firstInCol) focusItem(firstInCol.id);
+      const colEl = document.querySelector(`[data-column-id="${col.id}"], [data-group-id="${col.id}"]`);
+      if (colEl instanceof HTMLElement && typeof colEl.scrollIntoView === "function") {
+        colEl.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    };
+
+    const triggerForItem = (id: string | null): HTMLElement | null => {
+      if (!id) return null;
+      const el = document.querySelector(`[data-roadmap-card="${id}"], [data-roadmap-row="${id}"]`);
+      return el instanceof HTMLElement ? el : null;
+    };
+
+    const quickTargetOf = (): RoadmapQuickActionTarget | null => {
+      if (sheetDetail) {
+        const it = sheetDetail.item;
+        return {
+          id: it.id,
+          version: it.version,
+          title: it.title,
+          columnId: it.columnId,
+          priority: it.priority,
+          assignee: it.assignee,
+          dueAt: it.dueAt,
+          repo: it.repo,
+          labels: it.allLabels,
+        };
+      }
+      const focused = flatItems.find(i => i.id === focusedIdRef.current) ?? null;
+      if (!focused) return null;
+      return {
+        id: focused.id,
+        version: focused.version,
+        title: focused.title,
+        columnId: focused.columnId,
+        priority: focused.priority,
+        assignee: focused.assignee,
+        dueAt: focused.dueAt,
+        repo: focused.repo,
+        labels: focused.labels,
+      };
+    };
+
     const onRoadmapKey = (ev: Event) => {
       const action = (ev as CustomEvent<{ action: RoadmapShortcutAction }>).detail?.action;
       if (!action) return;
-      const focused = flatItems.find(i => i.id === focusedId) ?? null;
+      const focused = flatItems.find(i => i.id === focusedIdRef.current) ?? null;
 
       switch (action) {
         case "move-down": {
           if (flatItems.length === 0) return;
           const idx = focused ? flatItems.findIndex(i => i.id === focused.id) : -1;
           const next = flatItems[Math.min(flatItems.length - 1, idx + 1)]!;
-          setFocusedId(next.id);
+          focusItem(next.id);
           if (peekCard) setPeekCard(next);
           return;
         }
@@ -721,7 +872,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
           if (flatItems.length === 0) return;
           const idx = focused ? flatItems.findIndex(i => i.id === focused.id) : flatItems.length;
           const prev = flatItems[Math.max(0, idx - 1)]!;
-          setFocusedId(prev.id);
+          focusItem(prev.id);
           if (peekCard) setPeekCard(prev);
           return;
         }
@@ -735,7 +886,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
         case "escape":
           if (peekCard) { setPeekCard(null); return; }
           if (selectedIds.length > 0) { setSelectedIds([]); return; }
-          if (focusedId) setFocusedId(null);
+          if (focusedIdRef.current) focusItem(null);
           return;
         case "toggle-layout": {
           applyDisplay({ ...display, layout: display.layout === "board" ? "list" : "board" });
@@ -750,9 +901,18 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
         case "filter":
           setOverlay({ kind: "filter", trigger: null });
           return;
-        case "filter-clear-last":
+        case "filter-clear-last": {
+          const prev = filterHistoryRef.current.pop();
+          if (prev !== undefined) {
+            applyFilter(prev, { recordHistory: false });
+          } else if (filterChips.length > 0) {
+            filterChips[filterChips.length - 1]!.remove();
+          }
+          return;
+        }
         case "filter-clear-all":
-          applyFilter({});
+          filterHistoryRef.current = [];
+          applyFilter({}, { recordHistory: false });
           return;
         case "select":
           if (focused) toggleSelect(focused.id);
@@ -766,7 +926,6 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
           return;
         }
         case "edit":
-        case "rename":
           if (sheetDetail) setEditSignal(n => n + 1);
           else if (focused) { void openDetail(focused.id).then(() => setEditSignal(n => n + 1)); }
           return;
@@ -790,75 +949,85 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
           return;
         }
         case "go-inbox":
-          setPhoneGroupId(board.columns.find(c => c.role === "inbox")?.id ?? board.columns[0]?.id ?? "inbox");
+          focusColumnByRole("inbox");
           return;
         case "go-next":
-          setPhoneGroupId(board.columns.find(c => c.role === "next_up")?.id ?? board.columns[0]?.id ?? "inbox");
+          focusColumnByRole("next_up");
           return;
         case "go-done":
-          setPhoneGroupId(board.columns.find(c => c.role === "done")?.id ?? board.columns[0]?.id ?? "inbox");
+          focusColumnByRole("done");
           return;
+        case "go-mine": {
+          const me = view.viewer?.trim();
+          if (me) {
+            const next = { ...filter };
+            if (next.actor === me) delete next.actor;
+            else next.actor = me;
+            applyFilter(next);
+          } else {
+            setOverlay({ kind: "filter", trigger: null });
+          }
+          return;
+        }
+        case "go-project":
+          setOverlay({ kind: "quick-action", action: "go-project", item: null, trigger: null });
+          return;
+        case "go-views":
+          setOverlay({ kind: "quick-action", action: "go-views", item: null, trigger: null });
+          return;
+        case "assign-me": {
+          if (!board.canEdit) return;
+          const target = quickTargetOf();
+          if (!target) return;
+          const me = view.viewer?.trim();
+          if (!me) {
+            setOverlay({ kind: "quick-action", action: "assign", item: target, trigger: null });
+            return;
+          }
+          void apiFetch<RoadmapMutatedRead>(
+            "PATCH",
+            `/engine/roadmap/items/${encodeURIComponent(target.id)}`,
+            csrf,
+            { version: target.version, assignee: me },
+          ).then(res => {
+            if (!res.ok || !res.data?.ok) {
+              setBannerError(res.error || "Could not assign item.");
+              return;
+            }
+            toast.success(`Assigned ${target.id} to ${me}`);
+            void reloadBoard();
+            if (sheetDetail?.item.id === target.id) void refreshDetail();
+          });
+          return;
+        }
         case "status":
         case "priority":
         case "label-add":
         case "label-remove":
         case "assign":
-        case "assign-me":
+        case "rename":
         case "due":
         case "project":
         case "dep-relates":
         case "dep-blocks":
-        case "dep-blocked-by":
-          if (focused && !sheetDetail) {
-            setShowProps(true);
-            void openDetail(focused.id);
-          } else if (sheetDetail) {
-            setShowProps(true);
-          }
+        case "dep-blocked-by": {
+          if (!board.canEdit) return;
+          const target = quickTargetOf();
+          if (!target) return;
+          setOverlay({ kind: "quick-action", action: action as RoadmapQuickActionKind, item: target, trigger: triggerForItem(target.id) });
           break;
-        case "go-mine":
-        case "go-project":
-        case "go-views":
+        }
         case "submit":
           break;
       }
     };
     window.addEventListener(ROADMAP_KEY_EVENT, onRoadmapKey);
     return () => window.removeEventListener(ROADMAP_KEY_EVENT, onRoadmapKey);
-  }, [flatItems, focusedId, peekCard, selectedIds, display, board, activePhoneGroupId, sheetDetail, openDetail, applyDisplay, applyFilter, toggleSelect]);
-
-  // Active filter chips for clear visibility & one-click removal
-  const filterChips = useMemo(() => {
-    const chips: { key: string; label: string; remove: () => void }[] = [];
-    const omit = (k: keyof RoadmapFilterSpec) => {
-      const next = { ...filter };
-      delete next[k];
-      applyFilter(next);
-    };
-    if (filter.q) chips.push({ key: "q", label: `Search: ${filter.q}`, remove: () => omit("q") });
-    if (filter.repo) chips.push({ key: "repo", label: `Project: ${projNameMap.get(filter.repo) ?? filter.repo}`, remove: () => omit("repo") });
-    if (filter.columns?.length) chips.push({ key: "col", label: `Column: ${filter.columns.map(c => colNameMap.get(c) ?? c).join(", ")}`, remove: () => omit("columns") });
-    if (filter.priorities?.length) chips.push({ key: "prio", label: `Priority: ${filter.priorities.map(p => PRIORITY_LABELS[p]).join(", ")}`, remove: () => omit("priorities") });
-    if (filter.schemas?.length) chips.push({ key: "schema", label: `Type: ${filter.schemas.join(", ")}`, remove: () => omit("schemas") });
-    if (filter.provenances?.length) chips.push({ key: "prov", label: `Origin: ${filter.provenances.join(", ")}`, remove: () => omit("provenances") });
-    if (filter.createdVia?.length) chips.push({ key: "via", label: `Via: ${filter.createdVia.join(", ")}`, remove: () => omit("createdVia") });
-    if (filter.actor) chips.push({ key: "actor", label: `Actor: ${filter.actor}`, remove: () => omit("actor") });
-    if (filter.labels?.length) {
-      for (const lbl of filter.labels) {
-        chips.push({
-          key: `lbl:${lbl}`,
-          label: lbl,
-          remove: () => applyFilter({ ...filter, labels: (filter.labels ?? []).filter(x => x !== lbl) }),
-        });
-      }
-    }
-    if (filter.blocked) chips.push({ key: "blocked", label: filter.blocked === "only" ? "Blocked only" : "Not blocked", remove: () => omit("blocked") });
-    if (filter.hasSubItems) chips.push({ key: "subs", label: "Has sub-items", remove: () => omit("hasSubItems") });
-    if (filter.due) chips.push({ key: "due", label: `Due: ${filter.due}`, remove: () => omit("due") });
-    if (filter.hasLinks) chips.push({ key: "links", label: `Links: ${filter.hasLinks}`, remove: () => omit("hasLinks") });
-    if (filter.includeArchived) chips.push({ key: "archived", label: "Includes archived", remove: () => omit("includeArchived") });
-    return chips;
-  }, [applyFilter, colNameMap, filter, projNameMap]);
+  }, [
+    flatItems, focusedId, peekCard, selectedIds, display, board, activePhoneGroupId,
+    sheetDetail, openDetail, applyDisplay, applyFilter, toggleSelect, filter, filterChips,
+    view.viewer, csrf, reloadBoard, refreshDetail,
+  ]);
 
   const sheetIndex = sheetDetail ? flatItems.findIndex(i => i.id === sheetDetail.item.id) : -1;
   const isFiltered = filterChips.length > 0;
@@ -1036,7 +1205,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
                   label="Load more"
                   busy={loadingCol === col.id ? "Loading…" : false}
                   disabled={loadingCol === col.id}
-                  onClick={() => { void loadMoreColumn(col.id, col.nextCursor); }}
+                  onClick={() => { void loadMoreGroup(col); }}
                 />
               )}
             </div>
@@ -1164,7 +1333,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
                         sm
                         label="Load more"
                         busy={loadingCol === col.id ? "Loading…" : false}
-                        onClick={() => { void loadMoreColumn(col.id, col.nextCursor); }}
+                        onClick={() => { void loadMoreGroup(col); }}
                       />
                     </div>
                   )}
@@ -1407,17 +1576,34 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
             </div>
           ) : (
             <div className="rm-swimlanes" data-roadmap-swimlanes={display.subGrouping}>
-              {swimlanes.map(lane => (
-                <section key={lane.id} className="rm-swimlane" data-swimlane={lane.id} aria-label={lane.name}>
-                  <header className="rm-swimlane-h">
-                    <span className="rm-col-name">{lane.name}</span>
-                    <KCount n={lane.items.length} />
-                  </header>
-                  <div className="rm-board-wrap">
-                    {renderBoardGroups(groupCards(board, lane.items, display, [], colRoleMap))}
-                  </div>
-                </section>
-              ))}
+              {swimlanes.map(lane => {
+                const laneIds = new Set(lane.items.map(i => i.id));
+                return (
+                  <section key={lane.id} className="rm-swimlane" data-swimlane={lane.id} aria-label={lane.name}>
+                    <header className="rm-swimlane-h">
+                      <span className="rm-col-name">{lane.name}</span>
+                      <KCount n={lane.items.length} />
+                    </header>
+                    <div className="rm-board-wrap">
+                      {renderBoardGroups(projectSwimlaneGroups(topGroups, laneIds, display.showEmptyGroups))}
+                    </div>
+                  </section>
+                );
+              })}
+              {topGroups.some(g => g.hasMore) && (
+                <div className="rm-toolbar">
+                  {topGroups.filter(g => g.hasMore).map(g => (
+                    <KButton
+                      key={g.id}
+                      variant="outline"
+                      sm
+                      label={`Load more in ${g.name}`}
+                      busy={loadingCol === g.id ? "Loading…" : false}
+                      onClick={() => { void loadMoreGroup(g); }}
+                    />
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </>
@@ -1428,15 +1614,18 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
           ? renderListGroups(topGroups)
           : (
             <div className="rm-swimlanes" data-roadmap-swimlanes={display.subGrouping}>
-              {swimlanes.map(lane => (
-                <section key={lane.id} className="rm-swimlane" data-swimlane={lane.id} aria-label={lane.name}>
-                  <header className="rm-swimlane-h">
-                    <span className="rm-col-name">{lane.name}</span>
-                    <KCount n={lane.items.length} />
-                  </header>
-                  {renderListGroups(groupCards(board, lane.items, display, [], colRoleMap))}
-                </section>
-              ))}
+              {swimlanes.map(lane => {
+                const laneIds = new Set(lane.items.map(i => i.id));
+                return (
+                  <section key={lane.id} className="rm-swimlane" data-swimlane={lane.id} aria-label={lane.name}>
+                    <header className="rm-swimlane-h">
+                      <span className="rm-col-name">{lane.name}</span>
+                      <KCount n={lane.items.length} />
+                    </header>
+                    {renderListGroups(projectSwimlaneGroups(topGroups, laneIds, display.showEmptyGroups))}
+                  </section>
+                );
+              })}
             </div>
           )
       )}
@@ -1555,6 +1744,8 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
             overlay={overlay}
             board={board}
             schemas={schemas}
+            {...(viewsMeta ? { views: viewsMeta.views } : {})}
+            activeViewId={activeViewId}
             display={display}
             defaultDisplay={viewsMeta?.defaultDisplay ?? null}
             filter={filter}
@@ -1563,6 +1754,9 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
             onClose={() => setOverlay(null)}
             onDisplayChange={applyDisplay}
             onFilterChange={applyFilter}
+            onSelectView={selectSavedView}
+            onRequestSaveView={() => setOverlay({ kind: "save-view", trigger: null })}
+            onMoved={(item, toColumnId) => { void moveItemTo(item, toColumnId); }}
             onCreated={() => {
               setOverlay(null);
               void reloadBoard();
@@ -1572,7 +1766,12 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
               void loadViewsMeta(board.board.id, selectId);
             }}
             onBoardChanged={nextBoardId => {
-              void switchBoard(nextBoardId ?? board.board.id);
+              if (nextBoardId && nextBoardId !== board.board.id) {
+                void switchBoard(nextBoardId);
+              } else {
+                void reloadBoard();
+                if (sheetDetail) void refreshDetail();
+              }
             }}
           />
         </Suspense>

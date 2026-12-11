@@ -1553,7 +1553,7 @@ describe("toolroll release: approve automatically when checks pass", () => {
       const rc = REQUIRED_PR_CHECKS_WORKFLOW[name] === RC_YML;
       return { id: 100 + i, name, status: "completed", conclusion: "success", app: "github-actions", head: SHA, suite: rc ? 6 : 5, workflow: rc ? 2 : 1, workflowPath: rc ? RC_YML : CI_YML };
     });
-    for (const name of ["journeys · app (scripted)", "journeys · flows (scripted)"]) {
+    for (const name of ["journeys · app (scripted)", "journeys · flows (scripted)", "journeys · roadmap (scripted)"]) {
       expect(ADVISORY_PR_CHECKS[name]).toBe(JOURNEYS_YML);
       expect((REQUIRED_PR_CHECKS as readonly string[]).includes(name)).toBe(false);
       const journey = (over: Partial<CheckRun>): CheckRun => ({ id: 400, name, status: "completed", conclusion: "failure", app: "github-actions", head: SHA, suite: 10, workflow: 4, workflowPath: JOURNEYS_YML, ...over });

@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCore
+import ToolrollRoadmapUI
 
 public struct MainWorkbenchView: View {
     @Bindable var store: WorkbenchStore
@@ -39,7 +40,36 @@ public struct MainWorkbenchView: View {
                         }
 
                         Group {
-                            if store.workspaceMode == .fleet {
+                            if store.workspaceMode == .roadmap {
+                                RoadmapWorkspaceView(
+                                    controller: store.roadmapController,
+                                    onSelectItem: { _ in
+                                        store.isInspectorVisible = true
+                                    },
+                                    onToggleInspector: {
+                                        store.isInspectorVisible.toggle()
+                                    },
+                                    onOpenCommandPalette: {
+                                        store.isCommandPaletteOpen.toggle()
+                                    },
+                                    onOpenTask: { taskId in
+                                        store.workspaceMode = .workbench
+                                        Task { await store.selectTask(taskId) }
+                                    }
+                                )
+                            } else if store.workspaceMode == .decide {
+                                DecideDeckMacView(
+                                    controller: store.decideController,
+                                    onOpenCard: { card in
+                                        if let itemId = card.roadmapItemId {
+                                            store.openRoadmap(itemId: itemId)
+                                        } else if let taskId = card.taskId {
+                                            store.workspaceMode = .workbench
+                                            Task { await store.selectTask(taskId) }
+                                        }
+                                    }
+                                )
+                            } else if store.workspaceMode == .fleet {
                                 LiveFleetView(store: store)
                             } else if store.workspaceMode == .canvas {
                                 CanvasWorkspaceView(store: store)
@@ -189,6 +219,8 @@ public struct MainWorkbenchView: View {
     private var breadcrumbTitle: String {
         if let chatThread = store.selectedChatThread { return chatThread.title }
         switch store.workspaceMode {
+        case .roadmap: return store.roadmapController.board?.board.name ?? "Roadmap"
+        case .decide: return "Swipe to decide"
         case .fleet: return "Live Fleet"
         case .canvas: return "Canvas"
         case .automations: return "Automations"
