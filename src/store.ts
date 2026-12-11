@@ -16581,16 +16581,44 @@ export function archiveTaskFamily(store: Store, taskId: string, by: ArchiveBy, n
 
 /** Brings a put-away or moved-to-Roadmap task back (v145/v219): every version of its family, with a ledger row.
  * When the task was moved to Roadmap, the Roadmap item stays intact on the Roadmap while the active 'moved-from'
- * link is removed and a roadmap_event records the unmove. Tidy never puts a restored task away again. */
-export function restoreTaskFamily(store: Store, taskId: string, by: string, now: Date, guard?: (refs: readonly number[]) => string | null): { ok: true; refs: number[]; fromRoadmapItemId?: string } | { ok: false; reason: ArchiveRefusal; message: string } {
+ * link is removed and a roadmap_event records the unmove. Tidy never puts a restored task away again.
+ * Revalidates approver standing for BOTH every task family project and every linked Roadmap item's project inside
+ * the write transaction before modifying task_archive, roadmap_item_task, roadmap_item, or roadmap_event. */
+export function restoreTaskFamily(store: Store, taskId: string, by: string, now: Date, guard?: (refs: readonly number[], itemRepos?: readonly (string | null)[]) => string | null): { ok: true; refs: number[]; fromRoadmapItemId?: string } | { ok: false; reason: ArchiveRefusal; message: string } {
   return store.transact(() => {
     const family = taskFamilyRefs(store, taskId);
     if (family.length === 0) return { ok: false as const, reason: "unknown-task" as const, message: `No task ${taskId}.` };
     const refs = family.map(one => one.id).filter(ref => refArchived(store, ref));
     if (refs.length === 0) return { ok: false as const, reason: "not-archived" as const, message: `${taskId} isn't put away.` };
-    const blocked = guard?.(refs) ?? null;
-    if (blocked !== null) return { ok: false as const, reason: "blocked" as const, message: blocked };
     const movedRows = store.handle.prepare("SELECT DISTINCT roadmap_item_id FROM task_archive WHERE task_ref IN (SELECT value FROM json_each(?)) AND roadmap_item_id IS NOT NULL").all(JSON.stringify(refs)) as { roadmap_item_id: number }[];
+    const linkedItems: { idNum: number; boardId: string; repo: string | null }[] = [];
+    const itemRepos: (string | null)[] = [];
+    for (const row of movedRows) {
+      const idNum = Number(row.roadmap_item_id);
+      const itemRow = store.handle.prepare("SELECT ri.board_id, ri.repo, rb.repo AS board_repo FROM roadmap_item ri LEFT JOIN roadmap_board rb ON rb.id = ri.board_id WHERE ri.id = ?").get(idNum) as { board_id: string; repo: string | null; board_repo: string | null } | undefined;
+      if (itemRow === undefined) {
+        // Dangling item id whose project cannot be proven: fail closed to unscoped (instance-operator-only).
+        itemRepos.push(null);
+      } else {
+        const itemRepo = optStr(itemRow.repo);
+        const boardRepo = optStr(itemRow.board_repo);
+        linkedItems.push({ idNum, boardId: String(itemRow.board_id), repo: itemRepo });
+        itemRepos.push(itemRepo);
+        if (boardRepo !== null && boardRepo !== itemRepo) itemRepos.push(boardRepo);
+      }
+    }
+    const blocked = guard?.(refs, itemRepos) ?? null;
+    if (blocked !== null) return { ok: false as const, reason: "blocked" as const, message: blocked };
+    if (movedRows.length > 0) {
+      const account = store.accountOf(by);
+      const taskRepos = [...new Set(refs.map(ref => store.refById(ref)?.repo ?? null))];
+      if (account === null || account.revokedAt !== null || account.role !== "approver" || taskRepos.some(r => !store.accountCanAccess(by, r))) {
+        return { ok: false as const, reason: "blocked" as const, message: `${by} can't put away or restore tasks in this project.` };
+      }
+      if (itemRepos.some(r => !store.accountCanAccess(by, r))) {
+        return { ok: false as const, reason: "blocked" as const, message: `${by} can't restore this task because its linked Roadmap item is outside their projects.` };
+      }
+    }
     dbRun(store.handle, "DELETE FROM task_archive WHERE task_ref IN (SELECT value FROM json_each(?))", JSON.stringify(refs));
     const at = now.toISOString();
     const repo = store.refById(refs[0]!)?.repo ?? null;
@@ -16599,16 +16627,12 @@ export function restoreTaskFamily(store: Store, taskId: string, by: string, now:
       const familyTaskIds = family.map(one => one.taskId);
       const itemNum = Number(movedRows[0]!.roadmap_item_id);
       fromRoadmapItemId = `rm-${itemNum}`;
-      for (const row of movedRows) {
-        const idNum = Number(row.roadmap_item_id);
-        const del = dbRun(store.handle, "DELETE FROM roadmap_item_task WHERE item_id = ? AND relation = 'moved-from' AND task_id IN (SELECT value FROM json_each(?))", idNum, JSON.stringify(familyTaskIds));
+      for (const item of linkedItems) {
+        const del = dbRun(store.handle, "DELETE FROM roadmap_item_task WHERE item_id = ? AND relation = 'moved-from' AND task_id IN (SELECT value FROM json_each(?))", item.idNum, JSON.stringify(familyTaskIds));
         if (Number(del.changes) > 0) {
-          const itemRow = store.handle.prepare("SELECT board_id, repo FROM roadmap_item WHERE id = ?").get(idNum) as { board_id: string; repo: string | null } | undefined;
-          if (itemRow !== undefined) {
-            dbRun(store.handle, "UPDATE roadmap_item SET version = version + 1, updated_at = ? WHERE id = ?", at, idNum);
-            dbRun(store.handle, `INSERT INTO roadmap_event (board_id, item_id, repo, kind, actor_person, actor_agent, detail_json, created_at)
-              VALUES (?, ?, ?, 'linked', ?, NULL, ?, ?)`, itemRow.board_id, idNum, itemRow.repo, by, JSON.stringify({ action: "unmoved", taskId }), at);
-          }
+          dbRun(store.handle, "UPDATE roadmap_item SET version = version + 1, updated_at = ? WHERE id = ?", at, item.idNum);
+          dbRun(store.handle, `INSERT INTO roadmap_event (board_id, item_id, repo, kind, actor_person, actor_agent, detail_json, created_at)
+            VALUES (?, ?, ?, 'linked', ?, NULL, ?, ?)`, item.boardId, item.idNum, item.repo, by, JSON.stringify({ action: "unmoved", taskId }), at);
         }
       }
       store.recordAction({ at, actor: `operator:${by}`, repo, taskId, runId: null, action: "task restored",
@@ -16622,7 +16646,7 @@ export function restoreTaskFamily(store: Store, taskId: string, by: string, now:
 }
 
 /** Explicitly unmoves a task that was moved to Roadmap, restoring it to Work while keeping the Roadmap item intact. */
-export function unmoveTaskFromRoadmap(store: Store, taskId: string, by: string, now: Date, guard?: (refs: readonly number[]) => string | null): { ok: true; refs: number[]; fromRoadmapItemId: string } | { ok: false; reason: ArchiveRefusal; message: string } {
+export function unmoveTaskFromRoadmap(store: Store, taskId: string, by: string, now: Date, guard?: (refs: readonly number[], itemRepos?: readonly (string | null)[]) => string | null): { ok: true; refs: number[]; fromRoadmapItemId: string } | { ok: false; reason: ArchiveRefusal; message: string } {
   return store.transact(() => {
     const family = taskFamilyRefs(store, taskId);
     if (family.length === 0) return { ok: false as const, reason: "unknown-task" as const, message: `No task ${taskId}.` };

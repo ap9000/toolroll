@@ -16397,11 +16397,26 @@ async function restoreTasksCommand(positional: readonly string[], flags: Map<str
   if (acting === null || !verified?.ok) return refuseApprover(context, command, verified, "restoring takes `--as <you> --token <t>` — it is recorded against your name", ids[0]);
   const personal = refuseMachineTidy(context, command, verified.method);
   if (personal !== null) return personal;
+  const lens = context.principal?.lens ?? null;
+  const inLens = (repo: string | null) => lens === null || (repo !== null && lens.includes(repo));
   const restored: { id: string; fromRoadmapItemId: string | null }[] = [], refused: { id: string; reason: string; message: string }[] = [];
   for (const id of ids) {
     const ref = store.lookupRef(id);
-    if (ref === null || store.getTask(id) === null || !store.accountCanAccess(acting.name, ref.repo)) { refused.push({ id, reason: "unknown-task", message: `No task ${id}.` }); continue; }
-    const done = restoreTaskFamily(store, id, acting.name, clock(), refs => approverStandsNow(store, acting.name, familyRepoOf(store, refs)));
+    if (ref === null || store.getTask(id) === null || !inLens(ref.repo) || !store.accountCanAccess(acting.name, ref.repo)) { refused.push({ id, reason: "unknown-task", message: `No task ${id}.` }); continue; }
+    const done = restoreTaskFamily(store, id, acting.name, clock(), (refs, itemRepos = []) => {
+      const taskRepos = [...new Set(refs.map(one => store.refById(one)?.repo ?? null))];
+      for (const taskRepo of taskRepos.length > 0 ? taskRepos : [familyRepoOf(store, refs)]) {
+        if (!inLens(taskRepo)) return `${acting.name} can't put away or restore tasks in this project.`;
+        const taskBlocked = approverStandsNow(store, acting.name, taskRepo);
+        if (taskBlocked !== null) return taskBlocked;
+      }
+      for (const itemRepo of itemRepos) {
+        if (!inLens(itemRepo) || approverStandsNow(store, acting.name, itemRepo) !== null) {
+          return `${acting.name} can't restore this task because its linked Roadmap item is outside their projects.`;
+        }
+      }
+      return null;
+    });
     if (done.ok) restored.push({ id, fromRoadmapItemId: done.fromRoadmapItemId ?? null }); else refused.push({ id, reason: done.reason, message: done.message });
   }
   const lines = () => [

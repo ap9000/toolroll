@@ -286,6 +286,66 @@ describe("Move to Roadmap core behaviour", () => {
     expect(restoredAgain).toMatchObject({ ok: true, fromRoadmapItemId: itemId });
   });
 
+  test("restore/unmove requires access to BOTH the task project and linked Roadmap item project", () => {
+    const repoB = realpathSync(scratch());
+    store.upsertProject(repoB, "project-b", T0);
+
+    const alice = addApprover(store, "alice", T0, { name: "alex", token: alexToken });
+    const bob = addApprover(store, "bob", T0, { name: "alex", token: alexToken });
+    const carol = addApprover(store, "carol", T0, { name: "alex", token: alexToken });
+    if (!alice.ok || !bob.ok || !carol.ok) throw new Error("failed to create scoped approvers");
+    expect(store.setAccountProjects("alice", [REPO], "alex", T0).ok).toBe(true);
+    expect(store.setAccountProjects("bob", [repoB], "alex", T0).ok).toBe(true);
+    expect(store.setAccountProjects("carol", [REPO, repoB], "alex", T0).ok).toBe(true);
+
+    seedTask("cross-a", { title: "Task in A" });
+    const itemBRes = createRoadmapItem(store, roadmapPersonCtx(T0), { title: "Epic in B", repo: repoB });
+    expect(itemBRes.ok && itemBRes.itemId).toBeTruthy();
+    if (!itemBRes.ok || !itemBRes.itemId) return;
+    const itemBId = itemBRes.itemId;
+    const itemBNum = Number(itemBId.slice(3));
+
+    const moved = moveTasksToRoadmap(store, personActor(T0), { taskIds: ["cross-a"], itemId: itemBId });
+    expect(moved.ok).toBe(true);
+
+    const snapshotB = () => ({
+      version: Number((store.handle.prepare("SELECT version FROM roadmap_item WHERE id = ?").get(itemBNum) as { version: number }).version),
+      links: store.handle.prepare("SELECT task_id, relation FROM roadmap_item_task WHERE item_id = ? ORDER BY task_id").all(itemBNum),
+      events: store.handle.prepare("SELECT seq, kind, detail_json FROM roadmap_event WHERE item_id = ? ORDER BY seq").all(itemBNum),
+      restoredLedger: store.handle.prepare("SELECT COUNT(*) AS n FROM action_ledger WHERE task_id = 'cross-a' AND action = 'task restored'").get()?.["n"],
+    });
+    const beforeB = snapshotB();
+
+    // A-only approver cannot restore or unmove a task linked to a Roadmap item in project B.
+    expect(restoreTaskFamily(store, "cross-a", "alice", T1)).toMatchObject({ ok: false, reason: "blocked" });
+    expect(unmoveTaskFromRoadmap(store, "cross-a", "alice", T1)).toMatchObject({ ok: false, reason: "blocked" });
+    // B-only approver cannot restore or unmove a task from project A either.
+    expect(restoreTaskFamily(store, "cross-a", "bob", T1)).toMatchObject({ ok: false, reason: "blocked" });
+    expect(unmoveTaskFromRoadmap(store, "cross-a", "bob", T1)).toMatchObject({ ok: false, reason: "blocked" });
+
+    // Project B's item, relation, version, event log, and task_archive are completely untouched.
+    expect(movedToRoadmapOf(store, "cross-a")?.roadmapItemId).toBe(itemBId);
+    expect(snapshotB()).toEqual(beforeB);
+
+    // Unscoped global Roadmap item also refuses project-limited approver.
+    seedTask("cross-global", { title: "Task in A linked to global item" });
+    const globalItem = createRoadmapItem(store, roadmapPersonCtx(T0), { title: "Global epic", repo: null });
+    expect(globalItem.ok && globalItem.itemId).toBeTruthy();
+    if (!globalItem.ok || !globalItem.itemId) return;
+    expect(moveTasksToRoadmap(store, personActor(T0), { taskIds: ["cross-global"], itemId: globalItem.itemId }).ok).toBe(true);
+    expect(restoreTaskFamily(store, "cross-global", "alice", T1)).toMatchObject({ ok: false, reason: "blocked" });
+    expect(movedToRoadmapOf(store, "cross-global")?.roadmapItemId).toBe(globalItem.itemId);
+
+    // An approver with access to BOTH project A and project B succeeds.
+    const restored = unmoveTaskFromRoadmap(store, "cross-a", "carol", T1);
+    expect(restored).toMatchObject({ ok: true, fromRoadmapItemId: itemBId });
+    expect(movedToRoadmapOf(store, "cross-a")).toBeNull();
+    const afterB = snapshotB();
+    expect(afterB.version).toBe(beforeB.version + 1);
+    expect(afterB.links).toEqual([]);
+    expect(afterB.events.length).toBe(beforeB.events.length + 1);
+  });
+
   test("agents cannot perform the move; lead proposals are never auto-executed", () => {
     seedTask("agent-blocked");
 

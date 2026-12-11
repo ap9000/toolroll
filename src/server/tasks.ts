@@ -3804,11 +3804,24 @@ export function createTidyHandlers(runtime: ServerRuntime) {
     const act = matchTaskPath(url.pathname, `/${kind}$`);
     if (act === null) return refuse(response, who, 404, "There's no page at this address.", "/");
     const body = readForm(posted, kind === "archive" ? CONSOLE_FORMS.taskArchive : CONSOLE_FORMS.taskRestore);
-    const standing = (refs: readonly number[]) => approverStandsNow(store, who.name, familyRepoOf(store, refs));
+    const standing = (refs: readonly number[], itemRepos: readonly (string | null)[] = []) => {
+      const taskRepos = [...new Set(refs.map(ref => store.refById(ref)?.repo ?? null))];
+      for (const taskRepo of taskRepos.length > 0 ? taskRepos : [familyRepoOf(store, refs)]) {
+        if (!visible(taskRepo)) return `${who.name} can't put away or restore tasks in this project.`;
+        const taskBlocked = approverStandsNow(store, who.name, taskRepo);
+        if (taskBlocked !== null) return taskBlocked;
+      }
+      for (const itemRepo of itemRepos) {
+        if (!visible(itemRepo) || approverStandsNow(store, who.name, itemRepo) !== null) {
+          return `${who.name} can't restore this task because its linked Roadmap item is outside their projects.`;
+        }
+      }
+      return null;
+    };
     const done = kind === "archive"
       ? archiveTaskFamily(store, act.taskId, { by: who.name, byKind: "person", rule: null, reason: (body.get("reason") ?? "").trim() || "Put away by hand" }, now, { guard: standing })
       : restoreTaskFamily(store, act.taskId, who.name, now, standing);
-    if (!done.ok) return refuse(response, who, done.reason === "unknown-task" ? 404 : 409, done.message, taskHref(act.taskId));
+    if (!done.ok) return refuse(response, who, done.reason === "unknown-task" ? 404 : done.reason === "blocked" ? 403 : 409, done.message, taskHref(act.taskId));
     bustBadge();
     const to = safeReturn(body.get("return"));
     return redirect(response, to === "/" ? taskHref(act.taskId) : to);

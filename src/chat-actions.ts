@@ -1568,8 +1568,21 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
       if (row === null) throw Error("No such task.");
       return { state: { task, updatedAt: row.updatedAt }, title: `Restore ${row.title}`, terms: ["Puts this task back in the lists."] };
     },
-    run: ({ store, req, actor, now }) => {
-      const task = String(req["task"]), standing = (refs: readonly number[]) => approverStandsNow(store, actor, familyRepoOf(store, refs));
+    run: ({ store, who, req, actor, now }) => {
+      const task = String(req["task"]), standing = (refs: readonly number[], itemRepos: readonly (string | null)[] = []) => {
+        const taskRepos = [...new Set(refs.map(one => store.refById(one)?.repo ?? null))];
+        for (const taskRepo of taskRepos.length > 0 ? taskRepos : [familyRepoOf(store, refs)]) {
+          if (taskRepo !== null && !who.repos.includes(taskRepo)) return `${actor} can't put away or restore tasks in this project.`;
+          const taskBlocked = approverStandsNow(store, actor, taskRepo);
+          if (taskBlocked !== null) return taskBlocked;
+        }
+        for (const itemRepo of itemRepos) {
+          if (itemRepo === null ? approverStandsNow(store, actor, null) !== null : (!who.repos.includes(itemRepo) || approverStandsNow(store, actor, itemRepo) !== null)) {
+            return `${actor} can't restore this task because its linked Roadmap item is outside their projects.`;
+          }
+        }
+        return null;
+      };
       const made = restoreTaskFamily(store, task, actor, now, standing);
       if (!made.ok) throw Error(made.message);
       return actionDone(made.fromRoadmapItemId ? `Restored from Roadmap (${made.fromRoadmapItemId}).` : "Restored.", undefined, task);

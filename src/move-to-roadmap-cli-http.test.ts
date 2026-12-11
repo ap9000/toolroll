@@ -126,6 +126,42 @@ describe("CLI task move-to-roadmap", () => {
       expect.objectContaining({ rootId: "task-beta", itemId: targetItemId, created: false }),
     ]);
   });
+
+  test("CLI task restore refuses an A-only approver when linked Roadmap item is in project B", async () => {
+    const repoB = realpathSync(mkdtempSync(join(tmpdir(), "toolroll-moveto-repo-b-")));
+    try {
+      const store = openStore(db);
+      store.upsertProject(repoB, "project-b", NOW);
+      const alice = addApprover(store, "alice", NOW, { name: "alex", token });
+      if (!alice.ok) throw new Error("alice failed");
+      expect(store.setAccountProjects("alice", [repo], "alex", NOW).ok).toBe(true);
+      const created = createRoadmapItem(store, { actor: { person: "alex", agent: null }, role: "approver", createdVia: "cli", provenance: "person", repos: null, includeUnscoped: true, now: NOW }, { title: "Project B item", repo: repoB });
+      if (!created.ok || created.itemId === null) throw new Error("item B failed");
+      const itemBId = created.itemId;
+      store.close();
+
+      // Unrestricted approver Alex moves project A task onto project B Roadmap item.
+      const moved = await run(["move-to-roadmap", "task-alpha", "--item", itemBId, "--yes", "--json", ...as, token]);
+      expect(moved.code).toBe(0);
+
+      // A-only approver Alice cannot restore task-alpha because itemBId belongs to project B.
+      const refused = await run(["restore", "task-alpha", "--json", "--as", "alice", "--token", alice.token]);
+      expect(refused.code).toBe(3);
+      expect(parseJson(refused.out)).toMatchObject({ ok: false, reason: "blocked" });
+
+      const check = openStore(db);
+      try {
+        const itemBNum = Number(itemBId.slice(3));
+        expect(movedToRoadmapOf(check, "task-alpha")?.roadmapItemId).toBe(itemBId);
+        expect(check.handle.prepare("SELECT relation FROM roadmap_item_task WHERE item_id = ? AND task_id = 'task-alpha'").get(itemBNum)).toEqual({ relation: "moved-from" });
+        expect(check.handle.prepare("SELECT version FROM roadmap_item WHERE id = ?").get(itemBNum)).toEqual({ version: 2 });
+      } finally {
+        check.close();
+      }
+    } finally {
+      rmSync(repoB, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("Console HTTP Archive third place & Move to Roadmap", () => {
@@ -284,6 +320,89 @@ describe("Console HTTP Archive third place & Move to Roadmap", () => {
     expect(searchWs.view?.kind).toBe("search");
     if (searchWs.view?.kind === "search") {
       expect(searchWs.view.tasks.some(t => t.id === "t-move-1" && t.chip.word === `Moved to Roadmap → ${itemId}`)).toBe(true);
+    }
+  });
+
+  test("POST /t/:id/restore refuses an A-only approver when the task is linked to a Roadmap item in project B", async () => {
+    const repoB = realpathSync(mkdtempSync(join(tmpdir(), "toolroll-http-repo-b-")));
+    let multiServer: Server | null = null;
+    try {
+      store.upsertProject(repoB, "project-b", NOW);
+      const alice = addApprover(store, "alice", NOW, { name: "alex", token: alexToken });
+      if (!alice.ok) throw new Error("alice failed");
+      expect(store.setAccountProjects("alice", [repo], "alex", NOW).ok).toBe(true);
+
+      const itemB = createRoadmapItem(store, { actor: { person: "alex", agent: null }, role: "approver", createdVia: "console", provenance: "person", repos: null, includeUnscoped: true, now: NOW }, { title: "Secret B epic", repo: repoB });
+      if (!itemB.ok || itemB.itemId === null) throw new Error("itemB failed");
+      const itemBId = itemB.itemId;
+      const itemBNum = Number(itemBId.slice(3));
+
+      multiServer = createDecisionServer({ store, evidenceRoot, clock: () => NOW, repos: [repo, repoB] });
+      await new Promise<void>(done => multiServer!.listen(0, "127.0.0.1", done));
+      const addr = multiServer.address();
+      if (typeof addr !== "object" || addr === null) throw new Error("no multi addr");
+      const multiBase = `http://127.0.0.1:${addr.port}`;
+
+      const loginMulti = async (name: string, password: string): Promise<string> => {
+        const res = await fetch(`${multiBase}/login`, { method: "POST", body: new URLSearchParams({ name, token: password }), redirect: "manual" });
+        expect(res.status).toBe(303);
+        return (res.headers.get("set-cookie") ?? "").split(";")[0]!;
+      };
+      const alexMulti = await loginMulti("alex", alexToken);
+      const alexCsrf = csrfOf(await (await fetch(`${multiBase}/`, { headers: { cookie: alexMulti } })).text());
+
+      // Unrestricted approver Alex moves t-move-1 (project A) onto itemB (project B).
+      const moveRes = await fetch(`${multiBase}/t/t-move-1/move-to-roadmap`, {
+        method: "POST",
+        headers: { cookie: alexMulti, "content-type": "application/json", "x-csrf-token": alexCsrf },
+        body: JSON.stringify({ itemId: itemBId, reason: "Track in B" }),
+        redirect: "manual",
+      });
+      expect(moveRes.status).toBe(200);
+
+      const versionBefore = Number((store.handle.prepare("SELECT version FROM roadmap_item WHERE id = ?").get(itemBNum) as { version: number }).version);
+      const eventsBefore = store.handle.prepare("SELECT seq, kind, detail_json FROM roadmap_event WHERE item_id = ? ORDER BY seq").all(itemBNum);
+
+      // A-only approver Alice attempts POST /t/t-move-1/restore -> MUST be refused with 403 and leave B untouched.
+      const aliceMulti = await loginMulti("alice", alice.token);
+      const aliceCsrf = csrfOf(await (await fetch(`${multiBase}/`, { headers: { cookie: aliceMulti } })).text());
+      const restoreRefused = await fetch(`${multiBase}/t/t-move-1/restore`, {
+        method: "POST",
+        headers: { cookie: aliceMulti, "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams([["csrf", aliceCsrf], ["return", "/t/t-move-1"]]),
+        redirect: "manual",
+      });
+      expect(restoreRefused.status).toBe(403);
+      expect(movedToRoadmapOf(store, "t-move-1")?.roadmapItemId).toBe(itemBId);
+      expect(Number((store.handle.prepare("SELECT version FROM roadmap_item WHERE id = ?").get(itemBNum) as { version: number }).version)).toBe(versionBefore);
+      expect(store.handle.prepare("SELECT relation FROM roadmap_item_task WHERE item_id = ? AND task_id = 't-move-1'").get(itemBNum)).toEqual({ relation: "moved-from" });
+      expect(store.handle.prepare("SELECT seq, kind, detail_json FROM roadmap_event WHERE item_id = ? ORDER BY seq").all(itemBNum)).toEqual(eventsBefore);
+
+      // Server-ceiling check too: Alex on the A-only `server` (ceiling = [repo]) cannot touch B's item via restore.
+      const alexSingle = await loginAs("alex", alexToken);
+      const alexSingleCsrf = csrfOf(await (await get(alexSingle, "/")).text());
+      const ceilingRefused = await fetch(url("/t/t-move-1/restore"), {
+        method: "POST",
+        headers: { cookie: alexSingle, "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams([["csrf", alexSingleCsrf], ["return", "/t/t-move-1"]]),
+        redirect: "manual",
+      });
+      expect(ceilingRefused.status).toBe(403);
+      expect(movedToRoadmapOf(store, "t-move-1")?.roadmapItemId).toBe(itemBId);
+
+      // Unrestricted approver Alex on the two-project server succeeds.
+      const restoreOk = await fetch(`${multiBase}/t/t-move-1/restore`, {
+        method: "POST",
+        headers: { cookie: alexMulti, "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams([["csrf", alexCsrf], ["return", "/t/t-move-1"]]),
+        redirect: "manual",
+      });
+      expect(restoreOk.status).toBe(303);
+      expect(movedToRoadmapOf(store, "t-move-1")).toBeNull();
+      expect(Number((store.handle.prepare("SELECT version FROM roadmap_item WHERE id = ?").get(itemBNum) as { version: number }).version)).toBe(versionBefore + 1);
+    } finally {
+      if (multiServer !== null) await new Promise<void>(done => multiServer!.close(() => done()));
+      rmSync(repoB, { recursive: true, force: true });
     }
   });
 });
