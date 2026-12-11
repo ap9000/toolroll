@@ -73,7 +73,7 @@ function invariantsFromPrompt(prompt: string): { id: string; status: "satisfied"
 }
 
 function scriptedReviewer(
-  replyFor: (call: { file: string; args: string[]; prompt: string; index: number }) => BuildFinding[],
+  replyFor: (call: { file: string; args: readonly string[]; prompt: string; index: number }) => BuildFinding[],
   calls: { file: string; args: string[]; prompt: string }[] = [],
 ): Runner {
   return async (file, args, options) => {

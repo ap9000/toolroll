@@ -25,7 +25,7 @@ export const COMPARE_ARMS = ["lead", "claude", "codex", "neon"] as const;
 export type CompareArm = (typeof COMPARE_ARMS)[number];
 export type CompareMode = "scripted" | "real";
 
-export const COMPARE_ARM_META: Readonly<Record<CompareArm, { label: string; provider: string; defaultModel: string }>> = Object.freeze({
+const COMPARE_ARM_META: Readonly<Record<CompareArm, { label: string; provider: string; defaultModel: string }>> = Object.freeze({
   lead: { label: "Lead", provider: "toolroll-lead", defaultModel: "lead-orchestrated" },
   claude: { label: "Claude alone", provider: "claude", defaultModel: "claude-sonnet-5-5" },
   codex: { label: "Codex alone", provider: "codex", defaultModel: "gpt-6-astra" },
@@ -40,20 +40,20 @@ export type CompareTask = {
   fixture: Readonly<Record<string, string>>;
 };
 
-export type CompareFindings = {
+type CompareFindings = {
   high: number;
   medium: number;
   low: number;
   total: number;
 };
 
-export type CompareTrialCost = {
+type CompareTrialCost = {
   apiMicrousd: number | null;
   subscriptionMicrousd: number | null;
   unknown: boolean;
 };
 
-export type CompareTrialResult = {
+type CompareTrialResult = {
   arm: CompareArm;
   taskId: string;
   n: number;
@@ -68,7 +68,7 @@ export type CompareTrialResult = {
   why: string | null;
 };
 
-export type CompareArmSummary = {
+type CompareArmSummary = {
   arm: CompareArm;
   label: string;
   runs: number;
