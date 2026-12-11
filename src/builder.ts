@@ -1743,9 +1743,16 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     // Only through a transport that keeps stdin open: an injected runner opts in (exec.ts STREAM_INPUT).
     if (provider === "claude" && streamsInput(agent ?? runClaudeStreamJsonl)) {
       const handoffFiles = [done, mailbox, proposal];
+      const buildStartedAtMs = clock().getTime();
       liveSession = new LiveInput({
         maxTurns: effective.maxTurns ?? maxTurns,
         ...(!idleClock(effective.profile) ? { hardDeadlineMs: effective.timeoutMs } : {}),
+        liveBudget: {
+          startedAtMs: buildStartedAtMs,
+          ...(idleClock(effective.profile) ? { idleTimeoutMs: effective.timeoutMs } : {}),
+          ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
+          now: () => clock().getTime(),
+        },
         finished: () => handoffFiles.some(name => existsSync(join(worktree, name))),
         // A paused build can wait as long as the idle limit allows (live-input.ts idleLimit); a wall-clock profile has none.
         onOpen: () => store.markLiveInputOpened(request.runId, clock(), idleClock(effective.profile) ? effective.timeoutMs : null),
@@ -1943,6 +1950,17 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
           : {}),
         ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
         ...(steerBox === null ? {} : { steerFolder: { dir: steerBox.dir, name: steerFolder } }),
+        ...(provider === "claude" || isAcpProvider(provider)
+          ? {
+              budgetClock: {
+                startedAtMs: clock().getTime(),
+                ...watchdogsOf(effective.profile, effective.timeoutMs),
+                ...(effective.profile.provider === "claude" ? { maxTurns: effective.maxTurns ?? maxTurns } : {}),
+                ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
+                stampId: String(request.runId),
+              },
+            }
+          : {}),
       },
       {
         cwd: worktree,

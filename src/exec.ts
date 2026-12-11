@@ -8,6 +8,7 @@
  */
 
 import { ACP_LINE_CAP, createAcpConversation, type AcpMcpOffer } from "./acp-client.js";
+import { formatLiveBudgetStatus, type AgentBudgetClock } from "./agent-limits.js";
 import type { EffortLevel } from "./contracts/provider.js";
 import { linuxFenceAvailable, macosFenceAvailable, sandboxedSpawn, type FenceGrants } from "./agent-fence.js";
 import { withoutProtectedEnv } from "./protected-storage.js";
@@ -1769,6 +1770,8 @@ export type AcpRun = {
   mcpOffer?: AcpMcpOffer;
   /** When non-null, continue this prior session through `session/load` (only when `initialize` advertises `loadSession`). */
   resumeSession?: string | null;
+  /** Optional run clock & limits (rm-158): appends a live `[Run status: ...]` block to each new `session/prompt`. */
+  budget?: AgentBudgetClock;
 };
 
 /** What a caller (the conformance check) may do with a running ACP conversation. */
@@ -1925,7 +1928,20 @@ export function runAcpSession(
     const { child, container, attach } = started;
     if (acp.startGate === true) child.stdin?.write("start\n");
 
-    const conversation = createAcpConversation({ cwd: options.cwd ?? process.cwd(), prompt: acp.prompt, model: acp.model, ...(acp.effort == null ? {} : { effort: acp.effort }), ...(acp.allowedModels == null ? {} : { allowedModels: acp.allowedModels }), expect: acp.expect, authMethod: acp.authMethod ?? null, ...(acp.mcpOffer === undefined ? {} : { mcpOffer: acp.mcpOffer }), ...(acp.resumeSession == null ? {} : { resumeSession: acp.resumeSession }) });
+    const acpBudget = acp.budget;
+    const liveStatus = acpBudget === undefined
+      ? undefined
+      : () => {
+          const elapsedMs = Math.max(0, Date.now() - acpBudget.startedAtMs);
+          return formatLiveBudgetStatus({
+            elapsedMs,
+            ...(acpBudget.timeoutMs !== undefined ? { remainingMs: Math.max(0, acpBudget.timeoutMs - elapsedMs) } : {}),
+            ...(acpBudget.idleTimeoutMs !== undefined ? { idleTimeoutMs: acpBudget.idleTimeoutMs } : {}),
+            ...(acpBudget.maxTurns !== undefined ? { maxSteps: acpBudget.maxTurns, stepLabel: "Turn" as const } : {}),
+            ...(acpBudget.maxBudgetUsd !== undefined ? { maxBudgetUsd: acpBudget.maxBudgetUsd } : {}),
+          });
+        };
+    const conversation = createAcpConversation({ cwd: options.cwd ?? process.cwd(), prompt: acp.prompt, model: acp.model, ...(acp.effort == null ? {} : { effort: acp.effort }), ...(acp.allowedModels == null ? {} : { allowedModels: acp.allowedModels }), expect: acp.expect, authMethod: acp.authMethod ?? null, ...(acp.mcpOffer === undefined ? {} : { mcpOffer: acp.mcpOffer }), ...(acp.resumeSession == null ? {} : { resumeSession: acp.resumeSession }), ...(liveStatus === undefined ? {} : { liveStatus }) });
     // The agent's own process, as a listing names it: the launched file, or the script a pinned interpreter runs.
     const launched = [file, ...args.slice(0, 2)].filter(one => one.startsWith("/"));
     // A wrapper script that execs the real program (Homebrew's cask wrappers: agy execs `antigravity`) shows in a

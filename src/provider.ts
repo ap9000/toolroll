@@ -23,6 +23,7 @@ import { INTERPRETER_INJECTION_ENV } from "./acp-attest.js";
 import { LEAD_TOKEN_ENVS } from "./names.js";
 import { claudeFenceSettings, codexFenceArgv, type FenceGrants, type FenceMethod } from "./agent-fence.js";
 import { claudeSteerHooks } from "./steer-mailbox.js";
+import { claudeBudgetHook, type AgentBudgetClock } from "./agent-limits.js";
 import { type ExecResult, type RunOptions } from "./exec.js";
 import { runStreamJsonl, runClaudeStreamJsonl, runGeminiStreamJsonl, runAcpSession, CLAUDE_COST_UNKNOWN } from "./exec.js";
 import { scanForSecrets } from "./evidence.js";
@@ -118,6 +119,10 @@ export type Invocation = {
    * PostToolUse hook that says when a note is waiting; every other provider
    * relies on the brief's own rule to look. */
   steerFolder?: { dir: string; name: string };
+  /** Run clock & budget limits for live mid-session signals (rm-158): Claude merges a rate-limited
+   * PostToolUse hook into `--settings`, and ACP attaches it to `session/prompt`; other whole-session
+   * CLIs (codex/openrouter/gemini/pi) have hooks disabled/unsupported under isolation and skip it. */
+  budgetClock?: AgentBudgetClock;
   /** Live input (live-input.ts): the brief arrives as the first stdin message
    * and stdin stays open, so the argv carries `--input-format stream-json`
    * and never the brief (Claude drops a `-p` prompt once stdin carries
@@ -523,16 +528,21 @@ export function claudeSettingsCarryFence(invocation: Invocation): boolean {
   return (invocation.fence ?? []).length > 0 || (invocation.fileToolFence ?? []).length > 0 || (invocation.fenceGrants?.readOnly ?? []).length > 0;
 }
 
-/** The build's settings JSON: no personal memory, plus the fence and steering doorbell. */
+/** The build's settings JSON: no personal memory, plus the fence, steering doorbell, and optional live budget hook. */
 export function claudeSettingsJson(invocation: Invocation): string {
   const denied = [...(invocation.fence ?? []), ...(invocation.fileToolFence ?? [])];
   const readOnly = invocation.fenceGrants?.readOnly ?? [];
   const thinking = resolvedAlwaysThinking(invocation);
+  const steerHooks = invocation.steerFolder === undefined
+    ? []
+    : claudeSteerHooks(invocation.steerFolder.dir, invocation.steerFolder.name).PostToolUse[0]!.hooks;
+  const budgetHooks = invocation.budgetClock === undefined ? [] : [claudeBudgetHook(invocation.budgetClock)];
+  const postToolUse = [...steerHooks, ...budgetHooks];
   return JSON.stringify({
     autoMemoryEnabled: false,
     ...(thinking === undefined ? {} : { alwaysThinkingEnabled: thinking }),
     ...(denied.length > 0 || readOnly.length > 0 ? JSON.parse(claudeFenceSettings(denied, readOnly, (invocation.fileToolReadFiles ?? []).filter(path => invocation.fenceGrants?.exactFiles?.includes(path) && invocation.fenceGrants.readable.includes(path)))) : {}),
-    ...(invocation.steerFolder === undefined ? {} : { hooks: claudeSteerHooks(invocation.steerFolder.dir, invocation.steerFolder.name) }),
+    ...(postToolUse.length === 0 ? {} : { hooks: { PostToolUse: [{ matcher: "*", hooks: postToolUse }] } }),
   });
 }
 

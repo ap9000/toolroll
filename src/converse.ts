@@ -578,10 +578,10 @@ export function parseLeadImagesField(raw: string | null | undefined): LeadImageA
 }
 
 export type LeadHistoryMessage =
-  | { role: "operator"; text: string; images?: readonly LeadImageAttachment[] }
+  | { role: "operator"; text: string; images?: readonly LeadImageAttachment[]; stepBudget?: string }
   | { role: "assistant"; text: string; calls: LeadToolCall[]; thinking?: readonly LeadThinkingBlock[]; blocks?: readonly LeadAssistantBlock[] }
-  | { role: "tool"; callId: string; name: string; result: string }
-  | { role: "data_delta"; document: string }
+  | { role: "tool"; callId: string; name: string; result: string; stepBudget?: string }
+  | { role: "data_delta"; document: string; stepBudget?: string }
   | { role: "tool_addition"; tools: readonly string[] };
 
 /** Validate one Anthropic `thinking` or `redacted_thinking` block, returning its exact wire shape unchanged. */
@@ -823,7 +823,8 @@ export function composeLeadRequest(args: {
       if (one.role === "operator") {
         const hasImages = one.images !== undefined && one.images.length > 0;
         const attachData = i === anchor;
-        if (hasImages || attachData || cached) {
+        const stamp = one.stepBudget;
+        if (hasImages || attachData || cached || stamp !== undefined) {
           const blocks: Record<string, unknown>[] = [];
           if (hasImages) {
             for (const img of one.images!) {
@@ -833,6 +834,9 @@ export function composeLeadRequest(args: {
           blocks.push({ type: "text", text: one.text, ...(cached && (attachData || isLast) ? ephemeral : {}) });
           if (attachData) {
             blocks.push({ type: "text", text: dataBlock, ...(cached && isLast ? ephemeral : {}) });
+          }
+          if (stamp !== undefined) {
+            blocks.push({ type: "text", text: stamp });
           }
           messages.push({ role: "user", content: blocks });
         } else {
@@ -863,14 +867,15 @@ export function composeLeadRequest(args: {
         messages.push({ role: "assistant", content: blocks });
       } else if (one.role === "tool") {
         const blocks: Record<string, unknown>[] = [{ type: "tool_result", tool_use_id: one.callId, content: one.result, ...(cached && isLast ? ephemeral : {}) }];
-        if (isLast && args.stepBudget !== undefined) blocks.push({ type: "text", text: args.stepBudget });
+        const stamp = one.stepBudget ?? (isLast ? args.stepBudget : undefined);
+        if (stamp !== undefined) blocks.push({ type: "text", text: stamp });
         messages.push({ role: "user", content: blocks });
       } else if (one.role === "data_delta") {
         const text = dataDeltaBlock(one.document);
-        messages.push({
-          role: "user",
-          content: cached && isLast ? [{ type: "text", text, ...ephemeral }] : [{ type: "text", text }],
-        });
+        const blocks: Record<string, unknown>[] = [cached && isLast ? { type: "text", text, ...ephemeral } : { type: "text", text }];
+        const stamp = one.stepBudget ?? (isLast ? args.stepBudget : undefined);
+        if (stamp !== undefined) blocks.push({ type: "text", text: stamp });
+        messages.push({ role: "user", content: blocks });
       } else if (one.role === "tool_addition" && deferredEnabled && one.tools.length > 0) {
         messages.push({
           role: "system",
@@ -880,8 +885,11 @@ export function composeLeadRequest(args: {
     }
     if (args.stepBudget !== undefined && messages.length > 0) {
       const lastCacheable = lastCacheableIndex >= 0 ? args.history[lastCacheableIndex] : undefined;
-      if (lastCacheable?.role !== "tool") {
-        // Attach volatile stepBudget to the trailing user message (after its cache breakpoint).
+      const alreadyStamped = lastCacheable?.role === "tool"
+        || lastCacheable?.role === "data_delta"
+        || (lastCacheable?.role === "operator" && lastCacheable.stepBudget !== undefined);
+      if (!alreadyStamped) {
+        // Attach fallback stepBudget only when the trailing user message was not already stamped per-message.
         for (let idx = messages.length - 1; idx >= 0; idx--) {
           const msg = messages[idx] as { role: string; content: unknown };
           if (msg.role === "user") {
@@ -959,6 +967,7 @@ export function composeLeadRequest(args: {
     if (one.role === "operator") {
       const hasImages = one.images !== undefined && one.images.length > 0;
       const attachData = i === anchor;
+      const stamp = one.stepBudget;
       if (hasImages || attachData || openRouterCached) {
         const blocks: Record<string, unknown>[] = [];
         if (hasImages) {
@@ -970,9 +979,12 @@ export function composeLeadRequest(args: {
         if (attachData) {
           blocks.push({ type: "text", text: dataBlock, ...(openRouterCached && isLast ? ephemeral : {}) });
         }
+        if (stamp !== undefined) {
+          blocks.push({ type: "text", text: stamp });
+        }
         messages.push({ role: "user", content: blocks });
       } else {
-        messages.push({ role: "user", content: one.text });
+        messages.push({ role: "user", content: stamp === undefined ? one.text : `${one.text}\n\n${stamp}` });
       }
     } else if (one.role === "assistant") {
       messages.push({
@@ -983,20 +995,38 @@ export function composeLeadRequest(args: {
           : { tool_calls: one.calls.map(call => ({ id: call.id, type: "function", function: { name: call.name, arguments: deterministicJson(call.args) } })) }),
       });
     } else if (one.role === "tool") {
+      const stamp = one.stepBudget;
       messages.push({
         role: "tool",
         tool_call_id: one.callId,
-        content: openRouterCached && isLast ? [{ type: "text", text: one.result, ...ephemeral }] : one.result,
+        content: openRouterCached && (isLast || stamp !== undefined)
+          ? [
+              { type: "text", text: one.result, ...(isLast ? ephemeral : {}) },
+              ...(stamp === undefined ? [] : [{ type: "text", text: stamp }]),
+            ]
+          : stamp === undefined
+            ? one.result
+            : `${one.result}\n${stamp}`,
       });
     } else if (one.role === "data_delta") {
       const text = dataDeltaBlock(one.document);
+      const stamp = one.stepBudget;
       messages.push({
         role: "user",
-        content: openRouterCached && isLast ? [{ type: "text", text, ...ephemeral }] : text,
+        content: openRouterCached && (isLast || stamp !== undefined)
+          ? [
+              { type: "text", text, ...(isLast ? ephemeral : {}) },
+              ...(stamp === undefined ? [] : [{ type: "text", text: stamp }]),
+            ]
+          : stamp === undefined
+            ? text
+            : `${text}\n\n${stamp}`,
       });
     }
   }
-  if (args.stepBudget !== undefined && messages.length > 0) {
+  const lastOr = lastCacheableIndex >= 0 ? args.history[lastCacheableIndex] : undefined;
+  const lastOrStamped = (lastOr?.role === "operator" || lastOr?.role === "tool" || lastOr?.role === "data_delta") && lastOr.stepBudget !== undefined;
+  if (args.stepBudget !== undefined && messages.length > 0 && !lastOrStamped) {
     const lastMsg = messages[messages.length - 1] as { role: string; content: unknown };
     if (lastMsg.role === "user" && Array.isArray(lastMsg.content)) {
       lastMsg.content.push({ type: "text", text: args.stepBudget });

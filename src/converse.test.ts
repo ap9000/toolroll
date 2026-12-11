@@ -568,4 +568,101 @@ describe("direct Anthropic deferred tools and mid-conversation tool_addition", (
       ],
     });
   });
+
+  test("rm-158: per-message stepBudget appends only to new turns so earlier messages stay byte-identical (preserving thinking replay)", () => {
+    const tools = [{ name: "list_repos", description: "List repos.", inputSchema: { type: "object", properties: {} } }];
+    const step1Stamp = "[Step 1/8 · 0s elapsed · 240s left · $10.00 budget left · 09:30 PST]";
+    const step2Stamp = "[Step 2/8 · 35s elapsed · 205s left · $9.95 budget left · 09:30 PST]";
+    const step3Stamp = "[Step 3/8 · 70s elapsed · 170s left · $9.90 budget left · 09:31 PST]";
+
+    const thinking1 = { type: "thinking" as const, thinking: "Check repos first.", signature: "sig-step-1" };
+    const redacted1 = { type: "redacted_thinking" as const, data: "opaque-1" };
+    const toolUse1 = { type: "tool_use" as const, id: "c1", name: "list_repos", input: {} };
+    const thinking2 = { type: "thinking" as const, thinking: "Now check again.", signature: "sig-step-2" };
+    const toolUse2 = { type: "tool_use" as const, id: "c2", name: "list_repos", input: {} };
+
+    const h1 = [{ role: "operator" as const, text: "What repos?", stepBudget: step1Stamp }];
+    const h2 = [
+      ...h1,
+      { role: "assistant" as const, text: "", calls: [{ id: "c1", name: "list_repos", args: {} }], blocks: [thinking1, redacted1, toolUse1] },
+      { role: "tool" as const, callId: "c1", name: "list_repos", result: '{"repos":["r1"]}', stepBudget: step2Stamp },
+    ];
+    const h3 = [
+      ...h2,
+      { role: "assistant" as const, text: "", calls: [{ id: "c2", name: "list_repos", args: {} }], blocks: [thinking2, toolUse2] },
+      { role: "tool" as const, callId: "c2", name: "list_repos", result: '{"repos":["r1","r2"]}', stepBudget: step3Stamp },
+    ];
+
+    // 1. Direct Anthropic uncached: earlier messages are literally 100% byte-identical across steps 1 -> 2 -> 3.
+    const anthUncached = [h1, h2, h3].map(history =>
+      JSON.parse(composeLeadRequest({
+        provider: "anthropic-api",
+        model: "claude-sonnet-5",
+        key: "sk-ant-test",
+        system: "Lead contract.",
+        dataDocument: '{"v":1}',
+        dataAnchor: 0,
+        history,
+        tools,
+      }).body) as { messages: unknown[] },
+    );
+    expect(JSON.stringify(anthUncached[1]!.messages[0])).toBe(JSON.stringify(anthUncached[0]!.messages[0]));
+    expect(JSON.stringify(anthUncached[2]!.messages.slice(0, 3))).toBe(JSON.stringify(anthUncached[1]!.messages.slice(0, 3)));
+    expect(JSON.stringify(anthUncached[2]!.messages[0])).toContain(step1Stamp);
+    expect(JSON.stringify(anthUncached[2]!.messages[2])).toContain(step2Stamp);
+    expect(JSON.stringify(anthUncached[2]!.messages[4])).toContain(step3Stamp);
+
+    // 2. Direct Anthropic cached: content blocks (ignoring moving tail cache_control) stay 100% byte-identical,
+    //    messages[0..1] are literally byte-identical from step 2 -> step 3, and cache_control stays <= 4.
+    const stripCache = (v: unknown): unknown => {
+      if (Array.isArray(v)) return v.map(stripCache);
+      if (typeof v === "object" && v !== null) {
+        const out: Record<string, unknown> = {};
+        for (const [k, val] of Object.entries(v)) if (k !== "cache_control") out[k] = stripCache(val);
+        return out;
+      }
+      return v;
+    };
+    const anthCached = [h1, h2, h3].map(history =>
+      JSON.parse(composeLeadRequest({
+        provider: "anthropic-api",
+        model: "claude-sonnet-5",
+        key: "sk-ant-test",
+        system: "Lead contract.",
+        dataDocument: '{"v":1}',
+        dataAnchor: 0,
+        history,
+        tools,
+        cache: { coreTools: 1 },
+      }).body) as { system: { cache_control?: unknown }[]; tools: { cache_control?: unknown }[]; messages: { content: { cache_control?: unknown }[] }[] },
+    );
+    expect(JSON.stringify(stripCache(anthCached[1]!.messages[0]))).toBe(JSON.stringify(stripCache(anthCached[0]!.messages[0])));
+    expect(JSON.stringify(stripCache(anthCached[2]!.messages.slice(0, 3)))).toBe(JSON.stringify(stripCache(anthCached[1]!.messages.slice(0, 3))));
+    expect(JSON.stringify(anthCached[2]!.messages.slice(0, 2))).toBe(JSON.stringify(anthCached[1]!.messages.slice(0, 2)));
+    for (const body of anthCached) {
+      const bp = [
+        ...body.system.filter(b => b.cache_control !== undefined),
+        ...body.tools.filter(t => t.cache_control !== undefined),
+        ...body.messages.flatMap(m => m.content.filter(b => b.cache_control !== undefined)),
+      ];
+      expect(bp.length).toBeLessThanOrEqual(4);
+    }
+
+    // 3. OpenRouter uncached: earlier messages stay literally 100% byte-identical across steps 1 -> 2 -> 3.
+    const orUncached = [h1, h2, h3].map(history =>
+      JSON.parse(composeLeadRequest({
+        provider: "openrouter-api",
+        model: "openai/gpt-5.2",
+        key: "sk-or-test",
+        system: "Lead contract.",
+        dataDocument: '{"v":1}',
+        dataAnchor: 0,
+        history,
+        tools,
+      }).body) as { messages: unknown[] },
+    );
+    // messages[0] is system; messages[1] is step 1 operator, messages[2..3] are step 2 assistant+tool.
+    expect(JSON.stringify(orUncached[1]!.messages.slice(0, 2))).toBe(JSON.stringify(orUncached[0]!.messages.slice(0, 2)));
+    expect(JSON.stringify(orUncached[2]!.messages.slice(0, 4))).toBe(JSON.stringify(orUncached[1]!.messages.slice(0, 4)));
+  });
 });

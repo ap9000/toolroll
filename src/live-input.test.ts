@@ -390,4 +390,36 @@ describe("the Claude stream transport with live input (a real child process)", (
     const parsed = adapterFor("claude").parse(result.stdout);
     expect(parsed.costUnknown).toBe(true);
   });
+
+  test("rm-158: liveBudget appends live elapsed/remaining/turn/spend status onto new frames without modifying earlier frames", () => {
+    let nowMs = 1_000_000;
+    const { session, lines, io } = recorded({
+      maxTurns: 10,
+      hardDeadlineMs: 600_000,
+      liveBudget: { startedAtMs: nowMs, maxBudgetUsd: 5, now: () => nowMs },
+    });
+    session.begin("Build the feature", "brief-1");
+    session.attach(io);
+    const briefSnapshot = JSON.stringify(lines[0]);
+
+    session.observe(assistant("m1"));
+    session.observe(assistant("m2"));
+    nowMs += 90_000;
+    expect(session.send("Keep the diff minimal.", "note-1")).toBe(true);
+    expect(lines).toHaveLength(2);
+    // Earlier brief frame stays 100% byte-identical.
+    expect(JSON.stringify(lines[0])).toBe(briefSnapshot);
+    const noteContent = String((lines[1]!["message"] as { content: string }).content);
+    expect(noteContent).toBe("Keep the diff minimal.\n\n[Run status: Turn 2/10 · 1m 30s elapsed · 8m 30s left · spend cap $5.00]");
+
+    // Advance to turn-budget wrap-up (turn 8 of 10): wrap-up frame carries live status, earlier frames stay byte-identical.
+    const noteSnapshot = JSON.stringify(lines[1]);
+    nowMs += 120_000;
+    for (let t = 3; t <= 8; t++) session.observe(assistant(`m${t}`));
+    expect(JSON.stringify(lines[0])).toBe(briefSnapshot);
+    expect(JSON.stringify(lines[1])).toBe(noteSnapshot);
+    const warnContent = String((lines.at(-1)!["message"] as { content: string }).content);
+    expect(warnContent).toContain("Turn budget warning: used 8 of 10 turns");
+    expect(warnContent).toContain("[Run status: Turn 8/10 · 3m 30s elapsed · 6m 30s left · spend cap $5.00]");
+  });
 });

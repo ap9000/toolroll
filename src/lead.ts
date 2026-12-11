@@ -75,6 +75,7 @@ import {
 } from "./subscription-chat.js";
 import { LEAD_REPLY_LIMITS, leadContextData, leadContextDelta, localTimeOf, type LeadChannel } from './lead-context.js';
 import type { LeadContextBundle } from './contracts/lead-context.js';
+import { formatLiveBudgetStatus } from "./agent-limits.js";
 import { deterministicJson } from "./canonical-json.js";
 import { shortenAsk } from './text-limits.js';
 import { envValue } from "./names.js";
@@ -348,12 +349,44 @@ function settleBy<T>(work: Promise<T>, ms: number): Promise<T | typeof LATE> {
 
 const READ_TOOLS = new Set(["get_brief", "get_project_context", "get_code_map", "get_project_activity", "get_actions", "get_action_status", "get_skills", "get_acceptance_evidence", "recap", "list_repos", "list_tasks", "get_task", "get_result", "get_result_images", "get_controls", "get_agents", "get_project_knowledge", "get_flaky_tests", "get_task_conversation", "get_attachment", "get_diff", "get_check_log", "get_project_tools", "get_flows", "get_flow_insights", "list_decisions", "get_decision", "queue", "list_direct_chats", "get_direct_chat", "get_usage_limits", "get_recent_updates"]);
 
-/** One-line per-step volatile tail placed after the last cache breakpoint: step headroom, wall clock, and current local time. */
-function leadStepBudget(step: number, maxSteps: number, remainingMs: number, localTime: string): string {
-  const secondsLeft = Math.max(0, Math.ceil(remainingMs / 1000));
-  const reduced = maxSteps < LEAD_MAX_STEPS ? " (budget-reduced)" : "";
-  const finalNote = step >= maxSteps ? " · final step: reply now without calling tools" : "";
-  return `[Step ${step}/${maxSteps}${reduced} · ${secondsLeft}s left · ${localTime}${finalNote}]`;
+/** One-line per-step live status appended onto each new user/tool turn (never editing earlier messages):
+ * step headroom, elapsed & remaining wall clock, remaining spend budget (when direct API), and local time. */
+function leadStepBudget(args: {
+  step: number;
+  maxSteps: number;
+  elapsedMs: number;
+  remainingMs: number;
+  localTime: string;
+  remainingBudgetUsd?: number | undefined;
+}): string {
+  return formatLiveBudgetStatus({
+    step: args.step,
+    maxSteps: args.maxSteps,
+    stepLabel: "Step",
+    budgetReduced: args.maxSteps < LEAD_MAX_STEPS,
+    elapsedMs: args.elapsedMs,
+    remainingMs: args.remainingMs,
+    timeUnit: "seconds",
+    ...(args.remainingBudgetUsd === undefined ? {} : { remainingBudgetUsd: args.remainingBudgetUsd }),
+    localTime: args.localTime,
+    ...(args.step >= args.maxSteps ? { note: "final step: reply now without calling tools" } : {}),
+  });
+}
+
+/** Attach `stepBudget` onto the newly appended trailing user/tool/data_delta entry without mutating any earlier turn. */
+function stampTrailingDirectStepBudget(history: LeadHistoryMessage[], stepBudget: string): boolean {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const entry = history[i]!;
+    if (entry.role === "tool_addition") continue;
+    if (entry.role === "operator" || entry.role === "tool" || entry.role === "data_delta") {
+      if (entry.stepBudget === undefined) {
+        history[i] = { ...entry, stepBudget };
+      }
+      return true;
+    }
+    return false;
+  }
+  return false;
 }
 
 /** The last messages of the thread as provider-neutral history, newest kept first until the byte cap. */
@@ -713,7 +746,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       || scanForSecrets(redactForLead(one.name, view)).length > 0
       || (one.text !== undefined && (scanForSecrets(one.text).length > 0 || scanForSecrets(redactForLead(one.text, view)).length > 0))))
     || scanForSecrets(document).length > 0;
-  const historyTextOnly = (): LeadHistoryMessage[] => history.map(one => (one.role === "operator" && "images" in one ? { role: one.role, text: one.text } : one));
+  const historyTextOnly = (): LeadHistoryMessage[] => history.map(one => (one.role === "operator" && "images" in one ? { role: one.role, text: one.text, ...(one.stepBudget === undefined ? {} : { stepBudget: one.stepBudget }) } : one));
   // Tools on demand (docs/plans/lead-deferred-tools.md): a request advertises the core tools, then the ones find_tools
   // found earlier in this reply, in that order (so the core prefix stays the same as tools are found).
   const findTools = { searches: 0, found: new Set<string>() };
@@ -759,13 +792,21 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   // The reservation-only base: the FULL registry + worst-case step budget line, serialized as a request would be, so
   // any tool found later and the per-step stamp are already covered by the worst case. What is sent each round is
   // smaller (the advertised set) and is scanned whole before every dispatch.
-  const worstCaseStepBudget = leadStepBudget(LEAD_MAX_STEPS, Math.max(1, LEAD_MAX_STEPS - 1), TURN_WALL_CLOCK_MS, localTimeOf(now, contextData.you.timeZone));
+  const worstCaseStepBudget = leadStepBudget({
+    step: LEAD_MAX_STEPS,
+    maxSteps: Math.max(1, LEAD_MAX_STEPS - 1),
+    elapsedMs: TURN_WALL_CLOCK_MS,
+    remainingMs: TURN_WALL_CLOCK_MS,
+    ...(direct ? { remainingBudgetUsd: 99_999.99 } : {}),
+    localTime: localTimeOf(now, contextData.you.timeZone),
+  });
   const base = direct ? composeDirect("", allToolsOrdered, false, worstCaseStepBudget).body : composeSubscription(LEAD_TOOL_SCHEMAS, undefined, worstCaseStepBudget);
   if (hasSecretInData() || (standingDirections !== "" && scanForSecrets(standingDirections).length > 0) || hasSecretInHistory(history) || scanForSecrets(base).length > 0) return refuse("secret-in-context");
   // Fit the bounded tool loop to the already-authorized remaining allowance.
   // Context/history growth must not demand a larger budget for a simple reply.
   // Each chosen step retains the same worst-case call/output accounting.
   let maxSteps = LEAD_MAX_STEPS;
+  let startingRemainingMicrousd: number | null = null;
   const baseBytes = Buffer.byteLength(base, "utf8");
   const maxOutputTokens = maxOutputTokensForModel(config.model);
   const thinkingCap = directProvider === "anthropic-api" ? LEAD_THINKING_CAP_BYTES : 0;
@@ -777,6 +818,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     const weeklySpent = Math.max(0, store.chatWeeklySpendMicrousd(credentialKey, now) - (handoff?.fromReservedMicrousd ?? 0) + (handoff?.fromSettledMicrousd ?? 0));
     const remaining = Math.min(liveSession.ceilingMicrousd - sessionSpent,
       config.weeklyCeilingMicrousd - weeklySpent);
+    startingRemainingMicrousd = Math.max(0, remaining);
     while (maxSteps > 1 && reserveFor(maxSteps) > remaining) maxSteps--;
   }
   const reserved = reserveFor(maxSteps);
@@ -1020,7 +1062,21 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       }
       lastAdvertisedPrefix = advertisedPrefix;
     }
-    const stepBudget = leadStepBudget(steps + 1, maxSteps, remainingMs, localTimeOf(now, contextData.you.timeZone));
+    const elapsedMs = Math.max(0, now.getTime() - turnStartedAt);
+    const remainingBudgetUsd = direct && startingRemainingMicrousd !== null
+      ? Math.max(0, startingRemainingMicrousd - settled) / 1_000_000
+      : undefined;
+    const stepBudget = leadStepBudget({
+      step: steps + 1,
+      maxSteps,
+      elapsedMs,
+      remainingMs,
+      ...(remainingBudgetUsd === undefined ? {} : { remainingBudgetUsd }),
+      localTime: localTimeOf(now, contextData.you.timeZone),
+    });
+    // Direct API: stamp this step's status permanently onto the newly appended trailing message so earlier
+    // messages stay byte-identical across steps (preserving Anthropic thinking replay and cache prefixes).
+    const directStamped = direct ? stampTrailingDirectStepBudget(history, stepBudget) : false;
     const newToolsForSession = !direct ? wireTools.filter(one => !subSessionToolsSent.has(one.name)) : [];
     const stepFollowUp: SubscriptionFollowUpInput | undefined = !direct && steps > 0
       ? {
@@ -1037,9 +1093,10 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     if (hasSecretInData() || (standingDirections !== "" && scanForSecrets(standingDirections).length > 0) || hasSecretInHistory(history)) {
       return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
     }
-    const request = direct ? composeDirect(input.key as string, wireTools, true, stepBudget) : composeSubscription(wireTools, coreToolsCount, stepBudget);
+    const directFallbackBudget = directStamped ? undefined : stepBudget;
+    const request = direct ? composeDirect(input.key as string, wireTools, true, directFallbackBudget) : composeSubscription(wireTools, coreToolsCount, stepBudget);
     // Tool results join the outbound body: scanned again before every dispatch (text-only so base64 image pixels never false-positive).
-    const outboundForScan = direct ? composeDirect(input.key as string, wireTools, false, stepBudget).body : (request as string);
+    const outboundForScan = direct ? composeDirect(input.key as string, wireTools, false, directFallbackBudget).body : (request as string);
     const outbound = typeof request === "string" ? request : request.body;
     if (scanForSecrets(outboundForScan).length > 0) {
       return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
