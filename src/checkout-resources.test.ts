@@ -31,7 +31,7 @@ import { legOf, routeDigestOf } from "./phase-routing.js";
 import { register } from "./runner.js";
 import { addApprover, approve, propose, type ExecutionProfile } from "./scope.js";
 import { openStore } from "./store.js";
-import { WorktreePool } from "./worktree.js";
+import { reserveCheckout, WorktreePool, worktreePath } from "./worktree.js";
 
 const FENCED = macosFenceAvailable() || linuxFenceAvailable();
 const T0 = new Date("2026-12-10T12:00:00Z");
@@ -90,6 +90,67 @@ describe("per-checkout port and database isolation", () => {
     });
     expect(long).toMatch(/^tr_[a-z0-9_]+_[0-9a-f]{8}$/);
     expect(long.length).toBeLessThanOrEqual(63);
+  });
+
+  test("a failed allocation leaves no new branch or checkout and the same request can retry", async () => {
+    const dir = scratch();
+    const repo = initRepo(dir);
+    const root = join(dir, "worktrees");
+    const store = openStore(join(dir, "state.db"));
+    try {
+      const runner = "builder";
+      register(store, { name: runner, host: hostname(), now: T0 });
+      const pool = new WorktreePool(store, { root });
+      const request = { repo, branch: "feat/retry", base: "main", runner, now: T0 };
+      const target = worktreePath(root, repo, request.branch);
+      // Simulate a registry write failure without disabling the checkout reservation.
+      const registry = checkoutResourcesRegistryPath(root);
+      mkdirSync(registry, { recursive: true });
+      expect(await pool.lease(request)).toMatchObject({ ok: false, reason: "reservation" });
+      expect(store.getWorktree(target)).toBeNull();
+      expect(existsSync(target)).toBe(false);
+      expect(git(repo, "branch", "--list", request.branch)).toBe("");
+      expect(git(repo, "worktree", "list", "--porcelain")).not.toContain(target);
+      rmSync(registry, { recursive: true });
+      expect(await pool.lease(request)).toMatchObject({ ok: true, created: true });
+      await pool.release(target, T0);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("a pending checkout keeps its allocation until Git finishes, then releases it on failure", async () => {
+    const dir = scratch();
+    const repo = initRepo(dir);
+    const root = join(dir, "worktrees");
+    const branch = "feat/pending";
+    const worktree = worktreePath(root, repo, branch);
+    const release = await reserveCheckout(worktree);
+    if (release === null) throw new Error("checkout reservation failed");
+    try {
+      const result = await allocateCheckoutResources({ poolRoot: root, worktree, branch });
+      if (!result.ok) throw new Error(result.message);
+      expect(existsSync(worktree)).toBe(false);
+      expect((await pruneStaleCheckoutResources(root)).reclaimed).toEqual([]);
+      expect(readVerifiedCheckoutResources(worktree)?.token).toBe(result.resources.token);
+      await releaseCheckoutResources(root, worktree, result.resources.token);
+    } finally {
+      await release();
+    }
+    const store = openStore(join(dir, "state.db"));
+    try {
+      const runner = "builder";
+      register(store, { name: runner, host: hostname(), now: T0 });
+      const pool = new WorktreePool(store, { root });
+      git(repo, "branch", branch);
+      const original = git(repo, "rev-parse", branch);
+      expect(await pool.lease({ repo, branch, base: "main", runner, now: T0 })).toMatchObject({ ok: false, reason: "git" });
+      expect(git(repo, "rev-parse", branch)).toBe(original);
+      expect(existsSync(checkoutResourcesSidecarPath(worktree))).toBe(false);
+      expect(JSON.parse(readFileSync(checkoutResourcesRegistryPath(root), "utf8")).entries).toEqual({});
+    } finally {
+      store.close();
+    }
   });
 
   test("parallel WorktreePool leases get disjoint port ranges and isolated SQLite databases, freed on release", async () => {

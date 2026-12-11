@@ -105,6 +105,11 @@ export function checkoutResourcesRegistryPath(poolRoot: string): string {
   return join(poolRoot, REGISTRY_FILE);
 }
 
+/** Outside the checkout: holds the lease reservation across Git creation and removal. */
+export function checkoutReservationPath(path: string): string {
+  return `${path}.occupancy`;
+}
+
 export function checkoutResourcesSidecarPath(worktree: string): string {
   return `${worktree}${SIDECAR_SUFFIX}`;
 }
@@ -250,7 +255,9 @@ function entryAlive(entry: CheckoutResources, isOccupied?: (worktree: string) =>
     return false;
   }
   if (!processAlive(entry.pid)) return false;
-  return existsSync(entry.worktree);
+  // A concurrent lease can already own its ports while Git is still making the checkout.
+  // The occupancy probe deliberately ignores our own PID, so also check its reservation.
+  return existsSync(entry.worktree) || existsSync(checkoutReservationPath(entry.worktree));
 }
 
 function readRegistry(poolRoot: string): ResourcesRegistry {

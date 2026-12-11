@@ -43,6 +43,7 @@ import { markNeverIndex } from "./never-index.js";
 import { endedInterrupted } from "./run-ending.js";
 import { removeCheckoutBuildCache } from "./agent-fence.js";
 import { sharedDepsRoot } from "./shared-deps.js";
+import { verifyWarmSetup } from "./warm-attach.js";
 import { checkoutBusy, checkoutGit, gitIncidentRecord, teardownGit, type Git } from "./teardown-git.js";
 import {
   applyWorktreeInclude,
@@ -54,6 +55,7 @@ import {
 } from "./warm-pool.js";
 import {
   allocateCheckoutResources,
+  checkoutReservationPath as reservationPath,
   readVerifiedCheckoutResources,
   releaseCheckoutResources,
   type CheckoutResources,
@@ -160,8 +162,6 @@ export const SCOUT_PREFIX = "toolroll-scout/";
 /** Checkouts this process is leasing, releasing, or removing right now: lease, release, and retention never overlap on one. */
 const busy = new Map<string, "leasing" | "releasing" | "removing">();
 
-// Outside the checkout so removal cannot erase the reservation before git and the row update finish.
-const reservationPath = (path: string) => `${path}.occupancy`;
 // machineId (v150): this machine's stable id, so a hostname that moved with the network still reads as this machine.
 type Reservation = { pid: number; host: string; bootId: string | null; token: string; machineId?: string | null };
 function reservation(path: string): Reservation | null {
@@ -461,6 +461,12 @@ export class WorktreePool {
   /** Carried to the independent storage sweep process. */
   get root(): string { return this.options.root; }
 
+  /** Resolve standby package links from the pool's own state folder. */
+  get depsRoot(): string | null {
+    const file = this.store.databaseFile();
+    return file !== null && file !== "" && file !== ":memory:" ? sharedDepsRoot(file) : null;
+  }
+
   constructor(
     private readonly store: Store,
     private readonly options: PoolOptions,
@@ -633,116 +639,23 @@ export class WorktreePool {
       }
     }
 
-    const created = existing === null;
-    let warmClaimed = false;
-    let prelinkedSetupDigest: string | null = null;
-    let includedFiles: string[] = [];
-    if (created) {
-      // A branch that already exists (its checkout removed by storage retention) is checked out as it stands, just
-      // as its kept checkout would have been reused; `base` only starts a branch that doesn't exist yet.
-      const branchExists = request.base !== undefined && request.reuseBranch === true &&
-        (await this.git(request.repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${request.branch}`], READ_ONLY)).code === 0;
-      const fromBase = request.base !== undefined && !branchExists;
-      // Spotlight leaves the checkouts alone: the marker sits in the pool and the project's folder, never inside a
-      // checkout, where a build's `git add -A` would commit it (never-index.ts).
-      if (!safePoolPath(this.options.root, path)) return unsafe();
-      try { mkdirSync(dirname(path), { recursive: true }); } catch { return unsafe(); }
-      markNeverIndex(this.options.root);
-      markNeverIndex(dirname(path));
-      // A new branch is created first, on its own, so its reflog's first entry says Toolroll made it and when.
-      let made: string | null = null;
-      if (fromBase) {
-        const base = await this.git(request.repo, ["rev-parse", "--verify", "--quiet", `${request.base as string}^{commit}`], READ_ONLY);
-        const oid = base.stdout.trim();
-        if (base.code !== 0 || !/^[0-9a-f]{40,64}$/.test(oid)) return { ok: false, reason: "git", message: `git couldn't find ${request.base as string}` };
-        const dbFile = this.store.databaseFile();
-        const depsRoot = dbFile !== null && dbFile !== "" && dbFile !== ":memory:" ? sharedDepsRoot(dbFile) : null;
-        const claimed = await claimWarmSlot({
-          store: this.store,
-          poolRoot: this.options.root,
-          repo: request.repo,
-          target: path,
-          branch: request.branch,
-          oid,
-          runRepoGit: (repo, args, prefix) => this.runRepoGit(repo, args, prefix),
-          runCheckoutGit: (repo, cwd, args, prefix) => this.runCheckoutGit(repo, cwd, args, prefix),
-          teardown: this.teardown,
-          inspect: slotPath => this.inspect(slotPath),
-          depsRoot,
-          ...(this.options.warmOccupied === undefined ? {} : { occupied: this.options.warmOccupied }),
-        });
-        if (claimed.ok) {
-          warmClaimed = true;
-          prelinkedSetupDigest = claimed.prelinkedSetupDigest;
-        } else {
-          const branch = await this.git(request.repo, ["update-ref", "--create-reflog", "-m", branchCreatedMessage(request.branch), `refs/heads/${request.branch}`, oid, "0".repeat(oid.length)]);
-          if (branch.code !== 0) return { ok: false, reason: "git", message: firstLine(branch.stderr) };
-          made = oid;
-        }
-      }
-      if (!warmClaimed) {
-        if (!safePoolPath(this.options.root, path)) return unsafe();
-        const add = await this.git(request.repo, ["worktree", "add", path, request.branch]);
-        if (add.code !== 0) {
-          if (made !== null) await this.teardown(request.repo, ["update-ref", "-d", `refs/heads/${request.branch}`, made]);
-          return { ok: false, reason: "git", message: firstLine(add.stderr) };
-        }
-      }
-      if (existsSync(join(request.repo, WORKTREE_INCLUDE_FILE))) {
-        const included = await applyWorktreeInclude(request.repo, path, this.teardown);
-        includedFiles = included.copied;
-      }
-    }
-
-    // Fresh base, inside the same reservation as everything above: nothing else leases, prunes or slims this
-    // checkout between the inspection and the move.
-    let base: BaseStanding | null | undefined;
-    if (request.freshBase !== undefined && request.taskRef !== undefined) {
-      const fresh = await this.freshen(request.repo, path, request.branch, request.taskRef, request.freshBase, request.now);
-      if (!fresh.ok) return { ok: false, reason: "git", message: fresh.message };
-      base = fresh.standing;
-    }
-
-    const row: WorktreeRow = {
-      path,
-      repo: request.repo,
-      branch: request.branch,
-      runner: request.runner,
-      taskRef: request.taskRef ?? null,
-      createdAt: existing?.createdAt ?? request.now.toISOString(),
-      leasedAt: request.now.toISOString(),
-      releasedAt: null,
-      // Freshly created, or inspected just above — either way, checked.
-      verified: true,
-      // The occupancy epoch (live-peek findings 16/28): fresh randomness,
-      // written by the SAME row write that grants the lease — it can never
-      // repeat and never lag the occupancy it names.
-      leaseEpoch: randomBytes(12).toString("hex"),
-    };
-    // The note goes down before the lease is granted. A checkout we cannot
-    // mark is one whose next holder cannot tell it is occupied — the in-use
-    // check would report it free while a process worked in it — so failing to
-    // write the note fails the lease rather than quietly leaving the gap.
-    if (!this.mark(path, request.runner)) {
-      return {
-        ok: false,
-        reason: "git",
-        message: `${path} could not be marked as in use, so it is not safe to hand out`,
-      };
-    }
-
+    // Reserve resources before creating any Git state. The reservation already made the
+    // parent directory. Resolve it now so a missing leaf under /var or /tmp has the same
+    // registry key before and after checkout creation.
+    if (!safePoolPath(this.options.root, path)) return unsafe();
+    const resourcePath = join(realpathSync(dirname(path)), basename(path));
+    const leaseEpoch = randomBytes(12).toString("hex");
     const taskId = request.taskRef === undefined ? null : this.store.refForId(request.taskRef)?.externalId ?? null;
     const allocated = await allocateCheckoutResources({
       poolRoot: this.options.root,
-      worktree: path,
+      worktree: resourcePath,
       taskId,
       branch: request.branch,
-      token: row.leaseEpoch ?? null,
+      token: leaseEpoch,
       now: request.now,
       isOccupied: other => worktreeProcessOccupancy(other).held,
     });
     if (!allocated.ok) {
-      try { rmSync(join(path, MARKER), { force: true }); } catch { /* best-effort */ }
       return {
         ok: false,
         reason: "reservation",
@@ -750,29 +663,141 @@ export class WorktreePool {
       };
     }
 
+    let marked = false;
+    let granted = false;
     try {
-      this.store.saveWorktree(row);
-      if (prelinkedSetupDigest !== null) {
-        this.store.stampWorktreeSetup(path, prelinkedSetupDigest);
-        row.setupDigest = prelinkedSetupDigest;
+      const created = existing === null;
+      let warmClaimed = false;
+      let prelinkedKey: string | null = null;
+      let includedFiles: string[] = [];
+      if (created) {
+        // A branch that already exists (its checkout removed by storage retention) is checked out as it stands, just
+        // as its kept checkout would have been reused; `base` only starts a branch that doesn't exist yet.
+        const branchExists = request.base !== undefined && request.reuseBranch === true &&
+          (await this.git(request.repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${request.branch}`], READ_ONLY)).code === 0;
+        const fromBase = request.base !== undefined && !branchExists;
+        // Spotlight leaves the checkouts alone: the marker sits in the pool and the project's folder, never inside a
+        // checkout, where a build's `git add -A` would commit it (never-index.ts).
+        if (!safePoolPath(this.options.root, path)) return unsafe();
+        try { mkdirSync(dirname(path), { recursive: true }); } catch { return unsafe(); }
+        markNeverIndex(this.options.root);
+        markNeverIndex(dirname(path));
+        // A new branch is created first, on its own, so its reflog's first entry says Toolroll made it and when.
+        let made: string | null = null;
+        if (fromBase) {
+          const base = await this.git(request.repo, ["rev-parse", "--verify", "--quiet", `${request.base as string}^{commit}`], READ_ONLY);
+          const oid = base.stdout.trim();
+          if (base.code !== 0 || !/^[0-9a-f]{40,64}$/.test(oid)) return { ok: false, reason: "git", message: `git couldn't find ${request.base as string}` };
+          const claimed = await claimWarmSlot({
+            poolRoot: this.options.root,
+            repo: request.repo,
+            target: path,
+            branch: request.branch,
+            oid,
+            runRepoGit: (repo, args, prefix) => this.runRepoGit(repo, args, prefix),
+            runCheckoutGit: (repo, cwd, args, prefix) => this.runCheckoutGit(repo, cwd, args, prefix),
+            teardown: this.teardown,
+            inspect: slotPath => this.inspect(slotPath),
+            depsRoot: this.depsRoot,
+            ...(this.options.warmOccupied === undefined ? {} : { occupied: this.options.warmOccupied }),
+          });
+          if (claimed.ok) {
+            warmClaimed = true;
+            prelinkedKey = claimed.prelinkedKey;
+          } else if (claimed.reason === "checkout-kept") {
+            return { ok: false, reason: "git", message: `${path} could not be safely returned to the pool. The checkout was kept for inspection.` };
+          } else {
+            const branch = await this.git(request.repo, ["update-ref", "--create-reflog", "-m", branchCreatedMessage(request.branch), `refs/heads/${request.branch}`, oid, "0".repeat(oid.length)]);
+            if (branch.code !== 0) return { ok: false, reason: "git", message: firstLine(branch.stderr) };
+            made = oid;
+          }
+        }
+        if (!warmClaimed) {
+          if (!safePoolPath(this.options.root, path)) return unsafe();
+          const add = await this.git(request.repo, ["worktree", "add", path, request.branch]);
+          if (add.code !== 0) {
+            if (made !== null) await this.teardown(request.repo, ["update-ref", "-d", `refs/heads/${request.branch}`, made]);
+            return { ok: false, reason: "git", message: firstLine(add.stderr) };
+          }
+        }
+        if (existsSync(join(request.repo, WORKTREE_INCLUDE_FILE))) {
+          const included = await applyWorktreeInclude(request.repo, path, this.teardown);
+          includedFiles = included.copied;
+        }
       }
-    } catch (error) {
-      await releaseCheckoutResources(this.options.root, path, allocated.resources.token);
-      try { rmSync(join(path, MARKER), { force: true }); } catch { /* best-effort */ }
-      throw error;
+
+      // Fresh base, inside the same reservation as everything above: nothing else leases, prunes or slims this
+      // checkout between the inspection and the move.
+      let base: BaseStanding | null | undefined;
+      if (request.freshBase !== undefined && request.taskRef !== undefined) {
+        const fresh = await this.freshen(request.repo, path, request.branch, request.taskRef, request.freshBase, request.now);
+        if (!fresh.ok) return { ok: false, reason: "git", message: fresh.message };
+        base = fresh.standing;
+      }
+
+      const row: WorktreeRow = {
+        path,
+        repo: request.repo,
+        branch: request.branch,
+        runner: request.runner,
+        taskRef: request.taskRef ?? null,
+        createdAt: existing?.createdAt ?? request.now.toISOString(),
+        leasedAt: request.now.toISOString(),
+        releasedAt: null,
+        // Freshly created, or inspected just above — either way, checked.
+        verified: true,
+        // The occupancy epoch (live-peek findings 16/28): fresh randomness,
+        // written by the SAME row write that grants the lease — it can never
+        // repeat and never lag the occupancy it names.
+        leaseEpoch,
+      };
+      // The note goes down before the lease is granted. A checkout we cannot
+      // mark is one whose next holder cannot tell it is occupied — the in-use
+      // check would report it free while a process worked in it — so failing to
+      // write the note fails the lease rather than quietly leaving the gap.
+      marked = this.mark(path, request.runner);
+      if (!marked) {
+        return {
+          ok: false,
+          reason: "git",
+          message: `${path} could not be marked as in use, so it is not safe to hand out`,
+        };
+      }
+
+      // Includes and a fresh-base move can intervene after attachment. Check the final
+      // inputs, shared manifest and local links together before saving any setup credit.
+      const setup = prelinkedKey === null ? { digest: null } : verifyWarmSetup({
+        store: this.store, repo: request.repo, target: path, depsRoot: this.depsRoot,
+      }, prelinkedKey);
+      if (setup === null) {
+        return { ok: false, reason: "git", message: `Dependency links changed in ${path}. The checkout was kept for inspection.` };
+      }
+      this.store.saveWorktree(row);
+      if (setup.digest !== null) {
+        this.store.stampWorktreeSetup(path, setup.digest);
+        row.setupDigest = setup.digest;
+      }
+      granted = true;
+      return {
+        ok: true,
+        worktree: row,
+        created,
+        ...(warmClaimed ? { warmClaimed: true } : {}),
+        ...(includedFiles.length > 0 ? { includedFiles } : {}),
+        resources: allocated.resources,
+        ...(reclaimed === undefined ? {} : { reclaimed }),
+        ...(resumedFromRun === undefined ? {} : { resumedFromRun }),
+        ...(recoveryKind === undefined ? {} : { recoveryKind }),
+        ...(base === undefined ? {} : { base }),
+      };
+    } finally {
+      if (!granted) {
+        await releaseCheckoutResources(this.options.root, resourcePath, allocated.resources.token);
+        if (marked) {
+          try { rmSync(join(path, MARKER), { force: true }); } catch { /* best-effort */ }
+        }
+      }
     }
-    return {
-      ok: true,
-      worktree: row,
-      created,
-      ...(warmClaimed ? { warmClaimed: true } : {}),
-      ...(includedFiles.length > 0 ? { includedFiles } : {}),
-      resources: allocated.resources,
-      ...(reclaimed === undefined ? {} : { reclaimed }),
-      ...(resumedFromRun === undefined ? {} : { resumedFromRun }),
-      ...(recoveryKind === undefined ? {} : { recoveryKind }),
-      ...(base === undefined ? {} : { base }),
-    };
   }
 
   /**

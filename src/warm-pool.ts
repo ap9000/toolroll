@@ -29,7 +29,6 @@
  *   unmodified copies do not block cleanup while user/agent edits are preserved.
  */
 
-import { trustedWorktreeBinding } from "./agent-fence.js";
 import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
@@ -48,21 +47,21 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import type { ExecResult } from "./exec.js";
 import { loopSlicer } from "./loop-yield.js";
 import { markNeverIndex } from "./never-index.js";
-import { detachShared, linkInto, linkedKey, readyCopy, sharedDepsRoot, sharingFor } from "./shared-deps.js";
+import { detachShared, linkInto, matchesSharedLinks, readyCopy, sharingFor } from "./shared-deps.js";
 import { GIB, IDLE_CHOICES, diskBytesAsync, volumeFreeBytes } from "./storage.js";
 import { checkoutIdle, checkoutLowDiskGb, type Store } from "./store.js";
-import { processesInStrict } from "./stop-proof.js";
 import type { Git } from "./teardown-git.js";
+import { transferWarmSlot, type WarmClaimResult, type WarmTransfer } from "./warm-attach.js";
+import { cleanSlot, isSlotOccupied, prepareSlot, slotIdentity } from "./warm-slot.js";
 import {
   branchCreatedMessage,
+  type KeptWhy,
   isRegenerableIgnoredPath,
   reserveCheckout,
   safePoolPath,
   worktreeProcessOccupancy,
-  type KeptWhy,
   type WorktreePool,
 } from "./worktree.js";
 
@@ -121,20 +120,14 @@ export type WarmPoolOptions = {
 export type WarmRefreshResult = {
   created: string[];
   refreshed: string[];
+  /** No longer standby checkouts. Left untouched on their current branches. */
+  attached: string[];
   evicted: string[];
   kept: number;
   skippedReason?: "disabled" | "low-disk" | "idle-project" | "no-base" | "budget" | "unsafe-pool";
 };
 
-export type WarmClaimResult =
-  | {
-      ok: true;
-      slotPath: string;
-      baseCommit: string;
-      fastForwarded: boolean;
-      prelinkedSetupDigest: string | null;
-    }
-  | { ok: false; reason: string };
+export type { WarmClaimResult } from "./warm-attach.js";
 
 type IncludedRecord = {
   version: 1;
@@ -322,34 +315,26 @@ function prelinkVerifiedDeps(
   repo: string,
   slotPath: string,
   depsRoot: string | null,
+  previous: string | null = null,
 ): { depsKey: string | null; setupDigest: string | null } {
-  if (depsRoot === null) return { depsKey: null, setupDigest: null };
-  const setup = store.liveWorktreeSetup(repo);
-  if (setup === null) return { depsKey: null, setupDigest: null };
-  const sharing = sharingFor({ repo, worktree: slotPath, setup, root: depsRoot });
-  if (sharing === null) return { depsKey: null, setupDigest: null };
-  const currentLinked = linkedKey(slotPath, depsRoot);
-  if (currentLinked === sharing.key && readyCopy(depsRoot, sharing.key) !== null) {
-    return { depsKey: sharing.key, setupDigest: setup.digest };
+  const none = { depsKey: null, setupDigest: null };
+  if (depsRoot === null) return none;
+  // Never derive the key to reuse or remove from a checkout's own link note.
+  if (previous === null) {
+    if (lstatSync(join(slotPath, "node_modules"), { throwIfNoEntry: false }) !== undefined) return none;
+  } else if (!matchesSharedLinks(slotPath, depsRoot, previous)) {
+    return { depsKey: previous, setupDigest: null };
   }
-  if (currentLinked !== null) detachShared(slotPath, depsRoot);
-  const ready = readyCopy(depsRoot, sharing.key);
-  if (ready === null) return { depsKey: null, setupDigest: null };
-  const linked = linkInto(slotPath, ready);
-  if (linked === null) return { depsKey: null, setupDigest: null };
+  const setup = store.liveWorktreeSetup(repo);
+  const sharing = setup === null ? null : sharingFor({ repo, worktree: slotPath, setup, root: depsRoot });
+  const ready = sharing === null ? null : readyCopy(depsRoot, sharing.key);
+  if (previous !== null) {
+    if (!matchesSharedLinks(slotPath, depsRoot, previous)) return { depsKey: previous, setupDigest: null };
+    if (setup !== null && sharing?.key === previous && ready !== null) return { depsKey: previous, setupDigest: setup.digest };
+    if (!detachShared(slotPath, depsRoot)) return { depsKey: previous, setupDigest: null };
+  }
+  if (setup === null || sharing === null || ready === null || linkInto(slotPath, ready) !== "link") return none;
   return { depsKey: sharing.key, setupDigest: setup.digest };
-}
-
-/** Fail-closed OS-process occupancy check: true if any live process works inside `path` or the OS listing is unreadable. */
-function defaultSlotOccupied(path: string): boolean {
-  try { return processesInStrict([path]).size > 0; } catch { return true; }
-}
-
-/** Combined lease-marker and OS-process occupancy check; both fail closed on any read error. */
-function isSlotOccupied(path: string, occupied?: (path: string) => boolean): boolean {
-  try { if (worktreeProcessOccupancy(path).held) return true; } catch { return true; }
-  const check = occupied ?? defaultSlotOccupied;
-  try { return check(path); } catch { return true; }
 }
 
 async function removeCleanWarmSlot(
@@ -365,11 +350,17 @@ async function removeCleanWarmSlot(
   try {
     if (options.spare?.(slot.path) === true) return false;
     if (isSlotOccupied(slot.path, options.occupied)) return false;
-    const clean = await pool.inspect(slot.path);
-    if (clean !== "clean") return false;
+    const identity = slotIdentity(slot.meta.repo, slot.path, pool.root);
+    if (identity === null || !/^[0-9a-f]{40,64}$/.test(identity.head)) return false;
+    if (await pool.inspect(slot.path) !== "clean") return false;
+    const check = { repo: slot.meta.repo, poolRoot: pool.root, runCheckoutGit: pool.runCheckoutGit.bind(pool), depsRoot: pool.depsRoot };
+    if (!await cleanSlot(check, slot.path, identity.gitdir, identity.head, slot.meta.depsKey)) return false;
     // Recheck occupancy immediately before removal (both here and synchronously inside teardownGit preflight).
-    const beforeRemove = (): boolean =>
-      options.spare?.(slot.path) !== true && !isSlotOccupied(slot.path, options.occupied);
+    const beforeRemove = (): boolean => {
+      if (options.spare?.(slot.path) === true || isSlotOccupied(slot.path, options.occupied)) return false;
+      const now = slotIdentity(slot.meta.repo, slot.path, pool.root);
+      return now?.gitdir === identity.gitdir && now.head === identity.head;
+    };
     if (!beforeRemove()) return false;
     const removed = await pool.removeCleanWarmWorktree(slot.meta.repo, slot.path, beforeRemove);
     if (!removed) return false;
@@ -441,6 +432,7 @@ export async function refreshWarmPool(
 ): Promise<WarmRefreshResult> {
   const created: string[] = [];
   const refreshed: string[] = [];
+  const attached: string[] = [];
   const evicted: string[] = [];
 
   const target = warmTargetCount(process.env, options.targetPerRepo);
@@ -452,12 +444,11 @@ export async function refreshWarmPool(
   const lowDiskGb = checkoutLowDiskGb(store);
   const lowDiskThresholdBytes = options.lowDiskThresholdBytes ?? (lowDiskGb > 0 ? lowDiskGb * GIB : 0);
   const readFreeBytes = options.freeBytes ?? (() => volumeFreeBytes(pool.root));
-  const dbFile = store.databaseFile();
-  const depsRoot = options.depsRoot !== undefined ? options.depsRoot : dbFile !== null && dbFile !== "" && dbFile !== ":memory:" ? sharedDepsRoot(dbFile) : null;
+  const depsRoot = options.depsRoot !== undefined ? options.depsRoot : pool.depsRoot;
 
   const root = warmRoot(pool.root);
   if (!safePoolPath(pool.root, root)) {
-    return { created, refreshed, evicted, kept: 0, skippedReason: "unsafe-pool" };
+    return { created, refreshed, attached, evicted, kept: 0, skippedReason: "unsafe-pool" };
   }
 
   const occupiedOpt = options.occupied === undefined ? {} : { occupied: options.occupied };
@@ -470,12 +461,12 @@ export async function refreshWarmPool(
   if (target === 0) {
     const drained = await evictWarmPool(pool, now(), { repo, all: true, ...occupiedOpt });
     evicted.push(...drained.removed);
-    return { created, refreshed, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "disabled" };
+    return { created, refreshed, attached, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "disabled" };
   }
   if (projectIdlePast(store, repo, now(), maxIdleMs)) {
     const drained = await evictWarmPool(pool, now(), { repo, all: true, ...occupiedOpt });
     evicted.push(...drained.removed);
-    return { created, refreshed, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "idle-project" };
+    return { created, refreshed, attached, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "idle-project" };
   }
 
   // 3. Measure free disk space (fail closed when unreadable!).
@@ -489,18 +480,18 @@ export async function refreshWarmPool(
       });
       evicted.push(...drained.removed);
     }
-    return { created, refreshed, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "low-disk" };
+    return { created, refreshed, attached, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "low-disk" };
   }
 
   // 4. Resolve current default branch commit.
   const base = await resolveDefaultBase(pool, repo);
   if (base === null) {
-    return { created, refreshed, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "no-base" };
+    return { created, refreshed, attached, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "no-base" };
   }
 
   const repoDir = warmRepoDir(pool.root, repo);
   if (!safePoolPath(pool.root, repoDir)) {
-    return { created, refreshed, evicted, kept: 0, skippedReason: "unsafe-pool" };
+    return { created, refreshed, attached, evicted, kept: 0, skippedReason: "unsafe-pool" };
   }
 
   // 5. Refresh existing clean warm slots for this repo to current main & verify pre-linked deps.
@@ -515,46 +506,28 @@ export async function refreshWarmPool(
     repoSlots = listWarmSlots(pool.root, repo);
   }
 
+  const check = {
+    repo, poolRoot: pool.root, runCheckoutGit: pool.runCheckoutGit.bind(pool), depsRoot, ...occupiedOpt,
+    inspect: (path: string) => pool.inspect(path),
+  };
   for (const slot of repoSlots) {
-    if (outOfTime()) return { created, refreshed, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "budget" };
+    if (outOfTime()) return { created, refreshed, attached, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "budget" };
     if (!safePoolPath(pool.root, slot.path)) continue;
     const release = await reserveCheckout(slot.path);
     if (release === null) continue;
     try {
-      if (isSlotOccupied(slot.path, options.occupied)) continue;
-      const state = await pool.inspect(slot.path);
-      if (state !== "clean") continue; // NEVER reset or delete a dirty slot!
-      if (slot.meta.baseCommit !== base.commit) {
-        // Recheck occupancy immediately before mutating the slot with `git reset --keep`.
-        if (isSlotOccupied(slot.path, options.occupied)) continue;
-        const moved = await pool.runCheckoutGit(repo, slot.path, ["reset", "--keep", base.commit]);
-        const headNow = await pool.runCheckoutGit(repo, slot.path, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], READ_ONLY);
-        if (moved.code !== 0 || headNow.code !== 0 || headNow.stdout.trim() !== base.commit || await pool.inspect(slot.path) !== "clean") {
-          continue;
-        }
-        if (depsRoot !== null && isSlotOccupied(slot.path, options.occupied)) continue;
-        const deps = prelinkVerifiedDeps(store, repo, slot.path, depsRoot);
+      const prepared = await prepareSlot(check, slot.path, slot.meta.depsKey, base.commit);
+      if (prepared === "attached") { attached.push(slot.path); continue; }
+      if (prepared === null || isSlotOccupied(slot.path, options.occupied)) continue;
+      const changed = prepared.fastForwarded || slot.meta.baseCommit !== base.commit;
+      const deps = prelinkVerifiedDeps(store, repo, slot.path, depsRoot, slot.meta.depsKey);
+      if (changed || deps.depsKey !== slot.meta.depsKey || deps.setupDigest !== slot.meta.setupDigest) {
         writeWarmMeta(slot.metaPath, {
-          ...slot.meta,
-          baseCommit: base.commit,
-          baseRef: base.ref,
-          refreshedAt: now().toISOString(),
-          depsKey: deps.depsKey,
-          setupDigest: deps.setupDigest,
+          ...slot.meta, ...deps, baseCommit: base.commit, baseRef: base.ref,
+          refreshedAt: changed ? now().toISOString() : slot.meta.refreshedAt,
         });
-        refreshed.push(slot.path);
-      } else if (depsRoot !== null) {
-        // Already at current main; opportunistically pre-link verified deps if newly available (recheck occupancy first).
-        if (isSlotOccupied(slot.path, options.occupied)) continue;
-        const deps = prelinkVerifiedDeps(store, repo, slot.path, depsRoot);
-        if (deps.depsKey !== slot.meta.depsKey || deps.setupDigest !== slot.meta.setupDigest) {
-          writeWarmMeta(slot.metaPath, {
-            ...slot.meta,
-            depsKey: deps.depsKey,
-            setupDigest: deps.setupDigest,
-          });
-        }
       }
+      if (changed) refreshed.push(slot.path);
     } finally {
       await release();
     }
@@ -564,13 +537,13 @@ export async function refreshWarmPool(
   //    global slot count, and total byte cap (checked before creation and rolled back if a new slot would overshoot).
   const minCreateFree = lowDiskThresholdBytes + WARM_POOL_DISK_HEADROOM;
   if (free < minCreateFree) {
-    return { created, refreshed, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "low-disk" };
+    return { created, refreshed, attached, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "low-disk" };
   }
 
   const repoSlotsNow = listWarmSlots(pool.root, repo);
   const needed = Math.max(0, target - repoSlotsNow.length);
   if (needed === 0) {
-    return { created, refreshed, evicted, kept: repoSlotsNow.length };
+    return { created, refreshed, attached, evicted, kept: repoSlotsNow.length };
   }
 
   const allSlots = listWarmSlots(pool.root);
@@ -582,7 +555,7 @@ export async function refreshWarmPool(
     for (const one of allSlots) {
       const bytes = measured.get(one.path);
       if (bytes === undefined) {
-        return { created, refreshed, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "low-disk" };
+        return { created, refreshed, attached, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "low-disk" };
       }
       totalBytes += bytes;
     }
@@ -601,19 +574,19 @@ export async function refreshWarmPool(
 
   for (let i = 0; i < needed; i++) {
     if (outOfTime()) {
-      return { created, refreshed, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "budget" };
+      return { created, refreshed, attached, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "budget" };
     }
     if (totalSlots >= maxTotal || totalBytes >= maxTotalBytes) break;
     if (estimatedSlotBytes > 0 && totalBytes + estimatedSlotBytes > maxTotalBytes) break;
     const freeNow = await readFreeBytes();
     if (freeNow === null || freeNow < minCreateFree) {
-      return { created, refreshed, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "low-disk" };
+      return { created, refreshed, attached, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "low-disk" };
     }
 
     const slotName = `warm-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
     const slotPath = join(repoDir, slotName);
     if (!safePoolPath(pool.root, slotPath)) {
-      return { created, refreshed, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "unsafe-pool" };
+      return { created, refreshed, attached, evicted, kept: listWarmSlots(pool.root, repo).length, skippedReason: "unsafe-pool" };
     }
     const release = await reserveCheckout(slotPath);
     if (release === null) continue;
@@ -653,191 +626,48 @@ export async function refreshWarmPool(
     }
   }
 
-  return { created, refreshed, evicted, kept: listWarmSlots(pool.root, repo).length };
+  return { created, refreshed, attached, evicted, kept: listWarmSlots(pool.root, repo).length };
 }
 
-/**
- * Single-call cleanliness + HEAD inspection of a detached warm standby slot.
- * Parses `git status --porcelain=v2 -z --branch --untracked-files=all --ignored=matching --ignore-submodules=all`
- * to prove the slot is detached, has zero tracked/untracked changes, zero non-regenerable ignored files,
- * and returns its exact HEAD commit oid. Fails closed (`null`) on any unexpected entry or error.
- */
-async function inspectWarmSlotFast(
-  runCheckoutGit: (repo: string, cwd: string, gitArgs: readonly string[], prefix?: readonly string[]) => Promise<ExecResult>,
-  repo: string,
-  slotPath: string,
-): Promise<{ head: string } | null> {
-  const res = await runCheckoutGit(
-    repo,
-    slotPath,
-    ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=all"],
-    READ_ONLY,
-  );
-  if (res.code !== 0) return null;
-  let head: string | null = null;
-  let detached = false;
-  for (const entry of res.stdout.split("\0")) {
-    if (entry === "") continue;
-    if (entry.startsWith("# branch.oid ")) {
-      const candidate = entry.slice("# branch.oid ".length).trim();
-      if (!/^[0-9a-f]{40,64}$/.test(candidate)) return null;
-      head = candidate;
-      continue;
-    }
-    if (entry.startsWith("# branch.head ")) {
-      detached = entry.slice("# branch.head ".length).trim() === "(detached)";
-      continue;
-    }
-    if (entry.startsWith("# ")) continue;
-    if (entry.startsWith("! ")) {
-      const ignored = entry.slice(2);
-      if (!isRegenerableIgnoredPath(ignored)) return null;
-      continue;
-    }
-    // Any tracked change, conflict, rename, or untracked file means the slot is dirty.
-    return null;
-  }
-  return detached && head !== null ? { head } : null;
-}
-
-/**
- * Atomically claim a clean warm standby checkout for a new branch `(branch, oid)` during `WorktreePool.lease()`.
- * Never creates new warm slots (that belongs strictly to housekeeping). Falls back cleanly on any mismatch.
- */
-export async function claimWarmSlot(args: {
-  store: Store;
-  poolRoot: string;
-  repo: string;
-  target: string;
-  branch: string;
-  oid: string;
-  runRepoGit: (repo: string, gitArgs: readonly string[], prefix?: readonly string[]) => Promise<ExecResult>;
-  runCheckoutGit: (repo: string, cwd: string, gitArgs: readonly string[], prefix?: readonly string[]) => Promise<ExecResult>;
+type Claim = WarmTransfer & {
   teardown: Git;
   inspect: (path: string) => Promise<"clean" | KeptWhy>;
-  depsRoot: string | null;
-  /** OS-process occupancy check (defaults to fail-closed `processesInStrict`). */
-  occupied?: (path: string) => boolean;
-}): Promise<WarmClaimResult> {
-  const slots = listWarmSlots(args.poolRoot, args.repo);
+};
+
+/** Claim only while holding both checkout reservations. A failed transfer either restores
+ * the slot intact for a cold retry, or keeps the moved checkout out of circulation. */
+export async function claimWarmSlot(args: Claim): Promise<WarmClaimResult> {
+  const { repo, target, poolRoot, oid, branch } = args;
+  const slots = listWarmSlots(poolRoot, repo);
   if (slots.length === 0) return { ok: false, reason: "empty" };
-
-  // Prefer exact commit match first, then newest slots.
-  const ordered = [...slots].sort((a, b) => {
-    const aExact = a.meta.baseCommit === args.oid ? 0 : 1;
-    const bExact = b.meta.baseCommit === args.oid ? 0 : 1;
-    if (aExact !== bExact) return aExact - bExact;
-    return b.meta.refreshedAt.localeCompare(a.meta.refreshedAt);
-  });
-
-  for (const slot of ordered) {
-    if (!safePoolPath(args.poolRoot, slot.path) || !safePoolPath(args.poolRoot, args.target)) continue;
-    const release = await reserveCheckout(slot.path);
+  // listWarmSlots is already newest first. Prefer exact matches within that order.
+  slots.sort((a, b) => Number(b.meta.baseCommit === oid) - Number(a.meta.baseCommit === oid));
+  const ref = `refs/heads/${branch}`;
+  for (const slot of slots) {
+    const { path, meta: { depsKey } } = slot;
+    if (!safePoolPath(poolRoot, path) || !safePoolPath(poolRoot, target)) continue;
+    const release = await reserveCheckout(path);
     if (release === null) continue;
-    let branchCreated = false;
     try {
-      if (isSlotOccupied(slot.path, args.occupied)) continue;
-      const checked = await inspectWarmSlotFast(args.runCheckoutGit, args.repo, slot.path);
-      if (checked === null) continue;
-      const slotHead = checked.head;
-      let fastForwarded = false;
-      if (slotHead !== args.oid) {
-        // When moving a slot's HEAD, run full inspect first (proves HEAD has no orphaned commits) before reset --keep.
-        if (await args.inspect(slot.path) !== "clean") continue;
-        // Recheck OS-process occupancy immediately before `git reset --keep`.
-        if (isSlotOccupied(slot.path, args.occupied)) continue;
-        const moved = await args.runCheckoutGit(args.repo, slot.path, ["reset", "--keep", args.oid]);
-        const after = moved.code === 0 ? await inspectWarmSlotFast(args.runCheckoutGit, args.repo, slot.path) : null;
-        if (after === null || after.head !== args.oid) {
-          continue;
-        }
-        fastForwarded = true;
-      }
-
-      const branchRes = await args.runRepoGit(args.repo, [
-        "update-ref", "--create-reflog", "-m", branchCreatedMessage(args.branch),
-        `refs/heads/${args.branch}`, args.oid, "0".repeat(args.oid.length),
+      const prepared = await prepareSlot(args, path, depsKey, oid);
+      if (prepared === null || prepared === "attached") continue;
+      const { gitdir, fastForwarded } = prepared;
+      const made = await args.runRepoGit(repo, [
+        "update-ref", "--create-reflog", "-m", branchCreatedMessage(branch), ref, oid, "0".repeat(oid.length),
       ]);
-      if (branchRes.code !== 0) return { ok: false, reason: branchRes.stderr.trim() || "branch-create-failed" };
-      branchCreated = true;
+      if (made.code !== 0) return { ok: false, reason: made.stderr.trim() || "branch-create-failed" };
 
-      if (!safePoolPath(args.poolRoot, args.target)) {
-        await args.teardown(args.repo, ["update-ref", "-d", `refs/heads/${args.branch}`, args.oid]);
-        branchCreated = false;
-        return { ok: false, reason: "unsafe-target" };
+      const result = await transferWarmSlot(args, path, gitdir, depsKey, fastForwarded);
+      if (result.ok) {
+        try { rmSync(slot.metaPath, { force: true }); } catch { /* no slot remains here */ }
+      } else if (result.reason !== "checkout-kept") {
+        await args.teardown(repo, ["update-ref", "--no-deref", "-d", ref, oid]);
       }
-      // Recheck OS-process occupancy immediately before `git worktree move`.
-      if (isSlotOccupied(slot.path, args.occupied)) {
-        await args.teardown(args.repo, ["update-ref", "-d", `refs/heads/${args.branch}`, args.oid]);
-        branchCreated = false;
-        continue;
-      }
-
-      const moveRes = await args.runRepoGit(args.repo, ["worktree", "move", slot.path, args.target]);
-      if (moveRes.code !== 0) {
-        await args.teardown(args.repo, ["update-ref", "-d", `refs/heads/${args.branch}`, args.oid]);
-        branchCreated = false;
-        continue;
-      }
-
-      // Attach moved detached worktree directly to the newly created branch (same commit, zero tree rewrite).
-      const attachRes = await args.runCheckoutGit(args.repo, args.target, ["symbolic-ref", "HEAD", `refs/heads/${args.branch}`]);
-      let attached = false;
-      if (attachRes.code === 0) {
-        try {
-          const binding = trustedWorktreeBinding(args.repo, args.target, [args.poolRoot]);
-          const headBytes = readRegularBounded(join(binding.gitdir, "HEAD"), 1024);
-          attached = headBytes !== null && headBytes.toString("utf8").trim() === `ref: refs/heads/${args.branch}`;
-        } catch {
-          attached = false;
-        }
-      }
-      if (!attached) {
-        // Move already happened; try to remove target and roll back branch so cold fallback stays clean.
-        await args.teardown(args.repo, ["worktree", "remove", "--force", args.target]);
-        await args.teardown(args.repo, ["update-ref", "-d", `refs/heads/${args.branch}`, args.oid]);
-        try { rmSync(slot.metaPath, { force: true }); } catch { /* ignore */ }
-        return { ok: false, reason: "attach-failed" };
-      }
-
-      try { rmSync(slot.metaPath, { force: true }); } catch { /* best-effort */ }
-
-      // Re-verify pre-linked shared dependencies right at claim time (never trust stale sidecar metadata!).
-      // Fast path checks exact computed key once (single readyCopy/manifestDigest) before falling back to legacy scan.
-      let prelinkedSetupDigest: string | null = null;
-      if (args.depsRoot !== null) {
-        const linked = linkedKey(args.target, args.depsRoot);
-        const liveSetup = args.store.liveWorktreeSetup(args.repo);
-        if (linked !== null) {
-          const direct = liveSetup === null ? null : sharingFor({ repo: args.repo, worktree: args.target, setup: liveSetup });
-          const matched = liveSetup !== null && direct !== null && (
-            (direct.key === linked && readyCopy(args.depsRoot, linked) !== null) ||
-            (direct.key !== linked && sharingFor({ repo: args.repo, worktree: args.target, setup: liveSetup, root: args.depsRoot })?.key === linked)
-          );
-          if (matched && liveSetup !== null) {
-            prelinkedSetupDigest = liveSetup.digest;
-          } else {
-            // Lockfile or setup changed since warming: detach stale link cleanly so builder runs fresh link/setup.
-            detachShared(args.target, args.depsRoot);
-          }
-        }
-      }
-
-      return {
-        ok: true,
-        slotPath: slot.path,
-        baseCommit: args.oid,
-        fastForwarded,
-        prelinkedSetupDigest,
-      };
+      return result;
     } finally {
-      if (branchCreated && !existsSync(args.target)) {
-        await args.teardown(args.repo, ["update-ref", "-d", `refs/heads/${args.branch}`, args.oid]);
-      }
       await release();
     }
   }
-
   return { ok: false, reason: "no-clean-slot" };
 }
 
