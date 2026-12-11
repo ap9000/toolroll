@@ -47,16 +47,19 @@ function mergeBody(tree: string, head: string, main: string, time: number, messa
 const commitIdOf = (body: string) => createHash("sha1").update(`commit ${Buffer.byteLength(body, "utf8")}\0`).update(body, "utf8").digest("hex");
 
 /**
- * Merge `branch`'s current commit into `head` (a revision's verified start), in `repo`, through `git` (the caller's
- * hardened runner bound to the project). Writes objects only; the caller starts the branch at `commit`.
+ * Merge main into `head` (a revision's verified start, or a build's committed work), in `repo`, through `git` (the
+ * caller's hardened runner bound to the project). Main is `branch`'s current commit, or exactly `{ commit }` when the
+ * caller already holds main's commit id from Toolroll's own records (`label` names it in the message); a ref is never
+ * read for that one. Writes objects only; the caller starts or moves the branch to `commit`.
  */
-export async function catchUpRevision(git: Runner, repo: string, head: string, branch: string, taskId: string, now: Date, scratch?: string): Promise<CatchUp> {
+export async function catchUpRevision(git: Runner, repo: string, head: string, branch: string | { commit: string; label: string }, taskId: string, now: Date, scratch?: string): Promise<CatchUp> {
   // No replace refs: every object is read as its own id says (a planted refs/replace/* never substitutes content).
   const run = (args: readonly string[]) => git("git", ["--no-replace-objects", ...args], { cwd: repo, timeoutMs: 120_000 });
-  if (!OID.test(head) || !PLAIN_BRANCH.test(branch)) return { kind: "unavailable" };
-  const read = await run(["rev-parse", "--verify", "-q", `refs/heads/${branch}^{commit}`]);
+  const named = typeof branch === "string" ? branch : branch.label;
+  if (!OID.test(head) || !PLAIN_BRANCH.test(named) || (typeof branch !== "string" && !OID.test(branch.commit))) return { kind: "unavailable" };
+  const read = await run(["rev-parse", "--verify", "-q", typeof branch === "string" ? `refs/heads/${branch}^{commit}` : `${branch.commit}^{commit}`]);
   const main = read.stdout.trim();
-  if (read.code !== 0 || !OID.test(main)) return { kind: "unavailable" };
+  if (read.code !== 0 || !OID.test(main) || (typeof branch !== "string" && main !== branch.commit)) return { kind: "unavailable" };
   const contained = await run(["merge-base", "--is-ancestor", main, head]);
   if (contained.code === 0) return { kind: "current", main };
   if (contained.code !== 1) return { kind: "unavailable" };
@@ -65,7 +68,7 @@ export async function catchUpRevision(git: Runner, repo: string, head: string, b
   const [tree = "", ...names] = merged.stdout.split("\0");
   if (merged.code === 1) return { kind: "conflict", main, files: [...new Set(names.filter(one => one !== ""))].slice(0, 20) };
   if (merged.code !== 0 || !OID.test(tree)) return { kind: "unavailable" };
-  const message = `Bring ${taskId} up to date with ${branch} (${main.slice(0, 8)})`;
+  const message = `Bring ${taskId} up to date with ${named} (${main.slice(0, 8)})`;
   const body = mergeBody(tree, head, main, Math.floor(now.getTime() / 1000), message);
   // The bytes go through a private temporary file Toolroll writes (outside every checkout), removed after.
   const folder = mkdtempSync(join(scratch ?? tmpdir(), "toolroll-catch-up-"));
@@ -129,4 +132,43 @@ export function catchUpConflictOf(store: Store, taskId: string, main: string): s
     if (detail === null || detail.main !== main) return null;
     return Array.isArray(detail.files) ? detail.files.filter((one): one is string => typeof one === "string") : [];
   } catch { return null; }
+}
+
+/** The ledger's record of a build's self-check bringing its committed work up to date with main (builder-self-check.ts). */
+export const BUILD_CATCH_UP_ACTION = "build brought up to date";
+
+/**
+ * A build's work moved to Toolroll's merge of main, after the branch was proved to stand there: the ledger line and the
+ * branch move (from the merge commit to main's), in one transaction, so the whole change runs from main's commit.
+ */
+export function recordBuildCatchUp(store: Store, at: { repo: string; taskId: string; taskRef: number; runId: number; branch: string; head: string }, merged: { commit: string; main: string }, now: Date): void {
+  store.transact(() => {
+    recordActionWhole(store.handle, { at: now.toISOString(), actor: "toolroll", repo: at.repo, taskId: at.taskId, runId: at.runId, action: BUILD_CATCH_UP_ACTION, outcome: "merged", source: "work" },
+      { v: 1, branch: at.branch, head: at.head, commit: merged.commit, main: merged.main });
+    store.recordBranchBaseMove(at.taskRef, at.branch, merged.commit, merged.main, now);
+  });
+}
+
+/**
+ * Main's commit, when `branch`'s newest base move is a build's self-check merge (recordBuildCatchUp): the commit its
+ * whole change now runs from. Else null. Toolroll's own records only (the move and its ledger line must agree).
+ */
+export function buildCatchUpOf(
+  store: Store,
+  taskRef: number,
+  branch: string,
+  preloadedMove?: { from: string; to: string; afterRun: number; movedAt: string } | null,
+): string | null {
+  const moved = preloadedMove !== undefined ? preloadedMove : store.latestBranchBaseMove(taskRef, branch);
+  if (moved === null || !OID.test(moved.from) || !OID.test(moved.to)) return null;
+  const taskId = store.externalIdFor(taskRef);
+  if (taskId === null) return null;
+  const rows = store.handle.prepare("SELECT detail FROM action_ledger WHERE action = ? AND task_id = ? AND outcome = 'merged' ORDER BY id DESC LIMIT 20").all(BUILD_CATCH_UP_ACTION, taskId);
+  for (const row of rows) {
+    try {
+      const detail = JSON.parse(String(row["detail"] ?? "null")) as { v?: unknown; branch?: unknown; commit?: unknown; main?: unknown } | null;
+      if (detail !== null && detail.v === 1 && detail.branch === branch && detail.commit === moved.from && detail.main === moved.to) return moved.to;
+    } catch { continue; }
+  }
+  return null;
 }

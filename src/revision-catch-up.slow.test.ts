@@ -13,8 +13,8 @@ import { join } from "node:path";
 import { run as exec } from "./exec.js";
 import { EXIT, runOperate } from "./operate.js";
 import { openStore } from "./store.js";
-import { familyStartOf, taskBaseOf } from "./task-base.js";
-import { CATCH_UP_ACTION, catchUpMergeOf, catchUpRevision } from "./revision-catch-up.js";
+import { familyStartOf, taskBaseOf, wholeChangeBaseOf } from "./task-base.js";
+import { BUILD_CATCH_UP_ACTION, CATCH_UP_ACTION, buildCatchUpOf, catchUpMergeOf, catchUpRevision, recordBuildCatchUp } from "./revision-catch-up.js";
 import { hardenedGit } from "./teardown-git.js";
 import { mergeChecklistOf } from "./merge-checklist.js";
 import { stepCardsOf } from "./engine-reads.js";
@@ -250,6 +250,68 @@ describe("work behind main gets a working way forward", () => {
     try {
       expect(familyStartOf(store, store.lookupRef(revision)!.id)).toBe(mainNow);
       expect(store.latestBranchBaseMove(store.lookupRef(revision)!.id, `toolroll/${revision}`)).toMatchObject({ from: made.commit, to: mainNow });
+    } finally { store.close(); }
+  });
+});
+
+/** A build's self-check (builder-self-check.ts) merges main by the commit id Toolroll's own records hold, never a ref. */
+describe("a build's catch-up by main's commit id", () => {
+  let repo: string;
+  const git = async (args: string[]) => (await exec("git", args, { cwd: repo })).stdout.trim();
+  const commitFile = async (name: string, body: string, message: string) => {
+    writeFileSync(join(repo, name), body);
+    await git(["add", name]);
+    await git(["commit", "-qm", message]);
+    return git(["rev-parse", "HEAD"]);
+  };
+  beforeEach(async () => {
+    repo = realpathSync(mkdtempSync(join(tmpdir(), "so-build-catch-up-")));
+    await git(["init", "-q", "-b", "main"]);
+    await git(["config", "user.email", "test@example.com"]);
+    await git(["config", "user.name", "Test"]);
+    await commitFile("README.md", "hello\n", "first");
+    await git(["checkout", "-q", "-b", "work"]);
+  });
+  afterEach(() => rmSync(repo, { recursive: true, force: true }));
+
+  test("contained, clean and conflicting mains; a ref or a missing commit is never merged", async () => {
+    const hardened = hardenedGit(exec, "build", { repo });
+    const head = await commitFile("b.txt", "the work\n", "work");
+    const base = await git(["rev-parse", "main"]);
+    expect(await catchUpRevision(hardened, repo, head, { commit: base, label: "main" }, "t-1", T0)).toEqual({ kind: "current", main: base });
+    await git(["checkout", "-q", "main"]);
+    const clean = await commitFile("a.txt", "main's a\n", "main a");
+    // A branch head planted elsewhere is ignored: only the commit id given is merged.
+    await git(["checkout", "-q", "work"]);
+    await git(["branch", "-f", "main", base]);
+    const merged = await catchUpRevision(hardened, repo, head, { commit: clean, label: "main" }, "t-1", T0);
+    if (merged.kind !== "merged") throw new Error(merged.kind);
+    expect(merged.main).toBe(clean);
+    expect((await git(["rev-list", "--parents", "-n", "1", merged.commit])).split(" ").slice(1)).toEqual([head, clean]);
+    expect(await git(["log", "-1", "--format=%s", merged.commit])).toBe(`Bring t-1 up to date with main (${clean.slice(0, 8)})`);
+    await git(["checkout", "-q", clean]);
+    const conflicting = await commitFile("b.txt", "main's b\n", "main b");
+    expect(await catchUpRevision(hardened, repo, head, { commit: conflicting, label: "main" }, "t-1", T0)).toEqual({ kind: "conflict", main: conflicting, files: ["b.txt"] });
+    for (const commit of ["f".repeat(40), "refs/heads/main", "HEAD"]) {
+      expect(await catchUpRevision(hardened, repo, head, { commit, label: "main" }, "t-1", T0)).toEqual({ kind: "unavailable" });
+    }
+  });
+
+  test("the whole change runs from main only when the branch move and its ledger line agree", () => {
+    const store = openStore(":memory:");
+    try {
+      store.createTask({ id: "t-1", title: "the work" }, T0);
+      const ref = store.refFor("built-in", "t-1").id;
+      const [head, merge, main] = ["a", "b", "c"].map(one => one.repeat(40)) as [string, string, string];
+      store.recordBranchBaseMove(ref, "toolroll/t-1", merge, main, T0);
+      expect(buildCatchUpOf(store, ref, "toolroll/t-1")).toBeNull();
+      store.handle.prepare("INSERT INTO action_ledger(at,actor,repo,task_id,run_id,action,outcome,source,detail) VALUES (?,?,?,?,?,?,?,?,?)")
+        .run(T0.toISOString(), "toolroll", "/r", "t-1", null, BUILD_CATCH_UP_ACTION, "merged", "work", JSON.stringify({ v: 1, branch: "toolroll/t-1", head, commit: "d".repeat(40), main }));
+      expect(buildCatchUpOf(store, ref, "toolroll/t-1")).toBeNull();
+      recordBuildCatchUp(store, { repo: "/r", taskId: "t-1", taskRef: ref, runId: 0, branch: "toolroll/t-1", head }, { commit: merge, main }, T0);
+      expect(buildCatchUpOf(store, ref, "toolroll/t-1")).toBe(main);
+      expect(wholeChangeBaseOf(store, ref, "toolroll/t-1")).toBe(main);
+      expect(buildCatchUpOf(store, ref, "toolroll/other")).toBeNull();
     } finally { store.close(); }
   });
 });

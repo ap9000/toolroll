@@ -639,7 +639,7 @@ export function SelectedResult({ selected, csrf, inTask }: { selected: Selected;
   // What the agent says about its own work, and what a person said (one-workspace S5): after the outcome and caveats,
   // before the evidence and the act, so what it left undone and its risks are read before anyone accepts.
   const card = <><StatusCard selected={selected} acts={acts} answers={answers} bare={inTask?.current === true} />
-    <AgentReport report={selected.agentReport} said={selected.youSaid} /></>;
+    <AgentReport report={selected.agentReport} said={selected.youSaid} selfCheck={selected.selfCheck} /></>;
   return <>
     {inTask?.current === true && warnings !== null ? createPortal(card, warnings) : card}
     {/* The decision comes after the evidence. The phone's dock sticks only within the person's checks and the

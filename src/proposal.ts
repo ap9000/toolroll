@@ -56,6 +56,7 @@ export type ProposalRefusal = {
     | "outside-ceiling"
     | "bad-provenance"
     | "bad-acceptance"
+    | "bad-plan-mode"
     | "acceptance-required"
     | "backlog-full"
     | "duplicate";
@@ -110,7 +111,20 @@ export type TaskProposalInput = {
   /** Per-task CLI agent choices (`--builder` / `--reviewer`), validated before filing. */
   builderAgent?: { provider: string; model: string } | null;
   reviewerAgent?: { provider: string; model: string } | null;
+  /** Opt-in planning mode (`single` default, or `committee` for hard plans: 2 independent drafters + 3rd synthesizer). */
+  planMode?: "single" | "committee";
+  /** Explicit person approval to allow paid API models during committee planning. */
+  paidCommitteeApprovedBy?: string | null;
 };
+
+/** A bug fix: a repair word (fix, bug, regression, crash, broken) in the title or the goal, or a symptom in the title
+ * (an error, a failure, an exception, an HTTP 5xx, something that doesn't or no longer works, a wrong or incorrect result).
+ * Symptoms are read from the title only, so a feature goal that mentions an error state isn't taken for a repair. */
+export function isBugFixFiling(title: string, goal?: string): boolean {
+  const repair = /\b(?:fix(?:es|ed|ing)?|bug(?:s|fix|fixes)?|regressions?|crash(?:es|ed|ing)?|broken)\b/i;
+  const symptom = /\b(?:errors?|fail(?:s|ed|ing|ures?)?|exceptions?|5(?:00|02|03|04)|5xx|wrong|incorrect(?:ly)?|no longer|does not|doesn['’]t)\b/iu;
+  return repair.test(title) || symptom.test(title) || (goal !== undefined && repair.test(goal));
+}
 
 /** One deterministic planning policy for console, chat, MCP, and sync
  * filings. A planner needs a repository to inspect; report/scout work is
@@ -178,6 +192,13 @@ export function fileTaskProposal(
   }
   const badText = validateTaskText(input);
   if (badText !== null) return badText;
+  const committee = input.planMode === "committee";
+  if (committee && input.planning === "skip") {
+    return refuse("bad-plan-mode", "committee planning requires planning first — remove --just-code / planning: skip");
+  }
+  if (committee && input.deliverable === "report") {
+    return refuse("bad-plan-mode", "committee planning applies to code builds, not research reports");
+  }
   // Sized at once from the description; filing never waits for a model.
   const sizing = input.sizing ?? filingSizing(store, input);
   const outOfScope = input.outOfScope ?? null;
@@ -221,11 +242,23 @@ export function fileTaskProposal(
     );
   }
   let planning = false;
-  const placed = { ...input, ...(repo.repo === undefined ? {} : { repo: repo.repo }) };
+  const placed = {
+    ...input,
+    ...(repo.repo === undefined ? {} : { repo: repo.repo }),
+    ...(committee ? { planning: "required" as const } : {}),
+  };
   const fastPlanDefault = repo.repo !== undefined && ownerMode(store, now) === "fast" && hasExplicitPlanner(store, repo.repo);
-  if (shouldPlanTask(placed, sizing, { fastPlanDefault })) {
+  if (committee || shouldPlanTask(placed, sizing, { fastPlanDefault })) {
     const ref = store.lookupRef(made.id);
-    if (ref !== null) planning = store.requestPlan(ref.id, now).ok;
+    if (ref !== null) {
+      if (committee) {
+        store.setTaskPlanMode(ref.id, "committee", now, {
+          paidApproved: Boolean(input.paidCommitteeApprovedBy),
+          approvedBy: input.paidCommitteeApprovedBy ?? null,
+        });
+      }
+      planning = store.requestPlan(ref.id, now).ok;
+    }
   }
   // The classifier (when this process has one) answers within five seconds
   // and re-files the still-unapproved scope with its size. Never for work

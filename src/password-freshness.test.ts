@@ -410,7 +410,8 @@ describe("where freshness may be honoured", () => {
       // config show|clear flexible-sign-in: your own sign-in's status, and its removal, each a person proved now.
       // grok disconnect: revoking Grok Bot's credential is a person proved now.
       // task move-to-roadmap: moving tasks to the Roadmap is a person's act proved via authenticateApprover.
-      "src/operate.ts": 73, "src/pull-request-flow.ts": 1,
+      // task add --committee --allow-paid-committee: authorising paid models for committee planning is a person's act proved via authenticateApprover.
+      "src/operate.ts": 74, "src/pull-request-flow.ts": 1,
       // server/flows.ts: allowing browser use in a flow's script zones (flow-browser.ts) is a person's own step-up.
       // release-cli: ask-every-commit, unsandboxed-carry, and publish-ok (auto-approve-green: a person lets a held release go on).
       // server/settings.ts 27: results routing's raising rule acts (accept a suggestion, keep a paused rule, turn
@@ -520,6 +521,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/nightly-github.ts#provePerson@1": 1,
     "src/operate.ts#<module>": 1,
     "src/operate.ts#acceptTaskProof@1": 1,
+    // task add --committee --allow-paid-committee: explicit person step-up authorizing paid committee models.
+    "src/operate.ts#addTask@1": 1,
     // finding, task before-after, task failing-first, captures mark: an ordinary credentialed operator act.
     "src/operate.ts#followThroughContext@1>prove@1": 1,
     // task archive / restore / tidy --apply: an ordinary credentialed operator act (task-tidy.md), a person's only.

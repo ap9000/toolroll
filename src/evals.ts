@@ -42,7 +42,7 @@ import { withoutLeadTokenEnv } from "./names.js";
 import { combineReportedModels, type ReportedAmount } from "./reported-usage.js";
 import { authenticateApprover } from "./scope.js";
 import { deriveRunEfficiency } from "./run-efficiency.js";
-import { chatTurnAccounting, runAccounting, Store } from "./store.js";
+import { chatTurnAccounting, forgetSpendCache, runAccounting, Store } from "./store.js";
 import { drainPipesAfterExit } from "./pipes-after-exit.js";
 
 // Loaded on first use, like the store: a static import prints Node's SQLite warning and can't be bundled.
@@ -306,6 +306,7 @@ function recordEvalAttempt(store: Store, attempt: number, result: AttemptResult,
       .run(result.outcome, result.why === null ? null : result.why.slice(0, 500), result.modelReported, result.dispatches, result.apiMicrousd, result.subscriptionMicrousd,
         result.usageUnknown ? 1 : 0, result.turns, result.tokensIn, result.cacheRead, result.cacheWrite, result.tokensOut, result.toolCalls, result.wallMs, now.toISOString(), attempt);
   });
+  forgetSpendCache(store);
 }
 
 /** End a campaign, once: complete or incomplete. */

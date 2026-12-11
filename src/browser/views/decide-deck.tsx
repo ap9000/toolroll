@@ -107,7 +107,7 @@ export function ensureStyles(): Promise<void> {
   return deckStyleReady;
 }
 
-export const SWIPE_SHOW_PX = 16;
+const SWIPE_SHOW_PX = 16;
 export const SWIPE_COMMIT_X = 96;
 export const SWIPE_COMMIT_Y = 84;
 
@@ -140,7 +140,7 @@ export function resolveSwipeIntent(card: DecideCard, direction: SwipeDirection):
 }
 
 /** Fail-closed evaluation of a single choice against the "never by swipe alone" rules. */
-export function evaluateChoiceForSwipe(card: DecideCard, choice: DecideChoice): SwipeIntent {
+function evaluateChoiceForSwipe(card: DecideCard, choice: DecideChoice): SwipeIntent {
   const danger = choice.destructive || choice.blockCode === "destructive" || choice.blockCode === "security-finding";
   if (choice.destructive) {
     return {

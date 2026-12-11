@@ -25,7 +25,8 @@ import { readVerifiedArtifact, storeEvidence } from "./evidence.js";
 import { attachFindings, candidateReviewStanding, closeFinding, findingsOfTask, saveFindingAnswer, settleFindingAnswers } from "./findings.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { maybeRequestAutoReview } from "./dispose.js";
-import { adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, prepareReviewDiff, revisionNoteOf, splitReviewDiff, startReviewSlots, type BuildReviewReport } from "./build-review.js";
+import { adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, revisionNoteOf, splitReviewDiff, startReviewSlots, type BuildReviewReport } from "./build-review.js";
+import { handoffBytes } from "../test/handoff-fixture.js";
 import { createRunHostDir, runHostExitPath, writeRunHostRecord, writeRunHostSpec, type RunHostExitRecord, type RunHostRecord } from "./run-host.js";
 import { parseBuildFindings, type BuildFinding } from "./reviewer.js";
 import { assignmentOf } from "./assignment.js";
@@ -58,13 +59,17 @@ function invariantsFromBrief(args: readonly string[], stdin?: string): { id: str
 
 /** A reviewer that replies with these findings and records what it was given. */
 function reviewer(findings: BuildFinding[] | (() => Partial<typeof OK>), calls: { args: string[] }[] = []): Runner {
-  return async (_file, args, options) => {
+  return async (file, args, options) => {
     calls.push({ args: [...args] });
     // A fake provider pid that is not running, as the real transport records one.
     options?.onSpawn?.(fakePid(calls.length));
     if (typeof findings === "function") return { ...OK, ...findings() };
     const invariants = invariantsFromBrief(args, options?.stdin);
-    return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings, ...(invariants.length === 0 ? {} : { invariants }) }, session_id: `review-${calls.length}` }) };
+    const payload = { version: 1, findings, ...(invariants.length === 0 ? {} : { invariants }) };
+    if (file === "codex" || args.includes("exec")) {
+      return { ...OK, stdout: `${JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify(payload) } })}\n` };
+    }
+    return { ...OK, stdout: JSON.stringify({ structured_output: payload, session_id: `review-${calls.length}` }) };
   };
 }
 
@@ -81,6 +86,15 @@ function finishedBuild(taskId: string, exit = 0, patch = PATCH, opts: { head?: s
   store.stampRun(run, { scopeDigest: store.getScope(taskId)!.digest, baseRevision: buildBase });
   storeEvidence(store, root, run, "terminal-diff", "terminal-diff.patch", Buffer.from(patch), "git diff (exit 0)", at, { captureStatus: "ok" });
   storeEvidence(store, root, run, "check-log", "check.txt", Buffer.from(exit === 0 ? "1 passed" : "1 failed"), "npm test", at, { captureStatus: "ok" });
+  storeEvidence(store, root, run, "handoff", "handoff.json", handoffBytes(run, {
+    taskId,
+    branch: `so/${taskId}`,
+    base: buildBase,
+    head: buildHead,
+    conclusion: "Added the payout limit.",
+    rootCause: "No defect — added the requested payout cap across callers.",
+    checkedSurfaces: ["src/payouts.ts"],
+  }), "builder handoff", at, { captureStatus: "ok" });
   store.recordOutcomeFacts(run, { headRevision: buildHead, handoff: "Added the payout limit." });
   store.finishRun(run, { outcome: "built", committed: true, now: at });
   store.setTaskState(taskId, "done", at);
@@ -615,7 +629,9 @@ describe("MEDIUM and LOW never block (c3)", () => {
   const low: BuildFinding = { severity: "LOW", file: "src/payouts.ts", line: 2, scenario: "The limit has no unit in its name." };
 
   test("on the revision of the one send-back they file exactly one plan-first, unapproved follow-up and the result moves on to Ready", async () => {
+    store.setPhaseTierAlternate("installation", "plan", "routine", "codex", "gpt-5.4", "alex", now());
     const { first, revision, second } = await revisionOfSendBack();
+    await pass(reviewer([race, low]));
     const reports = await pass(reviewer([race, low]));
     const filed = followUpTasks();
     expect(filed).toHaveLength(1);
@@ -657,7 +673,9 @@ describe("MEDIUM and LOW never block (c3)", () => {
   });
 
   test("a review follow-up never spawns a follow-up of itself: after its send-backs its findings fold into the chain's original parent", async () => {
+    store.setPhaseTierAlternate("installation", "plan", "routine", "codex", "gpt-5.4", "alex", now());
     const { revision } = await revisionOfSendBack();
+    await pass(reviewer([race]));
     await pass(reviewer([race]));
     const [followUp] = followUpTasks();
     expect(approve(store, followUp!, "alex", now(), store.getScope(followUp!)!.digest, token).ok).toBe(true);
@@ -667,6 +685,7 @@ describe("MEDIUM and LOW never block (c3)", () => {
     const sentBack = buildReviewOf(store, built)!.sentBackAs!;
     const rebuilt = finishedBuild(sentBack);
     maybeRequestAutoReview(store, REPO, rebuilt, true, false, now(), root);
+    await pass(reviewer([low]));
     expect(await pass(reviewer([low]))).toEqual([{ run: rebuilt, outcome: "reviewed", detail: "1 finding, 0 high" }]);
     expect(followUpTasks()).toEqual([followUp]);
     expect(buildReviewOf(store, rebuilt)).toMatchObject({ followUps: [low], followUpTask: null, followUpFolded: true });
@@ -674,6 +693,7 @@ describe("MEDIUM and LOW never block (c3)", () => {
   });
 
   test("an Add tests follow-up never spawns a follow-up of itself either: its revision's findings fold into the result it tests", async () => {
+    store.setPhaseTierAlternate("installation", "plan", "routine", "codex", "gpt-5.4", "alex", now());
     signHandsOff();
     fileTask("work");
     const first = finishedBuild("work");
@@ -687,6 +707,7 @@ describe("MEDIUM and LOW never block (c3)", () => {
     expect(sentBack).not.toBeNull();
     const rebuilt = finishedBuild(sentBack);
     maybeRequestAutoReview(store, REPO, rebuilt, true, false, now(), root);
+    await pass(reviewer([race]));
     expect(await pass(reviewer([race]))).toEqual([{ run: rebuilt, outcome: "reviewed", detail: "1 finding, 0 high" }]);
     expect(followUpTasks()).toEqual([]);
     expect(buildReviewOf(store, rebuilt)).toMatchObject({ followUps: [race], followUpTask: null, followUpFolded: true });
@@ -694,8 +715,10 @@ describe("MEDIUM and LOW never block (c3)", () => {
   });
 
   test("a refused filing never fails the review: it settles reviewed with its findings shown", async () => {
+    store.setPhaseTierAlternate("installation", "plan", "routine", "codex", "gpt-5.4", "alex", now());
     const { second } = await revisionOfSendBack();
     store.handle.exec("CREATE TEMP TRIGGER refuse_follow_up BEFORE INSERT ON action_ledger WHEN NEW.action = 'review-follow-up' BEGIN SELECT RAISE(ABORT, 'refused'); END");
+    await pass(reviewer([race]));
     expect(await pass(reviewer([race]))).toEqual([{ run: second, outcome: "reviewed", detail: "1 finding, 0 high" }]);
     // The refusal rolled back only itself: no task, and the review stands.
     expect(followUpTasks()).toEqual([]);
@@ -887,7 +910,7 @@ describe("reviewer diff hygiene (#9)", () => {
   const fileDiff = (path: string, body: string) =>
     [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, "@@ -1,1 +1,2 @@", body, ""].join("\n");
 
-  test("skips lockfiles, minified assets, and snapshots before applying the 256 KB cap and lists them by filename", () => {
+  test("skips lockfiles, minified assets, and snapshots before splitting by the 256 KB budget and lists them by filename", () => {
     const hugeLock = `+${"lock-entry ".repeat(30_000)}`;
     const raw = [
       fileDiff("package-lock.json", hugeLock),
@@ -901,9 +924,9 @@ describe("reviewer diff hygiene (#9)", () => {
       fileDiff("src/payouts.ts", "+export const limit = 100;"),
     ].join("");
 
-    const prepared = prepareReviewDiff(raw);
-    expect(prepared.cut).toBe(false);
-    expect(prepared.skipped).toEqual([
+    const split = splitReviewDiff(raw);
+    expect(split.parts).toHaveLength(1);
+    expect(split.skipped).toEqual([
       "package-lock.json",
       "pnpm-lock.yaml",
       "yarn.lock",
@@ -913,10 +936,11 @@ describe("reviewer diff hygiene (#9)", () => {
       "public/site.min.css",
       "src/__snapshots__/card.test.ts.snap",
     ]);
-    expect(prepared.diff).toContain("+export const limit = 100;");
-    expect(prepared.diff).not.toContain("lock-entry");
-    expect(prepared.diff).not.toContain("!function()");
-    expect(prepared.diff).not.toContain("exports[`card`]");
+    const kept = split.parts.join("");
+    expect(kept).toContain("+export const limit = 100;");
+    expect(kept).not.toContain("lock-entry");
+    expect(kept).not.toContain("!function()");
+    expect(kept).not.toContain("exports[`card`]");
   });
 
   test("buildReviewPass omits lockfiles from the inlined diff, names them in the brief, and sets 5m cache TTL for Claude", async () => {

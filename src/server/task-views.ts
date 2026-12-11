@@ -59,6 +59,7 @@ import { computeGaps } from "../gaps.js";
 import { projectRoute } from "../phase-routing.js";
 import { milestonesOf,parseExecutionPlanDocument } from "../plan.js";
 import { contractChangesOf,decodePlanContractRecord,describeContractChanges } from "../planner-source.js";
+import { planCommitteeRecordOf } from "../plan-committee.js";
 import {
 projectName
 } from "../project.js";
@@ -383,6 +384,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       : approvalDecisionWithNext(runtime.store, taskId, scope, now, {
           evidenceRoot: runtime.evidenceRoot, access: runtime.workAccess(), viewer: who.name, canSee: repo => runtime.visible(repo),
         });
+    const planBundle = ref === null || planView === null ? null : runtime.store.latestPlanContractBundle(ref.id);
     return {
         guide: guided(family?.root.id ?? taskId, now),
         assignment,
@@ -432,7 +434,8 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
         planBackoff: planBackoffFor(runtime.store, taskId, now),
         planDocument: planView?.document ?? null,
         planSha: planView?.sha256 ?? null,
-        planContract: ref === null || planView === null ? null : planContractViewOf(ref.id, scope),
+        planContract: ref === null || planBundle === null ? null : planContractViewOf(ref.id, scope, planBundle.contract),
+        planCommittee: ref === null || planBundle === null ? null : planCommitteeRecordOf(runtime.store, runtime.evidenceRoot, ref.id, planBundle.committee),
         deliverable: ref?.deliverable ?? "branch",
         report: ref === null ? null : readVerifiedReport(runtime.store, runtime.evidenceRoot, ref.id),
         revision,
@@ -1132,8 +1135,8 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
    * terms are still exactly the scope row (an operator's later edit turns
    * the record into history, never a claim about the row).
    */
-  function planContractViewOf(taskRef: number, scope: Scope | null): PlanContractView | null {
-    const artifact = runtime.store.latestPlanContractArtifact(taskRef);
+  function planContractViewOf(taskRef: number, scope: Scope | null, preloaded?: import("../store.js").Artifact | null): PlanContractView | null {
+    const artifact = preloaded !== undefined ? preloaded : runtime.store.latestPlanContractArtifact(taskRef);
     if (artifact === null) return null;
     try {
       const verified = readVerifiedArtifact(runtime.evidenceRoot, artifact);

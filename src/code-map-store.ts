@@ -10,11 +10,6 @@ import type { CodeMap, CodeMapGraph, CodeMapManifest } from "./code-map-shape.js
 import { LIMITS } from "./code-map-shape.js";
 import type { SpawnRecord } from "./bounded-spawn.js";
 
-
-/** The tables and triggers V152_SCHEMA makes, for the startup check and the tests. */
-export const V152_TRIGGERS = Object.freeze(["code_map_version_no_update", "code_map_version_guarded_delete", "code_map_family_no_update", "code_map_family_no_delete", "code_map_snapshot_no_update",
-  "code_map_snapshot_no_delete", "code_map_delivery_no_update", "code_map_delivery_no_delete", "code_map_meta_no_update", "code_map_meta_no_delete"] as const);
-
 const sha = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
 export const digestOfUrl = (url: string): string => sha(url);
 export const CODE_MAP_ACT = "code map check";

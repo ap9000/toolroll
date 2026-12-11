@@ -49,6 +49,7 @@ import {
 authenticateAccount
 } from "../scope.js";
 import { budgetLabel,monthOf } from "../spend.js";
+import { compareReportsPath, compareViewDataOf, loadCompareReports } from "../lead-compare-eval.js";
 import { leadCacheReport } from "../lead-cache.js";
 import { limitNeedsYou } from "../settings-shared.js";
 import { PACKAGE_VERSION } from "../version.js";
@@ -985,6 +986,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         quick: { on: leadQuickAnswersOn(store), model: leadModelName(quickLeadModel(store)), canChange: who.role === "approver" && store.isInstanceOperator(who.name) },
         // Two different OpenRouter keys saved (openrouter-key.ts): one line and a choice, for an instance operator.
         openrouterConflict: openRouterKeyConflict({ ...(options.configDir === undefined ? {} : { configDir: options.configDir }), home: providerHome }),
+        compareEval: compareViewDataOf(loadCompareReports(compareReportsPath(store.databaseFile()))),
       },
       said: url.searchParams.get("said"),
       problem: url.searchParams.get("problem"),

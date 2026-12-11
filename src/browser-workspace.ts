@@ -669,6 +669,12 @@ export type BrowserPlanSheet = {
     risks: string[];
     dependencies: string[];
     contractNote: { text: string; run: number | null } | null;
+    committee?: {
+      members: string[];
+      agreementSummary: string;
+      disagreements: { topic: string; drafterA: string; drafterB: string; resolution: string }[];
+      drafts: { label: string; agent: string; approach: string }[];
+    } | null;
   };
   mayDo: {
     decisions: BrowserPlanTermRow[];
@@ -1329,6 +1335,8 @@ export type BrowserResultView = {
      * agent-written plain text, never a check, never a link. Empty lists: it didn't report them (said so, never "none").
      * Null: no finished build to report on. */
     agentReport?: import("./result-evidence-readers.js").AgentReport | null;
+    /** The builder's self-check before handoff (builder-self-check.ts): base/main state, approved quick check result, and notes. */
+    selfCheck?: import("./result-evidence-readers.js").SelfCheckView | null;
     /** One-workspace S5: words a signed-in person typed for this version, newest first, each with its author (`you`:
      * the viewer's own) and time. Only those: never planned scope, a reviewer's observation, or a note any other road filed. */
     youSaid?: { kind: "sent-back" | "to-agent"; author: string; you: boolean; at: string; note: string;

@@ -56,6 +56,7 @@ import { passwordlessRendering } from "../html.js";
 import { failedAttemptSentence, retryNoteOf, START_BUILDER_COMMAND, startBuilderHref, STORAGE_HOLD_PREFIX, type FailureExplanation } from "../needs-you.js";
 import { PHASES as ROUTE_PHASES, TASK_SIZES } from "../phase-routing.js";
 import { oneLineOf } from "../plain-words.js";
+import type { CommitteePlanRecord } from "../plan-committee.js";
 import { parseExecutionPlanDocument } from "../plan.js";
 import { projectName } from "../project.js";
 import { sandboxTermsWords } from "../project-sandbox.js";
@@ -253,6 +254,7 @@ export type ApprovalSheetInput = {
   scope: Scope;
   planDocument: string | null;
   planContract: PlanContractView | null | undefined;
+  planCommittee?: CommitteePlanRecord | null;
   revision: Extract<RevisionView, { sourceRun: number }> | null;
   revisionSourceHref: string;
   repairChain: RepairChainRow | null;
@@ -423,6 +425,14 @@ export function approvalSheetPartsData(input: ApprovalSheetInput): {
       risks: [...(parsedPlan?.risks ?? [])],
       dependencies: [...(parsedPlan?.dependencies ?? [])],
       contractNote: contractNoteData,
+      ...(input.planCommittee == null ? {} : {
+        committee: {
+          members: input.planCommittee.members.map(m => `${m.provider} · ${m.model}`),
+          agreementSummary: input.planCommittee.agreementSummary,
+          disagreements: input.planCommittee.disagreements,
+          drafts: input.planCommittee.drafts.map(d => ({ label: d.label, agent: d.agent, approach: d.approach })),
+        },
+      }),
     },
     mayDo: {
       decisions: summary.decisions.filter(one => one.risky !== true && !one.fields.some(field => field === "goal" || field === "acceptance" || field === "releaseTerms" || field === "releaseCheck")).map(termRowData),
@@ -676,6 +686,7 @@ export type TaskViewInput = {
   planAuto?: boolean;
   planSha?: string | null;
   planContract?: PlanContractView | null;
+  planCommittee?: CommitteePlanRecord | null;
   planRevisions?: PlanRevisionLedgerView | null;
   milestoneProgress?: MilestoneProgressView[] | null;
   deliverable?: "branch" | "report";
@@ -918,6 +929,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
       scope,
       planDocument: data.plan === "drafted" ? data.planDocument : null,
       planContract: data.plan === "drafted" ? data.planContract ?? null : null,
+      planCommittee: data.plan === "drafted" ? data.planCommittee ?? null : null,
       revision: data.revision == null || "problem" in data.revision ? null : data.revision,
       revisionSourceHref: data.revision == null || "problem" in data.revision ? "" : `/r/${data.revision.sourceRun}`,
       repairChain: data.repairChain ?? null,
@@ -1426,7 +1438,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   const plannerRun = familyRuns.filter(run => run.role === "planner" && run.outcome !== null).sort((a, b) => b.id - a.id)[0];
   const sheetShown = scope === null ? null : sheetInput ?? {
     surface: "task" as const, action: "", csrf: "", nonce: "", digest: scope.digest, returnTo: null, scope, summary: data.approvalSummary ?? null, decision: data.approvalDecision ?? null,
-    planDocument: data.planDocument ?? null, planContract: data.planContract ?? null,
+    planDocument: data.planDocument ?? null, planContract: data.planContract ?? null, planCommittee: data.planCommittee ?? null,
     revision: data.revision == null || "problem" in data.revision ? null : data.revision,
     revisionSourceHref: data.revision == null || "problem" in data.revision ? "" : `/r/${data.revision.sourceRun}`,
     repairChain: data.repairChain ?? null, route: data.route, coordinator: data.coordinator ?? null, origin: data.origin ?? null,

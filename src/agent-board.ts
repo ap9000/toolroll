@@ -51,11 +51,6 @@ export const QUESTION_PAGE_EVERY_MS = 5 * 60_000;
 /** The board's one note on a run whose agent asked past the caps (set once). */
 export const QUESTIONS_OVERFLOW_NOTE = "The agent asked more questions than the board takes; see its transcript.";
 
-/** Added to agent_now after the table first shipped (store.ts addColumn): the oldest open tool call's kind and start. */
-export const AGENT_NOW_COLUMNS: readonly [string, string][] = [["tool_kind", "TEXT"], ["tool_at", "TEXT"],
-  // The questions cap's note (set once), and the last question page: when it went and the newest question it covered.
-  ["question_note", "TEXT"], ["paged_at", "TEXT"], ["paged_upto", "INTEGER"]];
-
 /** Unpredictable per attempt: the run row is the only place it is written down. */
 export function mintAttemptKey(): string {
   return randomBytes(12).toString("hex");

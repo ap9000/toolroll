@@ -604,17 +604,6 @@ export function writeRunHostStopBound(
   }
 }
 
-export function appendRunHostLiveInput(hostDir: string, line: string): void {
-  ensurePrivateDir(hostDir);
-  const path = runHostLiveInputPath(hostDir);
-  const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND, 0o600);
-  try {
-    writeSync(fd, `${JSON.stringify({ at: new Date().toISOString(), text: line })}\n`);
-  } finally {
-    closeSync(fd);
-  }
-}
-
 // ---- inspection & adoption helpers (routed through Rust `toolroll-engine`) -
 
 export type InspectedRunHost =

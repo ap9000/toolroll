@@ -52,6 +52,7 @@
     "scripts/flow-file-schema.ts",
     "scripts/gen-client-models.mjs",
     "scripts/lead-answer-eval.mjs",
+    "scripts/lead-compare-eval.mjs",
     "scripts/scope-replay.ts",
     "scripts/tamper-measure.mjs",
     // Manual tools documented in DESIGN.md and docs/.

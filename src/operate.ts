@@ -35,7 +35,7 @@ import { CHECK_LEVEL_HINTS, CHECK_LEVEL_WORDS, isCheckLevel, liveQuickCommand, p
 import { fileAddTestsTask, requestFollowUpChecks, runFollowUpCheck, runWaitingChecks } from "./result-follow-ups.js";
 import { runBatchChecks } from "./batch-checks.js";
 import { BATCH_HINT, BATCH_WINDOW_MS, projectBatchChecks, setProjectBatchChecks } from "./batch-policy.js";
-import { buildReviewPass, adoptReviewHost, canRetryBuildReview, retryBuildReview, REVIEW_BEAT_MS, REVIEW_SLOTS, startReviewSlots } from "./build-review.js";
+import { buildReviewPass, adoptReviewHost, canRetryBuildReview, finalReviewDisagreementOf, requestFinalBuildReview, retryBuildReview, REVIEW_BEAT_MS, REVIEW_SLOTS, startReviewSlots } from "./build-review.js";
 import { buildReviewLines, buildReviewOf } from "./review-switch.js";
 import { steerDestinationWords, steerStandingOf, steerStandingWords } from "./steer-status.js";
 import { utcMinute } from "./when.js";
@@ -370,6 +370,7 @@ import { CHAT_APPROVE_ALL, presetTerms, modeTermsJson, modeDigestOf, modeTermsFr
 import { WorktreePool, type BaseStanding } from "./worktree.js";
 import { clearLaunchFailures, failLaunch, launchVerdictWords } from "./launch-failures.js";
 import { baseStandingWords, freshBaseFor, taskBaseOf } from "./task-base.js";
+import { structuredHandoffView } from "./result-evidence-readers.js";
 import { requestTaskStop, resumeTaskStop, taskControlOf } from "./task-control.js";
 import { worktreeAdoptionNotice } from "./worktree-notices.js";
 import { workIndexPage, workIndexTask, WorkIndexCursorError, type WorkIndexPage } from "./work-index.js";
@@ -1166,24 +1167,26 @@ export const OPERATE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "builder", "reviewer",
   // finding close --round <n> --run <id> --head <sha> --scope-digest <digest>: exact candidate binding.
   "round", "head", "scope-digest",
+  // evals compare: comma-separated arms (lead,claude,codex,neon).
+  "arms",
   // roadmap: board/item filtering, fields, dependencies, links, and promotion options.
   "board", "column", "priority", "due", "parent", "schema", "where", "q", "before", "add", "blocks", "relates", "relation", "planning", "deliverable", "inbox", "status-sync", "field", "fields-json",
 ]);
 export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
-  "plan", "just-code",
+  "plan", "just-code", "committee", "allow-paid-committee",
   // task accept --finish: the person's Accept, exactly task complete's exact-receipt completion.
   "finish",
   // task new --preview: the terminal UI's own, the exact terms with nothing started.
   "preview",
-  // evals run: a report-only campaign; keep each attempt's world for a look afterwards.
-  "diagnostic", "keep",
+  // evals run / compare: a report-only campaign; keep worlds; opt-in real provider calls.
+  "diagnostic", "keep", "real",
   // task scope --release ... --no-carry: every later commit asks again.
   "no-carry",
   // task scope --release ... --from-main [--full-check]: a release from main (release-from-main.md).
   "from-main", "full-check",
   // serve --rehearsal: the deploy check's console on a copy of the database, nothing else started.
   "rehearsal",
-  "json", "yes", "all", "brief", "retry", "local", "history", "latest-watch", "dry-run", "file",
+  "json", "yes", "all", "brief", "retry", "final", "local", "history", "latest-watch", "dry-run", "file",
   "clear", "follow", "ready", "all-tasks", "inbound-only", "help", "undo", "anyone", "allow-dispatch", "allow-merge", "merge-delete-branch",
   "no-open", "single-process", "laptop", "web", "remove", "no-verify", "no-follow", "end", "report", "off", "tmux",
   "self-heal", "plan-auto", "chat-approve", "full-access", "repair-auto", "review-retry-auto", "no-local",
@@ -5145,12 +5148,30 @@ async function planTaskCommand(
   } else if (pinModel !== undefined) {
     return fail(write, json, "task plan", "usage", "--model rides --provider for a plan pin", EXIT.usage);
   }
+  const wantsCommittee = flags.has("committee");
+  const allowPaidCommittee = flags.has("allow-paid-committee");
+  if (allowPaidCommittee && !wantsCommittee && store.taskPlanModeOf(ref.id).mode !== "committee") {
+    return fail(write, json, "task plan", "usage", "--allow-paid-committee requires --committee (or a task already in committee plan mode).", EXIT.usage);
+  }
+  if (wantsCommittee || allowPaidCommittee) {
+    if (ref.deliverable === "report") {
+      return fail(write, json, "task plan", "refused", "Committee planning applies to build tasks, not scout reports.", EXIT.refused);
+    }
+    const existing = store.taskPlanModeOf(ref.id);
+    store.setTaskPlanMode(ref.id, "committee", clock(), {
+      paidApproved: allowPaidCommittee || existing.paidApproved,
+      approvedBy: allowPaidCommittee ? acting.name : existing.approvedBy,
+    });
+  }
   const result = store.requestPlan(ref.id, clock());
   if (!result.ok) return fail(write, json, "task plan", "refused", result.reason, EXIT.refused);
+  const planMode = store.taskPlanModeOf(ref.id).mode;
   const autoPlan = authorizePlanUnderMode(store, id, acting.name, clock());
-  return succeed(write, json, "task plan", { id, autoPlan, ...(pinProvider === undefined ? {} : { planProvider: pinProvider, planModel: pinModel ?? null }) }, () => [
-    `${id} will be planned before it is built: the next pass dispatches a planner${pinProvider === undefined ? "" : ` on ${pinProvider}${pinModel === undefined ? "" : ` \u00b7 ${pinModel}`}`}.`,
-    autoPlan ? "An unchanged, verified plan can auto-approve under your signed mode. Amendments and questions still wait for you." : "Its questions reach you like any decision; its plan lands as a scope for you to edit and approve.",
+  return succeed(write, json, "task plan", { id, autoPlan, planMode, ...(pinProvider === undefined ? {} : { planProvider: pinProvider, planModel: pinModel ?? null }) }, () => [
+    `${id} will be planned${planMode === "committee" ? " by committee (two independent drafters and a third synthesizer)" : ""} before it is built: the next pass dispatches a planner${pinProvider === undefined ? "" : ` on ${pinProvider}${pinModel === undefined ? "" : ` \u00b7 ${pinModel}`}`}.`,
+    planMode === "committee"
+      ? "Committee plans always wait for your review and approval; disagreements will be shown on the plan."
+      : autoPlan ? "An unchanged, verified plan can auto-approve under your signed mode. Amendments and questions still wait for you." : "Its questions reach you like any decision; its plan lands as a scope for you to edit and approve.",
   ]);
 }
 
@@ -5181,20 +5202,25 @@ async function reviewTaskCommand(
     if (flags.has("run") || flags.has("all")) return fail(write, json, "task review", "usage", "--run and --all require --brief.", EXIT.usage);
     const [runText] = positional;
     runId = Number(runText ?? "");
-    if (runText === undefined || !Number.isInteger(runId) || runId < 1) return fail(write, json, "task review", "usage", "`toolroll task review <run-id> [--retry]`", EXIT.usage);
-    if (flags.has("retry") && currentActor()?.grok === true) {
-      return fail(write, json, "task review", "grok-forbidden", "Grok Bot cannot retry reviews; retrying spends model tokens and requires a person.", EXIT.refused);
+    if (runText === undefined || !Number.isInteger(runId) || runId < 1) return fail(write, json, "task review", "usage", "`toolroll task review <run-id> [--retry | --final]`", EXIT.usage);
+    if (flags.has("retry") && flags.has("final")) {
+      return fail(write, json, "task review", "usage", "Use either --retry or --final, not both.", EXIT.usage);
     }
-    if (flags.has("retry")) {
-      const allowed = new Set(["retry", "json", "db", "as", "token"]);
-      for (const name of flags.keys()) if (!allowed.has(name)) return fail(write, json, "task review", "usage", `--${name} is not a task review --retry option.`, EXIT.usage);
+    if ((flags.has("retry") || flags.has("final")) && currentActor()?.grok === true) {
+      return fail(write, json, "task review", "grok-forbidden", "Grok Bot cannot request or retry reviews; reviewing spends model tokens and requires a person.", EXIT.refused);
+    }
+    if (flags.has("retry") || flags.has("final")) {
+      const modeFlag = flags.has("final") ? "final" : "retry";
+      const allowed = new Set([modeFlag, "json", "db", "as", "token"]);
+      for (const name of flags.keys()) if (!allowed.has(name)) return fail(write, json, "task review", "usage", `--${name} is not a task review --${modeFlag} option.`, EXIT.usage);
       const passwordFree = passwordFreeRefusal(store, flags, "r", context.principal !== undefined);
       if (passwordFree !== null) return fail(write, json, "task review", "local-owner", passwordFree, EXIT.refused);
     }
   }
 
   const wantsRetry = !wantsBrief && flags.has("retry");
-  if (wantsRetry || (wantsBrief && viewer === null && (flags.has("as") || flags.has("token")))) {
+  const wantsFinal = !wantsBrief && flags.has("final");
+  if (wantsRetry || wantsFinal || (wantsBrief && viewer === null && (flags.has("as") || flags.has("token")))) {
     const acting = await askCredentials(flags, context);
     if (acting === null || !authenticateApprover(store, acting.name, acting.token).ok) {
       return fail(write, json, "task review", "unauthenticated", "That sign-in is not valid.", EXIT.refused);
@@ -5210,22 +5236,26 @@ async function reviewTaskCommand(
     return succeed(write, json, "task review", { brief: result.brief }, () => renderReviewBrief(result.brief));
   }
 
-  if (wantsRetry) {
+  if (wantsRetry || wantsFinal) {
     const run = store.getRun(runId);
     const repo = run === null ? null : (store.refForId(run.taskRef)?.repo ?? null);
     if (repo !== null && !store.accountCanAccess(viewer!, repo)) {
       return fail(write, json, "task review", "forbidden", "Your account does not have access to this project.", EXIT.refused);
     }
-    const retried = retryBuildReview(store, { runId, by: viewer!, now: context.clock() });
-    if (!retried.ok) {
-      return fail(write, json, "task review", retried.reason === "retired" ? "model-review-retired" : retried.reason, retried.message, EXIT.refused);
+    const res = wantsFinal
+      ? requestFinalBuildReview(store, { runId, by: viewer!, now: context.clock() })
+      : retryBuildReview(store, { runId, by: viewer!, now: context.clock() });
+    if (!res.ok) {
+      return fail(write, json, "task review", res.reason === "retired" ? "model-review-retired" : res.reason, res.message, EXIT.refused);
     }
     return succeed(
       write,
       json,
       "task review",
-      { run: runId, requestId: retried.requestId, passKind: retried.passKind, attempt: retried.attempt, cap: retried.cap },
-      () => [`Queued ${retried.passKind} review retry (${retried.attempt}/${retried.cap}) for run ${runId} (request #${retried.requestId}).`],
+      { run: runId, requestId: res.requestId, passKind: res.passKind, attempt: res.attempt, cap: res.cap },
+      () => [wantsFinal
+        ? `Queued independent final review (${res.attempt}/${res.cap}) for run ${runId} (request #${res.requestId}).`
+        : `Queued ${res.passKind} review retry (${res.attempt}/${res.cap}) for run ${runId} (request #${res.requestId}).`],
     );
   }
   // Read-only: the run's one automatic review, when it had one.
@@ -5239,11 +5269,24 @@ async function reviewTaskCommand(
   const review = buildReviewOf(store, runId);
   if (review !== null) {
     const retryable = review.state === "not-reviewed" ? canRetryBuildReview(store, runId) : null;
-    return succeed(write, json, "task review", { run: runId, review, ...(retryable === null ? {} : { retryable }) }, () => [
-      `Run ${runId}`,
-      ...buildReviewLines(review),
-      ...(retryable === null ? [] : ["", `  → toolroll task review ${runId} --retry`]),
-    ]);
+    const disagreement = finalReviewDisagreementOf(store, context.evidenceRoot, runId);
+    return succeed(
+      write,
+      json,
+      "task review",
+      {
+        run: runId,
+        review,
+        ...(disagreement === null ? {} : { disagreement }),
+        ...(retryable === null ? {} : { retryable }),
+      },
+      () => [
+        `Run ${runId}`,
+        ...buildReviewLines(review),
+        ...(disagreement === null ? [] : ["", `  final review disagreement (escalated to person):`, `    primary: ${disagreement.primary.summary}`, `    final:   ${disagreement.final.summary}`]),
+        ...(retryable === null ? [] : ["", `  → toolroll task review ${runId} --retry`]),
+      ],
+    );
   }
   return fail(write, json, "task review", "model-review-retired",
     `Run ${runId} has no automatic review. Manual review requests have been removed; a project's builds are reviewed automatically when its switch is on (\`toolroll review on --repo <path>\`). Inspect the saved work and checks, then give feedback or request a revision.`, EXIT.refused);
@@ -8152,7 +8195,7 @@ async function runWatchLoop(args: {
       // The slow reads act at most every 30 minutes per project; whether one is due is looked at every SLOW_EVERY_MS.
       await followUpPart("slow", SLOW_EVERY_MS, async () => {
         // The nightly check of main reads each project's recorded remote main.
-        await refreshTrustedMains(store, context.evidenceRoot, context.clock(), context.gitRunner);
+        await refreshTrustedMains(store, context.evidenceRoot, context.clock(), context.gitRunner, repos => repos.filter(repo => publishesThroughPullRequests(store, repo)));
         await turn();
         // GitHub's nightly as release debt (nightly-github.ts): each opted-in project at most every 30 minutes, 60 s in
         // all. A test's injected agent runner means a test: no real gh.
@@ -8933,11 +8976,6 @@ export function brokenCause(lines: readonly string[]): { text: string; key: stri
     }
   }
   return { text: "empty pass output — no envelope written", key: hashBrokenKey({ kind: "empty" }) };
-}
-
-/** The failed, refused, or skipped entries (or top-level error/snippet) of a quiet tick, as one line. */
-export function brokenWords(lines: readonly string[]): string {
-  return brokenCause(lines).text;
 }
 
 async function watchCommand(
@@ -11249,16 +11287,37 @@ async function addTask(
 ): Promise<number> {
   const { store, write, json, now } = context;
   if (!fromNew) {
-    const allowed = new Set(["goal", "body", "plan", "just-code", "repo", "id", "replaces", "checks", "report", "backend", "builder", "reviewer", "json", "db", "key", "as", "token"]);
+    const allowed = new Set(["goal", "body", "plan", "just-code", "committee", "allow-paid-committee", "repo", "id", "replaces", "checks", "report", "backend", "builder", "reviewer", "json", "db", "key", "as", "token"]);
     for (const name of flags.keys()) if (!allowed.has(name)) return fail(write, json, "task add", "usage", `--${name} is not a task add option.`, EXIT.usage);
   }
   const title = positional.join(" ").trim();
   if (title === "") return fail(write, json, "task add", "usage", "a task needs a title", EXIT.usage);
+  const wantsCommittee = flags.has("committee");
+  const allowPaidCommittee = flags.has("allow-paid-committee");
+  if (allowPaidCommittee && !wantsCommittee) return fail(write, json, "task add", "usage", "--allow-paid-committee requires --committee", EXIT.usage);
+  if (wantsCommittee && flags.has("just-code")) return fail(write, json, "task add", "usage", "choose --committee or --just-code", EXIT.usage);
+  if (wantsCommittee && flags.has("report")) return fail(write, json, "task add", "usage", "committee planning applies to build tasks, not --report scout tasks", EXIT.usage);
   if (flags.has("plan") && flags.has("just-code")) return fail(write, json, "task add", "usage", "choose --plan or --just-code", EXIT.usage);
   if (flags.has("goal") && flags.has("body")) return fail(write, json, "task add", "usage", "--body is an alias for --goal; use one", EXIT.usage);
   const goal = text(flags, "goal") ?? text(flags, "body");
-  const proposal: Pick<TaskProposalInput, "goal" | "acceptance" | "planning"> | undefined = goal !== undefined || flags.has("plan") || flags.has("just-code")
-    ? { ...(goal === undefined ? {} : { goal, acceptance: fastAcceptance(goal) }), planning: flags.has("plan") ? "required" : flags.has("just-code") ? "skip" : "auto" }
+  let paidCommitteeApprovedBy: string | null = null;
+  if (allowPaidCommittee) {
+    if (currentActor()?.grok === true) {
+      return fail(write, json, "task add", "grok-forbidden", "Grok Bot cannot approve paid models for committee planning.", EXIT.refused);
+    }
+    const acting = await askCredentials(flags, context);
+    const verified = acting === null ? null : authenticateApprover(store, acting.name, acting.token);
+    if (acting === null || !verified?.ok) {
+      return refuseApprover(context, "task add", verified, "--allow-paid-committee takes `--as <you> --token <t>` — paid models require explicit person approval", undefined);
+    }
+    paidCommitteeApprovedBy = acting.name;
+  }
+  const proposal: Pick<TaskProposalInput, "goal" | "acceptance" | "planning" | "planMode" | "paidCommitteeApprovedBy"> | undefined = goal !== undefined || flags.has("plan") || flags.has("just-code") || wantsCommittee
+    ? {
+        ...(goal === undefined ? {} : { goal, acceptance: fastAcceptance(goal) }),
+        planning: wantsCommittee || flags.has("plan") ? "required" : flags.has("just-code") ? "skip" : "auto",
+        ...(wantsCommittee ? { planMode: "committee" as const, paidCommitteeApprovedBy } : {}),
+      }
     : undefined;
   // --checks quick|full|off: this task's checks, overriding the project's level.
   const checks = text(flags, "checks");
@@ -11469,6 +11528,7 @@ async function addTask(
     "task add",
     {
       task: outcome.task,
+      ...(wantsCommittee ? { planMode: "committee" as const } : {}),
       ...(replaces === undefined ? {} : { replaces }),
       repo: placedIn === undefined ? null : resolve(placedIn),
       ...(checks === undefined ? {} : { checks }),
@@ -11887,6 +11947,8 @@ function showTask(positional: readonly string[], context: Context): number {
     // The one automatic review of the latest build: HIGH findings, suggested
     // follow-ups (MEDIUM/LOW), or why it was not reviewed.
     automaticReview: latestFinished === null ? null : buildReviewOf(store, latestFinished.id),
+    // The builder's self-check before handoff (builder-self-check.ts): the same line the result page shows.
+    selfCheck: latestFinished === null ? null : structuredHandoffView(store.artifactsFor(latestFinished.id), context.evidenceRoot)?.selfCheck ?? null,
     dispatch: diagnoseTaskDispatch(store, id, now, lens),
     ...(dispatchSkipsFor(store, ref.id).length > 0 ? { dispatchSkips: dispatchSkipsFor(store, ref.id) } : {}),
     // v52: the exact-run control the console shows — Stop, Stopping,
@@ -11950,6 +12012,11 @@ function showTask(positional: readonly string[], context: Context): number {
         : [`  report: ${detail.report.problem} (build #${detail.report.run})`]),
     ...pullRequestLines(detail.pullRequest),
     ...(base === null ? [] : [`  base: ${baseStandingWords(base, landedNow !== null)}`]),
+    ...(detail.selfCheck === null ? [] : [
+      `  self-check: ${detail.selfCheck.line}`,
+      ...detail.selfCheck.tests.map(one => `    ${one.result === "not-run" ? "not run" : one.result}: ${one.command}`),
+      ...detail.selfCheck.notes.map(one => `    note: ${one}`),
+    ]),
     ...(detail.blockedBy.length > 0
       ? (() => {
           const untilLandedSet = new Set(waitingUntilLanded);
@@ -14524,7 +14591,7 @@ async function reviewSwitchCommand(positional: readonly string[], flags: Map<str
   const changed = store.setReviewSwitch(repo, action === "on", acting.name, context.clock());
   return succeed(write, json, command, { repo, ...changed.after, before: changed.before }, () => [
     words(changed.after.on, changed.after.source),
-    changed.after.on ? "Each finished build whose check passes gets one read-only review; only HIGH findings send it back, once." : "Finished builds go straight to you.",
+    changed.after.on ? "Each finished build whose check passes gets a read-only review; HIGH findings send it back up to twice." : "Finished builds go straight to you.",
   ]);
 }
 
@@ -16302,7 +16369,73 @@ export async function evalsCommand(positional: readonly string[], flags: Map<str
   const { evalCliEntry, runEvalWorld } = await import("./eval-world.js");
   const action = positional[0];
   const command = `evals${action === undefined ? "" : ` ${action}`}`;
-  const usage = "Use: toolroll evals run [--diagnostic] [--case <ids>] [--k <n>] --as <you> --token <password> | toolroll evals cases | toolroll evals recover [--abandon <campaign> --as <you> --token <password>]";
+  const usage = "Use: toolroll evals compare [--saved] [--case <ids>] [--arms lead,claude,codex,neon] [--k <n>] [--out <file>] [--json] | toolroll evals run [--diagnostic] [--case <ids>] [--k <n>] --as <you> --token <password> | toolroll evals cases | toolroll evals recover [--abandon <campaign> --as <you> --token <password>]";
+  if (action === "compare") {
+    const {
+      CompareEvalRefusedError,
+      REAL_COMPARE_DISABLED_MESSAGE,
+      compareReportsPath,
+      compareTasks,
+      loadCompareReports,
+      parseCompareArms,
+      renderCompareReportLines,
+      runLeadCompareEval,
+      saveCompareReport,
+    } = await import("./lead-compare-eval.js");
+    const savedPath = compareReportsPath(context.databaseFile);
+    if (flags.has("saved")) {
+      const reports = loadCompareReports(savedPath);
+      const latest = reports[0] ?? null;
+      return succeed(
+        write,
+        json,
+        command,
+        { savedPath, count: reports.length, latest, reports },
+        () => latest === null ? ["No saved head-to-head eval reports yet. Run `toolroll evals compare`."] : renderCompareReportLines(latest),
+      );
+    }
+    if (flags.has("real") || flags.has("allow-paid")) {
+      return fail(write, json, command, "disabled", REAL_COMPARE_DISABLED_MESSAGE, EXIT.refused);
+    }
+    const arms = parseCompareArms(text(flags, "arms"));
+    if (arms === null) return fail(write, json, command, "usage", "Invalid --arms value. Use a comma list of: lead,claude,codex,neon.", EXIT.usage);
+    const kRaw = text(flags, "k");
+    const kVal = kRaw === undefined ? 1 : Number(kRaw);
+    if (!Number.isInteger(kVal) || kVal < 1 || kVal > 10) return fail(write, json, command, "usage", "--k must be a whole number from 1 to 10.", EXIT.usage);
+    const caseIds = text(flags, "case")?.split(",").map(s => s.trim()).filter(Boolean);
+    if (caseIds !== undefined && compareTasks(caseIds).length === 0) {
+      return fail(write, json, command, "usage", `No compare eval task matches --case ${text(flags, "case")}.`, EXIT.usage);
+    }
+    let report;
+    try {
+      report = await runLeadCompareEval({
+        mode: "scripted",
+        arms,
+        ...(caseIds === undefined ? {} : { cases: caseIds }),
+        k: kVal,
+        now: context.clock,
+        buildIdentity: {
+          version: PACKAGE_VERSION,
+          buildDigest: installedBuildDigest(PACKAGE_VERSION),
+        },
+      });
+    } catch (error) {
+      if (error instanceof CompareEvalRefusedError) {
+        return fail(write, json, command, error.reason, error.message, EXIT.refused);
+      }
+      throw error;
+    }
+    if (savedPath !== null) saveCompareReport(savedPath, report);
+    const out = text(flags, "out");
+    if (out !== undefined) writeFileSync(out, JSON.stringify(report, null, 2), { mode: 0o600 });
+    return succeed(
+      write,
+      json,
+      command,
+      { mode: report.mode, savedPath, report },
+      () => renderCompareReportLines(report),
+    );
+  }
   if (action === "recover" && flags.has("abandon")) return evalsAbandonCommand(flags, context);
   if (action === "recover") {
     // A campaign whose runner stopped: its unfinished attempts recorded as interrupted, then it ends incomplete.
@@ -16544,17 +16677,6 @@ export async function upProveSavedDetailed(
   if (!answered.ok) return { kind: "unavailable", detail: answered.why };
   const line = answered.value.get(resolve(input)) ?? null, root = answered.value.get(top.stdout.trim()) ?? null;
   return line === null || root === null ? { kind: "unavailable", detail: "unreadable path" } : { kind: "ok", line, root };
-}
-
-/**
- * Whether a saved project's folder is a Git checkout now, read without blocking this thread: `git rev-parse
- * --show-toplevel` (bounded, its own process), then the real paths of the saved line and of the checkout, resolved off
- * the thread under a deadline (folder-look.ts). Null when it isn't one, or didn't answer.
- */
-export async function upProveSaved(gitRun: (file: string, args: readonly string[], opts?: { cwd?: string }) => Promise<{ code: number | null; stdout: string; stderr?: string }>,
-  input: string, look: FolderLookOptions = {}): Promise<{ line: string; root: string } | null> {
-  const probed = await upProveSavedDetailed(gitRun, input, look);
-  return probed.kind === "ok" ? { line: probed.line, root: probed.root } : null;
 }
 
 /** What `up` hands its next worker after the worker reports which saved projects it still holds start authority for:

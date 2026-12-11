@@ -14,7 +14,7 @@
  */
 import { realpathSync } from "node:fs";
 import type { Database } from "./store.js";
-import { SUBSCRIPTION_CAPABLE, readAuthMode } from "./keys.js";
+import { SUBSCRIPTION_CAPABLE, readAuthMode, readAuthModeStrict, type AuthMode } from "./keys.js";
 import type { ProviderId } from "./provider.js";
 
 export type PriceSource = "reported" | "estimated" | "unpriced" | "subscription";
@@ -117,7 +117,7 @@ export type Budget = { id: number; scope: BudgetScope; key: string; limitMicrous
 
 /** One piece of spend, whatever made it, with what it counts toward. */
 export type SpendItem = {
-  at: string; kind: "run" | "subagent" | "chat" | "sort" | "draft" | "flexible"; microusd: number | null; source: PriceSource;
+  at: string; kind: "run" | "subagent" | "chat" | "sort" | "draft" | "flexible" | "eval"; microusd: number | null; source: PriceSource;
   project: string | null; person: string | null; subagent: number | null; provider: string; model: string | null;
   tokensIn: number | null; tokensOut: number | null; taskId: string | null; runId: number | null; authMode: string | null;
 };
@@ -201,7 +201,8 @@ export function spendItems(db: Database, from: string, to: string, readMode: (pr
       EXISTS(SELECT 1 FROM flow_step_run WHERE kind = 'sort' AND started_at >= ?1 AND started_at < ?2) AS sort,
       EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'thread_turn') AS threads,
       EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'thread_relay_pending') AS reservations,
-      EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'direct_chat_spend') AS direct`).get(from, to) ?? {};
+      EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'direct_chat_spend') AS direct,
+      EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'eval_invocation') AS evals`).get(from, to) ?? {};
   const any = (key: string) => Number(has[key]) === 1;
   let filers: ReturnType<typeof subagentFilers> | null = null;
   const subagentOf: ReturnType<typeof subagentFilers> = (repo, filedBy, kind) => (filers ??= subagentFilers(db))(repo, filedBy, kind);
@@ -306,6 +307,24 @@ export function spendItems(db: Database, from: string, to: string, readMode: (pr
         authMode: untrusted ? "agent-login" : "api-key" });
     }
   }
+  if (any("evals")) {
+    for (const row of db.prepare(`SELECT a.started_at AS at, c.started_by AS person, i.kind, i.amount, i.api_microusd, i.model_reported, a.model_pinned
+        FROM eval_invocation i JOIN eval_attempt a ON a.id = i.attempt JOIN eval_campaign c ON c.id = a.campaign
+        WHERE a.started_at >= ? AND a.started_at < ? ORDER BY i.id`).all(from, to)) {
+      const amount = String(row["amount"]);
+      const billing: Billing = amount === "subscription" ? "subscription" : "api-key";
+      const microusd = billing === "subscription" ? 0 : amount === "api" ? count(row["api_microusd"]) : null;
+      const source: PriceSource = billing === "subscription" ? "subscription" : microusd === null ? "unpriced" : "reported";
+      const rawKind = String(row["kind"]);
+      const provider = rawKind.includes(":")
+        ? rawKind.split(":")[0]!
+        : (rawKind === "codex" || rawKind === "gemini" || rawKind === "openrouter" || rawKind === "antigravity" ? rawKind : "claude");
+      items.push({
+        at: String(row["at"]), kind: "eval", microusd, source, project: null, person: text(row["person"]), subagent: null,
+        provider, model: text(row["model_reported"]) ?? text(row["model_pinned"]), tokensIn: null, tokensOut: null, taskId: null, runId: null, authMode: billing,
+      });
+    }
+  }
   return items;
 }
 
@@ -356,6 +375,175 @@ export function budgetLabel(budget: Pick<Budget, "scope" | "key">, subagentName?
 }
 
 export const usd = (microusd: number | null): string => microusd === null ? "unpriced" : `$${(microusd / 1_000_000).toFixed(microusd !== 0 && Math.abs(microusd) < 10_000_000 ? 2 : 0)}`;
+
+/** Live billing for a provider at the moment of use (fail-closed if auth settings cannot be read cleanly). */
+export function resolveLiveBilling(
+  db: Database,
+  provider: string,
+  opts: {
+    authModeOf?: (provider: ProviderId) => AuthMode | null;
+    billingOf?: (provider: string) => Billing;
+  } = {},
+): { ok: true; billing: Billing } | { ok: false; problem: string } {
+  if (opts.billingOf !== undefined) return { ok: true, billing: opts.billingOf(provider) };
+  if (provider.endsWith("-api")) return { ok: true, billing: "api-key" };
+  if (Object.hasOwn(SUBSCRIPTION_CAPABLE, provider)) {
+    const mode = opts.authModeOf !== undefined
+      ? opts.authModeOf(provider as ProviderId)
+      : (() => {
+          const read = readAuthModeStrict(provider as ProviderId);
+          return read.ok ? read.mode : null;
+        })();
+    if (mode === null) {
+      return { ok: false, problem: `${provider} authentication settings cannot be read cleanly` };
+    }
+    const subCapable = SUBSCRIPTION_CAPABLE[provider as keyof typeof SUBSCRIPTION_CAPABLE] === true;
+    if (!subCapable || mode !== "subscription") return { ok: true, billing: "api-key" };
+    return { ok: true, billing: billingOf(provider, db) };
+  }
+  return { ok: true, billing: billingOf(provider, db) };
+}
+
+function subscriptionPlanLimitProblem(db: Database, provider: string, now: Date): string | null {
+  const base = provider.replace(/-(subscription|api)$/, "");
+  const has = db.prepare(
+    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'provider_limit') AS limits, EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'quota') AS quota",
+  ).get() ?? {};
+  if (Number(has["limits"]) === 1) {
+    const rows = db.prepare(
+      "SELECT window, used_percent, window_minutes, resets_at, reached, observed_at FROM provider_limit WHERE provider = ? ORDER BY COALESCE(window_minutes, 1e9), window",
+    ).all(base);
+    for (const row of rows) {
+      const resetsAt = row["resets_at"] == null ? null : String(row["resets_at"]);
+      if (resetsAt !== null && Date.parse(resetsAt) <= now.getTime()) continue;
+      const age = now.getTime() - Date.parse(String(row["observed_at"]));
+      if (!Number.isFinite(age)) continue;
+      const windowMinutes = row["window_minutes"] == null ? null : Number(row["window_minutes"]);
+      if (windowMinutes !== null && age > windowMinutes * 60_000) continue;
+      const reached = Number(row["reached"]) === 1;
+      const usedPercent = Number(row["used_percent"]);
+      if (reached || usedPercent >= 100) {
+        const resetNote = resetsAt === null ? "" : ` (resets ${resetsAt})`;
+        return `${base} ${String(row["window"])} plan limit is reached (${usedPercent}%)${resetNote}`;
+      }
+    }
+  }
+  if (Number(has["quota"]) === 1) {
+    const quotaRow = db.prepare(
+      "SELECT reason, reset_at FROM quota WHERE provider = ? AND auth_mode = 'subscription' AND state = 'exhausted' AND (reset_at IS NULL OR reset_at > ?) LIMIT 1",
+    ).get(base, now.toISOString()) as { reason?: string; reset_at?: string | null } | undefined;
+    if (quotaRow !== undefined) {
+      return `${base} subscription quota is exhausted (${quotaRow.reason ?? "limit reached"})`;
+    }
+  }
+  return null;
+}
+
+function checkHardStopBudgets(
+  db: Database,
+  input: {
+    project: string | null;
+    person: string | null;
+    subagent: number | null;
+    agents: readonly BudgetAgent[];
+    now: Date;
+  },
+): BudgetHold {
+  const none: BudgetHold = { over: null, why: null, unpricedProvider: null, remainingMicrousd: null };
+  const keyed = input.agents.filter(agent => agent.billing === "api-key");
+  if (keyed.length === 0) return none;
+  const hasBudget = db.prepare("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'budget') AS ok").get();
+  if (Number(hasBudget?.["ok"] ?? 0) !== 1) return none;
+  const hard: Budget[] = db.prepare(
+    "SELECT id, scope_kind, scope_key, limit_microusd, hard_stop, updated_by, updated_at FROM budget WHERE removed_at IS NULL AND hard_stop = 1 ORDER BY scope_kind, scope_key",
+  ).all().map(row => ({
+    id: Number(row["id"]),
+    scope: String(row["scope_kind"]) as BudgetScope,
+    key: String(row["scope_key"]),
+    limitMicrousd: Number(row["limit_microusd"]),
+    hardStop: Number(row["hard_stop"]) === 1,
+    updatedBy: String(row["updated_by"]),
+    updatedAt: String(row["updated_at"]),
+  }));
+  if (hard.length === 0) return none;
+  const probe: SpendItem = {
+    project: input.project, person: input.person, subagent: input.subagent,
+    kind: "run", at: "", microusd: 0, source: "reported", provider: "", model: null,
+    tokensIn: null, tokensOut: null, taskId: null, runId: null, authMode: null,
+  };
+  const covering = hard.filter(budget => countsToward(probe, budget));
+  if (covering.length === 0) return none;
+  const month = monthOf(input.now);
+  const items = spendItems(db, month.from, month.to);
+  const states = budgetStates(covering, items);
+  const remaining = Math.min(...states.map(state => state.limitMicrousd - state.spentMicrousd));
+  const over = states.find(state => state.spentMicrousd >= state.limitMicrousd) ?? null;
+  if (over !== null) return { over, why: "used-up", unpricedProvider: null, remainingMicrousd: remaining };
+  const blind = keyed.find(agent => !canPrice(db, agent.provider));
+  if (blind !== undefined) return { over: states[0]!, why: "unpriced", unpricedProvider: blind.provider, remainingMicrousd: remaining };
+  return { ...none, remainingMicrousd: remaining };
+}
+
+type ProviderSpendAuthResult =
+  | { ok: true; billing: Billing }
+  | { ok: false; reason: "auth-unreadable" | "paid-approval-required" | "budget" | "plan-limit"; message: string };
+
+/**
+ * Shared live spend-authorization check (used by committee planning): checks live billing, paid-model approval,
+ * uncached hard-stop host budgets, and (when enabled) subscription plan limits.
+ */
+export function authorizeProviderSpend(
+  db: Database,
+  input: {
+    provider: string;
+    paidApproved: boolean;
+    project: string | null;
+    person: string | null;
+    subagent: number | null;
+    now: Date;
+    checkPlanLimits?: boolean;
+    authModeOf?: (provider: ProviderId) => AuthMode | null;
+    billingOf?: (provider: string) => Billing;
+    paidDeniedMessage?: (provider: string) => string;
+    budgetDeniedPrefix?: string;
+  },
+): ProviderSpendAuthResult {
+  const live = resolveLiveBilling(db, input.provider, {
+    ...(input.authModeOf === undefined ? {} : { authModeOf: input.authModeOf }),
+    ...(input.billingOf === undefined ? {} : { billingOf: input.billingOf }),
+  });
+  if (!live.ok) {
+    return { ok: false, reason: "auth-unreadable", message: `Blocked by spend settings: ${live.problem}` };
+  }
+  if (live.billing === "api-key" && !input.paidApproved) {
+    return {
+      ok: false,
+      reason: "paid-approval-required",
+      message: input.paidDeniedMessage?.(input.provider)
+        ?? `Blocked by spend settings: ${input.provider} bills per use (API key) and paid spend is not approved.`,
+    };
+  }
+  if (live.billing === "api-key") {
+    const hold = checkHardStopBudgets(db, {
+      project: input.project,
+      person: input.person,
+      subagent: input.subagent,
+      agents: [{ provider: input.provider, billing: live.billing }],
+      now: input.now,
+    });
+    if (hold.over !== null) {
+      const prefix = input.budgetDeniedPrefix ?? "Blocked by budget limit";
+      return { ok: false, reason: "budget", message: `${prefix}: ${budgetHoldWords(hold, monthOf(input.now).name)}` };
+    }
+  }
+  if (live.billing === "subscription" && input.checkPlanLimits !== false) {
+    const hostProblem = subscriptionPlanLimitProblem(db, input.provider, input.now);
+    if (hostProblem !== null) {
+      return { ok: false, reason: "plan-limit", message: `Blocked by plan limit: ${hostProblem}` };
+    }
+  }
+  return { ok: true, billing: live.billing };
+}
 
 /** One row per piece of spend, for a spreadsheet (the command line's `spend --csv`). */
 export function spendCsv(items: readonly SpendItem[], subagentNames: Map<number, string>): string {

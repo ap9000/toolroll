@@ -4,6 +4,24 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.167 — 2026-12-11
+
+Builders check their own work on current main, bug fixes name their root cause, and you can measure the Lead.
+
+### New
+- **Lead head-to-head evals** (`toolroll evals compare`): the same tasks through the Lead, Claude, Codex and Neon alone,
+  with quality, cost and time, tied to the exact build; real runs obey your spend settings and budgets.
+- **Committee mode** for hard plans (opt-in): two planners draft independently and a third combines them, with every
+  disagreement shown on the plan. It never approves anything and checks your budget before each planner.
+
+### Changed
+- Before handing off, a builder brings its work up to date with current main and runs your quick checks; a failure goes
+  back to it once, in the same session.
+- Bug-fix handoffs state the root cause and what else was checked; a missing root cause becomes a review finding.
+- An optional independent final review by a different model runs once over the whole change; if no second model is
+  set up it shows as blocked instead of silently skipping, and disagreements come to you with both views.
+- About 280 more lines of unused code removed.
+
 ## 0.9.166 — 2026-12-11
 
 Reviews that can't touch your work, Move to Roadmap with a real Archive, Grok Bot control, and updates minutes after release.

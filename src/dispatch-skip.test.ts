@@ -16,8 +16,6 @@ import { ASSIGNMENT_STATUS_ACTION, parseAssignmentStatusEvent } from "./assignme
 import {
   DISPATCH_STALLED_KIND,
   currentStallNotification,
-  dispatchSkipEpisodeStart,
-  dispatchSkipHistoryFor,
   dispatchSkipsFor,
   dispatchStalledKey,
   newSkipLines,
@@ -235,7 +233,6 @@ describe("dispatch_skip recording and stalled-task alerting", () => {
     const claimed = acquire(store, taskRef, "builder-1", { now: at(16), token: runnerToken });
     expect(claimed.ok).toBe(true);
     expect(dispatchSkipsFor(store, taskRef)).toEqual([]);
-    expect(dispatchSkipEpisodeStart(store, taskRef)).toBeNull();
     expect(openStalledNotification(store, taskRef)).toBeNull();
     expect(stallNotifications(taskRef)).toEqual([
       expect.objectContaining({ resolvedAt: at(16).toISOString() }),
@@ -367,10 +364,6 @@ describe("dispatch_skip recording and stalled-task alerting", () => {
     expect(allRows).toHaveLength(2);
     expect(allRows[0]).toMatchObject({ first_seen: t0.toISOString(), ended_at: at(6).toISOString(), count: 2 });
     expect(allRows[1]).toMatchObject({ first_seen: at(8).toISOString(), ended_at: null, count: 1 });
-    expect(dispatchSkipHistoryFor(store, taskRef)).toEqual([
-      expect.objectContaining({ firstSeen: t0.toISOString(), endedAt: at(6).toISOString(), count: 2 }),
-      expect.objectContaining({ firstSeen: at(8).toISOString(), endedAt: null, count: 1 }),
-    ]);
 
     // Scanning when no episode has exceeded the stall threshold (at(12) is only 4 min past at(8)) opens zero write transactions.
     const transactSpy = vi.spyOn(store, "transact");

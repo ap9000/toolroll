@@ -93,7 +93,10 @@ export const findingWords = (finding: BuildFinding): string => `${finding.severi
 function buildReviewHeadline(view: BuildReviewView | null): string | null {
   if (view === null) return null;
   if (view.state === "pending") return `Waiting for review — ${view.reviewer?.trim() || "the automatic review"} reviews it next.`;
-  if (view.state === "not-reviewed") return `Not reviewed${view.reason === null ? "." : `: ${view.reason}`}`;
+  if (view.state === "not-reviewed") {
+    if (view.reason !== null && /^Final review blocked:/i.test(view.reason)) return view.reason;
+    return `Not reviewed${view.reason === null ? "." : `: ${view.reason}`}`;
+  }
   if (view.sentBackAs !== null) return `Sent back as ${view.sentBackAs}: ${view.high.length} high finding${view.high.length === 1 ? "" : "s"}.`;
   const suggested = `${view.followUps.length} suggested follow-up${view.followUps.length === 1 ? "" : "s"}`;
   const filed = view.followUpTask !== null ? `; ${suggested} filed as ${view.followUpTask}` : view.followUpFolded === true ? `; ${suggested} stay on this result` : "";
