@@ -45,7 +45,7 @@ import { agentRowOf, agentsListOf, agentFactsFor, sealedDiffOf } from "../agents
 import { computersOf, phasesOf, systemOf } from "./agents-computers.js";
 import { agentsLiveOf } from "../agents-live.js";
 import { leadFiledLinks } from "./agents-live-filed.js";
-import type { BrowserAgentDetail, BrowserAgentsView, BrowserBlockedProject, BrowserHomeRow, BrowserProjectCloneReview, BrowserProjectRow, BrowserProjectsView, BrowserWorkView } from "../browser-workspace.js";
+import type { BrowserAgentDetail, BrowserAgentsView, BrowserBlockedProject, BrowserCheckingProject, BrowserHomeRow, BrowserProjectCloneReview, BrowserProjectRow, BrowserProjectsView, BrowserWorkView } from "../browser-workspace.js";
 import { getDeferredProjectBlock, isDeferredRetryPending, listDeferredProjectBlocks, requestDeferredProjectRetry } from "../deferred-project-access.js";
 import { prometheusMetrics } from "../metrics.js";
 import { readMonitoring } from "../monitoring-settings.js";
@@ -113,7 +113,7 @@ const PICKER_PLACES = ["Developer", "Documents", "code", "Projects"] as const;
 export type WorkListDeps = { listFor: (ctx: HandlerContext) => Promise<WorkList | null>; showOrder: (ctx: HandlerContext) => Promise<void> };
 
 export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) {
-  const { identities, clock, lastChecks, store, visible, consoleProjects, blockedProjectVisible, restricted, ceiling, options, projectFamilyPeek, sendScreen, chromeFor, unscopedMode, admissionList, taskRepoOf, runVisible, evidenceRoot, workAccess, identify, liveCeiling, sessions, deletedRepos, authenticateApprover, authenticateCredential, consumeApprovalNonce, projectOf, lookupSession, firstRunStepsNow, outsideAdmissions } = runtime;
+  const { identities, clock, lastChecks, store, visible, consoleProjects, deferredProjectVisible, blockedProjectVisible, restricted, ceiling, options, projectFamilyPeek, sendScreen, chromeFor, unscopedMode, admissionList, taskRepoOf, runVisible, evidenceRoot, workAccess, identify, liveCeiling, sessions, deletedRepos, authenticateApprover, authenticateCredential, consumeApprovalNonce, projectOf, lookupSession, firstRunStepsNow, outsideAdmissions } = runtime;
 
   // The filesystem browser (operator request): pick a project folder by
   // looking, not typing. CONFINED to exactly what opening allows —
@@ -1040,11 +1040,25 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
           canAct: who.authority === "full" && store.isInstanceOperator(who.name),
         }))
       : [];
+    const blockedPaths = new Set(blocked.map(one => one.path));
+    const admittedPaths = new Set([...recent.map(one => one.path), ...candidates]);
+    const unavailablePaths = new Set(options.unavailableDeferredRepos?.() ?? []);
+    const checking: BrowserCheckingProject[] = !restricted()
+      ? (options.deferredRepos?.() ?? [])
+          .filter(path => !blockedPaths.has(path) && !admittedPaths.has(path) && deferredProjectVisible(path))
+          .map(path => ({
+            path,
+            name: projectName(path),
+            shortPath: shortPathOf(path),
+            ...(unavailablePaths.has(path) ? { unavailable: true } : {}),
+          }))
+      : [];
     const { view, title, sensitive } = projectsViewData({
       recent, candidates, open, problem, problemAt, onboard: onboardState, peeks, returnTo,
       browsable: !restricted() && (ceiling.roots.length > 0 || unscopedMode),
       local: localFacts,
       blocked,
+      checking,
     });
     return sendScreen(response, status, viewScreen(title, view, { chrome: chromeFor(open, "projects"), ...(sensitive ? { sensitive: true } : {}) }));
   }
@@ -1800,6 +1814,7 @@ function projectsViewData(data: {
   returnTo: string;
   local: Omit<AddLocalFacts, "pathProblem">;
   blocked?: BrowserBlockedProject[];
+  checking?: BrowserCheckingProject[];
 }): { title: string; sensitive: boolean; view: BrowserProjectsView } {
   const choosing = data.returnTo.startsWith("/tasks/new");
   const names = new Map<string, number>();
@@ -1857,6 +1872,7 @@ function projectsViewData(data: {
       recent,
       available,
       ...(data.blocked !== undefined && data.blocked.length > 0 ? { blocked: data.blocked } : {}),
+      ...(data.checking !== undefined && data.checking.length > 0 ? { checking: data.checking } : {}),
       add: {
         github: data.onboard === null ? null : !data.onboard.enabled
           ? { enabled: false, why: pageSentence(data.onboard.why) }

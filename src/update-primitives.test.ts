@@ -40,6 +40,27 @@ describe("worker adoption record (c4-adopt)", () => {
     expect(marker.carried.adopted).toBe(1);
   });
 
+  test("a new registration starts the adoption record afresh even within the same boot, and malformed registeredAt is rejected", () => {
+    const dir = scratch();
+    recordWorkerAdoptionDone(
+      dir,
+      { version: "0.9.164", runner: "laptop", repo: "/code/a", carried: { adopted: 2, closedOut: 0, retired: 0 }, boot: "b1", registeredAt: "2026-12-10T10:00:01.000Z" },
+      new Date("2026-12-10T10:00:02.000Z"),
+    );
+    recordWorkerAdoptionDone(
+      dir,
+      { version: "0.9.164", runner: "laptop", repo: "/code/b", carried: { adopted: 1, closedOut: 0, retired: 0 }, boot: "b1", registeredAt: "2026-12-10T10:00:05.000Z" },
+      new Date("2026-12-10T10:00:06.000Z"),
+    );
+    const marker = readWorkerAdoptionMarker(dir)!;
+    expect(marker.registeredAt).toBe("2026-12-10T10:00:05.000Z");
+    expect(Object.keys(marker.repos)).toEqual(["/code/b"]);
+    expect(marker.carried.adopted).toBe(1);
+
+    durableJson(join(dir, "worker-adoption.json"), { ...marker, registeredAt: "" });
+    expect(readWorkerAdoptionMarker(dir)).toBeNull();
+  });
+
   test("a failed durableJson write returns false and AdoptionMarkerRetry retries with bounded backoff until health passes", () => {
     const dir = scratch();
     const stopped = Date.parse("2026-12-06T10:00:00.000Z");

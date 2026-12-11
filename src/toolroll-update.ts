@@ -37,7 +37,7 @@ import { activeUpdateWork } from "./update-gate.js";
 import { distSupportsAdopt, distSupportsCustodyReceipts, distSupportsEngineSupervision, inspectRunHost, liveRunHostRuntimes, pruneClosedRunHostRecords, removeVerifiedRunHostRecord, scanRunHosts, superviseRunHost, writeRunHostStopBound, type InspectedRunHost, type RunHostRecord } from "./run-host.js";
 import { hostIdentityKey as custodyIdentityKey, hostedLeaseHeld, runOccupancyProblem } from "./host-custody.js";
 import { runHostCustodyCallbacks } from "./process-custody.js";
-import { handBackRunForSwitch, readRunnerDeferredRepos, readSchemaVersion, Store, updateSafeSchema } from "./store.js";
+import { handBackRunForSwitch, readSchemaVersion, Store, updateSafeSchema } from "./store.js";
 import { processMayBeAlive } from "./process-liveness.js";
 import { removeTerminalUpdateGate } from "./terminal-catalog.js";
 import { assertCodingUpdateStopped, backupCodingCatalog, codingCatalogExists, releaseStaleCodingOwner, removeCodingUpdateGate } from "./agent-thread/coding-compat.js";
@@ -2495,8 +2495,32 @@ async function stopLiveRunHostsForSwitch(
   }
 }
 
+/** Strictly parse `runner-deferred-repos:<name>` for update health: absent or valid older-incarnation records return
+ * `[]`, while malformed JSON or invalid shapes fail closed instead of hiding open deferred runs. */
+function readRunnerDeferredReposStrict(
+  db: DatabaseSync,
+  name: string,
+  registeredAt: string,
+): { ok: true; repos: string[] } | { ok: false } {
+  const row = db.prepare("SELECT value FROM installation_fact WHERE key = ?").get(`runner-deferred-repos:${name}`) as { value?: unknown } | undefined;
+  if (row === undefined) return { ok: true, repos: [] };
+  if (typeof row.value !== "string") return { ok: false };
+  try {
+    const parsed: unknown = JSON.parse(row.value);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return { ok: false };
+    const obj = parsed as Record<string, unknown>;
+    if (typeof obj["registeredAt"] !== "string" || obj["registeredAt"] === "") return { ok: false };
+    if (!Array.isArray(obj["repos"]) || obj["repos"].some(one => typeof one !== "string" || one === "")) return { ok: false };
+    if (obj["registeredAt"] !== registeredAt) return { ok: true, repos: [] };
+    return { ok: true, repos: [...(obj["repos"] as string[])] };
+  } catch {
+    return { ok: false };
+  }
+}
+
 /** Verify the new worker wrote a recent heartbeat and completed startup adoption (when the target supports adoption and
- * a worker runner is registered). Console-only installs with no runner return ok immediately. */
+ * a worker runner is registered), with marker, heartbeat, registration, boot, custody receipts, claims, and managed
+ * repos all bound to the same worker incarnation. Console-only installs with no runner return ok immediately. */
 function workerAdoptionCheck(j: RuntimeUpdateJournal, currentIncarnation = false): { ok: true; adoptionSinceMs?: number } | { ok: false; why: string } {
   const adopts = distSupportsAdopt(j.to.dist);
   const checksReceipts = distSupportsCustodyReceipts(j.to.dist);
@@ -2514,23 +2538,37 @@ function workerAdoptionCheck(j: RuntimeUpdateJournal, currentIncarnation = false
       db.exec("PRAGMA busy_timeout=1000");
       const rows = db.prepare("SELECT name, heartbeat_at, repos, registered_at FROM runner WHERE retired_at IS NULL").all() as { name: string; heartbeat_at: string; repos: string; registered_at: string }[];
       hasRunner = rows.length > 0;
-      const own = rows.find(r => r.name === marker?.runner);
-      if (currentIncarnation && hasRunner) {
+      const own = marker === null ? undefined : rows.find(r => r.name === marker.runner);
+      let ownRegisteredMs = Number.NaN;
+      if (hasRunner && (currentIncarnation || adopts)) {
         if (Number.isFinite(sinceMs) && !rows.some(r => Date.parse(String(r.heartbeat_at)) > sinceMs)) {
-          return { ok: false, why: "worker heartbeat is stale" };
+          return { ok: false, why: currentIncarnation ? "worker heartbeat is stale" : "worker has not recorded a fresh heartbeat yet" };
         }
-        if (marker === null || marker.version !== j.to.version) {
+        if (marker === null || marker.version !== j.to.version || marker.boot === "") {
           return { ok: false, why: `worker has not written startup adoption marker for ${j.to.version} yet` };
         }
-        if (own === undefined || !Number.isFinite(Date.parse(own.registered_at))) {
+        ownRegisteredMs = own === undefined ? Number.NaN : Date.parse(String(own.registered_at));
+        if (own === undefined || !Number.isFinite(ownRegisteredMs)) {
           return { ok: false, why: "worker adoption marker does not match the current registration" };
         }
-        if (Number.isFinite(sinceMs) && !(Date.parse(own.heartbeat_at) > sinceMs)) {
-          return { ok: false, why: "worker heartbeat is stale" };
+        if (marker.registeredAt !== undefined && marker.registeredAt !== own.registered_at) {
+          return { ok: false, why: "worker adoption marker does not match the current registration" };
         }
-        // Adoption happens at startup, before this health check. It must belong to this registration,
-        // while the heartbeat must prove that same worker is still responding now.
-        adoptionSinceMs = Date.parse(own.registered_at) - 1;
+        const ownHeartbeatMs = Date.parse(String(own.heartbeat_at));
+        if (!Number.isFinite(ownHeartbeatMs)
+            || (Number.isFinite(sinceMs) && !(ownHeartbeatMs > sinceMs))
+            || ownHeartbeatMs < ownRegisteredMs) {
+          return { ok: false, why: currentIncarnation ? "worker heartbeat is stale" : "worker has not recorded a fresh heartbeat yet" };
+        }
+        // Bind marker, custody receipts, and repo adoption entries to this exact registration incarnation:
+        // a stale marker from an earlier incarnation can never combine with a newer registration's heartbeat.
+        adoptionSinceMs = currentIncarnation
+          ? ownRegisteredMs - 1
+          : (Number.isFinite(sinceMs) ? Math.max(sinceMs, ownRegisteredMs - 1) : ownRegisteredMs - 1);
+        const markerAtMs = Date.parse(marker.at);
+        if (!Number.isFinite(markerAtMs) || (Number.isFinite(adoptionSinceMs) && !(markerAtMs > adoptionSinceMs))) {
+          return { ok: false, why: `worker has not written a fresh startup adoption marker for ${j.to.version} yet` };
+        }
       }
       if (j.custody?.length) verifyCustodyDatabase(j, j.databaseFile);
       const verifyLiveClaimOwner = (runId: number, lease: string, runnerName: string): string | null => {
@@ -2544,7 +2582,10 @@ function workerAdoptionCheck(j: RuntimeUpdateJournal, currentIncarnation = false
             .get(claim.task_ref, claim.lease_generation);
           if (newer !== undefined) return `claim for carried run #${runId} was superseded`;
           if (claim.runner !== runnerName) return `worker ${runnerName} does not own claim for carried run #${runId}`;
-          if (Number.isFinite(sinceMs) && !(Date.parse(String(claim.heartbeat_at)) > sinceMs)) {
+          const claimHeartbeatMs = Date.parse(String(claim.heartbeat_at));
+          if (!Number.isFinite(claimHeartbeatMs)
+              || (Number.isFinite(sinceMs) && !(claimHeartbeatMs > sinceMs))
+              || (Number.isFinite(ownRegisteredMs) && !(claimHeartbeatMs >= ownRegisteredMs))) {
             return `worker has not rebound claim heartbeat for carried run #${runId} yet`;
           }
           return null;
@@ -2567,11 +2608,14 @@ function workerAdoptionCheck(j: RuntimeUpdateJournal, currentIncarnation = false
         }
         if (!adopts) return { ok: false, why: `run #${o.runId} has not settled for a non-adopting runtime` };
         if (!run) return { ok: false, why: `carried run #${o.runId} is missing from the restored database` };
+        if (!marker || marker.version !== j.to.version || marker.boot === "" || own === undefined) {
+          return { ok: false, why: `worker has not written a fresh startup adoption marker for ${j.to.version} yet` };
+        }
         if (!checksReceipts) {
           if (o.legacy !== true) {
             return { ok: false, why: `engine-supervised run #${o.runId} cannot transfer to a runtime without engine supervision` };
           }
-          if (!marker || marker.version !== j.to.version || (Number.isFinite(adoptionSinceMs) && !(Date.parse(marker.at) > adoptionSinceMs))) {
+          if (Number.isFinite(adoptionSinceMs) && !(Date.parse(marker.at) > adoptionSinceMs)) {
             return { ok: false, why: `worker has not written a fresh startup adoption marker for ${j.to.version} yet` };
           }
           if (run.runner !== marker.runner) {
@@ -2588,58 +2632,61 @@ function workerAdoptionCheck(j: RuntimeUpdateJournal, currentIncarnation = false
           continue;
         }
         const receipt = db.prepare("SELECT value,updated_at FROM housekeeping_cursor WHERE key=?").get(`host-accepted:${j.id}:${o.launch}`);
-        if (!marker || !receipt || !(Date.parse(String(receipt.updated_at)) > adoptionSinceMs)) {
+        if (!receipt || !(Date.parse(String(receipt.updated_at)) > adoptionSinceMs)) {
           return { ok: false, why: `worker has not accepted carried run #${o.runId} yet` };
         }
-        const accepted = JSON.parse(String(receipt.value));
-        if (accepted.version !== j.to.version || accepted.lease !== o.lease || accepted.boot !== marker.boot
-            || accepted.runner !== marker.runner) {
+        let accepted: Record<string, unknown> | null = null;
+        try {
+          const parsed: unknown = JSON.parse(String(receipt.value));
+          if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) accepted = parsed as Record<string, unknown>;
+        } catch {
+          accepted = null;
+        }
+        if (accepted === null || accepted["version"] !== j.to.version || accepted["lease"] !== o.lease || accepted["boot"] !== marker.boot
+            || accepted["runner"] !== marker.runner) {
           return { ok: false, why: `worker acceptance receipt for run #${o.runId} does not match the restored runtime` };
         }
-        if (accepted.claimed !== true) {
+        if (accepted["claimed"] !== true) {
           return { ok: false, why: `worker has not acquired the claim for carried run #${o.runId} yet` };
         }
-        if (o.legacy === true && accepted.supervised !== true) {
+        if (o.legacy === true && accepted["supervised"] !== true) {
           return { ok: false, why: `worker has not started active supervision for carried legacy run #${o.runId} yet` };
         }
         const claimProblem = verifyLiveClaimOwner(o.runId, o.lease, marker.runner);
         if (claimProblem !== null) return { ok: false, why: claimProblem };
       }
       if (!currentIncarnation && !adopts) return { ok: true };
-      if (hasRunner && Number.isFinite(sinceMs)) {
-        const recent = rows.some(r => Date.parse(String(r.heartbeat_at)) > sinceMs);
-        if (!recent) return { ok: false, why: currentIncarnation ? "worker heartbeat is stale" : "worker has not recorded a fresh heartbeat yet" };
-      }
-      if (hasRunner && (marker === null || marker.version !== j.to.version)) {
-        return { ok: false, why: `worker has not written startup adoption marker for ${j.to.version} yet` };
-      }
       // Every repo the adopting worker manages (verified or deferred for adoption) that has open runs to carry over
       // must have finished its adoption, not just the first one done. A repo with nothing open has nothing to adopt,
       // and need not have started yet.
       let bound: string[] = [];
+      let deferred: string[] = [];
       if (hasRunner) {
         if (!own) return { ok: false, why: "adopting worker runner is not registered" };
-        if (Number.isFinite(sinceMs) && !(Date.parse(String(own.heartbeat_at)) > sinceMs)) {
-          return { ok: false, why: currentIncarnation ? "worker heartbeat is stale" : "worker has not recorded a fresh heartbeat yet" };
-        }
         try {
           const list: unknown = JSON.parse(String(own.repos ?? "[]"));
-          if (!Array.isArray(list) || list.some(one => typeof one !== "string")) {
+          if (!Array.isArray(list) || list.some(one => typeof one !== "string" || one === "")) {
             return { ok: false, why: "worker repository list could not be read" };
           }
           bound = list;
         } catch {
           return { ok: false, why: "worker repository list could not be read" };
         }
+        const deferredResult = readRunnerDeferredReposStrict(db, own.name, own.registered_at);
+        if (!deferredResult.ok) {
+          return { ok: false, why: "worker deferred repository list could not be read" };
+        }
+        deferred = deferredResult.repos;
       }
-      const deferred = own === undefined ? [] : readRunnerDeferredRepos(db, own.name, own.registered_at);
       const managed = [...new Set([...bound, ...deferred])];
       const open = new Set(db.prepare("SELECT DISTINCT tr.repo repo FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.outcome IS NULL AND tr.repo IS NOT NULL").all().map(row => String(row["repo"])));
       repos = managed.filter(repo => open.has(repo));
     } finally { db.close(); }
   } catch { return { ok: false, why: "database could not be read while checking worker heartbeat" }; }
   if (!hasRunner) return { ok: true };
-  if (marker === null || marker.version !== j.to.version) return { ok: false, why: `worker has not written startup adoption marker for ${j.to.version} yet` };
+  if (marker === null || marker.version !== j.to.version || marker.boot === "") {
+    return { ok: false, why: `worker has not written startup adoption marker for ${j.to.version} yet` };
+  }
   return adoptionCoversRepos(marker, repos, adoptionSinceMs)
     ? { ok: true, adoptionSinceMs }
     : { ok: false, why: `worker startup adoption has not finished for all repositories with open runs` };

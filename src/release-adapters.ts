@@ -118,7 +118,7 @@ const textOr = (value: unknown): string | null => (typeof value === "string" && 
 
 /** `task show --json`, read as the release needs it. */
 export function gateStateOf(answer: Json, accounts: readonly unknown[] = []): GateState {
-  if (answer["ok"] !== true) return { exists: false, candidate: null, scopeDigest: null, approval: null, result: null, failed: null, completion: null };
+  if (answer["ok"] !== true) return { exists: false, candidate: null, scopeDigest: null, approval: null, result: null, failed: null, completion: null, dispatch: null };
   const scope = object(answer["scope"]);
   const assignment = object(answer["assignment"]);
   const result = object(assignment["result"]);
@@ -137,6 +137,16 @@ export function gateStateOf(answer: Json, accounts: readonly unknown[] = []): Ga
   // Queued again or still building past the result shown (a regate): that result is the one before the rerun.
   const state = object(answer["task"])["state"];
   const pending = resultRun !== null && (state === "queued" || state === "running" || (newest !== undefined && newest["finishedAt"] == null && Number(newest["id"]) > resultRun));
+  const rawDispatch = object(answer["dispatch"]);
+  const dispatchCode = textOr(rawDispatch["code"]);
+  const dispatchNextAt = textOr(rawDispatch["nextAt"]);
+  const dispatch = dispatchCode === null ? null : {
+    code: dispatchCode,
+    summary: textOr(rawDispatch["summary"]) ?? "",
+    detail: textOr(rawDispatch["detail"]) ?? "",
+    since: textOr(rawDispatch["since"]),
+    ...(dispatchNextAt === null ? {} : { nextAt: dispatchNextAt }),
+  };
   return {
     exists: true,
     candidate: textOr(scope["candidate"]),
@@ -155,6 +165,7 @@ export function gateStateOf(answer: Json, accounts: readonly unknown[] = []): Ga
     },
     failed,
     pending,
+    dispatch,
     completion: textOr(completion["digest"]) === null ? null : { actor: String(completion["actor"]), at: String(completion["at"]), digest: String(completion["digest"]) },
   };
 }

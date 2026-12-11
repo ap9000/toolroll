@@ -45,6 +45,10 @@ describe("the messages between up and its two roles", () => {
     expect(roleMessage({ type: "alive", stopping: false, repos: [], liveBuilds: -1 }, "worker")).toBeNull();
     expect(roleMessage({ type: "alive", stopping: false, repos: [{ ...health, leaseLive: "yes" }], liveBuilds: 0 }, "worker")).toBeNull();
     expect(parentMessage({ type: "repos", repos: ["/r"] })).toEqual({ type: "repos", repos: ["/r"] });
+    expect(roleMessage({ type: "deferred", repos: ["/a", "/b"], unavailable: ["/b"] }, "worker")).toEqual({ type: "deferred", repos: ["/a", "/b"], unavailable: ["/b"] });
+    expect(roleMessage({ type: "deferred", repos: ["/a"], unavailable: [""] }, "worker")).toBeNull();
+    expect(parentMessage({ type: "deferred", repos: ["/a", "/b"], unavailable: ["/b"] })).toEqual({ type: "deferred", repos: ["/a", "/b"], unavailable: ["/b"] });
+    expect(parentMessage({ type: "deferred", repos: ["/a"], unavailable: [7] })).toBeNull();
     expect(parentMessage({ type: "run-builds" })).toBeNull();
     expect(parentMessage({ type: "sign-in-link", id: -1, kind: "full", account: "a" })).toBeNull();
     // A link request is a full one naming its account, or a local one naming none: anything else asks for nothing.

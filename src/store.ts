@@ -7773,7 +7773,7 @@ export class Store {
    *   legacy — only a row proven to predate routing or a task with no
    *     scope; never a routed row.
    */
-  private routeAdmissionProblem(run: { taskRef: number; role: Run["role"] | "scout"; provider: string; model: string | null; parentRun?: number; }, stamp: unknown, _now: Date,): string | null {
+  private routeAdmissionProblem(run: { taskRef: number; role: Run["role"] | "scout"; provider: string; model: string | null; parentRun?: number; runner?: string; }, stamp: unknown, now: Date,): string | null {
     const shape = routeStampProblem(stamp);
     if (shape !== null) return shape;
     const leg = stamp as RouteStamp;
@@ -7815,7 +7815,7 @@ export class Store {
       // it spends as, never a live recommendation re-derived here.
       return "a task with no scope plans as the word legacy — nothing spends as a routed plan leg on it";
     }
-    if (leg.chosen === "fallback") return fallbackStampProblem(this, run.taskRef, taskId, leg, run.parentRun ?? null);
+    if (leg.chosen === "fallback") return fallbackStampProblem(this, run.taskRef, taskId, leg, run.parentRun ?? null, now, run.runner);
     // legacy
     if (leg.routeDigest !== "legacy" && !leg.routeDigest.startsWith("profile:")) return `a legacy stamp names a profile digest or the word legacy, not ${leg.routeDigest}`;
     if (routed) {
@@ -8882,7 +8882,7 @@ export class Store {
     const stampModel = (run.route as { model?: unknown }).model;
     provider = provider ?? stampProvider;
     model = model ?? (typeof stampModel === "string" ? stampModel : null);
-    const problem = this.routeAdmissionProblem({ taskRef: run.taskRef, role, provider: provider ?? "claude", model }, run.route, run.now);
+    const problem = this.routeAdmissionProblem({ taskRef: run.taskRef, role, provider: provider ?? "claude", model, runner: run.runner }, run.route, run.now);
     if (problem !== null) refuse(problem);
     // RESULTS ROUTING (route v3): a task approved under an earned rule that then switched itself off on its sealed
     // trigger is held — its first build never starts on that model (no strike: nothing ran). A rule a person turned
@@ -9039,7 +9039,7 @@ export class Store {
     const stamped = this.runRoute(runId);
     if (stamped === null) return { ok: false, problem: `run #${runId} carries no route provenance — nothing spends unstamped` };
     const { stampedAt: _stampedAt, ...leg } = stamped;
-    const problem = this.routeAdmissionProblem({ taskRef: run.taskRef, role: run.role, provider: run.provider, model: run.model }, leg, now);
+    const problem = this.routeAdmissionProblem({ taskRef: run.taskRef, role: run.role, provider: run.provider, model: run.model, runner: run.runner }, leg, now);
     return problem === null ? { ok: true } : { ok: false, problem };
   }
 

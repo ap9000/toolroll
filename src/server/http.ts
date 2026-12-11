@@ -201,6 +201,8 @@ export type ServeOptions = {
   /** Saved project lines this `up` start deferred because their folder could not be read yet (monotonically narrowed
    * as they connect or are removed). Never widens `liveCeiling()`; scopes blocked-project listing and retry/remove. */
   deferredRepos?: () => readonly string[];
+  /** Subset of `deferredRepos` whose probe already completed and found the folder unreachable. */
+  unavailableDeferredRepos?: () => readonly string[];
   connectionProbe?: typeof execRun;
   /** The console's background checks (docs/plans/get-side-effects.md): sign-in checks, integration checks, model
    * lists and the tidy-ups pages used to do. On for `up` and `serve`; a test turns them on, and `backgroundChecksMs` sets

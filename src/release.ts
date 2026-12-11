@@ -168,6 +168,8 @@ type WaitingStep = WaitLimit;
  * may stretch to two hours (check-load.ts). */
 export const RELEASE_LIMITS: Readonly<Record<WaitingStep, number>> = { gate: 60, approval: 24 * 60, check: 360, quiet: 60, deploy: 30, ci: 60, publish: 45, homebrew: 45 };
 const POLL_MS = 15_000;
+/** How often a waiting step prints elapsed progress while still waiting. */
+export const PROGRESS_MS = 10 * 60_000;
 /** How many times the link step tries to move the CLI names, and the pause before the next try (times the try). */
 const RELINK_TRIES = 3;
 const RELINK_PAUSE_MS = 15_000;
@@ -217,6 +219,8 @@ export type GateState = {
   /** A newer attempt is queued or running (`task regate` after a failed check): the result shown is the one before it.
    * Absent from a plane too old to say. */
   pending?: boolean;
+  /** The plane's dispatch diagnosis (`task show --json` `dispatch`): why the task isn't running yet, or null/absent on older planes. */
+  dispatch?: { code: string; summary: string; detail: string; since: string | null; nextAt?: string | null } | null;
   completion: { actor: string; at: string; digest: string } | null;
 };
 /** `versions`: the Toolroll version each runtime folder holds, where its package.json says (absent from older adapters). */
@@ -665,8 +669,10 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
   let stoppedCheck: string | null = null;
 
   const save = () => { journal!.updatedAt = adapters.now().toISOString(); writeJournal(file, journal!); };
+  let markSeq = 0;
   /** Tell the progress record about a step (v146). Never throws and never waits: the release goes on whatever it says. */
   const mark = (at: ReleaseStep, state: "running" | "done" | "failed" | "waiting", detail: string | null = null) => {
+    markSeq++;
     const j = journal;
     if (j === null || adapters.progress === undefined || at === "done") return;
     try { adapters.progress({ taskId: j.task.id, tag: j.tag, version: j.packageVersion, pr: j.pr, step: at, state, at: adapters.now(), detail }); } catch { /* best effort */ }
@@ -689,9 +695,11 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
    * for it, it is never told to anyone as a config problem. `atLimit`: what to stop with instead of a plain timeout when
    * the limit runs out (a check that failed and nobody fixed, say). */
   const waitFor = async <T>(at: WaitingStep, what: string, probe: () => Promise<T | null>, atLimit?: () => Stop | null): Promise<T> => {
-    const deadline = adapters.now().getTime() + limits[at] * 60_000;
-    let said = false, unreachable: string | null = null, busy = false;
+    const started = adapters.now().getTime();
+    const deadline = started + limits[at] * 60_000;
+    let said = false, nextProgress = started + PROGRESS_MS, unreachable: string | null = null, busy = false;
     for (;;) {
+      const markedBefore = markSeq;
       let answer: T | null;
       try {
         answer = await probe();
@@ -710,12 +718,21 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
         }
       }
       if (answer !== null) { if (said && journal !== null) mark(journal.step, "running"); return answer; }
-      if (adapters.now().getTime() >= deadline) {
+      const now = adapters.now().getTime();
+      if (now >= deadline) {
         const instead = atLimit?.() ?? null;
         if (instead !== null) throw instead;
         throw new Stop("timeout", `Still waiting for ${what} after ${limits[at]} minutes${unreachable === null ? busy ? " (Toolroll's own git on this checkout was still busy)" : "" : ` (GitHub last didn't answer: ${unreachable})`}.`, false, at);
       }
-      if (!said) { say(`  waiting for ${what} (up to ${limits[at]} min)`); said = true; if (journal !== null) mark(journal.step, "waiting", `waiting for ${what}`); }
+      if (!said) {
+        say(`  waiting for ${what} (up to ${limits[at]} min)`);
+        said = true;
+        if (journal !== null && markSeq === markedBefore) mark(journal.step, "waiting", `waiting for ${what}`);
+      } else if (now >= nextProgress) {
+        const elapsed = Math.floor((now - started) / 60_000);
+        say(`  still waiting for ${what} (${elapsed} of ${limits[at]} min)`);
+        while (nextProgress <= now) nextProgress += PROGRESS_MS;
+      }
       await adapters.sleep(pollMs);
     }
   };
@@ -1466,11 +1483,36 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
           break;
         }
         case "check": {
+          let lastDispatch: string | null = null;
           const checkProbe = async () => {
             // Before acting on an old candidate's failure: a moved head restarts the release first.
             await watch("dispatch");
             const gate = await adapters.toolroll.gate(j.task.id);
             await approved(gate);
+            const dispatch = gate.dispatch ?? null;
+            const resultRunning = gate.result !== null && (gate.result.check === "running" || gate.result.check === "pending");
+            const waitingForRun = (gate.pending === true && gate.result?.check !== "passed") || (gate.failed === null && gate.result === null);
+            // A move to running is said once and lifts a waiting mark, whichever signal shows it first: the dispatch
+            // code or a running result from task show (a plane that says no dispatch at all stays quiet, as before).
+            // A running result is never stopped by dispatch.
+            if ((resultRunning && (dispatch !== null || lastDispatch !== null)) || (waitingForRun && dispatch?.code === "running")) {
+              if (lastDispatch !== "running") {
+                say(`  ${dispatch?.code === "running" ? dispatchReason(dispatch) : `run ${gate.result?.run ?? "?"} is checking ${j.candidate.sha.slice(0, 7)}`}`);
+                if (lastDispatch !== null) mark("check", "running");
+                lastDispatch = "running";
+              }
+            } else if (waitingForRun && dispatch !== null) {
+              const reason = dispatchReason(dispatch);
+              if (dispatchBlocks(dispatch)) {
+                if (lastDispatch !== dispatch.code) { say(`  ${reason}`); lastDispatch = dispatch.code; }
+                mark("check", "waiting", reason);
+                throw new Stop("dispatch-blocked", dispatchBlockedWords({ sha: j.candidate.sha, taskId: j.task.id, dispatch, reason, resume }));
+              } else if (lastDispatch !== dispatch.code) {
+                say(`  ${reason}`);
+                lastDispatch = dispatch.code;
+                mark("check", "waiting", reason);
+              }
+            }
             // A rerun of the same approved commit is on its way: the failure before it is not this release's answer.
             if (gate.pending === true && gate.result?.check !== "passed") return null;
             // A failed Full check: the plane says why (its own records only) and reruns it under the same approval only
@@ -1854,7 +1896,7 @@ export async function runRelease(options: ReleaseOptions, adapters: ReleaseAdapt
     if (journal !== null) {
       journal.stopped = { step: journal.step, reason: stop.reason, message: stop.message, at: adapters.now().toISOString(), ...(stop.waited === null ? {} : { waited: stop.waited }) };
       try { save(); } catch { /* the stop is still reported */ }
-      mark(journal.step, "failed", stop.message);
+      if (stop.reason !== "dispatch-blocked") mark(journal.step, "failed", stop.message);
       // A person's release that stops tells them (trusted-release-reports.md A5); the automatic road keeps its own notices.
       const ready = adapters.release?.ready;
       if (ready !== undefined && journal.auto?.state !== "checking" && journal.auto?.state !== "approved") {
@@ -2234,4 +2276,47 @@ export function mixedRuntimeWords(installed: Installed): string {
   const newer = service !== null && cli !== null && isNewer(cli, service) ? ` \`toolroll\` is ${cli}, newer than the ${service} your service runs.` : "";
   const fix = installed.services.length === 0 ? " Update them to one verified build first." : " Run `toolroll update --yes` to bring them to one verified build, then release again.";
   return `The console, worker and CLI names don't run one build (${list}).${newer}${fix}`;
+}
+
+/** Dispatch codes that clear by themselves without a person acting; anything else (a recorded skip or a person-fixable
+ * block) stops the release early. provider-quota is the plane's `retrying` condition (dispatch.ts) and counts as queued,
+ * not a person's to fix, whether or not it names a reset time: the release keeps polling until its limit. */
+const SELF_CLEARING_DISPATCH: ReadonlySet<string> = new Set([
+  "running",
+  "ready",
+  "retry-scheduled",
+  "plan-retry",
+  "planning-ready",
+  "scouting-ready",
+  "worker-at-capacity",
+  "release-check-quiet",
+  "watch-stalled",
+  "no-worker-online",
+  "updating",
+  "provider-quota",
+]);
+
+/** Whether a check task's dispatch diagnosis is a recorded skip or a person-fixable block rather than a transient wait
+ * that clears on its own: fails safe by stopping on every code outside SELF_CLEARING_DISPATCH. */
+function dispatchBlocks(dispatch: NonNullable<GateState["dispatch"]>): boolean {
+  return !SELF_CLEARING_DISPATCH.has(dispatch.code);
+}
+
+/** One plain line for a dispatch diagnosis: summary and detail without repeating a summary the detail already leads with. */
+function dispatchReason(dispatch: NonNullable<GateState["dispatch"]>): string {
+  const summary = dispatch.summary.trim(), detail = dispatch.detail.trim();
+  if (summary === "") return detail || dispatch.code;
+  if (detail === "") return summary;
+  return detail.toLowerCase().startsWith(summary.toLowerCase()) ? detail : `${summary}: ${detail}`;
+}
+
+/** Stop words for a dispatch block (recorded skip or person-fixable): summary, detail, fix command (first backticked
+ * `toolroll ...` in detail, else `toolroll task show <id>`) and resume command. */
+function dispatchBlockedWords(input: { sha: string; taskId: string; dispatch: NonNullable<GateState["dispatch"]>; reason: string; resume: string }): string {
+  const short = input.sha.slice(0, 7);
+  const fixCommand = /`(toolroll\s+[^`]+)`/.exec(input.dispatch.detail)?.[1] ?? null;
+  const why = input.reason.replace(/\.$/, "");
+  return fixCommand !== null
+    ? `The release check of ${short} (task ${input.taskId}) cannot start: ${why}. Once fixed, rerun \`${input.resume}\`.`
+    : `The release check of ${short} (task ${input.taskId}) cannot start: ${why}. Check it with \`toolroll task show ${input.taskId}\`, then rerun \`${input.resume}\`.`;
 }

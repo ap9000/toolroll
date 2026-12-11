@@ -15,7 +15,7 @@ import { isAlive, type Runner } from "./runner.js";
 import { updateAdmissionPaused, UPDATE_PAUSED } from "./update-gate.js";
 import { approvalOf, type ExecutionProfile } from "./scope.js";
 import { plannerSourceProblemOf } from "./planner-source.js";
-import { authPauseOf, authWaitOf, messageCommand, providerName, signInReason, type AuthPause } from "./provider-auth.js";
+import { authPauseOf, authWaitOf, messageCommand, signInReason, type AuthPause } from "./provider-auth.js";
 import { signInCommandFor } from "./first-run.js";
 import { LOGIN_PROBE, PATH_PROBE } from "./phase-routing.js";
 import { REVIEW_TOKENS, resultStatusOf, reviewFactsOf } from "./workspace-projection.js";
@@ -29,7 +29,10 @@ import { BUILT_IN, PLANNER_INCIDENT_KINDS, refArchived, parseCapabilityKey, type
 import { shortWhen, viewerZone } from "./when.js";
 import { quietHolds, RELEASE_CHECK_WAIT_DETAIL, runningReleaseCheck } from "./release-quiet.js";
 import { notInstalledWords } from "./agent-detect.js";
+import { ACP_AGENTS, isAcpProvider } from "./acp-agents.js";
 import { INSTALLATION_SCOPE, reviewAgentName } from "./agentconfig.js";
+import { outOfQuota, peekDispatchEntryOf, QUOTA_HOLD_PREFIX, QUOTA_STALL_DETAIL, quotaStallWords, sealedBaseAuthModeOf } from "./fallback.js";
+import { readAuthModeStrict, type AuthMode } from "./keys.js";
 
 export type TaskReadinessBlocker =
   | { code: "unknown-task"; message: string }
@@ -108,6 +111,8 @@ type DispatchDiagnosisCode =
   | "signed-out"
   /** The agent the task runs on isn't installed on any free builder (runner.ts PATH_PROBE); it starts once installed. */
   | "agent-not-installed"
+  /** The ACP agent the task runs on has no recorded check on any free builder (operate.ts provider-unattested); it starts once checked. */
+  | "agent-not-checked"
   | "planning-ready"
   | "planner-source"
   | "scouting-ready"
@@ -447,6 +452,10 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
     if (local.ownerKind === "backoff" && (local.ownerId ?? "").startsWith("plan:")) {
       return answer("plan-retry", "retrying", "Retry scheduled", local.until === null ? "The plan is tried again soon." : `The plan is tried again ${retryWhenWords(local.until, now)}.`, { nextAt: local.until });
     }
+    // Out of quota with no fallback and no reset time (claim.ts sealFailure): the stall sentence, never a retry count.
+    if (local.ownerKind === "backoff" && (local.ownerId ?? "").startsWith(QUOTA_HOLD_PREFIX)) {
+      return answer("provider-quota", "retrying", local.message.slice("held: ".length), QUOTA_STALL_DETAIL, { nextAt: local.until });
+    }
     if (local.ownerKind === "backoff") {
       // Run 2085: an attempt that stopped before its handoff says so plainly.
       const last = store.runsFor(ref.id).find(one => one.role === "builder" && one.finishedAt !== null);
@@ -511,18 +520,40 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
   if (available.length === 0) return answer("worker-at-capacity", "retrying", "Waiting its turn", "Builders are busy; it starts when one is free.", { role });
 
   const profile = approvedProfile(scope);
-  if (profile !== null) {
-    const exhausted = available.map(one => store.readQuotaState(one.name, profile.provider, profile.model, now)).filter(one => one?.state === "exhausted");
+  const runnerNames = available.map(one => one.name);
+  const fallback = role === "builder" && profile !== null ? peekDispatchEntryOf(store, ref.id, taskId, now, runnerNames) : null;
+  const activeFallback = fallback !== null && !("problem" in fallback) ? fallback : null;
+  const effectiveProfile = activeFallback !== null ? activeFallback.entry.profile : profile;
+  const resolvedBaseAuthMode = (): AuthMode => {
+    if (effectiveProfile === null) return "subscription";
+    if (role === "builder") {
+      const sealedAuth = sealedBaseAuthModeOf(store, taskId);
+      if (sealedAuth !== null) return sealedAuth;
+    }
+    const strict = readAuthModeStrict(effectiveProfile.provider);
+    return strict.ok ? strict.mode : "subscription";
+  };
+  const effectiveAuthMode: AuthMode = activeFallback !== null ? activeFallback.entry.authMode : resolvedBaseAuthMode();
+  if (effectiveProfile !== null && role === "builder") {
+    // The agents' own usage readings or runner quota rows say the build agent is out, and no approved fallback takes it.
+    const out = outOfQuota(store, { provider: effectiveProfile.provider, model: effectiveProfile.model, authMode: effectiveAuthMode }, now, { runners: runnerNames });
+    if (out !== null) {
+      return answer("provider-quota", "retrying", quotaStallWords(effectiveProfile.model, out, now), out.resetAt === null ? "It gave no reset time. Choose another agent, or wait for the limit to reset." : QUOTA_STALL_DETAIL, { action: out.resetAt === null ? "select-agent" : null, nextAt: out.resetAt, role });
+    }
+  }
+  if (effectiveProfile !== null) {
+    const exhausted = available.map(one => store.readQuotaState(one.name, effectiveProfile.provider, effectiveProfile.model, now, effectiveAuthMode)).filter(one => one?.state === "exhausted");
     if (exhausted.length === available.length) {
       const resets = exhausted.map(one => one?.resetAt ?? null).filter((one): one is string => one !== null).sort();
       const nextAt = resets[0] ?? null;
-      return answer("provider-quota", "retrying", `${providerName(profile.provider)}'s usage limit is reached`, nextAt === null ? "It gave no reset time. Choose another agent, or wait for the limit to reset." : `It resets ${resetWhenWords(nextAt, now)}, then the task starts again by itself.`, { action: nextAt === null ? "select-agent" : null, nextAt, role });
+      const window = nextAt === null ? null : Date.parse(nextAt) - now.getTime() > 5 * 3_600_000 ? "weekly" : "5-hour";
+      return answer("provider-quota", "retrying", quotaStallWords(effectiveProfile.model, { window, resetAt: nextAt }, now), nextAt === null ? "It gave no reset time. Choose another agent, or wait for the limit to reset." : QUOTA_STALL_DETAIL, { action: nextAt === null ? "select-agent" : null, nextAt, role });
     }
   }
 
   // The sign-in pause: the task's provider stopped working; nothing it would
   // run starts until someone signs in (or a run or check on it works again).
-  const provider = profile?.provider ?? (role === "planner" ? ref.planProvider : null) ?? null;
+  const provider = effectiveProfile?.provider ?? (role === "planner" ? ref.planProvider : null) ?? null;
   const signedOut = provider !== null ? authPauseOf(store, provider) : authWaitOf(store, ref.id);
   if (signedOut !== null) {
     return answer("signed-out", "waiting", signInReason(signedOut), signInAgainWords(signedOut), { role });
@@ -537,10 +568,15 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
   // once, with the exact install command. It starts by itself once a builder sees the agent (every two minutes).
   const routed = role === "planner"
     ? ref.planProvider ?? store.phaseConfig(ref.repo, "plan")?.provider ?? store.phaseConfig(INSTALLATION_SCOPE, "plan")?.provider ?? null
-    : profile?.provider ?? null;
+    : effectiveProfile?.provider ?? null;
   if (routed !== null && available.every(one => { const seen = store.runnerReadinessOf(one.name, routed); return seen !== null && notInstalled(seen); })) {
     const words = notInstalledWords(routed);
     if (words !== null) return answer("agent-not-installed", "waiting", words.title, words.sentence, { role });
+  }
+  if (routed !== null && isAcpProvider(routed) && available.every(one => store.acpAttestationFor(routed, one.name) === null)) {
+    const name = ACP_AGENTS[routed].name;
+    const where = available.length === 1 ? available[0]!.name : "any free builder";
+    return answer("agent-not-checked", "waiting", `${name} isn't checked`, `${name} isn't checked on ${where} — run \`toolroll agents check ${routed}\` there.`, { action: "repair-capability", role });
   }
 
   if (role === "planner") {
