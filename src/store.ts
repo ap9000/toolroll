@@ -303,6 +303,8 @@ const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
 export const SCHEMA_VERSION = 217;
+/** The ledger action recorded when a person explicitly releases a follow-up parent wait (Start now / store.unhold). */
+export const PARENT_WAIT_OVERRIDDEN_ACTION = "follow-up parent wait overridden";
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
 /** v200: an unchanged usage-window reading this soon after the last is not sampled again; samples are kept 90 days. */
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
@@ -2843,10 +2845,15 @@ export class Store {
         // The operator's own hold, the storage check's (dispose.ts holdForStorage) and a launch that kept failing
         // (launch-failures.ts): a person's "Try again". The launch's row goes in force or not, so its streak starts over.
         let { changes } = this.runSql("DELETE FROM hold WHERE task_ref = ? AND (owner_kind = 'operator' OR (owner_kind = 'backoff' AND (owner_id = 'storage:' || task_ref OR owner_id = 'launch:' || task_ref)))", taskRef);
-        // A follow-up's wait for its parent to land (follow-up-parent.ts, never placed again) goes only when it is all
-        // that holds the task: a person's "Start now" (task-view-data.ts shows it only then). Releasing their own pause
-        // or a shown hold (seenHold) keeps the wait, so the follow-up never starts before its parent lands.
-        if (Number(changes) === 0 && seenHold === undefined) ({ changes } = this.runSql("DELETE FROM hold WHERE task_ref = ? AND owner_kind = 'backoff' AND owner_id = 'parent:' || task_ref", taskRef));
+        // A follow-up's wait for its parent to land (follow-up-parent.ts) goes only when it is all that holds the task:
+        // a person's "Start now" (task-view-data.ts shows it only then). Releasing their own pause or a shown hold
+        // (seenHold) keeps the wait, so the follow-up never starts before its parent lands.
+        let parentWaitReason: string | null = null;
+        if (Number(changes) === 0 && seenHold === undefined) {
+          const waitRow = this.getOne("SELECT reason FROM hold WHERE task_ref = ? AND owner_kind = 'backoff' AND owner_id = 'parent:' || task_ref", taskRef);
+          ({ changes } = this.runSql("DELETE FROM hold WHERE task_ref = ? AND owner_kind = 'backoff' AND owner_id = 'parent:' || task_ref", taskRef));
+          if (Number(changes) > 0 && waitRow !== undefined) parentWaitReason = String(waitRow["reason"]);
+        }
         if (Number(changes) === 0) return false;
         this.bumpWake();
         // The release fact (Telegram task updates) says what is true NOW:
@@ -2854,6 +2861,31 @@ export class Store {
         // never reads "released" as "running next".
         const at = now ?? mutation.at ?? new Date();
         const taskId = this.externalIdFor(taskRef);
+        if (parentWaitReason !== null && taskId !== null) {
+          // Record the explicit human override separately from automatic landing release so later parent changes
+          // never reinstate the wait against the person's Start now decision.
+          const refRow = this.refById(taskRef);
+          const prefix = "waiting for its parent to land on main — ";
+          const parentId = parentWaitReason.startsWith(prefix) ? parentWaitReason.slice(prefix.length) : "";
+          const parentRef = parentId === "" ? null : this.lookupRef(parentId);
+          const sameProject = parentRef !== null && refRow !== null && refRow.repo !== null && parentRef.repo === refRow.repo;
+          const who = currentActor();
+          this.recordAction({
+            at: at.toISOString(),
+            actor: who === null ? "operator" : actorLabel(who),
+            repo: refRow?.repo ?? null,
+            taskId,
+            runId: null,
+            action: PARENT_WAIT_OVERRIDDEN_ACTION,
+            outcome: parentId,
+            source: "request",
+            detail: parentId === ""
+              ? "Started without waiting for its parent to land on main"
+              : sameProject
+                ? `Started without waiting for ${parentId} to land on main`
+                : "Started without waiting for a task in another project to land on main",
+          });
+        }
         if (taskId !== null) {
           const others = this.activeHolds(taskRef, at).map(one => LIFECYCLE_HOLD_WORDS[one.ownerKind]);
           this.noteLifecycle(

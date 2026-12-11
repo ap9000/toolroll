@@ -8,7 +8,7 @@
  */
 
 import { STORAGE_HOLD_PREFIX } from "./needs-you.js";
-import { PARENT_WAIT_OWNER, parentOfWaitReason, parentWaitWords } from "./follow-up-parent.js";
+import { followUpParentBlocker, PARENT_WAIT_OWNER, parentOfWaitReason, parentWaitWords } from "./follow-up-parent.js";
 import { LAUNCH_HOLD_PREFIX, launchHoldSentence } from "./launch-failures.js";
 import { authorityStandsSql } from "./approval-authority.js";
 import { leadPlanSealStillStands } from "./lead-plan-approval.js";
@@ -37,6 +37,7 @@ export type TaskReadinessBlocker =
   | { code: "state"; state: TaskState; message: string }
   | { code: "hold"; ownerKind: string; until: string | null; message: string; ownerId?: string }
   | { code: "dependency"; blockerId: string; blockerState: TaskState; untilLanded?: true; message: string }
+  | { code: "follow-up-parent"; parentId: string; standing: "waiting" | "cancelled" | "archived" | "unresolved"; message: string }
   | { code: "archived"; message: string };
 
 export type DispatchAction =
@@ -211,7 +212,9 @@ export function taskReadinessBlocker(store: Store, taskRef: number, now: Date): 
       message: untilLanded ? `Waiting for ${blockerId} to land` : `waiting on ${blockerId}`,
     };
   }
-  return null;
+  // Recheck any retained follow-up parent relationship in the admission transaction so a parent cancelled, put away, or
+  // superseded after the hold was lifted can never let the follow-up claim against stale work.
+  return followUpParentBlocker(store, String(task["id"]), taskRef);
 }
 
 /** The exact live approval predicate used by both the scheduler survey and
@@ -485,6 +488,23 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
       return answer("waiting-dependency", "waiting", hidden ? "Waiting for another task to land" : `Waiting for ${blocker} to land`, `${blocker} must land on main before this task can start.`, { blockerTaskId });
     }
     return answer("waiting-dependency", "waiting", "Waiting for another task", `${blocker} must finish before this task can start.`, { blockerTaskId });
+  }
+  if (local?.code === "follow-up-parent") {
+    const parentRepo = readableRepos === null ? null : store.lookupRef(local.parentId)?.repo ?? null;
+    const hidden = readableRepos !== null && (parentRepo === null || !readableRepos.includes(parentRepo));
+    const shown = hidden ? "a task in another project" : local.parentId;
+    const blockerTaskId = hidden ? null : local.parentId;
+    if (local.standing === "cancelled" || local.standing === "archived") {
+      const cap = hidden ? "A task in another project" : local.parentId;
+      return answer(
+        "terminal-dependency",
+        "waiting",
+        "A required task did not finish",
+        local.standing === "archived" ? `${cap} was put away, so this follow-up will close.` : `${cap} was cancelled with nothing replacing it.`,
+        { blockerTaskId },
+      );
+    }
+    return answer("waiting-dependency", "waiting", "Waiting for another task", parentWaitWords(shown), { blockerTaskId });
   }
 
   const role = dispatchRoleFor(store, ref.id, now);

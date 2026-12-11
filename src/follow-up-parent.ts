@@ -13,15 +13,21 @@
 import { createHash } from "node:crypto";
 import { pullRequestMerge, COMPLETION_ACTION } from "./result-completion.js";
 import { propose } from "./scope.js";
-import type { Store } from "./store.js";
+import { PARENT_WAIT_OVERRIDDEN_ACTION, type Store } from "./store.js";
 import { refArchived } from "./task-archive.js";
 
 /** The hold reason's prefix; the rest is the parent's task id. */
 export const PARENT_WAIT_PREFIX = "waiting for its parent to land on main — ";
 /** The hold owner id's prefix; the rest is the follow-up's task_ref id. */
 export const PARENT_WAIT_OWNER = "parent:";
-/** The ledger row that records a wait was placed (outcome: the parent). Once per task: never placed again. */
+/** The ledger row that records a wait was placed (outcome: the parent). */
 export const PARENT_WAIT_ACTION = "follow-up waits on parent";
+/** The ledger row that records a wait moved to a parent's replacement (outcome: the replacement). */
+export const PARENT_MOVED_ACTION = "follow-up parent moved";
+/** The ledger row that records a follow-up's parent landed (outcome: the landed parent). */
+export const PARENT_LANDED_ACTION = "follow-up parent landed";
+export { PARENT_WAIT_OVERRIDDEN_ACTION };
+const TRACKED_PARENT_ACTIONS = [PARENT_WAIT_ACTION, PARENT_MOVED_ACTION, PARENT_LANDED_ACTION] as const;
 /** The ledger actions that file a follow-up of a result (outcome: the follow-up's id; task_id: its parent). */
 const FOLLOW_UP_FILING_ACTIONS = ["review-follow-up", "tests task filed"] as const;
 
@@ -101,15 +107,109 @@ function parentLanded(store: Store, parentId: string): boolean {
   });
 }
 
-/** The follow-up already waited once (placed, then lifted, moved or released by a person): never placed again. */
-function waitedBefore(store: Store, followUpId: string): boolean {
-  return store.handle.prepare("SELECT 1 FROM action_ledger WHERE task_id = ? AND action = ? LIMIT 1").get(followUpId, PARENT_WAIT_ACTION) !== undefined;
+/** Whether a person explicitly released this follow-up's parent wait (Start now / store.unhold). */
+export function parentWaitOverridden(store: Pick<Store, "handle">, followUpId: string): boolean {
+  return store.handle
+    .prepare("SELECT 1 FROM action_ledger WHERE task_id = ? AND action = ? LIMIT 1")
+    .get(followUpId, PARENT_WAIT_OVERRIDDEN_ACTION) !== undefined;
+}
+
+/** The retained parent relationship of a follow-up (whether held or already lifted), or its explicit human override. */
+function trackedFollowUpParent(
+  store: Pick<Store, "handle">,
+  followUpId: string,
+  taskRef: number,
+): { overridden: true } | { overridden: false; parent: string; held: boolean } | null {
+  if (parentWaitOverridden(store, followUpId)) return { overridden: true };
+  const held = parentWaitOf(store, taskRef);
+  if (held !== null) return { overridden: false, parent: held, held: true };
+  const row = store.handle
+    .prepare(
+      `SELECT outcome FROM action_ledger
+       WHERE task_id = ? AND action IN (?, ?, ?) AND outcome <> ''
+       ORDER BY id DESC LIMIT 1`,
+    )
+    .get(followUpId, ...TRACKED_PARENT_ACTIONS);
+  return row === undefined ? null : { overridden: false, parent: String(row["outcome"]), held: false };
+}
+
+export type ParentStanding =
+  | { kind: "archived"; parent: string }
+  | { kind: "cancelled"; parent: string }
+  | { kind: "unresolved"; parent: string }
+  | { kind: "landed"; parent: string; replacedFrom?: string }
+  | { kind: "waiting"; parent: string; replacedFrom?: string };
+
+/**
+ * Current standing of a follow-up's parent, resolving archival and supersession BEFORE accepting landing.
+ * Fails closed (`unresolved`) when a parent is missing or its replacement chain cycles or exceeds the bound.
+ */
+export function resolveParentStanding(store: Store, parentId: string): ParentStanding {
+  const seen = new Set<string>();
+  let cursor = parentId;
+  while (seen.size < REPLACEMENT_STEPS) {
+    if (seen.has(cursor)) return { kind: "unresolved", parent: parentId };
+    seen.add(cursor);
+    const ref = store.lookupRef(cursor);
+    const task = store.getTask(cursor);
+    if (ref !== null && refArchived(store, ref.id)) return { kind: "archived", parent: cursor };
+    if (ref === null || task === null) return { kind: "unresolved", parent: cursor };
+    if (task.state === "cancelled") {
+      const next = replacementOf(store, cursor);
+      if (next === null) return { kind: "unresolved", parent: cursor };
+      if ("gone" in next) return { kind: "cancelled", parent: cursor };
+      cursor = next.live;
+      continue;
+    }
+    const family = store.taskFamilyOf(cursor, null, true);
+    if (family !== null && family.current.id !== cursor) {
+      if (refArchived(store, family.current.refId)) return { kind: "archived", parent: family.current.id };
+      if (family.current.state === "cancelled") {
+        const next = replacementOf(store, family.current.id);
+        if (next === null) return { kind: "unresolved", parent: family.current.id };
+        if ("gone" in next) return { kind: "cancelled", parent: family.current.id };
+        cursor = next.live;
+        continue;
+      }
+    }
+    const replaced = cursor !== parentId ? { replacedFrom: parentId } : {};
+    return parentLanded(store, cursor)
+      ? { kind: "landed", parent: cursor, ...replaced }
+      : { kind: "waiting", parent: cursor, ...replaced };
+  }
+  return { kind: "unresolved", parent: parentId };
+}
+
+export type FollowUpParentBlocker = {
+  code: "follow-up-parent";
+  parentId: string;
+  standing: "waiting" | "cancelled" | "archived" | "unresolved";
+  message: string;
+};
+
+/**
+ * Claim-admission recheck for a follow-up whose `parent:<ref>` hold is absent (lifted after the parent landed, or
+ * filed on an already-landed parent): if the retained parent was later superseded, cancelled, or put away (and no
+ * person explicitly overrode the wait with Start now), block dispatch immediately inside the claim transaction.
+ */
+export function followUpParentBlocker(store: Store, taskId: string, taskRef: number): FollowUpParentBlocker | null {
+  const tracked = trackedFollowUpParent(store, taskId, taskRef);
+  if (tracked === null || tracked.overridden || tracked.held) return null;
+  const standing = resolveParentStanding(store, tracked.parent);
+  if (standing.kind === "landed") return null;
+  const message =
+    standing.kind === "archived"
+      ? putAwayWords(standing.parent)
+      : standing.kind === "cancelled"
+        ? `${standing.parent} was cancelled with nothing replacing it`
+        : parentWaitWords(standing.parent);
+  return { code: "follow-up-parent", parentId: standing.parent, standing: standing.kind, message };
 }
 
 /**
- * Makes `followUpId` wait on `parentId` while the parent's work isn't on main. Idempotent: a follow-up that waited
- * before is never held again, and a landed parent places nothing. Call inside the filing transaction. Returns whether
- * it now waits.
+ * Makes `followUpId` wait on `parentId` while the parent's work isn't on main. Preserves any explicit human Start now
+ * override, resolves supersession before accepting landing, and retains the parent relationship even when already
+ * landed so later supersession is caught. Call inside the filing transaction. Returns whether it now waits.
  */
 export function waitOnParent(store: Store, followUpId: string, parentId: string, now: Date): boolean {
   return placeWait(store, followUpId, parentId, now, false) !== "none";
@@ -130,9 +230,31 @@ function placeWait(store: Store, followUpId: string, parentId: string, now: Date
   return store.transact(() => {
     const ref = store.lookupRef(followUpId);
     if (ref === null || followUpId === parentId) return "none";
-    if (waitedBefore(store, followUpId)) return parentWaitOf(store, ref.id) !== null ? "waiting" : "none";
-    if (parentLanded(store, parentId)) return "none";
-    store.holdOwned({ taskRef: ref.id, ownerKind: "backoff", ownerId: `${PARENT_WAIT_OWNER}${ref.id}`, reason: `${PARENT_WAIT_PREFIX}${parentId}`, until: null }, now);
+    if (parentWaitOverridden(store, followUpId)) return "none";
+    if (parentWaitOf(store, ref.id) !== null) return "waiting";
+    const standing = resolveParentStanding(store, parentId);
+    if (standing.kind === "landed") {
+      // Retain the parent relationship after landing (including follow-ups filed on already-landed parents) so a
+      // later cancellation or replacement is caught at claim admission and reconcile.
+      const tracked = trackedFollowUpParent(store, followUpId, ref.id);
+      if (tracked === null || (!tracked.overridden && tracked.parent !== standing.parent)) {
+        store.recordAction({
+          at: now.toISOString(),
+          actor: ACTOR,
+          repo: ref.repo,
+          taskId: followUpId,
+          runId: null,
+          action: PARENT_LANDED_ACTION,
+          outcome: standing.parent,
+          source: "work",
+          detail: `${standing.parent} already landed on main`,
+        });
+      }
+      return "none";
+    }
+    const targetParent = standing.kind === "waiting" ? standing.parent : parentId;
+    if (targetParent === followUpId) return "none";
+    store.holdOwned({ taskRef: ref.id, ownerKind: "backoff", ownerId: `${PARENT_WAIT_OWNER}${ref.id}`, reason: `${PARENT_WAIT_PREFIX}${targetParent}`, until: null }, now);
     let closed = closeQuestions ? openQuestions(store, ref.id) : 0;
     if (closed > 0 && !store.restartPlanning(ref.id, now)) closed = store.closeOpenQuestions(ref.id, "scope-changed", now).length;
     store.recordAction({
@@ -142,11 +264,11 @@ function placeWait(store: Store, followUpId: string, parentId: string, now: Date
       taskId: followUpId,
       runId: null,
       action: PARENT_WAIT_ACTION,
-      outcome: parentId,
+      outcome: targetParent,
       source: "work",
       detail: closed === 0
-        ? `Waits for ${parentId} to land on main`
-        : `Waits for ${parentId} to land on main; its ${closed} open question${closed === 1 ? "" : "s"} closed unanswered, because the wait settles whether ${parentId} is on main`,
+        ? `Waits for ${targetParent} to land on main`
+        : `Waits for ${targetParent} to land on main; its ${closed} open question${closed === 1 ? "" : "s"} closed unanswered, because the wait settles whether ${targetParent} is on main`,
     });
     store.bumpWake();
     return "placed";
@@ -176,52 +298,74 @@ export function replacementOf(store: Store, parentId: string): { live: string } 
 
 export type FollowUpParentChange = { followUp: string; parent: string; change: "lifted" | "cancelled" | "moved" | "waiting"; to?: string };
 
-/** One follow-up's wait, settled against its parent in one transaction that re-reads both. */
+/** One follow-up's wait (held or already lifted), settled against its parent in one transaction that re-reads both. */
 function settleOne(store: Store, taskRef: number, now: Date): FollowUpParentChange | null {
   return store.transact((): FollowUpParentChange | null => {
-    const parent = parentWaitOf(store, taskRef);
     const follow = store.refById(taskRef);
-    if (parent === null || follow === null) return null;
+    if (follow === null) return null;
     const followUp = follow.externalId;
     const task = store.getTask(followUp);
+    // Only a queued, unarchived, unclaimed follow-up is the pass's to touch.
+    if (task === null || task.state !== "queued" || refArchived(store, taskRef) || store.hasLiveClaim(taskRef, now)) return null;
+    const tracked = trackedFollowUpParent(store, followUp, taskRef);
+    if (tracked === null || tracked.overridden) return null;
+    const { parent, held } = tracked;
     const owner = `${PARENT_WAIT_OWNER}${taskRef}`;
     const at = now.toISOString();
     const note = (action: string, outcome: string, detail: string) =>
       store.recordAction({ at, actor: ACTOR, repo: follow.repo, taskId: followUp, runId: null, action, outcome, source: "work", detail });
-    // Only a queued follow-up is the pass's to touch.
-    if (task === null || task.state !== "queued" || store.hasLiveClaim(taskRef, now)) return null;
-    const parentRef = store.lookupRef(parent);
-    const parentTask = store.getTask(parent);
     const cancel = (why: string): FollowUpParentChange =>
       ({ followUp, parent, change: closeWithParent(store, followUp, parent, why, now) ? "cancelled" : "waiting" });
-    // A parent put away closes its unstarted follow-up whether or not it landed, the same as a follow-up that never
-    // waited (sweepArchived): checked before landing.
-    if (parentRef !== null && refArchived(store, parentRef.id)) return cancel(putAwayWords(parent));
-    if (parentLanded(store, parent)) {
-      store.releaseOwnedHold("backoff", owner);
-      // A goal re-pointed while its replacement had no build yet names that build now.
-      repointSafely(store, followUp, parent, parent, now);
-      note("follow-up parent landed", parent, `${parent} landed on main; ${followUp} can start`);
-      store.bumpWake();
-      return { followUp, parent, change: "lifted" };
+    // Archival and cancellation/replacement always resolve BEFORE accepting landing.
+    const standing = resolveParentStanding(store, parent);
+    if (standing.kind === "archived") return cancel(putAwayWords(standing.parent));
+    if (standing.kind === "cancelled") return cancel(`${standing.parent} was cancelled with nothing replacing it, so this follow-up closed by itself.`);
+    if (standing.kind === "unresolved") {
+      if (!held) {
+        store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: owner, reason: `${PARENT_WAIT_PREFIX}${parent}`, until: null }, now);
+        store.bumpWake();
+        return { followUp, parent, change: "waiting" };
+      }
+      return null;
     }
-    if (parentRef === null || parentTask === null) return null;
-    if (parentTask.state !== "cancelled") return null;
-    const next = replacementOf(store, parent);
-    if (next === null) return null;
-    if ("gone" in next) return cancel(`${parent} was cancelled with nothing replacing it, so this follow-up closed by itself.`);
-    if (parentLanded(store, next.live)) {
-      store.releaseOwnedHold("backoff", owner);
-      repointSafely(store, followUp, parent, next.live, now);
-      note("follow-up parent landed", next.live, `${parent} was replaced by ${next.live}, which landed on main; ${followUp} can start`);
-      store.bumpWake();
-      return { followUp, parent, change: "lifted", to: next.live };
+    if (standing.kind === "landed") {
+      if (held) {
+        store.releaseOwnedHold("backoff", owner);
+        // A goal re-pointed while its replacement had no build yet names that build now.
+        repointSafely(store, followUp, parent, standing.parent, now);
+        note(
+          PARENT_LANDED_ACTION,
+          standing.parent,
+          standing.parent === parent
+            ? `${parent} landed on main; ${followUp} can start`
+            : `${parent} was replaced by ${standing.parent}, which landed on main; ${followUp} can start`,
+        );
+        store.bumpWake();
+        return standing.parent === parent
+          ? { followUp, parent, change: "lifted" }
+          : { followUp, parent, change: "lifted", to: standing.parent };
+      }
+      if (standing.parent !== parent) {
+        repointSafely(store, followUp, parent, standing.parent, now);
+        note(PARENT_LANDED_ACTION, standing.parent, `${parent} was replaced by ${standing.parent}, which landed on main; ${followUp} can start`);
+        store.bumpWake();
+        return { followUp, parent, change: "lifted", to: standing.parent };
+      }
+      return null;
     }
-    store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: owner, reason: `${PARENT_WAIT_PREFIX}${next.live}`, until: null }, now);
-    repointSafely(store, followUp, parent, next.live, now);
-    note("follow-up parent moved", next.live, `${parent} was replaced by ${next.live}; ${followUp} now waits for it`);
+    // standing.kind === "waiting": either still waiting on the same parent, or moved/reinstated onto its replacement.
+    if (standing.parent === parent) {
+      if (held) return null;
+      store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: owner, reason: `${PARENT_WAIT_PREFIX}${parent}`, until: null }, now);
+      note(PARENT_WAIT_ACTION, parent, `Waits for ${parent} to land on main`);
+      store.bumpWake();
+      return { followUp, parent, change: "waiting" };
+    }
+    store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: owner, reason: `${PARENT_WAIT_PREFIX}${standing.parent}`, until: null }, now);
+    repointSafely(store, followUp, parent, standing.parent, now);
+    note(PARENT_MOVED_ACTION, standing.parent, `${parent} was replaced by ${standing.parent}; ${followUp} now waits for it`);
     store.bumpWake();
-    return { followUp, parent, change: "moved", to: next.live };
+    return { followUp, parent, change: "moved", to: standing.parent };
   });
 }
 
@@ -229,13 +373,13 @@ const putAwayWords = (parent: string): string => `${parent} was put away, so thi
 
 /**
  * Closes a follow-up because of its parent, the one way both the settle pass and the put-away sweep do it: only a
- * queued follow-up that isn't put away and has no live claim, its parent wait (if any) released, with a ledger row.
- * Returns whether it closed. Caller holds the transaction.
+ * queued follow-up that isn't put away, has no live claim, and wasn't explicitly overridden by a person, its parent
+ * wait (if any) released, with a ledger row. Returns whether it closed. Caller holds the transaction.
  */
 function closeWithParent(store: Store, followUpId: string, parentId: string, why: string, now: Date): boolean {
   const ref = store.lookupRef(followUpId);
   const task = store.getTask(followUpId);
-  if (ref === null || task === null || task.state !== "queued" || refArchived(store, ref.id) || store.hasLiveClaim(ref.id, now)) return false;
+  if (ref === null || task === null || task.state !== "queued" || refArchived(store, ref.id) || store.hasLiveClaim(ref.id, now) || parentWaitOverridden(store, followUpId)) return false;
   if (!store.setTaskState(followUpId, "cancelled", now, {}, why).ok) return false;
   store.releaseOwnedHold("backoff", `${PARENT_WAIT_OWNER}${ref.id}`);
   store.recordAction({
@@ -364,7 +508,8 @@ function backfill(store: Store, now: Date): FollowUpParentChange[] {
       JOIN task_ref r ON r.backend = 'built-in' AND r.external_id = a.outcome
     WHERE a.id > ? AND a.id <= ? AND a.action IN (SELECT value FROM json_each(?)) AND a.task_id IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM task_archive ta WHERE ta.task_ref = r.id)
-    ORDER BY a.id`).all(from, Number(last), JSON.stringify(FOLLOW_UP_FILING_ACTIONS));
+      AND NOT EXISTS (SELECT 1 FROM action_ledger p WHERE p.task_id = a.outcome AND p.action IN (?, ?, ?, ?))
+    ORDER BY a.id`).all(from, Number(last), JSON.stringify(FOLLOW_UP_FILING_ACTIONS), ...TRACKED_PARENT_ACTIONS, PARENT_WAIT_OVERRIDDEN_ACTION);
   for (const row of rows) {
     try { placeWait(store, String(row["follow_up"]), String(row["parent"]), now, true); } catch { /* left as it is */ }
   }
@@ -392,14 +537,34 @@ function settleRound(store: Store, repo: string | null, limit: number, now: Date
   return round.map(one => one.ref);
 }
 
+/** Queued follow-ups whose parent wait was lifted (or never needed because the parent had already landed), bounded. */
+function settleReleasedRound(store: Store, repo: string | null, limit: number): number[] {
+  return store.handle
+    .prepare(
+      `SELECT r.id AS ref
+       FROM task t
+       JOIN task_ref r ON r.backend = 'built-in' AND r.external_id = t.id
+       WHERE t.state = 'queued'
+         AND (? IS NULL OR r.repo = ?)
+         AND NOT EXISTS (SELECT 1 FROM task_archive ta WHERE ta.task_ref = r.id)
+         AND NOT EXISTS (SELECT 1 FROM hold h WHERE h.task_ref = r.id AND h.owner_kind = 'backoff' AND h.owner_id = '${PARENT_WAIT_OWNER}' || r.id)
+         AND EXISTS (SELECT 1 FROM action_ledger a WHERE a.task_id = t.id AND a.action IN (?, ?, ?))
+         AND NOT EXISTS (SELECT 1 FROM action_ledger o WHERE o.task_id = t.id AND o.action = ?)
+       ORDER BY r.id LIMIT ?`,
+    )
+    .all(repo, repo, ...TRACKED_PARENT_ACTIONS, PARENT_WAIT_OVERRIDDEN_ACTION, limit)
+    .map(row => Number(row["ref"]));
+}
+
 /**
  * The reconcile pass (operate.ts, after landed work): backfill older follow-ups and close those of put-away parents
- * (every project), then settle the next round of waiting follow-ups in `repo` (every project when null) against their
- * parents. Bounded; each change is its own transaction.
+ * (every project), then settle the next round of waiting and released queued follow-ups in `repo` (every project when
+ * null) against their parents. Bounded; each change is its own transaction.
  */
 export function reconcileFollowUpParents(store: Store, repo: string | null, now: Date, options: { limit?: number } = {}): FollowUpParentChange[] {
   const closed = backfill(store, now);
-  const refs = settleRound(store, repo, options.limit ?? PASS_LIMIT, now);
+  const limit = options.limit ?? PASS_LIMIT;
+  const refs = [...new Set([...settleRound(store, repo, limit, now), ...settleReleasedRound(store, repo, limit)])];
   const changes: FollowUpParentChange[] = [...closed];
   for (const ref of refs) {
     try {

@@ -385,6 +385,94 @@ describe("a parent put away, cancelled or replaced settles the follow-up by itse
     expect(store.getTask(follow)!.state).toBe("queued");
     expect(parentWaitOf(store, refOf(follow))).toBe("work");
   });
+
+  test("a landed parent cancelled with an unlanded replacement moves the wait instead of lifting it", () => {
+    const run = finishedBuild(seed("work"));
+    const follow = reviewFollowUp("work", run);
+    landed("work", run, 1);
+    seed("work-2");
+    expect(store.setTaskState("work", "cancelled", T0, {}, "Redone", "work-2").ok).toBe(true);
+
+    expect(pass()).toEqual([{ followUp: follow, parent: "work", change: "moved", to: "work-2" }]);
+    expect(parentWaitOf(store, refOf(follow))).toBe("work-2");
+    expect(taskReadinessBlocker(store, refOf(follow), T0)).toMatchObject({ code: "hold", ownerKind: "backoff" });
+  });
+
+  test("a landed parent cancelled with nothing replacing it closes the follow-up instead of lifting it", () => {
+    const run = finishedBuild(seed("work"));
+    const follow = reviewFollowUp("work", run);
+    landed("work", run, 1);
+    expect(store.setTaskState("work", "cancelled", T0, {}, "Dropped").ok).toBe(true);
+
+    expect(pass()).toEqual([{ followUp: follow, parent: "work", change: "cancelled" }]);
+    expect(store.getTask(follow)!.state).toBe("cancelled");
+    expect(parentWaitOf(store, refOf(follow))).toBeNull();
+  });
+
+  test("a follow-up whose wait was lifted is blocked at claim admission and reinstated if its parent is later superseded", () => {
+    const run = finishedBuild(seed("work"));
+    const follow = reviewFollowUp("work", run);
+    const followRef = refOf(follow);
+    // Approve the follow-up so only its parent's standing decides builder claim admission.
+    expect(approve(store, follow, "alex", T0, store.getScope(follow)!.digest, token).ok).toBe(true);
+    landed("work", run, 1);
+    expect(pass()).toEqual([{ followUp: follow, parent: "work", change: "lifted" }]);
+    expect(parentWaitOf(store, followRef)).toBeNull();
+
+    // Parent is later cancelled with an unlanded replacement BEFORE the follow-up is claimed or reconciled.
+    const nextRef = seed("work-2");
+    expect(store.setTaskState("work", "cancelled", T0, {}, "Redone", "work-2").ok).toBe(true);
+
+    // Claim admission rechecks the retained parent relationship immediately (even before reconcile runs).
+    expect(acquireIfReady(store, followRef, "builder-1", { token: "tok-builder-1", now: T0, ttlMs: 60_000, dispatchRole: "builder" }))
+      .toMatchObject({ ok: false, reason: "not-ready" });
+    expect(diagnoseTaskDispatch(store, follow, T0)).toMatchObject({ code: "waiting-dependency", blockerTaskId: "work-2" });
+
+    // Reconcile reinstates the wait on the replacement (waitedBefore does not block reinstatement).
+    expect(pass()).toEqual([{ followUp: follow, parent: "work", change: "moved", to: "work-2" }]);
+    expect(parentWaitOf(store, followRef)).toBe("work-2");
+
+    // Once the replacement actually lands, reconcile lifts the wait and claim admission succeeds.
+    landed("work-2", finishedBuild(nextRef), 1);
+    expect(pass()).toEqual([{ followUp: follow, parent: "work-2", change: "lifted" }]);
+    expect(parentWaitOf(store, followRef)).toBeNull();
+    // Re-approve because repointing updated the goal to name work-2's build.
+    expect(approve(store, follow, "alex", T0, store.getScope(follow)!.digest, token).ok).toBe(true);
+    expect(acquireIfReady(store, followRef, "builder-1", { token: "tok-builder-1", now: T0, ttlMs: 60_000, dispatchRole: "builder" }).ok).toBe(true);
+  });
+
+  test("Add tests filed on an already-landed parent is blocked at claim admission and held if that parent is later superseded", () => {
+    const run = finishedBuild(seed("work"));
+    landed("work", run, 1);
+    const filed = fileAddTestsTask(store, null, { runId: run, actor: "alex", filedVia: "cli" }, T0);
+    if (!filed.ok) throw new Error(filed.message);
+    const followRef = refOf(filed.id);
+    expect(approve(store, filed.id, "alex", T0, store.getScope(filed.id)!.digest, token).ok).toBe(true);
+    expect(parentWaitOf(store, followRef)).toBeNull();
+
+    seed("work-2");
+    expect(store.setTaskState("work", "cancelled", T0, {}, "Redone", "work-2").ok).toBe(true);
+    expect(acquireIfReady(store, followRef, "builder-1", { token: "tok-builder-1", now: T0, ttlMs: 60_000, dispatchRole: "builder" }))
+      .toMatchObject({ ok: false, reason: "not-ready" });
+    expect(pass()).toEqual([{ followUp: filed.id, parent: "work", change: "moved", to: "work-2" }]);
+    expect(parentWaitOf(store, followRef)).toBe("work-2");
+  });
+
+  test("an explicit human Start now override is preserved separately even if the parent is superseded later", () => {
+    const run = finishedBuild(seed("work"));
+    const follow = reviewFollowUp("work", run);
+    const followRef = refOf(follow);
+    expect(approve(store, follow, "alex", T0, store.getScope(follow)!.digest, token).ok).toBe(true);
+    expect(store.unhold(followRef, {}, T0)).toBe(true);
+    expect(parentWaitOf(store, followRef)).toBeNull();
+
+    seed("work-2");
+    expect(store.setTaskState("work", "cancelled", T0, {}, "Redone", "work-2").ok).toBe(true);
+    expect(pass()).toEqual([]);
+    expect(parentWaitOf(store, followRef)).toBeNull();
+    expect(store.getTask(follow)!.state).toBe("queued");
+    expect(acquireIfReady(store, followRef, "builder-1", { token: "tok-builder-1", now: T0, ttlMs: 60_000, dispatchRole: "builder" }).ok).toBe(true);
+  });
 });
 
 describe("every wait is reached, however many older ones still wait", () => {
