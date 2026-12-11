@@ -61,6 +61,7 @@ private final class MockSwapSurface: TerminalSurfaceProtocol {
 private final class SurfaceTestSocket: TerminalSocketConnection, @unchecked Sendable {
     private let lock = NSLock()
     private var sentTexts: [String] = []
+    private var sentWaiters: [(Int, CheckedContinuation<[String], Never>)] = []
     private var closedFlag = false
     private var waiting: CheckedContinuation<TerminalSocketMessage, Error>?
 
@@ -69,11 +70,23 @@ private final class SurfaceTestSocket: TerminalSocketConnection, @unchecked Send
     }
 
     func sendText(_ text: String) async throws {
-        let closed = lock.withLock {
+        let outcome: (closed: Bool, current: [String], ready: [CheckedContinuation<[String], Never>]) = lock.withLock {
             if !closedFlag { sentTexts.append(text) }
-            return closedFlag
+            let count = sentTexts.count
+            var ready: [CheckedContinuation<[String], Never>] = []
+            sentWaiters.removeAll { threshold, cont in
+                if count >= threshold {
+                    ready.append(cont)
+                    return true
+                }
+                return false
+            }
+            return (closedFlag, sentTexts, ready)
         }
-        if closed { throw CancellationError() }
+        for cont in outcome.ready {
+            cont.resume(returning: outcome.current)
+        }
+        if outcome.closed { throw CancellationError() }
     }
 
     func receive() async throws -> TerminalSocketMessage {
@@ -100,14 +113,18 @@ private final class SurfaceTestSocket: TerminalSocketConnection, @unchecked Send
     }
 
     func waitForSentCount(_ expected: Int) async -> [String] {
-        for _ in 0..<200 {
-            let current = sent
-            if current.count >= expected {
-                return current
+        await withCheckedContinuation { cont in
+            let immediate: [String]? = lock.withLock {
+                if sentTexts.count >= expected {
+                    return sentTexts
+                }
+                sentWaiters.append((expected, cont))
+                return nil
             }
-            await Task.yield()
+            if let immediate {
+                cont.resume(returning: immediate)
+            }
         }
-        return sent
     }
 }
 
@@ -369,19 +386,21 @@ struct TerminalSurfaceProtocolTests {
         #expect(socket.sent.isEmpty)
 
         session.applyControlFrame(text: #"{"t":"control","role":"controller","controller":"alex","viewers":["alex"],"epoch":2}"#)
-        _ = await socket.waitForSentCount(1)
-        let beforeCount = socket.sent.count
+        let afterControl = await socket.waitForSentCount(1)
+        #expect(afterControl.count == 1)
+        #expect(afterControl[0].contains(#""t":"resize""#))
+        #expect(!afterControl.contains(where: { $0.contains("take-control") }))
 
         session.sendProtocolResponse("y\r")
         session.sendProtocolResponse("approve\n")
-        for _ in 0..<10 { await Task.yield() }
-        #expect(socket.sent.count == beforeCount)
 
         session.feedBytes(Data("\u{1B}[6n".utf8))
-        let afterReply = await socket.waitForSentCount(beforeCount + 1)
-        let added = Array(afterReply.dropFirst(beforeCount))
-        #expect(added.contains(where: { $0.contains(#""t":"in""#) && $0.contains("R") }))
-        #expect(!added.contains(where: { $0.contains("take-control") }))
+        let afterReply = await socket.waitForSentCount(2)
+        let added = Array(afterReply.dropFirst(afterControl.count))
+        #expect(added.count == 1)
+        #expect(added[0].contains(#""t":"in""#) && added[0].contains("R"))
+        #expect(!afterReply.contains(where: { $0.contains("take-control") }))
+        #expect(!afterReply.contains(where: { $0.contains("approve") }))
 
         let replaySocket = SurfaceTestSocket()
         let replaySession = LiveTerminalSession(
@@ -390,10 +409,14 @@ struct TerminalSurfaceProtocolTests {
         )
         replaySession.attach(request: req, terminalId: "replay-iso", taskId: nil, program: "claude", branch: "main")
         replaySession.applyControlFrame(text: #"{"t":"control","role":"controller","controller":"alex","viewers":["alex"],"epoch":1}"#)
-        _ = await replaySocket.waitForSentCount(1)
-        let beforeReplayCount = replaySocket.sent.count
+        let afterReplayControl = await replaySocket.waitForSentCount(1)
+        #expect(afterReplayControl.count == 1)
         replaySession.feedBytes(Data("\u{1B}[6n".utf8))
-        for _ in 0..<10 { await Task.yield() }
-        #expect(replaySocket.sent.count == beforeReplayCount)
+        replaySession.feedBytes(Data("\u{1B}[c".utf8))
+        let afterSecondFrame = await replaySocket.waitForSentCount(2)
+        let replayAdded = Array(afterSecondFrame.dropFirst(afterReplayControl.count))
+        #expect(replayAdded.count == 1)
+        #expect(replayAdded[0].contains(#""t":"in""#) && replayAdded[0].contains("c"))
+        #expect(!replayAdded.contains(where: { $0.contains("R") }))
     }
 }
