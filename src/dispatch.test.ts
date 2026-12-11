@@ -15,6 +15,7 @@ import { openStore, type Store } from "./store.js";
 import { resolve } from "node:path";
 import { workIndexTask } from "./work-index.js";
 import { outOfQuota, quotaStallWords, setFallbackChain, setPaidGrant } from "./fallback.js";
+import { setAuthMode } from "./keys.js";
 
 const T0 = new Date("2026-09-08T16:00:00.000Z");
 const REPO = resolve("never-stuck-test-repo");
@@ -584,6 +585,30 @@ describe("Never Stuck dispatch diagnosis", () => {
     expect(outOfQuota(store, { provider: "claude", model: "sonnet", authMode: "subscription" }, T0)).toEqual({ window: "weekly", resetAt: reset });
     expect(outOfQuota(store, { provider: "claude", model: "haiku", authMode: "subscription" }, T0)).toEqual({ window: "weekly", resetAt: reset });
     expect(diagnoseTaskDispatch(store, "t-opus-to-sonnet", T0)).toMatchObject({ code: "provider-quota", condition: "retrying" });
+  });
+
+  test("API-key base builds do not inherit subscription quota exhaustion in diagnosis", () => {
+    enroll(store);
+    file(store, "t-apikey-base");
+    const reset = new Date(T0.getTime() + 2 * 86_400_000);
+    store.recordProviderLimits({ provider: "claude", plan: "max", windows: [
+      { window: "seven_day", usedPercent: 100, windowMinutes: 10_080, resetsAt: reset.toISOString(), reached: true },
+    ] }, T0);
+    store.stampQuota({ runner: "worker", provider: "claude", scope: "sonnet", authMode: "subscription", reason: "usage limit reached", resetAt: reset }, T0);
+
+    // Under subscription mode, the base build is blocked.
+    expect(diagnoseTaskDispatch(store, "t-apikey-base", T0)).toMatchObject({ code: "provider-quota", condition: "retrying" });
+
+    // Under API-key mode, subscription exhaustion does not block the base build.
+    expect(setAuthMode("claude", "api-key")).toEqual({ ok: true });
+    try {
+      expect(diagnoseTaskDispatch(store, "t-apikey-base", T0)).toMatchObject({ code: "ready", role: "builder" });
+      // An explicit API-key runner quota row DOES still block it.
+      store.stampQuota({ runner: "worker", provider: "claude", scope: "sonnet", authMode: "api-key", reason: "api rate limit", resetAt: reset }, T0);
+      expect(diagnoseTaskDispatch(store, "t-apikey-base", T0)).toMatchObject({ code: "provider-quota", condition: "retrying" });
+    } finally {
+      setAuthMode("claude", "subscription");
+    }
   });
 
   test("\"No coding agent is signed in\" is only the first run's wait: anything routed, or an observation that proves no sign-out, keeps its own answer", () => {

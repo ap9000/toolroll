@@ -32,6 +32,7 @@ import { withActor } from "./actor.js";
 import { bindRunToWalk, chainCustodyProblem, clearFallbackChain, setFallbackChain, setPaidGrant, chainJsonOf, chainSealProblem, dispatchEntryOf, fallbackBriefFor, fallbackSettingOf, moveOnIfExhausted, pinnedEntryOf, ranOutOnChain, reconcileWalks } from "./fallback.js";
 import { canonicalChainJson, chainFromJson, chainTermsLines, liveChainFromJson, scopeAuthorityOf } from "./scope.js";
 import { describeScope } from "./approval-summary.js";
+import { setAuthMode } from "./keys.js";
 import { cardShowsScope, scopeTermsText, shownTermsDigest } from "./chat-terms.js";
 import { planCardText } from "./chat-decide.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
@@ -437,6 +438,25 @@ describe("a chain, against real git", () => {
     await tick(finishes, new Date(reset.getTime() + 60_000));
     expect(outcomeOf("t-opus-2").outcome, lines.join("\n")).toBe("built");
     expect(runs.map(one => one.model)).toEqual(["sonnet", "opus"]);
+  });
+
+  test("an API-key base build runs even while Claude's subscription quota window is exhausted", async () => {
+    expect(setAuthMode("claude", "api-key")).toEqual({ ok: true });
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-test-not-real");
+    try {
+      await setUp(null);
+      await file("t-apikey"); await approve("t-apikey");
+      const reset = later(120);
+      withStore(store => weeklyReached(store, reset));
+
+      expect(withStore(store => diagnoseTaskDispatch(store, "t-apikey", T0))).toMatchObject({ code: "ready", role: "builder" });
+      await tick(finishes, T0);
+      expect(outcomeOf("t-apikey").outcome, lines.join("\n")).toBe("built");
+      expect(runs.map(one => one.model)).toEqual(["sonnet"]);
+    } finally {
+      setAuthMode("claude", "subscription");
+      vi.unstubAllEnvs();
+    }
   });
 
   test("pre-dispatch skips paid fallback without live grant and never runs a paid per-task --builder without approval", async () => {

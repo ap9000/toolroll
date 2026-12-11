@@ -31,7 +31,8 @@ import { quietHolds, RELEASE_CHECK_WAIT_DETAIL, runningReleaseCheck } from "./re
 import { notInstalledWords } from "./agent-detect.js";
 import { ACP_AGENTS, isAcpProvider } from "./acp-agents.js";
 import { INSTALLATION_SCOPE, reviewAgentName } from "./agentconfig.js";
-import { outOfQuota, peekDispatchEntryOf, QUOTA_HOLD_PREFIX, QUOTA_STALL_DETAIL, quotaStallWords } from "./fallback.js";
+import { outOfQuota, peekDispatchEntryOf, QUOTA_HOLD_PREFIX, QUOTA_STALL_DETAIL, quotaStallWords, sealedBaseAuthModeOf } from "./fallback.js";
+import { readAuthModeStrict, type AuthMode } from "./keys.js";
 
 export type TaskReadinessBlocker =
   | { code: "unknown-task"; message: string }
@@ -523,7 +524,16 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
   const fallback = role === "builder" && profile !== null ? peekDispatchEntryOf(store, ref.id, taskId, now, runnerNames) : null;
   const activeFallback = fallback !== null && !("problem" in fallback) ? fallback : null;
   const effectiveProfile = activeFallback !== null ? activeFallback.entry.profile : profile;
-  const effectiveAuthMode = activeFallback !== null ? activeFallback.entry.authMode : "subscription";
+  const resolvedBaseAuthMode = (): AuthMode => {
+    if (effectiveProfile === null) return "subscription";
+    if (role === "builder") {
+      const sealedAuth = sealedBaseAuthModeOf(store, taskId);
+      if (sealedAuth !== null) return sealedAuth;
+    }
+    const strict = readAuthModeStrict(effectiveProfile.provider);
+    return strict.ok ? strict.mode : "subscription";
+  };
+  const effectiveAuthMode: AuthMode = activeFallback !== null ? activeFallback.entry.authMode : resolvedBaseAuthMode();
   if (effectiveProfile !== null && role === "builder") {
     // The agents' own usage readings or runner quota rows say the build agent is out, and no approved fallback takes it.
     const out = outOfQuota(store, { provider: effectiveProfile.provider, model: effectiveProfile.model, authMode: effectiveAuthMode }, now, { runners: runnerNames });

@@ -346,7 +346,7 @@ function disposeBuildOutcomeLocked(
       // A concluded success ends the failure streak and its backoff — and
       // proves the credential, clearing any quota stamp.
       store.resetStrikes(taskRef);
-      store.clearQuota(runner, provider, model ?? "");
+      store.clearQuota(runner, provider, model ?? "", store.getRun(runId)?.authMode ?? undefined);
       const evRoot = context.evidenceRoot ?? evidenceRoot(homedir());
       // Settle builder finding replies (HandoffResult.findingReplies + mailbox) BEFORE queuing automatic review
       // so any verified answers are already recorded when the reviewer pass settles.

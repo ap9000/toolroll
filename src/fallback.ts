@@ -282,6 +282,13 @@ function sealedChain(store: Store, taskId: string): Sealed {
   return { kind: "chain", chain, digest: chainDigestOf(chain, LIVE_CHAIN_VERSION), scope, routeDigest: routeDigestOf(route.route) };
 }
 
+/** The auth mode pinned on the base entry of an approved fallback chain, or null when no live chain is sealed. */
+export function sealedBaseAuthModeOf(store: Store, taskId: string): "subscription" | "api-key" | null {
+  if (!hasTables(store)) return null;
+  const sealed = sealedChain(store, taskId);
+  return sealed.kind === "chain" ? sealed.chain[0]!.authMode : null;
+}
+
 // ---- Out of quota: what the agents' own usage readings and runner quota rows say, read before a build is dispatched.
 
 export type OutOfQuota = { window: "weekly" | "5-hour" | null; resetAt: string | null };
@@ -422,7 +429,10 @@ function quotaRestored(store: Store, spec: { provider: string; model: string | n
       if (!one.reached && one.observedAt > since) return true;
     }
   }
-  return store.handle.prepare("SELECT 1 AS hit FROM quota WHERE provider = ? AND scope IN (?, '') AND state = 'exhausted' AND reset_at > ? AND reset_at <= ? LIMIT 1").get(spec.provider, model, since, stamp) !== undefined;
+  if (spec.authMode === undefined) {
+    return store.handle.prepare("SELECT 1 AS hit FROM quota WHERE provider = ? AND scope IN (?, '') AND state = 'exhausted' AND reset_at > ? AND reset_at <= ? LIMIT 1").get(spec.provider, model, since, stamp) !== undefined;
+  }
+  return store.handle.prepare("SELECT 1 AS hit FROM quota WHERE provider = ? AND scope IN (?, '') AND auth_mode = ? AND state = 'exhausted' AND reset_at > ? AND reset_at <= ? LIMIT 1").get(spec.provider, model, spec.authMode, since, stamp) !== undefined;
 }
 
 /**

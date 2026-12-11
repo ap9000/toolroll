@@ -79,7 +79,9 @@ import {
 import { storeEvidence, readVerifiedArtifact, EVIDENCE_CAPS } from "./evidence.js";
 import type { AuthorityChangeField } from "./plan.js";
 import type { ParsedReport } from "./scout-report.js";
-import { moveOnIfExhausted, onFallbackChain, outOfQuota, QUOTA_HOLD_PREFIX, QUOTA_WAIT_MS, quotaStallWords } from "./fallback.js";
+import { moveOnIfExhausted, onFallbackChain, outOfQuota, QUOTA_HOLD_PREFIX, QUOTA_WAIT_MS, quotaStallWords, sealedBaseAuthModeOf } from "./fallback.js";
+import { readAuthModeStrict, type AuthMode } from "./keys.js";
+import { isProviderId } from "./provider.js";
 import { moveTask } from "./task-moves.js";
 import { quietHolds, RELEASE_CHECK_WAIT, runningReleaseCheck } from "./release-quiet.js";
 import { landingHeld } from "./landing-holds.js";
@@ -435,8 +437,8 @@ export function acquireIfReady(
     provider?: string;
     /** The model this dispatch would run — the quota scope. */
     model?: string;
-    /** A fallback entry's pinned auth mode: its quota is that credential's, never the base's. */
-    authMode?: "subscription" | "api-key";
+    /** The auth mode this dispatch spends under: its quota is that credential's, never another auth mode's. */
+    authMode?: AuthMode;
     /** What this dispatch is FOR. Re-proved inside the transaction — the
      * caller's survey is not trusted (Codex planning review, finding 2). */
     dispatchRole?: "builder" | "planner" | "scout";
@@ -1246,7 +1248,13 @@ function sealFailure(store: Store, leaseId: string, args: FailureSeal): FailureD
     // queue. While a reading gives a reset still ahead, the dispatch tick holds it until then (fallback.ts outOfQuota);
     // with no fallback and no such reading, a strike-free hold of its own spaces the next try and shows the stall sentence.
     // A chain whose last entry ran out with no reading keeps the ordinary road below (fallback.ts closed it chain-ended).
-    const out = run.terminalClass === "usage-exhausted" ? outOfQuota(store, { provider: run.provider, model: run.model ?? null }, now) : null;
+    const runAuthMode: AuthMode | undefined =
+      run.authMode === "subscription" || run.authMode === "api-key" || run.authMode === "agent-login"
+        ? run.authMode
+        : sealedBaseAuthModeOf(store, taskId) ?? (isProviderId(run.provider) ? (() => { const strict = readAuthModeStrict(run.provider); return strict.ok ? strict.mode : undefined; })() : undefined);
+    const out = run.terminalClass === "usage-exhausted"
+      ? outOfQuota(store, { provider: run.provider, model: run.model ?? null, ...(runAuthMode === undefined ? {} : { authMode: runAuthMode }) }, now, { runners: [run.runner] })
+      : null;
     if (run.terminalClass === "usage-exhausted" && (out !== null || !onFallbackChain(store, runId))) {
       store.finishRun(runId, { outcome: "failed", reason: "usage-exhausted", now });
       moveTask(store.handle, taskId, "requeue", now);

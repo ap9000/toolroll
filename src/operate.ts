@@ -376,7 +376,7 @@ import { createScheduledFlow, describeSchedule, parseSchedule } from "./flow-sch
 import { fileTaskProposal, validateTaskText, type TaskProposalInput } from "./proposal.js";
 import { TEMPLATES, templateByName } from "./templates.js";
 import { isDirectChatProvider, isSubscriptionChatProvider, priceOf, PRICED_MODELS } from "./converse.js";
-import { clearFallbackChain, dispatchEntryOf, entryMovesOnWords, entryWords, fallbackSettingOf, outOfQuota, parseEntry, QUOTA_STALL_DETAIL, quotaStallWords, reconcileWalks, setFallbackChain, setPaidGrant, type FallbackEntry } from "./fallback.js";
+import { clearFallbackChain, dispatchEntryOf, entryMovesOnWords, entryWords, fallbackSettingOf, outOfQuota, parseEntry, QUOTA_STALL_DETAIL, quotaStallWords, reconcileWalks, sealedBaseAuthModeOf, setFallbackChain, setPaidGrant, type FallbackEntry } from "./fallback.js";
 import { resolvePhaseAgent, resolveScopeProfile, resolveRouteCandidates, routeOfTask, validateTaskAgentChoice, INSTALLATION_SCOPE, type TaskRoute } from "./agentconfig.js";
 import { applyModelChoices, type ApplyResult, type ExtraWrite, type ModelChange, type Slot, type SlotPhase } from "./model-choices.js";
 import { isTaskSize, legEffort, legOf, projectRoute, readinessRefuses, routeDigestOf, routeWords, TASK_SIZES, PHASES as ROUTE_PHASES, type TaskSize, type ReadinessLookup, type ReadinessObservation, type RouteOverride, type RouteStamp } from "./phase-routing.js";
@@ -414,7 +414,7 @@ import { plan as planTask } from "./planner.js";
 import { attachTmux, elapsedWords, openInTmux, PEEK_TAIL_LINES, runPeek, snapshotLiveRuns } from "./peek-cli.js";
 import { scout as scoutTask } from "./scout.js";
 import { profileDigestOf } from "./scope.js";
-import { PROVIDER_KEY_ENV, clearProviderKey, keyStatus, readAuthMode, readAuthModeStrict, readProviderKey, saveProviderKey, setAuthMode, verifyProviderKey, verdictWords } from "./keys.js";
+import { PROVIDER_KEY_ENV, clearProviderKey, keyStatus, readAuthMode, readAuthModeStrict, readProviderKey, saveProviderKey, setAuthMode, verifyProviderKey, verdictWords, type AuthMode } from "./keys.js";
 import { OPENROUTER_MANAGEMENT, OPENROUTER_MANAGEMENT_ENV, forgetOpenRouterKey, forgetOpenRouterManagementKey, openRouterManagementKeyStatus, saveOpenRouterKey, saveOpenRouterManagementKey } from "./openrouter-key.js";
 import { attachSharedLiveProviders, attachSharedOwnedCounts, run, terminateLiveProviders, liveProviderCount, mirrorOwnedProcesses, readOwnedCounts, run as execRun } from "./exec.js";
 import { hardenedGit, lazyFetchSafeGit, noLazyFetch, PARTIAL_CLONE_REFUSAL, setActiveGitEngineClient } from "./teardown-git.js";
@@ -3095,15 +3095,6 @@ async function tickCommand(
     const spec = routedDecision !== null && routedDecision.steppedDown
       ? { provider: resolution.spec.provider, model: routedDecision.model }
       : resolution.spec;
-    // OUT OF QUOTA with nothing to move to (fallback.ts outOfQuota): held before any claim, so no run and no strike.
-    // A chain with an entry that has quota was already chosen above; the build goes ahead once the reset passes.
-    if (!wantsPlan && !wantsScout && fallback === null) {
-      const out = outOfQuota(store, spec, clock(), { runners: [runner] });
-      if (out !== null && spec.model !== null) {
-        dispatched.push({ id, outcome: "skipped", reason: "provider-quota", detail: `${quotaStallWords(spec.model, out, clock())}. ${QUOTA_STALL_DETAIL}` });
-        continue;
-      }
-    }
     // THE AUTH MODE, strictly, before any claim or row (atomic authority
     // closure): a present mode file for the provider this pass would spend
     // as that says neither word is a stated problem — the same reader the
@@ -3113,6 +3104,17 @@ async function tickCommand(
     if (!brokenMode.ok) {
       dispatched.push({ id, outcome: "skipped", reason: "auth-mode", detail: brokenMode.problem });
       continue;
+    }
+    const baseAuthMode: AuthMode = (!wantsPlan && !wantsScout && route !== null && route.source === "approved" ? sealedBaseAuthModeOf(store, id) : null) ?? brokenMode.mode;
+    const effectiveAuthMode: AuthMode = fallback?.entry.authMode ?? baseAuthMode;
+    // OUT OF QUOTA with nothing to move to (fallback.ts outOfQuota): held before any claim, so no run and no strike.
+    // A chain with an entry that has quota was already chosen above; the build goes ahead once the reset passes.
+    if (!wantsPlan && !wantsScout && fallback === null) {
+      const out = outOfQuota(store, { ...spec, authMode: baseAuthMode }, clock(), { runners: [runner] });
+      if (out !== null && spec.model !== null) {
+        dispatched.push({ id, outcome: "skipped", reason: "provider-quota", detail: `${quotaStallWords(spec.model, out, clock())}. ${QUOTA_STALL_DETAIL}` });
+        continue;
+      }
     }
     // THE SIGN-IN PAUSE: a provider whose sign-in stopped working takes no
     // new work — no claim, no run, never a substitute — until a run or check on it works again or a
@@ -3185,9 +3187,9 @@ async function tickCommand(
     // second-best; the skip names the observation and the ways out.
     // Unknown readiness passes (every existing gate still applies).
     {
-      // Keyed to the credential this run spends under: a fallback entry's pinned mode, else the provider's own.
+      // Keyed to the credential this run spends under: a fallback entry's pinned mode, else the base entry's or provider's own.
       const unavailable = store.runnerReadinessOf(runner, spec.provider);
-      if (unavailable !== null && readinessRefuses(unavailable, fallback?.entry.authMode ?? (brokenMode.ok ? brokenMode.mode : "subscription"))) {
+      if (unavailable !== null && readinessRefuses(unavailable, effectiveAuthMode)) {
         const observed = `${unavailable.provider} is reported unavailable on ${runner} (${unavailable.reason}; observed ${unavailable.observedAt})`;
         dispatched.push({
           id,
@@ -3298,8 +3300,8 @@ async function tickCommand(
       provider: spec.provider,
       ...(spec.model === null ? {} : { model: spec.model }),
       // The credential this run spends under, for the claim's quota and readiness: a fallback entry's pinned mode, else
-      // the provider's own (an API-key Claude isn't stopped by a subscription login seen signed out).
-      ...(fallback !== null ? { authMode: fallback.entry.authMode } : brokenMode.ok && (brokenMode.mode === "api-key" || brokenMode.mode === "subscription") ? { authMode: brokenMode.mode } : {}),
+      // the base entry's or provider's own (an API-key Claude isn't stopped by a subscription login seen signed out).
+      authMode: effectiveAuthMode,
       ...(text(flags, "incarnation") === undefined ? {} : { incarnation: text(flags, "incarnation") as string }),
     });
     if (claimed.ok) untakenTrial = null;
