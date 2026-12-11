@@ -19,7 +19,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { execFile, spawnSync } from "node:child_process";
 import { rm } from "node:fs/promises";
-import { closeSync, constants as fsConstants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { markNeverIndex } from "./never-index.js";
 import { withoutLeadTokenEnv } from "./names.js";
@@ -55,7 +55,7 @@ export type SharedCopy = {
 
 type Ready = { version: 1; repo: string; key: string; lock: string; node: string; setup: string; tree: string | null; manifest?: string | null; createdAt: string };
 
-export type DepsLinkMode = "link" | "cow" | "hardlink-ro";
+type DepsLinkMode = "link" | "cow";
 
 export function sharedDepsRoot(databaseFile: string): string {
   return join(dirname(databaseFile), DEPS_FOLDER);
@@ -400,54 +400,6 @@ export function cloneInto(worktree: string, shared: string, options: { allowFull
 }
 
 /**
- * Hard-link a verified read-only shared `node_modules` into a checkout on filesystems without reflink support.
- * Every hard-linked file stays read-only (`a-w`), so in-place writes fail rather than mutating another checkout's
- * inode, while unlinking and creating a replacement affects only this checkout.
- */
-export function hardlinkReadOnlyInto(worktree: string, shared: string): boolean {
-  const at = join(worktree, NODE_MODULES);
-  if (existsSync(at) || isLink(at)) return false;
-  const root = dirname(dirname(shared)), key = basename(dirname(shared));
-  if (readyCopy(root, key) !== shared) return false;
-  let sharedReal: string;
-  try { sharedReal = realpathSync(shared); } catch { return false; }
-  const staging = join(worktree, `.node_modules.hl-${process.pid}-${randomBytes(4).toString("hex")}`);
-  try {
-    mkdirSync(staging);
-    const stack: [string, string][] = [[shared, staging]];
-    while (stack.length > 0) {
-      const [srcDir, dstDir] = stack.pop()!;
-      for (const entry of readdirSync(srcDir)) {
-        if (entry === ".metadata_never_index") continue;
-        const src = join(srcDir, entry);
-        const dst = join(dstDir, entry);
-        const st = lstatSync(src);
-        if (st.isSymbolicLink()) {
-          const targetReal = realpathSync(src);
-          if (!insideReal(targetReal, sharedReal)) throw new Error("Escaping symlink in shared copy");
-          symlinkSync(readlinkSync(src), dst);
-        } else if (st.isDirectory()) {
-          mkdirSync(dst);
-          stack.push([src, dst]);
-        } else if (st.isFile()) {
-          linkSync(src, dst);
-        } else {
-          throw new Error("Unsupported entry in shared copy");
-        }
-      }
-    }
-    if (readyCopy(root, key) !== shared) throw new Error("Shared copy is no longer available");
-    markNeverIndex(staging);
-    renameSync(staging, at);
-    touch(dirname(shared));
-    return true;
-  } catch {
-    try { writable(staging, true); rmSync(staging, { recursive: true, force: true }); } catch { /* best-effort */ }
-    return false;
-  }
-}
-
-/**
  * Upgrade a checkout currently linking a verified read-only shared copy into an isolated, writable CoW clone
  * (falling back to a full copy when reflink is unavailable) so writes to `node_modules` never touch the shared copy.
  */
@@ -476,20 +428,17 @@ export function materializeWritableDeps(worktree: string, root: string, options:
 
 /**
  * Put a shared copy into a checkout that has no node_modules: links (default: top-level symlinks into the read-only
- * verified copy, falling back to CoW clone), explicit `"cow"` (copy-on-write clone), or `"hardlink-ro"` (read-only
- * hard-linked tree). null: nothing worked, and the caller runs the plain setup.
+ * verified copy, falling back to CoW clone) or explicit `"cow"` (copy-on-write clone). null: nothing worked, and the
+ * caller runs the plain setup.
  */
 export function linkInto(
   worktree: string,
   shared: string,
   options: { mode?: DepsLinkMode; allowFullCopyFallback?: boolean } = {},
-): "link" | "clone" | "hardlink-ro" | null {
+): "link" | "clone" | null {
   const mode = options.mode ?? "link";
   if (mode === "cow") {
     return cloneInto(worktree, shared, { allowFullCopyFallback: options.allowFullCopyFallback ?? false }) !== null ? "clone" : null;
-  }
-  if (mode === "hardlink-ro") {
-    return hardlinkReadOnlyInto(worktree, shared) ? "hardlink-ro" : null;
   }
   const at = join(worktree, NODE_MODULES);
   if (existsSync(at) || isLink(at)) return null;
@@ -697,8 +646,7 @@ export function promoteInstall(args: { root: string; repo: string; worktree: str
     // Another checkout made this copy first: use theirs.
     shared = readyCopy(args.root, args.key);
   }
-  const linkedRaw = shared === null ? null : linkInto(args.worktree, shared);
-  const linked: "link" | "clone" | null = linkedRaw === "link" || linkedRaw === "clone" ? linkedRaw : null;
+  const linked = shared === null ? null : linkInto(args.worktree, shared);
   if (linked === null && !existsSync(partial) && shared === join(args.root, args.key, NODE_MODULES) && !existsSync(own)) {
     // Ours became the shared copy but couldn't be linked: it goes back to being this checkout's own install.
     writable(shared, true);

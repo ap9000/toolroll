@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
   cloneInto,
-  hardlinkReadOnlyInto,
   linkInto,
   linkedKey,
   lockDigest,
@@ -41,7 +40,7 @@ function fakeInstall(dir: string): void {
   writeFileSync(join(dir, "node_modules", ".package-lock.json"), readFileSync(join(dir, "package-lock.json")));
 }
 
-describe("shared-deps copy-on-write, hardlink-ro, integrity manifest and CoW caches", () => {
+describe("shared-deps copy-on-write, integrity manifest and CoW caches", () => {
   let root: string;
   let deps: string;
 
@@ -171,31 +170,6 @@ describe("shared-deps copy-on-write, hardlink-ro, integrity manifest and CoW cac
     expect(readFileSync(join(shared, "left-pad", "index.js"), "utf8")).toBe("module.exports = 'verified';\n");
     expect(readFileSync(join(checkoutB, "node_modules", "left-pad", "index.js"), "utf8")).toBe("module.exports = 'verified';\n");
     expect(readyCopy(deps, key)).toBe(shared);
-  });
-
-  test("hardlink-ro mode hard-links files read-only so in-place writes fail and never corrupt another checkout", () => {
-    const first = makeCheckout(root, "first");
-    const checkoutA = makeCheckout(root, "checkout-a");
-    const checkoutB = makeCheckout(root, "checkout-b");
-    fakeInstall(first);
-    const key = "3".repeat(24);
-    promoteInstall({ root: deps, repo: REPO, worktree: first, key, lock: lockDigest(first)!, node: "v22 darwin arm64", setupDigest: "s1", now: T0 });
-    const shared = readyCopy(deps, key)!;
-
-    expect(hardlinkReadOnlyInto(checkoutA, shared)).toBe(true);
-    expect(linkInto(checkoutB, shared, { mode: "hardlink-ro" })).toBe("hardlink-ro");
-
-    // Same inode (zero extra disk blocks), read-only (in-place write fails with EACCES).
-    expect(lstatSync(join(checkoutA, "node_modules", "left-pad", "index.js")).ino).toBe(
-      lstatSync(join(shared, "left-pad", "index.js")).ino,
-    );
-    expect(() => writeFileSync(join(checkoutA, "node_modules", "left-pad", "index.js"), "mutated")).toThrow();
-
-    // Unlink-and-replace in checkout A leaves shared copy and checkout B completely untouched!
-    rmSync(join(checkoutA, "node_modules", "left-pad", "index.js"));
-    writeFileSync(join(checkoutA, "node_modules", "left-pad", "index.js"), "module.exports = 'replaced-in-a';\n");
-    expect(readFileSync(join(shared, "left-pad", "index.js"), "utf8")).toBe("module.exports = 'verified';\n");
-    expect(readFileSync(join(checkoutB, "node_modules", "left-pad", "index.js"), "utf8")).toBe("module.exports = 'verified';\n");
   });
 
   test("materializeWritableDeps upgrades a read-only linked checkout to an isolated writable CoW copy", () => {
