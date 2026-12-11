@@ -737,29 +737,6 @@ export function liveRunHostRuntimes(
   return census.status === "ok" ? census.liveRuntimes : "unknown";
 }
 
-/** Pids of live run hosts in `stateDir`, each proved by its recorded pid, start time, spec digest and protocol version
- * via Rust `toolroll-engine`, or `"unknown"` on scan failure. */
-export function liveRunHostPids(
-  stateDir: string,
-  probe: ProcessProbe = realProcessProbe,
-  databaseFile?: string,
-): number[] | "unknown" {
-  void probe;
-  const census = scanRunHosts(stateDir, databaseFile === undefined ? {} : { databaseFile });
-  return census.status === "ok" ? census.livePids : "unknown";
-}
-
-/** Count currently live run-host processes in `stateDir` via Rust `toolroll-engine`, or `"unknown"` on scan failure. */
-export function countLiveRunHosts(
-  stateDir: string,
-  probe: ProcessProbe = realProcessProbe,
-  databaseFile?: string,
-): number | "unknown" {
-  void probe;
-  const census = scanRunHosts(stateDir, databaseFile === undefined ? {} : { databaseFile });
-  return census.status === "ok" ? census.liveCount : "unknown";
-}
-
 /** Whether a staged runtime `dist` declares run-host adoption support (`capabilities.json`). */
 export function distSupportsAdopt(dist: string): boolean {
   try {
