@@ -24,6 +24,7 @@ import { PLAN_LOGIN_PROVABLE } from "./plan-login.js";
 import { canonicalChainJson, chainDigestOf, LIVE_CHAIN_VERSION, liveChainFromJson, machineActing, profileDigestOf, type ChainEntry, type ExecutionProfile, type Scope, type UnattendedPermissionMode } from "./scope.js";
 import type { Store, TaskRef } from "./store.js";
 import { moveTask } from "./task-moves.js";
+import { shortWhen, viewerZone } from "./when.js";
 
 const MAX_FALLBACK_ENTRIES = 3;
 
@@ -32,7 +33,7 @@ export type FallbackEntry = { provider: string; model: string; authMode: "subscr
 export type FallbackSetting = { repo: string; entries: FallbackEntry[]; paidGrant: { by: string; at: string } | null; updatedBy: string; updatedAt: string };
 
 type WalkRow = { id: number; taskRef: number; scopeDigest: string; chainDigest: string; cursor: number; tailRun: number; state: "open" | "closed"; closedReason: string | null };
-type RunBinding = { id: number; taskRef: number; role: string; provider: string; model: string | null; outcome: string | null; reason: string | null; parentRun: number | null;
+type RunBinding = { id: number; taskRef: number; runner: string; role: string; provider: string; model: string | null; outcome: string | null; reason: string | null; parentRun: number | null;
   chainCycle: number | null; chainIndex: number | null; entryDigest: string | null; authMode: string | null; terminalClass: string | null; providerStartedAt: string | null; finishedAt: string | null };
 
 const tablesSeen = new WeakSet<object>();
@@ -281,6 +282,161 @@ function sealedChain(store: Store, taskId: string): Sealed {
   return { kind: "chain", chain, digest: chainDigestOf(chain, LIVE_CHAIN_VERSION), scope, routeDigest: routeDigestOf(route.route) };
 }
 
+// ---- Out of quota: what the agents' own usage readings and runner quota rows say, read before a build is dispatched.
+
+export type OutOfQuota = { window: "weekly" | "5-hour" | null; resetAt: string | null };
+
+/** The plan windows that bind this exact agent: Antigravity's non-Gemini models draw on its partner buckets, its Gemini
+ * models and the Gemini CLI on the plan's own 5-hour and weekly windows (phase-routing.ts roomFor), and every other
+ * provider on any window it reports. */
+function bindingWindow(spec: { provider: string; model: string }, window: string): boolean {
+  if (spec.provider === "antigravity" && !spec.model.trim().toLowerCase().startsWith("gemini")) return window === "five_hour_partner" || window === "seven_day_partner";
+  if (spec.provider === "antigravity" || spec.provider === "gemini") return window === "five_hour" || window === "seven_day";
+  return true;
+}
+
+const windowWord = (window: string, minutes: number | null): "weekly" | "5-hour" =>
+  window.startsWith("five_hour") ? "5-hour" : window.startsWith("seven_day") ? "weekly" : minutes !== null && minutes <= 300 ? "5-hour" : "weekly";
+
+/**
+ * Whether this exact agent is out of quota now, and until when: a reported plan window that binds it (reached, with a
+ * reset still ahead) or an exhausted runner quota row (with a reset still ahead, or unknown reset). An API-key entry
+ * is never blocked by subscription plan windows. When `runners` is given, runner-scoped quota rows only block when
+ * every candidate runner is exhausted. The latest known reset wins. Read only.
+ */
+export function outOfQuota(
+  store: Store,
+  spec: { provider: string; model: string | null; authMode?: "subscription" | "api-key" | "agent-login" },
+  now: Date,
+  options: { runners?: readonly string[] } = {},
+): OutOfQuota | null {
+  if (spec.model === null) return null;
+  const model = spec.model;
+  const stamp = now.toISOString();
+  const found: OutOfQuota[] = [];
+  if (spec.authMode !== "api-key") {
+    for (const one of store.providerLimits()) {
+      if (one.provider !== spec.provider || !one.reached || one.resetsAt === null || one.resetsAt <= stamp || !bindingWindow({ provider: spec.provider, model }, one.window)) continue;
+      found.push({ window: windowWord(one.window, one.windowMinutes), resetAt: one.resetsAt });
+    }
+  }
+  const authFilter = spec.authMode === undefined ? "" : " AND auth_mode = ?";
+  const quotaRows = (spec.authMode === undefined
+    ? store.handle.prepare(`SELECT runner, reset_at FROM quota WHERE provider = ? AND scope IN (?, '') AND state = 'exhausted' AND (reset_at IS NULL OR reset_at > ?)`).all(spec.provider, model, stamp)
+    : store.handle.prepare(`SELECT runner, reset_at FROM quota WHERE provider = ? AND scope IN (?, '') AND state = 'exhausted' AND (reset_at IS NULL OR reset_at > ?)${authFilter}`).all(spec.provider, model, stamp, spec.authMode)
+  ) as { runner: string; reset_at: string | null }[];
+  const runners = options.runners;
+  if (runners !== undefined && runners.length > 0) {
+    const byRunner = new Map<string, (string | null)[]>();
+    for (const row of quotaRows) {
+      const list = byRunner.get(row.runner) ?? [];
+      list.push(row.reset_at);
+      byRunner.set(row.runner, list);
+    }
+    if (runners.every(name => byRunner.has(name))) {
+      // Earliest runner reset unblocks dispatch, while within one runner the latest reset holds.
+      let earliestKnown: string | null = null;
+      let anyUnknown = false;
+      for (const name of runners) {
+        const resets = byRunner.get(name)!;
+        const known = resets.filter((r): r is string => r !== null).sort();
+        const runnerReset = known.at(-1) ?? null;
+        if (runnerReset === null) anyUnknown = true;
+        else if (earliestKnown === null || Date.parse(runnerReset) < Date.parse(earliestKnown)) earliestKnown = runnerReset;
+      }
+      if (earliestKnown !== null) {
+        found.push({ window: Date.parse(earliestKnown) - now.getTime() > 5 * 3_600_000 ? "weekly" : "5-hour", resetAt: earliestKnown });
+      } else if (anyUnknown) {
+        found.push({ window: null, resetAt: null });
+      }
+    }
+  } else if (quotaRows.length > 0) {
+    const known = quotaRows.map(r => r.reset_at).filter((r): r is string => r !== null).sort();
+    const latest = known.at(-1) ?? null;
+    if (latest !== null) {
+      found.push({ window: Date.parse(latest) - now.getTime() > 5 * 3_600_000 ? "weekly" : "5-hour", resetAt: latest });
+    } else {
+      found.push({ window: null, resetAt: null });
+    }
+  }
+  return found.reduce<OutOfQuota | null>((best, one) => {
+    if (best === null) return one;
+    if (one.resetAt === null) return best;
+    if (best.resetAt === null) return one;
+    return Date.parse(one.resetAt) > Date.parse(best.resetAt) ? one : best;
+  }, null);
+}
+
+/** A reset as this computer's short local time: "16:40", "tomorrow 09:00", "Dec 9 09:00"; "it resets" when unknown. */
+function quotaResetWords(resetAt: string | null, now: Date, zone: string = viewerZone()): string {
+  if (resetAt === null || Number.isNaN(Date.parse(resetAt))) return "it resets";
+  return shortWhen(resetAt, now, zone, true).replace(/^Tomorrow /, "tomorrow ");
+}
+
+/** What the words know about a limit: its window, or null when no reading names one (then no window is guessed). */
+export type QuotaWindowWords = { window: "weekly" | "5-hour" | null; resetAt: string | null };
+
+/** The one sentence for an agent out of quota: "gemini-3-pro is out of weekly quota until Dec 9 09:00". */
+function outOfQuotaWords(model: string, out: QuotaWindowWords, now: Date, zone: string = viewerZone()): string {
+  return `${model} is out of ${out.window === null ? "" : `${out.window} `}quota until ${quotaResetWords(out.resetAt, now, zone)}`;
+}
+
+/** A usage-exhausted build with no fallback and no reset time: a strike-free hold (owner `quota:<ref>`, replaced on each
+ * repeat) spaces the next try this far apart (claim.ts sealFailure). */
+export const QUOTA_HOLD_PREFIX = "quota:";
+export const QUOTA_WAIT_MS = 30 * 60_000;
+
+/** Whether this run spent on an approved fallback chain (bound to a walk). Read only. */
+export const onFallbackChain = (store: Store, runId: number): boolean => hasTables(store) && (bindingOf(store, runId)?.chainCycle ?? null) !== null;
+
+/** The stall's words when nothing else can run: the sentence, and what to do. */
+export const QUOTA_STALL_DETAIL = "It starts again by itself when the quota resets.";
+export const quotaStallWords = (model: string, out: QuotaWindowWords, now: Date, zone: string = viewerZone()): string => `${outOfQuotaWords(model, out, now, zone)}; add a fallback`;
+
+/**
+ * Whether this agent's quota is back after a reset since `since`: not out now, and positive evidence of it, a binding
+ * reading or exhausted quota row whose reset fell in (since, now], or a binding reading taken after `since` that isn't
+ * reached. With no reading at all it stays false, so a move on a recognised plan limit with no reading stands. Read only.
+ */
+function quotaRestored(store: Store, spec: { provider: string; model: string | null; authMode?: "subscription" | "api-key" | "agent-login" }, since: string, now: Date): boolean {
+  if (spec.model === null || outOfQuota(store, spec, now) !== null) return false;
+  const model = spec.model;
+  const stamp = now.toISOString();
+  if (spec.authMode !== "api-key") {
+    for (const one of store.providerLimits()) {
+      if (one.provider !== spec.provider || !bindingWindow({ provider: spec.provider, model }, one.window)) continue;
+      if (one.resetsAt !== null && one.resetsAt > since && one.resetsAt <= stamp) return true;
+      if (!one.reached && one.observedAt > since) return true;
+    }
+  }
+  return store.handle.prepare("SELECT 1 AS hit FROM quota WHERE provider = ? AND scope IN (?, '') AND state = 'exhausted' AND reset_at > ? AND reset_at <= ? LIMIT 1").get(spec.provider, model, since, stamp) !== undefined;
+}
+
+/**
+ * Where a fresh walk starts: 0 while the base agent has quota; else the first later entry that has quota, obeys paid
+ * grant and per-task builder authority rules; else null (every entry is out or disallowed). Each fresh build asks again,
+ * so the base runs again as soon as its reset passes.
+ */
+function quotaStartIndex(
+  store: Store,
+  chain: readonly ChainEntry[],
+  repo: string | null,
+  now: Date,
+  options: { ref?: Pick<TaskRef, "repo" | "builderProvider" | "builderModel"> | null; runners?: readonly string[] } = {},
+): number | null {
+  const has = (entry: ChainEntry): boolean => outOfQuota(store, { provider: entry.profile.provider, model: entry.profile.model, authMode: entry.authMode }, now, options) === null;
+  if (chain.length === 0 || has(chain[0]!)) return 0;
+  for (let index = 1; index < chain.length; index++) {
+    const entry = chain[index]!;
+    if (!has(entry)) continue;
+    const paid = entryPaid(store, { provider: entry.profile.provider, authMode: entry.authMode });
+    if (paid && !paidGrantLive(store, repo)) continue;
+    if (options.ref !== undefined && taskBuilderFallbackProblem(store, options.ref, { provider: entry.profile.provider, model: entry.profile.model }, paid) !== null) continue;
+    return index;
+  }
+  return null;
+}
+
 // ---- The walk.
 
 function walkOf(row: Record<string, unknown> | undefined): WalkRow | null {
@@ -292,11 +448,11 @@ function walkOf(row: Record<string, unknown> | undefined): WalkRow | null {
 const openWalk = (store: Store, taskRef: number): WalkRow | null => walkOf(store.handle.prepare("SELECT * FROM fallback_walk WHERE task_ref = ? AND state = 'open'").get(taskRef));
 
 function bindingOf(store: Store, runId: number): RunBinding | null {
-  const row = store.handle.prepare("SELECT id, task_ref, role, provider, model, outcome, reason, parent_run, chain_cycle, chain_index, entry_digest, auth_mode, terminal_class, provider_started_at, finished_at FROM run WHERE id = ?").get(runId);
+  const row = store.handle.prepare("SELECT id, task_ref, runner, role, provider, model, outcome, reason, parent_run, chain_cycle, chain_index, entry_digest, auth_mode, terminal_class, provider_started_at, finished_at FROM run WHERE id = ?").get(runId);
   if (row === undefined) return null;
   const opt = (key: string): string | null => row[key] == null ? null : String(row[key]);
   const num = (key: string): number | null => row[key] == null ? null : Number(row[key]);
-  return { id: Number(row["id"]), taskRef: Number(row["task_ref"]), role: String(row["role"]), provider: String(row["provider"]), model: opt("model"), outcome: opt("outcome"), reason: opt("reason"), parentRun: num("parent_run"),
+  return { id: Number(row["id"]), taskRef: Number(row["task_ref"]), runner: String(row["runner"]), role: String(row["role"]), provider: String(row["provider"]), model: opt("model"), outcome: opt("outcome"), reason: opt("reason"), parentRun: num("parent_run"),
     chainCycle: num("chain_cycle"), chainIndex: num("chain_index"), entryDigest: opt("entry_digest"), authMode: opt("auth_mode"), terminalClass: opt("terminal_class"), providerStartedAt: opt("provider_started_at"), finishedAt: opt("finished_at") };
 }
 
@@ -313,18 +469,45 @@ function closeWalk(store: Store, id: number, reason: string, now: Date): void {
  * starts a fresh walk at the base. Whichever pass gets here, after any crash, settles it the same way.
  */
 function settleWalk(store: Store, walk: WalkRow, now: Date): void {
+  const reason = settledReason(store, walk, now);
+  if (reason !== null) closeWalk(store, walk.id, reason, now);
+}
+
+/** The resolver's verdict without writing it: why the walk closes, or null while it stays open. */
+function settledReason(store: Store, walk: WalkRow, now: Date): string | null {
   const ref = store.refForId(walk.taskRef);
   const scope = ref === null ? null : store.getScope(ref.externalId);
-  if (ref === null || scope === null || scope.approvedDigest !== walk.scopeDigest || scope.digest !== walk.scopeDigest) { closeWalk(store, walk.id, "approval-changed", now); return; }
+  if (ref === null || scope === null || scope.approvedDigest !== walk.scopeDigest || scope.digest !== walk.scopeDigest) return "approval-changed";
   const pending = pendingMove(store, walk.id, walk.cursor);
   const tail = bindingOf(store, walk.tailRun);
   const finished = !pending && (tail?.outcome === "built" || tail?.outcome === "no-change");
   const state = store.getTask(ref.externalId)?.state;
-  if (state === "cancelled" || state === "done") { closeWalk(store, walk.id, finished ? "succeeded" : "task-ended", now); return; }
-  if (pending) return;
-  if (tail === null) { closeWalk(store, walk.id, "entry-ended", now); return; }
-  if (tail.outcome === null || tail.outcome === "parked") return;
-  closeWalk(store, walk.id, finished ? "succeeded" : "entry-ended", now);
+  if (state === "cancelled" || state === "done") return finished ? "succeeded" : "task-ended";
+  // A move not yet started gives way to the base once the base's quota is back after a reset since the walk left it:
+  // the walk closes and the next build runs as the base. A fallback run already going is never interrupted.
+  if (pending) return baseRestored(store, walk, ref.externalId, now) ? "quota-reset" : null;
+  if (tail === null) return "entry-ended";
+  if (tail.outcome === null || tail.outcome === "parked") return null;
+  return finished ? "succeeded" : "entry-ended";
+}
+
+/** Whether the walk's base has quota again since the walk left it: its first move, or its opening when it opened past
+ * the base (openPastBase). */
+function baseRestored(store: Store, walk: WalkRow, taskId: string, now: Date): boolean {
+  const sealed = sealedChain(store, taskId);
+  if (sealed.kind !== "chain") return false;
+  const base = sealed.chain[0]!;
+  const row = store.handle.prepare(`SELECT CASE WHEN EXISTS (SELECT 1 FROM run WHERE chain_cycle = w.id AND chain_index = 0)
+    THEN (SELECT MIN(moved_at) FROM fallback_move WHERE walk = w.id) ELSE w.opened_at END AS left_at FROM fallback_walk w WHERE w.id = ?`).get(walk.id);
+  const since = row?.["left_at"];
+  if (since == null) return false;
+  return quotaRestored(store, { provider: base.profile.provider, model: base.profile.model, authMode: base.authMode }, String(since), now);
+}
+
+/** The walk a run admitted now would join: the open one unless the resolver would close it. Read only. */
+function standingWalk(store: Store, taskRef: number, now: Date): WalkRow | null {
+  const walk = openWalk(store, taskRef);
+  return walk === null || settledReason(store, walk, now) !== null ? null : walk;
 }
 
 /** Each tick, before any dispatch: settle every open walk. */
@@ -339,36 +522,97 @@ export function reconcileWalks(store: Store, now: Date): void {
 export type FallbackDispatch = { index: number; entry: ChainEntry; paid: boolean } | { problem: string } | null;
 
 /**
+ * Read-only mirror of `dispatchEntryOf` for status and GET diagnosis surfaces (never writes to SQLite): returns the
+ * fallback entry the next build would run as (including pre-dispatch advancement past an exhausted primary), or null
+ * when the ordinary base road applies.
+ */
+export function peekDispatchEntryOf(
+  store: Store,
+  taskRef: number,
+  taskId: string,
+  now: Date,
+  runners?: readonly string[],
+): FallbackDispatch {
+  if (!hasTables(store)) return null;
+  const sealed = sealedChain(store, taskId);
+  if (sealed.kind === "none") return null;
+  if (sealed.kind === "problem") return { problem: sealed.problem };
+  const ref = store.refForId(taskRef);
+  const walk = standingWalk(store, taskRef, now);
+  if (walk === null) {
+    const start = quotaStartIndex(store, sealed.chain, ref?.repo ?? null, now, { ref, ...(runners === undefined ? {} : { runners }) });
+    if (start === null || start === 0) return null;
+    const entry = sealed.chain[start]!;
+    return { index: start, entry, paid: entryPaid(store, { provider: entry.profile.provider, authMode: entry.authMode }) };
+  }
+  if (walk.cursor === 0 || walk.chainDigest !== sealed.digest) return null;
+  const entry = sealed.chain[walk.cursor];
+  if (entry === undefined) return null;
+  const paid = entryPaid(store, { provider: entry.profile.provider, authMode: entry.authMode });
+  if (paid && !paidGrantLive(store, ref?.repo ?? null)) return null;
+  return { index: walk.cursor, entry, paid };
+}
+
+/**
  * Which entry the next build of this task runs as, read by the tick before anything is claimed: null is the ordinary
  * road (no chain, or the base agent). A move whose paid grant has since gone closes here and says so: nothing runs on it.
  */
-export function dispatchEntryOf(store: Store, taskRef: number, taskId: string, now: Date): FallbackDispatch {
+export function dispatchEntryOf(store: Store, taskRef: number, taskId: string, now: Date, runners?: readonly string[]): FallbackDispatch {
   if (!hasTables(store)) return null;
   const sealed = sealedChain(store, taskId);
   if (sealed.kind === "none") return null;
   if (sealed.kind === "problem") return { problem: sealed.problem };
   return store.transact(() => {
+    const ref = store.refForId(taskRef);
     const before = openWalk(store, taskRef);
     if (before !== null) settleWalk(store, before, now);
     const walk = openWalk(store, taskRef);
-    if (walk === null || walk.cursor === 0) return null;
+    if (walk === null) {
+      // A fresh walk: it starts at the base, unless the base is out of quota and a later approved entry has capacity.
+      const start = quotaStartIndex(store, sealed.chain, ref?.repo ?? null, now, { ref, ...(runners === undefined ? {} : { runners }) });
+      if (start === null || start === 0) return null;
+      const entry = sealed.chain[start]!;
+      return { index: start, entry, paid: entryPaid(store, { provider: entry.profile.provider, authMode: entry.authMode }) };
+    }
+    if (walk.cursor === 0) return null;
     if (walk.chainDigest !== sealed.digest) { closeWalk(store, walk.id, "approval-changed", now); return null; }
     const entry = sealed.chain[walk.cursor];
     if (entry === undefined) { closeWalk(store, walk.id, "chain-ended", now); return null; }
     const paid = entryPaid(store, { provider: entry.profile.provider, authMode: entry.authMode });
-    if (paid && !paidGrantLive(store, store.refForId(taskRef)?.repo ?? null)) { closeWalk(store, walk.id, "grant-withheld", now); return null; }
+    if (paid && !paidGrantLive(store, ref?.repo ?? null)) { closeWalk(store, walk.id, "grant-withheld", now); return null; }
     return { index: walk.cursor, entry, paid };
   });
 }
 
 /** A route stamp for a fallback entry, checked against the sealed chain: the admission's proof of `fallback` provenance. */
-export function fallbackStampProblem(store: Store, taskRef: number, taskId: string, stamp: { routeDigest: string; phase: string; provider: string; model: string | null }, parentRun: number | null): string | null {
+export function fallbackStampProblem(
+  store: Store,
+  taskRef: number,
+  taskId: string,
+  stamp: { routeDigest: string; phase: string; provider: string; model: string | null },
+  parentRun: number | null,
+  now: Date,
+  runner?: string,
+): string | null {
   if (!hasTables(store)) return "this database has no fallback records yet";
   const sealed = sealedChain(store, taskId);
   if (sealed.kind !== "chain") return sealed.kind === "problem" ? sealed.problem : "this approval names no fallback agents";
   if (stamp.routeDigest !== sealed.routeDigest) return "the stamp names a route the approval doesn't";
-  const walk = openWalk(store, taskRef);
-  if (walk === null) return "no walk is open for this task";
+  const ref = store.refForId(taskRef);
+  const walk = standingWalk(store, taskRef, now);
+  if (walk === null) {
+    // A fresh walk opens past the base only where the base is out of quota: the same question dispatch asked.
+    const start = quotaStartIndex(store, sealed.chain, ref?.repo ?? null, now, { ref, ...(runner === undefined ? {} : { runners: [runner] }) });
+    if (start === null || start === 0) return "no walk is open for this task";
+    if (stamp.phase !== "build") return "a fresh walk opens with a build";
+    const entry = sealed.chain[start]!;
+    if (stamp.provider !== entry.profile.provider || stamp.model !== entry.profile.model) return `the chain's entry with quota is ${entry.profile.provider} · ${entry.profile.model}, not ${stamp.provider} · ${stamp.model ?? "(none)"}`;
+    const paid = entryPaid(store, { provider: entry.profile.provider, authMode: entry.authMode });
+    if (paid && !paidGrantLive(store, ref?.repo ?? null)) return "paid fallback isn't allowed for this project";
+    const builderProblem = taskBuilderFallbackProblem(store, ref, { provider: entry.profile.provider, model: entry.profile.model }, paid);
+    if (builderProblem !== null) return builderProblem;
+    return null;
+  }
   const entry = sealed.chain[walk.cursor];
   if (entry === undefined || walk.cursor === 0) return "the chain has no fallback entry here";
   const model = stamp.phase === "repair" ? (entry.profile.repairModel === "inherit" ? entry.profile.model : entry.profile.repairModel) : entry.profile.model;
@@ -411,7 +655,7 @@ export function bindRunToWalk(store: Store, runId: number, now: Date): string | 
   const walk = openWalk(store, run.taskRef);
   if (walk === null) {
     const base = sealed.chain[0]!;
-    if (run.provider !== base.profile.provider || run.model !== base.profile.model) return "a new walk starts at the chain's base agent";
+    if (run.provider !== base.profile.provider || run.model !== base.profile.model) return openPastBase(store, run, ref, sealed, now);
     const made = store.handle.prepare("INSERT INTO fallback_walk (task_ref, scope_digest, chain_digest, tail_run, opened_at) VALUES (?, ?, ?, ?, ?)")
       .run(run.taskRef, sealed.scope.digest, sealed.digest, run.id, now.toISOString());
     stampRun(store, run.id, Number(made.lastInsertRowid), 0, base);
@@ -428,6 +672,30 @@ export function bindRunToWalk(store: Store, runId: number, now: Date): string | 
   } else if (bindingOf(store, walk.tailRun)?.outcome !== "parked") return "the walk's attempt is still running";
   store.handle.prepare("UPDATE fallback_walk SET tail_run = ? WHERE id = ?").run(run.id, walk.id);
   stampRun(store, run.id, walk.id, walk.cursor, entry);
+  return null;
+}
+
+/**
+ * A fresh walk opening past its base, because the base is out of quota (quotaStartIndex, asked again here so dispatch,
+ * admission and spawn agree): the walk opens at that entry with this run as its tail, and the task log says so once.
+ */
+function openPastBase(store: Store, run: RunBinding, ref: TaskRef, sealed: Extract<Sealed, { kind: "chain" }>, now: Date): string | null {
+  const start = quotaStartIndex(store, sealed.chain, ref.repo, now, { ref, runners: [run.runner] });
+  const entry = start === null || start === 0 ? undefined : sealed.chain[start];
+  if (entry === undefined || start === null) return "a new walk starts at the chain's base agent";
+  if (run.provider !== entry.profile.provider || run.model !== entry.profile.model) return `a new walk starts at ${entry.profile.provider} · ${entry.profile.model}, not ${run.provider} · ${run.model ?? "(none)"}`;
+  const paid = entryPaid(store, { provider: entry.profile.provider, authMode: entry.authMode });
+  if (paid && !paidGrantLive(store, ref.repo)) return "paid fallback isn't allowed for this project";
+  const builderProblem = taskBuilderFallbackProblem(store, ref, { provider: entry.profile.provider, model: entry.profile.model }, paid);
+  if (builderProblem !== null) return builderProblem;
+  const made = store.handle.prepare("INSERT INTO fallback_walk (task_ref, scope_digest, chain_digest, cursor, tail_run, opened_at) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(run.taskRef, sealed.scope.digest, sealed.digest, start, run.id, now.toISOString());
+  stampRun(store, run.id, Number(made.lastInsertRowid), start, entry);
+  const base = sealed.chain[0]!;
+  const out = outOfQuota(store, { provider: base.profile.provider, model: base.profile.model, authMode: base.authMode }, now, { runners: [run.runner] });
+  const to: FallbackEntry = { provider: entry.profile.provider, model: entry.profile.model, authMode: entry.authMode };
+  store.recordAction({ at: now.toISOString(), actor: "toolroll", repo: ref.repo, taskId: ref.externalId, runId: run.id, action: "work moved to fallback agent", outcome: paid ? "paid" : "plan", source: "work",
+    detail: `${out === null ? `${base.profile.model} is out of quota` : outOfQuotaWords(base.profile.model, out, now)}; running ${entryWords(to)}` });
   return null;
 }
 
@@ -474,11 +742,10 @@ export function chainCustodyProblem(store: Store, runId: number): string | null 
     if (walk.tailRun !== run.id && !(run.role === "repair" && run.parentRun === walk.tailRun)) return "this run no longer holds the walk's place";
     const entry = sealed.chain[run.chainIndex];
     if (entry === undefined || entryDigestOf(entry) !== run.entryDigest || entry.profile.provider !== run.provider || entry.authMode !== run.authMode) return "this run isn't the entry that was approved";
-    if (run.chainIndex === 0) {
-      const problem = taskBuilderFallbackProblem(store, ref, { provider: entry.profile.provider, model: entry.profile.model }, entryPaid(store, { provider: entry.profile.provider, authMode: entry.authMode }));
-      if (problem !== null) return problem;
-    }
-    if (entryPaid(store, { provider: entry.profile.provider, authMode: entry.authMode }) && !paidGrantLive(store, ref.repo)) return "paid fallback isn't allowed for this project";
+    const paid = entryPaid(store, { provider: entry.profile.provider, authMode: entry.authMode });
+    const builderProblem = taskBuilderFallbackProblem(store, ref, { provider: entry.profile.provider, model: entry.profile.model }, paid);
+    if (builderProblem !== null) return builderProblem;
+    if (paid && !paidGrantLive(store, ref.repo)) return "paid fallback isn't allowed for this project";
     return null;
   });
 }

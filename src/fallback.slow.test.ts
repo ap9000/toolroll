@@ -81,15 +81,31 @@ describe("a chain, against real git", () => {
   const tick = (runner: Runner, now: Date) => say(["tick", "--runner", "builder-1", "--token", token, "--repo", repo, "--pool", pool, "--json"], runner, now);
   const withStore = <T>(use: (store: Store) => T): T => { const store = openStore(db); try { return use(store); } finally { store.close(); } };
 
-  const setUp = async (agents: string, paid = false) => {
+  const setUp = async (agents: string | null, paid = false) => {
     token = registerRunner(db, "builder-1", repo);
     await say(["approver", "add", "alex", "--json"]);
     approver = payload().token as string;
     for (const phase of ["build", "plan", "review"]) await say(["config", "set", phase, "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", approver, "--json"]);
     await say(["task", "add", "seed", "--id", "seed", "--repo", repo]);
-    await say(["project", "fallback", "--repo", repo, "--agents", agents, ...(paid ? ["--allow-paid"] : []), "--as", "alex", "--token", approver, "--json"]);
-    expect(payload().ok, lines.join("\n")).toBe(true);
+    if (agents !== null) {
+      await say(["project", "fallback", "--repo", repo, "--agents", agents, ...(paid ? ["--allow-paid"] : []), "--as", "alex", "--token", approver, "--json"]);
+      expect(payload().ok, lines.join("\n")).toBe(true);
+    }
   };
+  const codex: Runner = async (file, args, options) => {
+    const cwd = options?.cwd ?? "";
+    const stdin = String((options as { stdin?: string } | undefined)?.stdin ?? "");
+    const modelAt = args.findIndex(one => one === "--model" || one === "-m");
+    runs.push({ model: modelAt >= 0 ? (args[modelAt + 1] ?? null) : null, prompt: `${args.join(" ")}\n${stdin}`, head: await git(["rev-parse", "HEAD"], cwd) });
+    expect(file).toContain("codex");
+    const name = /STANDING-ORDERS-DONE-[0-9a-f]{16}\.json/.exec(`${args.join(" ")}\n${stdin}`)?.[0];
+    await writeFile(join(cwd, "guard.ts"), "export const guarded = true;\n");
+    if (name !== undefined) await writeFile(join(cwd, name), JSON.stringify({ version: 1, status: "completed", conclusion: "Finished the guard." }));
+    return { ...OK, stdout: [{ type: "thread.started", thread_id: "019a0000-0000-7000-8000-000000000000" }, { type: "item.completed", item: { type: "agent_message", text: "Finished the guard." } }, { type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } }].map(one => JSON.stringify(one)).join("\n") };
+  };
+  const weeklyReached = (store: Store, reset: Date) =>
+    store.recordProviderLimits({ provider: "claude", plan: "max", windows: [{ window: "seven_day", usedPercent: 100, windowMinutes: 10_080, resetsAt: reset.toISOString(), reached: true }] }, T0);
+  const movedLines = () => withStore(store => store.actionLedger({ repos: [repo] }).filter(one => one.action === "work moved to fallback agent"));
   const file = async (id: string) => {
     await say(["task", "add", "the work", "--id", id, "--repo", repo]);
     await say(["task", "scope", id, "--goal", "add a guard on the payout path", "--acceptance", "It is fixed and verified.|manual-review"]);
@@ -371,6 +387,92 @@ describe("a chain, against real git", () => {
     expect(runs.map(one => one.model)).toEqual(["sonnet", "opus"]);
     expect(walks()).toMatchObject([{ state: "closed", closed_reason: "chain-ended" }]);
     expect(withStore(store => store.lookupRef("t-1")!.strikes)).toBe(1);
+  });
+
+  test("primary already out of quota advances pre-dispatch to an approved fallback with capacity, then returns to primary after reset", async () => {
+    await setUp("codex:gpt-5.5:plan");
+    await file("t-1"); await approve("t-1");
+    const reset = later(120);
+    withStore(store => weeklyReached(store, reset));
+
+    // Dispatch diagnosis sees the approved fallback has capacity and reports ready.
+    expect(withStore(store => diagnoseTaskDispatch(store, "t-1", T0))).toMatchObject({ code: "ready", role: "builder" });
+
+    // First build runs directly on Codex (never spawning exhausted primary sonnet), logs one move, and builds.
+    const either: Runner = (file, args, options) => (/codex/.test(file) ? codex : finishes)(file, args, options);
+    await tick(either, T0);
+    expect(outcomeOf("t-1").outcome, lines.join("\n")).toBe("built");
+    expect(runs.map(one => one.model)).toEqual(["gpt-5.5"]);
+    expect(walks()).toMatchObject([{ cursor: 1, state: "open" }]);
+    expect(movedLines()).toHaveLength(1);
+    expect(movedLines()[0]!.detail).toContain("running Codex gpt-5.5 (plan)");
+
+    // After the reset passes, a fresh task runs on the primary again.
+    await file("t-2"); await approve("t-2");
+    await tick(either, new Date(reset.getTime() + 60_000));
+    expect(outcomeOf("t-2").outcome, lines.join("\n")).toBe("built");
+    expect(runs.map(one => one.model)).toEqual(["gpt-5.5", "sonnet"]);
+  });
+
+  test("pre-dispatch skips paid fallback without live grant and never runs a paid per-task --builder without approval", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-test-not-real");
+    await setUp("claude:opus:api-key", false);
+    await file("t-1"); await approve("t-1");
+    const reset = later(120);
+    withStore(store => weeklyReached(store, reset));
+
+    // Paid grant is off: dispatch reports provider-quota and tick spawns nothing.
+    expect(withStore(store => diagnoseTaskDispatch(store, "t-1", T0))).toMatchObject({ code: "provider-quota", condition: "retrying" });
+    await tick(finishes, T0);
+    expect(outcomeOf("t-1")).toMatchObject({ outcome: "skipped", reason: "provider-quota" });
+    expect(runs).toHaveLength(0);
+
+    // A per-task --builder naming the paid fallback agent is refused even when paid fallback is turned on.
+    await say(["project", "fallback", "--repo", repo, "--allow-paid", "--as", "alex", "--token", approver, "--json"]);
+    await say(["task", "add", "paid builder task", "--id", "t-paid-pin", "--repo", repo, "--builder", "claude:opus", "--json"]);
+    expect(payload().ok).toBe(false);
+    expect(String(payload().message ?? "")).toContain("cannot bill per use");
+
+    // Meanwhile, the approved chain task (without per-task paid --builder) CAN now run on the approved paid fallback.
+    await tick(byModel({ sonnet: exhausted(false), opus: finishes }), later(1));
+    expect(outcomeOf("t-1").outcome, lines.join("\n")).toBe("built");
+    expect(runs.map(one => one.model)).toEqual(["opus"]);
+    vi.unstubAllEnvs();
+  });
+
+  test("no fallback: usage exhaustion takes no strike, holds until reset (or 30-min hold with no reset), and runs after", async () => {
+    await setUp(null);
+    await file("t-1"); await approve("t-1");
+    const reset = later(120);
+    const outMidRun: Runner = async (file, args, options) => { withStore(store => weeklyReached(store, reset)); return exhausted()(file, args, options); };
+    await tick(outMidRun, T0);
+    expect(outcomeOf("t-1"), lines.join("\n")).toMatchObject({ outcome: "failed", reason: "out of quota — requeued, waits for the reset" });
+    expect(withStore(store => store.lookupRef("t-1")!.strikes)).toBe(0);
+    expect(withStore(store => store.getTask("t-1")!.state)).toBe("queued");
+
+    await tick(finishes, later(5));
+    expect(runs.length).toBe(1);
+    expect(outcomeOf("t-1")).toMatchObject({ outcome: "skipped", reason: "provider-quota" });
+
+    await tick(finishes, new Date(reset.getTime() + 60_000));
+    expect(runs.length).toBe(2);
+    expect(outcomeOf("t-1").outcome, lines.join("\n")).toBe("built");
+  });
+
+  test("a queued fallback move gives way to the primary once its quota is back: walk closes quota-reset", async () => {
+    await setUp("codex:gpt-5.5:plan");
+    await file("t-1"); await approve("t-1");
+    const reset = later(60);
+    const outMidRun: Runner = async (file, args, options) => { withStore(store => weeklyReached(store, reset)); return exhausted()(file, args, options); };
+    await tick(outMidRun, T0);
+    expect(outcomeOf("t-1"), lines.join("\n")).toMatchObject({ outcome: "failed", reason: "out of plan — moved to the next approved agent" });
+    expect(walks()).toMatchObject([{ cursor: 1, state: "open" }]);
+
+    const either: Runner = (file, args, options) => (/codex/.test(file) ? codex : finishes)(file, args, options);
+    await tick(either, new Date(reset.getTime() + 60_000));
+    expect(runs.map(one => one.model), lines.join("\n")).toEqual(["sonnet", "sonnet"]);
+    expect(outcomeOf("t-1").outcome, lines.join("\n")).toBe("built");
+    expect(walks()).toMatchObject([{ cursor: 1, state: "closed", closed_reason: "quota-reset" }, { cursor: 0 }]);
   });
 
   test("a paid entry never runs without the live grant: not at the move, not after it is revoked", async () => {

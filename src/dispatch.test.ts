@@ -14,6 +14,7 @@ import { addApprover, approve } from "./scope.js";
 import { openStore, type Store } from "./store.js";
 import { resolve } from "node:path";
 import { workIndexTask } from "./work-index.js";
+import { outOfQuota, quotaStallWords, setFallbackChain, setPaidGrant } from "./fallback.js";
 
 const T0 = new Date("2026-09-08T16:00:00.000Z");
 const REPO = resolve("never-stuck-test-repo");
@@ -486,6 +487,67 @@ describe("Never Stuck dispatch diagnosis", () => {
     expect(store.handle.prepare("SELECT state FROM quota").get()?.["state"]).toBe("exhausted");
   });
 
+  test("primary out of quota advances to an approved fallback with capacity, but never an unapproved paid fallback", () => {
+    enroll(store);
+    const reset = new Date(T0.getTime() + 60 * 60_000);
+    // Plan fallback: approved chain with codex:gpt-5.5:plan has capacity when primary claude:sonnet is stamped exhausted.
+    expect(setFallbackChain(store, REPO, [{ provider: "codex", model: "gpt-5.5", authMode: "subscription" }], "operator", T0)).toEqual({ ok: true });
+    file(store, "t-plan-fb");
+    store.stampQuota({ runner: "worker", provider: "claude", scope: "sonnet", reason: "usage limit reached", resetAt: reset }, T0);
+    expect(diagnoseTaskDispatch(store, "t-plan-fb", T0)).toMatchObject({ code: "ready", role: "builder" });
+
+    // Even when reset_at is null (unknown reset time), the approved fallback with capacity still makes the task ready.
+    store.stampQuota({ runner: "worker", provider: "claude", scope: "sonnet", reason: "usage limit reached" }, T0);
+    expect(diagnoseTaskDispatch(store, "t-plan-fb", T0)).toMatchObject({ code: "ready", role: "builder" });
+
+    // If the fallback itself is also exhausted, dispatch reports provider-quota.
+    store.stampQuota({ runner: "worker", provider: "codex", scope: "gpt-5.5", reason: "usage limit reached", resetAt: reset }, T0);
+    expect(diagnoseTaskDispatch(store, "t-plan-fb", T0)).toMatchObject({ code: "provider-quota", condition: "retrying" });
+
+    // Paid fallback without live grant: never advances pre-dispatch.
+    store.clearQuota("worker", "codex", "gpt-5.5");
+    expect(setFallbackChain(store, REPO, [{ provider: "claude", model: "opus", authMode: "api-key" }], "operator", T0)).toEqual({ ok: true });
+    file(store, "t-paid-fb");
+    store.stampQuota({ runner: "worker", provider: "claude", scope: "sonnet", reason: "usage limit reached", resetAt: reset }, T0);
+    expect(diagnoseTaskDispatch(store, "t-paid-fb", T0)).toMatchObject({ code: "provider-quota", condition: "retrying" });
+
+    // Once the operator enables the paid grant, the approved API-key fallback is ready (not blocked by subscription quota).
+    expect(setPaidGrant(store, REPO, true, "operator", T0)).toEqual({ ok: true });
+    expect(diagnoseTaskDispatch(store, "t-paid-fb", T0)).toMatchObject({ code: "ready", role: "builder" });
+  });
+
+  test("no fallback: an agent whose own reading says its plan is used up stalls in one sentence until the reset, never into strikes", () => {
+    file(store, "t-out");
+    enroll(store);
+    const reset = new Date(T0.getTime() + 3 * 86_400_000);
+    store.recordProviderLimits({ provider: "claude", plan: "max", windows: [
+      { window: "five_hour", usedPercent: 100, windowMinutes: 300, resetsAt: new Date(T0.getTime() + 3_600_000).toISOString(), reached: true },
+      { window: "seven_day", usedPercent: 100, windowMinutes: 10_080, resetsAt: reset.toISOString(), reached: true },
+    ] }, T0);
+    expect(diagnoseTaskDispatch(store, "t-out", T0)).toMatchObject({
+      code: "provider-quota", condition: "retrying", nextAt: reset.toISOString(),
+      summary: expect.stringMatching(/^sonnet is out of weekly quota until .+; add a fallback$/), detail: "It starts again by itself when the quota resets.",
+    });
+    expect(store.handle.prepare("SELECT COUNT(*) AS n FROM quota").get()?.["n"]).toBe(0);
+    expect(store.lookupRef("t-out")?.strikes).toBe(0);
+    const after = new Date(reset.getTime() + 1);
+    store.touchRunner("worker", after);
+    expect(diagnoseTaskDispatch(store, "t-out", after)?.code).toBe("ready");
+  });
+
+  test("outOfQuota reads the window that binds the exact agent and ignores subscription limits for api-key entries", () => {
+    const reset = new Date(T0.getTime() + 2 * 86_400_000).toISOString();
+    store.recordProviderLimits({ provider: "antigravity", plan: null, partial: true, windows: [{ window: "seven_day", usedPercent: 100, windowMinutes: 10_080, resetsAt: reset, reached: true }] }, T0);
+    expect(outOfQuota(store, { provider: "antigravity", model: "gemini-3-pro" }, T0)).toEqual({ window: "weekly", resetAt: reset });
+    expect(outOfQuota(store, { provider: "antigravity", model: "claude-opus-4" }, T0)).toBeNull();
+    expect(outOfQuota(store, { provider: "antigravity", model: "gemini-3-pro", authMode: "api-key" }, T0)).toBeNull();
+    expect(quotaStallWords("gemini-3-pro", { window: "weekly", resetAt: reset }, T0, "UTC")).toBe("gemini-3-pro is out of weekly quota until Sep 10 16:00; add a fallback");
+    expect(quotaStallWords("gemini-3-pro", { window: null, resetAt: null }, T0)).toBe("gemini-3-pro is out of quota until it resets; add a fallback");
+    store.recordProviderLimits({ provider: "antigravity", plan: null, partial: true, windows: [{ window: "seven_day_partner", usedPercent: 100, windowMinutes: 10_080, resetsAt: reset, reached: true }] }, T0);
+    expect(outOfQuota(store, { provider: "antigravity", model: "claude-opus-4" }, T0)).toEqual({ window: "weekly", resetAt: reset });
+    expect(outOfQuota(store, { provider: "antigravity", model: "gemini-3-pro" }, new Date(Date.parse(reset) + 1))).toBeNull();
+  });
+
   test("\"No coding agent is signed in\" is only the first run's wait: anything routed, or an observation that proves no sign-out, keeps its own answer", () => {
     // A first run: no models chosen yet, ever (this file's fixture sets some; a fresh install has none).
     store.handle.exec("DELETE FROM phase_config; DELETE FROM models_generation;");
@@ -515,7 +577,7 @@ describe("Never Stuck dispatch diagnosis", () => {
     // An approved build keeps its own wait: here, the usage limit with its reset.
     file(store, "t-quota");
     store.stampQuota({ runner: "worker", provider: "claude", scope: "sonnet", reason: "membership window", resetAt: new Date(T0.getTime() + 60_000) }, T0);
-    expect(diagnoseTaskDispatch(store, "t-quota", T0)).toMatchObject({ code: "provider-quota", summary: "Claude's usage limit is reached" });
+    expect(diagnoseTaskDispatch(store, "t-quota", T0)).toMatchObject({ code: "provider-quota", summary: expect.stringMatching(/^sonnet is out of 5-hour quota until .+; add a fallback$/) });
   });
 });
 

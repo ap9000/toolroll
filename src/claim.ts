@@ -79,7 +79,7 @@ import {
 import { storeEvidence, readVerifiedArtifact, EVIDENCE_CAPS } from "./evidence.js";
 import type { AuthorityChangeField } from "./plan.js";
 import type { ParsedReport } from "./scout-report.js";
-import { moveOnIfExhausted } from "./fallback.js";
+import { moveOnIfExhausted, onFallbackChain, outOfQuota, QUOTA_HOLD_PREFIX, QUOTA_WAIT_MS, quotaStallWords } from "./fallback.js";
 import { moveTask } from "./task-moves.js";
 import { quietHolds, RELEASE_CHECK_WAIT, runningReleaseCheck } from "./release-quiet.js";
 import { landingHeld } from "./landing-holds.js";
@@ -1078,6 +1078,8 @@ export type FailureDisposition =
   | { ok: true; disposition: "commit-incident"; incidentId: number }
   | { ok: true; disposition: "auth-expired"; provider: string }
   | { ok: true; disposition: "fallback"; provider: string }
+  /** Out of quota with no fallback to move to: requeued without a strike; the dispatch tick holds it until the reset. */
+  | { ok: true; disposition: "out-of-quota"; provider: string }
   /** Strikes used up on a task a person had already closed: its state is kept, and no incident, hold or page. */
   | { ok: true; disposition: "closed"; strikes: number; state: ClosedState }
   | { ok: false; reason: "fenced" | "unknown" | "stopped" };
@@ -1239,6 +1241,21 @@ function sealFailure(store: Store, leaseId: string, args: FailureSeal): FailureD
     if (moved !== null) {
       store.finishRun(runId, { outcome: "failed", reason: "usage-exhausted", now });
       return { ok: true as const, disposition: "fallback" as const, provider: moved.to.provider };
+    }
+    // Out of quota with nowhere to move: not the attempt's fault, so no strike and no incident. The task goes back to the
+    // queue. While a reading gives a reset still ahead, the dispatch tick holds it until then (fallback.ts outOfQuota);
+    // with no fallback and no such reading, a strike-free hold of its own spaces the next try and shows the stall sentence.
+    // A chain whose last entry ran out with no reading keeps the ordinary road below (fallback.ts closed it chain-ended).
+    const out = run.terminalClass === "usage-exhausted" ? outOfQuota(store, { provider: run.provider, model: run.model ?? null }, now) : null;
+    if (run.terminalClass === "usage-exhausted" && (out !== null || !onFallbackChain(store, runId))) {
+      store.finishRun(runId, { outcome: "failed", reason: "usage-exhausted", now });
+      moveTask(store.handle, taskId, "requeue", now);
+      if (out === null) {
+        store.holdOwned({ taskRef: run.taskRef, ownerKind: "backoff", ownerId: `${QUOTA_HOLD_PREFIX}${run.taskRef}`,
+          reason: quotaStallWords(run.model ?? run.provider, { window: null, resetAt: null }, now), until: new Date(now.getTime() + QUOTA_WAIT_MS) }, now);
+      }
+      store.bumpWake();
+      return { ok: true as const, disposition: "out-of-quota" as const, provider: run.provider };
     }
   }
   store.finishRun(runId, { outcome: "failed", reason: failureClass, now });

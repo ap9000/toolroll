@@ -376,7 +376,7 @@ import { createScheduledFlow, describeSchedule, parseSchedule } from "./flow-sch
 import { fileTaskProposal, validateTaskText, type TaskProposalInput } from "./proposal.js";
 import { TEMPLATES, templateByName } from "./templates.js";
 import { isDirectChatProvider, isSubscriptionChatProvider, priceOf, PRICED_MODELS } from "./converse.js";
-import { clearFallbackChain, dispatchEntryOf, entryMovesOnWords, entryWords, fallbackSettingOf, parseEntry, reconcileWalks, setFallbackChain, setPaidGrant, type FallbackEntry } from "./fallback.js";
+import { clearFallbackChain, dispatchEntryOf, entryMovesOnWords, entryWords, fallbackSettingOf, outOfQuota, parseEntry, QUOTA_STALL_DETAIL, quotaStallWords, reconcileWalks, setFallbackChain, setPaidGrant, type FallbackEntry } from "./fallback.js";
 import { resolvePhaseAgent, resolveScopeProfile, resolveRouteCandidates, routeOfTask, validateTaskAgentChoice, INSTALLATION_SCOPE, type TaskRoute } from "./agentconfig.js";
 import { applyModelChoices, type ApplyResult, type ExtraWrite, type ModelChange, type Slot, type SlotPhase } from "./model-choices.js";
 import { isTaskSize, legEffort, legOf, projectRoute, readinessRefuses, routeDigestOf, routeWords, TASK_SIZES, PHASES as ROUTE_PHASES, type TaskSize, type ReadinessLookup, type ReadinessObservation, type RouteOverride, type RouteStamp } from "./phase-routing.js";
@@ -3034,7 +3034,7 @@ async function tickCommand(
     }
     const planLeg = route === null ? null : legOf(route.route, "plan");
     // A task whose agent ran out runs as the next approved entry: every gate below is keyed to that entry (fallback.ts).
-    const fallback = route !== null && route.source === "approved" && !wantsPlan && !wantsScout ? dispatchEntryOf(store, ref.id, id, clock()) : null;
+    const fallback = route !== null && route.source === "approved" && !wantsPlan && !wantsScout ? dispatchEntryOf(store, ref.id, id, clock(), [runner]) : null;
     if (fallback !== null && "problem" in fallback) {
       dispatched.push({ id, outcome: "skipped", reason: "agent-config", detail: `${id}: ${fallback.problem}` });
       continue;
@@ -3095,6 +3095,15 @@ async function tickCommand(
     const spec = routedDecision !== null && routedDecision.steppedDown
       ? { provider: resolution.spec.provider, model: routedDecision.model }
       : resolution.spec;
+    // OUT OF QUOTA with nothing to move to (fallback.ts outOfQuota): held before any claim, so no run and no strike.
+    // A chain with an entry that has quota was already chosen above; the build goes ahead once the reset passes.
+    if (!wantsPlan && !wantsScout && fallback === null) {
+      const out = outOfQuota(store, spec, clock(), { runners: [runner] });
+      if (out !== null && spec.model !== null) {
+        dispatched.push({ id, outcome: "skipped", reason: "provider-quota", detail: `${quotaStallWords(spec.model, out, clock())}. ${QUOTA_STALL_DETAIL}` });
+        continue;
+      }
+    }
     // THE AUTH MODE, strictly, before any claim or row (atomic authority
     // closure): a present mode file for the provider this pass would spend
     // as that says neither word is a stated problem — the same reader the
@@ -4009,6 +4018,8 @@ async function tickCommand(
               ? "auth-expired — requeued, sign-in needed"
               : disposition.disposition === "fallback"
               ? `out of plan — moved to the next approved agent`
+              : disposition.disposition === "out-of-quota"
+              ? "out of quota — requeued, waits for the reset"
               : `${disposition.failureClass}${disposition.disposition === "backoff" ? ` — retry ${disposition.strikes}/3` : disposition.disposition === "stalled" ? " — stalled" : disposition.closedState !== null ? ` — the task was already ${disposition.closedState}, so it stays ${disposition.closedState}` : ""}`
             : "fenced",
           ...(result.ok ? {} : { detail: result.message.slice(0, 200) }),
