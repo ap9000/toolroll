@@ -54,6 +54,28 @@ test("v214 migrates to v216 preserving task_edge rows, backfilling landed_cleanu
     const plan = store.handle.prepare("EXPLAIN QUERY PLAN SELECT 1 FROM landed_cleanup lc WHERE lc.task_id = ?").all("parent-1");
     expect(plan.map(row => String(row["detail"])).join(" ")).toContain("landed_cleanup_by_task");
     expect(store.handle.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+
+    // Coexistence triggers invalidate native task_dispatch_state when until_landed or landed_cleanup.trusted changes.
+    store.handle.exec("DELETE FROM engine_dirty");
+    const refId = Number(store.refFor("built-in", "parent-1").id);
+    const runId = 99;
+    store.handle.prepare(
+      "INSERT INTO run (id, task_ref, lease_id, runner, branch, worktree, started_at, role) VALUES (?, ?, 'l-99', 'r-1', 'b', '/tmp/w', ?, 'builder')",
+    ).run(runId, refId, "2026-12-10T00:01:00.000Z");
+    store.handle.prepare(
+      "INSERT INTO landed_cleanup (repo, task_id, run_id, head, how, reason, completed, actor, created_at, trusted) VALUES ('/repo/a', 'parent-1', ?, ?, 'in-main', 'local', 0, 'toolroll:landed', ?, 0)",
+    ).run(runId, "d".repeat(40), "2026-12-10T00:01:00.000Z");
+    // Untrusted insert emits no blocker_task invalidation.
+    expect(store.handle.prepare("SELECT kind, key_id FROM engine_dirty WHERE kind = 'blocker_task'").all()).toEqual([]);
+    // Promoting trusted 0 -> 1 emits blocker_task invalidation for the run's task.
+    store.handle.prepare("UPDATE landed_cleanup SET trusted = 1 WHERE run_id = ?").run(runId);
+    expect(store.handle.prepare("SELECT kind, key_id FROM engine_dirty WHERE kind = 'blocker_task'").all())
+      .toEqual([{ kind: "blocker_task", key_id: "parent-1" }]);
+    // Upgrading an existing edge's until_landed 0 -> 1 invalidates the blocked task.
+    store.handle.exec("DELETE FROM engine_dirty");
+    store.handle.prepare("UPDATE task_edge SET until_landed = 1 WHERE blocked = 'child-1' AND blocker = 'parent-1'").run();
+    expect(store.handle.prepare("SELECT kind, key_id FROM engine_dirty WHERE kind = 'task_id'").all())
+      .toEqual([{ kind: "task_id", key_id: "child-1" }]);
   } finally { store.close(); }
   const reopened = openStore(file); expect(schemaShape(reopened.handle)).toBe(BASELINE_SHAPE_SHA256); reopened.close();
 });

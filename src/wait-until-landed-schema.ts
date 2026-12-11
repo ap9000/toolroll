@@ -3,6 +3,7 @@
  * and landed_cleanup_by_task index. Strictly additive (no table rebuild).
  */
 import { tableSql } from "./acp-providers-schema.js";
+import { ENGINE_DIRTY_OVERFLOW_KEY, ENGINE_DIRTY_SPAN_CAP } from "./engine-triggers-schema.js";
 import type { Database } from "./store.js";
 
 export const V216_STEPS = Object.freeze(["wait-until-landed"] as const);
@@ -60,7 +61,39 @@ const V216_LANDED_CLEANUP_TASK_INDEX = "landed_cleanup_by_task";
 export const V216_LANDED_CLEANUP_TASK_INDEX_DDL =
   `CREATE INDEX ${V216_LANDED_CLEANUP_TASK_INDEX} ON landed_cleanup(task_id) WHERE task_id IS NOT NULL`;
 
+const NOW_ISO = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
+const UNDER_CAP = `COALESCE((SELECT MAX(seq) - MIN(seq) FROM engine_dirty), 0) < ${ENGINE_DIRTY_SPAN_CAP}`;
+const AT_OR_OVER_CAP = `COALESCE((SELECT MAX(seq) - MIN(seq) FROM engine_dirty), 0) >= ${ENGINE_DIRTY_SPAN_CAP}`;
+
+function dirtyInsert(kind: "task_id" | "blocker_task", keyExpr: string, extraWhere?: string): string {
+  const overCond = extraWhere === undefined ? AT_OR_OVER_CAP : `(${extraWhere}) AND ${AT_OR_OVER_CAP}`;
+  const underCond = extraWhere === undefined ? UNDER_CAP : `(${extraWhere}) AND ${UNDER_CAP}`;
+  return [
+    `INSERT INTO housekeeping_cursor(key,value,updated_at) SELECT '${ENGINE_DIRTY_OVERFLOW_KEY}','1',${NOW_ISO} WHERE ${overCond} ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(housekeeping_cursor.value AS INTEGER)+1 AS TEXT),updated_at=excluded.updated_at;`,
+    `INSERT INTO engine_dirty(kind,key_id,created_at) SELECT '${kind}',${keyExpr},${NOW_ISO} WHERE ${underCond};`,
+  ].join(" ");
+}
+
+const RUN_TASK_ID = (col: "NEW.run_id" | "OLD.run_id") =>
+  `(SELECT tr.external_id FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.id = ${col} AND tr.backend = 'built-in')`;
+
+/** Strictly-additive coexistence triggers invalidating native `task_dispatch_state` when `until_landed` or landing trust changes. */
+export const V216_WAIT_UNTIL_LANDED_TRIGGERS: readonly string[] = [
+  `CREATE TRIGGER engine_dirty_task_edge_until_landed_upd AFTER UPDATE OF until_landed ON task_edge WHEN OLD.until_landed IS NOT NEW.until_landed BEGIN ${dirtyInsert("task_id", "NEW.blocked")} END`,
+  `CREATE TRIGGER engine_dirty_landed_cleanup_ins AFTER INSERT ON landed_cleanup WHEN NEW.run_id IS NOT NULL AND NEW.trusted = 1 AND ${RUN_TASK_ID("NEW.run_id")} IS NOT NULL BEGIN ${dirtyInsert("blocker_task", RUN_TASK_ID("NEW.run_id"))} END`,
+  `CREATE TRIGGER engine_dirty_landed_cleanup_upd AFTER UPDATE OF trusted, run_id ON landed_cleanup WHEN OLD.trusted IS NOT NEW.trusted OR OLD.run_id IS NOT NEW.run_id BEGIN ${dirtyInsert("blocker_task", RUN_TASK_ID("NEW.run_id"), `NEW.run_id IS NOT NULL AND ${RUN_TASK_ID("NEW.run_id")} IS NOT NULL`)} ${dirtyInsert("blocker_task", RUN_TASK_ID("OLD.run_id"), `OLD.run_id IS NOT NULL AND OLD.run_id IS NOT NEW.run_id AND ${RUN_TASK_ID("OLD.run_id")} IS NOT NULL`)} END`,
+  `CREATE TRIGGER engine_dirty_landed_cleanup_del AFTER DELETE ON landed_cleanup WHEN OLD.run_id IS NOT NULL AND OLD.trusted = 1 AND ${RUN_TASK_ID("OLD.run_id")} IS NOT NULL BEGIN ${dirtyInsert("blocker_task", RUN_TASK_ID("OLD.run_id"))} END`,
+];
+
 const canonical = (sql: string) => sql.replace(/\s+/g, " ").trim();
+const canonicalTrigger = (sql: string) =>
+  sql.replace(/IF NOT EXISTS\s+/gi, "").replace(/\s+/g, " ").replace(/\s*([(),;])\s*/g, "$1").replace(/;$/, "").trim();
+
+const EXPECTED_V216_TRIGGERS: readonly [string, string, string][] = V216_WAIT_UNTIL_LANDED_TRIGGERS.map(ddl => [
+  /CREATE TRIGGER\s+([a-z0-9_]+)/i.exec(ddl)![1]!,
+  canonicalTrigger(ddl),
+  ddl,
+]);
 
 function indexSql(db: Database, name: string): string | null {
   const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?").get(name);
@@ -74,6 +107,11 @@ export function waitUntilLandedShapeProblem(db: Database): string | null {
   if (landed === null || canonical(landed) !== canonical(V216_LANDED_CLEANUP_DDL)) return "the landed_cleanup table has an unknown shape";
   const idx = indexSql(db, V216_LANDED_CLEANUP_TASK_INDEX);
   if (idx === null || canonical(idx) !== canonical(V216_LANDED_CLEANUP_TASK_INDEX_DDL)) return `the ${V216_LANDED_CLEANUP_TASK_INDEX} index has an unknown shape`;
+  for (const [name, expected] of EXPECTED_V216_TRIGGERS) {
+    const found = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?").get(name);
+    if (found === undefined || found["sql"] === null) return `the ${name} trigger is missing`;
+    if (canonicalTrigger(String(found["sql"])) !== expected) return `the ${name} trigger has an unknown shape`;
+  }
   return null;
 }
 
@@ -96,4 +134,11 @@ export function adoptWaitUntilLanded(db: Database): void {
   const idx = indexSql(db, V216_LANDED_CLEANUP_TASK_INDEX);
   if (idx === null) db.exec(V216_LANDED_CLEANUP_TASK_INDEX_DDL);
   else if (canonical(idx) !== canonical(V216_LANDED_CLEANUP_TASK_INDEX_DDL)) throw Error(`the ${V216_LANDED_CLEANUP_TASK_INDEX} index has an unknown shape`);
+  for (const [name, expected, ddl] of EXPECTED_V216_TRIGGERS) {
+    const found = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?").get(name);
+    if (found === undefined || canonicalTrigger(String(found["sql"] ?? "")) !== expected) {
+      db.exec(`DROP TRIGGER IF EXISTS "${name}"`);
+      db.exec(ddl);
+    }
+  }
 }
