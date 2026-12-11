@@ -244,6 +244,8 @@ export type WorkerAdoptionMarker = {
   version: string;
   runner: string;
   boot: string;
+  /** The runner's `registered_at` incarnation bound to this adoption record (optional for pre-0.9.164 markers). */
+  registeredAt?: string;
   /** When the latest repo finished adopting. */
   at: string;
   carried: Carried;
@@ -259,7 +261,7 @@ const isCarried = (c: unknown): c is Carried => {
   return o !== null && typeof o === "object" && ["adopted", "closedOut", "retired"].every(key => typeof o[key] === "number" && Number.isSafeInteger(o[key]) && (o[key] as number) >= 0);
 };
 
-export type WorkerAdoptionInfo = { version: string; runner: string; repo?: string; carried: Carried; boot?: string };
+export type WorkerAdoptionInfo = { version: string; runner: string; repo?: string; carried: Carried; boot?: string; registeredAt?: string };
 
 /** Record that `repo`'s startup run-host adoption is done (before slow scans), merged into this worker's one record and
  * written atomically (temp file, fsync, rename). Synchronous read-modify-write, so the repo loops of one worker never
@@ -273,10 +275,24 @@ export function recordWorkerAdoptionDone(
   const boot = info.boot ?? WORKER_ADOPTION_BOOT;
   const at = now.toISOString();
   const existing = readWorkerAdoptionMarker(stateDir);
-  const repos = existing !== null && existing.boot === boot && existing.version === info.version && existing.runner === info.runner ? { ...existing.repos } : {};
+  const sameIncarnation = existing !== null
+    && existing.boot === boot
+    && existing.version === info.version
+    && existing.runner === info.runner
+    && existing.registeredAt === info.registeredAt;
+  const repos = sameIncarnation ? { ...existing.repos } : {};
   repos[info.repo ?? ""] = { at, carried: info.carried };
   const carried = Object.values(repos).reduce<Carried>((sum, one) => ({ adopted: sum.adopted + one.carried.adopted, closedOut: sum.closedOut + one.carried.closedOut, retired: sum.retired + one.carried.retired }), { adopted: 0, closedOut: 0, retired: 0 });
-  const marker: WorkerAdoptionMarker = { v: 1, version: info.version, runner: info.runner, boot, at, carried, repos };
+  const marker: WorkerAdoptionMarker = {
+    v: 1,
+    version: info.version,
+    runner: info.runner,
+    boot,
+    ...(info.registeredAt === undefined ? {} : { registeredAt: info.registeredAt }),
+    at,
+    carried,
+    repos,
+  };
   try {
     writer(adoptionMarkerPath(stateDir), marker);
     return true;
@@ -337,6 +353,8 @@ export function readWorkerAdoptionMarker(stateDir: string): WorkerAdoptionMarker
     privateFile(file);
     const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
     if (raw["v"] !== 1 || typeof raw["version"] !== "string" || typeof raw["runner"] !== "string" || typeof raw["at"] !== "string") return null;
+    const rawRegisteredAt = raw["registeredAt"];
+    if (rawRegisteredAt !== undefined && (typeof rawRegisteredAt !== "string" || rawRegisteredAt === "")) return null;
     if (!isCarried(raw["carried"])) return null;
     const repos: WorkerAdoptionMarker["repos"] = {};
     const rawRepos = raw["repos"];
@@ -346,7 +364,16 @@ export function readWorkerAdoptionMarker(stateDir: string): WorkerAdoptionMarker
         if (entry !== null && typeof entry === "object" && typeof entry["at"] === "string" && isCarried(entry["carried"])) repos[repo] = { at: entry["at"], carried: entry["carried"] };
       }
     }
-    return { v: 1, version: raw["version"], runner: raw["runner"], boot: typeof raw["boot"] === "string" ? raw["boot"] : "", at: raw["at"], carried: raw["carried"], repos };
+    return {
+      v: 1,
+      version: raw["version"],
+      runner: raw["runner"],
+      boot: typeof raw["boot"] === "string" ? raw["boot"] : "",
+      ...(typeof rawRegisteredAt === "string" ? { registeredAt: rawRegisteredAt } : {}),
+      at: raw["at"],
+      carried: raw["carried"],
+      repos,
+    };
   } catch {
     return null;
   }
@@ -354,7 +381,10 @@ export function readWorkerAdoptionMarker(stateDir: string): WorkerAdoptionMarker
 
 /** Whether `marker` proves that every repo in `repos` finished adopting after `sinceMs` (the old worker gone). */
 export function adoptionCoversRepos(marker: WorkerAdoptionMarker, repos: readonly string[], sinceMs: number): boolean {
-  const after = (at: string) => !Number.isFinite(sinceMs) || Date.parse(at) > sinceMs;
+  const after = (at: string) => {
+    const ms = Date.parse(at);
+    return Number.isFinite(ms) && (!Number.isFinite(sinceMs) || ms > sinceMs);
+  };
   if (!after(marker.at)) return false;
   return repos.every(repo => { const one = marker.repos[repo]; return one !== undefined && after(one.at); });
 }

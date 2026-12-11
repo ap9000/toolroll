@@ -7194,7 +7194,7 @@ async function heartbeatRunnerWithRetry(
   clock: () => Date,
   options: { budgetMs?: number; shouldStop?: () => boolean } = {},
 ): Promise<
-  | { ok: true }
+  | { ok: true; registeredAt: string }
   | { ok: false; kind: "auth"; reason: RunnerHeartbeatFailureReason }
   | { ok: false; kind: "error"; error: Error; busy: boolean }
 > {
@@ -7209,7 +7209,7 @@ async function heartbeatRunnerWithRetry(
     );
     if (!attempt.ok) return { ok: false, kind: "error", error: attempt.error, busy: true };
     if (!attempt.value.ok) return { ok: false, kind: "auth", reason: attempt.value.reason };
-    return { ok: true };
+    return { ok: true, registeredAt: attempt.value.runner.registeredAt };
   } catch (error) {
     return { ok: false, kind: "error", error: error instanceof Error ? error : new Error(describe(error)), busy: isDatabaseBusy(error) };
   }
@@ -7344,7 +7344,7 @@ async function runWatchLoop(args: {
   const drainBeatMs = Math.min(heartbeatEveryMs, 2_000);
   const shutdownLeaseTtlMs = Math.min(WATCH_LEASE_MS, Math.max(drainBeatMs * 4, 2_000));
   const stateDir = dirname(context.databaseFile);
-  let pendingAdoptionMarker: { version: string; runner: string; repo: string; carried: { adopted: number; closedOut: number; retired: number } } | null = null;
+  let pendingAdoptionMarker: { version: string; runner: string; repo: string; carried: { adopted: number; closedOut: number; retired: number }; registeredAt?: string } | null = null;
   const adoptionRetry = new AdoptionMarkerRetry();
   let draining = false;
   let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
@@ -7433,7 +7433,8 @@ async function runWatchLoop(args: {
           try {
             const runnerBeat = briefly(store, () => heartbeatRunner(store, runner, token, context.clock()), 25);
             if (runnerBeat.ok) {
-              if (!stopping() && adoptionRetry.tryRecord(stateDir, pendingAdoptionMarker, context.clock())) {
+              const stamped = { ...pendingAdoptionMarker, registeredAt: runnerBeat.runner.registeredAt };
+              if (!stopping() && adoptionRetry.tryRecord(stateDir, stamped, context.clock())) {
                 pendingAdoptionMarker = null;
               }
             } else {
@@ -7619,8 +7620,9 @@ async function runWatchLoop(args: {
         });
         if (beatRes.ok) {
           // One aggregated record for the whole worker: this repo adds its entry; the update checks every managed repo did.
-          if (!stopping() && !adoptionRetry.tryRecord(stateDir, marker, context.clock())) {
-            pendingAdoptionMarker = marker;
+          const stamped = { ...marker, registeredAt: beatRes.registeredAt };
+          if (!stopping() && !adoptionRetry.tryRecord(stateDir, stamped, context.clock())) {
+            pendingAdoptionMarker = stamped;
           }
         } else if (beatRes.kind === "auth") {
           leaseLostReason = beatRes.reason;
@@ -15615,7 +15617,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         shouldStop: () => stopping,
       });
       if (beatRes.ok) {
-        if (!stopping && fatal === null && loopResults.size === 0 && !adoptionRetry.tryRecord(stateDir, marker, clock())) {
+        if (!stopping && fatal === null && loopResults.size === 0 && !adoptionRetry.tryRecord(stateDir, { ...marker, registeredAt: beatRes.registeredAt }, clock())) {
           needRetry = true;
         }
       } else if (beatRes.kind === "auth") {
@@ -15639,7 +15641,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
           try {
             const beat = briefly(store, () => heartbeatRunner(store, runnerName, runnerToken, clock()), 25);
             if (beat.ok) {
-              if (!stopping && fatal === null && (loopResults.size > 0 || adoptionRetry.tryRecord(stateDir, marker, clock()))) {
+              if (!stopping && fatal === null && (loopResults.size > 0 || adoptionRetry.tryRecord(stateDir, { ...marker, registeredAt: beat.runner.registeredAt }, clock()))) {
                 if (zeroLoopMarkerTimer !== undefined) { clearInterval(zeroLoopMarkerTimer); zeroLoopMarkerTimer = undefined; }
               }
             } else {
