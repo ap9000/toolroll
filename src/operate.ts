@@ -9226,7 +9226,10 @@ async function upCommand(
   // effect at the next start, never under the process that was pinned to it.
   const pinnedRepos = new Set<string>();
   let deferredCwdProbe: Promise<string | null> | null = null;
-  const hasKnownScope = loadedRegistry.repos.length > 0 || projectRoots.length > 0 || laptop;
+  // Defer implicit CWD probing only when saved projects or project roots already exist: a fresh start inside a repo
+  // (including `--laptop` from bare `toolroll`) must admit the CWD repo before the console binds so the workbench can
+  // immediately file and view work in it.
+  const hasKnownScope = loadedRegistry.repos.length > 0 || projectRoots.length > 0;
   if (explicitRepos.length > 0) {
     for (const input of explicitRepos) {
       const root = await proveRepo(input);

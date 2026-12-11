@@ -50,6 +50,26 @@ describe("toolroll up — saved and hot projects", () => {
     expect(await loadProjectRegistry(join(fx.base, "repos.json"))).toMatchObject({ roots: [realpathSync(fx.base)] });
   });
 
+  test("a fresh --laptop start inside a git repo admits the implicit CWD before the console binds", async () => {
+    const [p] = await freePorts(1);
+    const previous = process.cwd();
+    let code: number;
+    try {
+      process.chdir(fx.repo);
+      code = await runOperate(
+        "up",
+        ["--laptop", "--no-open", "--port", String(p), "--for", "900", "--json"],
+        line => fx.lines.push(line),
+        { databaseFile: fx.db, upSeams: { home: fx.base } },
+      );
+    } finally {
+      process.chdir(previous);
+    }
+
+    expect(code!).toBe(0);
+    expect(fx.envelope()).toMatchObject({ ok: true, repos: [realpathSync(fx.repo)] });
+  });
+
   test("a project added while up is running connects without a restart", async ({ onTestFinished }) => {
     const [p6] = await freePorts(1);
     const secondPath = join(fx.base, "second-project");
