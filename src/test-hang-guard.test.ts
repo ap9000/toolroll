@@ -149,7 +149,8 @@ afterAll(async () => {
 `,
       1_200,
     );
-    expect(res.code, res.output).not.toBe(0);
+    expect(res.code, res.output).toBe(1);
+    expect(res.signal, res.output).toBeNull();
     expect(res.output).toContain("[test-hang-guard]");
     expect(res.output).toContain("deliberate-afterall-hang.test.mjs");
     expect(res.output).toContain("Server(listening=true, address=127.0.0.1:");
@@ -170,7 +171,8 @@ test("blocks worker event loop synchronously", () => {
 `,
       800,
     );
-    expect(res.code, res.output).not.toBe(0);
+    expect(res.code, res.output).toBe(1);
+    expect(res.signal, res.output).toBeNull();
     expect(res.output).toContain("[test-hang-guard] Main-process watchdog");
     expect(res.output).toContain("deliberate-sync-hang.test.mjs");
   });
@@ -189,7 +191,8 @@ test("never reaches test execution", () => {});
 `,
       800,
     );
-    expect(res.code, res.output).not.toBe(0);
+    expect(res.code, res.output).toBe(1);
+    expect(res.signal, res.output).toBeNull();
     expect(res.output).toContain("[test-hang-guard] Main-process watchdog");
     expect(res.output).toContain("during collection");
     expect(res.output).toContain("deliberate-collection-sync-hang.test.mjs");
@@ -210,7 +213,8 @@ test("freezes fake timers and never resolves", async () => {
 `,
       1_000,
     );
-    expect(res.code, res.output).not.toBe(0);
+    expect(res.code, res.output).toBe(1);
+    expect(res.signal, res.output).toBeNull();
     expect(res.output).toContain("[test-hang-guard]");
     expect(res.output).toContain("deliberate-faketimer-hang.test.mjs");
   });
