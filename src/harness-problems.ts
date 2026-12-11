@@ -262,6 +262,7 @@ function nextEpisodeSuffix(store: Store, prefix: string, base: string): string {
 function foldIntoOpenNotification(
   store: Store,
   row: { id: number; dedupeKey: string; body: string },
+  reported: { stamp: string; runId: number | null },
 ): void {
   const parsed = parseNotificationBody(row.body, row.dedupeKey);
   const updatedBody = formatNotificationBody({
@@ -270,9 +271,12 @@ function foldIntoOpenNotification(
     recoveryHint: parsed.recoveryHint,
     reportCount: parsed.reportCount + 1,
   });
+  // A repeat report is fresh evidence the problem is ongoing: move its time (and run, when known) forward so the
+  // reporting turn's own auto-resolve doesn't clear it on finishing.
+  const runId = reported.runId !== null && Number.isSafeInteger(reported.runId) && reported.runId > 0 ? reported.runId : null;
   store.handle
-    .prepare("UPDATE notification SET body = ? WHERE id = ? AND kind = ? AND resolved_at IS NULL")
-    .run(updatedBody, row.id, HARNESS_PROBLEM_KIND);
+    .prepare("UPDATE notification SET body = ?, created_at = ?, source_run = COALESCE(?, source_run) WHERE id = ? AND kind = ? AND resolved_at IS NULL")
+    .run(updatedBody, reported.stamp, runId, row.id, HARNESS_PROBLEM_KIND);
 }
 
 function episodePrefixOf(dedupeKey: string): string {
@@ -339,7 +343,7 @@ export function recordHarnessProblems(store: Store, input: RecordHarnessProblems
           id: Number(existingExact.id),
           dedupeKey: String(existingExact.dedupe_key),
           body: String(existingExact.body),
-        });
+        }, { stamp, runId });
         deduplicated += 1;
         keys.push(prefix);
         hints.push(hint);
@@ -382,7 +386,7 @@ export function recordHarnessProblems(store: Store, input: RecordHarnessProblems
             id: Number(foldTarget.id),
             dedupeKey: targetKey,
             body: String(foldTarget.body),
-          });
+          }, { stamp, runId });
           folded += 1;
           keys.push(episodePrefixOf(targetKey));
           hints.push(hint);
