@@ -58,7 +58,7 @@ export function finishGreenResults(store: Store, now: Date, repos: readonly stri
         AND r.id = (SELECT MAX(o.id) FROM run o WHERE o.task_ref = r.task_ref AND o.role IN ('builder', 'scout'))
       ORDER BY r.id LIMIT ?`).all(JSON.stringify(projects), cursor, new Date(now.getTime() - AUTO_FINISH_WINDOW_MS).toISOString(), PAGE);
     // One read scope per page, never shared with the transaction that can finish a result.
-    const candidates = withWorkReads(() => {
+    withWorkReads(() => {
       const reader = readerOf(store);
       const results: number[] = [];
       const current: { taskId: string; runId: number }[] = [];
@@ -75,18 +75,19 @@ export function finishGreenResults(store: Store, now: Date, repos: readonly stri
         }
       }
       prefetchResultRuns(store, results);
-      return current.flatMap(({ taskId, runId }) => {
+      // Batch the ledger reads, but finish each result before projecting the next. A later review can throw,
+      // and a missing receipt can be restored while an earlier result finishes.
+      for (const { taskId, runId } of current) {
         const assignment = assignmentOf(reader, taskId, now, { principal: "operator", repos: projects }, root);
-        if (assignment?.state !== "ready-to-check" || assignment.receipt?.runId !== runId) return [];
-        return [{ taskId: assignment.rootId, digest: assignment.receipt.digest, problem: notGreenReason(reader, assignment.receipt, assignment) }];
-      });
+        if (assignment?.state !== "ready-to-check" || assignment.receipt?.runId !== runId) continue;
+        const { rootId, receipt } = assignment;
+        const problem = notGreenReason(reader, receipt, assignment);
+        if (problem !== null) { report.kept.push({ taskId: rootId, why: problem.message }); continue; }
+        const done = outsideWorkReads(() => finishAutomatically(store, rootId, receipt.digest, now, root));
+        if (done.ok) report.finished.push(rootId);
+        else report.kept.push({ taskId: rootId, why: done.message });
+      }
     });
-    for (const { taskId, digest, problem } of candidates) {
-      if (problem !== null) { report.kept.push({ taskId, why: problem.message }); continue; }
-      const done = outsideWorkReads(() => finishAutomatically(store, taskId, digest, now, root));
-      if (done.ok) report.finished.push(taskId);
-      else report.kept.push({ taskId, why: done.message });
-    }
     moveSweepCursor(store, key, rows.length < PAGE ? 0 : Number(rows.at(-1)!["id"]), now);
   });
   return report;

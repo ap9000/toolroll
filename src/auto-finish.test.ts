@@ -26,6 +26,14 @@ const completions = () => world.store.handle.prepare("SELECT task_id, actor, det
   .map(row => ({ task: String(row["task_id"]), actor: String(row["actor"]), detail: row["detail"] }));
 const pass = () => finishGreenResults(world.store, NOW, [REPO], world.root);
 
+function removeReceipt(run: number): () => void {
+  const { store, root } = world;
+  const file = join(root, store.artifactsFor(run).find(isVerificationReceipt)!.key);
+  const bytes = readFileSync(file);
+  unlinkSync(file);
+  return () => writeFileSync(file, bytes);
+}
+
 describe("the setting", () => {
   test("no row is on, only in Fast mode; off is recorded; an unreadable row is off", () => {
     expect(autoFinishSetting(world.store, REPO)).toMatchObject({ on: true, explicit: false });
@@ -69,6 +77,33 @@ test("two green results finish automatically, recorded as such, and dispatch wak
   expect(completions()).toHaveLength(2);
 });
 
+test("a malformed later review leaves the earlier finish committed and the page retryable", () => {
+  greenBuild(world, "t1");
+  const run = greenBuild(world, "t2");
+  const review = world.store.handle.prepare("UPDATE build_review SET findings_json = ? WHERE run = ?");
+  review.run(JSON.stringify({ version: 1, findings: [null] }), run);
+  expect(pass).toThrow(TypeError);
+  expect(completions().map(one => one.task)).toEqual(["t1"]);
+
+  review.run(JSON.stringify({ version: 1, findings: [] }), run);
+  expect(pass().finished).toEqual(["t2"]);
+  expect(completions().map(one => one.task)).toEqual(["t1", "t2"]);
+});
+
+test("a receipt restored when the first result finishes is read in the same pass before it expires", () => {
+  greenBuild(world, "t1");
+  const run = greenBuild(world, "t2");
+  const { store, root } = world;
+  const restore = removeReceipt(run);
+  const stop = store.onCommit(() => {
+    if (completions()[0]?.task !== "t1") return;
+    stop();
+    restore();
+  });
+  const lastChance = new Date(NOW.getTime() + 7 * 86_400_000 - 1);
+  expect(finishGreenResults(store, lastChance, [REPO], root)).toEqual({ finished: ["t1", "t2"], kept: [] });
+});
+
 test("an older build with a queued revision never projects the whole assignment", () => {
   const run = greenBuild(world, "parent");
   const { store, root } = world;
@@ -86,13 +121,11 @@ test("an older build with a queued revision never projects the whole assignment"
 test("a missing check needs no writer lock, and restoring it is seen on the fallback pass", () => {
   const run = greenBuild(world, "t1");
   const { store, root } = world;
-  const file = join(root, store.artifactsFor(run).find(isVerificationReceipt)!.key);
-  const bytes = readFileSync(file);
-  unlinkSync(file);
+  const restore = removeReceipt(run);
   const writes = vi.spyOn(store, "transact");
   expect(pass().kept.map(one => one.taskId)).toEqual(["t1"]);
   expect(writes).not.toHaveBeenCalled();
-  writeFileSync(file, bytes);
+  restore();
   expect(pass().finished).toEqual([]);
   expect(finishGreenResults(store, new Date(NOW.getTime() + SWEEP_FALLBACK_MS), [REPO], root).finished).toEqual(["t1"]);
 });
