@@ -6,7 +6,11 @@ public protocol CompanionDataSource: Sendable {
     func workRows(view: WorkView, cursor: String?) async throws -> WorkRows
     /// The same rows with what waits on the person in `order` (the Mac sorts and pages it; a cursor keeps its order).
     func workRows(view: WorkView, cursor: String?, order: NeedsOrder) async throws -> WorkRows
+    /// The same rows for one project (`project`: a `task.projects` id; nil: every project).
+    func workRows(view: WorkView, cursor: String?, order: NeedsOrder, project: String?) async throws -> WorkRows
     func taskSteps(task: String) async throws -> StepCards
+    /// `task.result`: the task's readable result (a scout's report, a build's handoff), read-only.
+    func taskResult(task: String) async throws -> PhoneTaskResult
     /// The result's changed files (`run` nil: the task's current result).
     func taskDiff(task: String, run: Int?) async throws -> ResultDiff
     /// One file's hunks; `file` is the entry's index from `ResultDiff.files`.
@@ -27,8 +31,10 @@ public protocol CompanionDataSource: Sendable {
     func agentsLive() async throws -> LiveFleetResponse
     func liveRunDiff(runId: Int) async throws -> LiveRunDiff
     func liveRunDiffFile(runId: Int, file: Int) async throws -> LiveRunDiffFile
-    func pauseTask(id: String) async throws -> TaskPauseResumeResult
-    func resumeLiveTask(id: String) async throws -> TaskPauseResumeResult
+    /// Pauses the running build `run` of `task` (`{task, run, idempotencyKey}`, companion/work.ts task.pause).
+    func pauseTask(_ request: TaskPauseRequest) async throws -> TaskPauseResumeResult
+    /// Resumes a paused build (`task.resume` with a number `run` and no Gate 2 fields).
+    func resumeLiveTask(_ request: TaskPauseRequest) async throws -> TaskPauseResumeResult
 
     // MARK: Gate 2 Passkey Registration & Approvals (ADR 0005)
     func passkeyStatus() async throws -> PasskeyStatus
@@ -181,6 +187,26 @@ public protocol CompanionDataSource: Sendable {
     func roadmapPromotePreview(itemId: String, repo: String?) async throws -> RoadmapPromotePreviewResponse
     /// `roadmap.promote`: create an unapproved task proposal from a Roadmap item (idempotent).
     func roadmapPromote(_ request: CompanionRoadmapPromoteRequest) async throws -> CompanionRoadmapPromoteResult
+
+    // MARK: Roadmap Slice 3 (`roadmap.v1`, CompanionRoadmap.swift)
+    func roadmapBoard(_ request: CompanionRoadmapBoardRequest) async throws -> RoadmapBoardResponse
+    func roadmapColumn(_ request: CompanionRoadmapColumnRequest) async throws -> RoadmapColumnPageResponse
+    func roadmapItem(id: String) async throws -> RoadmapItemDetailResponse
+    func roadmapEvents(boardId: String, since: Int, limit: Int?) async throws -> RoadmapEventsResponse
+    func roadmapSchema(boardId: String) async throws -> RoadmapSchemaResponse
+    func roadmapViews(boardId: String) async throws -> RoadmapViewsResponse
+    func roadmapCreate(_ request: CompanionRoadmapCreateRequest) async throws -> RoadmapMutatedResponse
+    func roadmapUpdate(_ request: CompanionRoadmapUpdateRequest) async throws -> RoadmapMutatedResponse
+    func roadmapLabel(_ request: CompanionRoadmapLabelRequest) async throws -> RoadmapMutatedResponse
+    func roadmapDep(_ request: CompanionRoadmapDepRequest) async throws -> RoadmapMutatedResponse
+    func roadmapComment(_ request: CompanionRoadmapCommentRequest) async throws -> RoadmapMutatedResponse
+
+    // MARK: Toolroll updates (`update.v1`, CompanionUpdate.swift, operators only, exact attempt binding)
+    func updateStatus() async throws -> UpdateStatus
+    func updateChallenge(action: UpdateActionKind, attemptId: String?, from: String?, to: String?, when: UpdateWhen?, at: String?, escalate: Bool?) async throws -> ApprovalChallengeResponse
+    func startUpdate(when: UpdateWhen, at: String?, version: String?, escalate: Bool, attemptId: String?, challenge: String, assertion: WebAuthnAssertion) async throws -> UpdateActedResponse
+    func cancelUpdate(to: String?, attemptId: String?, challenge: String, assertion: WebAuthnAssertion) async throws -> UpdateActedResponse
+    func rollbackUpdate(to: String?, attemptId: String?, challenge: String, assertion: WebAuthnAssertion) async throws -> UpdateActedResponse
 }
 
 /// A source that predates them (a test double, an older Mac's shape) says so.
@@ -188,6 +214,15 @@ public extension CompanionDataSource {
     /// A source with no order of its own (a fixture) lists its rows as they are.
     func workRows(view: WorkView, cursor: String?, order: NeedsOrder) async throws -> WorkRows {
         try await workRows(view: view, cursor: cursor)
+    }
+
+    func workRows(view: WorkView, cursor: String?, order: NeedsOrder, project: String?) async throws -> WorkRows {
+        guard project != nil else { return try await workRows(view: view, cursor: cursor, order: order) }
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to show one project.")
+    }
+
+    func taskResult(task: String) async throws -> PhoneTaskResult {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to read results here.")
     }
 
     func runWindow(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> LiveSessionWindow {
@@ -218,11 +253,11 @@ public extension CompanionDataSource {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac for live worktree diffs.")
     }
 
-    func pauseTask(id: String) async throws -> TaskPauseResumeResult {
+    func pauseTask(_ request: TaskPauseRequest) async throws -> TaskPauseResumeResult {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to pause running tasks.")
     }
 
-    func resumeLiveTask(id: String) async throws -> TaskPauseResumeResult {
+    func resumeLiveTask(_ request: TaskPauseRequest) async throws -> TaskPauseResumeResult {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to resume paused tasks.")
     }
 
@@ -294,6 +329,8 @@ public struct LiveCompanionSource: CompanionDataSource {
         let cursor: String?
         /// Sent only for Oldest first, so a Mac from before the sort reads the same request it always did.
         var order: String? = nil
+        /// Sent only when one project is chosen (a `task.projects` id).
+        var project: String? = nil
     }
 
     private struct TaskParams: Encodable, Sendable {
@@ -354,11 +391,19 @@ public struct LiveCompanionSource: CompanionDataSource {
     }
 
     public func workRows(view: WorkView, cursor: String?, order: NeedsOrder) async throws -> WorkRows {
-        try await client.call("work.rows", params: WorkParams(view: view.rawValue, cursor: cursor, order: order == .oldest ? "oldest" : nil))
+        try await workRows(view: view, cursor: cursor, order: order, project: nil)
+    }
+
+    public func workRows(view: WorkView, cursor: String?, order: NeedsOrder, project: String?) async throws -> WorkRows {
+        try await client.call("work.rows", params: WorkParams(view: view.rawValue, cursor: cursor, order: order == .oldest ? "oldest" : nil, project: project))
     }
 
     public func taskSteps(task: String) async throws -> StepCards {
         try await client.call("task.steps", params: TaskParams(task: task))
+    }
+
+    public func taskResult(task: String) async throws -> PhoneTaskResult {
+        try await client.call("task.result", params: TaskParams(task: task))
     }
 
     public func taskDiff(task: String, run: Int?) async throws -> ResultDiff {
@@ -417,12 +462,12 @@ public struct LiveCompanionSource: CompanionDataSource {
         try await client.call("run.diff", params: Self.liveRunDiffParams(runId: runId, file: file))
     }
 
-    public func pauseTask(id: String) async throws -> TaskPauseResumeResult {
-        try await client.call("task.pause", params: Self.taskIdParams(id: id))
+    public func pauseTask(_ request: TaskPauseRequest) async throws -> TaskPauseResumeResult {
+        try await client.call("task.pause", params: request)
     }
 
-    public func resumeLiveTask(id: String) async throws -> TaskPauseResumeResult {
-        try await client.call("task.resume", params: Self.taskIdParams(id: id))
+    public func resumeLiveTask(_ request: TaskPauseRequest) async throws -> TaskPauseResumeResult {
+        try await client.call("task.resume", params: request)
     }
 
     private struct ResultParams: Encodable, Sendable {
@@ -835,6 +880,167 @@ public struct LiveCompanionSource: CompanionDataSource {
         return AsyncThrowingStream { try await pull.next() }
     }
 
+    // MARK: Toolroll updates (`update.v1`)
+
+    private struct UpdateChallengeParams: Encodable, Sendable {
+        let verb = "update"
+        let action: String
+        let attemptId: String?
+        let from: String?
+        let to: String?
+        let when: String?
+        let at: String?
+        let escalate: Bool?
+        let forceFresh = true
+
+        enum CodingKeys: String, CodingKey {
+            case verb, action, attemptId, from, to, when, at, escalate, forceFresh
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(verb, forKey: .verb)
+            try c.encode(action, forKey: .action)
+            // Always send `attemptId` (including explicit JSON null for fresh start before any prior attempt)
+            // so the Mac enforces exact attempt identity on every challenge and rejects stale states.
+            try c.encode(attemptId, forKey: .attemptId)
+            try c.encodeIfPresent(from, forKey: .from)
+            try c.encodeIfPresent(to, forKey: .to)
+            try c.encodeIfPresent(when, forKey: .when)
+            try c.encodeIfPresent(at, forKey: .at)
+            try c.encodeIfPresent(escalate, forKey: .escalate)
+            try c.encode(forceFresh, forKey: .forceFresh)
+        }
+    }
+
+    private struct UpdateStartParams: Encodable, Sendable {
+        let when: String
+        let at: String?
+        let version: String?
+        let escalate: Bool?
+        let attemptId: String?
+        let challenge: String
+        let assertion: WebAuthnAssertion
+
+        enum CodingKeys: String, CodingKey {
+            case when, at, version, escalate, attemptId, challenge, assertion
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(when, forKey: .when)
+            try c.encodeIfPresent(at, forKey: .at)
+            try c.encodeIfPresent(version, forKey: .version)
+            try c.encodeIfPresent(escalate, forKey: .escalate)
+            try c.encode(attemptId, forKey: .attemptId)
+            try c.encode(challenge, forKey: .challenge)
+            try c.encode(assertion, forKey: .assertion)
+        }
+    }
+
+    private struct UpdateTargetParams: Encodable, Sendable {
+        let to: String?
+        let attemptId: String?
+        let challenge: String
+        let assertion: WebAuthnAssertion
+
+        enum CodingKeys: String, CodingKey {
+            case to, attemptId, challenge, assertion
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(to, forKey: .to)
+            try c.encode(attemptId, forKey: .attemptId)
+            try c.encode(challenge, forKey: .challenge)
+            try c.encode(assertion, forKey: .assertion)
+        }
+    }
+
+    public func updateStatus() async throws -> UpdateStatus {
+        try await client.call(UpdateFeature.statusMethod, params: EmptyParams())
+    }
+
+    public func updateChallenge(
+        action: UpdateActionKind,
+        attemptId: String?,
+        from: String?,
+        to: String?,
+        when: UpdateWhen?,
+        at: String?,
+        escalate: Bool?
+    ) async throws -> ApprovalChallengeResponse {
+        try await client.call(
+            "approval.challenge",
+            params: UpdateChallengeParams(
+                action: action.rawValue,
+                attemptId: attemptId,
+                from: from,
+                to: to,
+                when: when?.rawValue,
+                at: at,
+                escalate: escalate
+            )
+        )
+    }
+
+    public func startUpdate(
+        when: UpdateWhen,
+        at: String?,
+        version: String?,
+        escalate: Bool,
+        attemptId: String?,
+        challenge: String,
+        assertion: WebAuthnAssertion
+    ) async throws -> UpdateActedResponse {
+        try await client.call(
+            UpdateFeature.startMethod,
+            params: UpdateStartParams(
+                when: when.rawValue,
+                at: at,
+                version: version,
+                escalate: escalate ? true : nil,
+                attemptId: attemptId,
+                challenge: challenge,
+                assertion: assertion
+            )
+        )
+    }
+
+    public func cancelUpdate(
+        to: String?,
+        attemptId: String?,
+        challenge: String,
+        assertion: WebAuthnAssertion
+    ) async throws -> UpdateActedResponse {
+        try await client.call(
+            UpdateFeature.cancelMethod,
+            params: UpdateTargetParams(
+                to: to,
+                attemptId: attemptId,
+                challenge: challenge,
+                assertion: assertion
+            )
+        )
+    }
+
+    public func rollbackUpdate(
+        to: String?,
+        attemptId: String?,
+        challenge: String,
+        assertion: WebAuthnAssertion
+    ) async throws -> UpdateActedResponse {
+        try await client.call(
+            UpdateFeature.rollbackMethod,
+            params: UpdateTargetParams(
+                to: to,
+                attemptId: attemptId,
+                challenge: challenge,
+                assertion: assertion
+            )
+        )
+    }
+
     /// Maps a stream of CHUNK payloads to live records. A record this build can't read, or of a kind it doesn't know,
     /// is skipped, never fatal (B3).
     /// Pulled on demand (nothing reads ahead of the consumer), so the watch's credit tracks what's actually been
@@ -911,6 +1117,23 @@ public struct DemoCompanionSource: CompanionDataSource {
     public func taskSteps(task: String) async throws -> StepCards {
         try await Task.sleep(for: latency)
         return try CompanionDemoFixtures.steps(task: task)
+    }
+
+    /// The demo's finished results carry a build handoff; the rest have no result yet.
+    public func taskResult(task: String) async throws -> PhoneTaskResult {
+        try await Task.sleep(for: latency)
+        guard task == CompanionDemoFixtures.reviewTask || task == CompanionDemoFixtures.doneTask else {
+            return PhoneTaskResult(task: task, deliverable: "code", run: nil, summary: nil, report: nil, handoff: nil, screenshots: [])
+        }
+        let handoff = TaskResultHandoff(
+            conclusion: "Rate limits now apply per account instead of per address, with the old limits kept as the default.",
+            changes: ["Moved the limiter key from the address to the account"],
+            verification: ["npm test: 42 passed"],
+            notDone: ["The admin screen still shows per-address counts"],
+            risks: ["Accounts shared by a team now share one limit"]
+        )
+        return PhoneTaskResult(task: task, deliverable: "code", run: 1, summary: handoff.conclusion, report: nil, handoff: handoff,
+                               screenshots: [.init(caption: "Limits page after the change")])
     }
 
     public func taskDiff(task: String, run: Int?) async throws -> ResultDiff {
@@ -1187,14 +1410,14 @@ public struct DemoCompanionSource: CompanionDataSource {
         )
     }
 
-    public func pauseTask(id: String) async throws -> TaskPauseResumeResult {
+    public func pauseTask(_ request: TaskPauseRequest) async throws -> TaskPauseResumeResult {
         try await Task.sleep(for: latency)
-        return TaskPauseResumeResult(ok: true, id: id, paused: true, resumed: false)
+        return TaskPauseResumeResult(ok: true, id: request.task, paused: true, resumed: false)
     }
 
-    public func resumeLiveTask(id: String) async throws -> TaskPauseResumeResult {
+    public func resumeLiveTask(_ request: TaskPauseRequest) async throws -> TaskPauseResumeResult {
         try await Task.sleep(for: latency)
-        return TaskPauseResumeResult(ok: true, id: id, paused: false, resumed: true)
+        return TaskPauseResumeResult(ok: true, id: request.task, paused: false, resumed: true)
     }
 
     public func taskResult(task: String, run: Int?) async throws -> TaskResultEvidence {

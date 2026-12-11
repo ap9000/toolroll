@@ -610,11 +610,11 @@ struct LiveWatchView: View {
         defer { pauseInFlight = false }
         do {
             if isPaused {
-                _ = try await appState.resumeLiveTask(taskId: taskId)
+                _ = try await appState.resumeLiveTask(taskId: taskId, run: run)
                 isPaused = false
                 controlFeedback = ("Resumed run #\(run).", false)
             } else {
-                _ = try await appState.pauseTask(taskId: taskId)
+                _ = try await appState.pauseTask(taskId: taskId, run: run)
                 isPaused = true
                 controlFeedback = ("Paused run #\(run).", false)
             }

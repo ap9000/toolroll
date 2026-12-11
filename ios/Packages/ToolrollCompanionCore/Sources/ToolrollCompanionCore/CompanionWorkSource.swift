@@ -125,6 +125,16 @@ extension DemoCompanionSource {
         CompanionRPCError(code: CompanionRPCError.unsupported, message: "The demo can't file tasks or send work back. Pair with your Mac to try it.")
     }
 
+    /// The demo's rows for one of its projects (matched by name, as its fixtures name projects).
+    public func workRows(view: WorkView, cursor: String?, order: NeedsOrder, project: String?) async throws -> WorkRows {
+        let all = try await workRows(view: view, cursor: cursor, order: order)
+        guard let project, let name = try await workProjects().projects.first(where: { $0.id == project })?.name else { return all }
+        let mine = { (path: String?) in path.map { ($0 as NSString).lastPathComponent == name } ?? false }
+        let needs = all.needs.map { NeedGroup(key: $0.key, label: $0.label, count: $0.rows.filter { mine($0.project) }.count, rows: $0.rows.filter { mine($0.project) }) }
+        return WorkRows(version: all.version, project: name, projectName: name, needsCount: needs.reduce(0) { $0 + $1.count }, groups: all.groups,
+                        rows: all.rows.filter { mine($0.project) }, needs: needs, next: nil, room: all.room, spend: all.spend, limits: all.limits)
+    }
+
     public func workProjects() async throws -> WorkProjects {
         WorkProjects(canCreate: true, problem: nil, projects: [WorkProject(id: "p0000000000000001", name: "toolroll"), WorkProject(id: "p0000000000000002", name: "payments-api")])
     }

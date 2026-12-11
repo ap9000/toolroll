@@ -21,7 +21,12 @@ struct TaskDetailView: View {
     @State private var confirmIrreversibleOption: StepQuestion.Option?
     @State private var showRetryNoteSheet = false
     @State private var showReleaseChanges = false
+    /// The result a Send back was opened for (its run and revision source, pinned at the tap).
+    @State private var sendBackTarget: SendBackTarget?
+    @State private var showHandoff = false
+    @State private var showFullReport = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.toolrollAppearance) private var appearance
     @Environment(\.dismiss) private var dismiss
     @Environment(\.replaceTaskRoute) private var replaceTaskRoute
@@ -30,6 +35,13 @@ struct TaskDetailView: View {
 
     struct LiveSheet: Identifiable {
         let run: Int
+        var id: Int { run }
+    }
+
+    /// The result a Send back names: the run and the revision source the review read, never whatever is current later.
+    struct SendBackTarget: Identifiable {
+        let run: Int
+        let source: String
         var id: Int { run }
     }
 
@@ -89,28 +101,7 @@ struct TaskDetailView: View {
                         StaleDataBanner(lastUpdated: appState.lastUpdated)
                     }
 
-                    if isRelease {
-                        releaseContent
-                    } else if let cards = steps.value, let terms = cards.waitingTerms {
-                        decideContent(terms: terms, cards: cards)
-                    } else if let question = activeQuestion, next == .answerQuestion {
-                        questionContent(question)
-                        if let cards = steps.value { historySection(cards) }
-                    } else if let cards = steps.value, next == .reviewChanges {
-                        reviewContent(cards)
-                        changesSection.id("changes")
-                        historySection(cards)
-                    } else if let cards = steps.value {
-                        subtitleLine
-                        nowSection(cards)
-                        if case .watchLive = next { stepsCard(cards) }
-                        // A finished result that isn't ready (its check failed) still shows what it saved.
-                        if cards.liveRun == nil, cards.latestRun != nil {
-                            ResultEvidenceSection(appState: appState, task: taskId, run: nil, latestRun: cards.latestRun)
-                        }
-                        changesSection.id("changes")
-                        historySection(cards)
-                    }
+                    bodyContent
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
@@ -186,6 +177,8 @@ struct TaskDetailView: View {
             showFiles = false
             showDetails = false
             showHistory = false
+            showHandoff = false
+            showFullReport = false
         }
         .onChange(of: steps.value?.review) { _, review in
             // The exception sheet is pinned to the result it showed: a new result closes it, nothing is submitted.
@@ -204,6 +197,9 @@ struct TaskDetailView: View {
         }
         .sheet(item: $liveSheet) { sheet in
             LiveWatchView(appState: appState, taskId: taskId, run: sheet.run, title: title, steer: steps.value?.steer)
+        }
+        .sheet(item: $sendBackTarget) { target in
+            SendBackSheet(review: DiffReviews.shared.review(task: taskId, run: target.run, app: appState)) { await sendBack(target) }
         }
         .sheet(isPresented: $showRetryNoteSheet) {
             RetryWithNoteSheet(
@@ -292,6 +288,36 @@ struct TaskDetailView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Your Mac shows this task in its Dock as a Handoff icon. Click it to open the task in Toolroll, or copy the link.")
+        }
+    }
+
+    @ViewBuilder
+    private var bodyContent: some View {
+        if isRelease {
+            releaseContent
+        } else if let cards = steps.value, let terms = cards.waitingTerms {
+            decideContent(terms: terms, cards: cards)
+        } else if let question = activeQuestion, next == .answerQuestion {
+            questionContent(question)
+            if let cards = steps.value { historySection(cards) }
+        } else if let cards = steps.value, next == .reviewChanges {
+            reviewContent(cards)
+            resultSection
+            findingsSection(cards)
+            changesSection.id("changes")
+            historySection(cards)
+        } else if let cards = steps.value {
+            subtitleLine
+            nowSection(cards)
+            if case .watchLive = next { stepsCard(cards) }
+            // A finished result that isn't ready (its check failed) still shows what it saved.
+            if cards.liveRun == nil, cards.latestRun != nil {
+                ResultEvidenceSection(appState: appState, task: taskId, run: nil, latestRun: cards.latestRun)
+            }
+            resultSection
+            findingsSection(cards)
+            changesSection.id("changes")
+            historySection(cards)
         }
     }
 
@@ -502,6 +528,7 @@ struct TaskDetailView: View {
                                 if await appState.approveAndBuild(taskId: taskId, terms: terms, note: note) {
                                     decisionNote = ""
                                     actionSuccessCount += 1
+                                    await advanceAfterAnswer()
                                 }
                             }
                         } label: {
@@ -522,6 +549,7 @@ struct TaskDetailView: View {
                                 if await appState.planDifferently(taskId: taskId, cards: cards, note: note) {
                                     decisionNote = ""
                                     actionSuccessCount += 1
+                                    await advanceAfterAnswer()
                                 }
                             }
                         } label: {
@@ -545,6 +573,7 @@ struct TaskDetailView: View {
                                 ) {
                                     decisionNote = ""
                                     actionSuccessCount += 1
+                                    await advanceAfterAnswer()
                                 }
                             }
                         } label: {
@@ -1018,6 +1047,172 @@ struct TaskDetailView: View {
         }
         if let run = cards.review?.run {
             ResultEvidenceSection(appState: appState, task: taskId, run: run, latestRun: cards.latestRun, passedSummary: passed)
+        }
+    }
+
+    // MARK: Result and findings
+
+    /// The task's readable result (`task.result`): a scout's report, or a build's handoff (what changed and how it
+    /// was verified in view; risks and what wasn't done behind one disclosure) under the written summary when the Mac
+    /// sent one. "No written summary" only when there is neither a summary nor a handoff to show. Nothing
+    /// before there is a result, or for a Mac that doesn't send one; one plain line when it can't be read.
+    @ViewBuilder
+    private var resultSection: some View {
+        let loaded = appState.result(taskId)
+        if let result = loaded.value, result.run != nil {
+            VStack(alignment: .leading, spacing: 10) {
+                if let report = result.report, report.ok {
+                    SectionLabel("Report")
+                    if let title = report.title, !title.isEmpty {
+                        Text(verbatim: title).font(.headline).foregroundStyle(ToolrollTheme.ink).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let summary = report.summary, !summary.isEmpty {
+                        Text(verbatim: summary).font(.system(size: 15)).lineSpacing(3).foregroundStyle(ToolrollTheme.ink).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let body = result.reportBody {
+                        reportBody(body, truncated: report.truncated)
+                    }
+                    ForEach(Array(report.items.enumerated()), id: \.offset) { _, item in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: item.title).font(.subheadline.weight(.semibold)).foregroundStyle(ToolrollTheme.ink)
+                            Text(verbatim: item.why).font(.footnote).foregroundStyle(ToolrollTheme.muted)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityElement(children: .combine)
+                    }
+                    if !report.followUps.isEmpty {
+                        resultList("Follow-ups", report.followUps.map(\.title))
+                    }
+                } else if let report = result.report {
+                    resultLine("The report couldn't be read: \((report.problem ?? "it is damaged").trimmingTrailingPeriod).")
+                } else if result.hasWrittenResult {
+                    let lists = result.handoffLists
+                    let shown = lists.filter { !$0.secondary }
+                    let more = lists.filter(\.secondary)
+                    if result.handoff != nil, result.handoffConclusionShown != nil || !lists.isEmpty {
+                        SectionLabel("Handoff")
+                    }
+                    if let summary = result.writtenSummary {
+                        resultText(summary)
+                    }
+                    if let conclusion = result.handoffConclusionShown {
+                        resultText(conclusion)
+                    }
+                    ForEach(shown, id: \.label) { list in resultList(list.label, list.lines) }
+                    if !more.isEmpty {
+                        DisclosureGroup(isExpanded: $showHandoff) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                ForEach(more, id: \.label) { list in resultList(list.label, list.lines) }
+                            }
+                            .padding(.top, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        } label: {
+                            Text(more.count == 2 ? "Risks and not done" : more[0].label)
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(ToolrollTheme.ink)
+                        }
+                        .tint(ToolrollTheme.muted)
+                    }
+                } else {
+                    resultLine("No written summary for this result.")
+                }
+                if appState.supportsResultEvidence ? result.reportShotCount > 0 : result.screenshotCount > 0 {
+                    resultLine("Open on your Mac to see screenshots.")
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .card()
+        } else if loaded.value == nil, loaded.failure != nil {
+            resultLine("Couldn't load this result. Pull to try again.")
+                .padding(.horizontal, 2)
+        }
+    }
+
+    /// The scout's written report under its summary, with the chat's markdown (headings bold, code in its own block, links
+    /// never tappable). A long one shows its first lines and one Show full report control that opens it in place.
+    private func reportBody(_ body: String, truncated: Bool) -> some View {
+        let preview = ReportBodyPreview(body)
+        return VStack(alignment: .leading, spacing: 6) {
+            ReplyText(text: showFullReport || !preview.clipped ? body : preview.text, font: .system(size: 15))
+            if preview.clipped {
+                Button(showFullReport ? "Show less" : "Show full report") {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { showFullReport.toggle() }
+                }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(ToolrollTheme.ink)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+            }
+            if truncated {
+                resultLine("Part of this report wasn't saved.")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// A written summary or handoff conclusion.
+    private func resultText(_ text: String) -> some View {
+        Text(verbatim: text).font(.system(size: 15)).lineSpacing(3).foregroundStyle(ToolrollTheme.ink)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func resultList(_ label: String, _ lines: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.footnote.weight(.semibold)).foregroundStyle(ToolrollTheme.ink)
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                Text(verbatim: "• " + line).font(.footnote).foregroundStyle(ToolrollTheme.ink).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func resultLine(_ text: String) -> some View {
+        Text(text).font(.footnote).foregroundStyle(ToolrollTheme.muted).fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// The findings sent to this task (`task.steps` findings, newest first): severity, where, what, and where it stands.
+    @ViewBuilder
+    private func findingsSection(_ cards: StepCards) -> some View {
+        if let findings = cards.findings, !findings.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionLabel(findings.count == 1 ? "1 finding" : "\(findings.count) findings")
+                ForEach(findings, id: \.id) { finding in
+                    HStack(alignment: .top, spacing: 10) {
+                        if let severity = finding.severity { InkChip(text: severity, outlined: severity != "HIGH") }
+                        VStack(alignment: .leading, spacing: 3) {
+                            if let file = finding.file {
+                                Text(verbatim: finding.line.map { "\(file):\($0)" } ?? file)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(ToolrollTheme.muted)
+                                    .lineLimit(1)
+                                    .truncationMode(.head)
+                            }
+                            Text(verbatim: finding.summary).font(.subheadline).foregroundStyle(ToolrollTheme.ink).fixedSize(horizontal: false, vertical: true)
+                            Text(findingStateWord(finding.state)).font(.caption).foregroundStyle(ToolrollTheme.muted)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .card()
+        }
+    }
+
+    private func findingStateWord(_ state: String) -> String {
+        switch state {
+        case "open": return "Sent to the agent"
+        case "accepted": return "The agent fixed it"
+        case "rejected": return "The agent disagreed"
+        case "with-person": return "Waiting on you"
+        case "closed": return "Closed"
+        default: return state
         }
     }
 
@@ -1507,12 +1702,42 @@ struct TaskDetailView: View {
         }
     }
 
+    /// After an answer went through, on to the next task waiting on the person (as putting one aside does), or back to
+    /// Work when none waits. A failure never gets here: the card stays, with its note.
+    private func advanceAfterAnswer() async {
+        let nextId = await appState.nextWaiting(after: taskId)
+        var transaction = Transaction(animation: reduceMotion ? nil : .easeOut(duration: 0.2))
+        transaction.disablesAnimations = reduceMotion
+        withTransaction(transaction) {
+            if let nextId { replaceTaskRoute(nextId) } else { dismiss() }
+        }
+    }
+
     @ViewBuilder
     private func unblockDock(_ cards: StepCards) -> some View {
         if isDemoDone {
             EmptyView()
         } else if appState.isOffline {
             pausedBar
+        } else if let stopped = cards.stopped {
+            // A stopped attempt: Resume lifts exactly that stop (Gate 2 `task.resume`), with the passkey or inside the
+            // unlocked approvals window (ApprovalIntent.resume.alwaysLive is false).
+            if needsPasskeySetup {
+                ApprovalsNeedPasskeyCard(appState: appState)
+            } else {
+                let until = unlockedUntil(alwaysAsks: nil)
+                if let until { UnlockedLine(until: until, appState: appState) }
+                Button {
+                    Task {
+                        if await appState.perform(.resume(task: taskId, runId: stopped.run)) { actionSuccessCount += 1 }
+                    }
+                } label: {
+                    actionLabel(until == nil ? "Resume with passkey" : "Resume", glyph: until == nil)
+                }
+                .modifier(PrimaryStyle(deliberate: false))
+                .disabled(appState.actionInFlight || !appState.canRunActions)
+                caption("Picks up where the stopped attempt left off.")
+            }
         } else if let held = cards.held {
             Button {
                 Task {
@@ -1762,6 +1987,17 @@ struct TaskDetailView: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+        // Send back is always one tap away while a result waits, even when its diff has no files (a note alone goes).
+        if canSendBack, let review = steps.value?.review {
+            Button {
+                sendBackTarget = SendBackTarget(run: review.run, source: review.source)
+            } label: {
+                Text("Send back").lineLimit(1)
+            }
+            .buttonStyle(OutlineButtonStyle(compact: true))
+            .disabled(appState.actionInFlight || !appState.canRunActions)
+            .accessibilityHint("Sends this result back with your note, as one revision")
+        }
         if !isDemoDone, !appState.isOffline, !setupFirst, case .act(let label, let request, _, _)? = finishOffer, case .openPullRequest = request {
             Button { finishItem = FinishSheetItem(request: request) } label: { Text(label).lineLimit(1).minimumScaleFactor(0.85) }
                 .buttonStyle(OutlineButtonStyle(compact: true))
@@ -1770,6 +2006,22 @@ struct TaskDetailView: View {
         if !isDemoDone, steps.value?.review != nil, !appState.isOffline, !setupFirst {
             caption(alwaysAsks?.caption ?? "Marks the task Complete. Nothing is published or deployed.")
         }
+    }
+
+    /// Send back goes to a Mac that takes it (work.v1), never offline; the demo refuses it in plain words when sent.
+    private var canSendBack: Bool {
+        !isDemoDone && !appState.isOffline && (appState.isDemoMode || appState.macFeatures?.contains(WorkFeature.flag) == true)
+    }
+
+    /// Sends the review's comments and note back for the result pinned at the tap (the same `task.revise` the diff
+    /// screen sends), then opens the revision.
+    private func sendBack(_ target: SendBackTarget) async {
+        let review = DiffReviews.shared.review(task: taskId, run: target.run, app: appState)
+        guard let result = await review.sendBack(source: target.source, app: appState) else { return }
+        sendBackTarget = nil
+        actionSuccessCount += 1
+        await appState.loadTask(taskId, quiet: true)
+        if result.task != taskId { replaceTaskRoute(result.task) }
     }
 
     /// The finishing step: its act opens the confirmation sheet (always a live passkey); offline it pauses.

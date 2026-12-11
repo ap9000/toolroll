@@ -710,6 +710,8 @@ export type TaskViewInput = {
   approvalDigest?: string | null;
   approvalSummary?: ApprovalSummary | null;
   approvalDecision?: ApprovalDecision | null;
+  /** The next plan waiting on this person after this one (read with the decision, from the same deck). */
+  approvalNext?: { taskId: string; left: number } | null;
   spendDefaults?: { buildPerRunMicrousd: number | null } | null;
   permissionDefault?: UnattendedPermissionMode;
   permissionMode?: UnattendedPermissionMode | null;

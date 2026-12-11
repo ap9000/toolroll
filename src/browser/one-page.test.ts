@@ -217,11 +217,13 @@ test("the whole task page: the Ready status box holds the one completion, moved 
   expect(statusAct()?.querySelector("form")).toBeNull();
   expect(completions()).toBe(1);
   expect(host.querySelector('[data-result-decision] [data-accept-result]')?.hasAttribute("data-ink-act")).toBe(false);
-  // Looks right: the acceptance of your check is owed and recorded with it, so Accept stays the decision's, now ink.
+  // Looks right: the acceptance of your check is owed and recorded with it, so the status box's one act is Accept and
+  // finish (the same exact-receipt form, with accept=1), and the decision keeps no second Accept.
   act(() => host.querySelector<HTMLButtonElement>("[data-looks-right]")!.click());
-  expect(statusAct()?.childElementCount ?? 0).toBe(0);
+  expect(statusAct()?.querySelector("[data-ink-act=accept]")?.textContent).toBe("Accept and finish");
+  expect(statusAct()?.querySelector('input[name="accept"]')?.getAttribute("value")).toBe("1");
   expect(completions()).toBe(1);
-  expect(host.querySelector('[data-result-decision] [data-accept-result]')?.getAttribute("data-ink-act")).toBe("accept");
+  expect(host.querySelector('[data-result-decision] [data-accept-result]')).toBeNull();
 });
 
 test("Can I merge? sits with a result in the Ready row: never loose under the rows, never on a research task", () => {

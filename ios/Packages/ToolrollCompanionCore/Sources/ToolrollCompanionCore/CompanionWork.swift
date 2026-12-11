@@ -404,6 +404,20 @@ public struct TaskSteerResult: Codable, Equatable, Sendable {
     public let replayed: Bool?
 }
 
+/// The exact params for `task.pause` and a live `task.resume` (src/companion/work.ts taskControl): a JSON-number `run`
+/// and no Gate 2 fields, so the Mac routes a live resume to the pause path, not the stopped-attempt resume.
+public struct TaskPauseRequest: Codable, Equatable, Sendable {
+    public let task: String
+    public let run: Int
+    public let idempotencyKey: String
+
+    public init(task: String, run: Int, idempotencyKey: String) {
+        self.task = task
+        self.run = run
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
 public struct TaskStopRequest: Codable, Equatable, Sendable {
     public let task: String
     public let run: Int
@@ -437,6 +451,9 @@ public enum WorkAction: Hashable, Sendable {
     case decline(task: String, note: String?)
     case steer(task: String, run: Int?, note: String)
     case stop(task: String, run: Int)
+    /// Pausing or resuming a running build (`task.pause` / `task.resume` with `{task, run, idempotencyKey}`).
+    case pause(task: String, run: Int)
+    case liveResume(task: String, run: Int)
     case cardConfirm(card: Int)
     case cardDismiss(card: Int)
     /// Settling an approval card whose passkey act went through.

@@ -1,5 +1,5 @@
 /**
- * Web decision card (`/t/<id>?decide=1`, option B Infinitary-style): reads the same `ApprovalDecision` data as the
+ * Web decision card (a waiting plan's `/t/<id>` by default, option B Infinitary-style): reads the same `ApprovalDecision` data as the
  * iPhone card (`src/approval-decision.ts`) and reuses the existing approve, plan and cancel doors. Built only
  * from kit components (`src/browser/ui/kit`) and Signal tokens.
  */
@@ -10,7 +10,7 @@ import { TEXT_LIMITS } from "../../text-limits.js";
 import { ACT_TIMEOUT_MS, sentence } from "../act.js";
 import { keyed } from "../mutation-key.js";
 import { PlanSheet, PostForm } from "../ui/index.js";
-import { KApprove, KButton, KChip, KDisclose, KIcon, KSlots, KTextarea } from "../ui/kit/index.js";
+import { KApprove, KButton, KChip, KDisclose, KIcon, KLinkButton, KSlots, KTextarea } from "../ui/kit/index.js";
 import { cn } from "../ui/kit/utils.js";
 import type { ApprovalController } from "./approval-form.js";
 
@@ -114,6 +114,7 @@ export function DecisionCard({
   editing,
   onBackToEdit,
   noteRef,
+  onApproved,
 }: {
   decide: TaskDecideData;
   controller: ApprovalController;
@@ -123,8 +124,10 @@ export function DecisionCard({
   /** Where the one-click approve reads this card's note at press time: it rides the approve post itself, so the server
    * files it in the approval's own transaction, before any builder can claim. */
   noteRef: MutableRefObject<string>;
+  /** Told once the approval is kept, so the page keeps this card through the refresh that follows. */
+  onApproved?: (() => void) | undefined;
 }) {
-  const { decision, approve, cancel, planAction } = decide;
+  const { decision, approve, cancel, planAction, next } = decide;
   const noteId = useId();
   const [note, setNote] = useState("");
   noteRef.current = note.trim();
@@ -133,12 +136,16 @@ export function DecisionCard({
   const [replanStale, setReplanStale] = useState(false);
   const [busyAct, setBusyAct] = useState<"replan" | "decline" | null>(null);
   const [confirmingDecline, setConfirmingDecline] = useState(false);
+  // Keep contract amendments visible before consent; routine plans fold Plan details on demand.
+  const [detailsOpen, setDetailsOpen] = useState(() => approve.sheet?.before.amendment != null);
 
   const { formRef, csrf, answered, changed, rememberedNow, facts, terms, taskPage, approveNow } = controller;
+  // Once this plan is answered, the next one waiting on this person is where the card goes: the deck advances in place.
+  const afterwards = next?.href ?? taskPage;
   // Filed with the yes: clear the note only once the approval is kept. A refusal (a note that won't save, a stale form)
   // keeps it on the card to change and approve again.
   const approvedNow = answered?.done === true && answered.words === "Approved.";
-  useEffect(() => { if (approvedNow) setNote(""); }, [approvedNow]);
+  useEffect(() => { if (approvedNow) { setNote(""); onApproved?.(); } }, [approvedNow]);
 
   const summaryBullets = decision.summary.map(one => one.trim()).filter(Boolean).slice(0, 3);
   const waitingLine = decision.waiting.index > 0 && decision.waiting.total > 0
@@ -164,7 +171,7 @@ export function DecisionCard({
       "Couldn’t send the plan back. Nothing changed.",
     );
     if (sent.ok) {
-      window.location.assign(taskPage);
+      window.location.assign(afterwards);
       return;
     }
     setCardError(sent.message);
@@ -184,7 +191,7 @@ export function DecisionCard({
       "Couldn’t decline this task. Nothing changed.",
     );
     if (sent.ok) {
-      window.location.assign(taskPage);
+      window.location.assign(afterwards);
       return;
     }
     setCardError(sent.message);
@@ -249,7 +256,7 @@ export function DecisionCard({
 
       {approve.sheet != null && (
         <div className="so-decide-details" data-decide-details="">
-          <KDisclose summary="Plan details">
+          <KDisclose summary="Plan details" open={detailsOpen} onToggle={setDetailsOpen}>
             <div className="so-decide-details-body">
               {detailsMeta !== null && <p className="k-note k-mono so-decide-meta" data-decide-plan-meta="">{detailsMeta}</p>}
               <PlanSheet sheet={approve.sheet} className="so-task-plan" />
@@ -261,7 +268,9 @@ export function DecisionCard({
   );
 
   const actsNode = answered !== null && !retry ? (
-    answered.done ? null : <KButton variant="primary" label="Reload" onClick={() => window.location.reload()} />
+    answered.done
+      ? approvedNow && next !== null ? <KLinkButton variant="primary" href={next.href} label="Next decision" data-decide-next="" /> : null
+      : <KButton variant="primary" label="Reload" onClick={() => window.location.reload()} />
   ) : changed || replanStale ? (
     <KButton variant="primary" label="Reload" onClick={() => window.location.reload()} />
   ) : editing ? (

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "f8056080f8d2ffd625902a175a9a1b638f4fd895e1d088e28abba44b7cef4e51";
+    "56b9e9565e33f2c7f73e30c62b2a36a9a2625e37b27e4d5279eea528a371f85f";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -757,6 +757,25 @@ pub struct BehindMain {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepFinding {
+    pub id: i64,
+    pub source: String,
+    pub from: String,
+    pub severity: Option<String>,
+    pub file: Option<String>,
+    pub line: Option<i64>,
+    pub summary: String,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepStopped {
+    pub run: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct StepCards {
     pub version: u32,
@@ -799,6 +818,10 @@ pub struct StepCards {
     pub run_checks: Option<RunChecksOffer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behind_main: Option<BehindMain>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub findings: Option<Vec<StepFinding>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<StepStopped>,
     pub room: String,
 }
 

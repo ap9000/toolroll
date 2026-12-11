@@ -519,4 +519,58 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Approved", timeout: 30)
         shot("53-deck-gated-approved")
     }
+
+    /// Roadmap Slice 3: 3rd Roadmap tab (grouped list + board pager + quick-add + detail + promote -> TaskDetailView)
+    /// and multi-Mac pre-filled Share/Intent draft disambiguation (never silent-submits).
+    func test19RoadmapTabBoardQuickAddPromoteAndDraft() throws {
+        launchLocked()
+        app.tabBars.buttons["Roadmap"].tap()
+        waitFor("Show elapsed timer in Deck undo bar", timeout: 30)
+        shot("54-iphone-roadmap-list")
+
+        // Switch to horizontal Board pager.
+        let boardButton = app.buttons["Board"].firstMatch
+        if boardButton.waitForExistence(timeout: 5) {
+            boardButton.tap()
+            waitFor("Show elapsed timer in Deck undo bar", timeout: 10)
+            shot("55-iphone-roadmap-board")
+            let listButton = app.buttons["List"].firstMatch
+            if listButton.exists { listButton.tap() }
+        }
+
+        // Quick-add composer creates a live Roadmap item on the Mac.
+        let addButton = app.buttons["roadmap.add.button"]
+        XCTAssertTrue(addButton.waitForExistence(timeout: 10))
+        addButton.tap()
+        let titleField = app.textFields["roadmap.quickadd.title"]
+        XCTAssertTrue(titleField.waitForExistence(timeout: 10))
+        titleField.tap()
+        titleField.typeText("Verify iPhone Roadmap quick add")
+        app.buttons["roadmap.quickadd.submit"].tap()
+        waitFor("Verify iPhone Roadmap quick add", timeout: 20)
+
+        // Open item detail and promote -> opens TaskDetailView directly for Gate 2 passkey approval.
+        element(containing: "Verify iPhone Roadmap quick add").tap()
+        let promoteBtn = app.buttons["roadmap.detail.promote"]
+        XCTAssertTrue(promoteBtn.waitForExistence(timeout: 15))
+        shot("56-iphone-roadmap-detail")
+        promoteBtn.tap()
+        let confirmBtn = app.buttons["roadmap.promote.confirm"]
+        XCTAssertTrue(confirmBtn.waitForExistence(timeout: 15))
+        confirmBtn.tap()
+        waitFor("Verify iPhone Roadmap quick add", timeout: 25)
+        shot("57-iphone-roadmap-promoted-task")
+
+        // Share/Intent draft with two Macs asks which Mac and opens pre-filled composer (never silent-submits).
+        launch(["-approvals.unlockOnOpen.v1", "<false/>", "--roadmap-draft", "Shared roadmap draft from Safari"])
+        waitFor("Which Mac is this roadmap item for?", timeout: 25)
+        shot("58-iphone-roadmap-draft-which-mac")
+        let onScreen = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "(on screen)")).firstMatch
+        XCTAssertTrue(onScreen.waitForExistence(timeout: 10))
+        onScreen.tap()
+        let prefilled = app.textFields["roadmap.quickadd.title"]
+        XCTAssertTrue(prefilled.waitForExistence(timeout: 15))
+        XCTAssertEqual(prefilled.value as? String, "Shared roadmap draft from Safari")
+        shot("59-iphone-roadmap-draft-prefilled")
+    }
 }

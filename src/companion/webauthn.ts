@@ -26,7 +26,10 @@ const P256_SPKI_PREFIX = Buffer.from("3059301306072a8648ce3d020106082a8648ce3d03
 const P256_P = BigInt("0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff");
 const P256_B = BigInt("0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b");
 
-export type PasskeyVerb = "approve" | "accept" | "land" | "ship" | "unlock" | "resume" | "policy";
+export type PasskeyVerb = "approve" | "accept" | "land" | "ship" | "unlock" | "resume" | "policy" | "update";
+
+/** Toolroll's own update acts that a paired operator phone confirms with a fresh passkey assertion. */
+export type UpdatePasskeyAction = "start" | "cancel" | "rollback";
 
 export interface WebAuthnRegistrationPayload {
   credentialId?: string;
@@ -104,7 +107,18 @@ export type VerbChallengeBinding =
   /** Loosen this phone's approvals setting to exactly `minutes` (the device and account are bound by the challenge row). */
   | { verb: "policy"; minutes: number }
   /** Switch the installation's owner mode from secure to fast (plan-v2 §Slice B #2). */
-  | { verb: "policy"; ownerMode: "fast" };
+  | { verb: "policy"; ownerMode: "fast" }
+  /** Toolroll's own update (A51 exact-attempt binding): always a fresh single-use assertion, never a lease. */
+  | {
+    verb: "update";
+    action: UpdatePasskeyAction;
+    escalate: boolean;
+    attemptId: string | null;
+    from: string;
+    to: string;
+    when: "now" | "when-idle" | "at" | null;
+    at: string | null;
+  };
 
 /** An Accept's note as both sides bind it: trimmed, and empty means none. */
 export function normalizeAcceptNote(note: unknown): string | null {
@@ -193,7 +207,160 @@ function wordingForBinding(binding: VerbChallengeBinding): string {
       return "ownerMode" in binding
         ? "Switch Toolroll to Fast mode"
         : `Change approvals on this iPhone (${binding.minutes} minutes)`;
+    case "update":
+      if (binding.action === "cancel") return `Cancel Toolroll update to ${binding.to}`;
+      if (binding.action === "rollback") return `Roll back Toolroll from ${binding.from} to ${binding.to}`;
+      if (binding.when === "when-idle") return `Update Toolroll from ${binding.from} to ${binding.to} when idle`;
+      if (binding.when === "at") return `Schedule Toolroll update from ${binding.from} to ${binding.to} at ${binding.at ?? "03:00"}`;
+      return `Update Toolroll from ${binding.from} to ${binding.to} now`;
   }
+}
+
+/** The status fields needed to derive and verify an `update` passkey binding against live update state on disk. */
+export interface UpdateBindingStatus {
+  id: string | null;
+  /** Exact journal UUID currently saved on disk (even if older than FINISHED_SHOWN_MS), or null if no journal exists. */
+  latestJournalId: string | null;
+  current: string;
+  state: string;
+  from: string;
+  to: string | null;
+  rollbackTo: string | null;
+  /** Exact completed update journal UUID that rollback would restore from, or null/undefined when unavailable. */
+  rollbackAttemptId?: string | null | undefined;
+  cancellable: boolean;
+  canEscalateNow: boolean;
+  running: boolean;
+}
+
+const UPDATE_VERSION_RE = /^\d+\.\d+\.\d+$/;
+const UPDATE_HH_MM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/**
+ * Derives the exact `update` passkey binding from live status and request params, or returns why it cannot be bound.
+ * Shared by `approval.challenge` and `update.{start,cancel,rollback}.v1` so challenge issuance and execution check
+ * the exact same fields (including exact `attemptId`) against fresh status on disk.
+ */
+export function updateBindingForStatus(
+  status: UpdateBindingStatus,
+  action: UpdatePasskeyAction,
+  params: Record<string, unknown>,
+): { ok: true; binding: Extract<VerbChallengeBinding, { verb: "update" }> } | { ok: false; code: "invalid_params" | "stale"; message: string } {
+  const expectedFrom = action === "rollback" ? status.current : status.from;
+  const fromParam = params["from"];
+  if (fromParam !== undefined && fromParam !== null) {
+    if (typeof fromParam !== "string" || fromParam.length === 0) {
+      return { ok: false, code: "invalid_params", message: "from must be a version string." };
+    }
+    if (fromParam !== expectedFrom) {
+      return { ok: false, code: "stale", message: "Toolroll version changed. Refresh and try again." };
+    }
+  }
+  const reqToRaw = params["version"] ?? params["to"];
+  let reqTo: string | null = null;
+  if (reqToRaw !== undefined && reqToRaw !== null) {
+    if (typeof reqToRaw !== "string" || !UPDATE_VERSION_RE.test(reqToRaw)) {
+      return { ok: false, code: "invalid_params", message: "version must be a release version (x.y.z)." };
+    }
+    reqTo = reqToRaw;
+  }
+
+  const hasAttemptParam = Object.prototype.hasOwnProperty.call(params, "attemptId") && params["attemptId"] !== undefined;
+  const attemptParamRaw = params["attemptId"];
+  if (hasAttemptParam && attemptParamRaw !== null && (typeof attemptParamRaw !== "string" || attemptParamRaw.length === 0)) {
+    return { ok: false, code: "invalid_params", message: "attemptId must be a non-empty string or null." };
+  }
+  const attemptParam = hasAttemptParam ? (attemptParamRaw as string | null) : undefined;
+
+  if (action === "start") {
+    const whenRaw = params["when"] === undefined || params["when"] === null ? "now" : params["when"];
+    if (whenRaw !== "now" && whenRaw !== "when-idle" && whenRaw !== "at") {
+      return { ok: false, code: "invalid_params", message: "when must be now, when-idle, or at." };
+    }
+    let at: string | null = null;
+    if (whenRaw === "at") {
+      const atRaw = params["at"] === undefined || params["at"] === null ? "03:00" : params["at"];
+      if (typeof atRaw !== "string" || !UPDATE_HH_MM_RE.test(atRaw)) {
+        return { ok: false, code: "invalid_params", message: "at must be a local time like 03:00." };
+      }
+      at = atRaw;
+    } else if (params["at"] !== undefined && params["at"] !== null) {
+      return { ok: false, code: "invalid_params", message: "at is only valid when scheduling an update." };
+    }
+
+    const escalate = params["escalate"] === true || (status.canEscalateNow && whenRaw === "now");
+    if (escalate) {
+      if (!status.canEscalateNow || status.to === null || status.id === null || status.id === "" || whenRaw !== "now") {
+        return { ok: false, code: "stale", message: "No waiting update can be started now. Refresh to check the current state." };
+      }
+      if (hasAttemptParam && attemptParam !== status.id) {
+        return { ok: false, code: "stale", message: "That update attempt is no longer active. Refresh and try again." };
+      }
+      if (reqTo !== null && reqTo !== status.to) {
+        return { ok: false, code: "stale", message: "Update target changed. Refresh and try again." };
+      }
+      return {
+        ok: true,
+        binding: { verb: "update", action: "start", escalate: true, attemptId: status.id, from: status.from, to: status.to, when: "now", at: null },
+      };
+    }
+
+    if (
+      status.state === "downloading" ||
+      status.state === "restarting" ||
+      status.state === "waiting-for-idle" ||
+      status.state === "scheduled" ||
+      status.state === "needs-attention"
+    ) {
+      return { ok: false, code: "stale", message: "An update is already under way. Refresh to check its current state." };
+    }
+    if (hasAttemptParam && attemptParam !== status.id && attemptParam !== status.latestJournalId) {
+      return { ok: false, code: "stale", message: "Update state changed since you looked. Refresh and try again." };
+    }
+    if (status.to !== null && reqTo !== null && reqTo !== status.to) {
+      return { ok: false, code: "stale", message: "The available Toolroll version changed. Refresh and try again." };
+    }
+    const to = reqTo ?? status.to;
+    if (to === null) {
+      return { ok: false, code: "stale", message: `Toolroll ${status.from} is already up to date.` };
+    }
+    return {
+      ok: true,
+      binding: { verb: "update", action: "start", escalate: false, attemptId: status.latestJournalId, from: status.from, to, when: whenRaw, at },
+    };
+  }
+
+  if (action === "cancel") {
+    if (!status.cancellable || status.to === null || status.id === null || status.id === "") {
+      return { ok: false, code: "stale", message: "This update can no longer be cancelled. Refresh to check its current state." };
+    }
+    if (hasAttemptParam && attemptParam !== status.id) {
+      return { ok: false, code: "stale", message: "That update attempt is no longer active. Refresh and try again." };
+    }
+    if (reqTo !== null && reqTo !== status.to) {
+      return { ok: false, code: "stale", message: "Update target changed. Refresh and try again." };
+    }
+    return {
+      ok: true,
+      binding: { verb: "update", action: "cancel", escalate: false, attemptId: status.id, from: status.from, to: status.to, when: null, at: null },
+    };
+  }
+
+  // rollback
+  const rollbackAttemptId = status.rollbackAttemptId ?? null;
+  if (status.rollbackTo === null || rollbackAttemptId === null || status.running || status.current === status.rollbackTo) {
+    return { ok: false, code: "stale", message: "No previous Toolroll version is available to roll back to." };
+  }
+  if (hasAttemptParam && attemptParam !== rollbackAttemptId) {
+    return { ok: false, code: "stale", message: "That completed update is no longer the rollback target. Refresh and try again." };
+  }
+  if (reqTo !== null && reqTo !== status.rollbackTo) {
+    return { ok: false, code: "stale", message: "Rollback target changed. Refresh and try again." };
+  }
+  return {
+    ok: true,
+    binding: { verb: "update", action: "rollback", escalate: false, attemptId: rollbackAttemptId, from: status.current, to: status.rollbackTo, when: null, at: null },
+  };
 }
 
 export function minutesWords(minutes: number): string {

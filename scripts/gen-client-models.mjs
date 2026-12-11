@@ -166,6 +166,8 @@ const PATH_TYPE_NAMES = {
   "responses.stepCards.landing": { rust: "StepLanding", swift: "StepLanding" },
   "responses.stepCards.runChecks": { rust: "RunChecksOffer", swift: "RunChecksOffer" },
   "responses.stepCards.behindMain": { rust: "BehindMain", swift: "BehindMain" },
+  "responses.stepCards.findings[]": { rust: "StepFinding", swift: "StepFinding" },
+  "responses.stepCards.stopped": { rust: "StepStopped", swift: "StepStopped" },
 
   // Approval card
   "responses.approvalCard": { rust: "ApprovalCard", swift: "ApprovalCard" },

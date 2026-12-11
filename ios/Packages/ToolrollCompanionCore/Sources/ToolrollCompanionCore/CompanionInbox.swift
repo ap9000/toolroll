@@ -87,12 +87,15 @@ public struct InboxTicket: Equatable, Sendable {
     public let epoch: Int
     public let demo: Bool
     public let order: NeedsOrder
+    /// The one project shown (a `task.projects` id), nil for every project.
+    public let project: String?
 
-    public init(view: WorkView, epoch: Int, demo: Bool, order: NeedsOrder) {
+    public init(view: WorkView, epoch: Int, demo: Bool, order: NeedsOrder, project: String? = nil) {
         self.view = view
         self.epoch = epoch
         self.demo = demo
         self.order = Self.ordered(view) ? order : .newest
+        self.project = project
     }
 
     /// The views the Mac sorts by the person's order (they list what waits on the person); the rest stay newest first.

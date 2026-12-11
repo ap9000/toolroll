@@ -38,6 +38,8 @@ import { ROUTES } from "../server/route-table.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import { recentGitReads } from "../task-base.js";
 import { phoneFinishOf } from "./finish.js";
+import { canvasProjectId } from "../canvas-reads.js";
+import { canvasIdKey } from "./canvas.js";
 import { releaseApprovalCard, releaseCardView } from "../release-approval.js";
 import { buildDecideDeck } from "../decide-deck.js";
 import { projectName } from "../project.js";
@@ -69,6 +71,8 @@ export interface CompanionReadDeps {
 }
 
 const RUN_ID = /^[1-9][0-9]{0,14}$/;
+/** A project as task.projects names it (companion/work.ts PROJECT_ID). */
+const PROJECT_ID = /^p[0-9a-f]{16}$/;
 /** task.result's check output: at most this many lines, ending at the failing line, and this many bytes in all. */
 const RESULT_CHECK_LINES = 30;
 const RESULT_CHECK_BYTES = 16 * 1024;
@@ -119,6 +123,17 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
     const ceiling = runtime.liveCeiling();
     return JSON.stringify([stands(principal), account?.generation ?? null, account?.revokedAt ?? null, account?.projects ?? null,
       [...ceiling.repos].sort(), [...ceiling.roots].sort()]);
+  }
+
+  /** The project a phone names by its task.projects id (companion/work.ts projectsOf): a known project the console's
+   * guard and the account both allow now, else null. */
+  function projectInView(principal: PairedDevicePrincipal, id: string): string | null {
+    const key = canvasIdKey(store);
+    const candidates = new Set([...store.listProjects().map(one => one.path), ...runtime.managedRepos()]);
+    for (const repo of candidates) {
+      if (canvasProjectId(repo, key) === id) return runtime.visible(repo) && store.accountCanAccess(principal.accountName, repo) ? repo : null;
+    }
+    return null;
   }
 
   /** The task's family, in view for the current actor, with its project proved again by name. */
@@ -250,7 +265,11 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       const cursor = stringParam(params, "cursor");
       if (view === undefined) refuse("invalid_params", "Unknown view.");
       if (cursor !== null && (cursor.length === 0 || cursor.length > MAX_CURSOR)) refuse("invalid_cursor", "Open the first page.");
-      if (params["project"] !== undefined) refuse("invalid_params", "Project filters aren't available on the phone yet.");
+      // One project's rows (the id task.projects lists), proved by path for this account before and after the read; a
+      // hidden project and a missing one answer alike.
+      const projectId = stringParam(params, "project");
+      if (projectId !== null && !PROJECT_ID.test(projectId)) refuse("invalid_params", "project must be a project id");
+      const project = projectId === null ? null : projectInView(principal, projectId) ?? refuse("not_found", "No such project.");
       // What waits on the person, newest or oldest raised first (the phone's own choice); a cursor keeps its order.
       const order = stringParam(params, "order") ?? "newest";
       if (order !== "newest" && order !== "oldest") refuse("invalid_params", "Unknown order.");
@@ -265,12 +284,13 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       request.url = url.pathname + url.search;
       const response = new ServerResponse(request);
       const ctx: HandlerContext = {
-        url, request, response, route: WORK_ROUTE, now: runtime.clock(), project: null, chosenProject: null, posted: new URLSearchParams(),
+        url, request, response, route: WORK_ROUTE, now: runtime.clock(), project, chosenProject: project, posted: new URLSearchParams(),
         // The least authority a Who can carry: a viewer by API token without a token principal — no browser session,
         // no local owner, no remote-terminal path, no instance-operator spend.
         who: { name: principal.accountName, via: "bearer", role: "viewer", generation: account.generation },
       };
       const rows = await deps.readWorkRows(ctx);
+      if (projectId !== null && projectInView(principal, projectId) !== project) refuse("not_found", "No such project.");
       if (rows === null) {
         if (cursor !== null) refuse("invalid_cursor", "This page has expired. Open the first page.");
         refuse("invalid_params", "Work refused that view.");
@@ -399,16 +419,35 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       return phoneDiffPart(checkEngineResponse("resultDiffFile", one), part);
     }),
 
-    // work.result.v1: the evidence the web's result shows (proof screenshots and the check's output) for one result run.
+    // work.result.v1 + readable result: proof screenshots (served via task.result.image), check output, plus the
+    // scout's report (with web-only artifact URLs stripped) and the build's handoff for one result run.
     taskResult: (principal, params) => asDevice(principal, () => {
       onlyKeys(params, ["task", "run"]);
       const { family, run } = resultRunInView(params);
+      const readable = run === null ? null : checkEngineResponse("taskResult", taskResultOf(store, runtime.evidenceRoot, family, run));
+      const report = readable === null || readable.report === null || !readable.report.ok
+        ? (readable?.report ?? null)
+        : { ...readable.report, shots: readable.report.shots.map(shot => ({ ...shot, artifactUrl: null })) };
       const answer = run === null
-        ? { version: ENGINE_API_VERSION, task: family.root.id, run: null, screenshots: [], checks: null }
+        ? {
+          version: ENGINE_API_VERSION,
+          task: family.root.id,
+          deliverable: "code",
+          run: null,
+          summary: null,
+          report: null,
+          handoff: null,
+          screenshots: [],
+          checks: null,
+        }
         : {
           version: ENGINE_API_VERSION,
           task: family.root.id,
+          deliverable: readable?.deliverable ?? "code",
           run: run.id,
+          summary: readable?.summary ?? null,
+          report,
+          handoff: readable?.handoff ?? null,
           screenshots: resultScreenshotsOf(family, run).map(one => ({
             artifact: one.artifact.id,
             caption: one.caption,

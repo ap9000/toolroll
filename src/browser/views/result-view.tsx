@@ -329,13 +329,17 @@ function Decision({ selected, csrf, acts: chosen, decision, firstUnanswered, sta
   // to record. Otherwise, while Accept waits in outline (a check of yours unanswered, checks not run), Review and accept
   // takes the person to their check, or to the decision; it never posts. Anything else keeps its ink act down here.
   const markComplete = statusSlot !== null && chosen.primary === "accept" && reason === null && decision?.ready === true && complete !== null && complete.accept == null;
+  // An acceptance owed (your checks answered, or a reason) with checks passed: the same form moves up as Accept and
+  // finish, one request recording the acceptance (accept=1, and its required reason field when one is owed) and the completion.
+  const acceptAndFinish = statusSlot !== null && chosen.primary === "accept" && decision?.ready === true && complete !== null && complete.accept != null;
   const reviewFirst = statusSlot !== null && chosen.primary === null && chosen.secondary === "accept";
   const statusAct: ReactNode = markComplete ? act("accept", true, "Mark complete")
+    : acceptAndFinish ? act("accept", true, "Accept and finish")
     : reviewFirst ? <KLinkButton variant="primary" label="Review and accept" href={firstUnanswered !== null ? "#you-check-title" : "#result-decision"} data-review-and-accept=""
         onClick={(event: MouseEvent<HTMLAnchorElement>) => { event.preventDefault(); if (firstUnanswered !== null) goToCheck(firstUnanswered); else goToDecision(); }} />
     : null;
   // Moved up, it isn't here twice.
-  const acts: ResultActs = markComplete ? { ...chosen, primary: null } : chosen;
+  const acts: ResultActs = markComplete || acceptAndFinish ? { ...chosen, primary: null } : chosen;
   function act(kind: ResultActKind, ink: boolean, label?: string): ReactNode {
     const variant = ink ? "attention" as const : "outline" as const;
     const mark = { "data-act": kind, ...(ink ? { "data-ink-act": kind, "data-primary-action": "" } : {}) };

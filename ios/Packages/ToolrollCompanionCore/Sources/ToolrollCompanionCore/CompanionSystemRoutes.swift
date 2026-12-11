@@ -12,6 +12,18 @@ public enum CompanionSystemRoute: Equatable, Sendable {
     /// The Lead tab. A draft only ever comes from an App Intent running in the app (never from a URL), and it still
     /// waits for a tap on Send.
     case lead(draft: String?)
+    /// The Roadmap tab (with an optional pre-filled draft from AddToRoadmapIntent or the Share extension; never silent-submits).
+    case roadmap(draft: CompanionRoadmapDraft?)
+    /// A `toolroll://roadmap/draft` handoff from the Share extension: the app consumes the validated draft from its App Group.
+    case roadmapPendingDraft
+    /// One Roadmap item on the current Mac.
+    case roadmapItem(String)
+    /// One Roadmap item on a specific paired Mac.
+    case macRoadmapItem(mac: String, item: String)
+    /// Toolroll's own Update sheet for the current Mac (when only one Mac is paired).
+    case updates
+    /// Toolroll's own Update sheet scoped to a specific paired Mac.
+    case macUpdates(mac: String)
 
     public static let scheme = "toolroll"
 
@@ -29,6 +41,21 @@ public enum CompanionSystemRoute: Equatable, Sendable {
             c.host = "mac"
             c.path = "/" + (CompanionTaskId.valid(mac) ?? "") + "/task/" + (CompanionTaskId.valid(task) ?? "")
         case .lead: c.host = "lead"
+        case .roadmap: c.host = "roadmap"
+        case .roadmapPendingDraft:
+            c.host = "roadmap"
+            c.path = "/draft"
+        case .roadmapItem(let id):
+            c.host = "roadmap"
+            c.path = "/item/" + (CompanionTaskId.valid(id) ?? "")
+        case .macRoadmapItem(let mac, let item):
+            c.host = "mac"
+            c.path = "/" + (CompanionTaskId.valid(mac) ?? "") + "/roadmap/" + (CompanionTaskId.valid(item) ?? "")
+        case .updates:
+            c.host = "updates"
+        case .macUpdates(let mac):
+            c.host = "mac"
+            c.path = "/" + (CompanionTaskId.valid(mac) ?? "") + "/updates"
         }
         return c.url!
     }
@@ -46,15 +73,38 @@ public enum CompanionSystemRoute: Equatable, Sendable {
         case "needs-you" where path.isEmpty || path == "/": self = .needsYou
         case "running" where path.isEmpty || path == "/": self = .running
         case "lead" where path.isEmpty || path == "/": self = .lead(draft: nil)
+        case "updates" where path.isEmpty || path == "/": self = .updates
+        case "roadmap":
+            if path.isEmpty || path == "/" {
+                self = .roadmap(draft: nil)
+            } else if path == "/draft" {
+                self = .roadmapPendingDraft
+            } else {
+                let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+                guard parts.count == 3, parts[0].isEmpty, parts[1] == "item",
+                      let id = CompanionTaskId.valid(parts[2]) else { return nil }
+                self = .roadmapItem(id)
+            }
         case "task":
             guard path.hasPrefix("/"), let id = CompanionTaskId.valid(String(path.dropFirst())) else { return nil }
             self = .task(id)
         case "mac":
-            // `/<mac>/task/<task>`: exactly that, every id one safe word.
+            // `/<mac>/task/<task>`, `/<mac>/roadmap/<item>`, or `/<mac>/updates`: every id one safe word.
             let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-            guard parts.count == 4, parts[0].isEmpty, parts[2] == "task",
-                  let mac = CompanionTaskId.valid(parts[1]), let id = CompanionTaskId.valid(parts[3]) else { return nil }
-            self = .macTask(mac: mac, task: id)
+            if parts.count == 3, parts[0].isEmpty, parts[2] == "updates", let mac = CompanionTaskId.valid(parts[1]) {
+                self = .macUpdates(mac: mac)
+            } else if parts.count == 4, parts[0].isEmpty,
+                      let mac = CompanionTaskId.valid(parts[1]), let id = CompanionTaskId.valid(parts[3]) {
+                if parts[2] == "task" {
+                    self = .macTask(mac: mac, task: id)
+                } else if parts[2] == "roadmap" {
+                    self = .macRoadmapItem(mac: mac, item: id)
+                } else {
+                    return nil
+                }
+            } else {
+                return nil
+            }
         default: return nil
         }
     }
@@ -145,8 +195,12 @@ public struct CompanionRouteQueue: Equatable, Sendable {
 
 extension CompanionSystemRoute {
     var carriesDraft: Bool {
-        if case .lead(let draft) = self { return draft != nil }
-        return false
+        switch self {
+        case .lead(let draft): return draft != nil
+        case .roadmap(let draft): return draft != nil
+        case .roadmapPendingDraft: return true
+        default: return false
+        }
     }
 }
 

@@ -1270,6 +1270,9 @@ export type StartOptions = {
    * by `npm i -g`): that is what the update replaces and what `--rollback` returns to. `current` stays the runtime the
    * commands are switched from. startRuntimeUpdate reads it from the service definition when not given. */
   service?: RuntimeRef;
+  /** When set (paired-device passkey approval), the exact prior saved journal id (or null if none) that MUST still
+   * stand under `updateStateLock` when preparing this attempt; any mismatch refuses as stale. */
+  expectedPriorId?: string | null;
 };
 
 function nextAt(hhmm: string, now: Date): Date {
@@ -1299,7 +1302,7 @@ function assertNoneActive(stateDir: string): void {
 
 /** Record an update without running it: the console's job resumes exactly this journal id.
  * Work is NEVER paused for an update (c2-no-pause): no admission triggers are installed. */
-export function prepareRuntimeUpdate(o: StartOptions, now: Date): RuntimeUpdateJournal | { refused: string } {
+export function prepareRuntimeUpdate(o: StartOptions, now: Date): RuntimeUpdateJournal | { refused: string; stale?: boolean } {
   if (!/^\d+\.\d+\.\d+$/.test(o.version)) return { refused: `${o.version} is not a release version (x.y.z).` };
   if (!o.allowDowngrade && !isNewer(o.version, o.current.version) && !(o.realign === true && o.version === o.current.version)) return { refused: `Toolroll ${o.version} is not newer than ${o.current.version}. To go back to an older release, run toolroll update --version ${o.version} --allow-downgrade.` };
   // Nothing set up here: refused before anything is staged, and no database is made to update.
@@ -1342,7 +1345,7 @@ export async function startRuntimeRollback(o: { stateDir: string; databaseFile: 
 }
 
 /** Record a rollback without running it (the console's job resumes exactly this journal id, as for an update). */
-export function prepareRuntimeRollback(o: { stateDir: string; databaseFile: string; actor: string; when: When; command?: RuntimeRef }, now: Date): RuntimeUpdateJournal | { refused: string } {
+export function prepareRuntimeRollback(o: { stateDir: string; databaseFile: string; actor: string; when: When; command?: RuntimeRef; expectedAttemptId?: string }, now: Date): RuntimeUpdateJournal | { refused: string; stale?: boolean } {
   if (!existsSync(o.stateDir)) return { refused: "There is no completed update to roll back." };
   const stateLock = sqliteLock(updateStateLock(o.stateDir), 1000);
   if (!stateLock) return { refused: "Another update operation is in progress. Try again." };
@@ -1350,6 +1353,9 @@ export function prepareRuntimeRollback(o: { stateDir: string; databaseFile: stri
     let last: RuntimeUpdateJournal | null, saved: RuntimeUpdateJournal | null;
     try { assertNoneActive(o.stateDir); keepCompletedUpdate(o.stateDir); last = lastCompletedUpdate(o.stateDir); saved = readRuntimeUpdate(o.stateDir); } catch (error) { return { refused: (error as Error).message }; }
     if (!last || !last.backupPath || !last.backupHash) return { refused: "There is no completed update to roll back." };
+    if (o.expectedAttemptId !== undefined && last.id !== o.expectedAttemptId) {
+      return { refused: "That completed update is no longer the rollback target. Refresh and try again.", stale: true };
+    }
     const back = replacedRuntime(last);
     if (!existsSync(join(back.dist, "bin.js")) || !existsSync(last.backupPath) || (last.codingBackupPath && !existsSync(last.codingBackupPath))) return { refused: `The previous runtime (${back.version}) or its backup is no longer on this machine. Nothing was changed.` };
     // What runs now, never what a later attempt only tried: the newest completed update's runtime (`last` itself, or a
@@ -1357,6 +1363,7 @@ export function prepareRuntimeRollback(o: { stateDir: string; databaseFile: stri
     // (its `from`, and its command's). The switch reads the service definition again before it changes anything.
     const leftInPlace = saved !== null && saved.kind === "update" && saved.id !== last.id && ["cancelled", "refused", "restored"].includes(saved.phase) ? saved : null;
     const running = saved?.kind === "update" && saved.phase === "complete" ? saved.to : leftInPlace !== null ? leftInPlace.from : last.to;
+    if (running.version === back.version) return { refused: `Toolroll is already running ${back.version}. Nothing was changed.` };
     const j = newJournal("rollback", { stateDir: o.stateDir, databaseFile: o.databaseFile, from: running, to: back, when: o.when, at: null, actor: o.actor }, now);
     if (saved !== null && ["refused", "cancelled", "restored"].includes(saved.phase) && saved.switchRunHosts && saved.switchRunHosts.length > 0) {
       j.switchRunHosts = saved.switchRunHosts.map(h => ({ runId: h.runId, pid: h.pid, started: h.started }));
@@ -1390,50 +1397,85 @@ export function abandonRuntimeUpdate(stateDir: string, id: string, why: string, 
 }
 
 const CANCELLABLE: readonly RuntimePhase[] = ["scheduled", "verifying", "waiting-for-idle"];
-/** `locked`: a test's seam, called once the updater's lock is held and before the journal is read again. */
-export function requestRuntimeUpdateCancel(stateDir: string, now = new Date(), seams: { locked?: () => void } = {}): string {
-  const j = readRuntimeUpdate(stateDir);
-  if (!j || runtimeUpdateTerminal(j.phase)) return "No update is in progress.";
-  const tooLate = (at: RuntimeUpdateJournal) => `The update to ${at.to.version} is past the point it can be cancelled (${at.phase}); it will finish or restore on its own.`;
-  if (!CANCELLABLE.some(phase => phase === j.phase)) return tooLate(j);
-  const lock = sqliteLock(join(j.stageDir, "worker.sqlite"));
-  if (!lock) {
-    durableJson(cancelFile(j), { id: j.id, action: "cancel" });
-    return `Cancelling the update to ${j.to.version}. Nothing is switched.`;
-  }
+/** `locked`: a test's seam, called once the updater's lock is held and before the journal is read again.
+ * `expectedId`: when set (paired-device passkey approval), refuses unless the saved journal under lock has this exact id. */
+export function requestRuntimeUpdateCancel(stateDir: string, now = new Date(), seams: { locked?: () => void; expectedId?: string } = {}): string {
+  if (!existsSync(stateDir)) return seams.expectedId !== undefined ? "A different update was saved while cancelling. Nothing was cancelled." : "No update is in progress.";
+  const stateLock = sqliteLock(updateStateLock(stateDir), 1000);
+  if (!stateLock) return "Another update operation is in progress. Try again.";
   try {
-    seams.locked?.();
-    // An updater may have moved on, finished or been replaced between the first read and the lock.
-    const held = readRuntimeUpdate(stateDir);
-    if (!held || runtimeUpdateTerminal(held.phase)) return "No update is in progress.";
-    if (held.id !== j.id) return "A different update was saved while cancelling. Nothing was cancelled.";
-    if (!CANCELLABLE.some(phase => phase === held.phase)) return tooLate(held);
-    durableJson(cancelFile(held), { id: held.id, action: "cancel" });
-    delete held.activation;
-    delete held.handoff;
-    if (held.kind === "update") rmSync(join(held.stageDir, "runtime"), { recursive: true, force: true });
-    const noun = held.kind === "update" ? "update" : "rollback";
-    save(held, "cancelled", `The ${noun} to ${held.to.version} was cancelled. Nothing changed.`, now);
-    try { ledger(held.databaseFile, now, held.actor, `toolroll ${noun} cancelled`, "cancelled", `${held.from.version} → ${held.to.version}`); } catch { /* the journal still says what happened */ }
-    return `Cancelled the ${noun} to ${held.to.version}. Nothing was switched.`;
-  } finally { lock.close(); }
+    const j = readRuntimeUpdate(stateDir);
+    if (!j || runtimeUpdateTerminal(j.phase)) {
+      return seams.expectedId !== undefined ? "A different update was saved while cancelling. Nothing was cancelled." : "No update is in progress.";
+    }
+    if (seams.expectedId !== undefined && j.id !== seams.expectedId) {
+      return "A different update was saved while cancelling. Nothing was cancelled.";
+    }
+    const tooLate = (at: RuntimeUpdateJournal) => `The update to ${at.to.version} is past the point it can be cancelled (${at.phase}); it will finish or restore on its own.`;
+    if (!CANCELLABLE.some(phase => phase === j.phase)) return tooLate(j);
+    const lock = sqliteLock(join(j.stageDir, "worker.sqlite"));
+    if (!lock) {
+      durableJson(cancelFile(j), { id: j.id, action: "cancel" });
+      return `Cancelling the update to ${j.to.version}. Nothing is switched.`;
+    }
+    try {
+      seams.locked?.();
+      // An updater may have moved on, finished or been replaced between the first read and the lock.
+      const held = readRuntimeUpdate(stateDir);
+      if (!held || runtimeUpdateTerminal(held.phase)) return seams.expectedId !== undefined ? "A different update was saved while cancelling. Nothing was cancelled." : "No update is in progress.";
+      if (held.id !== j.id || (seams.expectedId !== undefined && held.id !== seams.expectedId)) return "A different update was saved while cancelling. Nothing was cancelled.";
+      if (!CANCELLABLE.some(phase => phase === held.phase)) return tooLate(held);
+      durableJson(cancelFile(held), { id: held.id, action: "cancel" });
+      delete held.activation;
+      delete held.handoff;
+      if (held.kind === "update") rmSync(join(held.stageDir, "runtime"), { recursive: true, force: true });
+      const noun = held.kind === "update" ? "update" : "rollback";
+      save(held, "cancelled", `The ${noun} to ${held.to.version} was cancelled. Nothing changed.`, now);
+      try { ledger(held.databaseFile, now, held.actor, `toolroll ${noun} cancelled`, "cancelled", `${held.from.version} → ${held.to.version}`); } catch { /* the journal still says what happened */ }
+      return `Cancelled the ${noun} to ${held.to.version}. Nothing was switched.`;
+    } finally { lock.close(); }
+  } finally { stateLock.close(); }
 }
-const cancelRequested = (j: RuntimeUpdateJournal) => existsSync(cancelFile(j));
-const escalateRequested = (j: RuntimeUpdateJournal) => existsSync(escalateFile(j));
+function signalMatchesJournal(file: string, expectedId: string, expectedAction: "cancel" | "now"): boolean {
+  if (!existsSync(file)) return false;
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8")) as { id?: unknown; action?: unknown };
+    return raw.id === expectedId && raw.action === expectedAction;
+  } catch { return false; }
+}
+const cancelRequested = (j: RuntimeUpdateJournal) => signalMatchesJournal(cancelFile(j), j.id, "cancel");
+const escalateRequested = (j: RuntimeUpdateJournal) => signalMatchesJournal(escalateFile(j), j.id, "now");
 /** Phases where Update now still applies: before anything is stopped, for an update that waits (when-idle or at). */
 const ESCALATABLE: readonly RuntimePhase[] = ["scheduled", "verifying", "waiting-for-idle"];
 export const runtimeUpdateEscalatable = (j: RuntimeUpdateJournal | null): boolean =>
-  j !== null && j.when !== "now" && j.escalated !== true && !existsSync(escalateFile(j)) && ESCALATABLE.some(phase => phase === j.phase);
+  j !== null && j.when !== "now" && j.escalated !== true && !escalateRequested(j) && ESCALATABLE.some(phase => phase === j.phase);
 
 /** Update now, for an update that is scheduled or waiting for idle: it stops waiting and takes the same adopt-and-switch
- * path at once. Asked through a file the updater reads between waits (it holds the journal); refused once past it. */
-export function requestRuntimeUpdateNow(stateDir: string, now = new Date()): { ok: boolean; message: string } {
-  const j = readRuntimeUpdate(stateDir);
-  if (!j || runtimeUpdateTerminal(j.phase)) return { ok: false, message: "No update is in progress." };
-  if (j.when === "now" || j.escalated === true || existsSync(escalateFile(j))) return { ok: true, message: `The update to ${j.to.version} is already starting now.` };
-  if (!ESCALATABLE.some(phase => phase === j.phase)) return { ok: false, message: `The update to ${j.to.version} is already under way (${j.phase}); it will finish or restore on its own.` };
-  durableJson(escalateFile(j), { id: j.id, action: "now", at: now.toISOString() });
-  return { ok: true, message: `Updating to ${j.to.version} now. Running agents will continue.` };
+ * path at once. Asked through a file the updater reads between waits (it holds the journal); refused once past it.
+ * When `expectedId` is set, serializes under `updateStateLock` and refuses as stale if another attempt is saved. */
+export function requestRuntimeUpdateNow(stateDir: string, now = new Date(), expectedId?: string): { ok: boolean; stale?: boolean; message: string } {
+  if (!existsSync(stateDir)) {
+    return expectedId !== undefined
+      ? { ok: false, stale: true, message: "A different update is saved now. Nothing was changed." }
+      : { ok: false, message: "No update is in progress." };
+  }
+  const stateLock = sqliteLock(updateStateLock(stateDir), 1000);
+  if (!stateLock) return { ok: false, message: "Another update operation is in progress. Try again." };
+  try {
+    const j = readRuntimeUpdate(stateDir);
+    if (!j || runtimeUpdateTerminal(j.phase)) {
+      return expectedId !== undefined
+        ? { ok: false, stale: true, message: "A different update is saved now. Nothing was changed." }
+        : { ok: false, message: "No update is in progress." };
+    }
+    if (expectedId !== undefined && j.id !== expectedId) {
+      return { ok: false, stale: true, message: "A different update is saved now. Nothing was changed." };
+    }
+    if (j.when === "now" || j.escalated === true || escalateRequested(j)) return { ok: true, message: `The update to ${j.to.version} is already starting now.` };
+    if (!ESCALATABLE.some(phase => phase === j.phase)) return { ok: false, message: `The update to ${j.to.version} is already under way (${j.phase}); it will finish or restore on its own.` };
+    durableJson(escalateFile(j), { id: j.id, action: "now", at: now.toISOString() });
+    return { ok: true, message: `Updating to ${j.to.version} now. Running agents will continue.` };
+  } finally { stateLock.close(); }
 }
 
 async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem): Promise<UpdateOutcome> {
@@ -2821,9 +2863,12 @@ function updateStateLock(stateDir: string): string {
   return join(resolve(stateDir), "toolroll-update.lock.sqlite");
 }
 
-function prepareRuntimeUpdateLocked(o: StartOptions, now: Date): RuntimeUpdateJournal | { refused: string } {
+function prepareRuntimeUpdateLocked(o: StartOptions, now: Date): RuntimeUpdateJournal | { refused: string; stale?: boolean } {
   try { assertNoneActive(o.stateDir); keepCompletedUpdate(o.stateDir); } catch (error) { return { refused: (error as Error).message }; }
   const previous = readRuntimeUpdate(o.stateDir);
+  if (o.expectedPriorId !== undefined && (previous?.id ?? null) !== o.expectedPriorId) {
+    return { refused: "Update state changed since you confirmed. Nothing was started.", stale: true };
+  }
   const at = o.when === "at" ? nextAt(o.at ?? "03:00", now).toISOString() : null;
   // `from` is what the service runs, never merely the command that asked: the command may already be the new release.
   const from = o.service ?? o.current;

@@ -60,6 +60,44 @@ public struct CompanionGlance: Codable, Equatable, Sendable {
         }
     }
 
+    public struct RoadmapNextUp: Codable, Equatable, Sendable {
+        public struct Item: Codable, Equatable, Sendable, Identifiable {
+            public var id: String
+            /// Nil whenever `showsTitles` is false or the device is locked.
+            public var title: String?
+            public var priority: Int
+            /// Nil whenever `showsTitles` is false or the device is locked.
+            public var project: String?
+            public var needsYou: Bool
+            public var mac: String?
+
+            public init(id: String, title: String?, priority: Int = 0, project: String? = nil, needsYou: Bool = false, mac: String? = nil) {
+                self.id = id
+                self.title = title
+                self.priority = priority
+                self.project = project
+                self.needsYou = needsYou
+                self.mac = mac
+            }
+
+            public var route: CompanionSystemRoute {
+                guard let validId = CompanionTaskId.valid(id) else { return .roadmap(draft: nil) }
+                if let validMac = CompanionTaskId.valid(mac) {
+                    return .macRoadmapItem(mac: validMac, item: validId)
+                }
+                return .roadmapItem(validId)
+            }
+        }
+
+        public var count: Int
+        public var items: [Item]
+
+        public init(count: Int, items: [Item]) {
+            self.count = count
+            self.items = items
+        }
+    }
+
     public var v: Int
     /// Set by CompanionGlanceWriter on each write; readers show the glance only when it equals the allowed marker.
     public var generation: UInt64
@@ -76,10 +114,12 @@ public struct CompanionGlance: Codable, Equatable, Sendable {
     public var lastResult: Item?
     /// How many Macs this summarizes (nil or 1: one).
     public var macCount: Int?
+    /// Roadmap Next-up column digest for the optional Next-up widget; obeys `showsTitles` and is scrubbed on unpair.
+    public var roadmapNextUp: RoadmapNextUp?
 
     public init(
         savedAt: Date, workspaceLabel: String, showsTitles: Bool, needsCount: Int, needs: [Item], runningCount: Int,
-        runningMore: Bool, running: [Item], lastResult: Item?
+        runningMore: Bool, running: [Item], lastResult: Item?, roadmapNextUp: RoadmapNextUp? = nil
     ) {
         v = Self.version
         generation = 0
@@ -92,6 +132,7 @@ public struct CompanionGlance: Codable, Equatable, Sendable {
         self.runningMore = runningMore
         self.running = running
         self.lastResult = lastResult
+        self.roadmapNextUp = roadmapNextUp
     }
 
     /// The first task a tap should open: what needs you first, then what runs.
@@ -113,6 +154,14 @@ public struct CompanionGlance: Codable, Equatable, Sendable {
         out.needs = needs.map(strip)
         out.running = running.map(strip)
         out.lastResult = lastResult.map(strip)
+        if let nextUp = roadmapNextUp {
+            out.roadmapNextUp = RoadmapNextUp(
+                count: nextUp.count,
+                items: nextUp.items.map {
+                    RoadmapNextUp.Item(id: $0.id, title: nil, priority: $0.priority, project: nil, needsYou: $0.needsYou, mac: $0.mac)
+                }
+            )
+        }
         return out
     }
 
@@ -156,6 +205,19 @@ extension CompanionGlance {
 
         let finished = donePage?.rows.first ?? (allPage?.rows ?? []).first { $0.rank == 3 }
 
+        let roadmapNextUp: RoadmapNextUp? = snapshot.roadmapNextUp.map { nextUp in
+            let items = nextUp.items.prefix(Self.maxItems).map { entry in
+                RoadmapNextUp.Item(
+                    id: CompanionTaskId.valid(entry.id) ?? "item",
+                    title: showTitles ? CompanionSecretRedactor.displayLine(entry.title, limit: Self.maxTitle) : nil,
+                    priority: entry.priority,
+                    project: showTitles ? CompanionSecretRedactor.displayLine(entry.project, limit: Self.maxLabel) : nil,
+                    needsYou: entry.needsYou
+                )
+            }
+            return RoadmapNextUp(count: max(0, nextUp.count), items: Array(items))
+        }
+
         self.init(
             savedAt: snapshot.savedAt,
             workspaceLabel: showTitles
@@ -167,7 +229,8 @@ extension CompanionGlance {
             runningCount: runningRows.count,
             runningMore: runningPage?.next != nil,
             running: Array(running.prefix(Self.maxItems)),
-            lastResult: finished.map { Self.item($0, showTitles: showTitles) }
+            lastResult: finished.map { Self.item($0, showTitles: showTitles) },
+            roadmapNextUp: roadmapNextUp
         )
     }
 
@@ -182,6 +245,10 @@ extension CompanionGlance {
             one.needs = one.needs.map(tag)
             one.running = one.running.map(tag)
             one.lastResult = one.lastResult.map(tag)
+            if var nextUp = one.roadmapNextUp {
+                nextUp.items = nextUp.items.map { var item = $0; item.mac = source.mac; return item }
+                one.roadmapNextUp = nextUp
+            }
             return one
         }
         if parts.count == 1, var only = parts.first {
@@ -189,6 +256,11 @@ extension CompanionGlance {
             self = only
             return
         }
+        let nextUpParts = parts.compactMap(\.roadmapNextUp)
+        let mergedNextUp: RoadmapNextUp? = nextUpParts.isEmpty ? nil : RoadmapNextUp(
+            count: nextUpParts.reduce(0) { $0 + $1.count },
+            items: Array(nextUpParts.flatMap(\.items).prefix(Self.maxItems))
+        )
         self.init(
             savedAt: parts.map(\.savedAt).min() ?? Date(),
             workspaceLabel: Self.genericLabel(macs: parts.count),
@@ -198,7 +270,8 @@ extension CompanionGlance {
             runningCount: parts.reduce(0) { $0 + $1.runningCount },
             runningMore: parts.contains { $0.runningMore },
             running: Array(parts.flatMap(\.running).prefix(Self.maxItems)),
-            lastResult: parts.lazy.compactMap(\.lastResult).first
+            lastResult: parts.lazy.compactMap(\.lastResult).first,
+            roadmapNextUp: mergedNextUp
         )
         macCount = parts.count
     }

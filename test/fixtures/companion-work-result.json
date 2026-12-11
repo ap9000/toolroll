@@ -1,7 +1,11 @@
 {
   "version": 1,
   "task": "t-mine",
+  "deliverable": "code",
   "run": 2,
+  "summary": null,
+  "report": null,
+  "handoff": null,
   "screenshots": [
     {
       "artifact": 11,

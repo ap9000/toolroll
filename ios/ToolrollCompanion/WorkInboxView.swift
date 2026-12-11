@@ -79,7 +79,9 @@ struct WorkInboxView: View {
                         MacNoticeCard(text: notice) { appState.notice = nil }
                     }
                     if case .unreachable(let hint) = appState.connection {
-                        if appState.localNetworkDenied {
+                        if appState.isRestartingUpdate {
+                            RestartingCard(appState: appState)
+                        } else if appState.localNetworkDenied {
                             LocalNetworkCard()
                         } else {
                             OfflineCard(appState: appState, hint: hint) { showScanner = true }
@@ -104,6 +106,7 @@ struct WorkInboxView: View {
                 guard !appState.isTerminal else { return }
                 await appState.loadInbox(filter.view)
                 if filter != .running { await appState.loadInbox(.running, quiet: true) }
+                await appState.loadWorkProjects()
                 await appState.loadLiveFleet(quiet: true)
                 if page.phase == .loaded { refreshed += 1 }
             }
@@ -120,7 +123,7 @@ struct WorkInboxView: View {
                 }
             }
             .systemInboxRoutes(filter: $filter, path: $path)
-            .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)") {
+            .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)#\(appState.workProject?.id ?? "")") {
                 await appState.loadInbox(filter.view)
                 if filter != .running {
                     await appState.loadInbox(.running, quiet: true)
@@ -128,7 +131,9 @@ struct WorkInboxView: View {
                 await appState.loadLiveFleet(quiet: true)
                 await prefetchRowDetails()
             }
-            .task(id: "\(filter.rawValue)#\(appState.isDemoMode)") {
+            // The projects the filter offers: once per Mac (and again on pull to refresh).
+            .task(id: "\(appState.refreshTick)#\(appState.isDemoMode)") { await appState.loadWorkProjects() }
+            .task(id: "\(filter.rawValue)#\(appState.isDemoMode)#\(appState.workProject?.id ?? "")") {
                 // The Mac pushes changes (workspace.events): a timed read runs only while that stream is down.
                 while !Task.isCancelled {
                     try? await Task.sleep(for: appState.fallbackPoll(legacy: filter == .running ? 5 : 15))
@@ -243,17 +248,46 @@ struct WorkInboxView: View {
         await appState.loadLiveFleet(quiet: true)
     }
 
+    private enum PrefetchRead: Sendable {
+        case steps(String)
+        case diff(String)
+    }
+
     /// Loads the step cards (and a review's file list) of the rows on screen that don't have them yet, so a row can
     /// say files and budget, or a running task's progress, from data the Mac already sends.
     private func prefetchRowDetails() async {
         guard !appState.isOffline else { return }
         let rows = (page.value?.rows ?? []) + (appState.inbox(.running).value?.rows ?? [])
-        let wanted = rows.filter { $0.kind.isNeedsYou || $0.kind == .running }.prefix(6)
-        for row in wanted where appState.steps(row.id).value == nil {
-            await appState.loadSteps(row.id, quiet: true)
-        }
-        for row in wanted where row.kind == .review && appState.diff(row.id).value == nil {
-            await appState.loadDiff(row.id, quiet: true)
+        var seen = Set<String>()
+        let wanted = rows.filter { ($0.kind.isNeedsYou || $0.kind == .running) && seen.insert($0.id).inserted }.prefix(6)
+        // Every read not loaded yet, at the same time, at most six in flight (one slow row no longer holds up the rest).
+        let reads: [PrefetchRead] = wanted.filter { appState.steps($0.id).value == nil }.map { .steps($0.id) }
+            + wanted.filter { $0.kind == .review && appState.diff($0.id).value == nil }.map { .diff($0.id) }
+        guard !reads.isEmpty else { return }
+        let app = appState
+        await withTaskGroup(of: Void.self) { group in
+            var index = 0
+            while index < min(6, reads.count) {
+                let read = reads[index]
+                index += 1
+                group.addTask {
+                    switch read {
+                    case .steps(let id): await app.loadSteps(id, quiet: true)
+                    case .diff(let id): await app.loadDiff(id, quiet: true)
+                    }
+                }
+            }
+            while await group.next() != nil {
+                guard index < reads.count else { continue }
+                let read = reads[index]
+                index += 1
+                group.addTask {
+                    switch read {
+                    case .steps(let id): await app.loadSteps(id, quiet: true)
+                    case .diff(let id): await app.loadDiff(id, quiet: true)
+                    }
+                }
+            }
         }
     }
 
@@ -396,12 +430,14 @@ struct WorkInboxView: View {
 
     // MARK: Filter pills
 
-    @ViewBuilder
     /// Needs you lists two or more: the sort is offered.
     private var sortable: Bool {
         guard filter == .needsYou, let value = page.value else { return false }
         return value.rows.filter { $0.kind.isNeedsYou }.count + value.otherNeeds.count > 1
     }
+
+    /// One project or all of them: offered only when there are two or more to choose from.
+    private var showsProjects: Bool { appState.workProjectChoices.count >= 2 }
 
     @ViewBuilder
     private var filterControl: some View {
@@ -415,6 +451,12 @@ struct WorkInboxView: View {
                 if sortable {
                     Picker("Sort", selection: $appState.needsOrder) {
                         ForEach(NeedsOrder.allCases) { one in Text(one.title).tag(one) }
+                    }
+                }
+                if showsProjects {
+                    Picker("Project", selection: $appState.workProject) {
+                        Text("All projects").tag(WorkProject?.none)
+                        ForEach(appState.workProjectChoices) { one in Text(one.name).tag(WorkProject?.some(one)) }
                     }
                 }
             } label: {
@@ -460,7 +502,8 @@ struct WorkInboxView: View {
                         }
                     }
                 }
-                .scrollClipDisabled(!sortable)
+                .scrollClipDisabled(!sortable && !showsProjects)
+                if showsProjects { WorkProjectMenu(project: $appState.workProject, choices: appState.workProjectChoices) }
                 if sortable { NeedsOrderMenu(order: $appState.needsOrder, compact: true) }
             }
         }
@@ -1139,6 +1182,41 @@ struct NeedsOrderMenu: View {
     }
 }
 
+/// Work's project filter: every project, or one (its name on the button while chosen).
+struct WorkProjectMenu: View {
+    @Binding var project: WorkProject?
+    let choices: [WorkProject]
+
+    var body: some View {
+        Menu {
+            Picker("Project", selection: $project) {
+                Text("All projects").tag(WorkProject?.none)
+                ForEach(choices) { one in Text(one.name).tag(WorkProject?.some(one)) }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if let project {
+                    Text(project.name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 120)
+                } else {
+                    Image(systemName: "folder").accessibilityHidden(true)
+                }
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(ToolrollTheme.ink)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 36)
+            .background(Capsule().fill(ToolrollTheme.surface))
+            .overlay { Capsule().strokeBorder(project == nil ? ToolrollTheme.border : ToolrollTheme.ink, lineWidth: 1) }
+            .contentShape(Capsule())
+        }
+        .accessibilityLabel("Project")
+        .accessibilityValue(project?.name ?? "All projects")
+    }
+}
+
 /// A waiting ask inside the grouped Needs you card that isn't a task.
 struct NeedOnlyRow: View {
     let need: NeedRow
@@ -1225,6 +1303,9 @@ struct WorkRowPeekContextMenu: ViewModifier {
     let liveTile: LiveFleetTile?
     let onOpen: () -> Void
     let onWatchLive: (Int) -> Void
+    /// The run a Stop was tapped for, waiting on the confirmation.
+    @State private var stopRun: Int?
+    @State private var failure: Failure?
 
     private var activeRunId: Int? {
         if let run = liveTile?.runId, run > 0 { return run }
@@ -1245,24 +1326,27 @@ struct WorkRowPeekContextMenu: ViewModifier {
                     Label("Watch live", systemImage: "waveform.path.ecg")
                 }
             }
-            if row.kind == .running || liveTile?.isActive == true, appState.canRunActions {
+            if let runId = activeRunId, row.kind == .running || liveTile?.isActive == true, appState.canRunActions {
+                let resuming = isPaused
                 Button {
                     Task {
-                        if isPaused {
-                            _ = try? await appState.resumeLiveTask(taskId: row.id)
-                        } else {
-                            _ = try? await appState.pauseTask(taskId: row.id)
+                        do {
+                            if resuming {
+                                _ = try await appState.resumeLiveTask(taskId: row.id, run: runId)
+                            } else {
+                                _ = try await appState.pauseTask(taskId: row.id, run: runId)
+                            }
+                        } catch {
+                            failure = Failure(title: resuming ? "Couldn't resume" : "Couldn't pause", message: loadFailureMessage(error))
                         }
                     }
                 } label: {
-                    Label(isPaused ? "Resume" : "Pause", systemImage: isPaused ? "play.fill" : "pause.fill")
+                    Label(resuming ? "Resume" : "Pause", systemImage: resuming ? "play.fill" : "pause.fill")
                 }
             }
             if let runId = activeRunId, appState.canRunActions {
                 Button(role: .destructive) {
-                    Task {
-                        _ = try? await appState.stopTask(taskId: row.id, run: runId)
-                    }
+                    stopRun = runId
                 } label: {
                     Label("Stop", systemImage: "stop.fill")
                 }
@@ -1273,6 +1357,33 @@ struct WorkRowPeekContextMenu: ViewModifier {
         } preview: {
             PeekSummaryPreviewCard(row: row, steps: steps, liveTile: liveTile)
         }
+        // Stop ends the attempt: ask first, and send only after the person confirms.
+        .confirmationDialog("Stop this task?", isPresented: Binding(get: { stopRun != nil }, set: { if !$0 { stopRun = nil } }), titleVisibility: .visible, presenting: stopRun) { run in
+            Button("Stop task", role: .destructive) {
+                stopRun = nil
+                Task {
+                    do {
+                        _ = try await appState.stopTask(taskId: row.id, run: run)
+                    } catch {
+                        failure = Failure(title: "Couldn't stop", message: loadFailureMessage(error))
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) { stopRun = nil }
+        } message: { _ in
+            Text(row.title)
+        }
+        .alert(failure?.title ?? "", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } }), presenting: failure) { _ in
+            Button("OK", role: .cancel) { failure = nil }
+        } message: { failure in
+            Text(failure.message)
+        }
+    }
+
+    /// What the Mac said when Pause, Resume or Stop didn't go through (its plain message, never swallowed).
+    private struct Failure: Equatable {
+        let title: String
+        let message: String
     }
 }
 

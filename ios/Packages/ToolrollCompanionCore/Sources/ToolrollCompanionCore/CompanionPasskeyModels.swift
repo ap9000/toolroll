@@ -215,9 +215,9 @@ public struct ApprovalChallengeResponse: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         challenge = try c.decode(String.self, forKey: .challenge)
         rpId = try c.decode(String.self, forKey: .rpId)
-        allowCredentials = try c.decode([PasskeyCredentialDescriptor].self, forKey: .allowCredentials)
-        userVerification = try c.decode(String.self, forKey: .userVerification)
-        verb = try c.decode(String.self, forKey: .verb)
+        allowCredentials = try c.decodeIfPresent([PasskeyCredentialDescriptor].self, forKey: .allowCredentials) ?? []
+        userVerification = try c.decodeIfPresent(String.self, forKey: .userVerification) ?? "required"
+        verb = try c.decodeIfPresent(String.self, forKey: .verb) ?? ""
         wording = try c.decode(String.self, forKey: .wording)
         expiresAt = try c.decode(String.self, forKey: .expiresAt)
         freshApproved = try c.decodeIfPresent(Bool.self, forKey: .freshApproved)
@@ -252,16 +252,33 @@ public struct ChallengeBinding: Codable, Equatable, Sendable {
     /** Resume: the stop as the Mac bound it (when it was asked for and when it settled). */
     public let stopRequestedAt: String?
     public let stopSettledAt: String?
+    /** Update (`verb: "update"`): exact action, attemptId, escalate flag, versions, and schedule. */
+    public let action: String?
+    public let attemptId: String?
+    public let escalate: Bool?
+    public let from: String?
+    public let to: String?
+    public let when: String?
+    public let at: String?
 
     public init(
         verb: String, taskId: String? = nil, runId: Int? = nil, receiptDigest: String? = nil, publish: Bool? = nil, planKey: String? = nil,
         into: String? = nil, undo: Bool? = nil, prNumber: Int? = nil, headSha: String? = nil, method: String? = nil, anyway: Bool? = nil,
         githubRepo: String? = nil, base: String? = nil, destination: PublishDestination? = nil, sawDigest: String? = nil,
-        stopRequestedAt: String? = nil, stopSettledAt: String? = nil
+        stopRequestedAt: String? = nil, stopSettledAt: String? = nil,
+        action: String? = nil, attemptId: String? = nil, escalate: Bool? = nil,
+        from: String? = nil, to: String? = nil, when: String? = nil, at: String? = nil
     ) {
         self.sawDigest = sawDigest
         self.stopRequestedAt = stopRequestedAt
         self.stopSettledAt = stopSettledAt
+        self.action = action
+        self.attemptId = attemptId
+        self.escalate = escalate
+        self.from = from
+        self.to = to
+        self.when = when
+        self.at = at
         self.verb = verb
         self.taskId = taskId
         self.runId = runId

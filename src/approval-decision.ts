@@ -19,6 +19,23 @@ const HISTORY_SCAN = 200;
 const HISTORY_ENOUGH = 25;
 
 export function approvalDecisionFor(store: Store, taskId: string, scope: Scope, now: Date, read: DecisionReadContext): ApprovalDecision {
+  return decisionAndDeck(store, taskId, scope, now, read).decision;
+}
+
+/** The decision and the next one waiting on this person, read from the same deck once: oldest first, wrapping past the
+ * end, never this task. `next` is null when nothing else waits; `left` is how many others wait. Browser-only: the
+ * generated `ApprovalDecision` contract does not carry it. */
+export function approvalDecisionWithNext(store: Store, taskId: string, scope: Scope, now: Date, read: DecisionReadContext):
+  { decision: ApprovalDecision; next: { taskId: string; left: number } | null } {
+  const { decision, waiting, at } = decisionAndDeck(store, taskId, scope, now, read);
+  const others = waiting.filter(one => one.id !== taskId);
+  if (others.length === 0) return { decision, next: null };
+  // After this one: the first waiting task past its place, wrapping; outside the deck, the oldest.
+  const after = at < 0 ? others[0]! : waiting.slice(at + 1).find(one => one.id !== taskId) ?? others[0]!;
+  return { decision, next: { taskId: after.id, left: others.length } };
+}
+
+function decisionAndDeck(store: Store, taskId: string, scope: Scope, now: Date, read: DecisionReadContext) {
   const ref = store.lookupRef(taskId);
   const runs = ref === null ? [] : store.runsFor(ref.id);
   const artifact = ref === null ? null : store.latestPlanArtifact(ref.id);
@@ -73,7 +90,7 @@ export function approvalDecisionFor(store: Store, taskId: string, scope: Scope, 
     return true;
   }).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
   const at = waiting.findIndex(one => one.id === taskId);
-  return approvalDecisionOf(scope, {
+  const decision = approvalDecisionOf(scope, {
     title: store.taskFamilyOf(taskId, read.access.repos, read.access.principal === "operator" && read.access.includeUnplaced === true)?.root.title ?? store.getTask(taskId)?.title ?? scope.goal,
     planDocument, planner, reviewOn: ref?.repo != null && store.reviewSwitch(ref.repo, now).on,
     replan: (ref?.planningGeneration ?? 0) > 0 || runs.some(one => one.role === "builder" && one.finishedAt !== null &&
@@ -84,4 +101,5 @@ export function approvalDecisionFor(store: Store, taskId: string, scope: Scope, 
     // A direct read outside the waiting deck has no position in it.
     waiting: { index: at < 0 ? 0 : at + 1, total: waiting.length },
   }, summaryContextOf(store, taskId, scope, now));
+  return { decision, waiting, at };
 }

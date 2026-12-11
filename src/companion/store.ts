@@ -328,7 +328,7 @@ export function retireCompanionOnRestore(db: CompanionDb): number {
 
 // ---- Gate 2: Passkeys, Single-Use Challenges, and Mutation Idempotency (ADR 0005) ----------------------------------
 
-type PasskeyChallengeKind = "register" | "approve" | "accept" | "land" | "ship" | "unlock" | "resume" | "policy";
+type PasskeyChallengeKind = "register" | "approve" | "accept" | "land" | "ship" | "unlock" | "resume" | "policy" | "update";
 
 export interface AccountPasskeyRow {
   credentialId: string;

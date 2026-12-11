@@ -223,6 +223,7 @@ private struct OperatorBubble: View {
 struct ReplyText: View {
     let text: String
     var streaming = false
+    var font: Font = .body
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -230,7 +231,7 @@ struct ReplyText: View {
                 switch block {
                 case .prose(let prose):
                     markdownText(prose)
-                        .font(.body)
+                        .font(font)
                         .foregroundStyle(ToolrollTheme.ink)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)

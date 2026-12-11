@@ -4,10 +4,11 @@ import SwiftUI
 import UIKit
 import ToolrollCompanionCore
 
-/// The app's two tabs.
+/// The app's three tabs.
 enum RootTab: Hashable {
     case work
     case lead
+    case roadmap
 }
 
 /// The Lead tab: one conversation on screen (the central thread or a task's), its live reply, and this phone's sends.

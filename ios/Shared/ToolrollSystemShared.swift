@@ -12,6 +12,8 @@ enum ToolrollAppGroup {
     static var identifier: String? { Bundle.main.object(forInfoDictionaryKey: "ToolrollAppGroup") as? String }
     /// Nil in a build that isn't entitled to the group (an unsigned CI build): the surfaces then show nothing.
     static var glanceStore: CompanionGlanceStore? { .appGroup(identifier) }
+    /// Pending Roadmap draft handed off from ToolrollShareExtension (consumed once; never silent-submits).
+    static var shareDraftStore: CompanionShareDraftStore? { .appGroup(identifier) }
     /// "Show nothing" while an old glance couldn't be replaced or removed (CompanionGlanceWriter).
     static var scrubFlag: AppGroupScrubFlag? { identifier.flatMap(AppGroupScrubFlag.init(group:)) }
 
@@ -81,6 +83,10 @@ final class SystemRouter {
     /// "Ask the lead" drafts waiting for the person to say which Mac they're for (several Macs paired). Kept here, not
     /// in a view: the root views are rebuilt per Mac and when the unlock cover lifts, and a view's state would drop them.
     var choosingMac: [String] = []
+    /// The Mac picked for a pending Roadmap draft when several Macs are paired.
+    var roadmapDraftMac: String?
+    /// Roadmap drafts from Share extension or AddToRoadmapIntent waiting for the person to pick a Mac.
+    var choosingRoadmapMac: [CompanionRoadmapDraft] = []
 
     /// Room for one more "Ask the lead" draft (queued or held).
     var acceptsDraft: Bool { CompanionHeldDrafts.acceptsDraft(queue: pending, held: held) }
@@ -113,12 +119,14 @@ enum ToolrollPlace: String, AppEnum {
     case needsYou
     case running
     case lead
+    case roadmap
 
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Toolroll place"
     static let caseDisplayRepresentations: [ToolrollPlace: DisplayRepresentation] = [
         .needsYou: DisplayRepresentation(title: "Needs you", image: .init(systemName: "tray.full")),
         .running: DisplayRepresentation(title: "Running", image: .init(systemName: "circle.dashed")),
         .lead: DisplayRepresentation(title: "Lead", image: .init(systemName: "bubble.left.and.bubble.right")),
+        .roadmap: DisplayRepresentation(title: "Roadmap", image: .init(systemName: "rectangle.split.3x1")),
     ]
 
     var route: CompanionSystemRoute {
@@ -126,6 +134,7 @@ enum ToolrollPlace: String, AppEnum {
         case .needsYou: return .needsYou
         case .running: return .running
         case .lead: return .lead(draft: nil)
+        case .roadmap: return .roadmap(draft: nil)
         }
     }
 }

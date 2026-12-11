@@ -456,3 +456,47 @@ test("decision card's Plan it differently answers the draft it showed: a draft r
   expect(store.refForId(ref)!.planningGeneration).toBe(generation + 1);
   expect(store.listSteerNotes(ref).map(one => one.note)).toEqual(["Split it."]);
 });
+
+test("decision card is the default for a waiting plan: /t/<id> carries it, exact approval bindings (digest/nonce), and the next plan waiting (oldest first, wrapping); ?decide=0 and ?edit=plan opt out", async () => {
+  const alex = await signIn("alex", password);
+  const { storeEvidence } = await import("./evidence.js");
+  const drafted = async (id: string, at: Date) => {
+    store.createTask({ id, title: id }, at);
+    const ref = store.refFor("built-in", id).id;
+    store.placeTask(ref, "/repo/main", {}, at);
+    expect((await alex.post(`/t/${id}/scope`, { acceptance: "c1: works | check", sawDigest: "", goal: id, not: "", touches: "src/a.ts", planning: "plan-first" })).status).toBe(303);
+    const route = store.routeAuthorityFor(ref, "planner");
+    if (!route?.ok) throw new Error("plan route");
+    const lease = `l-plan-${id}`;
+    const run = store.startRun({ taskRef: ref, leaseId: lease, runner: "w-1", role: "planner", branch: "so/p", worktree: "/tmp/p", route: route.stamp, now: at });
+    storeEvidence(store, join(dir, "evidence"), run, "plan", "plan.md", Buffer.from("## Approach\nDo it.\n## Milestones\n- Step\n## Dependencies\n- None\n## Risks\n- None\n## Proof\n- c1: works"), "planner", at);
+    store.finishRun(run, { outcome: "built", reason: "plan-drafted", now: at });
+    store.setPlanState(ref, "drafted");
+  };
+  await drafted("t-older", new Date("2026-12-01T00:00:00Z"));
+  await drafted("t-newer", new Date("2026-12-02T00:00:00Z"));
+  type View = { view: { decide?: { decision: { waiting: { index: number; total: number } }; approve: { action: string; fields: Record<string, string> }; next: { href: string; left: number } | null } | null; approve?: { action: string; fields: Record<string, string> } | null } };
+  const read = async (query: string) => (await (await fetch(`${base}${query}`, { headers: { cookie: alex.cookie, accept: "application/json" } })).json()) as View;
+
+  const older = await read("/t/t-older?format=workspace");
+  expect(older.view.decide?.decision.waiting).toEqual({ index: 1, total: 2 });
+  expect(older.view.decide?.next).toEqual({ href: "/t/t-newer?decide=1", left: 1 });
+  // Exact approval bindings (digest, nonce, action) survive the default decision card untouched.
+  expect(older.view.decide?.approve.action).toBe("/t/t-older/approve");
+  expect(older.view.decide?.approve.fields["digest"]).toMatch(/^[0-9a-f]{64}$/);
+  expect(older.view.decide?.approve.fields["nonce"]).toBeTruthy();
+  expect(older.view.decide?.approve.fields["digest"]).toBe(older.view.approve?.fields["digest"]);
+  // The last one waiting wraps to the oldest.
+  expect((await read("/t/t-newer?format=workspace")).view.decide?.next).toEqual({ href: "/t/t-older?decide=1", left: 1 });
+  // The notification address keeps working.
+  expect((await read("/t/t-older?decide=1&format=workspace")).view.decide).not.toBeNull();
+  // Opting out shows the approval box instead.
+  for (const query of ["/t/t-older?decide=0&format=workspace", "/t/t-older?decide=false&format=workspace", "/t/t-older?edit=plan&format=workspace"]) {
+    const out = await read(query);
+    expect(out.view.decide ?? null).toBeNull();
+    expect(out.view.approve).not.toBeNull();
+  }
+  // Nothing else waiting: no next.
+  expect(store.setTaskState("t-newer", "cancelled", new Date(), {}, "Declined.").ok).toBe(true);
+  expect((await read("/t/t-older?format=workspace")).view.decide?.next).toBeNull();
+});
