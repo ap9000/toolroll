@@ -940,12 +940,16 @@ export function publishedCanvas(repo: string, screen?: string, home?: () => stri
   if (screen !== undefined && !screens.some(one => one.id === screen)) throw new CanvasReadError("not_found", "No such screen on this Canvas.");
   const result = scanPins(repo, listing, screen, ({ fields, raw, bytes, done, namedTask }) => {
     const canvas = record(raw["canvas"]), target = record(raw["target"]);
+    const draft = canvas?.["isDraft"];
     if (fields.screen === null || !SCREEN_ID.test(fields.screen) || raw["schema"] !== "youi.request/v1"
       || (raw["status"] !== "open" && !done) || raw["kind"] !== fields.kind
-      || (raw["canvas"] !== undefined && canvas === null) || (canvas?.["isDraft"] !== undefined && canvas["isDraft"] !== false)) return null;
+      || (raw["canvas"] !== undefined && canvas === null) || (draft !== undefined && draft !== false)) return null;
+    // CanvasModels.loadPins treats a missing flag as a draft unless the pin or its task file names a task.
+    const named = namedTask();
+    if (draft === undefined && named === null) return null;
     const hint = (value: unknown) => typeof value === "string" ? line(value, 500) : null;
     const sourceLine = target?.["line"];
-    return { ...fields, screen: fields.screen, done, named: namedTask(),
+    return { ...fields, screen: fields.screen, done, named,
       body: screen === undefined ? "" : paragraphs(fields.body, 8_000),
       version: createHash("sha256").update(bytes).digest("base64url"),
       selector: hint(canvas?.["selector"]), file: hint(target?.["file"]),

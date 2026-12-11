@@ -22,6 +22,8 @@ import { CanvasFreshness, stopCanvasStateWorker, workerStateKey } from "./canvas
 import { canvasFsCountersForTest, DIR_BUDGET, resetCanvasFsCountersForTest, setCanvasFsHookForTest } from "./canvas-fs.js";
 import { gitStateKey } from "./canvas-state-key.js";
 import { APP_STATE, canvasWorld, dropCanvasWorld, png, WEB_STATE, writeAppIndex, writePin, type CanvasWorld } from "../test/canvas-fixture.js";
+import { outcomeFixture } from "../test/project-outcomes-fixture.js";
+import { CANVAS_OUTPUTS, canvasScreenId } from "./contracts/canvas.js";
 
 let w: CanvasWorld;
 let keys: Record<string, string | null>;
@@ -509,6 +511,65 @@ describe("published Canvas reads on an unpaired host", () => {
   const screens = () => readAgentCanvas(reader, "canvas_list_screens", { repo: "Studio" });
   const pins = () => readAgentCanvas(reader, "canvas_read_pins", { repo: w.repo, screen: "web:work" });
 
+  test("without a draft flag only a link on the pin or in its task file publishes it", () => {
+    const folder = join(w.repo, ".youi", "requests");
+    const request = (id: string, canvas?: object) => writeFileSync(join(folder, `${id}.json`), JSON.stringify({
+      schema: "youi.request/v1", id, kind: "change", status: "open", body: id, target: { route: "/work" }, canvas,
+    }));
+    request("r-0000000001");
+    request("r-0000000002", { route: "/work" });
+    request("r-0000000003", { linkedTaskId: "t-inline" });
+    request("r-0000000004");
+    writeFileSync(join(folder, "r-0000000004.task.json"), JSON.stringify({ task: { id: "t-file" } }));
+    request("r-0000000005", { isDraft: true, linkedTaskId: "t-inline" });
+    request("r-0000000006", { isDraft: false });
+    expect(pins()).toMatchObject({ ok: true, body: { pins: [
+      { id: "r-0000000003" }, { id: "r-0000000004" }, { id: "r-0000000006" },
+    ] } });
+    expect(screens()).toMatchObject({ body: { screens: expect.arrayContaining([
+      expect.objectContaining({ id: "web:work", pins: 3, outstanding: 3 }),
+    ]) } });
+  });
+
+  test("a finished task keeps its pin outstanding until its result is accepted", () => {
+    const history = outcomeFixture(store, w.repo, time);
+    const task = history.built("t-spacing");
+    writePin(w.repo, "r-0000000001", { route: "/work", body: "Increase spacing", linkedTaskId: task.id });
+    const check = (status: string, taskStatus: string, outstanding: number) => {
+      expect(pins()).toMatchObject({ ok: true, body: { pins: [{ status, task: { id: task.id, status: taskStatus } }] } });
+      expect(screens()).toMatchObject({ body: { screens: expect.arrayContaining([
+        expect.objectContaining({ id: "web:work", pins: 1, outstanding }),
+      ]) } });
+    };
+    check("filed", "ready", 1);
+    // Intake's last written status can lag the current result in either direction.
+    store.handle.prepare("INSERT INTO youiyoux_request(repo, request, task_id, filed_at, status) VALUES (?, ?, ?, ?, 'done')")
+      .run(w.repo, "r-0000000001", task.id, time.toISOString());
+    check("filed", "ready", 1);
+    store.handle.prepare("UPDATE youiyoux_request SET status = 'ready' WHERE task_id = ?").run(task.id);
+    history.complete(task);
+    check("done", "done", 0);
+  });
+
+  test("Unicode web slugs round-trip through screen listings and pin reads within the screen ID bounds", () => {
+    const route = "/東京/Été-٢";
+    const screen = "web:東京-été-٢";
+    writeFileSync(join(w.repo, ".youi", "screens", "screens.json"), JSON.stringify({ screens: [{ route, path: route }] }));
+    writePin(w.repo, "r-0000000001", { route, body: "Align the labels", linkedTaskId: "t-labels" });
+    expect(screens()).toMatchObject({ ok: true, body: { screens: expect.arrayContaining([
+      expect.objectContaining({ id: screen, pins: 1 }),
+    ]) } });
+    expect(readAgentCanvas(reader, "canvas_read_pins", { repo: "Studio", screen })).toMatchObject({
+      ok: true, body: { screen, pins: [{ body: "| Align the labels" }] },
+    });
+    expect(canvasPins(deps, scope, { project: project(), screen }).pins).toHaveLength(1);
+    expect(canvasScreenId.safeParse("web:" + webSlug("/İzmir")).success).toBe(true);
+    expect(canvasScreenId.safeParse("web:" + "東".repeat(200)).success).toBe(true);
+    for (const invalid of ["web:" + "東".repeat(201), "web:-東京", "web:東京/../x", "web:🚀", "web:Work", "app:ios/東京"]) {
+      expect(canvasScreenId.safeParse(invalid).success, invalid).toBe(false);
+    }
+  });
+
   test("only published feedback counts, with fenced text, versioned bytes and visible tasks, never claimed authors or threads", () => {
     for (const [id, repo] of [["t-seen", w.repo], ["t-hidden", w.home]] as const) {
       expect(fileTaskProposal(store, { id, repo, title: "Improve checkout", filedVia: "cli" }, time).ok).toBe(true);
@@ -615,17 +676,27 @@ describe("published Canvas reads on an unpaired host", () => {
   });
 
   test("Lead uses its own project IDs, rechecks the approver and never drafts", () => {
+    const repo = join(w.base, "work");
+    renameSync(w.repo, repo);
+    store.upsertProject(repo, "work", time);
     store.saveApprover("alex", "h".repeat(64), time);
-    const auth = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [w.repo]);
+    const auth = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repo]);
     if (!auth.ok) throw new Error(auth.reason);
     const draft = vi.fn(() => null);
     const ctx = { store, who: auth.who, now: time, draft, step: 1, readDecisions: new Map() };
-    writePin(w.repo, "r-0000000001", { route: "/work", body: "Increase spacing", linkedTaskId: "t-1" });
+    expect(fileTaskProposal(store, { id: "t-work", repo, title: "Check work", filedVia: "cli" }, time).ok).toBe(true);
+    writePin(repo, "r-0000000001", { route: "/work", body: "Increase spacing in work", linkedTaskId: "t-work" });
     expect(findLeadTools("canvas").map(one => one.name)).toEqual(expect.arrayContaining(["canvas_list_screens", "canvas_read_pins"]));
     expect(executeLeadTool(ctx, "canvas_list_screens", { repo: "r2" }).ok).toBe(false);
-    expect(executeLeadTool(ctx, "canvas_list_screens", { repo: "r1" }).ok).toBe(true);
-    const read = () => executeLeadTool(ctx, "canvas_read_pins", { repo: "r1", screen: "web:work" });
-    expect(read()).toMatchObject({ ok: true, body: { pins: [{ body: "| Increase spacing", author: null }] } });
+    const listing = executeLeadTool(ctx, "canvas_list_screens", { repo: "r1" });
+    if (!listing.ok) throw new Error(listing.message);
+    const { screens } = CANVAS_OUTPUTS.canvas_list_screens.parse(listing.body);
+    const screen = screens.find(one => one.pins === 1)!;
+    expect(screen).toMatchObject({ id: "web:work", title: "| /[path]", path: "| /[path]" });
+    const read = () => executeLeadTool(ctx, "canvas_read_pins", { repo: "r1", screen: screen.id });
+    expect(read()).toMatchObject({ ok: true, body: { screen: screen.id, pins: [
+      { body: "| Increase spacing in [path]", author: null, task: { id: "t-work", title: "| Check [path]" } },
+    ] } });
     setCanvasFsHookForTest(() => { setCanvasFsHookForTest(null); store.saveApprover("alex", "b".repeat(64), time); });
     expect(read().ok).toBe(false);
     expect(draft).not.toHaveBeenCalled();

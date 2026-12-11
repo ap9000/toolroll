@@ -7,6 +7,7 @@ import { CANVAS_INPUTS, type CANVAS_OUTPUTS, type CanvasTool } from "./contracts
 import { parseContract } from "./contracts/contract.js";
 import { authenticateCoordinator } from "./coordinator.js";
 import { readProjectRegistryNow } from "./repos.js";
+import { familyCompleted } from "./result-completion.js";
 import type { Store } from "./store.js";
 
 type Listing = z.infer<typeof CANVAS_OUTPUTS.canvas_list_screens>;
@@ -86,11 +87,19 @@ function visibleTasks(store: Store, repo: string, files: Files) {
     if (typeof id !== "string" || !CANVAS_TASK_ID.test(id)) return null;
     if (!known.has(id)) {
       const family = store.taskFamilyOf(id, [repo], false);
-      known.set(id, family === null || family.problem !== null || !CANVAS_TASK_ID.test(family.root.id) ? null
-        : { id: family.root.id, status: family.current.state, title: fence(family.current.title.slice(0, 200)) });
+      if (family === null || family.problem !== null || !CANVAS_TASK_ID.test(family.root.id)) {
+        known.set(id, null);
+      } else {
+        const { current, root } = family;
+        const status = current.state === "done" && !familyCompleted(store, current.id) ? "ready" : current.state;
+        known.set(id, { id: root.id, status, title: fence(current.title.slice(0, 200)) });
+      }
     }
     const task = known.get(id) ?? null;
-    return task !== null && typeof filed?.["status"] === "string" ? { ...task, status: filed["status"] } : task;
+    // Intake's cached status can describe an earlier result. Only the current result decides completion.
+    const status = filed?.["status"];
+    if (task === null || task.status === "done" || task.status === "ready" || status === "done") return task;
+    return typeof status === "string" ? { ...task, status } : task;
   });
 }
 
