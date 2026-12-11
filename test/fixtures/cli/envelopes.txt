@@ -586,6 +586,7 @@ $ task show t-readme --json → 0
   "proofMatrix": [],
   "proofAccepted": false,
   "semanticCoverage": null,
+  "selfCheck": null,
   "review": null,
   "automaticReview": null,
   "dispatch": {

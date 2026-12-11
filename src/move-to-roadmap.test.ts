@@ -538,11 +538,12 @@ describe("Move to Roadmap core behaviour", () => {
     expect(movedToRoadmapOf(store, "bulk-b")?.roadmapItemId).toBe("rm-2");
   });
 
-  test("v217 and v219 databases migrate cleanly to v220 keeping existing task_archive and roadmap_item_task rows", () => {
-    expect(SCHEMA_VERSION).toBe(220);
+  test("v217 and v219 databases migrate cleanly to current schema keeping existing task_archive and roadmap_item_task rows", () => {
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(220);
     expect(UPDATE_SAFE_MIGRATIONS).toContain(218);
     expect(UPDATE_SAFE_MIGRATIONS).toContain(219);
     expect(UPDATE_SAFE_MIGRATIONS).toContain(220);
+    expect(UPDATE_SAFE_MIGRATIONS).toContain(221);
     expect(updateSafeSchema(219)).toBe(true);
 
     for (const [startVersion, schemaFn, expectedShape] of [
@@ -567,7 +568,7 @@ describe("Move to Roadmap core behaviour", () => {
 
       const upgraded = openStore(file);
       try {
-        expect(readSchemaVersion(upgraded.handle)).toEqual({ ok: true, version: 220 });
+        expect(readSchemaVersion(upgraded.handle)).toEqual({ ok: true, version: SCHEMA_VERSION });
         expect(schemaShape(upgraded.handle)).toBe(BASELINE_SHAPE_SHA256);
         expect(archiveOf(upgraded, "t-old")).toMatchObject({ by: "alex", reason: "Done with it" });
         expect(movedToRoadmapOf(upgraded, "t-old")).toBeNull();
