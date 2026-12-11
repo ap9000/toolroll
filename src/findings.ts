@@ -1228,7 +1228,12 @@ export function reconcileVerifiedBlockersOnCleanReview(
 
       if (f.state === "closed" && f.verifiedSha !== null) {
         // Verified closure NEVER carries onto a new head/scope without a fresh passing receipt on THIS exact candidate.
-        if (resolutionByFinding.get(f.id)?.proposal !== "keep-open" && effectiveClass === "functional" && f.invariantClass === "functional" && hasMatchingPass && defaultPassingReceiptId !== null) {
+        // Re-verifying a closure on a new head needs the same explicit proposal and receipt check as a first closure.
+        const reResolution = resolutionByFinding.get(f.id);
+        const reReceiptId = reResolution?.receiptId != null
+          ? (passingReceiptIds.has(reResolution.receiptId) ? reResolution.receiptId : null)
+          : defaultPassingReceiptId;
+        if (reResolution?.proposal === "propose-close" && effectiveClass === "functional" && f.invariantClass === "functional" && hasMatchingPass && reReceiptId !== null) {
           store.handle.prepare("UPDATE finding SET verified_sha = ?, verified_by_run = ? WHERE id = ? AND state = 'closed' AND invariant_class = 'functional' AND verified_sha IS NOT NULL")
             .run(reviewedHead, input.reviewerRunId, f.id);
           appendFindingEvent(store, {
@@ -1238,9 +1243,9 @@ export function reconcileVerifiedBlockersOnCleanReview(
             round: f.rounds,
             kind: "closed",
             sha: reviewedHead,
-            receiptId: defaultPassingReceiptId,
+            receiptId: reReceiptId,
             verdict: actualScope,
-            detail: `Re-verified resolved on ${reviewedHead.slice(0, 7)} with receipt #${defaultPassingReceiptId}.`,
+            detail: `Re-verified resolved on ${reviewedHead.slice(0, 7)} with receipt #${reReceiptId}.`,
             at: now.toISOString(),
           });
         }

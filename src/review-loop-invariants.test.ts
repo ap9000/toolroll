@@ -989,6 +989,26 @@ describe("Codex rl1full BLOCKERs 1-6 and follow-ups 7-9", () => {
     }, at(6));
     expect(getFinding(store, sent.id)).toMatchObject({ state: "closed", closureState: null, verifiedSha: headB, verifiedByRun: revRunB });
     expect(candidateReviewStanding(store, runB, headB, scopeB)).toMatchObject({ passed: true, unresolvedBlockers: [] });
+
+    // Probe 4 (B4 residual): a closure carried to a new head needs the same explicit proposal and receipt check.
+    const revRunC = buildReviewOf(store, runC)!.reviewerRun!;
+    const receiptC = Number(store.handle.prepare(`INSERT INTO review_check_receipt (
+      reviewer_run, source_run, head, command_id, approval_digest, targets_json, status, exit_code, timed_out, at
+    ) VALUES (?, ?, ?, 'quick', 'appr-c', '[]', 'passed', 0, 0, ?)`).run(revRunC, runC, headC, at(7).toISOString()).lastInsertRowid);
+    const reviewC = (resolutions?: { findingId: number; proposal: "propose-close" | "keep-open"; note: string; receiptId?: number }[]) =>
+      reconcileVerifiedBlockersOnCleanReview(store, {
+        taskId: "t-b2", sourceRunId: runC, reviewerRunId: revRunC, reviewedHead: headC, scopeDigest: scopeC, currentHigh: [],
+        ...(resolutions === undefined ? {} : { resolutions }),
+      }, at(7));
+    // 4a. Omitted proposal -> the closure is NOT re-verified on headC.
+    reviewC();
+    expect(getFinding(store, sent.id)).toMatchObject({ state: "closed", verifiedSha: headB });
+    // 4b. propose-close citing a receipt that doesn't exist -> still not re-verified (no fallback receipt).
+    reviewC([{ findingId: sent.id, proposal: "propose-close", note: "Bad receipt", receiptId: receiptC + 999 }]);
+    expect(getFinding(store, sent.id)).toMatchObject({ state: "closed", verifiedSha: headB });
+    // 4c. Explicit propose-close with this head's passing receipt -> re-verified on headC.
+    reviewC([{ findingId: sent.id, proposal: "propose-close", note: "Still fixed on headC.", receiptId: receiptC }]);
+    expect(getFinding(store, sent.id)).toMatchObject({ state: "closed", verifiedSha: headC, verifiedByRun: revRunC });
   });
 
   test("BLOCKER 3 & Hole 6 — verified closure NEVER carries to another head or another scope (no verifiedByRun < runId shortcut)", async () => {
