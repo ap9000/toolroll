@@ -1014,6 +1014,33 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
     })).toBe(1);
     expect(openHarnessProblems(store, { project: repo })).toHaveLength(0);
 
+    // 2b. A Lead turn repeating an already-open report keeps it open when that same turn finishes cleanly.
+    recordHarnessProblems(store, {
+      problems: [{ kind: "tool-failure", summary: "git push rejected", target: "git" }],
+      source: { run: run1.runId },
+      agentRole: "lead",
+      taskId: "t-hp-b3-auto1",
+      runId: run1.runId,
+      now: T0,
+    });
+    const leadTurnStart = new Date(T0.getTime() + 60_000);
+    recordHarnessProblems(store, {
+      problems: [{ kind: "tool-failure", summary: "git push rejected", target: "git" }],
+      source: { run: run1.runId },
+      agentRole: "lead",
+      taskId: "t-hp-b3-auto1",
+      now: new Date(leadTurnStart.getTime() + 5_000),
+    });
+    expect(hp.autoResolveHarnessProblemsOnSuccess(store, {
+      project: repo, agentRole: "lead", currentStartedAt: leadTurnStart, now: new Date(leadTurnStart.getTime() + 10_000),
+    })).toBe(0);
+    expect(openHarnessProblems(store, { project: repo }).filter(p => p.kind === "tool-failure")).toHaveLength(1);
+    // A later clean Lead turn that doesn't repeat it does resolve it.
+    expect(hp.autoResolveHarnessProblemsOnSuccess(store, {
+      project: repo, agentRole: "lead", currentStartedAt: new Date(leadTurnStart.getTime() + 60_000), now: new Date(leadTurnStart.getTime() + 70_000),
+    })).toBe(1);
+    expect(openHarnessProblems(store, { project: repo })).toHaveLength(0);
+
     // 3. Auto-resolve after the run ends + retention window (never while run is active, never permanently stuck after)
     const run3 = await startTaskRun("t-hp-b3-ret", "builder");
     recordHarnessProblems(store, {
