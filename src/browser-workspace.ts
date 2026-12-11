@@ -1564,11 +1564,11 @@ export type BrowserAgentDetail = BrowserAgentRow & {
   said: { tone: 'info' | 'error'; text: string } | null;
 };
 /** One run on the timeline: its role, and when it started and ended (null: still running). */
-export type BrowserLaneSegment = { runId: number; role: 'planner' | 'builder' | 'reviewer' | 'scout'; agent: string; startedAt: string; endedAt: string | null; outcome: string | null; href: string };
+type BrowserLaneSegment = { runId: number; role: 'planner' | 'builder' | 'reviewer' | 'scout'; agent: string; startedAt: string; endedAt: string | null; outcome: string | null; href: string };
 /** One task's row on the timeline: its runs in order, and the board's word for where it stands ('planning' before a build). */
-export type BrowserAgentLane = { taskId: string; title: string; project: string | null; href: string; group: AgentGroupKey | 'planning'; segments: BrowserLaneSegment[] };
+type BrowserAgentLane = { taskId: string; title: string; project: string | null; href: string; group: AgentGroupKey | 'planning'; segments: BrowserLaneSegment[] };
 /** The agent timeline (after the "Agent lanes" pattern): one row per task over a window ending now. */
-export type BrowserAgentLanes = {
+type BrowserAgentLanes = {
   since: string; now: string;
   windows: { key: AgentLaneWindow; label: string; href: string; active: boolean }[];
   lanes: BrowserAgentLane[];

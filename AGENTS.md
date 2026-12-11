@@ -65,7 +65,7 @@ No new features on flows, AI teammates (subagents), starter kits, email inboxes 
   2. In `src/store.ts`, bump `SCHEMA_VERSION`, add the new version to `UPDATE_SAFE_MIGRATIONS`, update the `V<N>_STEPS` names/imports/exports, and update the `MigrationStep` union.
   3. In `src/store-baseline.ts`, update `BASELINE_SCHEMA_VERSION`, `BASELINE_SHAPE_SHA256`, and the DDL.
   4. In `test/schema-history.ts`, add the previous version's schema helper (and its shape SHA-256).
-  5. Rename the `V<N>` / `v<N>` references in the migration tests and schema modules (and `src/central-recovery-stage.ts` if affected).
+  5. Rename the `V<N>` / `v<N>` references in the migration tests and schema modules.
   6. Run the focused tests (`src/store-baseline.slow.test.ts`, `src/update-safe-migrations.test.ts`, and the migration's own test file).
 
 ## Trust boundary (security work)

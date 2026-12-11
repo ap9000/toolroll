@@ -10,8 +10,7 @@ import type { Database } from './store.js';
  * - read-executor.ts's `PRAGMA data_version` probe (read-only, one pragma per check);
  * - live-backup.ts's source and copy connections (the online backup API copies pages without the page cache doing
  *   useful work, then an integrity check reads the copy once);
- * - quick-start.ts's schema-version probe and central-recovery-stage.ts's raw validation of a staged copy (read-only,
- *   a few catalog reads; the stage then opens through openStore and gets the profile);
+ * - quick-start.ts's schema-version probe (read-only, a few catalog reads);
  * - openStore's own preflight and upgrade steps, which run on the raw connection before `new Store(...)` (a current
  *   file runs only catalog reads there; an upgrade runs once per version).
  *

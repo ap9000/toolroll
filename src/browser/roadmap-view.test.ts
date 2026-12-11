@@ -19,7 +19,7 @@ import { parseRoadmapMarkdown } from "../roadmap-markdown.js";
 import type { RoadmapBoardRead, RoadmapCard, RoadmapItemDetailRead } from "../roadmap-types.js";
 import { RoadmapView } from "./views/roadmap-view.js";
 import { RoadmapItemView } from "./views/roadmap-detail.js";
-import { ensureRoadmapStyles } from "./views/roadmap-shared.js";
+import { apiFetch, ensureRoadmapStyles } from "./views/roadmap-shared.js";
 import { installShortcuts } from "./shortcuts.js";
 import { installKitBehavior } from "./ui/kit/behavior.js";
 
@@ -1056,4 +1056,55 @@ test("standalone RoadmapItemView handles item quick-action shortcuts (i and p)",
   await vi.waitFor(() => {
     expect(document.querySelector('[data-roadmap-quick-action="priority"]')).not.toBeNull();
   });
+});
+
+test("shared apiFetch sets CSRF + mutation-key headers on writes, same-origin credentials, and maps JSON/status/network errors", async () => {
+  const seen: Array<{ url: string; init: RequestInit | undefined }> = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.toString();
+    seen.push({ url, init });
+    if (url === "/ok-get") return new Response(JSON.stringify({ value: 42 }), { status: 200 });
+    if (url === "/ok-post") return new Response(JSON.stringify({ ok: true }), { status: 201 });
+    if (url === "/err-msg") return new Response(JSON.stringify({ error: "code", message: "Plain failure" }), { status: 409 });
+    if (url === "/err-code") return new Response(JSON.stringify({ error: "stale" }), { status: 400 });
+    if (url === "/err-raw") return new Response("not json", { status: 502 });
+    throw new Error("offline");
+  }));
+
+  const mutationKey = "a".repeat(64);
+  localStorage.setItem("toolroll.key", JSON.stringify({ key: mutationKey }));
+  try {
+    const getRes = await apiFetch<{ value: number }>("GET", "/ok-get", "csrf-1");
+    expect(getRes).toEqual({ ok: true, status: 200, data: { value: 42 }, error: "" });
+    expect(seen[0]!.init).toEqual({ method: "GET", credentials: "same-origin", headers: { accept: "application/json" } });
+
+    const postRes = await apiFetch<{ ok: boolean }>("POST", "/ok-post", "csrf-1", { title: "Ship" });
+    expect(postRes).toEqual({ ok: true, status: 201, data: { ok: true }, error: "" });
+    expect(seen[1]!.init).toEqual({
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "content-type": "application/json",
+        "x-csrf-token": "csrf-1",
+        accept: "application/json",
+        "x-toolroll-key": mutationKey,
+      },
+      body: JSON.stringify({ title: "Ship" }),
+    });
+
+    expect(await apiFetch("PATCH", "/err-msg", "csrf-1", {})).toEqual({
+      ok: false, status: 409, data: { error: "code", message: "Plain failure" }, error: "Plain failure",
+    });
+    expect(await apiFetch("DELETE", "/err-code", "csrf-1")).toEqual({
+      ok: false, status: 400, data: { error: "stale" }, error: "stale",
+    });
+    expect(await apiFetch("POST", "/err-raw", "csrf-1", {})).toEqual({
+      ok: false, status: 502, data: null, error: "Request failed (502).",
+    });
+    expect(await apiFetch("GET", "/boom", "csrf-1")).toEqual({
+      ok: false, status: 0, data: null, error: "Could not reach Toolroll. Check your connection and try again.",
+    });
+  } finally {
+    localStorage.removeItem("toolroll.key");
+  }
 });

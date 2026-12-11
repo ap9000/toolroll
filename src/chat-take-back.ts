@@ -11,8 +11,9 @@
  *   the exact text and attachments straight back into the composer.
  */
 import type { Store } from "./store.js";
+import { TAKE_BACK_WINDOW_MS, takeBackRemainingMs } from "./take-back-window.js";
 
-export const TAKE_BACK_WINDOW_MS = 60_000;
+export { TAKE_BACK_WINDOW_MS, takeBackRemainingMs };
 export const TAKE_BACK_EXPIRED_MESSAGE = "That message can no longer be taken back.";
 const RESTORED_ATTACHMENT_TTL_MS = 24 * 3_600_000;
 
@@ -60,16 +61,6 @@ export function canTakeBackMessage(
   }
   if (newest === null || newest.id !== messageId) return false;
   return takeBackRemainingMs(newest.createdAt, nowMs) > 0;
-}
-
-/** Remaining milliseconds in the 60s take-back window (0 when expired or invalid). */
-export function takeBackRemainingMs(createdAt: string, nowMs: number = Date.now()): number {
-  const sentMs = Date.parse(createdAt);
-  if (!Number.isFinite(sentMs)) return 0;
-  const elapsed = nowMs - sentMs;
-  if (elapsed > TAKE_BACK_WINDOW_MS) return 0;
-  if (elapsed < 0) return TAKE_BACK_WINDOW_MS;
-  return TAKE_BACK_WINDOW_MS - elapsed;
 }
 
 /**

@@ -138,6 +138,10 @@ describe("chat-take-back unit rules", () => {
     expect(canTakeBackMessage(msgs, 1, T0.getTime())).toBe(false);
     expect(canTakeBackMessage(msgs, 3, T0.getTime())).toBe(true);
     expect(takeBackRemainingMs(msgs[2]!.createdAt, T0.getTime())).toBe(40_000);
+    expect(takeBackRemainingMs("not-a-date", T0.getTime())).toBe(0);
+    expect(takeBackRemainingMs(new Date(T0.getTime() + 5_000).toISOString(), T0.getTime())).toBe(TAKE_BACK_WINDOW_MS);
+    expect(takeBackRemainingMs(new Date(T0.getTime() - TAKE_BACK_WINDOW_MS).toISOString(), T0.getTime())).toBe(0);
+    expect(takeBackRemainingMs(new Date(T0.getTime() - TAKE_BACK_WINDOW_MS - 1).toISOString(), T0.getTime())).toBe(0);
     expect(canTakeBackMessage(msgs, 3, T0.getTime() + 45_000)).toBe(false);
   });
 });
