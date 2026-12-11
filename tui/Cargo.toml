@@ -58,3 +58,10 @@ inherits = "dev"
 opt-level = 1
 debug = 0
 codegen-units = 16
+
+# Terminal emulation parses multi-megabyte streams in `cargo test` PTY tests; optimizing the parser crates in dev builds
+# keeps `take_over_pty` well ahead of the 32 MB/s busy-program stream on slower CI runners without touching release builds.
+[profile.dev.package.vt100]
+opt-level = 2
+[profile.dev.package.vte]
+opt-level = 2
