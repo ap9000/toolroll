@@ -18,12 +18,14 @@ import type { StructuredHandoffView, TerminalDiffView } from "../result-evidence
 import type { ProofBundleView } from "../result-projection.js";
 import { releaseAccessWords } from "../release-card.js";
 import { closedQuestionReason, closedQuestionWords, LIMITS, hasForbiddenControls, validateNote } from "../decision.js";
-import { isOverdue } from "./chrome-helpers.js";
+import { isOverdue, relativeAge } from "./chrome-helpers.js";
 import { titleWithin } from "../task-text.js";
 import { parseFeedbackImage, revisionBatchOf, revisionSourceOf, sameFeedbackImage } from "../result-review.js";
 import { archiveTaskFamily, dropFeedbackImage, markTypedByPerson, PLAN_AGAIN_ACTIONS, planAgain, PLANNER_INCIDENT_KINDS, typedNotesFor, releaseAuthorityOfTask, restoreTaskFamily, revokeRelease, runCheckStamp, runLiveCommands } from "../store.js";
 import { ranWords } from "../check-stamp.js";
 import { applyTidy, approverStandsNow, familyRepoOf, releaseFactsOf, tidyDays, tidyDigest, tidyGroups, tidyPreview, TIDY_DEFAULT_DAYS } from "../tidy.js";
+import { moveTasksToRoadmap, previewMoveToRoadmap } from "../move-to-roadmap.js";
+import { parseRoadmapItemId } from "../roadmap-types.js";
 import { steerCapabilityOf } from "../steer-capabilities.js";
 import { canReveal, localCheckoutOf, revealInFinder } from "../checkout-proof.js";
 
@@ -132,7 +134,7 @@ import { QUEUE_VIEW,sentenceCase,viewScreen,whenTime,type Screen } from "./scree
 import { buildTasksView } from "./work-view-data.js";
 import { refuse } from "./refuse.js";
 import { retiredHandler, retiredRedirect, TASK_VIEW_REDIRECTS } from "./retired-routes.js";
-import { answersInPlace,refusedInPlace,chatReturnWithSaid,matchTaskPath,redirect,respond,reviewHref,safeChatReturn,safeReturn,SAFETY,taskChatHref,taskHref } from "./http.js";
+import { answersInPlace,refusedInPlace,chatReturnWithSaid,jsonBodyOf,matchTaskPath,redirect,respond,reviewHref,safeChatReturn,safeReturn,SAFETY,taskChatHref,taskHref } from "./http.js";
 import { taskLinkOf } from "../task-link.js";
 import { QUEUE_FRONT,TASK_STATES,type PeekAdmission,type TaskComposerPrefill } from "../task-projection.js";
 import { runEfficiencyOf } from "../run-efficiency.js";
@@ -3682,7 +3684,81 @@ export function createTasksHandlers(runtime: ServerRuntime) {
  * putting away many is an approver's step-up bound to the digest of exactly what the preview showed. Each write
  * re-proves the person's standing inside its own transaction. */
 export function createTidyHandlers(runtime: ServerRuntime) {
-  const { store, sendScreen, chromeFor, authenticateApprover, workAccess, bustBadge } = runtime;
+  const { store, evidenceRoot, sendScreen, chromeFor, visible, authenticateApprover, workAccess, bustBadge } = runtime;
+
+  async function showArchive(ctx: HandlerContext): Promise<void> {
+    const { url, who, response, now, project } = ctx;
+    const rawQ = (url.searchParams.get("q") ?? "").replace(/[\p{Cc}\p{Cf}]/gu, " ").trim().slice(0, 200);
+    const cursor = url.searchParams.get("cursor");
+    const explicitProject = url.searchParams.get("project");
+    const scope = url.searchParams.get("scope");
+    const access = workAccess();
+    const lens = scope === "all" ? null : explicitProject !== null && explicitProject !== "" ? explicitProject : project;
+    if (lens !== null && !visible(lens)) return refuse(response, who, 403, "That project is outside your access.", "/archive");
+    let page: WorkIndexPage;
+    try {
+      page = workIndexPage(store, now, access, {
+        view: "archived",
+        limit: 40,
+        cursor,
+        project: lens,
+        query: rawQ === "" ? null : rawQ,
+        root: evidenceRoot,
+      });
+    } catch (error) {
+      if (error instanceof WorkIndexCursorError) return refuse(response, who, 400, "This archive page has expired. Open the first page.", "/archive");
+      throw error;
+    }
+    const chrome = chromeFor(lens, "archive", undefined, lens === null ? "all" : "project");
+    const known = chrome.projects ?? [];
+    const multiProject = known.length > 1 || lens === null;
+    const archiveHref = (over: { project?: string | null | "all"; q?: string; cursor?: string | null } = {}): string => {
+      const nextProj = over.project === undefined ? lens : over.project === "all" ? null : over.project;
+      const nextQ = over.q === undefined ? rawQ : over.q;
+      const nextCursor = over.cursor === undefined ? null : over.cursor;
+      const params = new URLSearchParams();
+      if (nextProj === null && project !== null) params.set("scope", "all");
+      else if (nextProj !== null && (over.project !== undefined || explicitProject !== null)) params.set("project", nextProj);
+      if (nextQ !== "") params.set("q", nextQ);
+      if (nextCursor !== null) params.set("cursor", nextCursor);
+      const qs = params.toString();
+      return qs === "" ? "/archive" : `/archive?${qs}`;
+    };
+    const returnTo = archiveHref({});
+    const canPutAway = who.via === "cookie" && who.role === "approver";
+    const rows = page.items.flatMap(row => {
+      if (row.archived === undefined) return [];
+      return [{
+        id: row.rootId,
+        title: row.title,
+        href: taskHref(row.rootId),
+        project: multiProject || row.repo === null ? (row.repo === null ? "Unplaced" : projectName(row.repo)) : null,
+        by: row.archived.by,
+        byKind: row.archived.byKind,
+        reason: row.archived.reason,
+        at: row.archived.at,
+        age: relativeAge(row.archived.at, now),
+        restore: canPutAway ? { action: `${taskHref(row.rootId)}/restore`, returnTo } : null,
+      }];
+    });
+    const projects = known.length < 2 ? null : [
+      { key: "", label: "All", href: archiveHref({ project: "all" }), active: lens === null },
+      ...known.map(one => ({ key: one.path, label: one.name, href: archiveHref({ project: one.path }), active: lens === one.path })),
+    ];
+    return sendScreen(response, 200, viewScreen("Archive", {
+      kind: "archive",
+      q: rawQ,
+      project: lens,
+      projects,
+      totalCount: page.totals.archived,
+      rows,
+      pages: {
+        first: cursor !== null ? archiveHref({ cursor: null }) : null,
+        next: page.nextCursor === null ? null : archiveHref({ cursor: page.nextCursor }),
+      },
+      putAway: canPutAway ? { label: "Archive old tasks", href: "/tasks/archive" } : null,
+    }, { chrome }));
+  }
 
   async function showPutAway(ctx: HandlerContext): Promise<void> {
     const { url, who, response, now, project } = ctx;
@@ -3738,8 +3814,114 @@ export function createTidyHandlers(runtime: ServerRuntime) {
     return redirect(response, to === "/" ? taskHref(act.taskId) : to);
   };
 
-  return { "tasks.archive": showPutAway, "work.put-away": async (ctx: HandlerContext) => retiredRedirect("work.put-away", ctx.url, ctx.response),
-    "work.put-away.apply": applyPutAway, "task.act.archive": oneTask("archive"), "task.act.restore": oneTask("restore") };
+  function parseMovePayload(posted: URLSearchParams, singleTaskId: string | null):
+    | { ok: true; json: boolean; taskIds: string[]; itemId: string | null; reason: string | null; digest: string | null; returnTo: string | null }
+    | { ok: false; message: string } {
+    const rawJson = jsonBodyOf(posted);
+    if (rawJson !== null) {
+      if (!rawJson.ok) return { ok: false, message: "Malformed JSON body." };
+      const data = rawJson.data;
+      const rawIds = singleTaskId !== null
+        ? [singleTaskId]
+        : Array.isArray(data.taskIds)
+          ? data.taskIds.filter((v): v is string => typeof v === "string" && v.trim() !== "").map(v => v.trim())
+          : [];
+      const itemId = typeof data.itemId === "string" && data.itemId.trim() !== "" ? data.itemId.trim() : null;
+      const reason = typeof data.reason === "string" ? data.reason : null;
+      const digest = typeof data.digest === "string" && data.digest.trim() !== "" ? data.digest.trim() : null;
+      if (rawIds.length === 0 || rawIds.length > 100) return { ok: false, message: "Select 1 to 100 tasks to move." };
+      if (itemId !== null && parseRoadmapItemId(itemId) === null) return { ok: false, message: "Choose a valid Roadmap item (rm-N)." };
+      return { ok: true, json: true, taskIds: [...new Set(rawIds)], itemId, reason, digest, returnTo: null };
+    }
+    if (singleTaskId === null) return { ok: false, message: "JSON body required." };
+    const body = readForm(posted, CONSOLE_FORMS.taskMoveToRoadmap);
+    const itemIdRaw = (body.get("itemId") ?? "").trim();
+    const itemId = itemIdRaw === "" ? null : itemIdRaw;
+    if (itemId !== null && parseRoadmapItemId(itemId) === null) return { ok: false, message: "Choose a valid Roadmap item (rm-N)." };
+    const reason = body.get("reason");
+    const digestRaw = (body.get("digest") ?? "").trim();
+    return { ok: true, json: false, taskIds: [singleTaskId], itemId, reason, digest: digestRaw === "" ? null : digestRaw, returnTo: body.get("return") };
+  }
+
+  async function previewMove(ctx: HandlerContext): Promise<void> {
+    const { response, now, posted } = ctx;
+    const parsed = parseMovePayload(posted, null);
+    if (!parsed.ok) return respond(response, 400, "application/json", JSON.stringify({ ok: false, error: "usage", message: parsed.message }));
+    const res = previewMoveToRoadmap(store, now, { taskIds: parsed.taskIds, itemId: parsed.itemId, reason: parsed.reason, access: workAccess() });
+    if (!res.ok) {
+      return respond(response, res.status, "application/json", JSON.stringify({ ok: false, error: res.error, message: res.message }));
+    }
+    return respond(response, 200, "application/json", JSON.stringify({ ok: true, preview: res.preview }));
+  }
+
+  const applyMove = (single: boolean) => async (ctx: HandlerContext): Promise<void> => {
+    const { url, who, response, now, posted } = ctx;
+    const act = single ? matchTaskPath(url.pathname, "/move-to-roadmap$") : null;
+    if (single && act === null) return refuse(response, who, 404, "There's no page at this address.", "/");
+    const parsed = parseMovePayload(posted, act?.taskId ?? null);
+    if (!parsed.ok) {
+      if (!single || jsonBodyOf(posted) !== null) return respond(response, 400, "application/json", JSON.stringify({ ok: false, error: "usage", message: parsed.message }));
+      return refuse(response, who, 400, parsed.message, act !== null ? taskHref(act.taskId) : "/");
+    }
+    if (who.via !== "cookie" || who.role !== "approver") {
+      return respond(response, 403, "application/json", JSON.stringify({ ok: false, error: "not-an-approver", message: "Only an approver can move tasks to the Roadmap." }));
+    }
+    if (who.authority === "local-owner" && localActNow(store, "roadmap-manage") === null) {
+      const msg = localOwnerRefusal(store.accountOf(who.name)?.passwordSet === true, act !== null ? taskHref(act.taskId) : "/").message;
+      if (parsed.json) return respond(response, 403, "application/json", JSON.stringify({ ok: false, error: "local-owner-refused", message: msg }));
+      return refuse(response, who, 403, msg, act !== null ? taskHref(act.taskId) : "/");
+    }
+    const access = workAccess();
+    const done = moveTasksToRoadmap(store, {
+      person: who.name,
+      agent: null,
+      role: "approver",
+      createdVia: "console",
+      repos: access.repos,
+      includeUnscoped: access.principal === "operator" && access.includeUnplaced === true,
+      now,
+    }, {
+      taskIds: parsed.taskIds,
+      itemId: parsed.itemId,
+      reason: parsed.reason,
+      digest: parsed.digest,
+      requireDigest: !single || parsed.digest !== null,
+    });
+    if (!done.ok) {
+      if (parsed.json) {
+        return respond(response, done.status, "application/json", JSON.stringify({
+          ok: false, error: done.error, message: done.message,
+          ...(done.preview === undefined ? {} : { digest: done.preview.digest, skipped: done.preview.skipped, preview: done.preview }),
+        }));
+      }
+      return refuse(response, who, done.status, done.message, act !== null ? taskHref(act.taskId) : "/");
+    }
+    bustBadge();
+    if (parsed.json) {
+      const first = done.moved[0] ?? null;
+      return respond(response, 200, "application/json", JSON.stringify({
+        ok: true,
+        moved: done.moved,
+        skipped: done.skipped,
+        digest: done.digest,
+        ...(first === null ? {} : { itemId: first.itemId, itemHref: `/roadmap/${encodeURIComponent(first.itemId)}` }),
+      }));
+    }
+    const to = safeReturn(parsed.returnTo);
+    return redirect(response, to === "/" && act !== null ? taskHref(act.taskId) : to);
+  };
+
+  return {
+    "archive.page": showArchive,
+    "tasks.archive": showPutAway,
+    "work.put-away": async (ctx: HandlerContext) => retiredRedirect("work.put-away", ctx.url, ctx.response),
+    "work.put-away.apply": applyPutAway,
+    "task.act.archive": oneTask("archive"),
+    "task.act.restore": oneTask("restore"),
+    "task.act.move-to-roadmap": applyMove(true),
+    "work.move-to-roadmap.preview": previewMove,
+    "work.move-to-roadmap": applyMove(false),
+  };
 }
 
 /** A retired page's GET alias: a plain 302 (the shared 303 helper belongs to POST landings), as pages.ts morningAlias. */

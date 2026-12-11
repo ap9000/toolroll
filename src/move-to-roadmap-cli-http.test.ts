@@ -1,0 +1,279 @@
+/**
+ * CLI and console HTTP contracts for Move to Roadmap and the Archive third place (v219):
+ * - CLI `task move-to-roadmap`: preview-first, `--yes --digest`, bulk digest binding,
+ *   `--item rm-N` linking, `task show` moved label, `task restore` unmove, and lead/agent refusal.
+ * - HTTP: `GET /archive` (listing, `?q=` search, Restore, exclusion of moved tasks),
+ *   `POST /work/move-to-roadmap/preview`, `POST /work/move-to-roadmap` (digest-bound),
+ *   `POST /t/:id/move-to-roadmap`, `GET /t/:id/steps` moved state, and viewer/bearer/CSRF refusals.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Server } from "node:http";
+import { archiveOf, archiveTaskFamily, movedToRoadmapOf, openStore, type Store } from "./store.js";
+import { addApprover } from "./scope.js";
+import { createRoadmapItem } from "./roadmap.js";
+import { runOperate } from "./operate.js";
+import { createDecisionServer } from "./serve.js";
+import { workspaceOf } from "../test/serve-kit.js";
+import type { BrowserArchiveView, BrowserTaskView } from "./browser-workspace.js";
+
+const NOW = new Date("2026-12-10T22:00:00.000Z");
+
+describe("CLI task move-to-roadmap", () => {
+  let dir: string;
+  let repo: string;
+  let db: string;
+  let token: string;
+
+  beforeEach(() => {
+    dir = realpathSync(mkdtempSync(join(tmpdir(), "toolroll-moveto-cli-")));
+    repo = realpathSync(mkdtempSync(join(tmpdir(), "toolroll-moveto-repo-")));
+    db = join(dir, "orders.db");
+    const store = openStore(db);
+    const alex = addApprover(store, "alex", NOW);
+    if (!alex.ok) throw new Error("bootstrap failed");
+    token = alex.token;
+    store.upsertProject(repo, "moveto", NOW);
+    for (const [id, title] of [["task-alpha", "Ship billing retry"], ["task-beta", "Improve search indexing"], ["task-archived", "Old cleanup"]] as const) {
+      store.createTask({ id, title }, NOW);
+      const ref = store.refFor("built-in", id, "ours").id;
+      store.placeTask(ref, repo);
+    }
+    archiveTaskFamily(store, "task-archived", { by: "alex", byKind: "person", rule: null, reason: "Done with it" }, NOW);
+    store.close();
+  });
+
+  afterEach(() => {
+    delete process.env["TOOLROLL_LEAD_TOKEN"];
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
+  });
+
+  async function run(argv: string[]): Promise<{ code: number; out: string }> {
+    const lines: string[] = [];
+    const code = await runOperate("task", argv, line => lines.push(line), { databaseFile: db, now: NOW } as Parameters<typeof runOperate>[3]);
+    return { code, out: lines.join("\n") };
+  }
+  const parseJson = (out: string) => JSON.parse(out) as Record<string, unknown>;
+  const as = ["--as", "alex", "--token"];
+
+  test("preview-first is read-only and prints a digest; bulk --yes requires matching --digest", async () => {
+    const previewRes = await run(["move-to-roadmap", "task-alpha", "task-beta", "--reason", "Next quarter", "--json"]);
+    expect(previewRes.code).toBe(0);
+    const preview = parseJson(previewRes.out);
+    expect(preview).toMatchObject({ ok: true, preview: true });
+    const digest = String(preview["digest"]);
+    expect(digest).toMatch(/^[0-9a-f]{32}$/);
+    expect(String(preview["next"])).toContain(`--yes --digest ${digest}`);
+
+    // Bulk without --digest is refused as usage
+    expect((await run(["move-to-roadmap", "task-alpha", "task-beta", "--yes", "--json", ...as, token])).code).toBe(2);
+
+    // Stale digest is refused with fresh digest and changes nothing
+    const stale = await run(["move-to-roadmap", "task-alpha", "task-beta", "--reason", "Next quarter", "--yes", "--digest", "0".repeat(32), "--json", ...as, token]);
+    expect(stale.code).toBe(3);
+    expect(parseJson(stale.out)).toMatchObject({ ok: false, reason: "changed", digest });
+
+    // Valid digest moves both tasks
+    const applied = await run(["move-to-roadmap", "task-alpha", "task-beta", "--reason", "Next quarter", "--yes", "--digest", digest, "--json", ...as, token]);
+    expect(applied.code).toBe(0);
+    const body = parseJson(applied.out) as { moved: { rootId: string; itemId: string }[] };
+    expect(body.moved).toHaveLength(2);
+    const alphaItem = body.moved.find(m => m.rootId === "task-alpha")!.itemId;
+
+    // task show displays Moved to Roadmap → rm-N
+    const shown = await run(["show", "task-alpha"]);
+    expect(shown.code).toBe(0);
+    expect(shown.out).toContain(`Moved to Roadmap → ${alphaItem}`);
+
+    // Moved tasks are NOT in archived view; archived task still is
+    const archivedList = parseJson((await run(["list", "--view", "archived", "--json"])).out) as { tasks: { id: string }[] };
+    expect(archivedList.tasks.map(t => t.id)).toEqual(["task-archived"]);
+
+    // Restore brings task-alpha back from Roadmap
+    const restored = await run(["restore", "task-alpha", "--json", ...as, token]);
+    expect(restored.code).toBe(0);
+    expect(parseJson(restored.out)).toMatchObject({ ok: true, restored: ["task-alpha"], fromRoadmap: { "task-alpha": alphaItem } });
+  });
+
+  test("links to an existing --item rm-N and refuses lead/agent tokens", async () => {
+    const store = openStore(db);
+    const created = createRoadmapItem(store, { actor: { person: "alex", agent: null }, role: "approver", createdVia: "cli", provenance: "person", repos: null, includeUnscoped: true, now: NOW }, { title: "Q3 reliability", repo });
+    if (!created.ok) throw new Error(created.message);
+    const lead = store.mintLeadCredential("alex", "alex", NOW).token;
+    store.close();
+
+    // Lead token is refused by flag and by env
+    const byFlag = await run(["move-to-roadmap", "task-alpha", "--item", created.itemId, "--yes", "--json", "--token", lead]);
+    expect(byFlag.code).toBe(3);
+    expect(parseJson(byFlag.out)).toMatchObject({ ok: false, reason: "person-only" });
+    process.env["TOOLROLL_LEAD_TOKEN"] = lead;
+    const byEnv = await run(["move-to-roadmap", "task-alpha", "--item", created.itemId, "--yes", "--json", ...as, token]);
+    delete process.env["TOOLROLL_LEAD_TOKEN"];
+    expect(byEnv.code).toBe(3);
+    expect(parseJson(byEnv.out)).toMatchObject({ ok: false, reason: "person-only" });
+
+    // Person links both tasks to the existing Roadmap item
+    const preview = parseJson((await run(["move-to-roadmap", "task-alpha", "task-beta", "--item", created.itemId, "--json"])).out);
+    const applied = await run(["move-to-roadmap", "task-alpha", "task-beta", "--item", created.itemId, "--yes", "--digest", String(preview["digest"]), "--json", ...as, token]);
+    expect(applied.code).toBe(0);
+    const body = parseJson(applied.out) as { moved: { rootId: string; itemId: string; created: boolean }[] };
+    expect(body.moved).toEqual([
+      expect.objectContaining({ rootId: "task-alpha", itemId: created.itemId, created: false }),
+      expect.objectContaining({ rootId: "task-beta", itemId: created.itemId, created: false }),
+    ]);
+  });
+});
+
+describe("Console HTTP Archive third place & Move to Roadmap", () => {
+  let store: Store;
+  let server: Server | null = null;
+  let base: string;
+  let repo: string;
+  let evidenceRoot: string;
+  let alexToken: string;
+  let veraToken: string;
+
+  const url = (path: string) => `${base}${path}`;
+  const loginAs = async (name: string, password: string): Promise<string> => {
+    const res = await fetch(url("/login"), { method: "POST", body: new URLSearchParams({ name, token: password }), redirect: "manual" });
+    expect(res.status).toBe(303);
+    return (res.headers.get("set-cookie") ?? "").split(";")[0]!;
+  };
+  const csrfOf = (html: string): string => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] ?? "";
+  const get = (cookie: string, path: string, headers: Record<string, string> = {}) =>
+    fetch(url(path), { headers: { ...(cookie ? { cookie } : {}), ...headers }, redirect: "manual" });
+  const postJson = (cookie: string, path: string, csrf: string, payload: Record<string, unknown>, headers: Record<string, string> = {}) =>
+    fetch(url(path), {
+      method: "POST",
+      headers: { ...(cookie ? { cookie } : {}), "content-type": "application/json", "x-csrf-token": csrf, ...headers },
+      body: JSON.stringify(payload),
+      redirect: "manual",
+    });
+
+  beforeEach(async () => {
+    repo = realpathSync(mkdtempSync(join(tmpdir(), "toolroll-http-repo-")));
+    evidenceRoot = mkdtempSync(join(tmpdir(), "toolroll-http-ev-"));
+    store = openStore(":memory:");
+    const alex = addApprover(store, "alex", NOW);
+    if (!alex.ok) throw new Error("bootstrap failed");
+    alexToken = alex.token;
+    const vera = addApprover(store, "vera", NOW, { name: "alex", token: alexToken });
+    if (!vera.ok) throw new Error("viewer failed");
+    store.raw().prepare("UPDATE approver SET role = 'viewer' WHERE name = 'vera'").run();
+    veraToken = vera.token;
+    store.upsertProject(repo, "moveto", NOW);
+    for (const [id, title] of [
+      ["t-move-1", "Refactor auth tokens"],
+      ["t-move-2", "Audit rate limiter"],
+      ["t-arch-1", "Old migration script"],
+      ["t-arch-2", "Legacy telemetry cleanup"],
+    ] as const) {
+      store.createTask({ id, title }, NOW);
+      const ref = store.refFor("built-in", id, "ours").id;
+      store.placeTask(ref, repo);
+    }
+    archiveTaskFamily(store, "t-arch-1", { by: "alex", byKind: "person", rule: null, reason: "Replaced by new script" }, NOW);
+    archiveTaskFamily(store, "t-arch-2", { by: "alex", byKind: "person", rule: null, reason: "No longer needed" }, NOW);
+    server = createDecisionServer({ store, evidenceRoot, clock: () => NOW, repo });
+    await new Promise<void>(done => server!.listen(0, "127.0.0.1", done));
+    const addr = server!.address();
+    if (typeof addr !== "object" || addr === null) throw new Error("no addr");
+    base = `http://127.0.0.1:${addr.port}`;
+  });
+
+  afterEach(async () => {
+    if (server !== null) await new Promise<void>(done => server!.close(() => done()));
+    server = null;
+    store.close();
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(evidenceRoot, { recursive: true, force: true });
+  });
+
+  test("GET /archive lists archived tasks with search, reason, who/when, and Restore; excludes moved tasks", async () => {
+    const alex = await loginAs("alex", alexToken);
+    const homeHtml = await (await get(alex, "/")).text();
+    const csrf = csrfOf(homeHtml);
+
+    // Move t-move-1 to Roadmap first
+    const moveRes = await postJson(alex, "/t/t-move-1/move-to-roadmap", csrf, { reason: "Defer to Q3" });
+    expect(moveRes.status).toBe(200);
+    const movedBody = await moveRes.json() as { ok: true; itemId: string };
+    expect(movedBody.ok).toBe(true);
+
+    // GET /archive shows both archived tasks, never the moved task
+    const archRes = await get(alex, "/archive");
+    expect(archRes.status).toBe(200);
+    const archWs = workspaceOf(await archRes.text());
+    const archView = archWs.view as BrowserArchiveView;
+    expect(archView.kind).toBe("archive");
+    expect(archView.rows.map(r => r.id).sort()).toEqual(["t-arch-1", "t-arch-2"]);
+    expect(archView.rows.find(r => r.id === "t-arch-1")).toMatchObject({
+      by: "alex",
+      reason: "Replaced by new script",
+      restore: { action: "/t/t-arch-1/restore", returnTo: "/archive" },
+    });
+
+    // Search filters by title and reason
+    const searchWs = workspaceOf(await (await get(alex, "/archive?q=telemetry")).text());
+    const searchView = searchWs.view as BrowserArchiveView;
+    expect(searchView.rows.map(r => r.id)).toEqual(["t-arch-2"]);
+
+    // Restore from Archive brings it back to Work
+    const restoreRes = await fetch(url("/t/t-arch-1/restore"), {
+      method: "POST",
+      headers: { cookie: alex, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams([["csrf", csrf], ["return", "/archive"]]),
+      redirect: "manual",
+    });
+    expect(restoreRes.status).toBe(303);
+    expect(restoreRes.headers.get("location")).toBe("/archive");
+    expect(archiveOf(store, "t-arch-1")).toBeNull();
+  });
+
+  test("bulk preview/apply binds digest; viewer, bearer token, and bad CSRF are refused; steps & task page show moved state", async () => {
+    const alex = await loginAs("alex", alexToken);
+    const alexCsrf = csrfOf(await (await get(alex, "/")).text());
+    const vera = await loginAs("vera", veraToken);
+    const veraCsrf = csrfOf(await (await get(vera, "/")).text());
+
+    // Viewer & bearer refused
+    expect((await postJson(vera, "/work/move-to-roadmap/preview", veraCsrf, { taskIds: ["t-move-1"] })).status).toBe(403);
+    expect((await postJson(vera, "/work/move-to-roadmap", veraCsrf, { taskIds: ["t-move-1"], digest: "a".repeat(32) })).status).toBe(403);
+    expect((await postJson("", "/work/move-to-roadmap", alexCsrf, { taskIds: ["t-move-1"], digest: "a".repeat(32) }, { authorization: `Bearer alex:${alexToken}` })).status).toBe(403);
+    expect((await postJson(alex, "/work/move-to-roadmap", "0".repeat(64), { taskIds: ["t-move-1"], digest: "a".repeat(32) })).status).toBe(403);
+
+    // Preview returns digest
+    const prevRes = await postJson(alex, "/work/move-to-roadmap/preview", alexCsrf, { taskIds: ["t-move-1", "t-move-2"], reason: "Track together" });
+    expect(prevRes.status).toBe(200);
+    const prevJson = await prevRes.json() as { ok: true; preview: { digest: string; eligible: { rootId: string }[] } };
+    expect(prevJson.preview.eligible).toHaveLength(2);
+
+    // Stale digest refused
+    const staleRes = await postJson(alex, "/work/move-to-roadmap", alexCsrf, { taskIds: ["t-move-1", "t-move-2"], reason: "Track together", digest: "f".repeat(32) });
+    expect(staleRes.status).toBe(409);
+
+    // Valid digest succeeds
+    const applyRes = await postJson(alex, "/work/move-to-roadmap", alexCsrf, { taskIds: ["t-move-1", "t-move-2"], reason: "Track together", digest: prevJson.preview.digest });
+    expect(applyRes.status).toBe(200);
+    const applied = await applyRes.json() as { ok: true; moved: { rootId: string; itemId: string }[] };
+    expect(applied.moved).toHaveLength(2);
+    const itemId = applied.moved.find(m => m.rootId === "t-move-1")!.itemId;
+    expect(movedToRoadmapOf(store, "t-move-1")?.roadmapItemId).toBe(itemId);
+
+    // Task page view shows movedToRoadmap and suppresses moveToRoadmap
+    const taskWs = workspaceOf(await (await get(alex, "/t/t-move-1")).text());
+    const taskView = taskWs.view as BrowserTaskView;
+    expect(taskView.movedToRoadmap).toMatchObject({ itemId, label: `Moved to Roadmap → ${itemId}` });
+    expect(taskView.moveToRoadmap).toBeUndefined();
+
+    // Engine API GET /t/:id/steps shows headline and movedToRoadmap
+    const stepsRes = await get(alex, "/t/t-move-1/steps");
+    expect(stepsRes.status).toBe(200);
+    const stepsJson = await stepsRes.json() as { headline: string; movedToRoadmap: { itemId: string; by: string } };
+    expect(stepsJson.headline).toBe(`Moved to Roadmap → ${itemId}`);
+    expect(stepsJson.movedToRoadmap).toMatchObject({ itemId, by: "alex" });
+  });
+});

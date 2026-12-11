@@ -117,6 +117,8 @@ import { runKnowledgeApply, runKnowledgeCommand } from "./knowledge-cli.js";
 import { FLOWS_VALUE_FLAGS, runFlowsCommand } from "./flows-cli.js";
 import { ROADMAP_LABEL_VALUE_FLAGS, runRoadmapCommand } from "./roadmap-cli.js";
 import { pruneRoadmapTables } from "./roadmap.js";
+import { parseRoadmapItemId } from "./roadmap-types.js";
+import { movedToRoadmapLabel, movedToRoadmapWords, moveTasksToRoadmap, previewMoveToRoadmap } from "./move-to-roadmap.js";
 import { captureRoadmapFollowUps } from "./roadmap-ingest.js";
 import { reconcileRoadmapSync } from "./roadmap-sync.js";
 import { approvalSummaryFor, approvalSummaryOf, describeScope, summaryContextOf, summaryLines } from "./approval-summary.js";
@@ -634,6 +636,8 @@ export const OPERATE_HELP = `toolroll — operating the queue
   toolroll task restore <id...>      bring put-away tasks back exactly as they were
   toolroll task tidy --preview [--days N]   what Put away old tasks would put away, and why (read-only)
   toolroll task tidy --apply --digest <d> [--except <id,...>]   put away exactly that list
+  toolroll task move-to-roadmap <id...> [--item rm-N] [--reason <why>] [--yes --digest <d>]
+                                        move non-running tasks to the Roadmap (preview-first; a person's act)
   toolroll task show <id>
   toolroll task wait <id> [--timeout <seconds>]
                                         wait for this attempt to finish or need a person
@@ -1080,7 +1084,7 @@ export const TASK_ACTIONS = [
   "add", "new", "keep", "list", "show", "log", "send", "handoff", "attach", "wait", "state", "block", "unblock", "next", "steer", "pause", "continue", "assign",
   "reopen", "scope", "approve", "hold", "unhold", "require", "requeue", "regate", "plan",
   "review", "accept", "repair", "route", "stop", "resume", "complete", "revise", "merge", "ask",
-  "checks", "add-tests", "archive", "restore", "tidy", "ship", "ready", "handover", "before-after", "failing-first", "land",
+  "checks", "add-tests", "archive", "restore", "tidy", "move-to-roadmap", "ship", "ready", "handover", "before-after", "failing-first", "land",
 ] as const;
 export const PUBLISH_ACTIONS = ["setup", "grant", "revoke", "status", "unblock", "rearm", "merge", "refire"] as const;
 export const CONFIG_ACTIONS = ["show", "set", "clear"] as const;
@@ -1132,6 +1136,8 @@ export const OPERATE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "template", "steps", "about", "language", "timeout-minutes", "body", "description", "zone", "option",
   // task tidy --apply: the previewed tasks to leave out.
   "except",
+  // task move-to-roadmap --item rm-N: existing Roadmap item to link.
+  "item",
   "token-env", "after", "repair-max-attempts", "consumer", "batch", "feedback", "source", "view", "cursor", "why", "supersedes", "decision", "sessions", "timeout",
   // pings follow responsibility: replacements.
   "replaced-by", "replaces",
@@ -10951,6 +10957,8 @@ function taskAction(
       return restoreTasksCommand(rest, flags, context);
     case "tidy":
       return tidyTasksCommand(rest, flags, context);
+    case "move-to-roadmap":
+      return moveToRoadmapCommand(rest, flags, context);
     case "show":
       return showTask(rest, context);
     case "log":
@@ -11608,8 +11616,10 @@ function showTask(positional: readonly string[], context: Context): number {
   const base = taskBaseOf(store, id);
   // Its landing history (everyday-9 E1): the same words the task page leads with, when its work is on the branch.
   const landedNow = current === null ? null : landedNowOf(store, current)?.words ?? null;
+  const moved = listed?.movedToRoadmap ?? null;
   const detail = {
     task,
+    ...(moved === null ? {} : { movedToRoadmap: moved }),
     work: work === null || listed === null ? work : { ...work, status: { ...work.status, label: listed.status.label, detail: listed.status.detail, tone: listed.status.tone }, primaryAction },
     status: shared === null ? null : { headline: shared.headline, sentence: shared.sentence },
     assignment: assignmentBrief(current),
@@ -11681,8 +11691,9 @@ function showTask(positional: readonly string[], context: Context): number {
   const shownMatrix = checkedByPerson ? detail.proofMatrix.map(row => ({ ...row, detail: row.detail.filter(line => manualReviewCriterionOf(line) === null) })) : detail.proofMatrix;
   return succeed(write, json, "task show", detail, () => [
     // One status word, the one every surface says (the raw lifecycle state stays in --json as `state`).
-    `${task.id}  ${shared?.headline ?? detail.work?.status.label ?? task.state}${ref.deliverable === "report" ? "  (scout — delivers a report)" : ""}`,
+    `${task.id}  ${moved !== null ? movedToRoadmapLabel(moved.itemId) : shared?.headline ?? detail.work?.status.label ?? task.state}${ref.deliverable === "report" ? "  (scout — delivers a report)" : ""}`,
     `  ${task.title}`,
+    ...(moved === null ? [] : [`  roadmap: ${movedToRoadmapWords({ roadmapItemId: moved.itemId, by: moved.by, reason: moved.reason })}`]),
     // Where its work landed comes first, right under the title (the task page leads with it too).
     ...(landedNow === null ? [] : [`  landing: ${landedNow}`]),
     ...(ref.builderProvider != null && ref.builderModel != null ? [`  builder: ${ref.builderProvider} · ${ref.builderModel}`] : []),
@@ -16386,18 +16397,104 @@ async function restoreTasksCommand(positional: readonly string[], flags: Map<str
   if (acting === null || !verified?.ok) return refuseApprover(context, command, verified, "restoring takes `--as <you> --token <t>` — it is recorded against your name", ids[0]);
   const personal = refuseMachineTidy(context, command, verified.method);
   if (personal !== null) return personal;
-  const restored: string[] = [], refused: { id: string; reason: string; message: string }[] = [];
+  const restored: { id: string; fromRoadmapItemId: string | null }[] = [], refused: { id: string; reason: string; message: string }[] = [];
   for (const id of ids) {
     const ref = store.lookupRef(id);
     if (ref === null || store.getTask(id) === null || !store.accountCanAccess(acting.name, ref.repo)) { refused.push({ id, reason: "unknown-task", message: `No task ${id}.` }); continue; }
     const done = restoreTaskFamily(store, id, acting.name, clock(), refs => approverStandsNow(store, acting.name, familyRepoOf(store, refs)));
-    if (done.ok) restored.push(id); else refused.push({ id, reason: done.reason, message: done.message });
+    if (done.ok) restored.push({ id, fromRoadmapItemId: done.fromRoadmapItemId ?? null }); else refused.push({ id, reason: done.reason, message: done.message });
   }
-  const lines = () => [...restored.map(id => `Restored ${id}.`), ...refused.map(one => `Not restored: ${one.message}`)];
-  if (refused.length === 0) return succeed(write, json, command, { restored, refused }, lines);
-  if (json) return fail(write, json, command, refused[0]!.reason, refused[0]!.message, EXIT.refused, { restored, refused });
+  const lines = () => [
+    ...restored.map(one => one.fromRoadmapItemId === null ? `Restored ${one.id}.` : `Restored ${one.id} from Roadmap (${one.fromRoadmapItemId}).`),
+    ...refused.map(one => `Not restored: ${one.message}`),
+  ];
+  const restoredIds = restored.map(one => one.id);
+  const fromRoadmap = Object.fromEntries(restored.filter(one => one.fromRoadmapItemId !== null).map(one => [one.id, one.fromRoadmapItemId!]));
+  const payload = Object.keys(fromRoadmap).length === 0 ? { restored: restoredIds, refused } : { restored: restoredIds, fromRoadmap, refused };
+  if (refused.length === 0) return succeed(write, json, command, payload, lines);
+  if (json) return fail(write, json, command, refused[0]!.reason, refused[0]!.message, EXIT.refused, payload);
   write(lines().join("\n"));
   return EXIT.refused;
+}
+
+/** `toolroll task move-to-roadmap <id...> [--item rm-N] [--reason <why>]` (preview-first) and `--yes [--digest <d>]`
+ * (person's act; bulk requires --digest). Moves non-running tasks out of Work/Needs you onto the Roadmap. */
+async function moveToRoadmapCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
+  const { store, write, json, clock } = context;
+  const command = "task move-to-roadmap";
+  const ids = [...new Set(positional.map(id => resolveTaskId(store, id)))];
+  const itemRaw = text(flags, "item")?.trim();
+  const itemId = itemRaw === undefined || itemRaw === "" ? null : itemRaw;
+  const reason = text(flags, "reason") ?? null;
+  const yes = flag(flags, "yes");
+  const digest = text(flags, "digest") ?? null;
+  const usage = "`toolroll task move-to-roadmap <id...> [--item rm-N] [--reason <why>] [--yes --digest <d>]` — 1 to 100 tasks";
+  if (ids.length === 0 || ids.length > 100 || (!yes && digest !== null)) return fail(write, json, command, "usage", usage, EXIT.usage);
+  if (itemId !== null && parseRoadmapItemId(itemId) === null) return fail(write, json, command, "usage", `Invalid Roadmap item id ${JSON.stringify(itemId)}. Use rm-<n>.`, EXIT.usage);
+  const previewAs = text(flags, "as") ?? readLoginFile(savedLoginFile(dirname(context.databaseFile)))?.name;
+  const lens = context.principal?.lens ?? null;
+  const own = { principal: "operator" as const, repos: lens, includeUnplaced: lens === null };
+  const access = previewAs !== undefined ? withinLens(accessOf(store, previewAs), lens) : own;
+  const targetArg = itemId === null ? "" : ` --item ${itemId}`;
+  const reasonArg = reason === null || reason.trim() === "" ? "" : ` --reason ${JSON.stringify(reason.trim())}`;
+  const asArg = previewAs === undefined ? "" : ` --as ${previewAs}`;
+  if (!yes) {
+    const previewRes = previewMoveToRoadmap(store, clock(), { taskIds: ids, itemId, reason, access });
+    if (!previewRes.ok) {
+      return fail(write, json, command, previewRes.error, previewRes.message, previewRes.status === 400 ? EXIT.usage : EXIT.refused);
+    }
+    const preview = previewRes.preview;
+    const next = preview.eligible.length === 0 ? null : `toolroll task move-to-roadmap ${ids.join(" ")}${targetArg}${reasonArg} --yes --digest ${preview.digest}${asArg}`;
+    return succeed(write, json, command, { preview: true, digest: preview.digest, target: preview.target, eligible: preview.eligible, skipped: preview.skipped, next }, () => [
+      preview.eligible.length === 0
+        ? "Nothing eligible to move to the Roadmap."
+        : `Move to Roadmap preview: ${preview.eligible.length} task${preview.eligible.length === 1 ? "" : "s"} (${preview.target.kind === "existing" ? `link to ${preview.target.itemId}: ${preview.target.itemTitle}` : "create new Inbox item" + (preview.eligible.length === 1 ? "" : "s")}).`,
+      ...preview.eligible.map(one => `  ${one.rootId}  ${one.title}${one.members.length > 1 ? ` (${one.members.length} versions)` : ""}`),
+      ...preview.skipped.map(one => `  Skipped ${one.taskId}: ${one.message}`),
+      ...(next === null ? [] : ["", `To apply, run: ${next}`]),
+    ]);
+  }
+  const machine = refuseMachineTidy(context, command);
+  if (machine !== null) return machine;
+  const demo = refuseDemo(context, command);
+  if (demo !== null) return demo;
+  if (ids.length > 1 && digest === null) {
+    return fail(write, json, command, "usage", "Moving multiple tasks requires `--digest <d>` from the preview. Run without `--yes` first.", EXIT.usage);
+  }
+  const acting = await askCredentials(flags, context);
+  const verified = acting === null ? null : authenticateApprover(store, acting.name, acting.token, firstVisibleRepo(store, acting.name, ids));
+  if (acting === null || !verified?.ok) return refuseApprover(context, command, verified, "moving tasks to the Roadmap takes `--as <you> --token <t>` — it is recorded against your name", ids[0]);
+  const personal = refuseMachineTidy(context, command, verified.method);
+  if (personal !== null) return personal;
+  const mine = withinLens(accessOf(store, acting.name), lens);
+  const done = moveTasksToRoadmap(store, {
+    person: acting.name,
+    agent: null,
+    role: "approver",
+    createdVia: "cli",
+    repos: mine.repos,
+    includeUnscoped: mine.principal === "operator" && mine.includeUnplaced === true,
+    now: clock(),
+  }, {
+    taskIds: ids,
+    itemId,
+    reason,
+    digest,
+    requireDigest: ids.length > 1 || digest !== null,
+  });
+  if (!done.ok) {
+    const freshDigest = done.preview?.digest;
+    const next = freshDigest === undefined ? null : `toolroll task move-to-roadmap ${ids.join(" ")}${targetArg}${reasonArg} --yes --digest ${freshDigest}${asArg}`;
+    return fail(write, json, command, done.error, done.error === "changed" ? `${done.message} Preview again without --yes.` : done.message, EXIT.refused, {
+      ...(freshDigest === undefined ? {} : { digest: freshDigest, next }),
+      ...(done.preview === undefined ? {} : { skipped: done.preview.skipped }),
+    });
+  }
+  return succeed(write, json, command, { moved: done.moved, skipped: done.skipped, digest: done.digest }, () => [
+    ...done.moved.map(one => `${movedToRoadmapLabel(one.itemId)}: ${one.rootId} (${one.title})`),
+    ...done.skipped.map(one => `Not moved: ${one.message}`),
+    ...(done.moved.length === 0 ? [] : [`Restore with \`toolroll task restore ${done.moved.map(one => one.rootId).join(" ")}\`.`]),
+  ]);
 }
 
 /** `toolroll task tidy --preview [--days N]` (read-only, no credential) and `toolroll task tidy --apply --digest <d>

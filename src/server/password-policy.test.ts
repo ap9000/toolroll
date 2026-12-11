@@ -64,8 +64,8 @@ const COOKIE_ONLY_POSTS = [
   'lead.check', 'projects.github-list',
   // Reading a coding checkout (its changes, the shipping preview): the coding page's own POST.
   'code.changes-read', 'code.ship-preview',
-  // Putting tasks away and restoring them (task-tidy.md): a person's act, from a browser.
-  'work.put-away.apply', 'task.act.archive', 'task.act.restore',
+  // Putting tasks away, restoring them, and moving them to the Roadmap: a person's act, from a browser.
+  'work.put-away.apply', 'task.act.archive', 'task.act.restore', 'task.act.move-to-roadmap', 'work.move-to-roadmap.preview', 'work.move-to-roadmap',
   // The welcome's Try a sample project: makes and adds a project, from a browser.
   'welcome.sample',
   // Settings → Lead → Quick answers (responsive-chat.md §8): an operator's installation-wide switch for which model
