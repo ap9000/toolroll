@@ -12,7 +12,9 @@
 # and npm publication needs it. The package (with the terminal workbench's
 # binaries, one built per platform) is assembled and checked by jobs with no
 # publishing right (package-build.yml); the publish job only checks that
-# tarball's sha256 and publishes it. Post-publish npm CDN readiness and fresh
+# tarball's sha256 and publishes it, then attaches that exact byte-identical
+# tarball and a convenience manifest to the GitHub release so updates need not
+# wait on npm's CDN. Post-publish npm CDN readiness and fresh
 # install smoke run in the separate follow-on workflow (.github/workflows/verify-install.yml,
 # triggered automatically when Publish succeeds, retrying up to 30 min) so CDN
 # propagation never holds Publish's critical path. The coordinator waits for
@@ -162,6 +164,34 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           version="${GITHUB_REF_NAME#v}"
+          tarball_path="$RUNNER_TEMP/package/$TARBALL"
+          if [ "$TARBALL" != "toolroll-$version.tgz" ] || ! echo "$TARBALL_SHA256  $tarball_path" | sha256sum --strict -c -; then
+            echo "::error::$TARBALL changed after npm publish"; exit 1
+          fi
+          manifest_dir="$RUNNER_TEMP/release-manifest"
+          mkdir -p "$manifest_dir"
+          manifest_path="$manifest_dir/toolroll-$version.manifest.json"
+          node -e '
+            const fs = require("node:fs");
+            const crypto = require("node:crypto");
+            const [tarballPath, ver, expectedSha256, outPath] = process.argv.slice(1);
+            const bytes = fs.readFileSync(tarballPath);
+            const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+            if (sha256 !== expectedSha256) {
+              console.error("::error::tarball sha256 changed before GitHub release attach");
+              process.exit(1);
+            }
+            const integrity = "sha512-" + crypto.createHash("sha512").update(bytes).digest("base64");
+            const manifest = {
+              name: "toolroll",
+              version: ver,
+              tarball: "toolroll-" + ver + ".tgz",
+              size: bytes.length,
+              sha256,
+              integrity,
+            };
+            fs.writeFileSync(outPath, JSON.stringify(manifest, null, 2) + "\n");
+          ' "$tarball_path" "$version" "$TARBALL_SHA256" "$manifest_path"
           awk -v v="$version" '
             $0 ~ "^## " v "( |$)" { on = 1; next }
             on && /^## / { exit }
@@ -172,7 +202,7 @@ jobs:
             echo "Install: \`npx toolroll up\` · \`npm i -g toolroll\` · \`brew install ap9000/toolroll/toolroll\` — https://toolroll.dev/install"
           } >> release-notes.md
           node scripts/release-verify.mjs tag --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --tag "$GITHUB_REF_NAME"
-          gh release create "$GITHUB_REF_NAME" --title "Toolroll $version" --notes-file release-notes.md --verify-tag
+          gh release create "$GITHUB_REF_NAME" "$tarball_path" "$manifest_path" --title "Toolroll $version" --notes-file release-notes.md --verify-tag
 
       # GITHUB_TOKEN-created releases do not trigger release: published workflows.
       - name: Dispatch signed macOS release
