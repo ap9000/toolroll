@@ -165,12 +165,12 @@ describe("ACP and Antigravity model catalog options", () => {
       expect(entries).toHaveLength(1);
     } finally { s1.close(); }
 
-    // 2. With cached live price: claude-sonnet-5 $3/$15 -> cached live $2/$8 once.
+    // 2. With cached live price: claude-sonnet-5 $3/$15 -> cached live exact $1.5/$8 once.
     const s2 = openStore(":memory:");
     try {
       s2.setChatConfig({ provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 }, "alex", T0);
       recordCatalog(s2, [{ source: "claude", id: "claude-sonnet-5", name: "Claude Sonnet 5", inputUsd: 1.5, outputUsd: 8, context: 200_000, tools: true, releasedAt: T0.toISOString() }], T0);
-      expect(s2.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-sonnet-5", priceInMicrousd: 2, priceOutMicrousd: 8 });
+      expect(s2.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-sonnet-5", priceInMicrousd: 1.5, priceOutMicrousd: 8 });
       expect(reconcileStaleChatPricePin(s2, T0)).toBe(false);
       expect(s2.actionLedger({ repos: null, instance: true, source: "policy" }).filter(e => e.action === "lead price pin corrected")).toHaveLength(1);
     } finally { s2.close(); }
@@ -193,10 +193,11 @@ describe("ACP and Antigravity model catalog options", () => {
       expect(reconcileStaleChatPricePin(s4, T0)).toBe(true);
       expect(s4.getChatConfig()).toMatchObject({ provider: "openrouter-api", model: "openai/gpt-5.2", priceInMicrousd: null, priceOutMicrousd: null });
       expect(reconcileStaleChatPricePin(s4, T0)).toBe(false);
-      // With live OpenRouter price cached, stale $2/$8 updates to ceil($1.75)/$14 = $2/$14.
+      // With live OpenRouter price cached, stale $2/$8 updates to exact $1.75/$14 (no rounding of catalog prices).
       s4.setChatConfig({ provider: "openrouter-api", model: "openai/gpt-5.2", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 2, priceOutMicrousd: 8 }, "alex", T0);
       recordCatalog(s4, [{ source: "openrouter", id: "openai/gpt-5.2", name: "OpenAI: GPT-5.2", inputUsd: 1.75, outputUsd: 14, context: 400_000, tools: true, releasedAt: T0.toISOString() }], T0);
-      expect(s4.getChatConfig()).toMatchObject({ provider: "openrouter-api", model: "openai/gpt-5.2", priceInMicrousd: 2, priceOutMicrousd: 14 });
+      expect(livePin(s4, "openrouter-api", "openai/gpt-5.2")).toEqual({ inMicrousd: 1.75, outMicrousd: 14 });
+      expect(s4.getChatConfig()).toMatchObject({ provider: "openrouter-api", model: "openai/gpt-5.2", priceInMicrousd: 1.75, priceOutMicrousd: 14 });
     } finally { s4.close(); }
 
     // 5. A cached catalog entry that repeats a known-superseded price is treated as stale and must not defeat correction.

@@ -108,12 +108,34 @@ export const PRICED_MODELS: readonly string[] = Object.keys(PRICES);
 export type ModelPrice = { inMicrousd: number; outMicrousd: number };
 export type CatalogModel = { id: string; price: ModelPrice };
 
-/** Dollars-per-token (the catalog's unit) to integer micro-dollars,
- * rounded UP — a paid model never rounds to free. */
+/** Dollars-per-token (the catalog's unit) to exact micro-dollars per token
+ * (= USD per 1M tokens). No per-token rounding: reservation and settlement
+ * round up once at the end so fractional rates (e.g. $1.75/MTok) stay exact
+ * while paid models still never settle as free for non-zero tokens. */
 function toMicrousd(dollarsPerToken: number): number | null {
   if (!Number.isFinite(dollarsPerToken) || dollarsPerToken < 0) return null;
   if (dollarsPerToken === 0) return 0;
-  return Math.max(1, Math.ceil(dollarsPerToken * 1_000_000));
+  return Number((dollarsPerToken * 1_000_000).toPrecision(12));
+}
+
+/** 1 micro-dollar = 1_000_000 pico-dollars ($1e-12 per token) for exact integer settlement and reservation math. */
+const PRICE_SCALE = 1_000_000;
+const PRICE_SCALE_BIG = 1_000_000n;
+
+function priceToPicousd(microusdPerToken: number): bigint {
+  if (!Number.isFinite(microusdPerToken) || microusdPerToken <= 0) return 0n;
+  const ceiled = Math.ceil(microusdPerToken * PRICE_SCALE - 1e-6);
+  return BigInt(Math.max(1, ceiled));
+}
+
+function toTokenBigInt(tokens: number): bigint {
+  if (!Number.isFinite(tokens) || tokens <= 0) return 0n;
+  return BigInt(Math.ceil(tokens));
+}
+
+function ceilDivBigInt(numerator: bigint, denominator: bigint): number {
+  if (numerator <= 0n) return 0;
+  return Number((numerator + denominator - 1n) / denominator);
 }
 
 /**
@@ -196,11 +218,18 @@ export function priceForConfig(
 }
 
 export function worstCaseForPrice(price: ModelPrice, promptBytes: number, maxOutputTokens = MAX_OUTPUT_TOKENS): number {
-  return Math.ceil(promptBytes / 3) * price.inMicrousd + maxOutputTokens * price.outMicrousd;
+  const inputTokens = Math.ceil(promptBytes / 3);
+  const totalPico =
+    toTokenBigInt(inputTokens) * priceToPicousd(price.inMicrousd)
+    + toTokenBigInt(maxOutputTokens) * priceToPicousd(price.outMicrousd);
+  return ceilDivBigInt(totalPico, PRICE_SCALE_BIG);
 }
 
 export function settleForPrice(price: ModelPrice, tokensIn: number, tokensOut: number): number {
-  return tokensIn * price.inMicrousd + tokensOut * price.outMicrousd;
+  const totalPico =
+    toTokenBigInt(tokensIn) * priceToPicousd(price.inMicrousd)
+    + toTokenBigInt(tokensOut) * priceToPicousd(price.outMicrousd);
+  return ceilDivBigInt(totalPico, PRICE_SCALE_BIG);
 }
 
 // ---------------------------------------------------------------- keys
@@ -558,7 +587,10 @@ export function leadWorstCaseForPrice(
   for (let s = 1; s <= S; s++) {
     input += tokens(baseBytes + (s - 1) * (M * 2 * (R + C) + 2 * T + K));
   }
-  return input * price.inMicrousd + S * O * price.outMicrousd;
+  const totalPico =
+    toTokenBigInt(input) * priceToPicousd(price.inMicrousd)
+    + toTokenBigInt(S * O) * priceToPicousd(price.outMicrousd);
+  return ceilDivBigInt(totalPico, PRICE_SCALE_BIG);
 }
 
 export type LeadToolSchema = { name: string; description: string; inputSchema: Record<string, unknown> };
@@ -596,8 +628,9 @@ export type LeadProviderAnswer = { text: string; calls: LeadToolCall[]; tokensIn
   stopReason?: ProviderStopReason };
 
 /** Anthropic prompt-cache multipliers in thousandths of base input rate (1_000 = 1.0x),
- * computed in integer nano-dollars and rounded up ONCE at the end of the step. */
+ * computed in exact integer pico-dollar × milli-rate units and rounded up ONCE at the end of the step. */
 const CACHE_RATE_SCALE = 1_000;
+const CACHE_RATE_SCALE_BIG = 1_000n;
 const CACHE_WRITE_5M_MILLI = 1_250; // 1.25x (5-minute cache write)
 const CACHE_WRITE_1H_MILLI = 2_000; // 2.0x (1-hour cache write)
 const CACHE_READ_DEFAULT_MILLI = 100; // 0.1x (standard cache read)
@@ -612,21 +645,13 @@ function cacheReadMilliForModel(model?: string): number {
   return CACHE_READ_DEFAULT_MILLI;
 }
 
-function ceilNanoToMicro(nano: number): number {
-  if (nano <= 0) return 0;
-  if (Number.isSafeInteger(nano)) {
-    const rem = nano % CACHE_RATE_SCALE;
-    return (nano - rem) / CACHE_RATE_SCALE + (rem > 0 ? 1 : 0);
-  }
-  return Math.ceil(nano / CACHE_RATE_SCALE);
-}
-
-/** The price a worst case reserves at while prompt caching is on: every input token as a cache write (the dearest). */
+/** The price a worst case reserves at while prompt caching is on: every input token as a cache write (exact 1.25x rate;
+ * total reservation rounds up once at the end in leadWorstCaseForPrice). */
 export function cacheWorstPrice(price: ModelPrice): ModelPrice {
-  return { inMicrousd: ceilNanoToMicro(price.inMicrousd * CACHE_WRITE_5M_MILLI), outMicrousd: price.outMicrousd };
+  return { inMicrousd: (price.inMicrousd * CACHE_WRITE_5M_MILLI) / CACHE_RATE_SCALE, outMicrousd: price.outMicrousd };
 }
-/** A step's settlement with its cache categories: plain input, cache writes and cache reads each at their exact
- * published multiplier (computed in integer nano-dollars and rounded up once at the end, never per token). */
+/** A step's settlement with its cache categories: plain input, cache writes, cache reads, and output each at their exact
+ * rates and published multipliers, rounded up once at the end to integer micro-dollars. */
 export function settleWithCache(
   price: ModelPrice,
   answer: Pick<LeadProviderAnswer, "tokensIn" | "tokensOut" | "cacheWriteTokens" | "cacheReadTokens" | "cacheTtl">,
@@ -637,8 +662,14 @@ export function settleWithCache(
   const plain = Math.max(0, answer.tokensIn - write - read);
   const writeMilli = answer.cacheTtl === "1h" ? CACHE_WRITE_1H_MILLI : CACHE_WRITE_5M_MILLI;
   const readMilli = cacheReadMilliForModel(model);
-  const cacheNano = write * price.inMicrousd * writeMilli + read * price.inMicrousd * readMilli;
-  return plain * price.inMicrousd + ceilNanoToMicro(cacheNano) + answer.tokensOut * price.outMicrousd;
+  const inPico = priceToPicousd(price.inMicrousd);
+  const outPico = priceToPicousd(price.outMicrousd);
+  const totalScaled =
+    toTokenBigInt(plain) * inPico * CACHE_RATE_SCALE_BIG
+    + toTokenBigInt(write) * inPico * BigInt(writeMilli)
+    + toTokenBigInt(read) * inPico * BigInt(readMilli)
+    + toTokenBigInt(answer.tokensOut) * outPico * CACHE_RATE_SCALE_BIG;
+  return ceilDivBigInt(totalScaled, PRICE_SCALE_BIG * CACHE_RATE_SCALE_BIG);
 }
 /** One message of the lead's own history, provider-neutral. */
 export type LeadImageMediaType = "image/png" | "image/jpeg" | "image/webp" | "image/gif";

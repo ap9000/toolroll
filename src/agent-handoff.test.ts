@@ -568,28 +568,28 @@ describe("HTTP/Engine handoff & universal coordinator endpoints", () => {
     insert.run("openrouter", "anthropic/claude-sonnet-5", "Anthropic: Claude Sonnet 5", 1.8, 9, now, now, now);
     insert.run("claude", "claude-opus-5-5", "Claude Opus 5.5", 4, 20, now, now, now);
 
-    // 1. /settings/lead/on to Anthropic API must pin live price (ceil(1.5)=2 in / 8 out), NOT fallback (2/10).
+    // 1. /settings/lead/on to Anthropic API must pin exact live price (1.5 in / 8 out), NOT rounded (2/8) or fallback (2/10).
     const toAnthropic = await sendHttp(port, "/settings/lead/on", "POST", { cookie, form: new URLSearchParams({ csrf, agent: "anthropic", return: "/chat" }) });
     expect(toAnthropic.status).toBe(303);
-    expect(store.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-sonnet-5", priceInMicrousd: 2, priceOutMicrousd: 8 });
-    expect(decodeURIComponent(String(toAnthropic.headers.location))).toContain("$2 in / $8 out");
+    expect(store.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-sonnet-5", priceInMicrousd: 1.5, priceOutMicrousd: 8 });
+    expect(decodeURIComponent(String(toAnthropic.headers.location))).toContain("$1.5 in / $8 out");
 
-    // 2. /settings/lead/on to OpenRouter must pin live price (ceil(1.8)=2 in / 9 out), NOT fallback (2/10).
+    // 2. /settings/lead/on to OpenRouter must pin exact live price (1.8 in / 9 out), NOT rounded (2/9) or fallback (2/10).
     const toOpenRouter = await sendHttp(port, "/settings/lead/on", "POST", { cookie, form: new URLSearchParams({ csrf, agent: "openrouter", return: "/chat" }) });
     expect(toOpenRouter.status).toBe(303);
-    expect(store.getChatConfig()).toMatchObject({ provider: "openrouter-api", model: "anthropic/claude-sonnet-5", priceInMicrousd: 2, priceOutMicrousd: 9 });
-    expect(decodeURIComponent(String(toOpenRouter.headers.location))).toContain("$2 in / $9 out");
+    expect(store.getChatConfig()).toMatchObject({ provider: "openrouter-api", model: "anthropic/claude-sonnet-5", priceInMicrousd: 1.8, priceOutMicrousd: 9 });
+    expect(decodeURIComponent(String(toOpenRouter.headers.location))).toContain("$1.8 in / $9 out");
 
     // 3. /engine/lead/provider accepts a live-priced model with no compiled fallback row (claude-opus-5-5).
     const viaEngine = await sendHttp(port, "/engine/lead/provider", "POST", { token: actToken, body: { provider: "anthropic", model: "claude-opus-5-5" } });
     expect(viaEngine.status).toBe(200);
     expect(store.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-opus-5-5", priceInMicrousd: 4, priceOutMicrousd: 20 });
 
-    // 4. Same-provider /settings/lead/on still reconciles a stale superseded pin to the cached live price.
+    // 4. Same-provider /settings/lead/on still reconciles a stale superseded pin to the exact cached live price.
     store.setChatConfig({ provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 }, "operator", new Date(now));
     const sameProvider = await sendHttp(port, "/settings/lead/on", "POST", { cookie, form: new URLSearchParams({ csrf, agent: "anthropic", return: "/chat" }) });
     expect(sameProvider.status).toBe(303);
-    expect(store.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-sonnet-5", priceInMicrousd: 2, priceOutMicrousd: 8 });
+    expect(store.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-sonnet-5", priceInMicrousd: 1.5, priceOutMicrousd: 8 });
   });
 
   test("hands off a Direct Chat thread in-place on the exact same clone/branch and injects Handoff Packet on next turn", async () => {

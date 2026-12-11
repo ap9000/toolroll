@@ -353,14 +353,24 @@ describe("money — pinned prices, integer micro-dollars, fail closed", () => {
     }
     expect(settleForPrice(price, 100, 10)).toBe(200 + 100);
     expect(settleForPrice(priceOf("claude-opus-5")!, 100, 10)).toBe(500 + 250);
+    // Exact fractional per-million prices (e.g. GPT-5.2 $1.75/$14): settlement and reservation use exact rates, rounded up once at the end.
+    const gpt52 = { inMicrousd: 1.75, outMicrousd: 14 };
+    expect(settleForPrice(gpt52, 1_000_000, 0)).toBe(1_750_000);
+    expect(settleForPrice(gpt52, 1, 0)).toBe(2);
+    expect(settleWithCache(gpt52, { tokensIn: 1_000_000, tokensOut: 0 }, "openai/gpt-5.2")).toBe(1_750_000);
+    expect(settleWithCache(gpt52, { tokensIn: 1, tokensOut: 0 }, "openai/gpt-5.2")).toBe(2);
+    expect(worstCaseForPrice(gpt52, 3_000, 16_384)).toBe(1_000 * 1.75 + 16_384 * 14);
+    expect(worstCaseForPrice(gpt52, 3, 0)).toBe(2);
+    expect(leadWorstCaseForPrice(gpt52, 3_000_000, { steps: 1, maxOutputTokens: 0, thinkingCap: 0 })).toBe(1_750_000);
+    expect(leadWorstCaseForPrice(gpt52, 3, { steps: 1, maxOutputTokens: 0, thinkingCap: 0 })).toBe(2);
   });
 
   test("priceForConfig replaces known-superseded fallback pins with cached live price or corrected fallback and keeps non-stale pins", () => {
     expect(priceForConfig({ model: "claude-opus-5", priceInMicrousd: 15, priceOutMicrousd: 75 })).toEqual({ inMicrousd: 5, outMicrousd: 25 });
     expect(priceForConfig({ model: "claude-sonnet-5", priceInMicrousd: 3, priceOutMicrousd: 15 })).toEqual({ inMicrousd: 2, outMicrousd: 10 });
     expect(priceForConfig({ model: "anthropic/claude-sonnet-5", priceInMicrousd: 3, priceOutMicrousd: 15 })).toEqual({ inMicrousd: 2, outMicrousd: 10 });
-    // Removed unverified GPT-5.2 fallback ($2/$8): replaced by cached live price when present, else null (fail closed).
-    expect(priceForConfig({ model: "openai/gpt-5.2", priceInMicrousd: 2, priceOutMicrousd: 8 }, { inMicrousd: 2, outMicrousd: 14 })).toEqual({ inMicrousd: 2, outMicrousd: 14 });
+    // Removed unverified GPT-5.2 fallback ($2/$8): replaced by exact cached live price when present, else null (fail closed).
+    expect(priceForConfig({ model: "openai/gpt-5.2", priceInMicrousd: 2, priceOutMicrousd: 8 }, { inMicrousd: 1.75, outMicrousd: 14 })).toEqual({ inMicrousd: 1.75, outMicrousd: 14 });
     expect(priceForConfig({ model: "openai/gpt-5.2", priceInMicrousd: 2, priceOutMicrousd: 8 })).toBeNull();
     // A cached catalog entry repeating a known-superseded price is treated as stale too and never defeats correction.
     expect(priceForConfig({ model: "claude-opus-5", priceInMicrousd: 15, priceOutMicrousd: 75 }, { inMicrousd: 15, outMicrousd: 75 })).toEqual({ inMicrousd: 5, outMicrousd: 25 });
@@ -460,10 +470,11 @@ describe("the OpenRouter catalog — every model arrives with the price that wil
   const catalog = (data: unknown) =>
     new Response(JSON.stringify({ data }), { status: 200, headers: { "content-type": "application/json" } });
 
-  test("models parse with ceil'd micro-dollar prices; dynamic pricing is excluded, not guessed", async () => {
+  test("models parse with exact per-million prices; dynamic pricing is excluded, not guessed", async () => {
     const got = await fetchOpenRouterCatalog("sk-or-test", async () =>
       catalog([
         { id: "anthropic/claude-sonnet-5", pricing: { prompt: "0.000003", completion: "0.000015" } },
+        { id: "openai/gpt-5.2", pricing: { prompt: "0.00000175", completion: "0.000014" } },
         { id: "cheap/model", pricing: { prompt: "0.0000001", completion: "0.0000002" } },
         { id: "free/model", pricing: { prompt: "0", completion: "0" } },
         { id: "openrouter/auto", pricing: { prompt: "-1", completion: "-1" } },
@@ -473,14 +484,19 @@ describe("the OpenRouter catalog — every model arrives with the price that wil
     if (!got.ok) throw new Error(got.problem);
     const ids = got.models.map(one => one.id);
     expect(ids).toContain("anthropic/claude-sonnet-5");
+    expect(ids).toContain("openai/gpt-5.2");
     expect(ids).toContain("free/model");
     expect(ids).not.toContain("openrouter/auto");
     expect(ids).not.toContain("broken/model");
     const sonnet = got.models.find(one => one.id === "anthropic/claude-sonnet-5");
     expect(sonnet?.price).toEqual({ inMicrousd: 3, outMicrousd: 15 });
-    // Sub-micro-dollar prices round UP to 1 — a paid model never reads free.
+    const gpt52 = got.models.find(one => one.id === "openai/gpt-5.2");
+    expect(gpt52?.price).toEqual({ inMicrousd: 1.75, outMicrousd: 14 });
+    // Sub-micro-dollar prices stay exact per million tokens, and settlement rounds up once so a paid model never reads free.
     const cheap = got.models.find(one => one.id === "cheap/model");
-    expect(cheap?.price).toEqual({ inMicrousd: 1, outMicrousd: 1 });
+    expect(cheap?.price).toEqual({ inMicrousd: 0.1, outMicrousd: 0.2 });
+    expect(settleForPrice(cheap!.price, 1, 0)).toBe(1);
+    expect(settleForPrice(cheap!.price, 1_000_000, 0)).toBe(100_000);
     const free = got.models.find(one => one.id === "free/model");
     expect(free?.price).toEqual({ inMicrousd: 0, outMicrousd: 0 });
   });

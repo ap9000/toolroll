@@ -224,15 +224,17 @@ export function modelOptions(store: Store, provider: ProviderId, now: Date, home
   return seenModels(store, "openrouter").filter(model => model.tools).sort((a, b) => a.name.localeCompare(b.name)).map(option);
 }
 
-/** Chat reserves worst-case spend: price per token in whole micro-dollars,
- * rounded UP from the live list price. null = no live price or stale superseded rate. */
+/** Exact live list price per token in micro-dollars (= USD per 1M tokens, no per-token rounding).
+ * Reservation and settlement round up once at the end of the calculation.
+ * Returns null when uncached, invalid, or matching a known-superseded stale rate. */
 export function livePin(store: Store, chatProvider: string, model: string): { inMicrousd: number; outMicrousd: number } | null {
   const seen = chatProvider === "anthropic-api" ? seenModel(store, "claude", model) : chatProvider === "openrouter-api" ? seenModel(store, "openrouter", model) : null;
   if (seen === null || seen.inputUsd === null || seen.outputUsd === null) return null;
-  // USD per million tokens is micro-dollars per token.
-  const pin = (usd: number) => usd === 0 ? 0 : Math.ceil(usd - 1e-9);
-  const inMicrousd = pin(seen.inputUsd);
-  const outMicrousd = pin(seen.outputUsd);
+  if (!Number.isFinite(seen.inputUsd) || seen.inputUsd < 0 || !Number.isFinite(seen.outputUsd) || seen.outputUsd < 0) return null;
+  // USD per million tokens is micro-dollars per token. Keep exact catalog prices ($1.75 stays 1.75).
+  const exact = (usd: number) => (usd === 0 ? 0 : Number(usd.toPrecision(12)));
+  const inMicrousd = exact(seen.inputUsd);
+  const outMicrousd = exact(seen.outputUsd);
   // A cached catalog entry repeating a known-superseded price is treated as stale so it cannot defeat correction.
   if (isSupersededFallbackPrice(model, inMicrousd, outMicrousd)) return null;
   return { inMicrousd, outMicrousd };

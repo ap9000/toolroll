@@ -673,9 +673,11 @@ describe("the lead's turn", () => {
     expect(sonnetOut).toMatchObject({ ok: true, settledMicrousd: 1_000 * 2 + 200 * 8 });
     expect(store.getChatConfig()).toMatchObject({ model: "claude-sonnet-5", priceInMicrousd: 2, priceOutMicrousd: 8 });
 
-    // 3. Removed unverified GPT-5.2 fallback ($2/$8): refuses unpriced without live cache; settles at live $2/$14 when cached.
+    // 3. Removed unverified GPT-5.2 fallback ($2/$8): refuses unpriced without live cache;
+    // settles and reserves at exact live $1.75/$14 when cached (never rounded up to $2/$14).
     const orCred = credentialKeyOf("openrouter-api", "sk-or-gpt52");
-    const staleGpt: ChatConfig = { ...CONFIG, provider: "openrouter-api", model: "openai/gpt-5.2", priceInMicrousd: 2, priceOutMicrousd: 8 };
+    store.setChatConfig({ provider: "openrouter-api", model: "openai/gpt-5.2", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 2, priceOutMicrousd: 8 }, "alex", T0);
+    const staleGpt = store.getChatConfig()!;
     const uncachedGpt = await turn("summarize", scripted([]).fetcher, { config: staleGpt, key: "sk-or-gpt52", session: session(25_000_000, "alex", orCred) });
     expect(uncachedGpt).toMatchObject({ ok: false, refused: "unpriced" });
     store.handle.prepare(
@@ -683,9 +685,26 @@ describe("the lead's turn", () => {
        VALUES ('openrouter', 'openai/gpt-5.2', 'OpenAI: GPT-5.2', 1.75, 14, 400000, 1, ?, ?, ?)`,
     ).run(stamp, stamp, stamp);
     const liveGpt = await turn("summarize", scripted([
-      json({ choices: [{ finish_reason: "stop", message: { content: "Done." } }], usage: { prompt_tokens: 1_000, completion_tokens: 200 } }),
+      json({ choices: [{ finish_reason: "stop", message: { content: "Done." } }], usage: { prompt_tokens: 1_000, completion_tokens: 200, cost: 0.00455 } }),
     ]).fetcher, { config: staleGpt, key: "sk-or-gpt52", session: session(25_000_000, "alex", orCred) });
-    expect(liveGpt).toMatchObject({ ok: true, settledMicrousd: 1_000 * 2 + 200 * 14 });
+    expect(liveGpt).toMatchObject({ ok: true, settledMicrousd: 1_000 * 1.75 + 200 * 14 });
+    expect(store.getChatConfig()).toMatchObject({ model: "openai/gpt-5.2", priceInMicrousd: 1.75, priceOutMicrousd: 14 });
+
+    // Input-only GPT-5.2 turn settles at exact $1.75/MTok (1_750 µ$ for 1_000 tokens, not 2_000 µ$)
+    // and reserves using exact $1.75 (strictly less than rounded $2 reservation).
+    const exactGptConfig = store.getChatConfig()!;
+    const exactGpt = await turn("summarize", scripted([
+      json({ choices: [{ finish_reason: "stop", message: { content: "Done." } }], usage: { prompt_tokens: 1_000, completion_tokens: 0, cost: 0.00175 } }),
+    ]).fetcher, { config: exactGptConfig, key: "sk-or-gpt52", session: session(25_000_000, "alex", orCred) });
+    expect(exactGpt).toMatchObject({ ok: true, settledMicrousd: 1_750 });
+    if (!exactGpt.ok || exactGpt.replayed) throw new Error("expected exact GPT-5.2 turn");
+    const exactReserved = store.getLeadTurn(exactGpt.turn)!.reservedMicrousd;
+    expect(Number.isInteger(exactReserved)).toBe(true);
+    const roundedGpt = await turn("summarize", scripted([
+      json({ choices: [{ finish_reason: "stop", message: { content: "Done." } }], usage: { prompt_tokens: 1_000, completion_tokens: 0, cost: 0.00175 } }),
+    ]).fetcher, { config: { ...exactGptConfig, priceInMicrousd: 2, priceOutMicrousd: 14 }, key: "sk-or-gpt52", session: session(25_000_000, "alex", orCred) });
+    if (!roundedGpt.ok || roundedGpt.replayed) throw new Error("expected rounded comparison turn");
+    expect(exactReserved).toBeLessThan(store.getLeadTurn(roundedGpt.turn)!.reservedMicrousd);
   });
 
   test("secret scan inspects decoded multiline thinking text before JSON escaping and refuses dispatch without mutating signed blocks", async () => {
