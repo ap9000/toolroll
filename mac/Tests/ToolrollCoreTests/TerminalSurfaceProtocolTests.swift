@@ -98,6 +98,17 @@ private final class SurfaceTestSocket: TerminalSocketConnection, @unchecked Send
         }
         cont?.resume(throwing: CancellationError())
     }
+
+    func waitForSentCount(_ expected: Int) async -> [String] {
+        for _ in 0..<200 {
+            let current = sent
+            if current.count >= expected {
+                return current
+            }
+            await Task.yield()
+        }
+        return sent
+    }
 }
 
 private func makeKeyEvent(
@@ -301,5 +312,88 @@ struct TerminalSurfaceProtocolTests {
         surface.feed(Data("after-reattach\r\n".utf8))
         #expect(surface.plainText().contains("after-reattach"))
         #expect(!surface.plainText().contains("ignored-while-detached"))
+    }
+
+    @Test("SwiftTerm output-generated query replies are never treated as user input and never take control")
+    func outputGeneratedQueriesNeverBecomeUserInputOrTakeControl() async {
+        let surface = SwiftTermSurface(cols: 80, rows: 24)
+        var userInputs: [String] = []
+        var protocolReplies: [String] = []
+        surface.onUserInput = { userInputs.append($0) }
+        surface.onProtocolResponse = { protocolReplies.append($0) }
+
+        surface.feed(Data("\u{1B}[6n\u{1B}[c".utf8))
+        #expect(userInputs.isEmpty)
+        #expect(protocolReplies.contains(where: { $0.hasPrefix("\u{1B}[") && $0.hasSuffix("R") }))
+        #expect(protocolReplies.contains(where: { $0.hasPrefix("\u{1B}[?") && $0.hasSuffix("c") }))
+
+        protocolReplies.removeAll()
+        if let tv = surface.swiftTermView {
+            surface.feed(Data("\u{1B}[?1004h".utf8))
+            protocolReplies.removeAll()
+            tv.getTerminal().setTerminalFocus(true)
+            tv.getTerminal().setTerminalFocus(false)
+            #expect(userInputs.isEmpty)
+            #expect(protocolReplies.isEmpty)
+
+            let optB = makeKeyEvent(characters: "∫", charactersIgnoringModifiers: "b", modifiers: [.option], keyCode: 11)
+            tv.keyDown(with: optB)
+            #expect(userInputs.joined() == "\u{1B}b")
+        } else {
+            Issue.record("Expected ToolrollTerminalNSView")
+        }
+
+        let socket = SurfaceTestSocket()
+        let req = URLRequest(url: URL(string: "ws://127.0.0.1:4180/term/query-iso/socket")!)
+        let session = LiveTerminalSession(
+            surface: SwiftTermSurface(cols: 80, rows: 24),
+            socketFactory: { _ in socket }
+        )
+        session.attach(request: req, terminalId: "query-iso", taskId: nil, program: "claude", branch: "main")
+        session.feedBytes(Data("prompt".utf8))
+        session.feedBytes(Data("\u{1B}[6n\u{1B}[c".utf8))
+        for _ in 0..<20 { await Task.yield() }
+
+        #expect(session.role == .observer)
+        #expect(session.takeoverArmed == false)
+        #expect(session.statusNote == nil)
+        #expect(socket.sent.isEmpty)
+
+        session.applyControlFrame(text: #"{"t":"control","role":"observer","controller":"sam","viewers":["alex","sam"],"epoch":1}"#)
+        session.feedBytes(Data("\u{1B}[6n\u{1B}[c".utf8))
+        for _ in 0..<20 { await Task.yield() }
+
+        #expect(session.role == .observer)
+        #expect(session.takeoverArmed == false)
+        #expect(session.statusNote == nil)
+        #expect(socket.sent.isEmpty)
+
+        session.applyControlFrame(text: #"{"t":"control","role":"controller","controller":"alex","viewers":["alex"],"epoch":2}"#)
+        _ = await socket.waitForSentCount(1)
+        let beforeCount = socket.sent.count
+
+        session.sendProtocolResponse("y\r")
+        session.sendProtocolResponse("approve\n")
+        for _ in 0..<10 { await Task.yield() }
+        #expect(socket.sent.count == beforeCount)
+
+        session.feedBytes(Data("\u{1B}[6n".utf8))
+        let afterReply = await socket.waitForSentCount(beforeCount + 1)
+        let added = Array(afterReply.dropFirst(beforeCount))
+        #expect(added.contains(where: { $0.contains(#""t":"in""#) && $0.contains("R") }))
+        #expect(!added.contains(where: { $0.contains("take-control") }))
+
+        let replaySocket = SurfaceTestSocket()
+        let replaySession = LiveTerminalSession(
+            surface: SwiftTermSurface(cols: 80, rows: 24),
+            socketFactory: { _ in replaySocket }
+        )
+        replaySession.attach(request: req, terminalId: "replay-iso", taskId: nil, program: "claude", branch: "main")
+        replaySession.applyControlFrame(text: #"{"t":"control","role":"controller","controller":"alex","viewers":["alex"],"epoch":1}"#)
+        _ = await replaySocket.waitForSentCount(1)
+        let beforeReplayCount = replaySocket.sent.count
+        replaySession.feedBytes(Data("\u{1B}[6n".utf8))
+        for _ in 0..<10 { await Task.yield() }
+        #expect(replaySocket.sent.count == beforeReplayCount)
     }
 }

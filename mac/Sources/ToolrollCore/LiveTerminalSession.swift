@@ -90,6 +90,7 @@ public final class LiveTerminalSession {
     private var demoSelfAccount: String = "alex"
     private var demoController: String? = "sam"
     private var awaitingFirstFrame: Bool = false
+    private var isReplayingInitialSnapshot: Bool = false
     private let socketFactory: TerminalSocketFactory
 
     public init(
@@ -172,6 +173,7 @@ public final class LiveTerminalSession {
 
     public func replaceSurface(_ nextSurface: any TerminalSurfaceProtocol) {
         surface.onUserInput = nil
+        surface.onProtocolResponse = nil
         surface.onResizeRequest = nil
         surface.suspendRendering()
         surface = nextSurface
@@ -447,6 +449,19 @@ public final class LiveTerminalSession {
         sendJSON(["t": "in", "d": text])
     }
 
+    public func sendProtocolResponse(_ text: String) {
+        guard isAttached,
+              isRendering,
+              connectionState == .connected,
+              role == .controller,
+              !isDemoMode,
+              !isReplayingInitialSnapshot,
+              !text.isEmpty,
+              SwiftTermSurface.isValidProtocolReply(Array(text.utf8)[...])
+        else { return }
+        sendJSON(["t": "in", "d": text])
+    }
+
     public func resize(cols newCols: Int, rows newRows: Int) {
         let clampedCols = max(20, newCols)
         let clampedRows = max(6, newRows)
@@ -536,17 +551,27 @@ public final class LiveTerminalSession {
     public func feedBytes(_ data: Data) {
         guard isAttached && isRendering else { return }
         guard !data.isEmpty else { return }
+        let isInitialSnapshot = awaitingFirstFrame
         if awaitingFirstFrame {
             surface.clear()
             awaitingFirstFrame = false
         }
-        surface.feed(data)
+        if isInitialSnapshot {
+            isReplayingInitialSnapshot = true
+            defer { isReplayingInitialSnapshot = false }
+            surface.feed(data)
+        } else {
+            surface.feed(data)
+        }
         syncSurface()
     }
 
     private func bindSurfaceCallbacks() {
         surface.onUserInput = { [weak self] text in
             self?.sendInput(text)
+        }
+        surface.onProtocolResponse = { [weak self] text in
+            self?.sendProtocolResponse(text)
         }
         surface.onResizeRequest = { [weak self] newCols, newRows in
             self?.resizeFromSurface(cols: newCols, rows: newRows)

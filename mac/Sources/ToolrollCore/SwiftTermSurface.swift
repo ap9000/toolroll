@@ -10,6 +10,13 @@ public final class ToolrollTerminalNSView: TerminalView {
     public private(set) var currentFontSize: CGFloat
     public var copyHandler: ((String) -> Void)?
     public var pasteHandler: (() -> String?)?
+    public var onTerminalProtocolResponse: ((ArraySlice<UInt8>) -> Void)?
+    private var isFeedingOutput: Bool = false
+    private var isHandlingUserPointerEvent: Bool = false
+
+    public var isCurrentlyFeedingOutput: Bool {
+        isFeedingOutput
+    }
 
     public init(frame: CGRect, fontSize: CGFloat = 12.5, options: TerminalOptions) {
         let clamped = min(max(fontSize, Self.minFontSize), Self.maxFontSize)
@@ -143,6 +150,38 @@ public final class ToolrollTerminalNSView: TerminalView {
         return false
     }
 
+    public func feedOutputBytes(_ bytes: ArraySlice<UInt8>) {
+        isFeedingOutput = true
+        defer { isFeedingOutput = false }
+        feed(byteArray: bytes)
+    }
+
+    public override func send(source: Terminal, data: ArraySlice<UInt8>) {
+        guard !data.isEmpty else { return }
+        let isScrollWheelEvent = NSApp?.currentEvent?.type == .scrollWheel
+        guard isFeedingOutput || isHandlingUserPointerEvent || isScrollWheelEvent else { return }
+        guard SwiftTermSurface.isValidProtocolReply(data) else { return }
+        onTerminalProtocolResponse?(data)
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        isHandlingUserPointerEvent = true
+        defer { isHandlingUserPointerEvent = false }
+        super.mouseDown(with: event)
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        isHandlingUserPointerEvent = true
+        defer { isHandlingUserPointerEvent = false }
+        super.mouseUp(with: event)
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        isHandlingUserPointerEvent = true
+        defer { isHandlingUserPointerEvent = false }
+        super.mouseDragged(with: event)
+    }
+
     private static func nsColor(_ rgb: TerminalSurfaceRGB) -> NSColor {
         NSColor(srgbRed: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1.0)
     }
@@ -162,7 +201,24 @@ public final class SwiftTermSurface: NSObject, TerminalSurfaceProtocol {
     private var isApplyingProgrammaticResize: Bool = false
 
     public var onUserInput: ((String) -> Void)?
+    public var onProtocolResponse: ((String) -> Void)?
     public var onResizeRequest: ((Int, Int) -> Void)?
+
+    public static func isValidProtocolReply(_ data: ArraySlice<UInt8>) -> Bool {
+        guard data.count >= 2 else { return false }
+        for byte in data {
+            if byte == 0x00 || byte == 0x03 || byte == 0x04 || byte == 0x0A || byte == 0x0D {
+                return false
+            }
+        }
+        let first = data[data.startIndex]
+        if first == 0x1B {
+            guard data.count >= 3 else { return false }
+            let second = data[data.index(after: data.startIndex)]
+            return second == 0x5B || second == 0x5D || second == 0x50 || second == 0x5F
+        }
+        return first == 0x9B || first == 0x9D || first == 0x90 || first == 0x9F
+    }
 
     public init(
         cols: Int = 100,
@@ -234,7 +290,7 @@ public final class SwiftTermSurface: NSObject, TerminalSurfaceProtocol {
         guard !isSuspended, !data.isEmpty else { return }
         let tv = ensureTerminalView()
         let bytes = [UInt8](data)
-        tv.feed(byteArray: bytes[...])
+        tv.feedOutputBytes(bytes[...])
     }
 
     public func resize(cols newCols: Int, rows newRows: Int) {
@@ -259,6 +315,7 @@ public final class SwiftTermSurface: NSObject, TerminalSurfaceProtocol {
         isSuspended = true
         if let tv = terminalView {
             tv.terminalDelegate = nil
+            tv.onTerminalProtocolResponse = nil
             tv.removeFromSuperview()
             terminalView = nil
         }
@@ -354,6 +411,13 @@ public final class SwiftTermSurface: NSObject, TerminalSurfaceProtocol {
             options: options
         )
         tv.terminalDelegate = self
+        tv.onTerminalProtocolResponse = { [weak self] data in
+            guard let self, !self.isSuspended, !data.isEmpty, Self.isValidProtocolReply(data) else { return }
+            let text = String(decoding: data, as: UTF8.self)
+            if !text.isEmpty {
+                self.onProtocolResponse?(text)
+            }
+        }
         tv.applySurfaceTheme(activeTheme)
         terminalView = tv
         return tv
@@ -456,6 +520,9 @@ extension SwiftTermSurface: TerminalViewDelegate {
     nonisolated public func send(source: TerminalView, data: ArraySlice<UInt8>) {
         MainActor.assumeIsolated {
             guard !isSuspended, !data.isEmpty else { return }
+            if let tv = source as? ToolrollTerminalNSView, tv.isCurrentlyFeedingOutput {
+                return
+            }
             let text = String(decoding: data, as: UTF8.self)
             if !text.isEmpty {
                 onUserInput?(text)
