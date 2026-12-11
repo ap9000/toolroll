@@ -4,6 +4,7 @@
  * links to; nothing here acts: every row's one link opens its own page, whose own checks decide what this person may do
  * there. `homeView` (home.ts) assembles these with the work index's rows.
  */
+import type { AgentReportQuote } from "../contracts/harness-problem.js";
 import { listDeferredProjectBlocks } from "../deferred-project-access.js";
 import { openHarnessProblems } from "../harness-problems.js";
 import { flowCardHref, flowDefinitionOf } from "../flow-engine.js";
@@ -20,7 +21,17 @@ import type { WorkSummaryAccess } from "../work-summary.js";
 
 /** One row Home lists that isn't a task's own row. `id` is namespaced so it never meets a task's id; `at` (when it
  * started waiting) gives its age, or null for a setup step; `repo` its project. */
-export type HomeAskRow = { id: string; title: string; href: string; repo: string | null; at: string | null; line: string | null; action: { label: string; href: string } };
+export type HomeAskRow = {
+  id: string;
+  title: string;
+  href: string;
+  repo: string | null;
+  at: string | null;
+  line: string | null;
+  action: { label: string; href: string };
+  /** Untrusted agent-reported text isolated in an attributed quote block (never title or Toolroll copy). */
+  agentQuote?: AgentReportQuote;
+};
 
 export type HomeAsks = {
   /** A release's line for an approver (its version, or why the sheet can't take a yes now); null when it isn't one. */
@@ -153,8 +164,13 @@ export function harnessProblemAsks(
         href,
         repo: item.project,
         at: item.createdAt,
-        line: item.body,
+        line: item.recoveryHint,
         action: { label: item.taskId !== null ? "Open task" : "Open system", href },
+        agentQuote: {
+          attribution: item.attribution,
+          text: item.quotedText,
+          ...(item.reportCount > 1 ? { count: item.reportCount } : {}),
+        },
       };
     });
 }

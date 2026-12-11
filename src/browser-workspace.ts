@@ -1921,6 +1921,8 @@ export type BrowserHomeRow = {
   action: { label: string; href: string } | null;
   /** An agent's question, answered in place (POST /d/<id>/answer, one click); null when it must be answered on its page. */
   question: { id: number; text: string; recap: string; options: { id: string; label: string; consequence: string; recommended: boolean }[] } | null;
+  /** Untrusted agent-reported text isolated in an attributed quote block (never title or Toolroll copy). */
+  agentQuote?: { attribution: string; text: string; count?: number } | null;
 };
 
 /** Search ("/search"): the places and the tasks in view that match the words; the ⌘K menu's "See all results". */

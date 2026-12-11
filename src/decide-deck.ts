@@ -1283,6 +1283,7 @@ function buildAskRowCard(row: HomeAskRow, kind: "release" | "flow" | "unblock", 
     hasSecurityFinding: false,
     alreadyAnswered: false,
     hasUnansweredRequiredQuestion: false,
+    ...(row.agentQuote === undefined ? {} : { agentQuote: row.agentQuote }),
   };
 }
 

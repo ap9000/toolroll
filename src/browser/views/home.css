@@ -41,6 +41,10 @@
 [data-view] .so-home .so-open-of { margin: 0; font-size: 12.5px; color: var(--so-muted); }
 [data-view] .so-home .so-open-t { margin: 0; font: 600 20px/1.25 var(--so-font-sans); letter-spacing: -0.02em; overflow-wrap: anywhere; }
 [data-view] .so-home .so-open-x { margin: 0; font-size: 14px; line-height: 1.65; max-width: 66ch; }
+[data-view] .so-home .so-agent-quote { margin: 0; padding: var(--so-space-sm) var(--so-space-md); border-left: 2px solid var(--so-field-line); border-radius: 0 var(--so-radius-sm) var(--so-radius-sm) 0; background: var(--so-raised); display: grid; gap: var(--so-space-xs); max-width: 66ch; }
+[data-view] .so-home .so-agent-quote-inline { margin-top: var(--so-space-xs); }
+[data-view] .so-home .so-agent-quote-by { font: var(--so-typography-caption); color: var(--so-muted); }
+[data-view] .so-home .so-agent-quote-body { margin: 0; font: var(--so-typography-body); color: var(--so-ink); overflow-wrap: anywhere; }
 [data-view] .so-home .so-open-chip { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 13px; color: var(--so-muted); }
 [data-view] .so-home .so-tri-open .k-radios { grid-template-columns: minmax(0, 1fr); max-width: 640px; }
 [data-view] .so-home .so-next { display: none; }

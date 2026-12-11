@@ -267,6 +267,29 @@
   overflow-wrap: anywhere;
 }
 
+:is([data-view], body) .dd-shell .dd-agent-quote {
+  margin: 0;
+  padding: var(--so-space-sm) var(--so-space-md);
+  border-left: 2px solid var(--so-field-line);
+  border-radius: 0 var(--so-radius-sm) var(--so-radius-sm) 0;
+  background: var(--so-raised);
+  display: flex;
+  flex-direction: column;
+  gap: var(--so-space-xs);
+}
+
+:is([data-view], body) .dd-shell .dd-agent-quote-by {
+  font: var(--so-typography-caption);
+  color: var(--so-muted);
+}
+
+:is([data-view], body) .dd-shell .dd-agent-quote-body {
+  margin: 0;
+  font: var(--so-typography-body);
+  color: var(--so-ink);
+  overflow-wrap: anywhere;
+}
+
 :is([data-view], body) .dd-shell .dd-facts {
   display: flex;
   flex-wrap: wrap;

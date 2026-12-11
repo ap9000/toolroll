@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "6f93409dc2cfaf27800520fdbc8f01f72c653aebe501e5f9dcc4229f0a79a2ad"
+    public static let engineContractDigest = "236de8fd402203ab1f1383dc8c6278f7d78d6ffe9028821df3c43aa051590a19"
     public static let engineAPIVersion = 1
 }
 
@@ -863,6 +863,18 @@ public struct NeedQuestion: Codable, Equatable, Sendable {
     }
 }
 
+public struct AgentReportQuote: Codable, Equatable, Sendable {
+    public let attribution: String
+    public let text: String
+    public let count: Int?
+
+    public init(attribution: String, text: String, count: Int? = nil) {
+        self.attribution = attribution
+        self.text = text
+        self.count = count
+    }
+}
+
 public struct NeedRow: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let title: String
@@ -877,8 +889,9 @@ public struct NeedRow: Codable, Equatable, Sendable, Identifiable {
     public let line: String?
     public let action: NeedAction?
     public let question: NeedQuestion?
+    public let agentQuote: AgentReportQuote?
 
-    public init(id: String, title: String, href: String, project: String? = nil, age: String, at: String? = nil, state: NeedState, ask: WorkAsk? = nil, group: NeedGroupKey? = nil, reason: String? = nil, line: String? = nil, action: NeedAction? = nil, question: NeedQuestion? = nil) {
+    public init(id: String, title: String, href: String, project: String? = nil, age: String, at: String? = nil, state: NeedState, ask: WorkAsk? = nil, group: NeedGroupKey? = nil, reason: String? = nil, line: String? = nil, action: NeedAction? = nil, question: NeedQuestion? = nil, agentQuote: AgentReportQuote? = nil) {
         self.id = id
         self.title = title
         self.href = href
@@ -892,6 +905,7 @@ public struct NeedRow: Codable, Equatable, Sendable, Identifiable {
         self.line = line
         self.action = action
         self.question = question
+        self.agentQuote = agentQuote
     }
 }
 
@@ -4007,8 +4021,9 @@ public struct DecideCard: Codable, Equatable, Sendable {
     public let hasSecurityFinding: Bool
     public let alreadyAnswered: Bool
     public let hasUnansweredRequiredQuestion: Bool
+    public let agentQuote: AgentReportQuote?
 
-    public init(id: String, kind: String, source: String, title: String, summary: String? = nil, project: String? = nil, repo: String? = nil, age: String, at: String? = nil, href: String, chip: String, chipTone: String, facts: [String] = [], caveats: [String] = [], swipeAllowed: Bool, blockCode: String? = nil, reason: String? = nil, requiresAuth: String, mainChoice: DecideChoice? = nil, otherChoices: [DecideChoice] = [], upChoice: DecideChoice? = nil, taskId: String? = nil, roadmapItemId: String? = nil, roadmapBoardId: String? = nil, roadmapVersion: Int? = nil, isPaid: Bool, hasSecurityFinding: Bool, alreadyAnswered: Bool, hasUnansweredRequiredQuestion: Bool) {
+    public init(id: String, kind: String, source: String, title: String, summary: String? = nil, project: String? = nil, repo: String? = nil, age: String, at: String? = nil, href: String, chip: String, chipTone: String, facts: [String] = [], caveats: [String] = [], swipeAllowed: Bool, blockCode: String? = nil, reason: String? = nil, requiresAuth: String, mainChoice: DecideChoice? = nil, otherChoices: [DecideChoice] = [], upChoice: DecideChoice? = nil, taskId: String? = nil, roadmapItemId: String? = nil, roadmapBoardId: String? = nil, roadmapVersion: Int? = nil, isPaid: Bool, hasSecurityFinding: Bool, alreadyAnswered: Bool, hasUnansweredRequiredQuestion: Bool, agentQuote: AgentReportQuote? = nil) {
         self.id = id
         self.kind = kind
         self.source = source
@@ -4038,6 +4053,7 @@ public struct DecideCard: Codable, Equatable, Sendable {
         self.hasSecurityFinding = hasSecurityFinding
         self.alreadyAnswered = alreadyAnswered
         self.hasUnansweredRequiredQuestion = hasUnansweredRequiredQuestion
+        self.agentQuote = agentQuote
     }
 }
 

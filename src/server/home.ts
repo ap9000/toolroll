@@ -126,7 +126,8 @@ function rowOf(store: Store, item: WorkIndexItem, now: Date, multi: boolean, can
 /** A row that isn't a task's own (a held publication, a flow card, a setup step): its one link opens its own page. */
 function askRowOf(one: HomeAskRow, ask: BrowserHomeAsk, multi: boolean, now: Date): BrowserHomeRow {
   return { id: one.id, title: one.title, href: one.href, state: "needs", ask, group: WORK_GROUP_OF_ASK[ask], reason: null,
-    project: multi && one.repo !== null ? projectName(one.repo) : null, age: one.at === null ? "" : relativeAge(one.at, now), ...(one.at === null ? {} : { at: one.at }), line: one.line, action: one.action, question: null };
+    project: multi && one.repo !== null ? projectName(one.repo) : null, age: one.at === null ? "" : relativeAge(one.at, now), ...(one.at === null ? {} : { at: one.at }), line: one.line, action: one.action, question: null,
+    ...(one.agentQuote === undefined ? {} : { agentQuote: one.agentQuote }) };
 }
 
 /** Home's view for one person and scope, from four reads of the work index: what waits on you (with exact per-ask

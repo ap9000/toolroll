@@ -38,6 +38,16 @@ export const harnessProblemSchema = z.strictObject({
 
 export type HarnessProblem = z.infer<typeof harnessProblemSchema>;
 
+/** Untrusted agent-reported text isolated in an attributed quote block (never title or Toolroll copy). */
+export type AgentReportQuote = {
+  /** Toolroll-written attribution label, e.g. "Reported by builder in run #42 (task t-1):". */
+  attribution: string;
+  /** Sanitized, markup-stripped, secret-redacted agent text ONLY. */
+  text: string;
+  /** Number of reports folded into this open item when greater than 1. */
+  count?: number;
+};
+
 /** JSON Schema exposed to model structured-output channels (planner, reviewer). */
 export const HARNESS_PROBLEMS_MODEL_SCHEMA: Readonly<Record<string, unknown>> = toModelSchema(
   z.array(harnessProblemSchema).max(HARNESS_PROBLEMS_MAX),
@@ -48,10 +58,29 @@ const DISGUISED_OR_CONTROL = /[\u0000-\u0008\u000B-\u000C\u000E-\u001F\u007F-\u0
 
 const KIND_SET: ReadonlySet<string> = new Set(HARNESS_PROBLEM_KINDS);
 
+/**
+ * Strip HTML and Markdown markup from untrusted agent-reported text so it can only ever render as plain quoted prose.
+ * Preserves legitimate identifiers like `GITHUB_TOKEN` and `src/my_file.ts`.
+ */
+export function stripUntrustedHarnessMarkup(raw: string): string {
+  const withoutBlocks = raw
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<\/?[a-zA-Z!/?][^>]*>/g, " ")
+    .replace(/```[^\n]*\n?([\s\S]*?)```/g, " $1 ")
+    .replace(/!?\[([^\]]*)\]\((?:[^()]*|\([^()]*\))*\)/g, "$1")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+)/gm, "")
+    .replace(/(\*\*|__|~~)([\s\S]*?)\1/g, "$2")
+    .replace(/(^|[\s(])[*_]([^*_\n]+)[*_](?=[\s).,!?:;]|$)/g, "$1$2")
+    .replace(/[<>`]/g, " ");
+  return withoutBlocks.replace(/\s+/g, " ").trim();
+}
+
 function cleanField(raw: unknown, max: number): string | null {
   if (typeof raw !== "string") return null;
   if (DISGUISED_OR_CONTROL.test(raw)) return null;
-  const collapsed = raw.replace(/\s+/g, " ").trim();
+  const collapsed = stripUntrustedHarnessMarkup(raw);
   if (collapsed === "") return null;
   return collapsed.length <= max ? collapsed : `${collapsed.slice(0, max - 1)}…`;
 }

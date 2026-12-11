@@ -200,6 +200,13 @@ export const liveThreadsSchema = z.object({
 
 // ---- Work rows ----------------------------------------------------------------------------------------------------
 
+/** Untrusted agent-reported text isolated in an attributed quote block (never title or Toolroll copy). */
+const agentReportQuoteSchema = z.strictObject({
+  attribution: z.string(),
+  text: z.string(),
+  count: z.number().int().positive().optional(),
+});
+
 const workAskSchema = z.enum(["release", "approve", "answer", "flow", "wrong", "review", "setup", "other"]);
 /** A Needs-you row as Work says it (browser-workspace.ts BrowserHomeRow). */
 const needRowSchema = z.object({
@@ -213,6 +220,8 @@ const needRowSchema = z.object({
   action: z.object({ label: z.string(), href: z.string() }).nullable(),
   question: z.object({ id: z.number().int(), text: z.string(), recap: z.string(),
     options: z.array(z.object({ id: z.string(), label: z.string(), consequence: z.string(), recommended: z.boolean() })) }).nullable(),
+  /** Untrusted agent-reported text isolated in an attributed quote block; absent on ordinary rows. */
+  agentQuote: agentReportQuoteSchema.nullable().optional(),
 });
 /** A queued task waiting to start again after a failed build (engine-reads.ts waitingOf): when the next try is due
  * (the backoff hold's own end; null: as soon as a builder is free) and the last build's failure in one short line
@@ -1482,6 +1491,7 @@ const decideCardSchema = z.strictObject({
   hasSecurityFinding: z.boolean(),
   alreadyAnswered: z.boolean(),
   hasUnansweredRequiredQuestion: z.boolean(),
+  agentQuote: agentReportQuoteSchema.nullable().optional(),
 });
 
 export const decideDeckSchema = z.strictObject({

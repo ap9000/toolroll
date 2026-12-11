@@ -12,8 +12,10 @@
 
 import { createHash } from "node:crypto";
 import {
+  HARNESS_PROBLEM_KINDS,
   harnessProblemIdentityText,
   sanitizeHarnessProblems,
+  stripUntrustedHarnessMarkup,
   type HarnessProblem,
   type HarnessProblemKind,
 } from "./contracts/harness-problem.js";
@@ -22,7 +24,7 @@ import type { NotificationSource, Store } from "./store.js";
 
 export const HARNESS_PROBLEM_KIND = "harness-problem" as const;
 
-type HarnessProblemAgentRole = "builder" | "reviewer" | "planner" | "repair" | "lead";
+export type HarnessProblemAgentRole = "builder" | "reviewer" | "planner" | "repair" | "lead";
 
 export type RecordHarnessProblemsInput = {
   problems: readonly HarnessProblem[];
@@ -44,8 +46,20 @@ export type RecordHarnessProblemsResult = {
 export type OpenHarnessProblem = {
   id: number;
   dedupeKey: string;
+  kind: HarnessProblemKind;
+  agentRole: HarnessProblemAgentRole | null;
+  /** Toolroll-written title: never contains agent-authored text. */
   subject: string;
+  /** Full plain-text notification body (attributed quote + Toolroll recovery hint). */
   body: string;
+  /** Toolroll-written attribution line, e.g. "Reported by builder in run #42:". */
+  attribution: string;
+  /** Sanitized, markup-stripped, secret-redacted agent text ONLY. */
+  quotedText: string;
+  /** Toolroll-written recovery hint (never agent-authored text). */
+  recoveryHint: string;
+  /** Number of reports folded into this open item (>= 1). */
+  reportCount: number;
   link: string | null;
   project: string | null;
   taskRef: number | null;
@@ -54,13 +68,20 @@ export type OpenHarnessProblem = {
   createdAt: string;
 };
 
-const KIND_LABELS: Readonly<Record<HarnessProblemKind, string>> = {
-  credential: "credential",
-  "missing-file": "missing file",
-  "tool-failure": "tool failure",
-  "sandbox-refusal": "sandbox refusal",
-  other: "harness issue",
+const KIND_SET: ReadonlySet<string> = new Set(HARNESS_PROBLEM_KINDS);
+
+const KIND_TITLE_NOUNS: Readonly<Record<HarnessProblemKind, string>> = {
+  credential: "a credential",
+  "missing-file": "a missing file",
+  "tool-failure": "a tool failure",
+  "sandbox-refusal": "a sandbox refusal",
+  other: "a harness issue",
 };
+
+/** Toolroll-written title for a harness problem Needs-you item; never includes agent-authored text. */
+export function harnessProblemTitle(kind: HarnessProblemKind): string {
+  return `An agent reported a problem with ${KIND_TITLE_NOUNS[kind]}`;
+}
 
 const RECOVERY_HINTS: Readonly<Record<HarnessProblemKind, string>> = {
   credential: "Check the credential or sign-in in Settings -> Integrations or Tools, refresh it if expired, then retry.",
@@ -81,8 +102,84 @@ function scrubSecrets(text: string): string {
 }
 
 function clip(text: string, max: number): string {
-  const clean = text.replace(/\s+/g, " ").trim();
+  const clean = stripUntrustedHarnessMarkup(text);
   return clean.length <= max ? clean : `${clean.slice(0, max - 1)}…`;
+}
+
+function kindFromDedupeKey(dedupeKey: string): HarnessProblemKind {
+  // Format: harness-problem:<scopeKey>:<kind>:<fp>:<suffix>
+  const parts = dedupeKey.split(":");
+  const raw = parts[2] ?? "";
+  return KIND_SET.has(raw) ? (raw as HarnessProblemKind) : "other";
+}
+
+function roleFromAttribution(attribution: string): HarnessProblemAgentRole | null {
+  const match = /^Reported by (builder|reviewer|planner|repair|Lead)\b/.exec(attribution);
+  if (match === null) return null;
+  const word = match[1]!;
+  return word === "Lead" ? "lead" : (word as HarnessProblemAgentRole);
+}
+
+/** Toolroll-written attribution header for an agent-reported harness problem quote. */
+export function formatAgentQuoteAttribution(
+  agentRole: HarnessProblemAgentRole,
+  runId: number | null,
+  turnId: number | null,
+  taskId: string | null,
+): string {
+  const roleWord = agentRole === "lead" ? "Lead" : agentRole;
+  const taskSuffix = taskId !== null && taskId !== "" ? ` (task ${taskId})` : "";
+  if (runId !== null && Number.isSafeInteger(runId) && runId > 0) {
+    return `Reported by ${roleWord} in run #${runId}${taskSuffix}:`;
+  }
+  if (turnId !== null && Number.isSafeInteger(turnId) && turnId > 0) {
+    return `Reported by ${roleWord} in turn #${turnId}${taskSuffix}:`;
+  }
+  if (taskId !== null && taskId !== "") {
+    return `Reported by ${roleWord} in task ${taskId}:`;
+  }
+  return `Reported by ${roleWord}:`;
+}
+
+function formatNotificationBody(parts: {
+  attribution: string;
+  quotedText: string;
+  recoveryHint: string;
+  reportCount: number;
+}): string {
+  return [
+    parts.attribution,
+    `> ${parts.quotedText}`,
+    ...(parts.reportCount > 1 ? [`Reports folded: ${parts.reportCount}`] : []),
+    `Recovery: ${parts.recoveryHint}`,
+  ].join("\n");
+}
+
+function parseNotificationBody(
+  body: string,
+  dedupeKey: string,
+): { kind: HarnessProblemKind; agentRole: HarnessProblemAgentRole | null; attribution: string; quotedText: string; recoveryHint: string; reportCount: number } {
+  const kind = kindFromDedupeKey(dedupeKey);
+  const recoveryHint = harnessProblemRecoveryHint(kind);
+  const lines = body.split("\n");
+  const first = lines[0]?.trim() ?? "";
+  const second = lines[1] ?? "";
+  if (first.startsWith("Reported by ") && first.endsWith(":") && second.startsWith("> ")) {
+    const attribution = first;
+    const quotedText = stripUntrustedHarnessMarkup(second.slice(2));
+    let reportCount = 1;
+    for (const line of lines.slice(2)) {
+      const countMatch = /^Reports folded:\s*(\d+)$/.exec(line.trim());
+      if (countMatch !== null) {
+        const parsed = Number(countMatch[1]);
+        if (Number.isSafeInteger(parsed) && parsed > 1) reportCount = parsed;
+      }
+    }
+    return { kind, agentRole: roleFromAttribution(attribution), attribution, quotedText, recoveryHint, reportCount };
+  }
+  // Safe fallback for any pre-B1 row: never expose raw unattributed body as Toolroll copy.
+  const quotedText = clip(scrubSecrets(body), 500);
+  return { kind, agentRole: null, attribution: "Reported by an agent:", quotedText, recoveryHint, reportCount: 1 };
 }
 
 function scopeKeyFor(store: Store, source: NotificationSource): { scopeKey: string; taskId: string | null; project: string | null } {
@@ -126,15 +223,6 @@ export function harnessProblemPrefix(scopeKey: string, problem: Pick<HarnessProb
   const identity = harnessProblemIdentityText(problem);
   const fp = hashHex(`${problem.kind}\0${identity}`, 16);
   return `${HARNESS_PROBLEM_KIND}:${scopeKey}:${problem.kind}:${fp}`;
-}
-
-function formatRunAttribution(agentRole: HarnessProblemAgentRole, runId: number | null, turnId: number | null, taskId: string | null): string {
-  const roleWord = agentRole === "lead" ? "Lead" : agentRole;
-  const parts: string[] = [];
-  if (runId !== null && Number.isSafeInteger(runId) && runId > 0) parts.push(`run #${runId}`);
-  if (turnId !== null && Number.isSafeInteger(turnId) && turnId > 0) parts.push(`turn #${turnId}`);
-  if (taskId !== null && taskId !== "") parts.push(`task ${taskId}`);
-  return parts.length === 0 ? `Reported by ${roleWord}.` : `Reported by ${roleWord} (${parts.join(", ")}).`;
 }
 
 /** Pick a fresh episode suffix that never collides with a previously resolved row under the same prefix. */
@@ -189,14 +277,20 @@ export function recordHarnessProblems(store: Store, input: RecordHarnessProblems
       };
       const prefix = harnessProblemPrefix(scope.scopeKey, problem);
       const hint = harnessProblemRecoveryHint(problem.kind);
-      const subject = clip(`Harness problem (${KIND_LABELS[problem.kind]}): ${summary}`, 140);
-      const bodyParts = [
+      const subject = harnessProblemTitle(problem.kind);
+      const attribution = formatAgentQuoteAttribution(input.agentRole, runId, turnId, taskId);
+      const quoteParts = [
         summary,
         ...(problem.target === undefined ? [] : [`Target: ${problem.target}`]),
         ...(problem.detail === undefined ? [] : [`Detail: ${problem.detail}`]),
-        formatRunAttribution(input.agentRole, runId, turnId, taskId),
-        `Recovery: ${hint}`,
       ];
+      const quotedText = quoteParts.join(" · ");
+      const body = formatNotificationBody({
+        attribution,
+        quotedText,
+        recoveryHint: hint,
+        reportCount: 1,
+      });
       const suffix = nextEpisodeSuffix(store, prefix, stamp);
       const inserted = store.enqueueEpisode(
         prefix,
@@ -206,7 +300,7 @@ export function recordHarnessProblems(store: Store, input: RecordHarnessProblems
           pushClass: "attention",
           link,
           subject,
-          body: bodyParts.join(" "),
+          body,
         },
         suffix,
         input.now,
@@ -245,18 +339,29 @@ export function openHarnessProblems(
      ORDER BY created_at DESC, id DESC
      LIMIT ?`,
   ).all(...params);
-  return rows.map(row => ({
-    id: Number(row["id"]),
-    dedupeKey: String(row["dedupe_key"]),
-    subject: String(row["subject"]),
-    body: String(row["body"]),
-    link: row["link"] == null ? null : String(row["link"]),
-    project: row["project"] == null ? null : String(row["project"]),
-    taskRef: row["task_ref"] == null ? null : Number(row["task_ref"]),
-    taskId: row["task_id"] == null ? null : String(row["task_id"]),
-    sourceRun: row["source_run"] == null ? null : Number(row["source_run"]),
-    createdAt: String(row["created_at"]),
-  }));
+  return rows.map(row => {
+    const dedupeKey = String(row["dedupe_key"]);
+    const rawBody = String(row["body"]);
+    const parsed = parseNotificationBody(rawBody, dedupeKey);
+    return {
+      id: Number(row["id"]),
+      dedupeKey,
+      kind: parsed.kind,
+      agentRole: parsed.agentRole,
+      subject: harnessProblemTitle(parsed.kind),
+      body: rawBody,
+      attribution: parsed.attribution,
+      quotedText: parsed.quotedText,
+      recoveryHint: parsed.recoveryHint,
+      reportCount: parsed.reportCount,
+      link: row["link"] == null ? null : String(row["link"]),
+      project: row["project"] == null ? null : String(row["project"]),
+      taskRef: row["task_ref"] == null ? null : Number(row["task_ref"]),
+      taskId: row["task_id"] == null ? null : String(row["task_id"]),
+      sourceRun: row["source_run"] == null ? null : Number(row["source_run"]),
+      createdAt: String(row["created_at"]),
+    };
+  });
 }
 
 /** Resolve open harness-problem notifications by exact dedupeKey or episode prefix. */

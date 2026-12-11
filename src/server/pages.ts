@@ -1645,7 +1645,8 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     const limits = providerRows === null ? null : providerRows.map(one => ({ provider: one.provider, plan: one.plan, window: one.window,
       usedPercent: one.usedPercent, reached: one.reached, resetsAt: one.resetsAt, observedAt: one.observedAt }));
     const needOf = (row: BrowserHomeRow) => ({ id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, ...(row.at === undefined ? {} : { at: row.at }), state: row.state, ask: row.ask,
-      ...(row.group === undefined ? {} : { group: row.group }), reason: row.reason, line: row.line, action: row.action, question: row.question });
+      ...(row.group === undefined ? {} : { group: row.group }), reason: row.reason, line: row.line, action: row.action, question: row.question,
+      ...(row.agentQuote == null ? {} : { agentQuote: row.agentQuote }) });
     // Every row's wait, read at once (one statement, never a few per row: the wire budgets hold it).
     const waiting = waitingForTasks(store, list.rows.map(row => row.id), now);
     // Complete work already on its branch: its landing words, the mark the terminal's row shows (display only).

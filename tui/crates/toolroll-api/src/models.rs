@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "6f93409dc2cfaf27800520fdbc8f01f72c653aebe501e5f9dcc4229f0a79a2ad";
+    "236de8fd402203ab1f1383dc8c6278f7d78d6ffe9028821df3c43aa051590a19";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -409,6 +409,15 @@ pub struct Question {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct AgentReportQuote {
+    pub attribution: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct NeedRow {
     pub id: String,
     pub title: String,
@@ -425,6 +434,8 @@ pub struct NeedRow {
     pub line: Option<String>,
     pub action: Option<Action>,
     pub question: Option<Question>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_quote: Option<AgentReportQuote>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2316,6 +2327,8 @@ pub struct DecideCard {
     pub has_security_finding: bool,
     pub already_answered: bool,
     pub has_unanswered_required_question: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_quote: Option<AgentReportQuote>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

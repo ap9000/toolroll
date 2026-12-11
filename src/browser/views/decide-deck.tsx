@@ -1387,6 +1387,19 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
 
             <h2 className="dd-title">{currentCard.title}</h2>
             {currentCard.summary && <p className="dd-summary">{currentCard.summary}</p>}
+            {currentCard.agentQuote != null && (
+              <figure className="dd-agent-quote" data-agent-quote="">
+                <figcaption className="dd-agent-quote-by">
+                  {currentCard.agentQuote.attribution}
+                  {currentCard.agentQuote.count != null && currentCard.agentQuote.count > 1
+                    ? ` (${currentCard.agentQuote.count} reports)`
+                    : null}
+                </figcaption>
+                <blockquote className="dd-agent-quote-body">
+                  <bdi>{currentCard.agentQuote.text}</bdi>
+                </blockquote>
+              </figure>
+            )}
 
             {currentCard.facts.length > 0 && (
               <ul className="dd-facts" aria-label="Details">

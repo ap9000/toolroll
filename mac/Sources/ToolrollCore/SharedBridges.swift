@@ -113,6 +113,7 @@ public typealias RoadmapFilterPreviewRequest = ToolrollShared.RoadmapFilterPrevi
 public typealias RoadmapImportRequest = ToolrollShared.RoadmapImportRequest
 public typealias RoadmapSplitRequest = ToolrollShared.RoadmapSplitRequest
 
+public typealias AgentReportQuote = ToolrollShared.AgentReportQuote
 public typealias DecideChoice = ToolrollShared.DecideChoice
 public typealias DecideCard = ToolrollShared.DecideCard
 public typealias DecideDeckResponse = ToolrollShared.DecideDeckResponse

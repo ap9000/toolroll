@@ -60,6 +60,19 @@ async function refusalWords(response: Response): Promise<string> {
   } catch { return "Couldn’t answer. Nothing changed."; }
 }
 
+/** Untrusted agent-reported text rendered strictly inside an attributed quote block (never title or Toolroll copy). */
+function AgentQuoteBlock({ quote, inline = false }: { quote: NonNullable<BrowserHomeRow["agentQuote"]>; inline?: boolean }) {
+  return (
+    <figure className={inline ? "so-agent-quote so-agent-quote-inline" : "so-agent-quote"} data-agent-quote="">
+      <figcaption className="so-agent-quote-by">
+        {quote.attribution}
+        {quote.count != null && quote.count > 1 ? ` (${quote.count} reports)` : null}
+      </figcaption>
+      <blockquote className="so-agent-quote-body"><bdi>{quote.text}</bdi></blockquote>
+    </figure>
+  );
+}
+
 /** An agent's question, answered in place: the options as radio cards, Answer is one click (the same act as its page). */
 function Question({ row }: { row: BrowserHomeRow }) {
   const question = row.question!;
@@ -355,9 +368,10 @@ export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDe
                     checked={checked} data-work-pick={item.id} onChange={() => togglePick(item.id)} />
                 )}
                 <KRow href={item.href} chip={<KChip word={item.chip.word} tone={item.chip.tone} />} title={item.title} wait={item.home !== null}
-                  desc={<WithCode text={item.reason ?? item.home?.line ?? item.task?.detail ?? ""} />}
+                  desc={item.home?.agentQuote != null ? (item.home.line ?? "") : <WithCode text={item.reason ?? item.home?.line ?? item.task?.detail ?? ""} />}
                   meta={[item.meta, presenceSummary(presence?.tasks[item.id])].filter(Boolean).join(" · ")}
-                  action={item.task?.tidy?.label === "Restore" ? <RestoreAct tidy={item.task.tidy} /> : <KLinkButton sm label={item.act} href={item.href} tabIndex={-1} />} />
+                  action={item.task?.tidy?.label === "Restore" ? <RestoreAct tidy={item.task.tidy} /> : <KLinkButton sm label={item.act} href={item.href} tabIndex={-1} />}
+                  message={item.home?.agentQuote != null ? <AgentQuoteBlock quote={item.home.agentQuote} inline /> : undefined} />
               </div>;
             })}
           </section>)}
@@ -417,6 +431,16 @@ function WorkPanel({ item, onDone, onSettled, onClose }: { item: Item; onDone: (
   const row = item.home;
   const close = onClose === null ? null : <KButton variant="ghost" sm iconOnly="x" label="Close" onClick={onClose} />;
   const kicker = (full: boolean) => <div className="so-open-k"><span>{item.meta}</span><span className="k-grow" />{full && <a className="k-link" href={item.href} data-work-open>Open full page</a>}{close}</div>;
+  if (row !== null && row.id.startsWith("harness-problem:")) {
+    return <>
+      {kicker(false)}
+      <h2 className="so-open-t">{row.title}</h2>
+      <p className="so-open-chip"><KChip word="Needs you" tone="needs" /><span>Harness problem</span></p>
+      {row.agentQuote != null && <AgentQuoteBlock quote={row.agentQuote} />}
+      {row.line && <p className="so-open-x">{row.line}</p>}
+      {row.action && <div className="k-acts"><KLinkButton variant="outline" label={row.action.label} href={row.action.href} /></div>}
+    </>;
+  }
   if (row !== null && row.id.startsWith("project-access:")) {
     const repoPath = row.id.slice("project-access:".length);
     return <>

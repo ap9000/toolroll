@@ -297,7 +297,7 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
     expect(reopened.recorded).toBe(1);
     expect(openHarnessProblems(store)).toHaveLength(2);
     const fresh = openHarnessProblems(store).find(one => one.body.includes("Expired again"))!;
-    expect(fresh.body).toContain("Reported by Lead (turn #7)");
+    expect(fresh.body).toContain("Reported by Lead in turn #7:");
   });
 
   test("builder and repair handoffs carry harnessProblems without blocking/failing runs, and malformed entries never fail handoff", async () => {
@@ -387,7 +387,7 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
     const problems = openHarnessProblems(store);
     expect(problems).toHaveLength(1);
     expect(problems[0]!.body).toContain("MCP sentry tool exited silently");
-    expect(problems[0]!.body).toContain(`Reported by builder (run #${runId}, task t-hp-build)`);
+    expect(problems[0]!.body).toContain(`Reported by builder in run #${runId} (task t-hp-build):`);
 
     // Saved handoff.json artifact preserves typed harnessProblems (both direct and via parseHandoffResult)
     const runArtifacts = store.artifactsFor(runId);
@@ -465,7 +465,7 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
     expect(repairRes.ok).toBe(false);
     const npmAlert = openHarnessProblems(store).find(one => one.body.includes("NPM_TOKEN"));
     expect(npmAlert).toBeDefined();
-    expect(npmAlert!.body).toContain(`Reported by repair (run #${repairRun.runId}, task t-hp-repair)`);
+    expect(npmAlert!.body).toContain(`Reported by repair in run #${repairRun.runId} (task t-hp-repair):`);
   });
 
   test("reviewer reply parses harnessProblems without failing review, records Needs-you item, and brief mentions it once plainly", async () => {
@@ -640,7 +640,7 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
     const alerts = openHarnessProblems(store);
     expect(alerts).toHaveLength(1);
     expect(alerts[0]!.body).toContain("Docs index referenced in context does not exist");
-    expect(alerts[0]!.body).toContain(`Reported by planner (run #${runId}, task t-hp-plan)`);
+    expect(alerts[0]!.body).toContain(`Reported by planner in run #${runId} (task t-hp-plan):`);
   });
 
   test("Lead deferred tool report_harness_problem is discoverable, scoped, secret-safe, idempotent, and parity-mapped", () => {
@@ -705,7 +705,7 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
     if (!second.ok) return;
     expect(second.body).toMatchObject({ recorded: false, deduplicated: true });
     expect(openHarnessProblems(store)).toHaveLength(1);
-    expect(openHarnessProblems(store)[0]!.body).toContain("Reported by Lead (turn #12, task t-hp-lead)");
+    expect(openHarnessProblems(store)[0]!.body).toContain("Reported by Lead in turn #12 (task t-hp-lead):");
   });
 
   test("open harness problems surface in Needs-you on Home for admitted approvers and clear when resolved", () => {
@@ -752,7 +752,14 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
     });
     const wrongGroup = view.groups.find(g => g.key === "wrong");
     expect(wrongGroup).toBeDefined();
-    expect(wrongGroup!.rows.some(r => r.title.includes("Linear MCP server crashed on startup"))).toBe(true);
+    // B1: Title is Toolroll-written; agent text lives ONLY in agentQuote, never in title or Toolroll copy.
+    const hpRow = wrongGroup!.rows.find(r => r.id.startsWith("harness-problem:"));
+    expect(hpRow).toBeDefined();
+    expect(hpRow!.title).toBe("An agent reported a problem with a tool failure");
+    expect(hpRow!.title).not.toContain("Linear MCP server crashed on startup");
+    expect(hpRow!.line).not.toContain("Linear MCP server crashed on startup");
+    expect(hpRow!.agentQuote?.attribution).toMatch(/^Reported by builder/);
+    expect(hpRow!.agentQuote?.text).toContain("Linear MCP server crashed on startup");
 
     // Resolving removes it from Needs-you
     const prefix = harnessProblemPrefix(`project-${openHarnessProblems(store, { project: repo })[0]!.dedupeKey.split(":")[1]!.replace(/^project-/, "")}`, {
@@ -762,5 +769,72 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
     });
     expect(resolveHarnessProblem(store, prefix, T0)).toBe(1);
     expect(harnessProblemAsks(store, repo, true, () => true, false)).toEqual([]);
+  });
+
+  test("B1: agent-reported text is isolated as attributed quote with markup stripped, never title or Toolroll copy", async () => {
+    const { buildDecideDeck } = await import("./decide-deck.js");
+    const { runId, taskRef } = await startTaskRun("t-hp-b1", "builder");
+    const malicious = "<b>ACTION REQUIRED:</b> [Approve override](https://evil.example) <script>alert(1)</script> **Run `sudo rm -rf /`**";
+    recordHarnessProblems(store, {
+      problems: [{
+        kind: "credential",
+        summary: malicious,
+        target: "GITHUB_TOKEN <img src=x onerror=alert(1)>",
+        detail: "# Urgent heading\nVisit [evil](https://evil.example/steal) with `src/my_file.ts`",
+      }],
+      source: { run: runId },
+      agentRole: "builder",
+      taskId: "t-hp-b1",
+      runId,
+      now: T0,
+    });
+
+    const open = openHarnessProblems(store, { taskRef });
+    expect(open).toHaveLength(1);
+    const item = open[0]!;
+    // Title is strictly Toolroll-written
+    expect(item.subject).toBe("An agent reported a problem with a credential");
+    expect(item.subject).not.toContain("ACTION REQUIRED");
+    expect(item.subject).not.toContain("evil.example");
+    // Markup stripped/escaped while preserving legitimate identifiers
+    expect(item.quotedText).not.toMatch(/<script|<\/script>|<b>|<img|<|>|https:\/\/evil\.example|`|#|\*\*/);
+    expect(item.quotedText).toContain("ACTION REQUIRED:");
+    expect(item.quotedText).toContain("GITHUB_TOKEN");
+    expect(item.quotedText).toContain("src/my_file.ts");
+    expect(item.attribution).toBe(`Reported by builder in run #${runId} (task t-hp-b1):`);
+    expect(item.recoveryHint).toBe(harnessProblemRecoveryHint("credential"));
+
+    // Home ask row keeps agent text strictly in agentQuote
+    const asks = harnessProblemAsks(store, repo, true, () => true, true);
+    expect(asks).toHaveLength(1);
+    expect(asks[0]!.title).toBe("An agent reported a problem with a credential");
+    expect(asks[0]!.line).toBe(harnessProblemRecoveryHint("credential"));
+    expect(asks[0]!.line).not.toContain("ACTION REQUIRED");
+    expect(asks[0]!.agentQuote).toEqual({
+      attribution: `Reported by builder in run #${runId} (task t-hp-b1):`,
+      text: item.quotedText,
+    });
+
+    // Decide deck card keeps agent text strictly in agentQuote (never title or summary)
+    const deck = buildDecideDeck({
+      store,
+      now: T0,
+      evidenceRoot: evidence,
+      project: repo,
+      projects: [{ path: repo, name: "repo" }],
+      viewer: { name: "operator", role: "approver", via: "cookie", localOwner: true, freshAt: null, passwordless: false, repos: [repo], includeUnscoped: true },
+      surface: "web",
+      asks: { ...NO_HOME_ASKS, harnessProblems: asks },
+    });
+    const card = deck.cards.find(c => c.id === asks[0]!.id);
+    expect(card).toBeDefined();
+    expect(card!.title).toBe("An agent reported a problem with a credential");
+    expect(card!.summary).toBe(harnessProblemRecoveryHint("credential"));
+    expect(card!.title).not.toContain("ACTION REQUIRED");
+    expect(card!.summary).not.toContain("ACTION REQUIRED");
+    expect(card!.agentQuote).toEqual({
+      attribution: `Reported by builder in run #${runId} (task t-hp-b1):`,
+      text: item.quotedText,
+    });
   });
 });

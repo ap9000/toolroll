@@ -126,6 +126,7 @@ const PATH_TYPE_NAMES = {
   "responses.workRows.rows[].need.action": { rust: "Action", swift: "NeedAction" },
   "responses.workRows.rows[].need.question": { rust: "Question", swift: "NeedQuestion" },
   "responses.workRows.rows[].need.question.options[]": { rust: "QuestionOption", swift: "NeedQuestion.Option" },
+  "responses.workRows.rows[].need.agentQuote": { rust: "AgentReportQuote", swift: "AgentReportQuote" },
   "responses.workRows.rows[].waiting": { rust: "Waiting", swift: "WorkWaiting" },
   "responses.workRows.rows[].archived": { rust: "WorkRowArchived", swift: "WorkRowArchived" },
   "responses.workRows.rows[].movedToRoadmap": { rust: "WorkRowMovedToRoadmap", swift: "WorkRowMovedToRoadmap" },
@@ -134,6 +135,7 @@ const PATH_TYPE_NAMES = {
   "responses.workRows.needs[].rows[].action": { rust: "Action", swift: "NeedAction" },
   "responses.workRows.needs[].rows[].question": { rust: "Question", swift: "NeedQuestion" },
   "responses.workRows.needs[].rows[].question.options[]": { rust: "QuestionOption", swift: "NeedQuestion.Option" },
+  "responses.workRows.needs[].rows[].agentQuote": { rust: "AgentReportQuote", swift: "AgentReportQuote" },
   "responses.workRows.spend": { rust: "Spend", swift: "SpendSummary" },
   "responses.workRows.limits[]": { rust: "ProviderLimit", swift: "ProviderLimit" },
 
@@ -367,6 +369,7 @@ const PATH_TYPE_NAMES = {
   "responses.decideDeck.cards[].mainChoice": { rust: "DecideChoice", swift: "DecideChoice" },
   "responses.decideDeck.cards[].otherChoices[]": { rust: "DecideChoice", swift: "DecideChoice" },
   "responses.decideDeck.cards[].upChoice": { rust: "DecideChoice", swift: "DecideChoice" },
+  "responses.decideDeck.cards[].agentQuote": { rust: "AgentReportQuote", swift: "AgentReportQuote" },
 
   "requests.roadmapCreateItem": { rust: "RoadmapCreateItemRequest", swift: "RoadmapCreateItemRequest" },
   "requests.roadmapCreateItem.links[]": { rust: "RoadmapLink", swift: "RoadmapLink" },
