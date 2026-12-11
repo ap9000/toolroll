@@ -280,7 +280,7 @@ function recordWorldProcesses(store: Store, attempt: number, processes: WorldPro
 type EvalOutcome = "pass" | "fail" | "error" | "unevaluated";
 /** One provider dispatch an attempt's world made: its record (`run:<id>`, `chat_turn:<id>`) or the gate slot no record
  * accounts for (`slot:<n>`), what it was billed as, and the model it reported. */
-export type EvalDispatchRecord = { kind: string; worldRef: string; recorded: boolean; amount: ReportedAmount; modelReported: string | null };
+type EvalDispatchRecord = { kind: string; worldRef: string; recorded: boolean; amount: ReportedAmount; modelReported: string | null };
 export type AttemptResult = {
   outcome: EvalOutcome; why: string | null; modelReported: string | null; dispatches: number | null;
   apiMicrousd: number | null; subscriptionMicrousd: number | null; usageUnknown: boolean;
@@ -289,7 +289,7 @@ export type AttemptResult = {
 };
 
 /** Record a finished attempt, once: its outcome, each dispatch as it was billed, and its totals. */
-export function recordEvalAttempt(store: Store, attempt: number, result: AttemptResult, now: Date): void {
+function recordEvalAttempt(store: Store, attempt: number, result: AttemptResult, now: Date): void {
   store.transact(() => {
     const row = store.handle.prepare("SELECT outcome FROM eval_attempt WHERE id = ?").get(attempt);
     if (row === undefined) throw new Error(`no eval attempt ${attempt}`);
@@ -310,7 +310,7 @@ export function recordEvalAttempt(store: Store, attempt: number, result: Attempt
 }
 
 /** End a campaign, once: complete or incomplete. */
-export function finishEvalCampaign(store: Store, id: string, state: "complete" | "incomplete", why: string | null, now: Date): void {
+function finishEvalCampaign(store: Store, id: string, state: "complete" | "incomplete", why: string | null, now: Date): void {
   store.handle.prepare("UPDATE eval_campaign SET state = ?, why = ?, finished_at = ? WHERE id = ? AND state = 'running'").run(state, why, now.toISOString(), id);
 }
 
