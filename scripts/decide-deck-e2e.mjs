@@ -19,9 +19,9 @@
  * Usage:
  *   node scripts/decide-deck-e2e.mjs --journeys scripted --skip-build [--shots-dir <dir>] [--output <dir>]
  */
-import { copyFileSync, mkdirSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { option, SCRIPTED, world } from "./e2e-kit.mjs";
+import { mkdirSync } from "node:fs";
+import { resolve } from "node:path";
+import { assertNoHorizontalOverflow, option, saveShot as saveJourneyShot, SCRIPTED, world } from "./e2e-kit.mjs";
 import { openStore } from "../dist/store.js";
 import { fileTaskProposal } from "../dist/proposal.js";
 import { propose } from "../dist/scope.js";
@@ -36,26 +36,7 @@ function assert(cond, msg) {
   if (!cond) throw new Error(msg);
 }
 
-async function saveShot(on, name) {
-  await on.evaluate(() => Promise.race([
-    Promise.all(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(() => undefined))),
-    new Promise(done => setTimeout(done, 1500)), // guard: bound animation settle ceiling
-  ])).catch(() => undefined);
-  const outPath = join(w.out, `${name}.png`);
-  await on.screenshot({ path: outPath, fullPage: false });
-  if (shotsDir !== null) copyFileSync(outPath, join(shotsDir, `${name}.png`));
-  return outPath;
-}
-
-async function assertNoHorizontalOverflow(on, label) {
-  const dims = await on.evaluate(() => ({
-    scrollWidth: document.documentElement.scrollWidth,
-    clientWidth: document.documentElement.clientWidth,
-  }));
-  if (dims.scrollWidth > dims.clientWidth + 1) {
-    throw new Error(`${label}: horizontal overflow (${dims.scrollWidth}px > ${dims.clientWidth}px)`);
-  }
-}
+const saveShot = (on, name) => saveJourneyShot(on, name, w.out, shotsDir);
 
 async function assertDeckCssLoaded(on, label) {
   const info = await on.evaluate(() => {
