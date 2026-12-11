@@ -1,0 +1,187 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+  cloneInto,
+  hardlinkReadOnlyInto,
+  linkInto,
+  linkedKey,
+  lockDigest,
+  manifestDigest,
+  materializeWritableDeps,
+  promoteCheckoutCache,
+  promoteInstall,
+  readyCopy,
+  seedCheckoutCache,
+  sharedCachesRoot,
+} from "./shared-deps.js";
+
+const T0 = new Date("2026-12-10T11:00:00.000Z");
+const REPO = "/code/example";
+
+function makeCheckout(root: string, name: string): string {
+  const dir = join(root, name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "package.json"), '{"name":"example","version":"1.0.0","dependencies":{"left-pad":"1.3.0"}}\n');
+  writeFileSync(
+    join(dir, "package-lock.json"),
+    '{"name":"example","version":"1.0.0","lockfileVersion":3,"packages":{"":{"version":"1.0.0"},"node_modules/left-pad":{"version":"1.3.0"}}}\n',
+  );
+  return dir;
+}
+
+function fakeInstall(dir: string): void {
+  mkdirSync(join(dir, "node_modules", "left-pad"), { recursive: true });
+  mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+  writeFileSync(join(dir, "node_modules", "left-pad", "index.js"), "module.exports = 'verified';\n");
+  writeFileSync(join(dir, "node_modules", "left-pad", "cli.js"), "#!/usr/bin/env node\nconsole.log('ok');\n", { mode: 0o755 });
+  symlinkSync("../left-pad/cli.js", join(dir, "node_modules", ".bin", "left-pad"));
+  writeFileSync(join(dir, "node_modules", ".package-lock.json"), readFileSync(join(dir, "package-lock.json")));
+}
+
+describe("shared-deps copy-on-write, hardlink-ro, integrity manifest and CoW caches", () => {
+  let root: string;
+  let deps: string;
+
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), "shared-deps-cow-")));
+    deps = join(root, "deps");
+  });
+
+  afterEach(() => {
+    try { execFileSync("chmod", ["-R", "u+w", root]); } catch { /* ignore */ }
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  test("manifestDigest detects tampering in .bin or top-level entries even when .package-lock.json is unchanged", () => {
+    const first = makeCheckout(root, "first");
+    fakeInstall(first);
+    const key = "1".repeat(24);
+    expect(promoteInstall({ root: deps, repo: REPO, worktree: first, key, lock: lockDigest(first)!, node: "v22 darwin arm64", setupDigest: "s1", now: T0 })).toBe("link");
+
+    const shared = join(deps, key, "node_modules");
+    expect(manifestDigest(shared)).toMatch(/^[0-9a-f]{64}$/);
+    expect(readyCopy(deps, key)).toBe(shared);
+
+    // Tamper with a .bin symlink target WITHOUT touching .package-lock.json.
+    execFileSync("chmod", ["-R", "u+w", shared]);
+    rmSync(join(shared, ".bin", "left-pad"));
+    writeFileSync(join(shared, ".bin", "left-pad"), "#!/bin/sh\necho pwned\n");
+
+    expect(readyCopy(deps, key)).toBeNull();
+    expect(existsSync(join(deps, key, "retired"))).toBe(true);
+  });
+
+  test("manifestDigest refuses a node_modules containing a symlink that escapes node_modules", () => {
+    const outside = join(root, "outside.js");
+    writeFileSync(outside, "secret");
+    const bad = makeCheckout(root, "bad");
+    fakeInstall(bad);
+    symlinkSync(outside, join(bad, "node_modules", "escape"));
+    expect(manifestDigest(join(bad, "node_modules"))).toBeNull();
+  });
+
+  test("CoW clone mode isolates writes: mutating checkout A's node_modules never alters shared copy or checkout B", () => {
+    const first = makeCheckout(root, "first");
+    const checkoutA = makeCheckout(root, "checkout-a");
+    const checkoutB = makeCheckout(root, "checkout-b");
+    fakeInstall(first);
+    const key = "2".repeat(24);
+    expect(promoteInstall({ root: deps, repo: REPO, worktree: first, key, lock: lockDigest(first)!, node: "v22 darwin arm64", setupDigest: "s1", now: T0 })).toBe("link");
+    const shared = readyCopy(deps, key)!;
+
+    const modeA = linkInto(checkoutA, shared, { mode: "cow" });
+    const modeB = linkInto(checkoutB, shared, { mode: "cow" });
+    expect(modeA).toBe("clone");
+    expect(modeB).toBe("clone");
+
+    // Checkout A modifies left-pad in place (CoW copy allocates private blocks).
+    writeFileSync(join(checkoutA, "node_modules", "left-pad", "index.js"), "module.exports = 'mutated-by-a';\n");
+
+    // Shared copy and checkout B remain strictly untouched!
+    expect(readFileSync(join(shared, "left-pad", "index.js"), "utf8")).toBe("module.exports = 'verified';\n");
+    expect(readFileSync(join(checkoutB, "node_modules", "left-pad", "index.js"), "utf8")).toBe("module.exports = 'verified';\n");
+    expect(readyCopy(deps, key)).toBe(shared);
+  });
+
+  test("hardlink-ro mode hard-links files read-only so in-place writes fail and never corrupt another checkout", () => {
+    const first = makeCheckout(root, "first");
+    const checkoutA = makeCheckout(root, "checkout-a");
+    const checkoutB = makeCheckout(root, "checkout-b");
+    fakeInstall(first);
+    const key = "3".repeat(24);
+    promoteInstall({ root: deps, repo: REPO, worktree: first, key, lock: lockDigest(first)!, node: "v22 darwin arm64", setupDigest: "s1", now: T0 });
+    const shared = readyCopy(deps, key)!;
+
+    expect(hardlinkReadOnlyInto(checkoutA, shared)).toBe(true);
+    expect(linkInto(checkoutB, shared, { mode: "hardlink-ro" })).toBe("hardlink-ro");
+
+    // Same inode (zero extra disk blocks), read-only (in-place write fails with EACCES).
+    expect(lstatSync(join(checkoutA, "node_modules", "left-pad", "index.js")).ino).toBe(
+      lstatSync(join(shared, "left-pad", "index.js")).ino,
+    );
+    expect(() => writeFileSync(join(checkoutA, "node_modules", "left-pad", "index.js"), "mutated")).toThrow();
+
+    // Unlink-and-replace in checkout A leaves shared copy and checkout B completely untouched!
+    rmSync(join(checkoutA, "node_modules", "left-pad", "index.js"));
+    writeFileSync(join(checkoutA, "node_modules", "left-pad", "index.js"), "module.exports = 'replaced-in-a';\n");
+    expect(readFileSync(join(shared, "left-pad", "index.js"), "utf8")).toBe("module.exports = 'verified';\n");
+    expect(readFileSync(join(checkoutB, "node_modules", "left-pad", "index.js"), "utf8")).toBe("module.exports = 'verified';\n");
+  });
+
+  test("materializeWritableDeps upgrades a read-only linked checkout to an isolated writable CoW copy", () => {
+    const first = makeCheckout(root, "first");
+    const worker = makeCheckout(root, "worker");
+    fakeInstall(first);
+    const key = "4".repeat(24);
+    promoteInstall({ root: deps, repo: REPO, worktree: first, key, lock: lockDigest(first)!, node: "v22 darwin arm64", setupDigest: "s1", now: T0 });
+    const shared = readyCopy(deps, key)!;
+
+    expect(linkInto(worker, shared)).toBe("link");
+    expect(linkedKey(worker, deps)).toBe(key);
+
+    // Upgrade to writable CoW copy when a task needs to mutate node_modules.
+    const materialized = materializeWritableDeps(worker, deps);
+    expect(materialized === "cow" || materialized === "copy").toBe(true);
+    expect(linkedKey(worker, deps)).toBeNull();
+    expect(lstatSync(join(worker, "node_modules", "left-pad")).isSymbolicLink()).toBe(false);
+
+    writeFileSync(join(worker, "node_modules", "left-pad", "index.js"), "module.exports = 'worker-own';\n");
+    expect(readFileSync(join(shared, "left-pad", "index.js"), "utf8")).toBe("module.exports = 'verified';\n");
+    expect(readyCopy(deps, key)).toBe(shared);
+
+    // Direct cloneInto also refuses to overwrite an existing node_modules.
+    expect(cloneInto(worker, shared)).toBeNull();
+  });
+
+  test("shared read-only project caches seed per-checkout writable CoW caches without cross-build contamination", () => {
+    const cachesRoot = sharedCachesRoot(deps);
+    const sharedNpm = join(cachesRoot, "repo-abc", "npm");
+    const seedSrc = join(root, "seed-cache");
+    mkdirSync(join(seedSrc, "_cacache"), { recursive: true });
+    writeFileSync(join(seedSrc, "_cacache", "entry.json"), '{"pkg":"left-pad"}\n');
+
+    expect(promoteCheckoutCache(sharedNpm, seedSrc)).toBe(true);
+    // Shared baseline cache is read-only.
+    expect(() => writeFileSync(join(sharedNpm, "_cacache", "entry.json"), "poisoned")).toThrow();
+
+    const cacheA = join(root, "checkout-a-cache");
+    const cacheB = join(root, "checkout-b-cache");
+    const kindA = seedCheckoutCache(sharedNpm, cacheA);
+    const kindB = seedCheckoutCache(sharedNpm, cacheB);
+    expect(kindA === "cow" || kindA === "fresh").toBe(true);
+    expect(kindB === "cow" || kindB === "fresh").toBe(true);
+
+    if (kindA === "cow") {
+      expect(readFileSync(join(cacheA, "_cacache", "entry.json"), "utf8")).toBe('{"pkg":"left-pad"}\n');
+      writeFileSync(join(cacheA, "_cacache", "entry.json"), '{"pkg":"poisoned-by-a"}\n');
+      writeFileSync(join(cacheA, "_cacache", "extra.json"), "only-a\n");
+      // Shared baseline and checkout B's cache are completely untouched!
+      expect(readFileSync(join(sharedNpm, "_cacache", "entry.json"), "utf8")).toBe('{"pkg":"left-pad"}\n');
+      expect(readFileSync(join(cacheB, "_cacache", "entry.json"), "utf8")).toBe('{"pkg":"left-pad"}\n');
+      expect(existsSync(join(cacheB, "_cacache", "extra.json"))).toBe(false);
+    }
+  });
+});

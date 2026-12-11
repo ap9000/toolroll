@@ -159,7 +159,7 @@ import {
 import { maybeSettleRepairChain } from "./dispose.js";
 import { settleCheckRepairs } from "./check-repair.js";
 import { followThroughBrief } from "./follow-through-brief.js";
-import { detachShared, linkInto, linkedKey, promoteInstall, readyCopy, sharedDepsRoot, sharingFor } from "./shared-deps.js";
+import { detachShared, linkInto, linkedKey, materializeWritableDeps, promoteInstall, readyCopy, sharedDepsRoot, sharingFor } from "./shared-deps.js";
 
 /** Where this store keeps shared dependencies; null for an in-memory store, which shares nothing. */
 function sharedDepsRootOf(store: Store): string | null {
@@ -3568,7 +3568,12 @@ async function settleProof(
       if (linked === null || live === null) return null;
       if (sharingFor({ repo, worktree, setup: live, root: depsRoot })?.key === linked && readyCopy(depsRoot, linked) !== null) return null;
       if (!store.proveRunnerCustodyForSpawn(runId, now())) return "custody-lost";
-      detachShared(worktree, depsRoot);
+      // For incremental `npm install` / `npm i`, materialize a writable CoW clone of the verified shared tree first so
+      // npm reuses existing packages without touching the shared copy; for `npm ci` (or if CoW fails), detach cleanly.
+      const incrementalInstall = /^\s*npm\s+(?:install|i)(?:\s|$)/.test(live.command);
+      if (!incrementalInstall || materializeWritableDeps(worktree, depsRoot) === null) {
+        detachShared(worktree, depsRoot);
+      }
       const label = "Own install · approved project setup (package.json or lockfile changed)";
       const setupShell = approvedCommandShell(live.command);
       const installed = await underStopWatch(store, runId, () => runWithIsolatedDatabase(witnessedRunner(store, runId, now, commandRunner(store, runId, captured.effective.profile, request.setup ?? run, root)), setupShell.file, setupShell.args, {

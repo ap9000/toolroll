@@ -19,7 +19,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { execFile, spawnSync } from "node:child_process";
 import { rm } from "node:fs/promises";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { markNeverIndex } from "./never-index.js";
 import { withoutLeadTokenEnv } from "./names.js";
@@ -53,7 +53,9 @@ export type SharedCopy = {
   retired: boolean;
 };
 
-type Ready = { version: 1; repo: string; key: string; lock: string; node: string; setup: string; tree: string | null; createdAt: string };
+type Ready = { version: 1; repo: string; key: string; lock: string; node: string; setup: string; tree: string | null; manifest?: string | null; createdAt: string };
+
+export type DepsLinkMode = "link" | "cow" | "hardlink-ro";
 
 export function sharedDepsRoot(databaseFile: string): string {
   return join(dirname(databaseFile), DEPS_FOLDER);
@@ -194,15 +196,92 @@ function treeDigest(nodeModules: string): string | null {
   try { return createHash("sha256").update(readFileSync(join(nodeModules, ".package-lock.json"))).digest("hex"); } catch { return null; }
 }
 
+function insideReal(child: string, parent: string): boolean {
+  const rel = relative(parent, child);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+/**
+ * Integrity manifest of a verified shared `node_modules`: hashes sorted top-level entries (name, kind, regular-file
+ * size) plus every `.bin` entry (link target or regular-file bytes), and refuses any symlink escaping `node_modules`.
+ * Returns null if `nodeModules` is missing, is a symlink, or contains an escaping link.
+ */
+export function manifestDigest(nodeModules: string): string | null {
+  let rootReal: string;
+  try {
+    const st = lstatSync(nodeModules);
+    if (!st.isDirectory() || st.isSymbolicLink()) return null;
+    rootReal = realpathSync(nodeModules);
+  } catch { return null; }
+  const hash = createHash("sha256");
+  let entries: string[];
+  try { entries = readdirSync(nodeModules).sort(); } catch { return null; }
+  for (const name of entries) {
+    if (name === ".metadata_never_index") continue;
+    const full = join(nodeModules, name);
+    let st: ReturnType<typeof lstatSync>;
+    try { st = lstatSync(full); } catch { return null; }
+    if (st.isSymbolicLink()) {
+      let targetReal: string;
+      try { targetReal = realpathSync(full); } catch { return null; }
+      if (!insideReal(targetReal, rootReal)) return null;
+      let rawLink: string;
+      try { rawLink = readlinkSync(full); } catch { return null; }
+      hash.update(`L\0${name}\0${rawLink}\0`);
+    } else if (st.isDirectory()) {
+      hash.update(`D\0${name}\0`);
+    } else if (st.isFile()) {
+      hash.update(`F\0${name}\0${st.size}\0`);
+    } else {
+      return null;
+    }
+  }
+  const binDir = join(nodeModules, ".bin");
+  if (existsSync(binDir)) {
+    let binStat: ReturnType<typeof lstatSync>;
+    try { binStat = lstatSync(binDir); } catch { return null; }
+    if (!binStat.isDirectory() || binStat.isSymbolicLink()) return null;
+    let bins: string[];
+    try { bins = readdirSync(binDir).sort(); } catch { return null; }
+    for (const name of bins) {
+      const full = join(binDir, name);
+      let st: ReturnType<typeof lstatSync>;
+      try { st = lstatSync(full); } catch { return null; }
+      if (st.isSymbolicLink()) {
+        let targetReal: string;
+        try { targetReal = realpathSync(full); } catch { return null; }
+        if (!insideReal(targetReal, rootReal)) return null;
+        let rawLink: string;
+        try { rawLink = readlinkSync(full); } catch { return null; }
+        hash.update(`BL\0${name}\0${rawLink}\0`);
+      } else if (st.isFile()) {
+        try {
+          const digest = createHash("sha256").update(readFileSync(full)).digest("hex");
+          hash.update(`BF\0${name}\0${st.size}\0${digest}\0`);
+        } catch { return null; }
+      } else {
+        return null;
+      }
+    }
+  }
+  return hash.digest("hex");
+}
+
 /** The shared node_modules for a key, when one is ready and unchanged since it was made. A changed one is retired. */
 export function readyCopy(root: string, key: string): string | null {
   if (!/^[0-9a-f]{24}$/.test(key)) return null;
   const dir = join(root, key);
   if (existsSync(join(dir, QUARANTINE_NOTE))) return null;
   const ready = readReady(dir);
-  if (ready === null || ready.key !== key || existsSync(join(dir, RETIRED)) || !existsSync(join(dir, NODE_MODULES))) return null;
-  if (ready.tree !== treeDigest(join(dir, NODE_MODULES))) { retire(dir); return null; }
-  return join(dir, NODE_MODULES);
+  const modules = join(dir, NODE_MODULES);
+  if (ready === null || ready.key !== key || existsSync(join(dir, RETIRED)) || !existsSync(modules)) return null;
+  try {
+    const st = lstatSync(modules);
+    if (!st.isDirectory() || st.isSymbolicLink()) { retire(dir); return null; }
+  } catch { return null; }
+  if (ready.tree !== treeDigest(modules)) { retire(dir); return null; }
+  if (typeof ready.manifest === "string" && manifestDigest(modules) !== ready.manifest) { retire(dir); return null; }
+  return modules;
 }
 
 /**
@@ -240,11 +319,139 @@ function writable(path: string, on: boolean): void {
   spawnSync("chmod", ["-R", on ? "u+w" : "a-w", path], { timeout: 120_000, env: withoutLeadTokenEnv(process.env) });
 }
 
+function cloneDirectoryCoW(src: string, dst: string, allowFullCopyFallback = false): "cow" | "copy" | null {
+  const reflink = process.platform === "darwin"
+    ? spawnSync("cp", ["-c", "-R", src, dst], { timeout: 600_000, env: withoutLeadTokenEnv(process.env) })
+    : process.platform === "linux"
+      ? spawnSync("cp", ["--reflink=always", "-R", src, dst], { timeout: 600_000, env: withoutLeadTokenEnv(process.env) })
+      : null;
+  if (reflink !== null && reflink.status === 0) return "cow";
+  try { writable(dst, true); rmSync(dst, { recursive: true, force: true }); } catch { /* ignore */ }
+  if (!allowFullCopyFallback || process.platform === "win32") return null;
+  const copied = spawnSync("cp", ["-R", src, dst], { timeout: 600_000, env: withoutLeadTokenEnv(process.env) });
+  if (copied.status === 0) return "copy";
+  try { writable(dst, true); rmSync(dst, { recursive: true, force: true }); } catch { /* ignore */ }
+  return null;
+}
+
 /**
- * Put a shared copy into a checkout that has no node_modules: links (a junction per folder on Windows), else a
- * copy-on-write clone the build owns. null: neither worked, and the caller runs the plain setup.
+ * Copy-on-write clone of a verified shared `node_modules` into a checkout that has no `node_modules` yet.
+ * Writes inside the cloned `node_modules` allocate private CoW blocks and can never modify the shared copy
+ * or any sibling checkout.
  */
-export function linkInto(worktree: string, shared: string): "link" | "clone" | null {
+export function cloneInto(worktree: string, shared: string, options: { allowFullCopyFallback?: boolean } = {}): "cow" | "copy" | null {
+  const at = join(worktree, NODE_MODULES);
+  if (existsSync(at) || isLink(at)) return null;
+  const root = dirname(dirname(shared)), key = basename(dirname(shared));
+  if (readyCopy(root, key) !== shared) return null;
+  const staging = join(worktree, `.node_modules.cow-${process.pid}-${randomBytes(4).toString("hex")}`);
+  const mode = cloneDirectoryCoW(shared, staging, options.allowFullCopyFallback === true);
+  if (mode === null) return null;
+  try {
+    writable(staging, true);
+    if (readyCopy(root, key) !== shared) throw new Error("Shared copy is no longer available");
+    markNeverIndex(staging);
+    renameSync(staging, at);
+    touch(dirname(shared));
+    return mode;
+  } catch {
+    try { writable(staging, true); rmSync(staging, { recursive: true, force: true }); } catch { /* best-effort */ }
+    return null;
+  }
+}
+
+/**
+ * Hard-link a verified read-only shared `node_modules` into a checkout on filesystems without reflink support.
+ * Every hard-linked file stays read-only (`a-w`), so in-place writes fail rather than mutating another checkout's
+ * inode, while unlinking and creating a replacement affects only this checkout.
+ */
+export function hardlinkReadOnlyInto(worktree: string, shared: string): boolean {
+  const at = join(worktree, NODE_MODULES);
+  if (existsSync(at) || isLink(at)) return false;
+  const root = dirname(dirname(shared)), key = basename(dirname(shared));
+  if (readyCopy(root, key) !== shared) return false;
+  let sharedReal: string;
+  try { sharedReal = realpathSync(shared); } catch { return false; }
+  const staging = join(worktree, `.node_modules.hl-${process.pid}-${randomBytes(4).toString("hex")}`);
+  try {
+    mkdirSync(staging);
+    const stack: [string, string][] = [[shared, staging]];
+    while (stack.length > 0) {
+      const [srcDir, dstDir] = stack.pop()!;
+      for (const entry of readdirSync(srcDir)) {
+        if (entry === ".metadata_never_index") continue;
+        const src = join(srcDir, entry);
+        const dst = join(dstDir, entry);
+        const st = lstatSync(src);
+        if (st.isSymbolicLink()) {
+          const targetReal = realpathSync(src);
+          if (!insideReal(targetReal, sharedReal)) throw new Error("Escaping symlink in shared copy");
+          symlinkSync(readlinkSync(src), dst);
+        } else if (st.isDirectory()) {
+          mkdirSync(dst);
+          stack.push([src, dst]);
+        } else if (st.isFile()) {
+          linkSync(src, dst);
+        } else {
+          throw new Error("Unsupported entry in shared copy");
+        }
+      }
+    }
+    if (readyCopy(root, key) !== shared) throw new Error("Shared copy is no longer available");
+    markNeverIndex(staging);
+    renameSync(staging, at);
+    touch(dirname(shared));
+    return true;
+  } catch {
+    try { writable(staging, true); rmSync(staging, { recursive: true, force: true }); } catch { /* best-effort */ }
+    return false;
+  }
+}
+
+/**
+ * Upgrade a checkout currently linking a verified read-only shared copy into an isolated, writable CoW clone
+ * (falling back to a full copy when reflink is unavailable) so writes to `node_modules` never touch the shared copy.
+ */
+export function materializeWritableDeps(worktree: string, root: string, options: { allowFullCopyFallback?: boolean } = {}): "cow" | "copy" | null {
+  const key = linkedKey(worktree, root);
+  if (key === null) return null;
+  const shared = readyCopy(root, key);
+  if (shared === null) return null;
+  const at = join(worktree, NODE_MODULES);
+  const staging = join(worktree, `.node_modules.cow-${process.pid}-${randomBytes(4).toString("hex")}`);
+  const mode = cloneDirectoryCoW(shared, staging, options.allowFullCopyFallback ?? true);
+  if (mode === null) return null;
+  try {
+    writable(staging, true);
+    if (readyCopy(root, key) !== shared) throw new Error("Shared copy changed during materialization");
+    markNeverIndex(staging);
+    rmSync(at, { recursive: true, force: true });
+    renameSync(staging, at);
+    touch(dirname(shared));
+    return mode;
+  } catch {
+    try { writable(staging, true); rmSync(staging, { recursive: true, force: true }); } catch { /* best-effort */ }
+    return null;
+  }
+}
+
+/**
+ * Put a shared copy into a checkout that has no node_modules: links (default: top-level symlinks into the read-only
+ * verified copy, falling back to CoW clone), explicit `"cow"` (copy-on-write clone), or `"hardlink-ro"` (read-only
+ * hard-linked tree). null: nothing worked, and the caller runs the plain setup.
+ */
+export function linkInto(
+  worktree: string,
+  shared: string,
+  options: { mode?: DepsLinkMode; allowFullCopyFallback?: boolean } = {},
+): "link" | "clone" | "hardlink-ro" | null {
+  const mode = options.mode ?? "link";
+  if (mode === "cow") {
+    return cloneInto(worktree, shared, { allowFullCopyFallback: options.allowFullCopyFallback ?? false }) !== null ? "clone" : null;
+  }
+  if (mode === "hardlink-ro") {
+    return hardlinkReadOnlyInto(worktree, shared) ? "hardlink-ro" : null;
+  }
   const at = join(worktree, NODE_MODULES);
   if (existsSync(at) || isLink(at)) return null;
   const root = dirname(dirname(shared)), key = basename(dirname(shared));
@@ -265,13 +472,76 @@ export function linkInto(worktree: string, shared: string): "link" | "clone" | n
   } catch {
     rmSync(at, { recursive: true, force: true });
   }
-  if (readyCopy(root, key) !== shared) return null;
-  const cloned = process.platform === "darwin" ? spawnSync("cp", ["-c", "-R", shared, at], { timeout: 600_000, env: withoutLeadTokenEnv(process.env) })
-    : process.platform === "linux" ? spawnSync("cp", ["--reflink=always", "-R", shared, at], { timeout: 600_000, env: withoutLeadTokenEnv(process.env) })
-    : null;
-  if (cloned !== null && cloned.status === 0) { writable(at, true); touch(dirname(shared)); return "clone"; }
-  try { writable(at, true); rmSync(at, { recursive: true, force: true }); } catch { /* a partial clone stays for a person */ }
-  return null;
+  return cloneInto(worktree, shared, { allowFullCopyFallback: false }) !== null ? "clone" : null;
+}
+
+/** Root directory for read-only shared package-manager baseline caches under `deps/`. */
+export function sharedCachesRoot(depsRoot: string): string {
+  return join(depsRoot, "caches");
+}
+
+const CACHE_READY_NOTE = ".toolroll-cache-ready.json";
+
+/**
+ * Publish a read-only baseline package-manager cache snapshot from `sourceCacheDir` into `sharedCacheDir`.
+ * Future checkouts CoW-clone from this read-only baseline into their own private cache folder.
+ */
+export function promoteCheckoutCache(sharedCacheDir: string, sourceCacheDir: string): boolean {
+  try {
+    const srcStat = lstatSync(sourceCacheDir);
+    if (!srcStat.isDirectory() || srcStat.isSymbolicLink()) return false;
+  } catch { return false; }
+  if (existsSync(sharedCacheDir) || isLink(sharedCacheDir)) return false;
+  const parent = dirname(sharedCacheDir);
+  mkdirSync(parent, { recursive: true });
+  markNeverIndex(parent);
+  const partial = join(parent, `${basename(sharedCacheDir)}.partial-${process.pid}-${randomBytes(4).toString("hex")}`);
+  const cloned = cloneDirectoryCoW(sourceCacheDir, partial, true);
+  if (cloned === null) return false;
+  try {
+    writable(partial, true);
+    writeFileSync(join(partial, CACHE_READY_NOTE), `${JSON.stringify({ version: 1, createdAt: new Date().toISOString() })}\n`, { mode: 0o600 });
+    markNeverIndex(partial);
+    writable(partial, false);
+    renameSync(partial, sharedCacheDir);
+    return true;
+  } catch {
+    removeTree(partial);
+    return false;
+  }
+}
+
+/**
+ * Seed a per-checkout writable cache folder from a read-only shared baseline via copy-on-write reflink.
+ * Writes in `checkoutCacheDir` allocate private CoW blocks and can never poison `sharedCacheDir` or sibling builds.
+ * Falls back cleanly to a fresh empty private cache folder when no baseline exists or reflink is unavailable.
+ */
+export function seedCheckoutCache(sharedCacheDir: string, checkoutCacheDir: string): "cow" | "fresh" {
+  if (existsSync(checkoutCacheDir) || isLink(checkoutCacheDir)) return "fresh";
+  mkdirSync(dirname(checkoutCacheDir), { recursive: true });
+  let baselineReady = false;
+  try {
+    const st = lstatSync(sharedCacheDir);
+    baselineReady = st.isDirectory() && !st.isSymbolicLink() && existsSync(join(sharedCacheDir, CACHE_READY_NOTE));
+  } catch { baselineReady = false; }
+  if (baselineReady) {
+    const staging = `${checkoutCacheDir}.cow-${process.pid}-${randomBytes(4).toString("hex")}`;
+    const cloned = cloneDirectoryCoW(sharedCacheDir, staging, false);
+    if (cloned === "cow") {
+      try {
+        writable(staging, true);
+        rmSync(join(staging, CACHE_READY_NOTE), { force: true });
+        markNeverIndex(staging);
+        renameSync(staging, checkoutCacheDir);
+        return "cow";
+      } catch {
+        removeTree(staging);
+      }
+    }
+  }
+  mkdirSync(checkoutCacheDir, { recursive: true, mode: 0o700 });
+  markNeverIndex(checkoutCacheDir);
+  return "fresh";
 }
 
 function isLink(path: string): boolean {
@@ -302,9 +572,16 @@ export function promoteInstall(args: { root: string; repo: string; worktree: str
     rmSync(partial, { recursive: true, force: true });
     return null;
   }
-  const ready: Ready = { version: 1, repo: args.repo, key: args.key, lock: args.lock, node: args.node, setup: args.setupDigest, tree: treeDigest(join(partial, NODE_MODULES)), createdAt: args.now.toISOString() };
+  const stagedModules = join(partial, NODE_MODULES);
+  const manifest = manifestDigest(stagedModules);
+  if (manifest === null) {
+    try { renameSync(stagedModules, own); } catch { /* left for a clean-up */ }
+    removeTree(partial);
+    return null;
+  }
+  const ready: Ready = { version: 1, repo: args.repo, key: args.key, lock: args.lock, node: args.node, setup: args.setupDigest, tree: treeDigest(stagedModules), manifest, createdAt: args.now.toISOString() };
   writeFileSync(join(partial, READY), `${JSON.stringify(ready)}\n`, "utf8");
-  writable(join(partial, NODE_MODULES), false);
+  writable(stagedModules, false);
   let shared: string | null = null;
   try {
     renameSync(partial, join(args.root, args.key));
@@ -313,7 +590,8 @@ export function promoteInstall(args: { root: string; repo: string; worktree: str
     // Another checkout made this copy first: use theirs.
     shared = readyCopy(args.root, args.key);
   }
-  const linked = shared === null ? null : linkInto(args.worktree, shared);
+  const linkedRaw = shared === null ? null : linkInto(args.worktree, shared);
+  const linked: "link" | "clone" | null = linkedRaw === "link" || linkedRaw === "clone" ? linkedRaw : null;
   if (linked === null && !existsSync(partial) && shared === join(args.root, args.key, NODE_MODULES) && !existsSync(own)) {
     // Ours became the shared copy but couldn't be linked: it goes back to being this checkout's own install.
     writable(shared, true);
