@@ -1,7 +1,8 @@
 import { z } from "zod";
 
-/** Keep identifiers usable as arguments. Free text in the answer is always quoted. */
-export const SCREEN_ID = /^(web:[a-z0-9][a-z0-9-]{0,199}|app:[a-z0-9][a-z0-9-]{0,39}\/[a-z0-9][a-z0-9-]{0,39})$/;
+/** webSlug lowercases Unicode letters and numbers. Lowercasing İ yields i followed by a combining dot.
+ * App surface and screen names use the manifest's ASCII slugs. */
+export const SCREEN_ID = /^(web:(?!.{0,199}\p{Changes_When_Lowercased})[\p{L}\p{N}](?:[\p{L}\p{N}-]|(?<=i)\u0307){0,199}|app:[a-z0-9][a-z0-9-]{0,39}\/[a-z0-9][a-z0-9-]{0,39})$/u;
 const repo = z.string().min(1).max(4096).regex(/^[^-\s,\x00-\x1f][^,\x00-\x1f]*$/);
 export const canvasScreenId = z.string().regex(SCREEN_ID);
 export const CANVAS_INPUTS = {
