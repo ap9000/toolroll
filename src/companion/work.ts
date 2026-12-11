@@ -42,7 +42,7 @@ import { createResultRevision } from "../result-actions.js";
 import { approvalOf } from "../scope.js";
 import { commentSourceKey } from "../result-review.js";
 import { moveRoadmapItem, previewRoadmapPromote, promoteRoadmapItem, updateRoadmapItem, type RoadmapWriteContext } from "../roadmap.js";
-import type { RoadmapViewerAccess } from "../roadmap-reads.js";
+import { repoVisibleTo, type RoadmapViewerAccess } from "../roadmap-reads.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import { steerCapabilityOf } from "../steer-capabilities.js";
 import { PLAN_AGAIN_ACTIONS, planAgain, verifiedAuthor, type Store, type TaskRef } from "../store.js";
@@ -61,7 +61,7 @@ export interface CompanionWorkHandlers {
   call: (principal: PairedDevicePrincipal, method: string, params: Record<string, unknown>) => Promise<unknown>;
 }
 
-type CompanionWorkRuntime = Pick<ServerRuntime, "store" | "clock" | "evidenceRoot" | "visible" | "managedRepos" | "familyOf" | "runVisible">;
+type CompanionWorkRuntime = Pick<ServerRuntime, "store" | "clock" | "evidenceRoot" | "visible" | "managedRepos" | "familyOf" | "runVisible"> & Partial<Pick<ServerRuntime, "admissionList">>;
 
 export interface CompanionWorkDeps {
   runtime: CompanionWorkRuntime;
@@ -741,14 +741,14 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       take(writeLimits, principal);
       return claimAndFile(principal, key, "roadmap.archive", hash, () => {
         sameApprover(principal, who);
+        const { writeCtx } = roadmapAccessOf(principal, who);
         if (fromSwipe) {
           const idMatch = /^rm-([1-9][0-9]*)$/i.exec(itemId.trim());
-          const row = idMatch ? store.handle.prepare("SELECT schema_id FROM roadmap_item WHERE id = ?").get(Number(idMatch[1])) as { schema_id?: string } | undefined : undefined;
-          if (row?.schema_id === "security-finding@1") {
+          const row = idMatch ? store.handle.prepare("SELECT schema_id, repo FROM roadmap_item WHERE id = ?").get(Number(idMatch[1])) as { schema_id?: string; repo?: string | null } | undefined : undefined;
+          if (row?.schema_id === "security-finding@1" && repoVisibleTo({ repos: writeCtx.repos, includeUnscoped: writeCtx.includeUnscoped }, row.repo ?? null)) {
             refuse("security_finding", "Security findings can't be closed by swipe. Open the item to review it.");
           }
         }
-        const { writeCtx } = roadmapAccessOf(principal, who);
         const updated = updateRoadmapItem(store, writeCtx, itemId, { archived: true, ...(version === undefined ? {} : { version }) });
         if (!updated.ok) refuse(updated.status === 404 ? "not_found" : updated.status === 409 ? "stale_task" : "refused", updated.message);
         return { ok: true, itemId: updated.itemId, itemVersion: updated.itemVersion, seq: updated.seq };
@@ -831,12 +831,18 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
 
   function roadmapAccessOf(principal: PairedDevicePrincipal, who: VerifiedApprover): { access: RoadmapViewerAccess; writeCtx: RoadmapWriteContext } {
     const account = store.accountOf(who.name);
-    const unrestricted = account !== null && account.projects === null && asAccount(principal, () => runtime.visible(null));
-    const repos = unrestricted ? null : projectsOf(principal).map(one => one.repo);
+    if (account === null || account.revokedAt !== null) refuse("standing_revoked", "This iPhone is no longer paired.");
+    const includeUnscoped = account.projects === null && asAccount(principal, () => runtime.visible(null));
+    const admitted = runtime.admissionList !== undefined ? asAccount(principal, () => runtime.admissionList!()) : undefined;
+    const repos = admitted === null
+      ? (account.projects === null ? null : [...new Set(account.projects)].filter(repo => canSee(principal, repo)))
+      : admitted !== undefined
+        ? [...new Set(admitted)].filter(repo => canSee(principal, repo))
+        : projectsOf(principal).map(one => one.repo);
     const access: RoadmapViewerAccess = {
       person: who.name,
       repos,
-      includeUnscoped: unrestricted,
+      includeUnscoped,
       canEdit: true,
       canPromote: !store.isDemo(),
     };
@@ -845,7 +851,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       createdVia: "companion",
       provenance: "person",
       repos,
-      includeUnscoped: unrestricted,
+      includeUnscoped,
       role: "approver",
       now: runtime.clock(),
     };

@@ -20,7 +20,9 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineWire, PairingPhone, PhoneSession } from "../../test/companion-phone.js";
 import { createLiveBus } from "../live-bus.js";
 import { LIVE_DEVICE_ROOMS, type LiveDeviceRecord } from "../live-device.js";
+import { createRoadmapItem } from "../roadmap.js";
 import { createLiveHandlers } from "../server/live.js";
+import { requestContext } from "../server/request-context.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import { prepareWorkspaceRevision } from "../workspace-revision.js";
 import { addApprover, approvalOf } from "../scope.js";
@@ -108,19 +110,32 @@ function pairDevice(
   return makePrincipal(accountName, deviceId);
 }
 
-function makeRuntime(): CompanionReadRuntime {
+function makeRuntime(opts?: { ceilingRepos?: string[] | null }): CompanionReadRuntime & Pick<ServerRuntime, "admissionList"> {
+  const ceilingRepos = opts?.ceilingRepos === undefined ? [repoA, repoB] : opts.ceilingRepos;
+  const visible = (r: string | null): boolean => {
+    const actor = requestContext.getStore()?.actor;
+    const inCeiling = r === null || ceilingRepos === null || ceilingRepos.includes(r);
+    return inCeiling && (actor === undefined || store.accountCanAccess(actor, r));
+  };
+  const admissionList = (): string[] | null => {
+    const actor = requestContext.getStore()?.actor;
+    const accountProjects = actor === undefined ? null : (store.accountOf(actor)?.projects ?? null);
+    if (accountProjects !== null) return accountProjects.filter(repo => visible(repo));
+    return ceilingRepos === null ? null : [...ceilingRepos];
+  };
   return {
     store,
     clock: () => NOW,
     evidenceRoot: join(dir, "evidence"),
-    visible: (r: string | null) => r === null || r === repoA || r === repoB,
+    visible,
     familyOf: (id: string) => store.taskFamilyOf(id, null, true),
     runVisible: () => true,
     taskRepoOf: (ref: number) => store.refById(ref)?.repo ?? null,
-    workAccess: () => ({ principal: "operator" as const, repos: null, includeUnplaced: true, viewer: null }),
+    workAccess: () => ({ principal: "operator" as const, repos: admissionList(), includeUnplaced: true, viewer: null }),
     options: {} as never,
-    liveCeiling: () => ({ repos: [repoA, repoB], roots: [dir] }),
-    managedRepos: () => [repoA, repoB],
+    liveCeiling: () => ({ repos: ceilingRepos ?? [], roots: ceilingRepos === null ? [] : [] }),
+    managedRepos: () => ceilingRepos === null ? [repoA, repoB] : [...ceilingRepos],
+    admissionList,
   };
 }
 
@@ -601,5 +616,242 @@ describe("companion roadmap.v1 RPCs and live events", () => {
     })) as RoadmapMutatedRead;
     const preview = await work.call(alex, "roadmap.promote.preview", { itemId: created.itemId! });
     expect((preview as RoadmapPromotePreviewRead).itemId).toBe(created.itemId);
+  });
+
+  test("unrestricted account on an A-only console cannot read, write, or receive live events for repoB data, while keeping unscoped access", async () => {
+    // Seed repoA, repoB (including a security-finding in repoB), and an unscoped item in the shared store.
+    store.upsertProject(repoA, "alpha", NOW);
+    store.upsertProject(repoB, "beta", NOW);
+    const seedCtx = {
+      actor: { person: "alex", agent: null },
+      createdVia: "console" as const,
+      provenance: "person" as const,
+      repos: null,
+      includeUnscoped: true,
+      role: "approver" as const,
+      now: NOW,
+    };
+    const itemA = createRoadmapItem(store, seedCtx, { title: "Alpha item", repo: repoA });
+    const itemB = createRoadmapItem(store, seedCtx, { title: "Secret beta item", repo: repoB });
+    const itemBSec = createRoadmapItem(store, seedCtx, { title: "Secret beta finding", repo: repoB, schemaId: "security-finding@1", fields: { severity: "high" } });
+    const itemUnscoped = createRoadmapItem(store, seedCtx, { title: "Unscoped global item" });
+    expect(itemA.ok && itemB.ok && itemBSec.ok && itemUnscoped.ok).toBe(true);
+    if (!itemA.ok || !itemB.ok || !itemBSec.ok || !itemUnscoped.ok) return;
+
+    // Unrestricted account (projects === null) connected to a console whose ceiling only admits repoA.
+    const runtimeA = makeRuntime({ ceilingRepos: [repoA] });
+    const alex = pairDevice("alex", "dev_rm_a_only", { role: "approver", projects: null });
+    const roadmapA = createCompanionRoadmap({ runtime: runtimeA });
+    const workA = createCompanionWork({ runtime: runtimeA });
+
+    // Reads: board hides repoB items, counts, and project name; keeps repoA and unscoped items.
+    const board = (await roadmapA.call(alex, "roadmap.board", { groupBy: "column" })) as RoadmapBoardRead;
+    const visibleIds = board.columns.flatMap(c => c.items.map(i => i.id));
+    expect(visibleIds).toContain(itemA.itemId);
+    expect(visibleIds).toContain(itemUnscoped.itemId);
+    expect(visibleIds).not.toContain(itemB.itemId);
+    expect(visibleIds).not.toContain(itemBSec.itemId);
+    expect(board.projects.map(p => p.path)).toEqual([repoA]);
+    expect(board.columns.reduce((sum, c) => sum + c.totalCount, 0)).toBe(2);
+
+    const colPage = (await roadmapA.call(alex, "roadmap.column", { columnId: "inbox" })) as RoadmapColumnPageRead;
+    expect(colPage.items.map(i => i.id)).not.toContain(itemB.itemId);
+    expect(colPage.items.map(i => i.id)).not.toContain(itemBSec.itemId);
+
+    await expect(roadmapA.call(alex, "roadmap.item", { itemId: itemB.itemId! })).rejects.toMatchObject({ code: "not_found" });
+    const unscopedDetail = (await roadmapA.call(alex, "roadmap.item", { itemId: itemUnscoped.itemId! })) as RoadmapItemDetailRead;
+    expect(unscopedDetail.item.id).toBe(itemUnscoped.itemId);
+
+    const events = (await roadmapA.call(alex, "roadmap.events", { sinceSeq: 0 })) as RoadmapEventsRead;
+    expect(events.events.map(e => e.itemId)).not.toContain(itemB.itemId);
+    expect(events.events.map(e => e.itemId)).not.toContain(itemBSec.itemId);
+
+    // Writes: repoB creation and item-ID writes on repoB fail closed with not_found (even swipe on security-finding).
+    await expect(
+      roadmapA.call(alex, "roadmap.item.create", { title: "Bad beta", repo: repoB, idempotencyKey: KEY(701) }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(
+      roadmapA.call(alex, "roadmap.item.update", { itemId: itemB.itemId!, title: "Hijack", idempotencyKey: KEY(702) }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(
+      roadmapA.call(alex, "roadmap.move", { itemId: itemB.itemId!, columnId: "next", idempotencyKey: KEY(703) }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(
+      roadmapA.call(alex, "roadmap.archive", { itemId: itemBSec.itemId!, fromSwipe: true, idempotencyKey: KEY(704) }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(
+      roadmapA.call(alex, "roadmap.label", { itemId: itemB.itemId!, add: ["area=sec"], idempotencyKey: KEY(705) }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(
+      roadmapA.call(alex, "roadmap.dep", { itemId: itemB.itemId!, targetItemId: itemA.itemId!, kind: "blocks", action: "add", idempotencyKey: KEY(706) }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(
+      roadmapA.call(alex, "roadmap.comment", { itemId: itemB.itemId!, body: "Peek", idempotencyKey: KEY(707) }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(
+      roadmapA.call(alex, "roadmap.promote.preview", { itemId: itemB.itemId! }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(
+      workA.call(alex, "roadmap.promote.preview", { itemId: itemB.itemId! }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(
+      workA.call(alex, "roadmap.archive", { itemId: itemBSec.itemId!, fromSwipe: true, idempotencyKey: KEY(708) }),
+    ).rejects.toMatchObject({ code: "not_found" });
+
+    // Unscoped create still works for an unrestricted account on an A-only console.
+    const unscopedCreated = (await roadmapA.call(alex, "roadmap.item.create", {
+      title: "Another unscoped item",
+      idempotencyKey: KEY(709),
+    })) as RoadmapMutatedRead;
+    expect(unscopedCreated.ok).toBe(true);
+
+    // Live events: A-only console roadmap room never pushes a signal for a repoB write, and does for repoA + unscoped writes.
+    const bus = createLiveBus();
+    const workspaceRevision = prepareWorkspaceRevision(store);
+    const liveHandlers = createLiveHandlers(
+      {
+        ...runtimeA,
+        identify: () => null,
+        sessions: { hashOf: () => null } as never,
+        taskRooms: { join: () => {} } as never,
+        flowRooms: { join: () => {} } as never,
+        leadPrincipal: null,
+        taskChatFocus: () => null,
+        chatScopeOf: () => ({ kind: "global" }),
+        liveTurns: new Map(),
+        team: {} as never,
+      } as unknown as ServerRuntime,
+      {
+        bus,
+        workspaceRevision,
+        chatProjectOf: () => null,
+        projectSummaryFor: () => null,
+        projectScopeFor: () => null,
+      },
+    );
+    const alexRecords: LiveDeviceRecord[] = [];
+    const stream = liveHandlers.deviceStream(
+      { name: alex.accountName, stands: () => true, as: fn => fn() },
+      ["roadmap"],
+      rec => alexRecords.push(rec),
+      () => {},
+    );
+    expect(stream.ok).toBe(true);
+    alexRecords.length = 0;
+
+    // Also open an unscoped watcher on the same bus so we have a deterministic fact-based wait for the repoB event settle.
+    const runtimeFull = makeRuntime({ ceilingRepos: null });
+    const liveHandlersFull = createLiveHandlers(
+      {
+        ...runtimeFull,
+        identify: () => null,
+        sessions: { hashOf: () => null } as never,
+        taskRooms: { join: () => {} } as never,
+        flowRooms: { join: () => {} } as never,
+        leadPrincipal: null,
+        taskChatFocus: () => null,
+        chatScopeOf: () => ({ kind: "global" }),
+        liveTurns: new Map(),
+        team: {} as never,
+      } as unknown as ServerRuntime,
+      {
+        bus,
+        workspaceRevision,
+        chatProjectOf: () => null,
+        projectSummaryFor: () => null,
+        projectScopeFor: () => null,
+      },
+    );
+    const fullRecords: LiveDeviceRecord[] = [];
+    const fullStream = liveHandlersFull.deviceStream(
+      { name: alex.accountName, stands: () => true, as: fn => fn() },
+      ["roadmap"],
+      rec => fullRecords.push(rec),
+      () => {},
+    );
+    expect(fullStream.ok).toBe(true);
+    fullRecords.length = 0;
+
+    const waitFor = async (predicate: () => boolean, label: string): Promise<void> => {
+      const deadline = Date.now() + 2_000; // guard: bound live room settle window (250ms minIntervalMs)
+      while (!predicate()) {
+        if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${label}`);
+        await new Promise(resolve => setTimeout(resolve, 25)); // guard: bound poll tick inside fact wait
+      }
+    };
+
+    // Write directly to repoB in the shared store and publish on the bus: full watcher sees it, A-only console stays silent.
+    const extraB = createRoadmapItem(store, seedCtx, { title: "Later beta item", repo: repoB });
+    expect(extraB.ok).toBe(true);
+    bus.publish({ revision: `roadmap:global:${extraB.ok ? extraB.seq : 999}` });
+    await waitFor(() => fullRecords.some(r => r.k === "change" && r.room === "roadmap"), "unscoped watcher repoB change");
+    expect(alexRecords.some(r => r.k === "change" && r.room === "roadmap")).toBe(false);
+
+    const visibleUpdate = (await roadmapA.call(alex, "roadmap.item.update", {
+      itemId: itemA.itemId!,
+      title: "Alpha updated",
+      idempotencyKey: KEY(710),
+    })) as RoadmapMutatedRead;
+    bus.publish({ revision: `roadmap:global:${visibleUpdate.seq}` });
+    await waitFor(() => alexRecords.some(r => r.k === "change" && r.room === "roadmap"), "visible repoA roadmap change");
+    expect(alexRecords.some(r => r.k === "change" && r.room === "roadmap")).toBe(true);
+
+    if (fullStream.ok) fullStream.close();
+    liveHandlersFull.close();
+    if (stream.ok) stream.close();
+    liveHandlers.close();
+  });
+
+  test("roadmap.item.update forwards links and fields and hashes archiveReason in idempotency receipts", async () => {
+    const runtime = makeRuntime();
+    const alex = pairDevice("alex", "dev_rm_update_fields");
+    const roadmap = createCompanionRoadmap({ runtime });
+
+    const created = (await roadmap.call(alex, "roadmap.item.create", {
+      title: "Needs links and fields",
+      repo: repoA,
+      schemaId: "feature@1",
+      idempotencyKey: KEY(801),
+    })) as RoadmapMutatedRead;
+    expect(created.ok).toBe(true);
+
+    const updated = (await roadmap.call(alex, "roadmap.item.update", {
+      itemId: created.itemId!,
+      links: [{ label: "Spec", url: "https://example.com/spec" }],
+      fields: { impact: "medium" },
+      idempotencyKey: KEY(802),
+    })) as RoadmapMutatedRead;
+    expect(updated.ok).toBe(true);
+
+    const detail = (await roadmap.call(alex, "roadmap.item", { itemId: created.itemId! })) as RoadmapItemDetailRead;
+    expect(detail.item.links).toEqual([{ label: "Spec", url: "https://example.com/spec" }]);
+    expect(detail.item.fields).toMatchObject({ impact: "medium" });
+
+    // Secret in links or fields is refused.
+    await expect(
+      roadmap.call(alex, "roadmap.item.update", {
+        itemId: created.itemId!,
+        links: [{ label: "Leak", url: "https://example.com/?token=ghp_1234567890abcdef1234567890abcdef1234" }],
+        idempotencyKey: KEY(803),
+      }),
+    ).rejects.toMatchObject({ code: "secret_in_message" });
+
+    // archiveReason is included in idempotency hash: same key with a different reason conflicts.
+    const archived = (await roadmap.call(alex, "roadmap.item.update", {
+      itemId: created.itemId!,
+      archived: true,
+      archiveReason: "Duplicate of another item",
+      idempotencyKey: KEY(804),
+    })) as RoadmapMutatedRead;
+    expect(archived.ok).toBe(true);
+
+    await expect(
+      roadmap.call(alex, "roadmap.item.update", {
+        itemId: created.itemId!,
+        archived: true,
+        archiveReason: "Different reason",
+        idempotencyKey: KEY(804),
+      }),
+    ).rejects.toMatchObject({ code: "idempotency_key_conflict" });
   });
 });

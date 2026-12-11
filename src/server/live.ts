@@ -711,14 +711,16 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
         const readRoadmapScope = (): { repos: string[] | null; includeUnscoped: boolean; key: string } | null => {
           const account = store.accountOf(device.name);
           if (account === null || account.revokedAt !== null) return null;
-          const unrestricted = account.projects === null && device.as(() => visible(null) && rowVisible(liveCeiling(), null));
-          const repos = unrestricted
-            ? null
-            : [...new Set([...store.listProjects().map(one => one.path), ...device.as(() => runtime.managedRepos())])]
-              .filter(repo => seesRepo(repo))
-              .sort();
+          const includeUnscoped = account.projects === null && device.as(() => visible(null) && rowVisible(liveCeiling(), null));
+          const admitted = requestContext.run(
+            { actor: device.name, csrf: "", returnTo: "/roadmap" },
+            () => device.as(() => runtime.admissionList()),
+          );
+          const repos = admitted === null
+            ? (account.projects === null ? null : [...new Set(account.projects)].filter(repo => seesRepo(repo)).sort())
+            : [...new Set(admitted)].filter(repo => seesRepo(repo)).sort();
           const scopeKey = repos === null ? "*" : repos.join("\0");
-          return { repos, includeUnscoped: unrestricted, key: JSON.stringify(["device", device.name, scopeKey, room.boardId]) };
+          return { repos, includeUnscoped, key: JSON.stringify(["device", device.name, scopeKey, includeUnscoped ? "u" : "s", room.boardId]) };
         };
         const initialScope = readRoadmapScope();
         if (initialScope === null) { gone.push(name); continue; }

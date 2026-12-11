@@ -60,6 +60,7 @@ import {
   readRoadmapItemDetail,
   readRoadmapSchema,
   readRoadmapViews,
+  repoVisibleTo,
   type ReadRoadmapBoardOptions,
   type RoadmapViewerAccess,
 } from "../roadmap-reads.js";
@@ -89,7 +90,7 @@ export interface CompanionRoadmapHandlers {
 
 type CompanionRoadmapRuntime = Pick<
   ServerRuntime,
-  "store" | "clock" | "visible" | "managedRepos"
+  "store" | "clock" | "visible" | "managedRepos" | "admissionList"
 >;
 
 export interface CompanionRoadmapDeps {
@@ -111,6 +112,44 @@ function noSecrets(...texts: Array<string | null | undefined>): void {
   if (texts.some(text => typeof text === "string" && text.length > 0 && scanForSecrets(text).length > 0)) {
     refuse("secret_in_message", "That looks like it contains a password or key, so it wasn't sent or saved. Remove it and send again.");
   }
+}
+
+function parseLinksParam(raw: unknown, allowNull: boolean): Array<{ label: string; url: string }> | undefined {
+  if (raw === undefined || (allowNull && raw === null)) return undefined;
+  if (!Array.isArray(raw)) refuse("invalid_params", "links must be a list");
+  return raw.map(entry => {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) refuse("invalid_params", "link must be an object");
+    const rec = entry as Record<string, unknown>;
+    const label = typeof rec["label"] === "string" ? rec["label"].trim() : "";
+    const url = typeof rec["url"] === "string" ? rec["url"].trim() : "";
+    if (!label || !url) refuse("invalid_params", "link requires label and url");
+    return { label, url };
+  });
+}
+
+function parseFieldsParam(raw: unknown, allowNull: boolean): Record<string, string | number | boolean | null> | undefined {
+  if (raw === undefined || (allowNull && raw === null)) return undefined;
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    refuse("invalid_params", "fields must be an object");
+  }
+  const fields: Record<string, string | number | boolean | null> = {};
+  for (const [fk, fv] of Object.entries(raw as Record<string, unknown>)) {
+    if (fv !== null && typeof fv !== "string" && typeof fv !== "number" && typeof fv !== "boolean") {
+      refuse("invalid_params", `field ${fk} must be a string, number, boolean, or null`);
+    }
+    fields[fk] = fv;
+  }
+  return fields;
+}
+
+function fieldSecretTexts(fields: Record<string, string | number | boolean | null> | undefined): string[] {
+  if (fields === undefined) return [];
+  const texts: string[] = [];
+  for (const [fk, fv] of Object.entries(fields)) {
+    texts.push(fk);
+    if (typeof fv === "string") texts.push(fv);
+  }
+  return texts;
 }
 
 function optionalStringArray(raw: unknown, key: string): string[] | undefined {
@@ -299,34 +338,38 @@ export function createCompanionRoadmap(deps: CompanionRoadmapDeps): CompanionRoa
     if (approverOf(principal).name !== who.name) refuse("standing_revoked", "This iPhone is no longer paired.");
   };
 
-  function visibleReposOf(principal: PairedDevicePrincipal): { repos: string[] | null; unrestricted: boolean } {
+  function visibleReposOf(principal: PairedDevicePrincipal): { repos: string[] | null; includeUnscoped: boolean } {
     const account = store.accountOf(principal.accountName);
-    const unrestricted = account !== null && account.projects === null && asAccount(principal, () => runtime.visible(null));
-    if (unrestricted) return { repos: null, unrestricted: true };
-    const candidates = [...new Set([...store.listProjects().map(one => one.path), ...asAccount(principal, () => runtime.managedRepos())])];
-    return { repos: candidates.filter(repo => canSee(principal, repo)), unrestricted: false };
+    if (account === null || account.revokedAt !== null) return { repos: [], includeUnscoped: false };
+    const includeUnscoped = account.projects === null && asAccount(principal, () => runtime.visible(null));
+    const admitted = asAccount(principal, () => runtime.admissionList());
+    if (admitted === null) {
+      if (account.projects === null) return { repos: null, includeUnscoped };
+      return { repos: [...new Set(account.projects)].filter(repo => canSee(principal, repo)), includeUnscoped: false };
+    }
+    return { repos: [...new Set(admitted)].filter(repo => canSee(principal, repo)), includeUnscoped };
   }
 
   function viewerAccessOf(principal: PairedDevicePrincipal): RoadmapViewerAccess {
     const account = store.accountOf(principal.accountName);
     if (account === null || account.revokedAt !== null) refuse("standing_revoked", "This iPhone is no longer paired.");
-    const { repos, unrestricted } = visibleReposOf(principal);
+    const { repos, includeUnscoped } = visibleReposOf(principal);
     const canEdit = account.role === "approver";
     return {
       person: principal.accountName,
       repos,
-      includeUnscoped: unrestricted,
+      includeUnscoped,
       canEdit,
       canPromote: canEdit && !store.isDemo(),
     };
   }
 
   function writerOf(principal: PairedDevicePrincipal, who: VerifiedApprover): { access: RoadmapViewerAccess; writeCtx: RoadmapWriteContext } {
-    const { repos, unrestricted } = visibleReposOf(principal);
+    const { repos, includeUnscoped } = visibleReposOf(principal);
     const access: RoadmapViewerAccess = {
       person: who.name,
       repos,
-      includeUnscoped: unrestricted,
+      includeUnscoped,
       canEdit: true,
       canPromote: !store.isDemo(),
     };
@@ -335,7 +378,7 @@ export function createCompanionRoadmap(deps: CompanionRoadmapDeps): CompanionRoa
       createdVia: "companion",
       provenance: "person",
       repos,
-      includeUnscoped: unrestricted,
+      includeUnscoped,
       role: "approver",
       now: runtime.clock(),
     };
@@ -467,33 +510,10 @@ export function createCompanionRoadmap(deps: CompanionRoadmapDeps): CompanionRoa
         priority = params["priority"] as RoadmapPriority;
       }
       const labels = parseLabelsParam(params["labels"], "labels");
-      let links: Array<{ label: string; url: string }> | undefined;
-      if (params["links"] !== undefined && params["links"] !== null) {
-        if (!Array.isArray(params["links"])) refuse("invalid_params", "links must be a list");
-        links = params["links"].map(entry => {
-          if (entry === null || typeof entry !== "object" || Array.isArray(entry)) refuse("invalid_params", "link must be an object");
-          const rec = entry as Record<string, unknown>;
-          const label = typeof rec["label"] === "string" ? rec["label"].trim() : "";
-          const url = typeof rec["url"] === "string" ? rec["url"].trim() : "";
-          if (!label || !url) refuse("invalid_params", "link requires label and url");
-          return { label, url };
-        });
-      }
-      let fields: Record<string, string | number | boolean | null> | undefined;
-      if (params["fields"] !== undefined && params["fields"] !== null) {
-        if (typeof params["fields"] !== "object" || Array.isArray(params["fields"])) {
-          refuse("invalid_params", "fields must be an object");
-        }
-        fields = {};
-        for (const [fk, fv] of Object.entries(params["fields"] as Record<string, unknown>)) {
-          if (fv !== null && typeof fv !== "string" && typeof fv !== "number" && typeof fv !== "boolean") {
-            refuse("invalid_params", `field ${fk} must be a string, number, boolean, or null`);
-          }
-          fields[fk] = fv;
-        }
-      }
+      const links = parseLinksParam(params["links"], true);
+      const fields = parseFieldsParam(params["fields"], true);
 
-      noSecrets(title, body, ...(links ?? []).flatMap(l => [l.label, l.url]));
+      noSecrets(title, body, ...(links ?? []).flatMap(l => [l.label, l.url]), ...fieldSecretTexts(fields));
       admit(principal);
       const who = approverOf(principal);
       if (store.isDemo()) refuse("refused", "The demo authorizes nothing.");
@@ -557,8 +577,10 @@ export function createCompanionRoadmap(deps: CompanionRoadmapDeps): CompanionRoa
       const columnId = params["columnId"] === undefined ? undefined : stringOf(params, "columnId", true)!.trim();
       const archived = typeof params["archived"] === "boolean" ? params["archived"] : undefined;
       const archiveReason = params["archiveReason"] === undefined ? undefined : (params["archiveReason"] === null ? null : stringOf(params, "archiveReason", false)?.trim() || null);
+      const links = parseLinksParam(params["links"], false);
+      const fields = parseFieldsParam(params["fields"], false);
 
-      noSecrets(title, body, archiveReason);
+      noSecrets(title, body, archiveReason, ...(links ?? []).flatMap(l => [l.label, l.url]), ...fieldSecretTexts(fields));
       admit(principal);
       const who = approverOf(principal);
       if (store.isDemo()) refuse("refused", "The demo authorizes nothing.");
@@ -571,6 +593,9 @@ export function createCompanionRoadmap(deps: CompanionRoadmapDeps): CompanionRoa
         dueAt: dueAt === undefined ? "__unset__" : dueAt,
         repo: repo === undefined ? "__unset__" : repo,
         columnId: columnId ?? null, archived: archived ?? null,
+        archiveReason: archiveReason === undefined ? "__unset__" : archiveReason,
+        links: links === undefined ? "__unset__" : links,
+        fields: fields === undefined ? "__unset__" : fields,
       }));
       const replay = receipts.replay(principal, key, "roadmap.item.update", hash);
       if (replay !== null) return replay;
@@ -591,6 +616,8 @@ export function createCompanionRoadmap(deps: CompanionRoadmapDeps): CompanionRoa
           ...(columnId !== undefined ? { columnId } : {}),
           ...(archived !== undefined ? { archived } : {}),
           ...(archiveReason !== undefined ? { archiveReason } : {}),
+          ...(links !== undefined ? { links } : {}),
+          ...(fields !== undefined ? { fields } : {}),
         });
         if (!updated.ok) refuseWriteResult(updated);
         lastMutated = { boardId: ROADMAP_GLOBAL_BOARD_ID, seq: updated.seq };
@@ -657,16 +684,16 @@ export function createCompanionRoadmap(deps: CompanionRoadmapDeps): CompanionRoa
 
       return receipts.claim(principal, key, "roadmap.archive", hash, () => {
         sameApprover(principal, who);
+        const { writeCtx } = writerOf(principal, who);
         if (fromSwipe) {
           const idMatch = /^rm-([1-9][0-9]*)$/i.exec(itemId);
           const row = idMatch
-            ? store.handle.prepare("SELECT schema_id FROM roadmap_item WHERE id = ?").get(Number(idMatch[1])) as { schema_id?: string } | undefined
+            ? store.handle.prepare("SELECT schema_id, repo FROM roadmap_item WHERE id = ?").get(Number(idMatch[1])) as { schema_id?: string; repo?: string | null } | undefined
             : undefined;
-          if (row?.schema_id === "security-finding@1") {
+          if (row?.schema_id === "security-finding@1" && repoVisibleTo({ repos: writeCtx.repos, includeUnscoped: writeCtx.includeUnscoped }, row.repo ?? null)) {
             refuse("security_finding", "Security findings can't be closed by swipe. Open the item to review it.");
           }
         }
-        const { writeCtx } = writerOf(principal, who);
         const updated = updateRoadmapItem(store, writeCtx, itemId, {
           archived: true,
           ...(reason !== null ? { archiveReason: reason } : {}),
