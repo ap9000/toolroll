@@ -126,7 +126,7 @@ import { currentLocalOwner, LOCAL_MODE_CONFINES, LOCAL_OWNER_LAPSED, localModeOn
 import { nightlyDebtHold } from "./nightly-github.js";
 import { releaseCiHoldOf, releaseCiRunningOf } from "./release-ci-hold.js";
 import { APPROVAL_BASES, approvalOf, machineActing, personProof, proofDetailOf, quarantinedAuthor, sealOriginOf, type ScopeAuthor, digestOf, canonicalProfileJson, chainFromJson, liveChainFromJson, CHAIN_DIGEST_VERSION, LIVE_CHAIN_VERSION, type ChainEntry, profileDigestOf, profileFromJson, scopeAuthorityOf, routeParityProblem, parseAcceptanceCriteria, exactAcceptance, exactStringList, exactSafeIntegerOrNull, type ExecutionProfile, type UnattendedPermissionMode, type AcceptanceCriterion } from "./scope.js";
-import { resolveScopeProfile, resolveRouteCandidates, exactPinOf, routeOfTask, agentChoicesFor, taskAgentChoicesOf, isAllowedFinalReviewSpec } from "./agentconfig.js";
+import { resolveScopeProfile, resolveRouteCandidates, resolvePhaseAgent, exactPinOf, routeOfTask, agentChoicesFor, taskAgentChoicesOf, isAllowedFinalReviewSpec, selectIndependentFinalReviewer, missingIndependentReviewerReason } from "./agentconfig.js";
 import { bindRunToWalk, chainForFiling, chainJsonOf, chainSealProblem, fallbackStampProblem, taskBuilderFallbackProblem } from "./fallback.js";
 import {
   canonicalOverridesJson, canonicalRouteJson, isRiskLevel, isTaskSize, headroomFrom, makesNoPlan, legEffort, legOf, overridesFromJson, phaseOfRole, recommendRoute, routeDigestOf, routeFromJson, routeProblems, routeStampProblem, ROUTE_ERA, type ExactSpec, type ProviderRoom, type CandidateTier, PROVIDER_ID_LIST, type TaskSize, type TaskSizing, type PhaseRoute, type PublicationAuthority, type RouteStamp, type ReadinessLookup, type ReadinessObservation, type ReadinessState, type RouteEvidenceKind, type RouteOverride,
@@ -5829,6 +5829,32 @@ export class Store {
    * allowance forever, one open root is the only live attempt, and the
    * third root is the last. A live request is the caller's own check.
    */
+  /** The provider and model that executed the rounds' primary review of `sourceRunId`, falling back to `fallback`. */
+  private primaryReviewerSpecOf(
+    sourceRunId: number,
+    fallback: { provider: string; model: string | null } | null,
+  ): { provider: string; model: string | null } | null {
+    try {
+      const pass = this.getOne(
+        "SELECT reviewer_run FROM review_pass WHERE source_run = ? AND pass_kind = 'primary' AND state = 'reviewed' AND reviewer_run IS NOT NULL ORDER BY id DESC LIMIT 1",
+        sourceRunId,
+      );
+      const revRunId = pass?.["reviewer_run"] == null ? null : Number(pass["reviewer_run"]);
+      if (revRunId !== null) {
+        const revRun = this.getRun(revRunId);
+        if (revRun !== null) return { provider: revRun.provider, model: revRun.model };
+      }
+    } catch { /* pre-v212 table fallback */ }
+    try {
+      const revRow = this.getOne(
+        "SELECT provider, model FROM run WHERE parent_run = ? AND role = 'reviewer' AND pass_kind = 'primary' AND outcome = 'no-change' ORDER BY id DESC LIMIT 1",
+        sourceRunId,
+      );
+      if (revRow !== undefined) return { provider: String(revRow["provider"]), model: optStr(revRow["model"]) };
+    } catch { /* fallback */ }
+    return fallback;
+  }
+
   /** Whether `sourceRunId` has a completed clean primary review pass (required before any `final` pass). */
   private hasCleanPrimaryReview(sourceRunId: number): boolean {
     try {
@@ -5969,6 +5995,21 @@ export class Store {
         return { ok: false as const, reason: "route-unreadable" as const, detail: sealed.detail };
       } else if (sealed !== null && sealed.reason === "unapproved" && this.getScope(owner!.externalId)?.routeEra != null) {
         return { ok: false as const, reason: "route-unapproved" as const, detail: `${sealed.detail} — the approval seals which reviewer runs` };
+      }
+      if (passKind === "final") {
+        let fallbackSpec: { provider: string; model: string | null } | null = null;
+        if (sealed !== null && sealed.ok) {
+          const leg = legOf(sealed.route, "review");
+          fallbackSpec = { provider: leg.provider, model: leg.model };
+        } else {
+          const reviewRef = owner === null ? undefined : { agentProvider: null, agentModel: null, reviewerProvider: owner.reviewerProvider ?? null, reviewerModel: owner.reviewerModel ?? null };
+          const resolved = resolvePhaseAgent(this, "review", owner?.repo ?? null, {}, reviewRef);
+          if (resolved.ok) fallbackSpec = resolved.spec;
+        }
+        const roundsSpec = this.primaryReviewerSpecOf(runId, fallbackSpec);
+        if (roundsSpec === null || selectIndependentFinalReviewer(this, owner?.repo ?? null, roundsSpec) === null) {
+          return { ok: false as const, reason: "review-leg-problem" as const, detail: missingIndependentReviewerReason(roundsSpec) };
+        }
       }
       const inserted = this.runSql(`INSERT INTO review_request (run, requested_by, basis, mode_digest, requested_at, route_digest, origin, pass_kind) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM review_request WHERE run = ? AND pass_kind = ? AND consumed_at IS NULL)`, runId, by, basis === undefined ? "human" : "mode", basis === undefined ? null : basis.digest, now.toISOString(), routeDigest, automatic ? "automatic" : "operator", passKind, runId, passKind);
       if (Number(inserted.changes) === 0) return { ok: false as const, reason: "already-requested" as const };
@@ -6170,12 +6211,12 @@ export class Store {
         const leg = legOf(sealedNow.route, "review");
         if (leg.problem !== null) return { ok: false as const, reason: "route-mismatch" as const, detail: leg.problem };
         if (passKind === "final") {
-          const allowFallback = reviewRequestOriginOf(row) === "operator";
-          if (!isAllowedFinalReviewSpec(this, repo, { provider: leg.provider, model: leg.model }, { provider: spec.provider, model: spec.model }, allowFallback)) {
+          const roundsSpec = this.primaryReviewerSpecOf(sourceRun, { provider: leg.provider, model: leg.model }) ?? { provider: leg.provider, model: leg.model };
+          if (!isAllowedFinalReviewSpec(this, repo, roundsSpec, { provider: spec.provider, model: spec.model })) {
             return {
               ok: false as const,
               reason: "route-mismatch" as const,
-              detail: `the independent final review pass does not allow ${spec.provider}${spec.model === null ? " with no model" : ` · ${spec.model}`} — configure a review-eligible model`,
+              detail: `the independent final review pass cannot run ${spec.provider}${spec.model === null ? " with no model" : ` · ${spec.model}`} — it must use a configured review-eligible model different from ${roundsSpec.provider}${roundsSpec.model ? ` · ${roundsSpec.model}` : ""}`,
             };
           }
           stamp = {
@@ -6183,7 +6224,7 @@ export class Store {
             phase: "review",
             provider: spec.provider,
             model: spec.model,
-            chosen: allowFallback && spec.provider === leg.provider && spec.model === leg.model ? leg.chosen : "recommended",
+            chosen: "recommended",
           };
         } else {
           if (spec.provider !== leg.provider || spec.model === null || spec.model !== leg.model) {
@@ -6199,6 +6240,19 @@ export class Store {
         if (scope !== null && scope.routeEra != null) {
           this.consumeReviewRequest(requestId, "route-changed", now);
           return { ok: false as const, reason: "route-changed" as const, detail: "the task has been re-filed under an agent route since this review was asked for — ask again" };
+        }
+        if (passKind === "final") {
+          const owner = this.refForId(Number(row["taskRef"]));
+          const reviewRef = owner === null ? undefined : { agentProvider: null, agentModel: null, reviewerProvider: owner.reviewerProvider ?? null, reviewerModel: owner.reviewerModel ?? null };
+          const resolved = resolvePhaseAgent(this, "review", repo, {}, reviewRef);
+          const roundsSpec = this.primaryReviewerSpecOf(sourceRun, resolved.ok ? resolved.spec : null);
+          if (roundsSpec === null || !isAllowedFinalReviewSpec(this, repo, roundsSpec, { provider: spec.provider, model: spec.model })) {
+            return {
+              ok: false as const,
+              reason: "route-mismatch" as const,
+              detail: missingIndependentReviewerReason(roundsSpec),
+            };
+          }
         }
         stamp = { routeDigest: scope?.approvedProfile == null ? "legacy" : `profile:${profileDigestOf(scope.approvedProfile)}`, phase: "review", provider: spec.provider, model: spec.model, chosen: "legacy" };
       }
@@ -7972,7 +8026,10 @@ export class Store {
       const expected = legOf(route, phase);
       if (leg.routeDigest !== routeDigestOf(route)) return `the stamp's route ${leg.routeDigest} is not the governing route ${routeDigestOf(route)}`;
       if (run.role === "reviewer" && run.passKind === "final") {
-        if (!isAllowedFinalReviewSpec(this, ref.repo, { provider: expected.provider, model: expected.model }, { provider: leg.provider, model: leg.model }, true)) {
+        const roundsSpec = run.parentRun === undefined
+          ? { provider: expected.provider, model: expected.model }
+          : (this.primaryReviewerSpecOf(run.parentRun, { provider: expected.provider, model: expected.model }) ?? { provider: expected.provider, model: expected.model });
+        if (!isAllowedFinalReviewSpec(this, ref.repo, roundsSpec, { provider: leg.provider, model: leg.model })) {
           return `the independent final review pass cannot run ${leg.provider} · ${leg.model ?? "(none)"}`;
         }
         return null;
@@ -8035,6 +8092,16 @@ export class Store {
       const expectedModel = phase === "repair" ? (governing.repairModel === "inherit" ? governing.model : governing.repairModel) : governing.model;
       if (governing.provider !== leg.provider || expectedModel !== leg.model) {
         return `the sealed profile's ${phase} agent is ${governing.provider} · ${expectedModel}, not ${leg.provider} · ${leg.model ?? "(none)"}`;
+      }
+    }
+    if (run.role === "reviewer" && run.passKind === "final") {
+      const reviewRef = { agentProvider: null, agentModel: null, reviewerProvider: ref.reviewerProvider ?? null, reviewerModel: ref.reviewerModel ?? null };
+      const resolved = resolvePhaseAgent(this, "review", ref.repo, {}, reviewRef);
+      const roundsSpec = run.parentRun === undefined
+        ? (resolved.ok ? resolved.spec : null)
+        : this.primaryReviewerSpecOf(run.parentRun, resolved.ok ? resolved.spec : null);
+      if (roundsSpec === null || !isAllowedFinalReviewSpec(this, ref.repo, roundsSpec, { provider: leg.provider, model: leg.model })) {
+        return `the independent final review pass cannot run ${leg.provider} · ${leg.model ?? "(none)"}`;
       }
     }
     return null;
@@ -9084,7 +9151,7 @@ export class Store {
     const stampModel = (run.route as { model?: unknown }).model;
     provider = provider ?? stampProvider;
     model = model ?? (typeof stampModel === "string" ? stampModel : null);
-    const problem = this.routeAdmissionProblem({ taskRef: run.taskRef, role, provider: provider ?? "claude", model, runner: run.runner, passKind }, run.route, run.now);
+    const problem = this.routeAdmissionProblem({ taskRef: run.taskRef, role, provider: provider ?? "claude", model, runner: run.runner, passKind, ...(run.parentRun === undefined ? {} : { parentRun: run.parentRun }) }, run.route, run.now);
     if (problem !== null) refuse(problem);
     // RESULTS ROUTING (route v3): a task approved under an earned rule that then switched itself off on its sealed
     // trigger is held — its first build never starts on that model (no strike: nothing ran). A rule a person turned
@@ -9241,7 +9308,7 @@ export class Store {
     const stamped = this.runRoute(runId);
     if (stamped === null) return { ok: false, problem: `run #${runId} carries no route provenance — nothing spends unstamped` };
     const { stampedAt: _stampedAt, ...leg } = stamped;
-    const problem = this.routeAdmissionProblem({ taskRef: run.taskRef, role: run.role, provider: run.provider, model: run.model, runner: run.runner, ...(run.passKind === undefined ? {} : { passKind: run.passKind }) }, leg, now);
+    const problem = this.routeAdmissionProblem({ taskRef: run.taskRef, role: run.role, provider: run.provider, model: run.model, runner: run.runner, ...(run.parentRun === null ? {} : { parentRun: run.parentRun }), ...(run.passKind === undefined ? {} : { passKind: run.passKind }) }, leg, now);
     return problem === null ? { ok: true } : { ok: false, problem };
   }
 

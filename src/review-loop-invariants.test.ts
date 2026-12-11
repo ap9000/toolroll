@@ -117,15 +117,19 @@ function makeGitRepo(files: Record<string, string>): {
 
 function reviewerAgent(findings: BuildFinding[]): Runner {
   let seq = 0;
-  return async (_file, args, options) => {
+  return async (file, args, options) => {
     seq++;
     options?.onSpawn?.(fakePid(seq));
     const prompt = options?.stdin ?? (args.includes("-p") ? args[args.indexOf("-p") + 1] ?? "" : "");
     const invariants = [...new Set([...prompt.matchAll(/^\| ([^\s:]+:[^\s[]+) \[/gm)].map(m => m[1]!))]
       .map(id => ({ id, status: "satisfied" as const, note: "Verified." }));
+    const payload = { version: 1, findings, ...(invariants.length === 0 ? {} : { invariants }) };
+    if (file === "codex" || args.includes("exec")) {
+      return { ...OK, stdout: `${JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify(payload) } })}\n` };
+    }
     return {
       ...OK,
-      stdout: JSON.stringify({ structured_output: { version: 1, findings, ...(invariants.length === 0 ? {} : { invariants }) }, session_id: `rev-${seq}` }),
+      stdout: JSON.stringify({ structured_output: payload, session_id: `rev-${seq}` }),
     };
   };
 }
@@ -519,7 +523,10 @@ describe("Hole 4 — repeated HIGH reuses the finding and records the new review
     settleFindingAnswers(store, run2, git.dir, at(3));
 
     // Clean round-2 review leaves trust-boundary finding in proposed-close and projects it conservatively into build_review.findings_json.
+    store.setPhaseTierAlternate("installation", "plan", "routine", "codex", "gpt-5.4", "alex", T0);
     maybeRequestAutoReview(store, repo, run2, true, false, at(3), root);
+    await runReview([]);
+    // Run the required independent final pass cleanly too so standing passes once the finding is closed.
     await runReview([]);
 
     // Old pre-v212 reader (`buildReviewOf`) sees the conservatively projected HIGH (fails closed!).

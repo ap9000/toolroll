@@ -638,22 +638,31 @@ export function selectIndependentFinalReviewer(
   return null;
 }
 
-/** Whether `(candidate.provider, candidate.model)` is authorized to execute an independent `final` review pass. */
+const FINAL_REVIEW_BLOCKED_PREFIX = "Final review blocked:";
+
+/** Plain-English reason and configuration instructions when a required or requested final review lacks a second model. */
+export function missingIndependentReviewerReason(primarySpec: { provider: string; model: string | null } | null): string {
+  const primary = primarySpec === null
+    ? ""
+    : ` (primary reviewer was ${primarySpec.provider}${primarySpec.model ? ` · ${primarySpec.model}` : ""})`;
+  return `${FINAL_REVIEW_BLOCKED_PREFIX} no independent second review model is configured${primary}. Configure a different review model with \`toolroll config set review --tier strong --provider <provider> --model <model>\` or in Settings → Models, then retry the final review.`;
+}
+
+/** Whether `(candidate.provider, candidate.model)` is authorized to execute an independent `final` review pass.
+ * Never permits the rounds' primary reviewer model — automatic and operator-requested final passes both require
+ * a distinct configured review-eligible model. */
 export function isAllowedFinalReviewSpec(
   store: Store,
   repo: string | null,
   primarySpec: { provider: string; model: string | null },
   candidate: { provider: string; model: string | null },
-  allowPrimaryFallback = false,
 ): boolean {
   if (!isProviderId(candidate.provider) || candidate.model === null || !exactModelId(candidate.model)) return false;
   if (phaseBar("review", candidate.provider) !== null) return false;
   if (!validateSpec({ provider: candidate.provider, model: candidate.model }).ok) return false;
+  if (candidate.provider === primarySpec.provider && candidate.model === primarySpec.model) return false;
   const independent = selectIndependentFinalReviewer(store, repo, primarySpec);
-  if (independent !== null) {
-    return candidate.provider === independent.provider && candidate.model === independent.model;
-  }
-  return allowPrimaryFallback && candidate.provider === primarySpec.provider && candidate.model === primarySpec.model;
+  return independent !== null && candidate.provider === independent.provider && candidate.model === independent.model;
 }
 
 /** Validate a per-task `--builder` or `--reviewer` choice against the project's allowed candidates

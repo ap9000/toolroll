@@ -156,7 +156,7 @@ export type CandidateReviewStanding = {
   final: ReviewPassView | null;
   sentBackAs: string | null;
   unresolvedBlockers: CandidateBlocker[];
-  finalPassBlocker: "pending" | "not-reviewed" | null;
+  finalPassBlocker: "pending" | "not-reviewed" | "blocked" | null;
   primaryRetriesExhausted?: boolean;
   finalRetriesExhausted?: boolean;
   mismatchReason: string | null;
@@ -1912,8 +1912,14 @@ export function candidateReviewStanding(
   }
 
   const sentBackAs = finalPass?.sentBackAs ?? primary?.sentBackAs ?? legacy?.sentBackAs ?? null;
-  const finalPassBlocker: "pending" | "not-reviewed" | null =
-    finalPass === null ? null : finalPass.state === "pending" ? "pending" : finalPass.state === "not-reviewed" ? "not-reviewed" : null;
+  const finalPassBlocker: "pending" | "not-reviewed" | "blocked" | null =
+    finalPass === null
+      ? null
+      : finalPass.state === "pending"
+        ? "pending"
+        : finalPass.state === "not-reviewed"
+          ? (finalPass.reason !== null && /^Final review blocked:/i.test(finalPass.reason) ? "blocked" : "not-reviewed")
+          : null;
 
   const cleanScope = scopeDigest?.trim() || null;
   let mismatchReason: string | null = null;

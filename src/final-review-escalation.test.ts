@@ -336,14 +336,108 @@ describe("rm-86: independent final review pass", () => {
     if (!bogus.ok) expect(bogus.reason).toBe("route-mismatch");
   });
 
-  test("CLI `toolroll task review <run> --final` queues an explicit final pass after a clean primary", async () => {
+  test("required final review with no independent model records a visible BLOCKED final pass and unlocks after configuring one", async () => {
+    // Only one review model configured (claude · opus); remove the codex alternate.
+    store.clearPhaseTierAlternates("installation", "plan", "routine", null);
+    signHandsOff();
+    fileTask("blocked-final", { size: "medium" });
+    store.setApprovalRules(REPO, { notRequester: false, protectProject: false, protectedPaths: ["src/payouts.ts"] }, "alex", now());
+    const run = finishedBuild("blocked-final", { head: HEAD_1 });
+    maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+
+    // Primary pass clears with 0 HIGH, but final pass is REQUIRED and no independent model is configured.
+    const reports = await runPass(scriptedReviewer(() => []));
+    expect(reports).toHaveLength(1);
+    expect(store.openReviewRequests()).toEqual([]);
+
+    // Must record a BLOCKED final pass (never silently skipped).
+    const passes = store.handle.prepare("SELECT pass_kind, pass_mode, state, reason FROM review_pass WHERE source_run = ? ORDER BY id ASC").all(run) as {
+      pass_kind: string; pass_mode: string; state: string; reason: string | null;
+    }[];
+    expect(passes).toHaveLength(2);
+    expect(passes[0]).toMatchObject({ pass_kind: "primary", state: "reviewed" });
+    expect(passes[1]).toMatchObject({ pass_kind: "final", pass_mode: "full", state: "not-reviewed" });
+    expect(passes[1]!.reason).toMatch(/Final review blocked/i);
+    expect(passes[1]!.reason).toMatch(/claude · opus/);
+    expect(passes[1]!.reason).toMatch(/config set review/);
+
+    // build_review, candidateReviewStanding, assignment blockers, and notification all expose the blocked final pass.
+    const review = buildReviewOf(store, run);
+    expect(review).toMatchObject({ state: "not-reviewed" });
+    expect(review?.reason).toMatch(/Final review blocked/i);
+    expect(review?.reason).toMatch(/config set review/);
+
+    const standing = candidateReviewStanding(store, run, HEAD_1, store.getScope("blocked-final")!.digest);
+    expect(standing.passed).toBe(false);
+    expect(standing.reviewState).toBe("not-reviewed");
+    expect(standing.finalPassBlocker).toBe("blocked");
+    expect(standing.final?.reason).toMatch(/Final review blocked/i);
+
+    const snap = assignmentOf(store, "blocked-final", now(), { principal: "operator", repos: [REPO] }, root)!;
+    const finalBlocker = snap.readiness?.blockers.find(b => b.key === "review-final");
+    expect(finalBlocker).toBeDefined();
+    expect(finalBlocker!.message).toMatch(/Final review blocked/i);
+    expect(finalBlocker!.message).toMatch(/config set review/);
+
+    const notif = store.handle.prepare("SELECT subject, body FROM notification WHERE dedupe_key = ?").get(`final-review-blocked:${run}`) as { subject: string; body: string } | undefined;
+    expect(notif).toBeDefined();
+    expect(notif!.body).toMatch(/config set review/);
+
+    // Retrying before configuring a second model is refused without burning an attempt.
+    store.close();
+    const retryRefusedLines: string[] = [];
+    const retryRefusedCode = await runOperate("task", ["review", String(run), "--retry", "--as", "alex", "--token", token, "--json"], line => retryRefusedLines.push(line), { databaseFile: db, now: now() });
+    expect(retryRefusedCode).not.toBe(0);
+    expect(JSON.parse(retryRefusedLines.join("\n"))).toMatchObject({ ok: false });
+
+    // Once an independent review model is configured, retrying queues and completes the final pass on that different model.
+    store = openStore(db);
+    store.setPhaseTierConfig("installation", "review", "strong", "codex", "gpt-5.4", "alex", now());
+    store.close();
+
+    const retryOkLines: string[] = [];
+    const retryOkCode = await runOperate("task", ["review", String(run), "--retry", "--as", "alex", "--token", token, "--json"], line => retryOkLines.push(line), { databaseFile: db, now: now() });
+    expect(retryOkCode).toBe(0);
+    expect(JSON.parse(retryOkLines.join("\n"))).toMatchObject({ ok: true, passKind: "final" });
+
+    store = openStore(db);
+    const finalCalls: { file: string; args: string[]; prompt: string }[] = [];
+    const rFinal = await runPass(scriptedReviewer(() => [], finalCalls));
+    expect(rFinal).toHaveLength(1);
+    expect(rFinal[0]?.outcome).toBe("reviewed");
+    expect(finalCalls).toHaveLength(1);
+    expect(finalCalls[0]!.file).toBe("codex");
+    expect(candidateReviewStanding(store, run, HEAD_1, store.getScope("blocked-final")!.digest)).toMatchObject({
+      passed: true,
+      finalPassBlocker: null,
+    });
+  });
+
+  test("CLI `toolroll task review <run> --final` requires an independent model different from the rounds' reviewer", async () => {
     store.clearPhaseTierAlternates("installation", "plan", "routine", null);
     fileTask("cli-final");
     const run = finishedBuild("cli-final", { head: HEAD_1 });
     maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
     await runPass(scriptedReviewer(() => []));
-    // Only one model configured -> no automatic final pass queued.
+    // Small task with no triggers -> no automatic final pass queued.
     expect(store.openReviewRequests()).toEqual([]);
+
+    // Without a second review-eligible model, operator --final MUST refuse (never fall back to the rounds' reviewer).
+    const directRefused = store.requestReview(run, "alex", now(), undefined, "operator", "final", true);
+    expect(directRefused.ok).toBe(false);
+    if (!directRefused.ok) expect(directRefused.detail ?? directRefused.reason).toMatch(/independent|config set review/i);
+
+    store.close();
+    const refusedLines: string[] = [];
+    const refusedCode = await runOperate("task", ["review", String(run), "--final", "--as", "alex", "--token", token, "--json"], line => refusedLines.push(line), { databaseFile: db, now: now() });
+    expect(refusedCode).not.toBe(0);
+    const refusedBody = JSON.parse(refusedLines.join("\n"));
+    expect(refusedBody).toMatchObject({ ok: false });
+    expect(String(refusedBody.message)).toMatch(/config set review/i);
+
+    // Configure a second review-eligible model -> operator --final now succeeds and refuses the original rounds' model at admission.
+    store = openStore(db);
+    store.setPhaseTierConfig("installation", "review", "strong", "codex", "gpt-5.4", "alex", now());
     store.close();
 
     const lines: string[] = [];
@@ -354,7 +448,26 @@ describe("rm-86: independent final review pass", () => {
 
     store = openStore(db);
     expect(store.openReviewRequests()).toHaveLength(1);
-    expect(store.openReviewRequests()[0]!.passKind).toBe("final");
+    const req = store.openReviewRequests()[0]!;
+    expect(req.passKind).toBe("final");
+
+    // Admission MUST refuse the primary rounds' model (claude · opus) even for an operator-requested final pass.
+    const sameModel = store.admitReview(req.id, {
+      runner: "builder-1",
+      token: "tok-builder-1",
+      provider: "claude",
+      model: "opus",
+    }, now());
+    expect(sameModel.ok).toBe(false);
+    if (!sameModel.ok) expect(sameModel.reason).toBe("route-mismatch");
+
+    // Executing the queued operator final pass runs on the independent model (codex · gpt-5.4).
+    const finalCalls: { file: string; args: string[]; prompt: string }[] = [];
+    const reports = await runPass(scriptedReviewer(() => [], finalCalls));
+    expect(reports).toHaveLength(1);
+    expect(reports[0]?.outcome).toBe("reviewed");
+    expect(finalCalls).toHaveLength(1);
+    expect(finalCalls[0]!.file).toBe("codex");
   });
 });
 

@@ -58,13 +58,17 @@ function invariantsFromBrief(args: readonly string[], stdin?: string): { id: str
 
 /** A reviewer that replies with these findings and records what it was given. */
 function reviewer(findings: BuildFinding[] | (() => Partial<typeof OK>), calls: { args: string[] }[] = []): Runner {
-  return async (_file, args, options) => {
+  return async (file, args, options) => {
     calls.push({ args: [...args] });
     // A fake provider pid that is not running, as the real transport records one.
     options?.onSpawn?.(fakePid(calls.length));
     if (typeof findings === "function") return { ...OK, ...findings() };
     const invariants = invariantsFromBrief(args, options?.stdin);
-    return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings, ...(invariants.length === 0 ? {} : { invariants }) }, session_id: `review-${calls.length}` }) };
+    const payload = { version: 1, findings, ...(invariants.length === 0 ? {} : { invariants }) };
+    if (file === "codex" || args.includes("exec")) {
+      return { ...OK, stdout: `${JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify(payload) } })}\n` };
+    }
+    return { ...OK, stdout: JSON.stringify({ structured_output: payload, session_id: `review-${calls.length}` }) };
   };
 }
 
@@ -615,7 +619,9 @@ describe("MEDIUM and LOW never block (c3)", () => {
   const low: BuildFinding = { severity: "LOW", file: "src/payouts.ts", line: 2, scenario: "The limit has no unit in its name." };
 
   test("on the revision of the one send-back they file exactly one plan-first, unapproved follow-up and the result moves on to Ready", async () => {
+    store.setPhaseTierAlternate("installation", "plan", "routine", "codex", "gpt-5.4", "alex", now());
     const { first, revision, second } = await revisionOfSendBack();
+    await pass(reviewer([race, low]));
     const reports = await pass(reviewer([race, low]));
     const filed = followUpTasks();
     expect(filed).toHaveLength(1);
@@ -657,7 +663,9 @@ describe("MEDIUM and LOW never block (c3)", () => {
   });
 
   test("a review follow-up never spawns a follow-up of itself: after its send-backs its findings fold into the chain's original parent", async () => {
+    store.setPhaseTierAlternate("installation", "plan", "routine", "codex", "gpt-5.4", "alex", now());
     const { revision } = await revisionOfSendBack();
+    await pass(reviewer([race]));
     await pass(reviewer([race]));
     const [followUp] = followUpTasks();
     expect(approve(store, followUp!, "alex", now(), store.getScope(followUp!)!.digest, token).ok).toBe(true);
@@ -667,6 +675,7 @@ describe("MEDIUM and LOW never block (c3)", () => {
     const sentBack = buildReviewOf(store, built)!.sentBackAs!;
     const rebuilt = finishedBuild(sentBack);
     maybeRequestAutoReview(store, REPO, rebuilt, true, false, now(), root);
+    await pass(reviewer([low]));
     expect(await pass(reviewer([low]))).toEqual([{ run: rebuilt, outcome: "reviewed", detail: "1 finding, 0 high" }]);
     expect(followUpTasks()).toEqual([followUp]);
     expect(buildReviewOf(store, rebuilt)).toMatchObject({ followUps: [low], followUpTask: null, followUpFolded: true });
@@ -674,6 +683,7 @@ describe("MEDIUM and LOW never block (c3)", () => {
   });
 
   test("an Add tests follow-up never spawns a follow-up of itself either: its revision's findings fold into the result it tests", async () => {
+    store.setPhaseTierAlternate("installation", "plan", "routine", "codex", "gpt-5.4", "alex", now());
     signHandsOff();
     fileTask("work");
     const first = finishedBuild("work");
@@ -687,6 +697,7 @@ describe("MEDIUM and LOW never block (c3)", () => {
     expect(sentBack).not.toBeNull();
     const rebuilt = finishedBuild(sentBack);
     maybeRequestAutoReview(store, REPO, rebuilt, true, false, now(), root);
+    await pass(reviewer([race]));
     expect(await pass(reviewer([race]))).toEqual([{ run: rebuilt, outcome: "reviewed", detail: "1 finding, 0 high" }]);
     expect(followUpTasks()).toEqual([]);
     expect(buildReviewOf(store, rebuilt)).toMatchObject({ followUps: [race], followUpTask: null, followUpFolded: true });
@@ -694,8 +705,10 @@ describe("MEDIUM and LOW never block (c3)", () => {
   });
 
   test("a refused filing never fails the review: it settles reviewed with its findings shown", async () => {
+    store.setPhaseTierAlternate("installation", "plan", "routine", "codex", "gpt-5.4", "alex", now());
     const { second } = await revisionOfSendBack();
     store.handle.exec("CREATE TEMP TRIGGER refuse_follow_up BEFORE INSERT ON action_ledger WHEN NEW.action = 'review-follow-up' BEGIN SELECT RAISE(ABORT, 'refused'); END");
+    await pass(reviewer([race]));
     expect(await pass(reviewer([race]))).toEqual([{ run: second, outcome: "reviewed", detail: "1 finding, 0 high" }]);
     // The refusal rolled back only itself: no task, and the review stands.
     expect(followUpTasks()).toEqual([]);
@@ -798,6 +811,7 @@ describe("MEDIUM and LOW never block (c3)", () => {
   });
 
   test("recursion guard: automatic-review follow-up tasks (and their revisions) never auto-spawn grandchild follow-ups", async () => {
+    store.setPhaseTierAlternate("installation", "plan", "routine", "codex", "gpt-5.4", "alex", now());
     store.setReviewSwitch(REPO, true, "alex", now());
     fileTask("root-work");
     const rootRun = finishedBuild("root-work");
@@ -811,6 +825,7 @@ describe("MEDIUM and LOW never block (c3)", () => {
     expect(approve(store, followUp!, "alex", now(), scope.digest, token).ok).toBe(true);
     const childRun = finishedBuild(followUp!);
     maybeRequestAutoReview(store, REPO, childRun, true, false, now(), root);
+    await pass(reviewer([low]));
     const childReport = await pass(reviewer([low]));
     expect(childReport).toEqual([{ run: childRun, outcome: "reviewed", detail: "1 finding, 0 high" }]);
     expect(followUpTasks()).toEqual([followUp]);

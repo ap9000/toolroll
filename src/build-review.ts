@@ -32,7 +32,7 @@ import { dirname, join } from "node:path";
 import { CLAUDE_ONE_SHOT_CACHE_ENV } from "./claude-print.js";
 import { handBackServiceStoppedReview, nightlyTaskRef, releaseTaskRef, REVIEW_ROOT_ATTEMPTS, type Run, type Store } from "./store.js";
 import type { Runner } from "./builder.js";
-import { resolvePhaseAgent, selectIndependentFinalReviewer } from "./agentconfig.js";
+import { missingIndependentReviewerReason, resolvePhaseAgent, selectIndependentFinalReviewer, type IndependentFinalReviewer } from "./agentconfig.js";
 export { selectIndependentFinalReviewer } from "./agentconfig.js";
 import { trustedWorktreeBinding } from "./agent-fence.js";
 import { protectedChanges as policyProtectedChanges } from "./approval-policy.js";
@@ -2381,12 +2381,11 @@ function admitBuildReviewRequest(store: Store, request: OpenReviewRequest, optio
       ? { provider: primaryRevRun.provider, model: primaryRevRun.model }
       : primarySpec;
     const independent = selectIndependentFinalReviewer(store, repo, roundsSpec);
-    if (independent !== null) {
-      spec = { provider: independent.provider, model: independent.model };
-      effort = defaultEffortFor("review", independent.tier);
-    } else if (request.origin !== "operator") {
-      return notReviewed("no independent second review model is configured for the final pass");
+    if (independent === null) {
+      return notReviewed(missingIndependentReviewerReason(roundsSpec));
     }
+    spec = { provider: independent.provider, model: independent.model };
+    effort = defaultEffortFor("review", independent.tier);
   }
   const admitted = store.transact(() => {
     const outcome = store.admitReview(request.id, {
@@ -2422,7 +2421,11 @@ function settleUnexpectedError(store: Store, request: OpenReviewRequest, clock: 
   return { run: request.run, outcome: "not-reviewed", detail: words };
 }
 
-function shouldQueueFinalReviewPass(
+type FinalReviewPassNeed =
+  | { required: false }
+  | { required: true; independent: IndependentFinalReviewer | null; primarySpec: { provider: string; model: string | null } | null };
+
+function finalReviewPassNeed(
   store: Store,
   input: {
     sourceRunId: number;
@@ -2433,31 +2436,81 @@ function shouldQueueFinalReviewPass(
     changedLines: number;
     protectedPaths: readonly string[];
   },
-): boolean {
-  // Strictly bounded: never queue if a final pass already exists on this source run.
+): FinalReviewPassNeed {
+  // Strictly bounded: never queue or block twice if a final pass already exists on this source run.
   if (store.handle.prepare("SELECT 1 FROM review_pass WHERE source_run = ? AND pass_kind = 'final' LIMIT 1").get(input.sourceRunId) !== undefined) {
-    return false;
+    return { required: false };
   }
-  const primaryRevRun = store.getRun(input.reviewerRunId);
-  const primarySpec = primaryRevRun !== null
-    ? { provider: primaryRevRun.provider, model: primaryRevRun.model }
-    : (() => {
-        const sealed = store.sealedRouteOf(input.taskId);
-        return sealed.ok ? { provider: legOf(sealed.route, "review").provider, model: legOf(sealed.route, "review").model } : null;
-      })();
-  if (primarySpec === null) return false;
-  const independent = selectIndependentFinalReviewer(store, input.repo, primarySpec);
-  if (independent === null) return false;
   const sealed = store.sealedRouteOf(input.taskId);
   const plannedWork = sealed.ok && sealed.route.size !== null && !makesNoPlan(sealed.route.size, sealed.route.risk);
   const convergedLoop = sendBacksUsed(store, input.taskId) >= 1;
-  return (
+  const required = (
     convergedLoop
     || plannedWork
     || input.changedFiles >= FINAL_PASS_CHANGED_FILES
     || input.changedLines >= FINAL_PASS_CHANGED_LINES
     || input.protectedPaths.length > 0
   );
+  if (!required) return { required: false };
+
+  const primaryRevRun = store.getRun(input.reviewerRunId);
+  const primarySpec = primaryRevRun !== null
+    ? { provider: primaryRevRun.provider, model: primaryRevRun.model }
+    : sealed.ok
+      ? { provider: legOf(sealed.route, "review").provider, model: legOf(sealed.route, "review").model }
+      : (() => {
+          const ref = store.lookupRef(input.taskId);
+          const reviewRef = ref === null ? undefined : { agentProvider: null, agentModel: null, reviewerProvider: ref.reviewerProvider ?? null, reviewerModel: ref.reviewerModel ?? null };
+          const resolved = resolvePhaseAgent(store, "review", input.repo, {}, reviewRef);
+          return resolved.ok ? resolved.spec : null;
+        })();
+  const independent = primarySpec === null ? null : selectIndependentFinalReviewer(store, input.repo, primarySpec);
+  return { required: true, independent, primarySpec };
+}
+
+/** Record a visible BLOCKED required final review pass when no independent second review model is configured. */
+function recordBlockedFinalPass(
+  store: Store,
+  input: { sourceRunId: number; taskId: string; repo: string; reason: string; now: Date },
+): void {
+  const run = store.getRun(input.sourceRunId);
+  if (run === null || run.role !== "builder") return;
+  if (store.handle.prepare("SELECT 1 FROM review_pass WHERE source_run = ? AND pass_kind = 'final' LIMIT 1").get(input.sourceRunId) !== undefined) {
+    return;
+  }
+  const at = input.now.toISOString();
+  const reviewedHead = run.headRevision ?? run.baseRevision ?? null;
+  const scopeDigest = run.scopeDigest ?? store.getScope(input.taskId)?.digest ?? null;
+  store.handle.prepare(`INSERT INTO review_pass (
+    source_run, task_id, repo, pass_kind, pass_mode, request_id, state, base_head, reviewed_head, scope_digest, reason, queued_at, finished_at
+  ) VALUES (?, ?, ?, 'final', 'full', NULL, 'not-reviewed', ?, ?, ?, ?, ?, ?)`)
+    .run(input.sourceRunId, input.taskId, input.repo, run.baseRevision ?? null, reviewedHead, scopeDigest, input.reason, at, at);
+  store.handle.prepare(`INSERT INTO build_review (run, task_id, repo, state, request, reason, queued_at, finished_at)
+    VALUES (?, ?, ?, 'not-reviewed', NULL, ?, ?, ?)
+    ON CONFLICT(run) DO UPDATE SET state = 'not-reviewed', request = NULL, reason = excluded.reason, finished_at = excluded.finished_at`)
+    .run(input.sourceRunId, input.taskId, input.repo, input.reason, at, at);
+  store.recordAction({
+    at,
+    actor: AUTOMATIC_REVIEWER,
+    repo: input.repo === "" ? null : input.repo,
+    taskId: input.taskId,
+    runId: input.sourceRunId,
+    action: "final review blocked",
+    outcome: "blocked",
+    source: "work",
+    detail: input.reason,
+  });
+  const taskRefId = store.lookupRef(input.taskId)?.id;
+  store.enqueueNotification({
+    ...(taskRefId === undefined ? {} : { source: { taskRef: taskRefId } }),
+    dedupeKey: `final-review-blocked:${input.sourceRunId}`,
+    kind: "finding",
+    pushClass: "attention",
+    subject: `Final review blocked on ${input.taskId}`,
+    body: input.reason,
+    link: `/t/${encodeURIComponent(input.taskId)}`,
+  }, input.now);
+  store.bumpWake();
 }
 
 /**
@@ -2594,16 +2647,18 @@ function settleReviewPass(
       : null;
     const settleReason = [problem, disagreementReason, unresolvedNote].filter((one): one is string => one !== null).join("; ") || null;
     settle(store, sourceRunId, "reviewed", { findings, sentBackAs, ...(settleReason === null ? {} : { reason: settleReason }), passKind, requestId: input.requestId ?? null }, at);
-    // If primary pass converged cleanly and warrants an independent final pass on a different model, queue it atomically
-    // right after primary settles (keeping `build_review.state = 'pending'` until the final pass finishes).
+    // If primary pass converged cleanly and requires an independent final pass, either queue it on the independent
+    // model or record a visible BLOCKED final pass (never silently skip a required final review gate).
     let queuedFinal = false;
+    let blockedFinalReason: string | null = null;
     if (
       passKind === "primary"
       && sentBackAs === null
       && high.length === 0
       && evaluated.violated.length === 0
       && evaluated.unresolved.length === 0
-      && shouldQueueFinalReviewPass(store, {
+    ) {
+      const need = finalReviewPassNeed(store, {
         sourceRunId,
         reviewerRunId,
         taskId,
@@ -2611,15 +2666,22 @@ function settleReviewPass(
         changedFiles: input.changedFiles ?? 0,
         changedLines: input.changedLines ?? 0,
         protectedPaths: input.protectedPaths ?? [],
-      })
-    ) {
-      queueLocked(store, repo, sourceRunId, root, at, "final");
-      queuedFinal = store.handle.prepare("SELECT 1 FROM review_pass WHERE source_run = ? AND pass_kind = 'final' AND state = 'pending' LIMIT 1").get(sourceRunId) !== undefined;
+      });
+      if (need.required) {
+        if (need.independent !== null) {
+          queueLocked(store, repo, sourceRunId, root, at, "final");
+          queuedFinal = store.handle.prepare("SELECT 1 FROM review_pass WHERE source_run = ? AND pass_kind = 'final' AND state = 'pending' LIMIT 1").get(sourceRunId) !== undefined;
+        } else {
+          blockedFinalReason = missingIndependentReviewerReason(need.primarySpec);
+          recordBlockedFinalPass(store, { sourceRunId, taskId, repo, reason: blockedFinalReason, now: at });
+        }
+      }
     }
     const followUp = sentBackAs === null && !queuedFinal
       ? fileReviewFollowUp(store, { run: sourceRunId, taskId, repo, findings }, at)
       : null;
-    return { sentBackAs, problem: settleReason, followUp, queuedFinal };
+    const problemSummary = [settleReason, blockedFinalReason].filter((one): one is string => one !== null).join("; ") || null;
+    return { sentBackAs, problem: problemSummary, followUp, queuedFinal };
   });
   const counted = `${findings.length} finding${findings.length === 1 ? "" : "s"}, ${high.length} high`;
   const detail = [counted, ...(settled.problem === null ? [] : [settled.problem]), ...(settled.followUp === null ? [] : [`follow-up ${settled.followUp}`])].join("; ");
