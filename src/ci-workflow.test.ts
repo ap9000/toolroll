@@ -618,48 +618,115 @@ describe("the CI workflows", () => {
     expect(flagFail).toBeGreaterThan(smoke);
     expect(verify.steps![cdnWait]?.id).toBe("wait");
     expect(verify.steps![cdnWait]?.run).toContain('node scripts/npm-cdn-wait.mjs --package toolroll --version "$VERSION" --sha256 "$TARBALL_SHA256" --allow-github-mirror --download "$RUNNER_TEMP/verified/$TARBALL" --output "$GITHUB_OUTPUT" --timeout-seconds 1800');
-    expect(verify.steps![smoke]?.env).toMatchObject({ VERIFIED_SOURCE: "${{ steps.wait.outputs.source }}" });
-    expect(verify.steps![smoke]?.run).toContain('node scripts/install-smoke.mjs --tarball "$RUNNER_TEMP/package/$TARBALL" --verified-tarball "$RUNNER_TEMP/verified/$TARBALL"');
+    expect(verify.steps![smoke]?.env).toMatchObject({
+      VERIFIED_SOURCE: "${{ steps.wait.outputs.source }}",
+      VERIFIED_INTEGRITY: "${{ steps.wait.outputs.integrity }}",
+    });
+    expect(verify.steps![smoke]?.run).toContain('node scripts/install-smoke.mjs --tarball "$RUNNER_TEMP/package/$TARBALL" --verified-tarball "$RUNNER_TEMP/verified/$TARBALL" --integrity "$VERIFIED_INTEGRITY"');
     expect(verify.steps![smoke]?.run).toContain('node scripts/install-smoke.mjs --tarball "$RUNNER_TEMP/package/$TARBALL" --published "toolroll@$VERSION"');
     expect(verify.steps![flagFail]?.if).toBe("${{ failure() }}");
     expect(verify.steps![flagFail]?.run).toContain("::error::");
     expect(runsOf(verify).filter(run => /\$\{\{/.test(run))).toEqual([]);
-    // Execute verify-install.yml's actual smoke dispatch step: github -> --verified-tarball, npm -> --published, unknown -> fail closed.
+    // Execute verify-install.yml's actual smoke dispatch step:
+    // - missing/non-sha512 VERIFIED_INTEGRITY -> fail closed without running install-smoke;
+    // - github -> --verified-tarball + --integrity;
+    // - npm -> --published;
+    // - npm-fresh -> tries --published FIRST, falls back to --verified-tarball + --integrity ONLY on ETARGET;
+    // - unknown source -> fail closed.
     const smokeScratch = mkdtempSync(join(tmpdir(), "so-verify-install-step-"));
     try {
       const fakeBin = join(smokeScratch, "bin");
       const argvLog = join(smokeScratch, "argv.log");
+      const validIntegrity = `sha512-${"A".repeat(86)}==`;
       mkdirSync(fakeBin, { recursive: true });
       const nodeStub = join(fakeBin, "node");
-      writeFileSync(nodeStub, `#!/bin/sh\nprintf '%s\\n' "$@" > "${argvLog}"\n`);
+      writeFileSync(nodeStub, [
+        "#!/bin/sh",
+        `printf '%s\\n' "$@" >> "${argvLog}"`,
+        `printf '%s\\n' "---" >> "${argvLog}"`,
+        'if [ "${STUB_PUBLISHED_MODE:-ok}" = "etarget" ] && printf "%s" "$*" | grep -q -- "--published"; then',
+        '  echo "npm error code ETARGET: No matching version found for toolroll@0.9.166." >&2',
+        "  exit 1",
+        "fi",
+        'if [ "${STUB_PUBLISHED_MODE:-ok}" = "fail" ] && printf "%s" "$*" | grep -q -- "--published"; then',
+        '  echo "FAIL  toolroll demo --json starts" >&2',
+        "  exit 1",
+        "fi",
+        "",
+      ].join("\n"));
       chmodSync(nodeStub, 0o755);
-      const runSmokeStep = (source: string) => spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", String(verify.steps![smoke]?.run)], {
-        cwd: smokeScratch,
-        encoding: "utf8",
-        env: {
-          PATH: `${fakeBin}:/usr/bin:/bin`,
-          RUNNER_TEMP: join(smokeScratch, "runner-temp"),
-          VERSION: "0.9.166",
-          TARBALL: "toolroll-0.9.166.tgz",
-          VERIFIED_SOURCE: source,
-        },
-      });
+      const readCalls = () => readFileSync(argvLog, "utf8").trim().split("\n---\n").map(block => block.replace(/\n---$/, "").split("\n"));
+      const runSmokeStep = (source: string, integrity = validIntegrity, mode = "ok") => {
+        rmSync(argvLog, { force: true });
+        return spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", String(verify.steps![smoke]?.run)], {
+          cwd: smokeScratch,
+          encoding: "utf8",
+          env: {
+            PATH: `${fakeBin}:/usr/bin:/bin`,
+            RUNNER_TEMP: join(smokeScratch, "runner-temp"),
+            VERSION: "0.9.166",
+            TARBALL: "toolroll-0.9.166.tgz",
+            VERIFIED_SOURCE: source,
+            VERIFIED_INTEGRITY: integrity,
+            STUB_PUBLISHED_MODE: mode,
+          },
+        });
+      };
+      // Missing or non-sha512 VERIFIED_INTEGRITY fails closed before install-smoke ever runs.
+      for (const badIntegrity of ["", "sha256-downgraded", "sha512-short=="]) {
+        const missingIntRun = runSmokeStep("npm-fresh", badIntegrity);
+        expect(missingIntRun.status, badIntegrity).toBe(1);
+        expect(missingIntRun.stdout).toContain("::error::");
+        expect(readdirSync(smokeScratch)).not.toContain("argv.log");
+      }
       const ghRun = runSmokeStep("github");
       expect(ghRun.status, ghRun.stderr).toBe(0);
-      expect(readFileSync(argvLog, "utf8").trim().split("\n")).toEqual([
+      expect(readCalls()).toEqual([[
         "scripts/install-smoke.mjs",
         "--tarball", join(smokeScratch, "runner-temp", "package", "toolroll-0.9.166.tgz"),
         "--verified-tarball", join(smokeScratch, "runner-temp", "verified", "toolroll-0.9.166.tgz"),
-      ]);
-      const npmRun = runSmokeStep("npm");
-      expect(npmRun.status, npmRun.stderr).toBe(0);
-      expect(readFileSync(argvLog, "utf8").trim().split("\n")).toEqual([
+        "--integrity", validIntegrity,
+      ]]);
+      // npm-fresh MUST try --published first when registry install succeeds (not jump straight to local tarball).
+      const npmFreshPublishedRun = runSmokeStep("npm-fresh", validIntegrity, "ok");
+      expect(npmFreshPublishedRun.status, npmFreshPublishedRun.stderr).toBe(0);
+      expect(readCalls()).toEqual([[
         "scripts/install-smoke.mjs",
         "--tarball", join(smokeScratch, "runner-temp", "package", "toolroll-0.9.166.tgz"),
         "--published", "toolroll@0.9.166",
+      ]]);
+      // npm-fresh falls back to --verified-tarball + --integrity ONLY on ETARGET.
+      const npmFreshEtargetRun = runSmokeStep("npm-fresh", validIntegrity, "etarget");
+      expect(npmFreshEtargetRun.status, npmFreshEtargetRun.stderr).toBe(0);
+      expect(readCalls()).toEqual([
+        [
+          "scripts/install-smoke.mjs",
+          "--tarball", join(smokeScratch, "runner-temp", "package", "toolroll-0.9.166.tgz"),
+          "--published", "toolroll@0.9.166",
+        ],
+        [
+          "scripts/install-smoke.mjs",
+          "--tarball", join(smokeScratch, "runner-temp", "package", "toolroll-0.9.166.tgz"),
+          "--verified-tarball", join(smokeScratch, "runner-temp", "verified", "toolroll-0.9.166.tgz"),
+          "--integrity", validIntegrity,
+        ],
       ]);
+      // npm-fresh MUST NOT fall back to local tarball on non-ETARGET smoke failures.
+      const npmFreshOtherFail = runSmokeStep("npm-fresh", validIntegrity, "fail");
+      expect(npmFreshOtherFail.status).toBe(1);
+      expect(readCalls()).toEqual([[
+        "scripts/install-smoke.mjs",
+        "--tarball", join(smokeScratch, "runner-temp", "package", "toolroll-0.9.166.tgz"),
+        "--published", "toolroll@0.9.166",
+      ]]);
+      const npmRun = runSmokeStep("npm");
+      expect(npmRun.status, npmRun.stderr).toBe(0);
+      expect(readCalls()).toEqual([[
+        "scripts/install-smoke.mjs",
+        "--tarball", join(smokeScratch, "runner-temp", "package", "toolroll-0.9.166.tgz"),
+        "--published", "toolroll@0.9.166",
+      ]]);
       for (const badSource of ["", "other"]) {
-        rmSync(argvLog, { force: true });
         const badRun = runSmokeStep(badSource);
         expect(badRun.status, badSource).toBe(1);
         expect(badRun.stdout).toContain("::error::");

@@ -1,9 +1,15 @@
 /**
- * Verified release tarball resolution for `toolroll update` (rm-142).
+ * Verified release metadata and tarball resolution for `toolroll update` (rm-142, rm-163).
  *
  * Trust rule (non-negotiable):
  * - The npm registry packument for the exact target version is the ONLY trust anchor
  *   (`version`, `dist.tarball`, strict `sha512-...` `dist.integrity`, and `dist.attestations`).
+ * - Metadata must come over HTTPS from an exact allowlisted npm-owned host (`registry.npmjs.org`),
+ *   with no embedded credentials, non-default port, or untrusted redirect. Fresh reads try the
+ *   exact-version endpoint with `Cache-Control: no-cache`, `Pragma: no-cache`, and a cache-busting
+ *   query first, then fall back to the normal registry read when the fresh endpoint is unavailable.
+ *   (npm's `replicate.npmjs.com/<pkg>` endpoint is not documented in this repo or bundled npm docs
+ *   and was retired by npm for package documents, so it is neither requested nor allowlisted.)
  * - A version npm does not list is NEVER downloaded or installed.
  * - When npm's CDN does not serve the tarball yet (HTTP 404/410/502/503/504), the updater
  *   may download the exact release tarball from the pinned GitHub release URL
@@ -15,25 +21,36 @@
  *   GitHub failure refuses the GitHub source, discards the bytes, and falls back to waiting
  *   for npm.
  */
-import { createHash, timingSafeEqual } from "node:crypto";
 import { NAME } from "./names.js";
+import {
+  ALLOWED_NPM_METADATA_HOSTS,
+  directFetch,
+  isAllowedGithubDownloadUrl,
+  isAllowedNpmMetadataUrl,
+  isAllowedNpmTarballUrl,
+  isStrictSha512Integrity,
+  probeFreshVersionMetadata,
+  sha512MatchesIntegrity,
+} from "./npm-release-shared.mjs";
 import { REGISTRY } from "./releases.js";
+
+export {
+  ALLOWED_NPM_METADATA_HOSTS,
+  isAllowedGithubDownloadUrl,
+  isAllowedNpmMetadataUrl,
+  isAllowedNpmTarballUrl,
+  isStrictSha512Integrity,
+  sha512MatchesIntegrity,
+};
 
 const GITHUB_RELEASE_BASE = "https://github.com/ap9000/toolroll/releases/download";
 const STRICT_VERSION = /^\d+\.\d+\.\d+$/;
-/** Exact 64-byte SHA-512 SRI integrity string (88 base64 characters ending in `==`). */
-const STRICT_SHA512_SRI = /^sha512-[A-Za-z0-9+/]{86}==$/;
 const MAX_TARBALL_BYTES = 256 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
 const DEFAULT_TIMEOUT_MS = 120_000;
+const METADATA_TIMEOUT_MS = 30_000;
 const UNAVAILABLE_STATUSES = new Set([404, 410, 502, 503, 504]);
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-const ALLOWED_GITHUB_DOWNLOAD_HOSTS = new Set([
-  "github.com",
-  "objects.githubusercontent.com",
-  "release-assets.githubusercontent.com",
-  "github-releases.githubusercontent.com",
-]);
 
 /** Thrown when npm's CDN does not serve a listed tarball yet (404/410/502/503/504). */
 export class TarballUnavailableError extends Error {
@@ -108,42 +125,214 @@ export async function resolveReleaseWithIntegrity<T extends ReleaseMetadata>(
   }
 }
 
-/** Whether `value` is a strict `sha512-<86 base64>==` SRI integrity string. */
-export function isStrictSha512Integrity(value: unknown): value is string {
-  return typeof value === "string" && STRICT_SHA512_SRI.test(value);
-}
+type NpmReleaseMetadata = {
+  version: string;
+  tarball: string;
+  integrity: string;
+  attestations: string | null;
+};
 
-/** Constant-time check that `bytes` hash to `expectedIntegrity` (strict `sha512-...` SRI only). */
-export function sha512MatchesIntegrity(bytes: Uint8Array, expectedIntegrity: string): boolean {
-  if (!isStrictSha512Integrity(expectedIntegrity)) return false;
-  const expected = Buffer.from(expectedIntegrity.slice("sha512-".length), "base64");
-  if (expected.length !== 64) return false;
-  const actual = createHash("sha512").update(bytes).digest();
-  return actual.length === expected.length && timingSafeEqual(actual, expected);
-}
+type NpmMetadataFetchResult =
+  | { ok: true; release: NpmReleaseMetadata; source: "bypass" | "registry"; url: string }
+  | { ok: false; kind: "untrusted-host" | "http" | "network" | "parse"; status?: number; url: string; reason: string };
 
-/** Whether `url` is HTTPS with no embedded credentials on the exact npm registry origin. */
-export function isAllowedNpmTarballUrl(url: string, registry = REGISTRY): boolean {
+type RawVersionManifest = {
+  name?: unknown;
+  version?: unknown;
+  dist?: {
+    tarball?: unknown;
+    integrity?: unknown;
+    attestations?: { url?: unknown };
+  };
+};
+
+function redirectTargetUntrusted(response: Response, currentUrl: string): string | null {
+  const location = response.headers.get("location");
+  if (location === null || location.trim() === "") return null;
   try {
-    const target = new URL(url);
-    const base = new URL(registry);
-    return target.protocol === "https:" && base.protocol === "https:"
-      && target.origin === base.origin && target.username === "" && target.password === "";
+    const next = new URL(location, currentUrl).href;
+    return isAllowedNpmMetadataUrl(next) ? null : next;
   } catch {
-    return false;
+    return location;
   }
 }
 
-/** Whether `url` is HTTPS with no embedded credentials on an allowlisted GitHub release asset host. */
-export function isAllowedGithubDownloadUrl(url: string): boolean {
-  try {
-    const target = new URL(url);
-    return target.protocol === "https:"
-      && target.username === "" && target.password === ""
-      && ALLOWED_GITHUB_DOWNLOAD_HOSTS.has(target.hostname.toLowerCase());
-  } catch {
-    return false;
+/**
+ * Fetch exact-version release metadata from npm with CDN bypass first, falling back to the normal
+ * registry read when the bypass request is unavailable, disagrees on package/version, or lacks
+ * strict `sha512-...` `dist.integrity`:
+ *   1. `https://registry.npmjs.org/<pkg>/<version>?_=<bust>` with `Cache-Control: no-cache` and
+ *      `Pragma: no-cache` (via shared `probeFreshVersionMetadata`);
+ *   2. Normal `https://registry.npmjs.org/<pkg>/<version>` read.
+ *
+ * Trust rule (non-negotiable):
+ * - Every request URL, response URL, and `dist.tarball` must stay on an exact allowlisted npm-owned
+ *   HTTPS host (`ALLOWED_NPM_METADATA_HOSTS`), with no credentials, non-default port, or untrusted
+ *   redirect. Untrusted hosts are refused immediately without falling back.
+ */
+export async function fetchNpmReleaseMetadata(
+  version: string,
+  options: {
+    pkg?: string;
+    registry?: string;
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+    cacheBust?: () => string;
+  } = {},
+): Promise<NpmMetadataFetchResult> {
+  const pkg = options.pkg ?? NAME;
+  const registry = (options.registry ?? REGISTRY).replace(/\/+$/, "");
+  const fetcher = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? METADATA_TIMEOUT_MS;
+
+  if (!STRICT_VERSION.test(version)) {
+    return { ok: false, kind: "parse", url: "", reason: `${version} is not a release version (x.y.z). Nothing was changed.` };
   }
+
+  const normalUrl = `${registry}/${encodeURIComponent(pkg)}/${encodeURIComponent(version)}`;
+  if (!isAllowedNpmMetadataUrl(normalUrl)) {
+    return {
+      ok: false,
+      kind: "untrusted-host",
+      url: normalUrl,
+      reason: `The npm metadata host is not allowlisted (${normalUrl.slice(0, 120)}). Nothing was changed.`,
+    };
+  }
+
+  const fresh = await probeFreshVersionMetadata({
+    pkg,
+    version,
+    registry,
+    fetchImpl: fetcher,
+    timeoutMs,
+    ...(options.cacheBust === undefined ? {} : { cacheBust: options.cacheBust }),
+  });
+  if (fresh.ok) {
+    return { ok: true, source: "bypass", url: fresh.url, release: fresh.release };
+  }
+  if (!fresh.fallback) {
+    return {
+      ok: false,
+      kind: "untrusted-host",
+      ...(fresh.status === undefined ? {} : { status: fresh.status }),
+      url: fresh.url,
+      reason: fresh.reason,
+    };
+  }
+
+  // Fresh endpoint was unavailable, disagreed on package/version, or lacked strict sha512 integrity:
+  // fall back to the normal registry read.
+  const readNormal = async (): Promise<NpmMetadataFetchResult> => {
+    let response: Response;
+    try {
+      response = await directFetch(normalUrl, {
+        headers: { accept: "application/json" },
+        redirect: "error",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        signal: AbortSignal.timeout(timeoutMs),
+      }, fetcher);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return { ok: false, kind: "network", url: normalUrl, reason: `${normalUrl} could not be reached (${detail}). Nothing was changed.` };
+    }
+
+    if (typeof response.url === "string" && response.url !== "" && !isAllowedNpmMetadataUrl(response.url)) {
+      await response.body?.cancel().catch(() => {});
+      return {
+        ok: false,
+        kind: "untrusted-host",
+        url: response.url,
+        reason: `The npm metadata response came from an untrusted host (${response.url.slice(0, 120)}). Nothing was changed.`,
+      };
+    }
+
+    if (REDIRECT_STATUSES.has(response.status)) {
+      await response.body?.cancel().catch(() => {});
+      const untrusted = redirectTargetUntrusted(response, normalUrl);
+      if (untrusted !== null) {
+        return {
+          ok: false,
+          kind: "untrusted-host",
+          status: response.status,
+          url: untrusted,
+          reason: `The npm metadata request redirected to an untrusted host (${untrusted.slice(0, 120)}). Nothing was changed.`,
+        };
+      }
+      return { ok: false, kind: "http", status: response.status, url: normalUrl, reason: `${normalUrl} redirected unexpectedly (${response.status}). Nothing was changed.` };
+    }
+
+    if (response.status !== 200) {
+      await response.body?.cancel().catch(() => {});
+      return { ok: false, kind: "http", status: response.status, url: normalUrl, reason: `${normalUrl} answered ${response.status}. Nothing was changed.` };
+    }
+
+    let raw: unknown;
+    try {
+      raw = await response.json();
+    } catch {
+      return { ok: false, kind: "parse", url: normalUrl, reason: `${normalUrl} returned unreadable metadata JSON. Nothing was changed.` };
+    }
+
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+      return { ok: false, kind: "parse", url: normalUrl, reason: `${normalUrl} returned invalid metadata JSON. Nothing was changed.` };
+    }
+
+    const body = raw as RawVersionManifest;
+    if (body.name !== undefined && body.name !== pkg) {
+      return {
+        ok: false,
+        kind: "parse",
+        url: normalUrl,
+        reason: `The registry answered with package ${String(body.name)}, not ${pkg}. Nothing was changed.`,
+      };
+    }
+    if (typeof body.version !== "string" || body.version !== version) {
+      return {
+        ok: false,
+        kind: "parse",
+        url: normalUrl,
+        reason: `The registry answered with ${String(body.version ?? "")}, not ${version}. Nothing was changed.`,
+      };
+    }
+
+    const dist = body.dist !== null && typeof body.dist === "object" && !Array.isArray(body.dist) ? body.dist : undefined;
+    const tarball = typeof dist?.tarball === "string" ? dist.tarball : "";
+    if (tarball !== "" && !isAllowedNpmTarballUrl(tarball, registry)) {
+      return {
+        ok: false,
+        kind: "untrusted-host",
+        url: tarball,
+        reason: "The package is not hosted on the npm registry. Nothing was changed.",
+      };
+    }
+
+    const attestations = dist?.attestations !== null && typeof dist?.attestations === "object" && typeof dist.attestations.url === "string"
+      ? dist.attestations.url
+      : null;
+
+    return {
+      ok: true,
+      source: "registry",
+      url: normalUrl,
+      release: {
+        version: typeof body.version === "string" ? body.version : "",
+        tarball,
+        integrity: typeof dist?.integrity === "string" ? dist.integrity : "",
+        attestations,
+      },
+    };
+  };
+
+  const fallback = await readNormal();
+  if (!fallback.ok && fallback.kind !== "untrusted-host" && fresh.kind === "missing-integrity" && fresh.incompleteRelease !== undefined) {
+    // Fresh metadata had valid host/pkg/version but lacked strict sha512 integrity, while the normal
+    // registry endpoint is still catching up (e.g. 404). Return the incomplete release so
+    // `resolveReleaseWithIntegrity` keeps polling on schedule instead of aborting early — never
+    // accepting or contacting GitHub until strict sha512 integrity appears.
+    return { ok: true, source: "bypass", url: fresh.url, release: fresh.incompleteRelease };
+  }
+  return fallback;
 }
 
 /** Pinned GitHub release asset URL for a validated release version (`x.y.z`). */
@@ -178,12 +367,12 @@ export async function fetchStrictTarball(
       return { ok: false, kind: "error", reason: `download URL rejected (${current.slice(0, 120)})` };
     }
     try {
-      response = await fetcher(current, {
+      response = await directFetch(current, {
         redirect: "manual",
         credentials: "omit",
         referrerPolicy: "no-referrer",
         signal: AbortSignal.timeout(timeoutMs),
-      });
+      }, fetcher);
     } catch (error) {
       return { ok: false, kind: "error", reason: error instanceof Error ? error.message : String(error) };
     }

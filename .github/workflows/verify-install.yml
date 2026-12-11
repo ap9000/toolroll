@@ -3,10 +3,12 @@ name: Verify install
 # Post-publish readiness and fresh install smoke (fail-closed, zero write permissions, never mints OIDC or publishes).
 # Triggered automatically when Publish completes successfully, so npm CDN propagation waits (up to 30 min) never hold
 # Publish's critical path. Downloads the exact `package` artifact from the triggering Publish run, verifies the tag sits
-# on origin/main and matches package.json's version, polls npm's packument + tarball up to 30 minutes (falling back to
-# the GitHub release asset ONLY when npm metadata already carries strict sha512 dist.integrity and the downloaded bytes
-# match BOTH npm's dist.integrity and the exact Publish tarball SHA-256), and runs a fresh global install smoke of the
-# verified published release. Any mismatch, timeout, or smoke failure fails this workflow loudly (non-zero exit,
+# on origin/main and matches package.json's version, polls npm's exact-version metadata with CDN bypass first (falling
+# back to the normal packument) + tarball up to 30 minutes (requiring strict sha512 dist.integrity from npm metadata
+# unconditionally, verifying downloaded bytes against BOTH npm's dist.integrity and Publish's SHA-256, and falling back
+# to the GitHub release asset only when npm's tarball CDN lags), and runs a fresh global install smoke of the verified
+# published release (for npm-fresh, trying `--published` first and falling back to `--verified-tarball --integrity` only
+# on ETARGET, matching the updater). Any mismatch, timeout, or smoke failure fails this workflow loudly (non-zero exit,
 # ::error:: annotation, step summary). Re-running resumes verification without republishing.
 
 on:
@@ -101,11 +103,35 @@ jobs:
           VERSION: ${{ steps.tarball.outputs.version }}
           TARBALL: ${{ steps.tarball.outputs.tarball }}
           VERIFIED_SOURCE: ${{ steps.wait.outputs.source }}
+          VERIFIED_INTEGRITY: ${{ steps.wait.outputs.integrity }}
         run: |
+          if ! [[ "$VERIFIED_INTEGRITY" =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]]; then
+            echo "::error::Missing or invalid npm sha512 dist.integrity from wait step: ${VERIFIED_INTEGRITY:-empty}"
+            exit 1
+          fi
           if [ "$VERIFIED_SOURCE" = "github" ]; then
-            node scripts/install-smoke.mjs --tarball "$RUNNER_TEMP/package/$TARBALL" --verified-tarball "$RUNNER_TEMP/verified/$TARBALL"
+            node scripts/install-smoke.mjs --tarball "$RUNNER_TEMP/package/$TARBALL" --verified-tarball "$RUNNER_TEMP/verified/$TARBALL" --integrity "$VERIFIED_INTEGRITY"
           elif [ "$VERIFIED_SOURCE" = "npm" ]; then
             node scripts/install-smoke.mjs --tarball "$RUNNER_TEMP/package/$TARBALL" --published "toolroll@$VERSION"
+          elif [ "$VERIFIED_SOURCE" = "npm-fresh" ]; then
+            smoke_log="$(mktemp)"
+            set +e
+            node scripts/install-smoke.mjs --tarball "$RUNNER_TEMP/package/$TARBALL" --published "toolroll@$VERSION" >"$smoke_log" 2>&1
+            smoke_status=$?
+            set -e
+            cat "$smoke_log"
+            if [ "$smoke_status" -eq 0 ]; then
+              rm -f "$smoke_log"
+              exit 0
+            fi
+            if grep -Eiq '(^|[^A-Za-z0-9_])ETARGET([^A-Za-z0-9_]|$)|No matching version found' "$smoke_log"; then
+              rm -f "$smoke_log"
+              echo "npm CDN packument still lags behind fresh metadata (ETARGET); falling back to sha512-verified downloaded tarball."
+              node scripts/install-smoke.mjs --tarball "$RUNNER_TEMP/package/$TARBALL" --verified-tarball "$RUNNER_TEMP/verified/$TARBALL" --integrity "$VERIFIED_INTEGRITY"
+            else
+              rm -f "$smoke_log"
+              exit "$smoke_status"
+            fi
           else
             echo "::error::Unexpected verified tarball source: ${VERIFIED_SOURCE:-empty}"
             exit 1

@@ -1,18 +1,27 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, test } from "vitest";
 import {
+  ALLOWED_NPM_METADATA_HOSTS,
   TarballUnavailableError,
+  fetchNpmReleaseMetadata,
   fetchStrictTarball,
   githubReleaseTarballUrl,
   isAllowedGithubDownloadUrl,
+  isAllowedNpmMetadataUrl,
   isAllowedNpmTarballUrl,
   isStrictSha512Integrity,
   resolveReleaseWithIntegrity,
   resolveVerifiedTarball,
   sha512MatchesIntegrity,
 } from "./release-tarball.js";
+import { directNodeHttpsFetch } from "./npm-release-shared.mjs";
 import { REGISTRY } from "./releases.js";
 import { machineSystem, startRuntimeRollback, UPDATE_STEPS, type UpdateSystem } from "./toolroll-update.js";
 import { TARBALL, fixture, provenance, sha512 } from "../test/toolroll-update-kit.js";
@@ -693,5 +702,554 @@ describe("toolroll update fast-install via npm-integrity-verified GitHub release
     });
     expect(cancelledRes).toEqual({ ok: false, cancelled: true, reason: "cancelled" });
     expect(calls).toBe(1);
+  });
+});
+
+describe("rm-163: fresh npm version metadata read with CDN bypass and strict host allowlist", () => {
+  test("isAllowedNpmMetadataUrl allows only exact HTTPS allowlisted npm hosts without credentials or custom ports", () => {
+    expect([...ALLOWED_NPM_METADATA_HOSTS]).toEqual(["registry.npmjs.org"]);
+    for (const good of [
+      "https://registry.npmjs.org/toolroll/0.9.167?_=1797000000-abcd1234",
+      "https://registry.npmjs.org/toolroll/0.9.167",
+      "https://REGISTRY.NPMJS.ORG:443/toolroll/0.9.167?_=1",
+    ]) {
+      expect(isAllowedNpmMetadataUrl(good), good).toBe(true);
+    }
+    for (const bad of [
+      "",
+      "http://registry.npmjs.org/toolroll/0.9.167",
+      "https://registry.npmjs.org:8443/toolroll/0.9.167",
+      "https://user:pass@registry.npmjs.org/toolroll/0.9.167",
+      "https://registry.npmjs.org.evil.example/toolroll/0.9.167",
+      "https://evil.example/toolroll/0.9.167",
+      "https://replicate.npmjs.com/toolroll",
+    ]) {
+      expect(isAllowedNpmMetadataUrl(bad), bad).toBe(false);
+    }
+  });
+
+  test("fetchNpmReleaseMetadata accepts fresh CDN-bypass read for 0.9.167 with no-cache headers and cache-busting query", async () => {
+    const version = "0.9.167";
+    const tarball = `${REGISTRY}/toolroll/-/toolroll-${version}.tgz`;
+    const attestUrl = `${REGISTRY}/-/npm/v1/attestations/toolroll@${version}`;
+    const integrity = sriOf(TARBALL);
+    const seen: { url: string; headers: Headers; init: RequestInit | undefined }[] = [];
+
+    const result = await fetchNpmReleaseMetadata(version, {
+      cacheBust: () => "bust-09167",
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        seen.push({ url, headers: new Headers(init?.headers), init });
+        if (url === `${REGISTRY}/toolroll/${version}?_=bust-09167`) {
+          return new Response(JSON.stringify({
+            name: "toolroll",
+            version,
+            dist: { tarball, integrity, attestations: { url: attestUrl } },
+          }), { status: 200 });
+        }
+        throw new Error(`normal endpoint should not be called when fresh succeeds: ${url}`);
+      }) as typeof fetch,
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      source: "bypass",
+      url: `${REGISTRY}/toolroll/${version}?_=bust-09167`,
+      release: { version, tarball, integrity, attestations: attestUrl },
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.headers.get("accept")).toBe("application/json");
+    expect(seen[0]!.headers.get("cache-control")).toBe("no-cache");
+    expect(seen[0]!.headers.get("pragma")).toBe("no-cache");
+    expect(seen[0]!.init?.redirect).toBe("error");
+    expect(seen[0]!.init?.credentials).toBe("omit");
+    expect(seen[0]!.init?.referrerPolicy).toBe("no-referrer");
+  });
+
+  test("fetchNpmReleaseMetadata refuses wrong host (registry option, redirect, response.url, dist.tarball) without falling back", async () => {
+    const version = "0.9.167";
+    const integrity = sriOf(TARBALL);
+
+    // 1. Non-allowlisted registry option is refused before fetch is ever called.
+    for (const badRegistry of [
+      "https://evil.example",
+      "http://registry.npmjs.org",
+      "https://registry.npmjs.org:8443",
+      "https://user:pass@registry.npmjs.org",
+      "https://registry.npmjs.org.evil.example",
+      "https://replicate.npmjs.com",
+    ]) {
+      let called = false;
+      const res = await fetchNpmReleaseMetadata(version, {
+        registry: badRegistry,
+        fetchImpl: (async () => { called = true; return new Response("{}", { status: 200 }); }) as typeof fetch,
+      });
+      expect(res.ok, badRegistry).toBe(false);
+      if (!res.ok) expect(res.kind, badRegistry).toBe("untrusted-host");
+      expect(called, badRegistry).toBe(false);
+    }
+
+    // 2. Redirect to an untrusted host on fresh endpoint fails closed without falling back.
+    {
+      const urls: string[] = [];
+      const res = await fetchNpmReleaseMetadata(version, {
+        cacheBust: () => "b1",
+        fetchImpl: (async (input: string | URL | Request) => {
+          urls.push(String(input));
+          return new Response(null, { status: 302, headers: { location: "https://evil.example/toolroll/0.9.167" } });
+        }) as typeof fetch,
+      });
+      expect(res).toMatchObject({ ok: false, kind: "untrusted-host" });
+      expect(urls).toEqual([`${REGISTRY}/toolroll/${version}?_=b1`]);
+    }
+
+    // 3. Response whose final URL is on an untrusted host fails closed without falling back.
+    {
+      const urls: string[] = [];
+      const res = await fetchNpmReleaseMetadata(version, {
+        cacheBust: () => "b2",
+        fetchImpl: (async (input: string | URL | Request) => {
+          urls.push(String(input));
+          const fakeRes = new Response(JSON.stringify({
+            name: "toolroll",
+            version,
+            dist: { tarball: `${REGISTRY}/toolroll/-/toolroll-${version}.tgz`, integrity },
+          }), { status: 200 });
+          Object.defineProperty(fakeRes, "url", { value: "https://evil.example/toolroll/0.9.167" });
+          return fakeRes;
+        }) as typeof fetch,
+      });
+      expect(res).toMatchObject({ ok: false, kind: "untrusted-host" });
+      expect(urls).toEqual([`${REGISTRY}/toolroll/${version}?_=b2`]);
+    }
+
+    // 4. Fresh response pointing dist.tarball at an untrusted host fails closed without falling back.
+    {
+      const urls: string[] = [];
+      const res = await fetchNpmReleaseMetadata(version, {
+        cacheBust: () => "b3",
+        fetchImpl: (async (input: string | URL | Request) => {
+          urls.push(String(input));
+          return new Response(JSON.stringify({
+            name: "toolroll",
+            version,
+            dist: { tarball: "https://evil.example/toolroll-0.9.167.tgz", integrity },
+          }), { status: 200 });
+        }) as typeof fetch,
+      });
+      expect(res).toMatchObject({ ok: false, kind: "untrusted-host" });
+      expect(urls).toEqual([`${REGISTRY}/toolroll/${version}?_=b3`]);
+    }
+  });
+
+  test("fetchNpmReleaseMetadata falls back to normal registry read when fresh endpoint is unavailable", async () => {
+    const version = "0.9.167";
+    const tarball = `${REGISTRY}/toolroll/-/toolroll-${version}.tgz`;
+    const attestUrl = `${REGISTRY}/-/npm/v1/attestations/toolroll@${version}`;
+    const integrity = sriOf(TARBALL);
+
+    for (const freshFailure of [
+      () => Promise.reject(new TypeError("fresh connection reset")),
+      () => Promise.resolve(new Response("Service Unavailable", { status: 503 })),
+      () => Promise.resolve(new Response("Not Found", { status: 404 })),
+      () => Promise.resolve(new Response("<html>edge error</html>", { status: 200 })),
+    ]) {
+      const seen: string[] = [];
+      const res = await fetchNpmReleaseMetadata(version, {
+        cacheBust: () => "fb",
+        fetchImpl: (async (input: string | URL | Request) => {
+          const url = String(input);
+          seen.push(url);
+          if (url === `${REGISTRY}/toolroll/${version}?_=fb`) return freshFailure();
+          if (url === `${REGISTRY}/toolroll/${version}`) {
+            return new Response(JSON.stringify({
+              name: "toolroll",
+              version,
+              dist: { tarball, integrity, attestations: { url: attestUrl } },
+            }), { status: 200 });
+          }
+          throw new Error(`unexpected URL: ${url}`);
+        }) as typeof fetch,
+      });
+
+      expect(res).toEqual({
+        ok: true,
+        source: "registry",
+        url: `${REGISTRY}/toolroll/${version}`,
+        release: { version, tarball, integrity, attestations: attestUrl },
+      });
+      expect(seen).toEqual([`${REGISTRY}/toolroll/${version}?_=fb`, `${REGISTRY}/toolroll/${version}`]);
+    }
+  });
+
+  test("updater installs immediately via fresh metadata + verified mirror when normal CDN metadata and tarball lag, and handles ETARGET when npm tarball succeeds ahead of CDN packument", async () => {
+    const version = "0.7.0";
+    const npmTarballUrl = `${REGISTRY}/toolroll/-/toolroll-${version}.tgz`;
+    const ghUrl = githubReleaseTarballUrl(version);
+    const attestUrl = `${REGISTRY}/-/npm/v1/attestations/toolroll@${version}`;
+    const integrity = sriOf(TARBALL);
+
+    // Case A: fresh metadata succeeds while normal registry URL is still 404 and npm tarball is 404 -> uses verified GitHub mirror.
+    {
+      const f = fixture();
+      try {
+        const npm = scriptedDualNpm({ includeRegistryDep: true });
+        const seen: string[] = [];
+        const fakeFetch = (async (input: string | URL | Request) => {
+          const url = String(input);
+          seen.push(url);
+          if (url === `${REGISTRY}/toolroll/${version}?_=fresh-a`) {
+            return new Response(JSON.stringify({
+              name: "toolroll",
+              version,
+              dist: { tarball: npmTarballUrl, integrity, attestations: { url: attestUrl } },
+            }), { status: 200 });
+          }
+          if (url === `${REGISTRY}/toolroll/${version}`) return new Response("stale CDN 404", { status: 404 });
+          if (url === npmTarballUrl) return new Response("tarball CDN lag", { status: 404 });
+          if (url === ghUrl) {
+            return new Response(Buffer.from(TARBALL), { status: 200, headers: { "content-length": String(TARBALL.byteLength) } });
+          }
+          if (url === attestUrl) return new Response(JSON.stringify(provenance()), { status: 200 });
+          throw new Error(`unexpected URL: ${url}`);
+        }) as typeof fetch;
+
+        const machine = machineSystem(join(f.root, "home"), {}, {
+          exec: npm.exec,
+          fetch: fakeFetch,
+          cacheBust: () => "fresh-a",
+          npmTarballWaitMs: 500,
+          npmTarballPollMs: 100,
+        });
+        const outcome = await f.start(machineOverrides(machine));
+        expect(outcome.ok).toBe(true);
+        expect(outcome.phase).toBe("complete");
+        expect(seen).toContain(`${REGISTRY}/toolroll/${version}?_=fresh-a`);
+        expect(seen).not.toContain(`${REGISTRY}/toolroll/${version}`);
+        expect(seen).toContain(ghUrl);
+      } finally { f.close(); }
+    }
+
+    // Case B: fresh metadata + npm tarball succeed, npm install hits ETARGET on stale CDN packument -> falls back to verified local tarball.
+    {
+      const f = fixture();
+      try {
+        const dual = scriptedDualNpm({ includeRegistryDep: true });
+        let installCount = 0;
+        const exec: NonNullable<Parameters<typeof machineSystem>[2]>["exec"] = (cmd, args, opts) => {
+          if (args[0] === "install") {
+            installCount += 1;
+            if (installCount === 1) {
+              return { status: 1, stdout: "", stderr: "npm error code ETARGET\nnpm error notarget No matching version found for toolroll@0.7.0." };
+            }
+          }
+          return dual.exec(cmd, args, opts);
+        };
+        const fakeFetch = (async (input: string | URL | Request) => {
+          const url = String(input);
+          if (url === `${REGISTRY}/toolroll/${version}?_=fresh-b`) {
+            return new Response(JSON.stringify({
+              name: "toolroll",
+              version,
+              dist: { tarball: npmTarballUrl, integrity, attestations: { url: attestUrl } },
+            }), { status: 200 });
+          }
+          if (url === npmTarballUrl) {
+            return new Response(Buffer.from(TARBALL), { status: 200, headers: { "content-length": String(TARBALL.byteLength) } });
+          }
+          if (url === attestUrl) return new Response(JSON.stringify(provenance()), { status: 200 });
+          throw new Error(`unexpected URL: ${url}`);
+        }) as typeof fetch;
+
+        const machine = machineSystem(join(f.root, "home"), {}, {
+          exec,
+          fetch: fakeFetch,
+          cacheBust: () => "fresh-b",
+        });
+        const outcome = await f.start(machineOverrides(machine));
+        expect(outcome.ok).toBe(true);
+        expect(outcome.phase).toBe("complete");
+        expect(installCount).toBe(2);
+        expect(dual.calls[0]?.spec).toEqual({ toolroll: "file:./.verified-toolroll-0.7.0.tgz" });
+      } finally { f.close(); }
+    }
+
+    // Case C: fresh metadata returns valid sha512 integrity, but npm tarball bytes mismatch -> refused, nothing installed.
+    {
+      const f = fixture();
+      try {
+        const npm = scriptedDualNpm();
+        const fakeFetch = (async (input: string | URL | Request) => {
+          const url = String(input);
+          if (url === `${REGISTRY}/toolroll/${version}?_=fresh-c`) {
+            return new Response(JSON.stringify({
+              name: "toolroll",
+              version,
+              dist: { tarball: npmTarballUrl, integrity, attestations: { url: attestUrl } },
+            }), { status: 200 });
+          }
+          if (url === npmTarballUrl) {
+            const bad = new TextEncoder().encode("tampered-npm-tarball");
+            return new Response(Buffer.from(bad), { status: 200, headers: { "content-length": String(bad.byteLength) } });
+          }
+          throw new Error(`unexpected URL: ${url}`);
+        }) as typeof fetch;
+
+        const machine = machineSystem(join(f.root, "home"), {}, {
+          exec: npm.exec,
+          fetch: fakeFetch,
+          cacheBust: () => "fresh-c",
+        });
+        const outcome = await f.start(machineOverrides(machine));
+        expect(outcome.ok).toBe(false);
+        expect(outcome.phase).toBe("refused");
+        expect(outcome.message).toContain("does not match the registry's checksum");
+        expect(npm.calls).toEqual([]);
+      } finally { f.close(); }
+    }
+  });
+
+  test("P2 proxy: fresh metadata, normal metadata, latestVersionNow, and GitHub mirror downloads ignore NODE_USE_ENV_PROXY / HTTP(S)_PROXY", async () => {
+    await expect(directNodeHttpsFetch("http://registry.npmjs.org/toolroll/0.9.167")).rejects.toThrow(/https: URL/);
+    const proxyHits: string[] = [];
+    let targetHits = 0;
+    const proxy = http.createServer((req, res) => {
+      proxyHits.push(`REQ ${req.url ?? ""}`);
+      res.writeHead(502);
+      res.end();
+    });
+    proxy.on("connect", (req, socket) => {
+      proxyHits.push(`CONNECT ${req.url ?? ""}`);
+      socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+    });
+    const target = net.createServer(socket => {
+      targetHits += 1;
+      socket.destroy();
+    });
+    const home = mkdtempSync(join(tmpdir(), "so-proxy-test-updater-"));
+    try {
+      await new Promise<void>(done => proxy.listen(0, "127.0.0.1", done));
+      await new Promise<void>(done => target.listen(0, "127.0.0.1", done));
+      const proxyPort = (proxy.address() as net.AddressInfo).port;
+      const targetPort = (target.address() as net.AddressInfo).port;
+      const tarballModUrl = pathToFileURL(resolve("src/release-tarball.ts")).href;
+      const releasesModUrl = pathToFileURL(resolve("src/releases.ts")).href;
+      const sharedModUrl = pathToFileURL(resolve("src/npm-release-shared.mjs")).href;
+
+      const script = [
+        `import { fetchNpmReleaseMetadata, fetchStrictTarball, githubReleaseTarballUrl, isAllowedGithubDownloadUrl } from ${JSON.stringify(tarballModUrl)};`,
+        `import { latestVersionNow } from ${JSON.stringify(releasesModUrl)};`,
+        `import { directNodeHttpsFetch } from ${JSON.stringify(sharedModUrl)};`,
+        `const targetBase = "https://127.0.0.1:${targetPort}";`,
+        // Control: plain fetch MUST route through the configured proxy so the test proves env proxy is active.
+        `try { await fetch(targetBase + "/control", { signal: AbortSignal.timeout(2000) }); } catch {}`,
+        `const rewriteToTarget = (input, init) => {`,
+        `  const rewritten = String(input).replace(/^https:\\/\\/(?:registry\\.npmjs\\.org|github\\.com)/, targetBase);`,
+        `  return fetch(rewritten, init);`,
+        `};`,
+        // 1. Fresh metadata + normal registry fallback (2 direct target attempts).
+        `await fetchNpmReleaseMetadata("0.9.167", { fetchImpl: rewriteToTarget, timeoutMs: 2000, cacheBust: () => "proxy-1" });`,
+        // 2. GitHub mirror download (1 direct target attempt).
+        `await fetchStrictTarball(githubReleaseTarballUrl("0.9.167"), { allowedUrl: isAllowedGithubDownloadUrl, allowRedirects: true, fetchImpl: rewriteToTarget, timeoutMs: 2000 });`,
+        // 3. latestVersionNow fresh + normal fallback (2 direct target attempts).
+        `try { await latestVersionNow({ fetch: rewriteToTarget, cacheBust: () => "proxy-2" }); } catch {}`,
+        // 4. Zero-node_modules directNodeHttpsFetch fallback (1 direct target attempt).
+        `try { await directNodeHttpsFetch(targetBase + "/node-https-direct", { signal: AbortSignal.timeout(2000) }); } catch {}`,
+      ].join("\n");
+
+      const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
+        cwd: resolve("."),
+        env: {
+          PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+          HOME: home,
+          NODE_USE_ENV_PROXY: "1",
+          HTTP_PROXY: `http://127.0.0.1:${proxyPort}`,
+          HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`,
+          http_proxy: `http://127.0.0.1:${proxyPort}`,
+          https_proxy: `http://127.0.0.1:${proxyPort}`,
+          ALL_PROXY: `http://127.0.0.1:${proxyPort}`,
+          all_proxy: `http://127.0.0.1:${proxyPort}`,
+          NO_PROXY: "",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stderr = "";
+      child.stderr.on("data", chunk => { stderr += String(chunk); });
+      const code = await new Promise<number | null>(done => child.once("exit", done));
+      expect(code, stderr).toBe(0);
+      // Exactly the 1 control fetch hit the proxy; ZERO updater requests hit the proxy.
+      expect(proxyHits).toEqual([`CONNECT 127.0.0.1:${targetPort}`]);
+      // Fresh + fallback metadata (2) + GitHub mirror (1) + latestVersionNow fresh + fallback (2) + directNodeHttpsFetch (1) = 6 direct connections.
+      expect(targetHits).toBe(6);
+    } finally {
+      proxy.close();
+      target.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("P2 disagreement fallback: fresh metadata naming wrong package/version or lacking strict sha512 integrity falls back to normal registry read in updater", async () => {
+    const version = "0.9.167";
+    const tarball = `${REGISTRY}/toolroll/-/toolroll-${version}.tgz`;
+    const attestUrl = `${REGISTRY}/-/npm/v1/attestations/toolroll@${version}`;
+    const integrity = sriOf(TARBALL);
+
+    // 1. Direct fetchNpmReleaseMetadata fallback cases: wrong package name, wrong version, missing tarball, missing/empty/non-sha512 integrity.
+    const freshDisagreements: { label: string; body: Record<string, unknown> }[] = [
+      { label: "wrong package name", body: { name: "other-pkg", version, dist: { tarball, integrity, attestations: { url: attestUrl } } } },
+      { label: "wrong version", body: { name: "toolroll", version: "0.9.166", dist: { tarball, integrity, attestations: { url: attestUrl } } } },
+      { label: "missing tarball", body: { name: "toolroll", version, dist: { integrity, attestations: { url: attestUrl } } } },
+      { label: "missing integrity", body: { name: "toolroll", version, dist: { tarball, attestations: { url: attestUrl } } } },
+      { label: "empty integrity", body: { name: "toolroll", version, dist: { tarball, integrity: "", attestations: { url: attestUrl } } } },
+      { label: "downgraded sha256 integrity", body: { name: "toolroll", version, dist: { tarball, integrity: `sha256-${createHash("sha256").update(TARBALL).digest("base64")}`, attestations: { url: attestUrl } } } },
+    ];
+
+    for (const one of freshDisagreements) {
+      const seen: string[] = [];
+      const res = await fetchNpmReleaseMetadata(version, {
+        cacheBust: () => "disagree-1",
+        fetchImpl: (async (input: string | URL | Request) => {
+          const url = String(input);
+          seen.push(url);
+          if (url === `${REGISTRY}/toolroll/${version}?_=disagree-1`) {
+            return new Response(JSON.stringify(one.body), { status: 200 });
+          }
+          if (url === `${REGISTRY}/toolroll/${version}`) {
+            return new Response(JSON.stringify({
+              name: "toolroll",
+              version,
+              dist: { tarball, integrity, attestations: { url: attestUrl } },
+            }), { status: 200 });
+          }
+          throw new Error(`unexpected URL (${one.label}): ${url}`);
+        }) as typeof fetch,
+      });
+
+      expect(res, one.label).toEqual({
+        ok: true,
+        source: "registry",
+        url: `${REGISTRY}/toolroll/${version}`,
+        release: { version, tarball, integrity, attestations: attestUrl },
+      });
+      expect(seen, one.label).toEqual([
+        `${REGISTRY}/toolroll/${version}?_=disagree-1`,
+        `${REGISTRY}/toolroll/${version}`,
+      ]);
+    }
+
+    // 2. End-to-end updater (machineSystem): when fresh metadata lacks dist.integrity, updater immediately tries normal registry read
+    //    instead of retrying fresh only, and completes the update on attempt 1.
+    const updVer = "0.7.0";
+    const updTarball = `${REGISTRY}/toolroll/-/toolroll-${updVer}.tgz`;
+    const updAttest = `${REGISTRY}/-/npm/v1/attestations/toolroll@${updVer}`;
+    const f = fixture();
+    try {
+      const npm = scriptedDualNpm();
+      const seen: string[] = [];
+      const sleeps: number[] = [];
+      let clock = Date.parse("2026-12-11T00:00:00Z");
+      const sleepSpy = async (ms: number) => { sleeps.push(ms); clock += ms; };
+      const fakeFetch = (async (input: string | URL | Request) => {
+        const url = String(input);
+        seen.push(url);
+        if (url === `${REGISTRY}/toolroll/${updVer}?_=fresh-no-int`) {
+          return new Response(JSON.stringify({
+            name: "toolroll",
+            version: updVer,
+            dist: { tarball: updTarball, integrity: "", attestations: { url: updAttest } },
+          }), { status: 200 });
+        }
+        if (url === `${REGISTRY}/toolroll/${updVer}`) {
+          return new Response(JSON.stringify({
+            name: "toolroll",
+            version: updVer,
+            dist: { tarball: updTarball, integrity, attestations: { url: updAttest } },
+          }), { status: 200 });
+        }
+        if (url === updTarball) {
+          return new Response(Buffer.from(TARBALL), { status: 200, headers: { "content-length": String(TARBALL.byteLength) } });
+        }
+        if (url === updAttest) return new Response(JSON.stringify(provenance()), { status: 200 });
+        throw new Error(`unexpected URL: ${url}`);
+      }) as typeof fetch;
+
+      const machine = machineSystem(join(f.root, "home"), {}, {
+        exec: npm.exec,
+        fetch: fakeFetch,
+        cacheBust: () => "fresh-no-int",
+        now: () => new Date(clock),
+        sleep: sleepSpy,
+        npmTarballWaitMs: 500,
+        npmTarballPollMs: 100,
+      });
+      const outcome = await f.start({
+        now: () => new Date(clock),
+        sleep: sleepSpy,
+        ...machineOverrides(machine),
+      });
+      expect(outcome.ok).toBe(true);
+      expect(outcome.phase).toBe("complete");
+      expect(sleeps).toEqual([]);
+      expect(seen.slice(0, 2)).toEqual([
+        `${REGISTRY}/toolroll/${updVer}?_=fresh-no-int`,
+        `${REGISTRY}/toolroll/${updVer}`,
+      ]);
+    } finally { f.close(); }
+
+    // 3. When fresh lacks integrity AND normal CDN still returns 404 on attempt 1, updater retries on schedule until
+    //    strict sha512 integrity appears on attempt 2 (never calling GitHub on attempt 1).
+    const fRetry = fixture();
+    try {
+      const npm = scriptedDualNpm();
+      const seen: string[] = [];
+      const sleeps: number[] = [];
+      let attempt = 0;
+      let clock = Date.parse("2026-12-11T00:00:00Z");
+      const sleepSpy = async (ms: number) => { sleeps.push(ms); clock += ms; };
+      const fakeFetch = (async (input: string | URL | Request) => {
+        const url = String(input);
+        seen.push(url);
+        if (url.startsWith(`${REGISTRY}/toolroll/${updVer}?_=`)) {
+          attempt += 1;
+          return new Response(JSON.stringify({
+            name: "toolroll",
+            version: updVer,
+            dist: {
+              tarball: updTarball,
+              ...(attempt >= 2 ? { integrity } : {}),
+              attestations: { url: updAttest },
+            },
+          }), { status: 200 });
+        }
+        if (url === `${REGISTRY}/toolroll/${updVer}`) {
+          return new Response("stale CDN 404", { status: 404 });
+        }
+        if (url === updTarball) {
+          return new Response(Buffer.from(TARBALL), { status: 200, headers: { "content-length": String(TARBALL.byteLength) } });
+        }
+        if (url === updAttest) return new Response(JSON.stringify(provenance()), { status: 200 });
+        throw new Error(`unexpected URL: ${url}`);
+      }) as typeof fetch;
+
+      const machine = machineSystem(join(fRetry.root, "home"), {}, {
+        exec: npm.exec,
+        fetch: fakeFetch,
+        cacheBust: () => `retry-${attempt + 1}`,
+        now: () => new Date(clock),
+        sleep: sleepSpy,
+        npmTarballWaitMs: 500,
+        npmTarballPollMs: 100,
+      });
+      const outcome = await fRetry.start({
+        now: () => new Date(clock),
+        sleep: sleepSpy,
+        ...machineOverrides(machine),
+      });
+      expect(outcome.ok).toBe(true);
+      expect(outcome.phase).toBe("complete");
+      expect(attempt).toBe(2);
+      expect(sleeps).toEqual([100]);
+      expect(seen.some(u => u.includes("github.com"))).toBe(false);
+    } finally { fRetry.close(); }
   });
 });
