@@ -11,7 +11,7 @@ export { isSqliteBusy, retrySqliteBusy, retrySqliteBusyAsync };
 
 /** Loaded on first use (as backup.ts and store.ts do), so modules that only import this one (the console,
  * and tests that load it in a browser-like environment) never need `node:sqlite` itself. */
-function sqlite(): typeof import("node:sqlite") {
+export function loadNodeSqlite(): typeof import("node:sqlite") {
   return createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 }
 
@@ -46,7 +46,7 @@ export type SchemaAccepted = (version: number | null) => boolean;
 const currentSchemaOnly: SchemaAccepted = version => version === SCHEMA_VERSION;
 function connect(file: string, readOnly = false, accepts: SchemaAccepted = currentSchemaOnly): DatabaseSync {
   if (!existsSync(file) || lstatSync(file).isSymbolicLink()) throw Error("The task database is missing or linked. It was not recreated.");
-  const db = new (sqlite().DatabaseSync)(file, { readOnly }); db.exec("PRAGMA busy_timeout=1000");
+  const db = new (loadNodeSqlite().DatabaseSync)(file, { readOnly }); db.exec("PRAGMA busy_timeout=1000");
   const schema = readSchemaVersion(db);
   if (!schema.ok || !accepts(schema.version)) {
     db.close();
@@ -125,7 +125,7 @@ export function sqliteLock(file: string, busyTimeoutMs = 0): DatabaseSync | null
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     privateFile(file);
   }
-  const db = new (sqlite().DatabaseSync)(file);
+  const db = new (loadNodeSqlite().DatabaseSync)(file);
   chmodSync(file, 0o600);
   try { db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}; BEGIN EXCLUSIVE`); return db; }
   catch (error) { db.close(); if (String(error).includes("locked") || [5, 6].includes((error as { errcode?: number }).errcode ?? 0)) return null; throw error; }
@@ -140,7 +140,7 @@ export function lockHeld(file: string): boolean {
   if (!st.isFile() || (typeof process.getuid === "function" && st.uid !== process.getuid())) return true;
   let db: DatabaseSync;
   // Read-only: it never makes the file. The holder's exclusive lock stops even a read.
-  try { db = new (sqlite().DatabaseSync)(file, { readOnly: true }); } catch { return true; }
+  try { db = new (loadNodeSqlite().DatabaseSync)(file, { readOnly: true }); } catch { return true; }
   try { db.exec("PRAGMA busy_timeout=0"); db.prepare("SELECT COUNT(*) FROM sqlite_master").get(); return false; }
   catch (error) { return String(error).includes("locked") || String(error).includes("busy") || [5, 6].includes((error as { errcode?: number }).errcode ?? 0); }
   finally { db.close(); }
@@ -167,7 +167,7 @@ export async function verifiedDatabaseBackup(databaseFile: string, backupPath: s
     // connection is required because SQLite cannot back up a write transaction.
     const source = connect(databaseFile, true, accepts);
     let before: string;
-    try { before = snapshot(source); await sqlite().backup(source, backupPath); } finally { source.close(); }
+    try { before = snapshot(source); await loadNodeSqlite().backup(source, backupPath); } finally { source.close(); }
     chmodSync(backupPath, 0o600);
     const copied = connect(backupPath, false, accepts);
     try {

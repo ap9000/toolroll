@@ -24,7 +24,7 @@
  * counts them: scripted, and real turns.
  */
 import { spawn, execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, createWriteStream } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, createWriteStream } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, userInfo } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -242,6 +242,29 @@ export async function watchHydration(page) {
 export async function untilHydrated(page, timeoutMs = 30_000) {
   await page.waitForFunction(() => globalThis.__soRendered === true, null, { timeout: timeoutMs });
 }
+/** Settle finite page animations (bounded at 1.5 s), capture a viewport screenshot into `outDir`, and optionally copy it to `shotsDir`. */
+export async function saveShot(on, name, outDir, shotsDir) {
+  await on.evaluate(() => Promise.race([
+    Promise.all(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(() => undefined))),
+    new Promise(done => setTimeout(done, 1500)), // guard: bound animation settle ceiling
+  ])).catch(() => undefined);
+  const outPath = join(outDir, `${name}.png`);
+  await on.screenshot({ path: outPath, fullPage: false });
+  if (shotsDir !== null) copyFileSync(outPath, join(shotsDir, `${name}.png`));
+  return outPath;
+}
+
+/** Fail if the document overflows the viewport horizontally (allowing a 1px sub-pixel tolerance). */
+export async function assertNoHorizontalOverflow(on, label) {
+  const dims = await on.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+  }));
+  if (dims.scrollWidth > dims.clientWidth + 1) {
+    throw new Error(`${label}: horizontal overflow (${dims.scrollWidth}px > ${dims.clientWidth}px)`);
+  }
+}
+
 /** page.goto, where the page's own script may load the same address again mid-navigation (a live page following its
  * task): that interruption is the page arriving, so it waits for the load instead of failing. */
 export async function gotoSettled(page, url) {

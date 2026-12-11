@@ -20,6 +20,7 @@ import { observeProcessTree, stopProcessTree, type ProcessTreeObserver } from ".
 import { jsonlDiscriminants } from "./jsonl-discriminants.js";
 import { createContainer, currentContainment, type AttachOutcome, type Container, type ContainmentBackendId } from "./containment.js";
 import type { Store } from "./store.js";
+import { baseStoreOf } from "./sqlite-telemetry.js";
 import { claudeLimitsOf, noteLimits } from "./provider-limits.js";
 import type { LiveInput } from "./live-input.js";
 import { sleep as defaultSleep } from "./sleep.js";
@@ -534,7 +535,9 @@ let memoryDatabaseOwner = 0;
 
 /** Run IDs are local to a database. Connections to the same file share
  * custody; separate files and separate in-memory databases never do. */
-export function runOwnerTag(store: Store, runId: number): string {
+export function runOwnerTag(given: Store, runId: number): string {
+  // A page's read wrapper has the same process owner. Looking up the file through the wrapper also evicts its reads.
+  const store = baseStoreOf(given);
   let owner = databaseOwners.get(store.handle);
   if (owner === undefined) {
     const main = store.handle.prepare("PRAGMA database_list").all().find(row => row["name"] === "main");

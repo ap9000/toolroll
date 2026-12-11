@@ -5,6 +5,7 @@
 import { GLOBAL_SHORTCUTS, ROADMAP_KEY_EVENT, type RoadmapShortcutAction, type Shortcut } from "../../keymap-global.js";
 import { ROADMAP_SHORTCUTS } from "../../keymap-roadmap.js";
 import type { RoadmapActor, RoadmapColumnRole, RoadmapPriority } from "../../roadmap-types.js";
+import { createLazyStyleLoader } from "../lazy-style.js";
 import { keyed } from "../mutation-key.js";
 import { registerRoadmapShortcuts, type ShortcutDelegate } from "../shortcuts.js";
 
@@ -148,7 +149,6 @@ if (typeof document !== "undefined") {
   registerRoadmapShortcuts(createRoadmapShortcutDelegate());
 }
 
-let roadmapStyleReady: Promise<void> | null = null;
 const ROADMAP_STYLE_TIMEOUT_MS = 2_000;
 
 /**
@@ -158,84 +158,10 @@ const ROADMAP_STYLE_TIMEOUT_MS = 2_000;
  * `<link rel="stylesheet">` with `sheet === null` (its `error` event may have fired before hydration began),
  * replaces it with a background retry `<link>` and resolves immediately so Roadmap hydration cannot block.
  */
-export function ensureRoadmapStyles(): Promise<void> {
-  const href = typeof __SO_ROADMAP_CSS__ === "string" ? __SO_ROADMAP_CSS__ : "";
-  if (href === "" || typeof document === "undefined") return Promise.resolve();
-  if (roadmapStyleReady !== null) return roadmapStyleReady;
-  const existing = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')).find(one => one.getAttribute("href") === href) ?? null;
-  if (existing !== null) {
-    if (existing.sheet != null || existing.dataset.soStyleState === "loaded" || existing.dataset.soStyleState === "retry") {
-      return Promise.resolve();
-    }
-    // Pre-existing link with `sheet === null`: its error event may have already passed before hydration ran.
-    // Replace it with a fresh background retry link and proceed immediately so hydration is never blocked.
-    existing.remove();
-    const retry = document.createElement("link");
-    retry.rel = "stylesheet";
-    retry.dataset.soStyleState = "retry";
-    const onRetryLoad = () => {
-      retry.dataset.soStyleState = "loaded";
-      retry.removeEventListener("error", onRetryError);
-    };
-    const onRetryError = () => {
-      retry.removeEventListener("load", onRetryLoad);
-      retry.remove();
-    };
-    retry.addEventListener("load", onRetryLoad, { once: true });
-    retry.addEventListener("error", onRetryError, { once: true });
-    retry.href = href;
-    document.head.append(retry);
-    return Promise.resolve();
-  }
-  roadmapStyleReady = new Promise<void>(resolve => {
-    const link = document.createElement("link");
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const finish = (outcome: "loaded" | "error" | "timeout") => {
-      if (settled) return;
-      settled = true;
-      if (timer !== null) { clearTimeout(timer); timer = null; }
-      roadmapStyleReady = null;
-      if (outcome === "loaded") {
-        link.dataset.soStyleState = "loaded";
-        link.removeEventListener("error", onError);
-      } else if (outcome === "error") {
-        link.removeEventListener("load", onLoad);
-        link.remove();
-      } else {
-        link.dataset.soStyleState = "retry";
-      }
-      resolve();
-    };
-    const onLoad = () => {
-      if (settled) {
-        link.dataset.soStyleState = "loaded";
-        link.removeEventListener("error", onError);
-        return;
-      }
-      finish("loaded");
-    };
-    const onError = () => {
-      if (settled) {
-        link.removeEventListener("load", onLoad);
-        link.remove();
-        return;
-      }
-      finish("error");
-    };
-    link.addEventListener("load", onLoad, { once: true });
-    link.addEventListener("error", onError, { once: true });
-    link.rel = "stylesheet";
-    link.href = href;
-    document.head.append(link);
-    if (link.sheet != null) {
-      finish("loaded");
-      return;
-    }
-    timer = setTimeout(() => finish("timeout"), ROADMAP_STYLE_TIMEOUT_MS);
-  });
-  return roadmapStyleReady;
-}
+export const ensureRoadmapStyles = createLazyStyleLoader(
+  () => (typeof __SO_ROADMAP_CSS__ === "string" ? __SO_ROADMAP_CSS__ : ""),
+  ROADMAP_STYLE_TIMEOUT_MS,
+);
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 export const PRIORITY_LABELS: Readonly<Record<RoadmapPriority, string>> = { 0: "None", 1: "Low", 2: "Medium", 3: "High" };

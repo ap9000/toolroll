@@ -113,7 +113,7 @@ export function proofProblem({ repo, sha, required, commit, pulls, headCommit, r
 const flag = (args, name) => { const at = args.indexOf(`--${name}`); return at === -1 ? undefined : args[at + 1]; };
 
 /** One GitHub API read, with the workflow's token sent to GitHub's API alone. */
-async function fetchApi(path) {
+export async function fetchGitHubApi(path) {
   const token = process.env.GITHUB_TOKEN;
   if (typeof token !== "string" || token === "") throw new Error("no GITHUB_TOKEN");
   const response = await fetch(`https://api.github.com/${path}`, {
@@ -124,10 +124,11 @@ async function fetchApi(path) {
 }
 
 /** Read every page, refusing truncation, duplicate rows and changing totals. Never follow a response-supplied URL. */
-async function pages(api, path, key, identity) {
+export async function fetchGitHubPages(api, path, key, identity, { maxPages = 100, limitMessage = "pagination limit; no complete proof" } = {}) {
+  if (!Number.isSafeInteger(maxPages) || maxPages < 1) throw new Error(`${path}: invalid pagination limit`);
   const all = [], seen = new Set();
   let total;
-  for (let page = 1; page <= 100; page++) {
+  for (let page = 1; page <= maxPages; page++) {
     const body = await api(`${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`);
     const rows = key === undefined ? body : body?.[key];
     if (!Array.isArray(rows) || rows.length > 100) throw new Error(`${path}: unreadable page`);
@@ -150,11 +151,11 @@ async function pages(api, path, key, identity) {
       return all;
     }
   }
-  throw new Error(`${path}: pagination limit; no complete proof`);
+  throw new Error(`${path}: ${limitMessage}`);
 }
 
 /** The current remote tag, peeled without trusting a checkout's cached refs (including annotated tags). */
-export async function verifyTag(repo, sha, tag, api = fetchApi) {
+export async function verifyTag(repo, sha, tag, api = fetchGitHubApi) {
   if (typeof tag !== "string" || !/^v[0-9A-Za-z][0-9A-Za-z.+_-]*$/.test(tag)) throw new Error("--tag must name a version tag");
   const ref = await api(`repos/${repo}/git/ref/tags/${encodeURIComponent(tag)}`);
   if (ref?.ref !== `refs/tags/${tag}`) throw new Error("GitHub didn't describe the exact tag");
@@ -175,12 +176,12 @@ export async function verifyTag(repo, sha, tag, api = fetchApi) {
  * answers parsed JSON or throws (publish.yml: fetch with the workflow's token; `toolroll release`: the plane's signed-in
  * gh, its own reader). Resolves `{ ok: true, pr, head, branch, tree }` or `{ ok: false, why }`; never trusts a checkout.
  */
-export async function proveRelease({ repo, sha, required }, api = fetchApi) {
+export async function proveRelease({ repo, sha, required }, api = fetchGitHubApi) {
   try {
     if (!REPO.test(repo ?? "") || !SHA.test(sha ?? "")) throw new Error("--repo owner/name and --sha <40 hex> are required");
     if (parseRequired(JSON.stringify(required ?? null)) === null) throw new Error("--required must map each check name to a workflow this proof knows");
     const commit = await api(`repos/${repo}/git/commits/${sha}`);
-    const pulls = await pages(api, `repos/${repo}/commits/${sha}/pulls`, undefined, "number");
+    const pulls = await fetchGitHubPages(api, `repos/${repo}/commits/${sha}/pulls`, undefined, "number");
     const merged = mergedPulls(pulls, repo, sha);
     if (merged.length !== 1) throw new Error(`expected exactly one merged pull request into main, found ${merged.length}`);
     const pr = merged[0];
@@ -194,20 +195,20 @@ export async function proveRelease({ repo, sha, required }, api = fetchApi) {
       || !SHA.test(commit?.parents?.[0]?.sha ?? "") || comparison?.merge_base_commit?.sha !== commit.parents[0].sha
       || !Array.isArray(comparison.commits) || comparison.commits.length !== 1 || comparison.commits[0]?.sha !== sha) throw new Error("not a single squash commit on the tested head's ancestry");
     const owner = repo.split("/")[0];
-    const branchPulls = await pages(api, `repos/${repo}/pulls?state=all&head=${encodeURIComponent(`${owner}:${pr?.head?.ref ?? ""}`)}`, undefined, "number");
+    const branchPulls = await fetchGitHubPages(api, `repos/${repo}/pulls?state=all&head=${encodeURIComponent(`${owner}:${pr?.head?.ref ?? ""}`)}`, undefined, "number");
     const runsPath = `repos/${repo}/actions/runs?head_sha=${head}`;
-    const runs = await pages(api, runsPath, "workflow_runs", "id");
+    const runs = await fetchGitHubPages(api, runsPath, "workflow_runs", "id");
     const jobs = new Map();
     for (const file of new Set(Object.values(required))) {
       const newest = provingRun(runs, file, { repo, head, branch: pr?.head?.ref });
       if (newest === undefined || !Number.isSafeInteger(newest.run_attempt) || newest.run_attempt < 1) continue;
-      jobs.set(newest.id, await pages(api, `repos/${repo}/actions/runs/${newest.id}/attempts/${newest.run_attempt}/jobs`, "jobs", "id"));
+      jobs.set(newest.id, await fetchGitHubPages(api, `repos/${repo}/actions/runs/${newest.id}/attempts/${newest.run_attempt}/jobs`, "jobs", "id"));
     }
     // GitHub's run PR metadata changes on retargeting. As in readCheckRuns, refuse a PR that ever changed base.
-    const timeline = await pages(api, `repos/${repo}/issues/${pr.number}/timeline`);
+    const timeline = await fetchGitHubPages(api, `repos/${repo}/issues/${pr.number}/timeline`);
     if (timeline.some(event => typeof event.event !== "string" || event.event === "base_ref_changed")) throw new Error("pull request base changed or its timeline is unreadable");
     // The attempt may have changed while we paged through its jobs. Do not combine the old attempt with a new run.
-    const fresh = await pages(api, runsPath, "workflow_runs", "id");
+    const fresh = await fetchGitHubPages(api, runsPath, "workflow_runs", "id");
     for (const file of new Set(Object.values(required))) {
       const before = provingRun(runs, file, { repo, head, branch: pr.head.ref });
       const after = provingRun(fresh, file, { repo, head, branch: pr.head.ref });

@@ -16,7 +16,7 @@ import type { WorkAction, WorkSummaryAccess } from './work-summary.js';
 import type { WorkStatus, WorkView } from './workspace-projection.js';
 import { approvedCheckOf, checkBackingOf, completionBlockersOf, leadOnIt, plainReasonOf, replacedWords, requirementsOf, stageOfCode, taskStatusOf, unverifiedWhenRefuted, workToneOf, type ChecksFact, type TaskStatusFacts } from './task-status.js';
 import { releaseCoverageOf, type ReleaseMemo } from './release-coverage.js';
-import { buildReviewOf } from './review-switch.js';
+import { buildReviewOf, REVIEW_FOLLOW_UP_ACTION, REVIEW_FOLLOW_UP_FOLDED_ACTION } from './review-switch.js';
 import {
   APPROVAL_POLICY_BY_REPO_SQL,
   BLOCKER_FINDINGS_BY_FAMILY_SQL,
@@ -33,7 +33,7 @@ import { shownVerdictOf } from './proof.js';
 import { isCheckLevel, repoClause, requiredCheckCommandFor, RUN_LEVEL_ACTION, TASK_LEVEL_ACTION } from './check-levels.js';
 import { MARKER } from './worktree.js';
 import { CHECKS_FINISHED, CHECKS_REQUESTED, CHECKS_STARTED, FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, withFollowUps } from './result-follow-ups.js';
-import { AUTO_FINISH_ACTOR, LANDED_ACTOR, landedReasonOf } from './result-completion.js';
+import { AUTO_FINISH_ACTOR, COMPLETION_ACTION, LANDED_ACTOR, landedReasonOf } from './result-completion.js';
 import { PARENT_WAIT_OWNER, PARENT_WAIT_PREFIX, parentOfWaitReason, parentWaitWords } from './follow-up-parent.js';
 import { ASKS, CODE_READING, STORAGE_HOLD_PREFIX, NEED_ASK, NEEDS, askChipOf, failedAttemptSentence, isWaitCode, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type Ask, type AskChip, type NeedContext, type NeedKey, type WaitKey } from './needs-you.js';
 import { launchHoldSentence } from './launch-failures.js';
@@ -1057,15 +1057,27 @@ export function prefetchResultRuns(store: Store, runIds: readonly number[], read
   const files = new Map<number, Record<string, unknown>[]>(runIds.map(id => [id, []]));
   for (const artifact of all('SELECT * FROM artifact WHERE run IN (SELECT value FROM json_each(?)) ORDER BY id', ids)) files.get(Number(artifact['run']))?.push(artifact);
   reads.seed('SELECT * FROM artifact WHERE run = ? ORDER BY id', 'all', runIds.map(id => [[id], files.get(id)] as const));
-  // The result's own ledger lines, in its task's project (check-levels.ts runCheckLevel, result-follow-ups.ts ledgerFor).
-  const ledger = all(`SELECT run_id, repo, id, actor, at, outcome, detail, action FROM action_ledger WHERE run_id IN (SELECT value FROM json_each(?)) AND action IN (?, ?, ?, ?) ORDER BY id`,
-    ids, RUN_LEVEL_ACTION, CHECKS_REQUESTED, CHECKS_STARTED, CHECKS_FINISHED);
+  // One ledger scan per page, including earlier versions read by the automatic completion sweep.
+  const ledger = all(`SELECT run_id, repo, id, actor, at, outcome, detail, action, source FROM action_ledger WHERE run_id IN (SELECT value FROM json_each(?)) AND action IN (?, ?, ?, ?, ?, ?, ?) ORDER BY id`,
+    ids, RUN_LEVEL_ACTION, CHECKS_REQUESTED, CHECKS_STARTED, CHECKS_FINISHED, REVIEW_FOLLOW_UP_ACTION, REVIEW_FOLLOW_UP_FOLDED_ACTION, COMPLETION_ACTION);
+  const byRun = new Map<number, Record<string, unknown>[]>(runIds.map(id => [id, []]));
+  for (const line of ledger) byRun.get(Number(line['run_id']))?.push(line);
   for (const id of runIds) {
     const run = runs.get(id);
     if (run === undefined) continue;
     const repo = refs.get(Number(run['task_ref']))?.['repo'];
     const [where, params] = repoClause(repo === undefined || repo === null ? null : String(repo));
-    const own = ledger.filter(row => row['run_id'] === id && (params.length === 0 ? row['repo'] === null : row['repo'] === params[0]));
+    // Review follow-ups and the completion probe are keyed by run alone, unlike the project-bound checks below.
+    const lines = byRun.get(id)!;
+    const follow = lines.find(row => row['action'] === REVIEW_FOLLOW_UP_ACTION);
+    reads.seed('SELECT outcome FROM action_ledger WHERE run_id = ? AND action = ? ORDER BY id LIMIT 1', 'get',
+      [[[id, REVIEW_FOLLOW_UP_ACTION], follow === undefined ? undefined : picked(follow, ['outcome'])]]);
+    reads.seed('SELECT 1 FROM action_ledger WHERE run_id = ? AND action = ? LIMIT 1', 'get',
+      [[[id, REVIEW_FOLLOW_UP_FOLDED_ACTION], lines.some(row => row['action'] === REVIEW_FOLLOW_UP_FOLDED_ACTION) ? { '1': 1 } : undefined]]);
+    reads.seed("SELECT 1 AS hit FROM action_ledger WHERE run_id = ? AND action = ? AND source = 'work' LIMIT 1", 'get',
+      [[[id, COMPLETION_ACTION], lines.some(row => row['action'] === COMPLETION_ACTION && row['source'] === 'work') ? { hit: 1 } : undefined]]);
+    const own = lines.filter(row => (params.length === 0 ? row['repo'] === null : row['repo'] === params[0]) &&
+      (row['action'] === RUN_LEVEL_ACTION || row['action'] === CHECKS_REQUESTED || row['action'] === CHECKS_STARTED || row['action'] === CHECKS_FINISHED));
     const level = own.filter(row => row['action'] === RUN_LEVEL_ACTION).at(-1);
     reads.seed(`SELECT actor, at, outcome FROM action_ledger WHERE ${where} AND run_id = ? AND action = ? ORDER BY id DESC LIMIT 1`, 'get',
       [[[...params, id, RUN_LEVEL_ACTION], level === undefined ? undefined : picked(level, ['actor', 'at', 'outcome'])]]);

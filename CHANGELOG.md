@@ -4,6 +4,15 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.169 — 2026-12-11
+
+The background worker uses far less CPU, and stuck tests now fail fast.
+
+### Changed
+- **Lighter background worker:** with nothing to do, the worker uses about a sixth of the CPU it did, because it no longer
+  re-reads every recent result's history every few seconds. Pages answer faster as a result.
+- **iPhone Canvas:** now says what you can do there: review captured screens and, as an approver, add pins.
+
 ## 0.9.168 — 2026-12-11
 
 The Lead stops failing on its second step, agents can tell you when their tools break, and updates land faster.

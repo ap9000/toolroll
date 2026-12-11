@@ -4,7 +4,7 @@ import { StatusGlyph, type GlyphKind } from "./ui/status-glyph.js";
 import type { FormEvent } from "react";
 import { createRoot, hydrateRoot } from "react-dom/client";
 import type { BrowserCrewItem, BrowserProjectState, BrowserRailTask, BrowserWorkspace } from "../browser-workspace.js";
-import { DISPLAY_STATES, STATE_WORDS, type DisplayState } from "../agent-state-words.js";
+import { DISPLAY_STATES, type DisplayState } from "../agent-state-words.js";
 import {
   Alert, Artifact, ArtifactContent, Disclosure, FastOwnerActsContext, LocalStepUpContext, MessageContent, FormToken, Passwordless, PostForm, StepUpContext } from "./ui/index.js";
 import {
@@ -506,10 +506,6 @@ function Crew({ workspace }: { workspace: BrowserWorkspace }) {
   </section>;
 }
 
-/** Each state's glyph in the console's one palette. */
-const STATE_GLYPH: Record<DisplayState, GlyphKind> = {
-  "needs-you": "decide", failed: "failed", stuck: "unblock", paused: "idle", working: "building", waiting: "idle", done: "done", idle: "idle" };
-
 /** A summary snapshot as the summary room sends it (its `at`), read strictly: anything malformed is no snapshot. */
 export function readProjectStates(raw: unknown): BrowserProjectState[] | null {
   if (typeof raw !== "string") return null;
@@ -605,10 +601,6 @@ export function useLiveNeeds(workspace: BrowserWorkspace): ReturnType<typeof use
   return needs;
 }
 
-/** What waits on this person across every project in the snapshot. */
-export function needsYouTotal(states: readonly BrowserProjectState[] | null): number {
-  return states?.reduce((sum, one) => sum + one.counts["needs-you"], 0) ?? 0;
-}
 /** The tab's own marks (cockpit §3): "(2) " before its title and a dot on its icon while something needs this person.
  * Driven by the summary, which a hidden tab keeps; the page's own title is never otherwise changed. */
 export function titleWithCount(title: string, count: number): string {
@@ -638,37 +630,6 @@ function AttentionMarks({ workspace }: { workspace: BrowserWorkspace }) {
     if (icon !== null) icon.href = count > 0 ? "/icon-attention.svg" : "/icon.svg";
   }, [count, workspace.title]);
   return null;
-}
-
-/** A project's counts in words, strongest first, leaving out what is zero (idle is never counted). */
-export function projectCountWords(state: BrowserProjectState): string {
-  return DISPLAY_STATES.filter(key => key !== "idle" && state.counts[key] > 0)
-    .map(key => `${state.counts[key]} ${key === "needs-you" ? (state.counts[key] === 1 ? "needs you" : "need you") : STATE_WORDS[key].toLowerCase()}`).join(" · ");
-}
-
-/** The sidebar's projects, each with its state and counts; under the open one, its tasks with something live, asking,
- * failed or unread, and how many more. Everything here is the summary snapshot, so it moves with it. */
-export function ProjectStates({ states, current }: { states: BrowserProjectState[]; current: string | null }) {
-  return <nav aria-label="Projects now" className="so-project-states" data-project-states>
-    {states.map(state => {
-      const words = projectCountWords(state);
-      const open = state.path !== null && state.path === current;
-      return <div key={state.others ? "(others)" : state.path ?? "(none)"} className="so-project-state" data-project-state={state.state} data-project-others={state.others ? "" : undefined}>
-        <a href={state.href} aria-current={open ? "true" : undefined} title={words === "" ? STATE_WORDS.idle : words}>
-          <StatusGlyph kind={STATE_GLYPH[state.state]} /><span className="so-project-state-name">{state.name}</span>
-          {words !== "" && <span className="so-project-state-counts">{words}</span>}
-          <span className="so-sr-only">{STATE_WORDS[state.state]}</span>
-        </a>
-        {(open || (state.path === null && !state.others)) && state.tasks.length > 0 && <ul className="so-project-tasks">
-          {state.tasks.map(task => <li key={task.id} data-rail-task={task.state}>
-            <a href={task.href} title={task.title}><StatusGlyph kind={STATE_GLYPH[task.state]} /><span className="so-project-task-title">{task.title}</span>
-              <span className="so-project-task-line">{task.line}</span></a>
-          </li>)}
-          {state.more > 0 && <li><a className="so-project-tasks-more" href={state.href}>{state.more} more</a></li>}
-        </ul>}
-      </div>;
-    })}
-  </nav>;
 }
 
 /** The project a page is about: the one its address names (?project, ?repo), its focused task's, else the session's

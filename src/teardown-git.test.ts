@@ -96,9 +96,18 @@ test("inspection always has non-recursing flags and the hardened environment", a
   const repo = join(root, "repo");
   try {
     execFileSync("git", ["init", "-q", repo]);
+    const cookie = ".watchman-cookie-test-1-42";
+    writeFileSync(join(repo, ".git", cookie), "marker");
     const seen: (readonly string[])[] = [];
+    const views: string[] = [];
     const git = teardownGit(async (_file, args, options) => {
       seen.push(args);
+      if (args.includes("config")) {
+        const view = options!.env!["GIT_COMMON_DIR"]!;
+        views.push(view);
+        expect(existsSync(join(view, cookie))).toBe(false);
+        expect(realpathSync(join(view, "refs"))).toBe(join(repo, ".git", "refs"));
+      }
       expect(options?.env).toMatchObject({ GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" });
       if (!args.includes("config")) expect(args.slice(0, TEARDOWN_FLAGS.length)).toEqual(TEARDOWN_FLAGS);
       if (args.includes("status") || args.includes("diff")) expect(args).toContain("--ignore-submodules=all");
@@ -110,6 +119,9 @@ test("inspection always has non-recursing flags and the hardened environment", a
     expect(seen.filter(args => args.includes("status")).length).toBe(1);
     expect(seen.filter(args => args.includes("diff")).length).toBe(1);
     expect(seen.filter(args => args.includes("config")).length).toBe(2);
+    expect(new Set(views).size).toBe(2);
+    expect(views.some(view => existsSync(view))).toBe(false);
+    expect(readFileSync(join(repo, ".git", cookie), "utf8")).toBe("marker");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

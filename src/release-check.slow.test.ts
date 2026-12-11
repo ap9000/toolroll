@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { insidePlaneFence, journeyEnv, upgradeChanges, needsUpgrade, partRunner, planFor, releaseTagProblem, versionOnly } from "../scripts/release-check.mjs";
 import { historicalSchema, atLeast, completionProblems, FIRST_RELEASE, installPublished, lastPublished, ownedCacheDir, LONG_TEXT, missingTables, ROLLBACK_FROM, selectedVersions, upgradeLanes, upgradeVersions } from "../scripts/upgrade-path.mjs";
 import { openGate, providerCap } from "../scripts/provider-gate.mjs";
-import { CI_PART_EVIDENCE, ciCoverage, ciJobNames, ciSucceeded, codexUnitFiles, macUnitFiles, passedCandidateCI, passedCandidateProofs } from "../scripts/release-check-ci.mjs";
+import { CI_PART_EVIDENCE, ciCoverage, ciJobNames, ciSucceeded, codexUnitFiles, macUnitFiles, passedCandidateProofs } from "../scripts/release-check-ci.mjs";
 import { parse as parseYaml } from "yaml";
 import { fakePid } from "../test/fake-pid.js";
 
@@ -946,7 +946,9 @@ describe("release check speed without weakening checks", () => {
       return JSON.stringify([{ workflow_runs: [run] }]);
     };
     const git = (...args: string[]) => args[0] === "status" ? "" : sha;
-    expect(passedCandidateCI({ git, exec, workflow, platform: "darwin" })).toMatchObject({
+    const checkCI = ({ workflow: ci, ...rest }: { full?: boolean; git: (...args: string[]) => string; exec: (file: string, args: string[], options?: object) => string | Buffer; workflow: () => string; platform?: NodeJS.Platform }) =>
+      passedCandidateProofs({ ...rest, workflows: { ci }, want: { ci: true, journeys: false, upgrade: false } }).ci;
+    expect(checkCI({ git, exec, workflow, platform: "darwin" })).toMatchObject({
       passed: true,
       covers: { typecheck: true, build: true, units: true, macos: true },
     });
@@ -956,7 +958,7 @@ describe("release check speed without weakening checks", () => {
     // Jobs succeed on exact commit, but test/typecheck/build steps are skipped, cancelled, or missing -> MUST run locally.
     for (const mode of ["skipped-steps", "cancelled-steps", "no-steps"] as const) {
       jobMode = mode;
-      const refused = passedCandidateCI({ git, exec, workflow, platform: "darwin" });
+      const refused = checkCI({ git, exec, workflow, platform: "darwin" });
       expect(refused.passed, mode).toBe(false);
       expect(refused.covers, mode).toEqual({ typecheck: false, build: false, units: false, macos: false });
     }
@@ -969,18 +971,18 @@ describe("release check speed without weakening checks", () => {
         ? [{ jobs: [{ name: "units", head_sha: sha, run_id: 7, status: "completed", conclusion: "success", steps: [{ name: "Run tests", status: "completed", conclusion: "success" }] }] }]
         : [{ workflow_runs: [run] }],
     );
-    expect(passedCandidateCI({ git, exec: unknownExec, workflow: unknownWorkflow })).toMatchObject({
+    expect(checkCI({ git, exec: unknownExec, workflow: unknownWorkflow })).toMatchObject({
       passed: false,
       covers: { typecheck: false, build: false, units: false, macos: false },
     });
 
     run.event = "workflow_dispatch";
-    expect(passedCandidateCI({ git, exec, workflow, platform: "darwin" }).passed).toBe(false);
+    expect(checkCI({ git, exec, workflow, platform: "darwin" }).passed).toBe(false);
     run.event = "push";
-    expect(passedCandidateCI({ git, exec, workflow, platform: "darwin" }).passed).toBe(true);
-    expect(passedCandidateCI({ git, exec: () => { throw Error("offline"); }, workflow }).passed).toBe(false);
-    expect(passedCandidateCI({ git: () => "dirty", exec, workflow }).passed).toBe(false);
-    expect(passedCandidateCI({ full: true, git, exec, workflow }).passed).toBe(false);
+    expect(checkCI({ git, exec, workflow, platform: "darwin" }).passed).toBe(true);
+    expect(checkCI({ git, exec: () => { throw Error("offline"); }, workflow }).passed).toBe(false);
+    expect(checkCI({ git: () => "dirty", exec, workflow }).passed).toBe(false);
+    expect(checkCI({ full: true, git, exec, workflow }).passed).toBe(false);
     expect(() => ciJobNames("jobs:\n  unit:\n    strategy:\n      matrix:\n        include: []\n")).toThrow();
   });
 

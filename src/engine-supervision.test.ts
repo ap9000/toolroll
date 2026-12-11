@@ -41,11 +41,9 @@ import { storeEvidence } from "./evidence.js";
 import { invokeAgent } from "./invoke.js";
 import { saveProviderKey } from "./keys.js";
 import {
-  countLiveRunHosts,
   createRunHostDir,
   inspectRunHost,
   listRunHostRecords,
-  liveRunHostPids,
   liveRunHostRuntimes,
   pruneClosedRunHostRecords,
   readRunHostRecord,
@@ -1311,8 +1309,6 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
     try {
       expect(scanRunHosts(stateDir).status).toBe("unknown");
       expect(liveRunHostRuntimes(stateDir)).toBe("unknown");
-      expect(liveRunHostPids(stateDir)).toBe("unknown");
-      expect(countLiveRunHosts(stateDir)).toBe("unknown");
       expect(listRunHostRecords(stateDir)).toBe("unknown");
       // Timed-out native scan is also 'unknown', never empty/zero.
       setEngineBinaryForTests(slowBin);

@@ -41,6 +41,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32, inflateRawSync } from "node:zlib";
 import { readGit, treeOf } from "./deploy-git.mjs";
+import { fetchGitHubApi, fetchGitHubPages } from "./release-verify.mjs";
 import { ENGINE_BINARY, bundledEngine, engineSelfCheckProblems, expectedContract } from "./engine-build.mjs";
 import { BINARY as TUI_BINARY, PLATFORMS, binaryProblems, bundled as bundledTui, selfCheckProblems } from "./tui-build.mjs";
 
@@ -367,47 +368,8 @@ export function binaryJobProblem(jobs, { runId, headSha, jobName, completedBefor
 
 // ---- GitHub API & native verification helpers ----------------------------------------------------------------------
 
-async function fetchApiJson(path) {
-  const token = process.env.GITHUB_TOKEN;
-  if (typeof token !== "string" || token === "") throw new Error("no GITHUB_TOKEN");
-  const response = await fetch(`https://api.github.com/${path}`, {
-    headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" },
-    redirect: "error",
-  });
-  if (!response.ok) throw new Error(`GitHub answered ${response.status} for ${path.replace(/\?.*/, "")}`);
-  return response.json();
-}
-
-async function fetchApiPages(api, path, key, identity) {
-  const all = [], seen = new Set();
-  let total;
-  for (let page = 1; page <= 20; page += 1) {
-    const body = await api(`${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`);
-    const rows = key === undefined ? body : body?.[key];
-    if (!Array.isArray(rows) || rows.length > 100) throw new Error(`${path}: unreadable page`);
-    if (key !== undefined) {
-      if (!Number.isSafeInteger(body.total_count) || body.total_count < 0 || (total !== undefined && total !== body.total_count)) {
-        throw new Error(`${path}: unreadable or changing total`);
-      }
-      total = body.total_count;
-    }
-    for (const row of rows) {
-      if (row === null || typeof row !== "object") throw new Error(`${path}: unreadable row`);
-      if (identity !== undefined) {
-        const id = row[identity];
-        if (!Number.isSafeInteger(id) || id < 1 || seen.has(id)) throw new Error(`${path}: missing or duplicate ${identity}`);
-        seen.add(id);
-      }
-      all.push(row);
-    }
-    if (total !== undefined && all.length > total) throw new Error(`${path}: too many rows`);
-    if (rows.length < 100 || all.length === total) {
-      if (total !== undefined && all.length !== total) throw new Error(`${path}: incomplete list`);
-      return all;
-    }
-  }
-  throw new Error(`${path}: pagination limit`);
-}
+const fetchApiPages = (api, path, key, identity) =>
+  fetchGitHubPages(api, path, key, identity, { maxPages: 20, limitMessage: "pagination limit" });
 
 /**
  * Download an artifact zip by id: 302 from GitHub API -> trusted blob host WITHOUT Authorization header, size-bounded.
@@ -521,7 +483,7 @@ export function materializeAndVerify({ kind, platform, binBytes, outBinDir, outR
 export async function tryReuseKind({
   kind, platform, repo, ref, ancestors, wantedFingerprint, fingerprintOfCommit,
   publishRuns, bundleRuns, outBinDir, outReportsDir,
-  api = fetchApiJson, downloadZip = downloadArtifactZip, packageRoot = root,
+  api = fetchGitHubApi, downloadZip = downloadArtifactZip, packageRoot = root,
   materialize = materializeAndVerify,
 }) {
   const artifactName = `${KIND_SPECS[kind].artifactPrefix}${platform}`;
@@ -706,7 +668,7 @@ async function runCli(args) {
     const memoApi = path => {
       let pending = apiCache.get(path);
       if (pending === undefined) {
-        pending = fetchApiJson(path);
+        pending = fetchGitHubApi(path);
         apiCache.set(path, pending);
       }
       return pending;
