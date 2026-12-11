@@ -4,10 +4,10 @@
  * - 60-second Take Back window calculation for the newest operator message.
  */
 import { formatAttachmentBytes } from "./chat-attachments.js";
+export { TAKE_BACK_WINDOW_MS, takeBackRemainingMs } from "../take-back-window.js";
 
 export const LONG_PASTE_MAX_LINES = 20;
 export const LONG_PASTE_MAX_CHARS = 2_000;
-export const TAKE_BACK_WINDOW_MS = 60_000;
 
 /** Count logical lines in pasted text across CRLF, CR, and LF line endings. */
 export function countPasteLines(text: string): number {
@@ -42,14 +42,4 @@ export function newestOperatorMessageId(messages: readonly { id: number; role: s
     if (newest === null || one.id > newest) newest = one.id;
   }
   return newest;
-}
-
-/** Remaining milliseconds in the 60-second take-back window (0 when expired or unparseable). */
-export function takeBackRemainingMs(createdAt: string, nowMs: number = Date.now()): number {
-  const sentMs = Date.parse(createdAt);
-  if (!Number.isFinite(sentMs)) return 0;
-  const elapsed = nowMs - sentMs;
-  if (elapsed > TAKE_BACK_WINDOW_MS) return 0;
-  if (elapsed < 0) return TAKE_BACK_WINDOW_MS;
-  return TAKE_BACK_WINDOW_MS - elapsed;
 }

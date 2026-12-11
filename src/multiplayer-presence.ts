@@ -21,6 +21,7 @@ import { remoteAllows, reproveRemote, type Principal } from "./operate-remote.js
 import { projectName, rowVisible, type ProjectCeiling } from "./project.js";
 import type { Admission } from "./request-budget.js";
 import type { Who } from "./server/session.js";
+import { sendJson } from "./server/json-response.js";
 import type { Store, TaskFamily } from "./store.js";
 import type { TaskRooms } from "./task-live.js";
 import { teardownGit } from "./teardown-git.js";
@@ -72,17 +73,6 @@ export type ApprovalPingHandlerOptions = {
 
 const APPROVAL_PING_PATH = /^\/api\/handoff\/task\/([^/]+)\/approval-ping$/;
 const PING_DEDUPE_WINDOW_MS = 60_000;
-
-function sendJson(response: ServerResponse, status: number, body: unknown, extraHeaders: Record<string, string> = {}): void {
-  const payload = JSON.stringify(body);
-  response.writeHead(status, {
-    "content-type": "application/json; charset=utf-8",
-    "cache-control": "no-store",
-    "content-length": String(Buffer.byteLength(payload)),
-    ...extraHeaders,
-  });
-  response.end(payload);
-}
 
 /** Latest human owner for each task from `task_act` (asked -> handed person, filed/approved -> actor account). */
 function taskOwnersFromStore(store: Store, canSeeRepo: (repo: string) => boolean): Record<string, string | null> {

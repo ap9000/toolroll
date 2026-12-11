@@ -30,6 +30,7 @@ import type { Store, TaskFamily } from "./store.js";
 import { teardownGit } from "./teardown-git.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest } from "./terminal-connection.js";
 import { csrfMatches } from "./server/csrf-mask.js";
+import { sendJson } from "./server/json-response.js";
 
 const ASSIGN_PATH = /^\/api\/handoff\/task\/([^/]+)\/assign-person$/;
 const CANDIDATES_PATH = /^\/api\/handoff\/task\/([^/]+)\/candidates$/;
@@ -70,17 +71,6 @@ export type MultiplayerHandoffOptions = {
   authenticateBearer: (request: IncomingMessage) => Principal | null;
   admitBearer: (principal: Principal) => Admission;
 };
-
-function sendJson(response: ServerResponse, status: number, body: unknown, extraHeaders: Record<string, string> = {}): void {
-  const payload = JSON.stringify(body);
-  response.writeHead(status, {
-    "content-type": "application/json; charset=utf-8",
-    "cache-control": "no-store",
-    "content-length": String(Buffer.byteLength(payload)),
-    ...extraHeaders,
-  });
-  response.end(payload);
-}
 
 function readJsonBody(request: IncomingMessage, maxBytes = MAX_SMALL_BODY): Promise<Record<string, unknown> | null> {
   return new Promise(resolve => {

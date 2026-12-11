@@ -25,6 +25,7 @@ import { withFormToken } from "./server/request-context.js";
 import type { Who } from "./server/session.js";
 import type { Store } from "./store.js";
 import { csrfMatches } from "./server/csrf-mask.js";
+import { sendJson } from "./server/json-response.js";
 
 const PAIR_TTL_MS = 5 * 60_000;
 const MAX_PENDING_PAIRS = 64;
@@ -54,17 +55,6 @@ export type DevicePairOptions = {
   freshFactsOf: (request: IncomingMessage, who: Who | null) => FreshFacts | null;
   admitSource: (request: IncomingMessage) => Admission;
 };
-
-function sendJson(response: ServerResponse, status: number, body: unknown, extraHeaders: Record<string, string> = {}): void {
-  const payload = JSON.stringify(body);
-  response.writeHead(status, {
-    "content-type": "application/json; charset=utf-8",
-    "cache-control": "no-store",
-    "content-length": String(Buffer.byteLength(payload)),
-    ...extraHeaders,
-  });
-  response.end(payload);
-}
 
 function sendHtml(response: ServerResponse, status: number, markup: ReturnType<typeof html>, fillKey = false): void {
   const nonce = fillKey ? randomBytes(16).toString("base64") : null;
