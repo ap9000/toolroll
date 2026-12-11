@@ -192,6 +192,9 @@ Starting and running
 Reports
   toolroll scan [path...]   report what is in flight (\`toolroll scan --help\`: its options)
   toolroll status           running, queued, ready results, release check and plan windows
+  toolroll needs            one line per item waiting on you, with its console link (--json)
+  toolroll brief --since 24h
+                               morning summary of finished, failed, needs-you, and spend (--json)
   toolroll pulls            report what is waiting on a person
   toolroll graph            report which work graph is already here
   toolroll integrations     which integrations work, and what to do about the ones that don't (--json)

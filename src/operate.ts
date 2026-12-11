@@ -5,6 +5,7 @@ import { readPiConfiguredModels } from "./agent-thread/providers.js";
 import { executeTaskHandoff } from "./agent-handoff.js";
 import { CARD_HELP, configHelp, FLOWS_HELP, GROK_HELP, LEAD_HELP, MODELS_HELP } from "./cli-help.js";
 import { checkGrokPolicy, GROK_SCOPE_SUMMARY, grokActorLabel, grokRequestedFromFlags, inspectGrokTokenFile, readGrokTokenFile, removeGrokTokenFile, writeGrokTokenFile } from "./grok.js";
+import { collectNeeds, consoleDeepLink, parseSinceTime, resolveConsoleBaseUrl, resolveNeedsProject, stateDirOfDatabase } from "./needs-cli.js";
 import { legacyLiveLogPath, liveLogPath, liveSubLogPath } from "./live.js";
 import { parseLiveRecords } from "./live-records.js";
 import { clearResolvedAgentRequests, fileAgentRequest, listAgentRequests, resolveAgentRequest, waitForAgentRequest, type AgentRequest } from "./agent-requests.js";
@@ -1658,7 +1659,7 @@ function remoteFile(remote: RemoteRun, path: string): string {
 }
 
 /** The short commands a lead token works for, and where whoever signs in is recorded as the actor. */
-const LEAD_COMMANDS: ReadonlySet<string> = new Set(["plugin", "task", "assignment", "status", "ready", "brief", "peek", "check-progress", "notifications", "lead"]);
+const LEAD_COMMANDS: ReadonlySet<string> = new Set(["plugin", "task", "assignment", "status", "needs", "ready", "brief", "peek", "check-progress", "notifications", "lead"]);
 
 /** The injected seams (OperateOptions) every command reads as they were given. */
 const SEAMS = [
@@ -4404,17 +4405,40 @@ async function briefCommand(
   context: Context,
 ): Promise<number> {
   const { store, write, json, clock } = context;
+  const now = clock();
+  const explicitRepo = text(flags, "repo");
   const repo = repoFrom(flags);
+  const lens = context.principal?.lens ?? grokLensOf(store);
+  const canonicalFilterRepo = explicitRepo === undefined ? null : (canonicalProject(explicitRepo) ?? resolve(explicitRepo));
+  if (canonicalFilterRepo !== null && lens !== null && !lens.includes(canonicalFilterRepo)) {
+    return fail(write, json, "brief", "outside-ceiling", "That repository is outside your account's project access.", EXIT.refused);
+  }
 
   // --latest-watch bounds the report to one service window's actual edges
   // (§6): the last watch episode's window and runner, instead of "the last
   // 24 hours" — which can mix two windows, or none.
   const episode = flags.has("latest-watch") ? store.latestWatchEpisode(repo) : null;
   if (flags.has("latest-watch") && episode === null) return fail(write, json, "brief", "no-watch", "no watch episode recorded for this repo yet — run `toolroll watch` first", EXIT.refused);
-  const since =
-    episode?.startedAt ??
-    text(flags, "since") ??
-    new Date(clock().getTime() - 24 * 60 * 60_000).toISOString();
+  const rawSince = text(flags, "since");
+  let since: string;
+  if (episode !== null) {
+    since = episode.startedAt;
+  } else if (rawSince !== undefined) {
+    const parsedSince = parseSinceTime(rawSince, now);
+    if (parsedSince === null) {
+      return fail(write, json, "brief", "usage", "--since takes a relative duration (30m, 12h, 24h, 7d) or an ISO timestamp.", EXIT.usage);
+    }
+    since = parsedSince;
+  } else {
+    since = new Date(now.getTime() - 24 * 60 * 60_000).toISOString();
+  }
+
+  const repoVisible = (candidateRepo: string | null): boolean => {
+    if (canonicalFilterRepo !== null) return candidateRepo === canonicalFilterRepo;
+    if (lens !== null) return candidateRepo !== null && lens.includes(candidateRepo);
+    return true;
+  };
+  const taskRepoOf = (taskId: string): string | null => store.lookupRef(taskId)?.repo ?? null;
 
   let runs = store.runsSince(since);
   if (episode !== null) {
@@ -4424,11 +4448,14 @@ async function briefCommand(
         (episode.endedAt === null || one.startedAt <= episode.endedAt),
     );
   }
+  if (lens !== null || canonicalFilterRepo !== null) {
+    runs = runs.filter(one => repoVisible(taskRepoOf(one.taskId)));
+  }
   // One arithmetic, shared with the console — see summary.ts for why the
   // measured/invoked distinction exists.
   const { built, failed, refused, cutDown, invoked, measured, spend, tokens } = tally(runs);
 
-  const gaps = computeGaps(store, repo, clock());
+  const gaps = computeGaps(store, repo, now);
   // What still wants a person: routine progress facts (Telegram task
   // updates) are delivery, not attention, and never pad this tally — but a
   // task update the live pairing tried and failed to send is trouble, and
@@ -4438,21 +4465,21 @@ async function briefCommand(
   // Deadlines are swept wherever decisions are shown, so "overdue" is a fact
   // the brief computes rather than one it hopes somebody else computed.
   // A report never expires or changes a saved decision.
-  const decisions = store.listDecisions("unanswered");
+  const decisions = store.listDecisions("unanswered").filter(one => repoVisible(taskRepoOf(one.taskId)));
   // No time window on incidents: a task held by a malformed park last
   // Tuesday is still held, and a brief that let it age out of view would
   // make the stall silent — which is the one thing an incident exists to
   // prevent.
-  const incidents = store.openIncidents();
+  const incidents = store.openIncidents().filter(one => repoVisible(taskRepoOf(one.taskId)));
   // Nor on stranded work: a queued task behind a terminally failed blocker
   // never becomes ready, silently, forever — unless it is said here.
-  const stranded = store.strandedTasks();
+  const stranded = store.strandedTasks().filter(one => repoVisible(taskRepoOf(one.id)));
 
   let review:
     | { state: "read"; pulls: { number: number; title: string }[] }
     | { state: "not-read"; why: string };
-  if (flags.has("local")) {
-    review = { state: "not-read", why: "--local, the network was not asked" };
+  if (flags.has("local") || currentActor()?.grok === true) {
+    review = { state: "not-read", why: flags.has("local") ? "--local, the network was not asked" : "local brief; network was not asked" };
   } else {
     const read = await readPulls(repo);
     review =
@@ -4461,16 +4488,90 @@ async function briefCommand(
         : { state: "read", pulls: read.pulls.map(one => ({ number: one.number, title: one.title })) };
   }
 
+  const stateDir = stateDirOfDatabase(context.databaseFile);
+  const consoleUrl = stateDir === "" ? null : resolveConsoleBaseUrl(stateDir);
+  const viewerAccount = currentActor()?.account ?? null;
+  const viewerAcct = viewerAccount === null ? null : store.accountOf(viewerAccount);
+  const needsYou = collectNeeds(store, now, {
+    stateDir,
+    evidenceRoot: context.evidenceRoot,
+    access: { principal: "operator", repos: lens, includeUnplaced: lens === null },
+    viewer: viewerAccount === null || viewerAcct === null ? null : { name: viewerAccount, approver: viewerAcct.role === "approver" && viewerAcct.revokedAt === null },
+    project: canonicalFilterRepo,
+    limit: 50,
+  });
+
+  const finishedItems = built.map(one => {
+    const runRepo = taskRepoOf(one.taskId);
+    const href = `/r/${one.id}`;
+    return {
+      taskId: one.taskId,
+      title: store.getTask(one.taskId)?.title ?? one.taskId,
+      repo: runRepo,
+      project: runRepo === null ? null : projectName(runRepo),
+      run: one.id,
+      role: one.role,
+      outcome: one.outcome,
+      branch: one.branch,
+      committed: one.committed,
+      head: one.headRevision,
+      finishedAt: one.finishedAt,
+      href,
+      url: consoleDeepLink(consoleUrl, href),
+    };
+  });
+  const failedItems = [...failed, ...cutDown].map(one => {
+    const runRepo = taskRepoOf(one.taskId);
+    const href = `/t/${encodeURIComponent(one.taskId)}`;
+    return {
+      taskId: one.taskId,
+      title: store.getTask(one.taskId)?.title ?? one.taskId,
+      repo: runRepo,
+      project: runRepo === null ? null : projectName(runRepo),
+      run: one.id,
+      role: one.role,
+      outcome: one.outcome ?? "cut-down",
+      reason: one.reason ?? "stopped unexpectedly",
+      finishedAt: one.finishedAt,
+      href,
+      url: consoleDeepLink(consoleUrl, href),
+    };
+  });
+  const until = now.toISOString();
+  const windowSpendItems = spendItems(store.handle, since, until).filter(item => repoVisible(item.project));
+  const windowTotalMicrousd = windowSpendItems.reduce((sum, item) => sum + (item.microusd ?? 0), 0);
+  const windowUnpriced = windowSpendItems.filter(item => item.microusd === null && (item.tokensIn !== null || item.kind !== "run")).length;
+  const spendByProjectMap = new Map<string, number>();
+  for (const item of windowSpendItems) {
+    if (item.project !== null) spendByProjectMap.set(item.project, (spendByProjectMap.get(item.project) ?? 0) + (item.microusd ?? 0));
+  }
+  const spendSummary = {
+    since,
+    until,
+    totalMicrousd: windowTotalMicrousd,
+    totalUsd: spendUsd(windowTotalMicrousd),
+    items: windowSpendItems.length,
+    unpriced: windowUnpriced,
+    byProject: [...spendByProjectMap.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([projectRepo, microusd]) => ({ repo: projectRepo, project: projectName(projectRepo), microusd, usd: spendUsd(microusd) })),
+  };
+
   if (json) {
     write(
       envelopeJson(
         {
           ok: true,
           command: "brief",
-          repo,
+          repo: explicitRepo === undefined && currentActor()?.grok === true ? null : repo,
           since,
+          until,
           episode,
           tally: { built, failed, refused, cutDown },
+          finished: finishedItems,
+          failed: failedItems,
+          needsYou,
+          spend: spendSummary,
           economics: {
             invocations: invoked.length,
             measured: measured.length,
@@ -18645,6 +18746,7 @@ export const COMMANDS: Record<DispatchedCommand, Handler> = {
   grok: grokCommand,
   plugin: pluginCommand,
   status: statusCommand,
+  needs: needsCommand,
   // `toolroll release approve` (cli.ts routes only this verb here; every other `release` form is release-cli.ts).
   release: releaseApproveCommand,
   evals: evalsCommand, ready: flagsOnly(readyCommand), task: taskCommand, ledger: ledgerCommand,
@@ -21000,4 +21102,41 @@ async function grokCommand(positional: readonly string[], flags: Map<string, str
     "Never allowed: approve, accept, close findings, release, change settings/sandbox/network, start terminals, spend, or read secrets.",
     "Revoke any time: toolroll grok disconnect",
   ]);
+}
+
+/**
+ * `toolroll needs [--repo <path>] [--limit <n>] [--json]`: one line per item waiting on a person,
+ * with a deep console URL to open and act. Appended at EOF to preserve freshness ordinals.
+ */
+function needsCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): number {
+  const { store, write, json } = context;
+  const command = "needs";
+  const allowed = new Set(["db", "json", "repo", "limit"]);
+  for (const name of flags.keys()) {
+    if (!allowed.has(name)) return fail(write, json, command, "usage", `--${name} is not a needs option.`, EXIT.usage);
+  }
+  if (positional.length > 0) {
+    return fail(write, json, command, "usage", "Use `toolroll needs [--repo <path>] [--limit <1-100>] [--json]`.", EXIT.usage);
+  }
+  const rawLimit = text(flags, "limit");
+  const limit = rawLimit === undefined ? 50 : Number(rawLimit);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+    return fail(write, json, command, "usage", "--limit must be a whole number from 1 to 100.", EXIT.usage);
+  }
+  const lens = context.principal?.lens ?? grokLensOf(store);
+  const project = resolveNeedsProject(text(flags, "repo"));
+  if (project !== null && lens !== null && !lens.includes(project)) {
+    return fail(write, json, command, "outside-ceiling", "That repository is outside your account's project access.", EXIT.refused);
+  }
+  const viewerName = currentActor()?.account ?? null;
+  const viewerAcct = viewerName === null ? null : store.accountOf(viewerName);
+  const report = collectNeeds(store, context.clock(), {
+    stateDir: stateDirOfDatabase(context.databaseFile),
+    evidenceRoot: context.evidenceRoot,
+    access: { principal: "operator", repos: lens, includeUnplaced: lens === null },
+    viewer: viewerName === null || viewerAcct === null ? null : { name: viewerName, approver: viewerAcct.role === "approver" && viewerAcct.revokedAt === null },
+    project,
+    limit,
+  });
+  return succeed(write, json, command, report, () => report.items.length === 0 ? ["Nothing needs you right now."] : report.items.map(one => one.line));
 }

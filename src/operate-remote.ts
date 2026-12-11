@@ -66,7 +66,7 @@ const references: RemoteScope = { kind: "references" }, listing: RemoteScope = {
 
 /** Every "yes" row's scope. The remote test holds this to the guide's "yes" rows exactly. */
 export const REMOTE_SCOPES: ReadonlyMap<string, RemoteScope> = new Map<string, RemoteScope>([
-  ["status", listing], ["integrations", installation], ["ready", listing], ["grants", installation], ["sync", installation],
+  ["status", listing], ["needs", listing], ["integrations", installation], ["ready", listing], ["grants", installation], ["sync", installation],
   ["gaps", repo], ["task add", repo],
   ...["ask", "checks", "ship", "ready", "add-tests", "show", "wait", "complete", "revise", "state", "block", "unblock", "next", "steer", "pause", "continue", "assign", "scope", "plan", "hold",
     "unhold", "require", "requeue", "review", "repair", "route", "reopen", "stop", "resume", "log", "send", "handoff", "attach"].map(action => [`task ${action}`, references] as [string, RemoteScope]),

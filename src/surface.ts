@@ -175,11 +175,14 @@ const GUIDE_ROWS: readonly GuideRow[] = [
 
   // ---- the queue (agent surface) ----
   { invocation: "status", synopsis: "running work, queued reasons, results to review, the latest release check and plan windows", audience: "agent", agentMayInvoke: true, mutation: "none", flags: [jsonFlag, dbFlag] },
+  { invocation: "needs", synopsis: "one line per item waiting on a person, with a deep console link to open and approve or review", audience: "agent", agentMayInvoke: true, mutation: "none",
+    flags: [jsonFlag, dbFlag, repoFlag, { name: "limit", takesValue: true, meaning: "maximum items to return (1–100; default 50)" }] },
   { invocation: 'health', synopsis: 'recent server latency, event-loop delay, SQLite writes and live streams from the saved connection; instance operators only', audience: 'agent', agentMayInvoke: true, mutation: 'none', flags: [jsonFlag, { name: 'profile', takesValue: true, meaning: 'saved server connection' }] },
   { invocation: "integrations", synopsis: "every integration as Connected, Not set up or Broken, with its last success and error, what uses it and what to do; --saved skips new checks; never a secret", audience: "agent", agentMayInvoke: true, mutation: "none",
     flags: [jsonFlag, dbFlag, { name: "saved", takesValue: false, meaning: "show the last checks without checking again" }] },
   { invocation: "ready", synopsis: "what could be dispatched right now (rows carry reservedFor)", audience: "agent", agentMayInvoke: true, mutation: "none", flags: [jsonFlag, dbFlag] },
-  { invocation: "brief", synopsis: "the lead's catch-up from the local database; --history selects the older operational report", audience: "agent", agentMayInvoke: true, mutation: "none", flags: [jsonFlag, dbFlag] },
+  { invocation: "brief", synopsis: "the lead's catch-up from the local database; --since <duration|ISO> returns finished, failed, needsYou, and spend", audience: "agent", agentMayInvoke: true, mutation: "none",
+    flags: [jsonFlag, dbFlag, repoFlag, { name: "since", takesValue: true, meaning: "window start as a relative duration (12h, 24h, 7d) or ISO timestamp" }] },
   { invocation: "gaps", synopsis: "requirement gaps blocking dispatch", audience: "agent", agentMayInvoke: true, mutation: "none", flags: [jsonFlag, dbFlag, repoFlag] },
   { invocation: "grants", synopsis: "list authority grants", audience: "agent", agentMayInvoke: true, mutation: "none", flags: [jsonFlag, dbFlag] },
   { invocation: "audit", synopsis: "what people did on this server with their API tokens, newest first: when, who, which token, from the CLI (api) or an agent (mcp), the command or tool, the project and the outcome (ok, refused, error); an approver sees everyone in their projects, anyone else only themselves",
@@ -649,7 +652,7 @@ const REMOTE_STEP_UP: readonly string[] = [
   "verify set", "verify clear", "verify level", "project checks", "project check-access", "project concurrency", "project fallback", "intake grant", "intake clear", "webhook primary",
 ];
 const REMOTE_YES: readonly string[] = [
-  "status", "integrations", "ready", "gaps", "grants", "sync", "audit",
+  "status", "needs", "integrations", "ready", "gaps", "grants", "sync", "audit",
   "task add", "task ask", "task checks", "task ship", "task ready", "task add-tests", "task list", "task show", "check-progress", "task wait", "task complete", "task revise",
   "task state", "task block", "task unblock", "task next", "task steer", "task pause", "task continue", "task assign", "task scope", "task plan", "task hold", "task unhold", "task require",
   "task requeue", "task review", "task repair", "task route", "task reopen", "task stop", "task resume",
@@ -688,7 +691,7 @@ const LOCAL_ALLOW: Readonly<Record<string, LocalOwnerAct>> = {
   "plugin list": "read", "plugin validate": "read", "plugin install": "skill-library", "plugin update": "skill-library",
   "plugin rollback": "skill-library", "plugin remove": "skill-library",
   // Reads.
-  pulls: "read", graph: "read", repos: "read", map: "read", "map area": "read", "map file": "read", "map search": "read", status: "read", ready: "read", gaps: "read", contract: "read", "skills list": "read", "skills get": "read",
+  pulls: "read", graph: "read", repos: "read", map: "read", "map area": "read", "map file": "read", "map search": "read", status: "read", needs: "read", ready: "read", gaps: "read", contract: "read", "skills list": "read", "skills get": "read",
   "flaky list": "read", "flaky show": "read", card: "read", "memory review": "read", "memory status": "read", "memory decisions": "read", "memory show": "read",
   // Learning loops (D3): a lesson note or a clean-up, decided by a person at the laptop (the writers check the act).
   "memory apply": "memory-review", "memory tidy": "memory-review", "memory restore": "memory-review", "memory unmerge": "memory-review",
