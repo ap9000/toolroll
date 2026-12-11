@@ -80,6 +80,7 @@ export const REMOTE_SCOPES: ReadonlyMap<string, RemoteScope> = new Map<string, R
   ["chat-approval show", self], ["chat-approval off", self],
   // The person's own remote actions, or everyone's within their projects for an approver (remote-audit.ts).
   ["audit", self],
+  ["canvas list", self], ["canvas pins", self],
   ["knowledge search", repo], ["knowledge impact", repo], ["knowledge refresh", repo],
   ["map", repo], ["map area", repo], ["map file", repo], ["map search", repo], ["map refresh", repo],
   ...["search", "decisions", "show", "review", "status"].map(action => [`memory ${action}`, self] as [string, RemoteScope]),
@@ -163,6 +164,10 @@ export function remoteProjectOf(
   flags: ReadonlyMap<string, string | true>,
   files: Readonly<Record<string, string>>,
 ): { ok: true; repo: string | null; taskId: string | null } | { ok: false; reason: string; message: string } {
+  // Canvas resolves the name against live enrollment and checks the resulting path in both snapshots.
+  if (invocation === "canvas list" || invocation === "canvas pins") {
+    return remoteArgumentsOf(store, run.allows, invocation, positional, flags, null, files);
+  }
   const known = [...new Set([...store.knownRepos(), ...store.listProjects().map(one => one.path)])];
   // The local parser keeps the last raw --repo as well as a split repoList. Require those identities
   // to agree: comma lists and repeated project flags cannot authorize one path and dispatch another.

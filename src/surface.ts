@@ -139,6 +139,14 @@ const GUIDE_ROWS: readonly GuideRow[] = [
     notableReasons: ["usage", "ambiguous", "drift", "timeout", "check-failed", "ci-failed", "tree-mismatch", "conflict", "mixed-runtime", "gate-held", "after-swap"] },
   operator("demo", "a seeded throwaway sandbox"),
 
+  ...(["list", "pins"] as const).map(action => ({
+    invocation: `canvas ${action}`, audience: "agent" as const, agentMayInvoke: true, mutation: "none" as const,
+    synopsis: action === "list" ? "list Canvas screens, existing captures and published pin counts" : "read published pins on one Canvas screen",
+    flags: [jsonFlag, dbFlag, { ...repoFlag, meaning: "registered project name or full enrolled path" },
+      ...(action === "pins" ? [{ name: "screen", takesValue: true, meaning: "screen ID from canvas list" }] : []),
+      { name: "token-env", takesValue: true, meaning: "environment variable holding a coordinator token" },
+      { name: "token-file", takesValue: true, meaning: "coordinator credential file" }],
+  })),
   ...KNOWLEDGE_DESCRIPTORS.map(spec => ({ invocation: `knowledge ${spec.action}`, synopsis: spec.synopsis, audience: "audience" in spec ? spec.audience : "agent" as const, agentMayInvoke: !("audience" in spec), mutation: spec.mutation, flags: spec.flags, ...(spec.takesQuery ? { positionals: [{ name: "query", required: true, meaning: "search text or source file for impact" }] } : {}) })),
   ...MEMORY_DESCRIPTORS.map(spec => ({ invocation: `memory ${spec.action}`, synopsis: spec.synopsis, audience: "audience" in spec ? spec.audience : "agent" as const, agentMayInvoke: !("audience" in spec), mutation: spec.mutation, flags: spec.flags, ...(spec.takesQuery ? { positionals: [{ name: "query", required: true, meaning: "search text, a decision id, or the decision sentence" }] } : {}) })),
   { invocation: CARD_DESCRIPTOR.invocation, synopsis: CARD_DESCRIPTOR.synopsis, audience: "agent" as const, agentMayInvoke: true, mutation: "none" as const, flags: CARD_DESCRIPTOR.flags, positionals: [{ name: "source", required: true, meaning: "which data to show" }] },
@@ -668,6 +676,7 @@ const REMOTE_YES: readonly string[] = [
   "runner list", "coordinator list", "cap list", "cap add", "outbox list", "incident list", "incident resolve",
   "config show", "verify show", "intake show", "intake run", "intake preview", "intake pr-comments", "template list", "template show",
   "webhook status", "review show", "chat-approval show", "chat-approval off",
+  "canvas list", "canvas pins",
   "knowledge search", "knowledge impact", "knowledge refresh",
   "map", "map area", "map file", "map search", "map refresh",
   "memory search", "memory decisions", "memory show", "memory review", "memory status",

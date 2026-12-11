@@ -139,11 +139,13 @@ export function createRemoteHandlers(runtime: RemoteRuntime) {
     authenticate: tokenPrincipalOf,
     run: async () => options.cliRunner ?? ((await import("../operate.js")) as { runOperateAs?: RunOperateAs }).runOperateAs ?? null,
     modeOf: options.cliModeOf,
+    canvasRepos: runtime.codingProjects,
     store,
   });
 
   const mcpHttp = createMcpHttp({ store, clock, evidenceRoot, ...(options.requestBudgetClock === undefined ? {} : { requestBudgetClock: options.requestBudgetClock }), signedIn: request => identify(request, true, true) !== null, admit: person => requestBudget.admit(person.principal.tokenId, "mcp"),
     resourceMetadata: request => { const origin = consoleOrigin(request.headers.host); return origin === null ? null : resourceMetadataUrl(origin); },
+    canvasRepos: runtime.codingProjects,
     enrolled: () => [...new Set([...managedRepos(), ...store.listProjects().map(project => project.path)])], ...(options.runOperateAs === undefined ? {} : { runAs: options.runOperateAs }) });
 
   // MCP sign-in: the console's own sign-in and step-up, a same-site consent form, and the person's current projects.

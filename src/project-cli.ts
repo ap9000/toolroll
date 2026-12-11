@@ -86,7 +86,7 @@ export async function runProjectCommand(positional: readonly string[], flags: Ma
 /** Only known credential-aware adapters consume the remembered reference.
  * Explicit credentials always win; no legacy action gains implicit authority. */
 export function applyProjectProfile(command: string, positional: readonly string[], flags: Map<string, string | true>, databaseFile: string): void {
-  const scoped = command === 'assignment' || command === 'knowledge' || (command === 'brief' && !flags.has('history')) ||
+  const scoped = command === 'canvas' || command === 'assignment' || command === 'knowledge' || (command === 'brief' && !flags.has('history')) ||
     (command === 'task' && ['complete', 'revise'].includes(positional[0] ?? ''));
   const repoDefault = command === 'knowledge' || command === 'brief' || (command === 'assignment' && positional[0] === 'brief');
   if (!scoped && !repoDefault) return;

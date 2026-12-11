@@ -9,6 +9,7 @@
  * Output schemas describe a result's top level: checked in tests, logged when a result disagrees, never a refusal.
  */
 
+import { CANVAS_INPUTS, CANVAS_OUTPUTS } from "./canvas.js";
 import { z } from "zod";
 import { envelopeSchema } from "./cli.js";
 import { catchUpOutput, CODE_MAP_VIEWS, codeMapOutput, decisionOutput, decisionsOutput, int, list, LISTED_TASK_STATES, queueColumnsOutput, recapOutput, repositoryContextOutput, rows, scopeText, str, taskRef as ref, text, touches } from "./lead-tools.js";
@@ -34,6 +35,7 @@ export type AssignmentInput<O extends AssignmentOperation> = z.infer<(typeof ASS
 export const GATEWAY_TOOL_INPUTS = {
   get_project_context: z.strictObject({ repo: projectPath, query: text("contextQuery").min(1), mode: z.enum(["search", "impact"]).optional() }),
   get_code_map: z.strictObject({ repo: projectPath, version: z.int().min(1).optional(), view: z.enum(CODE_MAP_VIEWS), id: text("projectPath").optional(), query: text("contextQuery").optional(), cursor: z.string().max(40).optional() }),
+  ...CANVAS_INPUTS,
   get_assignment: ASSIGNMENT_INPUTS.show,
   list_assignment_updates: ASSIGNMENT_INPUTS.updates,
   claim_assignment: ASSIGNMENT_INPUTS.claim,
@@ -89,6 +91,7 @@ const assignmentOutput = z.looseObject({ version: z.literal(1), rootId: str, act
 export const GATEWAY_TOOL_OUTPUTS = {
   get_project_context: repositoryContextOutput,
   get_code_map: codeMapOutput,
+  ...CANVAS_OUTPUTS,
   get_assignment: assignmentOutput,
   list_assignment_updates: z.looseObject({ events: list, nextCursor: int, hasMore: z.boolean() }),
   claim_assignment: assignmentOutput,
@@ -125,7 +128,7 @@ export const GATEWAY_TOOL_OUTPUTS = {
  * The tools a PERSON's API token sees over the HTTP gateway (mcp-person.ts). Each call becomes the exact `toolroll`
  * command line the same person could type, run on the server under their own principal (operate.ts `runOperateAs`):
  * the command's own authorization, project grants and attribution apply, and its `--json` envelope is the answer.
- * Two reads keep the coordinator's names and arguments; the rest are new. Every value that lands in a command line
+ * Some reads keep the coordinator's names and arguments; the rest are new. Every value that lands in a command line
  * may not begin with "-", so an argument can never be read as a flag.
  */
 const notFlag = <T extends z.ZodString>(schema: T) => schema.regex(/^[^-]/, { error: "must not begin with -" });
@@ -135,6 +138,7 @@ const runId = z.int().min(1);
 export const PERSON_TOOL_INPUTS = {
   status: GATEWAY_TOOL_INPUTS.status,
   list_tasks: GATEWAY_TOOL_INPUTS.list_tasks,
+  ...CANVAS_INPUTS,
   task_show: z.strictObject({ ref: taskRef }),
   task_review: z.strictObject({ ref: taskRef, run: runId.optional(), all: z.boolean().optional() }),
   review_findings: z.strictObject({ run: runId }),
@@ -177,6 +181,8 @@ const envelope = envelopeSchema;
 export const PERSON_TOOL_OUTPUTS = {
   status: envelope,
   list_tasks: envelope,
+  canvas_list_screens: envelope,
+  canvas_read_pins: envelope,
   task_show: envelope,
   task_review: envelope,
   review_findings: envelope,
