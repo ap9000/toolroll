@@ -446,6 +446,14 @@ const GUIDE_ROWS: readonly GuideRow[] = [
       { name: "days", takesValue: true, meaning: "also finished tasks untouched this many days (1–365, default 14)" },
       { name: "except", takesValue: true, meaning: "comma-separated tasks from the list to leave out" }],
     notableReasons: ["usage", "not-an-approver", "empty"] },
+  { ...operator("task move-to-roadmap", "move non-running tasks to the Roadmap (a person's act): creates a new Inbox item or links to --item rm-N; bare previews with a digest, --yes applies (bulk requires --digest)"),
+    positionals: [{ name: "id", required: true, meaning: "one or more tasks (any version: the whole family moves)" }],
+    flags: [jsonFlag, dbFlag,
+      { name: "item", takesValue: true, meaning: "existing Roadmap item (rm-N) to link instead of creating a new Inbox item" },
+      { name: "reason", takesValue: true, meaning: "note recorded on the move and carried to a new item" },
+      { name: "yes", takesValue: false, meaning: "apply the previewed move (a person's act)" },
+      { name: "digest", takesValue: true, meaning: "the digest the preview printed; required when moving multiple tasks" }],
+    notableReasons: ["usage", "unknown-task", "not-an-approver", "changed"] },
   operator("run settle", "have Toolroll check again whether a finished run stopped: it looks at this computer's processes itself, stops only leftovers proven the run's, and settles the run when none is left (nobody vouches; --why is ignored)"),
   operator("task resume", "resume the exact stopped attempt (--run <id>): refuses until it is quiescent, lifts only that stop's hold, approves nothing — the next pass re-proves the scope and inherits the draft with fresh proof"),
 
@@ -639,8 +647,8 @@ const REMOTE_FOLLOW_THROUGH: readonly string[] = [
 ];
 const REMOTE_STEP_UP: readonly string[] = [
   "proposals", "decide", "task regate", "task approve", "task accept", "task merge", "run settle",
-  // Putting tasks away and restoring them: a person's act, in the console or on the server's machine.
-  "task archive", "task restore", "task tidy", "task land", "knowledge apply",
+  // Putting tasks away, restoring them, and moving them to the Roadmap: a person's act, in the console or on the server's machine.
+  "task archive", "task restore", "task tidy", "task move-to-roadmap", "task land", "knowledge apply",
   // Changing project memory: a person's own password, never a token (the lead only proposes it in chat).
   "memory decide", "memory retire", "memory apply", "memory tidy", "memory restore", "memory unmerge",
   "flows card approve", "flows card send-back", "flows script approve", "flows unattended",

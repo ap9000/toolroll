@@ -6,7 +6,7 @@
     "destinations = page rows + mixed rows. It must stay at or under ceiling.destinations: a slice that removes a page lowers the ceiling in the same change. Ceremonies are counted apart and are never in-place pages.",
     "src/server/destinations.test.ts fails when a route row has no entry here (declare new pages), when an entry names no row, and when a demo or an operator console answers a row differently from its kind."
   ],
-  "ceiling": {"destinations":82,"ceremonies":13},
+  "ceiling": {"destinations":83,"ceremonies":13},
   "routes": {
     "code.page": {"kind":"page","path":"/code"},
     "code.session": {"kind":"page","path":"/code/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
@@ -52,6 +52,7 @@
     "search": {"kind":"page","path":"/search"},
     "inbox": {"kind":"alias","path":"/inbox","to":"/"},
     "work": {"kind":"alias","path":"/work","to":"/"},
+    "archive.page": {"kind":"page","path":"/archive"},
     "work.put-away": {"kind":"alias","path":"/work/put-away","to":"/tasks/archive"},
     "tasks.archive": {"kind":"page","path":"/tasks/archive"},
     "next": {"kind":"alias","path":"/next","to":"/"},

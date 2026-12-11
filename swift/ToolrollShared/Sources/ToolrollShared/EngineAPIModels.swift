@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "56b9e9565e33f2c7f73e30c62b2a36a9a2625e37b27e4d5279eea528a371f85f"
+    public static let engineContractDigest = "6f93409dc2cfaf27800520fdbc8f01f72c653aebe501e5f9dcc4229f0a79a2ad"
     public static let engineAPIVersion = 1
 }
 
@@ -907,6 +907,34 @@ public struct WorkWaiting: Codable, Equatable, Sendable {
     }
 }
 
+public struct WorkRowArchived: Codable, Equatable, Sendable {
+    public let by: String
+    public let byKind: String
+    public let reason: String
+    public let at: String
+
+    public init(by: String, byKind: String, reason: String, at: String) {
+        self.by = by
+        self.byKind = byKind
+        self.reason = reason
+        self.at = at
+    }
+}
+
+public struct WorkRowMovedToRoadmap: Codable, Equatable, Sendable {
+    public let itemId: String
+    public let by: String
+    public let reason: String
+    public let at: String
+
+    public init(itemId: String, by: String, reason: String, at: String) {
+        self.itemId = itemId
+        self.by = by
+        self.reason = reason
+        self.at = at
+    }
+}
+
 public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let title: String
@@ -925,8 +953,10 @@ public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
     public let problem: String?
     public let need: NeedRow?
     public let waiting: WorkWaiting?
+    public let archived: WorkRowArchived?
+    public let movedToRoadmap: WorkRowMovedToRoadmap?
 
-    public init(id: String, title: String, href: String, project: String? = nil, age: String, status: WorkStatus, word: WorkWord, ask: String? = nil, chip: String? = nil, group: WorkRowGroup, rank: Int, check: WorkCheck? = nil, landed: String? = nil, detail: String? = nil, problem: String? = nil, need: NeedRow? = nil, waiting: WorkWaiting? = nil) {
+    public init(id: String, title: String, href: String, project: String? = nil, age: String, status: WorkStatus, word: WorkWord, ask: String? = nil, chip: String? = nil, group: WorkRowGroup, rank: Int, check: WorkCheck? = nil, landed: String? = nil, detail: String? = nil, problem: String? = nil, need: NeedRow? = nil, waiting: WorkWaiting? = nil, archived: WorkRowArchived? = nil, movedToRoadmap: WorkRowMovedToRoadmap? = nil) {
         self.id = id
         self.title = title
         self.href = href
@@ -944,6 +974,8 @@ public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
         self.problem = problem
         self.need = need
         self.waiting = waiting
+        self.archived = archived
+        self.movedToRoadmap = movedToRoadmap
     }
 }
 
@@ -1436,6 +1468,22 @@ public struct StepStopped: Codable, Equatable, Sendable {
     }
 }
 
+public struct StepMovedToRoadmap: Codable, Equatable, Sendable {
+    public let itemId: String
+    public let itemTitle: String?
+    public let by: String
+    public let reason: String
+    public let at: String
+
+    public init(itemId: String, itemTitle: String? = nil, by: String, reason: String, at: String) {
+        self.itemId = itemId
+        self.itemTitle = itemTitle
+        self.by = by
+        self.reason = reason
+        self.at = at
+    }
+}
+
 public struct StepCards: Codable, Equatable, Sendable {
     public let version: Int
     public let task: StepTask
@@ -1465,13 +1513,14 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let behindMain: BehindMain?
     public let findings: [StepFinding]?
     public let stopped: StepStopped?
+    public let movedToRoadmap: StepMovedToRoadmap?
     public let room: String?
     public let passkey: StepPasskeyHints?
     public let finish: StepFinish?
     public let question: StepQuestion?
     public let steer: StepSteer?
 
-    public init(version: Int = 1, task: StepTask, chain: StepChain, headline: String? = nil, liveRun: Int? = nil, latestRun: Int? = nil, familyBuilds: [Int]? = nil, models: [StepModel]? = nil, cards: [StepCard]? = nil, review: StepReview? = nil, shell: StepShell? = nil, failure: StepFailure? = nil, waiting: StepWaiting? = nil, held: StepHeld? = nil, retry: StepRetry? = nil, planStopped: StepPlanStopped? = nil, plan: PlanAsk? = nil, planQueued: Bool? = nil, approval: StepApproval? = nil, scopeDigest: String? = nil, agentChoices: TaskAgentChoices? = nil, pendingAgentChange: PendingAgentChange? = nil, landing: StepLanding? = nil, check: WorkCheck? = nil, runChecks: RunChecksOffer? = nil, behindMain: BehindMain? = nil, findings: [StepFinding]? = nil, stopped: StepStopped? = nil, room: String? = nil, passkey: StepPasskeyHints? = nil, finish: StepFinish? = nil, question: StepQuestion? = nil, steer: StepSteer? = nil) {
+    public init(version: Int = 1, task: StepTask, chain: StepChain, headline: String? = nil, liveRun: Int? = nil, latestRun: Int? = nil, familyBuilds: [Int]? = nil, models: [StepModel]? = nil, cards: [StepCard]? = nil, review: StepReview? = nil, shell: StepShell? = nil, failure: StepFailure? = nil, waiting: StepWaiting? = nil, held: StepHeld? = nil, retry: StepRetry? = nil, planStopped: StepPlanStopped? = nil, plan: PlanAsk? = nil, planQueued: Bool? = nil, approval: StepApproval? = nil, scopeDigest: String? = nil, agentChoices: TaskAgentChoices? = nil, pendingAgentChange: PendingAgentChange? = nil, landing: StepLanding? = nil, check: WorkCheck? = nil, runChecks: RunChecksOffer? = nil, behindMain: BehindMain? = nil, findings: [StepFinding]? = nil, stopped: StepStopped? = nil, movedToRoadmap: StepMovedToRoadmap? = nil, room: String? = nil, passkey: StepPasskeyHints? = nil, finish: StepFinish? = nil, question: StepQuestion? = nil, steer: StepSteer? = nil) {
         self.version = version
         self.task = task
         self.chain = chain
@@ -1500,6 +1549,7 @@ public struct StepCards: Codable, Equatable, Sendable {
         self.behindMain = behindMain
         self.findings = findings
         self.stopped = stopped
+        self.movedToRoadmap = movedToRoadmap
         self.room = room
         self.passkey = passkey
         self.finish = finish

@@ -103,6 +103,7 @@ import {
 import { linkWords, originNote, requestName, requestWords, type TaskOrigin } from "../task-source.js";
 import { assignmentStageOf, demoChecksOf, requirementWordOf, stageOfCode, STATUS_MORE } from "../task-status.js";
 import { archivedWords } from "../tidy.js";
+import { movedToRoadmapLabel, movedToRoadmapWords } from "../move-to-roadmap.js";
 import { buildProgressOf, dispatchActionLabel, earlierAttemptsWords, receiptPublicationWords, resultStatusOf, REVIEW_TOKENS, stepRowsOf, workStatusOf, type DisplayStatus, type ReviewFacts, type WorkStatus } from "../workspace-projection.js";
 import { isOverdue } from "./chrome-helpers.js";
 import { reviewHref, taskChatHref, taskHref } from "./http.js";
@@ -654,6 +655,8 @@ export type TaskViewInput = {
   followThroughData?: FollowThroughData | null;
   versionLabel?: string | null;
   archived?: { by: string; byKind: "person" | "tidy"; reason: string; at: string } | null;
+  movedToRoadmap?: { itemId: string; itemTitle: string | null; by: string; reason: string; at: string } | null;
+  promotedFromRoadmap?: { itemId: string; itemTitle: string | null; earlierTasks: { taskId: string; title: string }[] } | null;
   canPutAway?: boolean;
   status?: DisplayStatus;
   task: Task;
@@ -1024,7 +1027,8 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
     title: data.assignment != null && task.state === "done" ? "Result" : "Previous result",
     receipt: completionReceiptData(data.completion.receipt, task.id, "task", data.assignment == null ? receiptStatusOf(data.completion.receipt) : assignmentStatusOf(data.assignment), data.assignment ?? null, data.assignment == null),
   };
-  const statusCardFallback: BrowserTaskStatusFallback | null = data.archived != null ? null : {
+  const parked = data.archived != null || data.movedToRoadmap != null;
+  const statusCardFallback: BrowserTaskStatusFallback | null = parked ? null : {
     checkProgress: data.checkProgress ?? null,
     receipt: data.assignment == null && receiptLeads && data.completion?.receipt != null
       ? completionReceiptData(data.completion.receipt, task.id, "task", status)
@@ -1296,7 +1300,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
 
   const lastRunForAgent = liveRun ?? familyRuns.filter(run => run.role !== "reviewer").sort((a, b) => b.id - a.id)[0];
   const work: BrowserTaskFact[] = [];
-  work.push({ label: "Status", parts: [data.archived != null ? "Archived" : data.assignment != null && assignmentOptions !== null ? assignmentCardOf(data.assignment, assignmentOptions).status.headline : status.label] });
+  work.push({ label: "Status", parts: [data.movedToRoadmap != null ? movedToRoadmapLabel(data.movedToRoadmap.itemId) : data.archived != null ? "Archived" : data.assignment != null && assignmentOptions !== null ? assignmentCardOf(data.assignment, assignmentOptions).status.headline : status.label] });
   if (data.repo !== null) work.push({ label: "Project", parts: [projectName(data.repo)] });
   if (data.base != null) work.push({ label: "Base", parts: [baseStandingWords(data.base, data.landing?.onBranch === true)] });
   work.push({ label: "Agent", parts: [lastRunForAgent !== undefined ? `${lastRunForAgent.provider}${lastRunForAgent.model === null ? "" : ` · ${lastRunForAgent.model}`} on ${lastRunForAgent.runner}`
@@ -1311,6 +1315,18 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
     if (fact !== undefined) work.push(fact);
   }
   const links: BrowserTaskFact[] = [];
+  if (data.movedToRoadmap != null) {
+    links.push({ label: "Roadmap", parts: [{ label: data.movedToRoadmap.itemTitle ? `${data.movedToRoadmap.itemId} · ${data.movedToRoadmap.itemTitle}` : data.movedToRoadmap.itemId, href: `/roadmap/${encodeURIComponent(data.movedToRoadmap.itemId)}` }] });
+  }
+  if (data.promotedFromRoadmap != null) {
+    links.push({ label: "Roadmap", parts: [{ label: data.promotedFromRoadmap.itemTitle ? `${data.promotedFromRoadmap.itemId} · ${data.promotedFromRoadmap.itemTitle}` : data.promotedFromRoadmap.itemId, href: `/roadmap/${encodeURIComponent(data.promotedFromRoadmap.itemId)}` }] });
+    if (data.promotedFromRoadmap.earlierTasks.length > 0) {
+      links.push({
+        label: data.promotedFromRoadmap.earlierTasks.length === 1 ? "Earlier task" : "Earlier tasks",
+        parts: data.promotedFromRoadmap.earlierTasks.flatMap((one, index) => [...(index === 0 ? [] : [", "]), { label: one.title, href: taskHref(one.taskId) }]),
+      });
+    }
+  }
   if (data.family != null && data.family.root.id !== task.id) links.push({ label: "Parent", parts: [{ label: data.family.root.title, href: `${taskHref(data.family.root.id)}?version=${encodeURIComponent(data.family.root.id)}` }] });
   const blockers = data.waitsFor ?? [];
   if (blockers.length > 0) links.push({ label: "Blocked by", parts: blockers.flatMap((one, index) => [...(index === 0 ? [] : [", "]), one.admitted ? { label: one.title ?? one.id, href: taskHref(one.id) } : one.id]) });
@@ -1400,7 +1416,10 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
     ...(sectionIds.has("waits-for") ? [{ group: "work" as const, label: "Dependencies", kind: "goto" as const, tab: "plan" as const, target: "waits-for" }] : []),
     ...(sectionIds.has("holds") ? [{ group: "work" as const, label: "Holds", kind: "goto" as const, tab: "plan" as const, target: "holds" }] : []),
     ...(data.csrf !== "" ? [{ group: "work" as const, label: "Task options", kind: "goto" as const, tab: "plan" as const, target: "task-diagnostics" }] : []),
-    ...(data.canPutAway === true && data.csrf !== "" && data.archived == null && !building ? [{ group: "work" as const, label: "Archive", kind: "post" as const, action: `${taskHref(task.id)}/archive`, fields: { return: taskHref(task.id) } }] : []),
+    ...(data.canPutAway === true && data.csrf !== "" && !parked && !building ? [
+      { group: "work" as const, label: "Move to Roadmap…", kind: "move-to-roadmap" as const },
+      { group: "work" as const, label: "Archive", kind: "post" as const, action: `${taskHref(task.id)}/archive`, fields: { return: taskHref(task.id) } },
+    ] : []),
     { group: "share", label: "Copy link", kind: "copy" },
     ...(canCancel ? [{ group: "danger" as const, label: "Cancel task", kind: "goto" as const, tab: "plan" as const, target: "cancel-task" }] : []),
   ];
@@ -1415,7 +1434,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
     earlier: { active: data.assignment?.earlierActive ?? 0, running: data.assignment?.earlierRunning ?? 0 }, edit: null,
   };
   const sheetParts = sheetShown === null ? null : approvalSheetPartsData(sheetShown);
-  const approvalWaitsHere = data.archived == null && sheetInput !== null && !dependencyChoiceNeeded && data.csrf !== "";
+  const approvalWaitsHere = !parked && sheetInput !== null && !dependencyChoiceNeeded && data.csrf !== "";
   const planUpdating = data.planDocument === null && data.plan === "requested" && data.revision != null && !("problem" in data.revision) && hasPlanCard;
   const docEditorData: BrowserPlanDocEditor | null = data.planDocument === null || data.csrf === "" || data.planSha == null || approval.approved
     ? null : { action: `${taskHref(task.id)}/plan-edit`, sawPlan: data.planSha, document: data.planDocument };
@@ -1448,7 +1467,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
         sheet: approvalWaitsHere ? null : sheetParts!.sheetData,
         docEditor: docEditorData,
       };
-  const approvalView: BrowserTaskApproval | null = data.archived != null || dependencyChoiceNeeded || scope === null || approval.approved || task.state === "cancelled" || data.plan === "requested"
+  const approvalView: BrowserTaskApproval | null = parked || dependencyChoiceNeeded || scope === null || approval.approved || task.state === "cancelled" || data.plan === "requested"
     ? null
     : data.revision != null && "problem" in data.revision
       ? { key: `rev-problem:${data.revision.problem}`, kind: "revision-problem", leads: approvalLeads, problem: data.revision.problem }
@@ -1745,7 +1764,29 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
     version: data.versionLabel == null ? null : { label: data.versionLabel, current: { label: "Current work", href: taskHref(data.rootId ?? task.id) } },
     archived: data.archived == null ? null : { words: archivedWords(data.archived), at: data.archived.at,
       restore: data.canPutAway === true && data.csrf !== "" ? { action: `${taskHref(task.id)}/restore`, returnTo: taskHref(task.id) } : null },
-    status: statusCard === null || data.archived != null ? null : inPlaceChecks(failedCard ? { ...statusCard, action: null, status: { ...statusCard.status, sentence: data.failure?.line ?? statusCard.status.sentence } }
+    ...(data.movedToRoadmap == null ? {} : {
+      movedToRoadmap: {
+        itemId: data.movedToRoadmap.itemId,
+        itemTitle: data.movedToRoadmap.itemTitle,
+        itemHref: `/roadmap/${encodeURIComponent(data.movedToRoadmap.itemId)}`,
+        label: movedToRoadmapLabel(data.movedToRoadmap.itemId),
+        words: movedToRoadmapWords({ roadmapItemId: data.movedToRoadmap.itemId, by: data.movedToRoadmap.by, reason: data.movedToRoadmap.reason }),
+        at: data.movedToRoadmap.at,
+        restore: data.canPutAway === true && data.csrf !== "" ? { action: `${taskHref(task.id)}/restore`, returnTo: taskHref(task.id) } : null,
+      },
+    }),
+    ...(data.canPutAway === true && data.csrf !== "" && !parked && !building ? {
+      moveToRoadmap: { taskId: rootOf, title: data.rootTitle ?? task.title, repo: data.repo },
+    } : {}),
+    ...(data.promotedFromRoadmap == null ? {} : {
+      promotedFromRoadmap: {
+        itemId: data.promotedFromRoadmap.itemId,
+        itemTitle: data.promotedFromRoadmap.itemTitle,
+        itemHref: `/roadmap/${encodeURIComponent(data.promotedFromRoadmap.itemId)}`,
+        earlierTasks: data.promotedFromRoadmap.earlierTasks.map(one => ({ taskId: one.taskId, title: one.title, href: taskHref(one.taskId) })),
+      },
+    }),
+    status: statusCard === null || parked ? null : inPlaceChecks(failedCard ? { ...statusCard, action: null, status: { ...statusCard.status, sentence: data.failure?.line ?? statusCard.status.sentence } }
       : progress !== null || record !== null ? { ...statusCard, action: statusCard.action?.href === record?.href ? null : statusCard.action, status: { ...statusCard.status, sentence: progress?.line ?? statusCard.status.sentence } }
       : statusCard.action !== null && rebuild === null && bareSelfLink(statusCard.action.href) ? { ...statusCard, action: null } : statusCard),
     statusCard: statusCardFallback,
@@ -1775,7 +1816,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
     approvalPlacement: approvalLeads ? "lead" : "plan",
     // A failed task's one act is its retry, as the shared status says on every surface (workspace-projection.ts: a
     // failure never yields to an approval); a plan that changed meanwhile is approved once the retry asks for it.
-    approve: data.archived != null || sheetInput === null || dependencyChoiceNeeded || data.csrf === "" || retry != null ? null : approveKitOf(sheetInput, data.approvalFresh ?? null),
+    approve: parked || sheetInput === null || dependencyChoiceNeeded || data.csrf === "" || retry != null ? null : approveKitOf(sheetInput, data.approvalFresh ?? null),
     approved: scope !== null && approval.approved ? approvedKitOf(scope, approval, data.approvalProof ?? null) : null,
     more,
     audit: facts.some(one => one.label === "Audit") ? { label: "Full record", href: taskLinkOf({ task: rootOf, record: true }) } : null,

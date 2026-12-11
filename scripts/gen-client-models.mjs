@@ -127,6 +127,8 @@ const PATH_TYPE_NAMES = {
   "responses.workRows.rows[].need.question": { rust: "Question", swift: "NeedQuestion" },
   "responses.workRows.rows[].need.question.options[]": { rust: "QuestionOption", swift: "NeedQuestion.Option" },
   "responses.workRows.rows[].waiting": { rust: "Waiting", swift: "WorkWaiting" },
+  "responses.workRows.rows[].archived": { rust: "WorkRowArchived", swift: "WorkRowArchived" },
+  "responses.workRows.rows[].movedToRoadmap": { rust: "WorkRowMovedToRoadmap", swift: "WorkRowMovedToRoadmap" },
   "responses.workRows.needs[]": { rust: "NeedGroup", swift: "NeedGroup" },
   "responses.workRows.needs[].rows[]": { rust: "NeedRow", swift: "NeedRow" },
   "responses.workRows.needs[].rows[].action": { rust: "Action", swift: "NeedAction" },
@@ -168,6 +170,7 @@ const PATH_TYPE_NAMES = {
   "responses.stepCards.behindMain": { rust: "BehindMain", swift: "BehindMain" },
   "responses.stepCards.findings[]": { rust: "StepFinding", swift: "StepFinding" },
   "responses.stepCards.stopped": { rust: "StepStopped", swift: "StepStopped" },
+  "responses.stepCards.movedToRoadmap": { rust: "StepMovedToRoadmap", swift: "StepMovedToRoadmap" },
 
   // Approval card
   "responses.approvalCard": { rust: "ApprovalCard", swift: "ApprovalCard" },

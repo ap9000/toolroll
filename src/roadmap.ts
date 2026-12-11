@@ -1471,6 +1471,9 @@ export function linkRoadmapTask(
   const taskId = input.taskId.trim();
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(taskId)) return fail(400, "bad-task-id", "Invalid task id.");
   const relation: RoadmapTaskRelation = input.relation ?? "related";
+  if (input.action === "link" && relation === "moved-from") {
+    return fail(400, "use-move-to-roadmap", "Use Move to Roadmap to move a task onto a Roadmap item.");
+  }
 
   let syncedIdNum: number | null = null;
   const result = transactRoadmap(store, () => {
@@ -1989,9 +1992,30 @@ export function promoteRoadmapItem(store: Store, ctx: RoadmapWriteContext, itemI
     const nextVersion = liveVersion + 1;
     store.handle.prepare("UPDATE roadmap_item SET version = ?, updated_at = ? WHERE id = ?").run(nextVersion, iso, idNum);
 
+    const earlierMoved = store.handle.prepare(
+      `SELECT lt.task_id, tr.repo
+       FROM roadmap_item_task lt
+       LEFT JOIN task_ref tr ON tr.backend = 'built-in' AND tr.external_id = lt.task_id
+       WHERE lt.item_id = ? AND lt.relation = 'moved-from'
+       ORDER BY lt.created_at DESC`,
+    ).all(idNum) as { task_id: string; repo: string | null }[];
+    const promoterAccount = store.accountOf(ctx.actor.person);
+    const earlierIds = earlierMoved
+      .filter(r => {
+        const taskRepo = r.repo == null ? null : String(r.repo);
+        if (!repoVisibleTo({ repos: ctx.repos, includeUnscoped: ctx.includeUnscoped }, taskRepo)) return false;
+        if (promoterAccount !== null && !store.accountCanAccess(ctx.actor.person, taskRepo)) return false;
+        return true;
+      })
+      .map(r => String(r.task_id));
+
     appendEvent(store, {
       boardId, itemId: idNum, repo: canonicalRepo, kind: "promoted", actor: ctx.actor, now: ctx.now,
-      detail: { taskId: filed.id, provenance: contentProvenance },
+      detail: {
+        taskId: filed.id,
+        provenance: contentProvenance,
+        ...(earlierIds.length > 0 ? { earlierTasks: earlierIds.join(",") } : {}),
+      },
       ledgerAction: "roadmap item promoted to task",
       ledgerOutcome: filed.id,
       taskId: filed.id,

@@ -38,7 +38,9 @@ import { structuredHandoffView,terminalDiffView } from "../result-evidence-reade
 import { resultCheckLevel } from '../result-follow-ups.js';
 import { projectCheckSet } from '../check-levels.js';
 import type { TaskFamily } from "../store.js";
-import { archiveOf } from "../store.js";
+import { archiveOf, movedToRoadmapOf } from "../store.js";
+import { promotedRoadmapLineageOf } from "../move-to-roadmap.js";
+import { parseRoadmapItemId } from "../roadmap-types.js";
 import { runActivityOf } from "../task-activity.js";
 import { taskFingerprint } from "../task-live.js";
 import { pullRequestFactOf } from '../task-status.js';
@@ -941,6 +943,16 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       ...(family === null || data.assignment != null ? {} : { historyData: familyHistoryData(family) }),
       versionLabel: family !== null && family.current.id !== taskId ? `Viewing ${family.versions.findIndex(one => one.id === taskId) === 0 ? "Original" : `Revision ${family.versions.findIndex(one => one.id === taskId)}`} · ${family.current.state === "running" ? "A newer revision is running" : "A newer revision is current"}` : null,
       archived: archiveOf(runtime.store, taskId),
+      movedToRoadmap: (() => {
+        const moved = movedToRoadmapOf(runtime.store, taskId);
+        if (moved === null) return null;
+        const parsedId = parseRoadmapItemId(moved.roadmapItemId);
+        const row = parsedId === null ? undefined : runtime.store.handle.prepare("SELECT title, repo FROM roadmap_item WHERE id = ?").get(parsedId) as { title?: unknown; repo?: unknown } | undefined;
+        const itemRepo = row?.repo == null ? null : String(row.repo);
+        const itemTitle = row?.title != null && runtime.visible(itemRepo) ? String(row.title) : null;
+        return { itemId: moved.roadmapItemId, itemTitle, by: moved.by, reason: moved.reason, at: moved.at };
+      })(),
+      promotedFromRoadmap: promotedRoadmapLineageOf(runtime.store, family?.root.id ?? taskId, runtime.visible),
       canPutAway: who.via === "cookie" && who.role === "approver",
       ...(scopeDraft === undefined ? {} : { scopeDraft }),
       ...(cancelDraft === undefined ? {} : { cancelDraft }),

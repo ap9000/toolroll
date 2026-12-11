@@ -3,7 +3,8 @@ import { approvalDecisionOf, summaryContextOf, type ApprovalDecision } from "./a
 import { readVerifiedArtifact } from "./evidence.js";
 import { routeFromJson } from "./phase-routing.js";
 import { approvalOf, type Scope } from "./scope.js";
-import { archiveOf, planProblemsOf, type Store } from "./store.js";
+import { planProblemsOf, type Store } from "./store.js";
+import { taskArchived } from "./task-archive.js";
 import { taskWorkSummaryOf, type WorkSummaryAccess } from "./work-summary.js";
 
 export type DecisionReadContext = {
@@ -79,7 +80,7 @@ function decisionAndDeck(store: Store, taskId: string, scope: Scope, now: Date, 
     if (candidate === null || !read.canSee(candidate.repo) || (read.viewer !== null &&
       (candidate.repo === null || !store.accountCanAccess(read.viewer, candidate.repo)))) return false;
     const family = store.taskFamilyOf(task.id, read.access.repos, read.access.principal === "operator" && read.access.includeUnplaced === true);
-    if (family === null || family.problem !== null || family.current.id !== task.id || archiveOf(store, task.id) !== null) return false;
+    if (family === null || family.problem !== null || family.current.id !== task.id || taskArchived(store, task.id)) return false;
     const work = taskWorkSummaryOf(store, task.id, now, read.access);
     if (work?.status.views.includes("needs-you") !== true) return false;
     const waitingScope = store.getScope(task.id);

@@ -1197,6 +1197,11 @@ function parseEventDetail(raw: unknown, columnNames?: ReadonlyMap<string, string
   }
 }
 
+function splitEventTaskIds(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw.split(",").map(s => s.trim()).filter(Boolean);
+}
+
 function filterVisibleEventViews(
   store: Store,
   access: Pick<RoadmapViewerAccess, "repos" | "includeUnscoped">,
@@ -1226,6 +1231,9 @@ function filterVisibleEventViews(
       const tid = ev.detail["taskId"];
       if (tid) taskIds.add(tid);
     }
+    for (const earlierId of splitEventTaskIds(ev.detail["earlierTasks"])) {
+      taskIds.add(earlierId);
+    }
   }
 
   const depRepoMap = new Map<number, string | null>();
@@ -1249,24 +1257,36 @@ function filterVisibleEventViews(
     for (const r of rows) taskRepoMap.set(String(r.id), r.repo == null ? null : String(r.repo));
   }
 
-  return mapped.filter(ev => {
-    if (!repoVisibleTo(access, ev.repo)) return false;
+  const visible: RoadmapEventView[] = [];
+  for (const ev of mapped) {
+    if (!repoVisibleTo(access, ev.repo)) continue;
     if (ev.kind === "dep_changed") {
       const targetRaw = ev.detail["targetItemId"] ?? ev.detail["target"];
       if (targetRaw) {
         const parsed = parseRoadmapItemId(targetRaw);
-        if (parsed === null || !depRepoMap.has(parsed)) return false;
-        if (!repoVisibleTo(access, depRepoMap.get(parsed)!)) return false;
+        if (parsed === null || !depRepoMap.has(parsed)) continue;
+        if (!repoVisibleTo(access, depRepoMap.get(parsed)!)) continue;
       }
     } else if (ev.kind === "linked" || ev.kind === "promoted") {
       const tid = ev.detail["taskId"];
       if (tid) {
-        if (!taskRepoMap.has(tid)) return false;
-        if (!repoVisibleTo(access, taskRepoMap.get(tid)!)) return false;
+        if (!taskRepoMap.has(tid)) continue;
+        if (!repoVisibleTo(access, taskRepoMap.get(tid)!)) continue;
       }
     }
-    return true;
-  });
+    if (Object.prototype.hasOwnProperty.call(ev.detail, "earlierTasks")) {
+      const allowed = splitEventTaskIds(ev.detail["earlierTasks"]).filter(
+        id => taskRepoMap.has(id) && repoVisibleTo(access, taskRepoMap.get(id)!),
+      );
+      const nextDetail = { ...ev.detail };
+      if (allowed.length > 0) nextDetail["earlierTasks"] = allowed.join(",");
+      else delete nextDetail["earlierTasks"];
+      visible.push({ ...ev, detail: nextDetail });
+      continue;
+    }
+    visible.push(ev);
+  }
+  return visible;
 }
 
 /** Full detail view for one item (`/roadmap/:id`, `GET /engine/roadmap/items/:id`). */

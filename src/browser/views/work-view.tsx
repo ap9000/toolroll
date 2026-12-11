@@ -21,6 +21,7 @@ import { matchesTeamFilter, presenceSummary, useWorkspacePresence, type TeamFilt
 import { keyed } from "../mutation-key.js";
 import { ACT_TIMEOUT_MS, mintedNonce, mintRead, postInPlace, REDRAW_HOLD_MS, selectionRead, sentence, snapshotOf, taskViewOf } from "../act.js";
 import type { DecideDeckActApi } from "./decide-deck.js";
+import type { MoveTaskRef } from "./move-to-roadmap-dialog.js";
 import { HomeApproval, SELECTION_SETTLE_MS } from "./home-approval.js";
 import { AgentReport } from "./agent-report.js";
 import { ShellOverlay } from "../shell.js";
@@ -174,15 +175,45 @@ const DECIDE_ACT: DecideDeckActApi = { ACT_TIMEOUT_MS, mintedNonce, mintRead, po
 export type DecideDeckSlot = ComponentType<{ project: string | null; projectName: string; listHref: string; act?: DecideDeckActApi }>;
 
 export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDeck?: DecideDeckSlot }) {
+  const csrf = useContext(FormToken);
   const oneColumn = useMedia(WORK_ONE_COLUMN);
   const drawer = useMedia(WORK_DRAWER) && !oneColumn;
   // Rows acted on here leave at once; Work's own re-read then agrees (or puts one back if it still waits).
   const [gone, setGone] = useState<ReadonlySet<string>>(() => new Set());
   const [leaving, setLeaving] = useState<string | null>(null);
   const [said, setSaid] = useState<Said>(null);
+  const [selecting, setSelecting] = useState(false);
+  const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
+  const [moveOpen, setMoveOpen] = useState<{ tasks: MoveTaskRef[]; trigger: HTMLElement | null } | null>(null);
+  const [MoveDialog, setMoveDialog] = useState<ComponentType<{
+    tasks: readonly MoveTaskRef[];
+    csrf: string;
+    trigger: HTMLElement | null;
+    onClose: () => void;
+    onMoved: (result: { moved: { rootId: string; itemId: string; title: string }[]; itemId: string; itemHref: string }) => void;
+  }> | null>(null);
   const presence = useWorkspacePresence();
   const [teamFilter, setTeamFilter] = useState<TeamFilter>("everyone");
-  useEffect(() => { setGone(new Set()); }, [view]);
+  useEffect(() => { setGone(new Set()); setPicked(new Set()); }, [view]);
+  const movableById = new Map(view.list.rows.filter(r => r.movable === true && !gone.has(r.id)).map(r => [r.id, r.title]));
+  const togglePick = (id: string) => {
+    setPicked(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+  const openMoveDialog = (trigger: HTMLElement | null) => {
+    const chosen: MoveTaskRef[] = [...picked].flatMap(id => {
+      const title = movableById.get(id);
+      return title === undefined ? [] : [{ id, title }];
+    });
+    if (chosen.length === 0) return;
+    setMoveOpen({ tasks: chosen, trigger });
+    if (MoveDialog === null) {
+      void import("./move-to-roadmap-dialog.js").then(mod => { setMoveDialog(() => mod.MoveToRoadmapDialog); });
+    }
+  };
   const rawSections = sectionsOf(view, gone);
   const sections = teamFilter === "everyone" || presence === null || presence.seeded === true
     ? rawSections
@@ -252,6 +283,11 @@ export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDe
           // The server sorts and pages it: read the list again in that order, from its first page.
           keepNeedsOrder(next); window.location.assign(withNeedsOrder(window.location.href, next));
         }} /></span>}
+        {!deckOn && !board && view.list.canMoveToRoadmap === true && movableById.size > 0 && (
+          <KButton sm variant={selecting ? "outline" : "ghost"} label={selecting ? "Done selecting" : "Select"}
+            aria-pressed={selecting} data-work-select-toggle=""
+            onClick={() => { setSelecting(prev => !prev); setPicked(new Set()); }} />
+        )}
         <ToolsMenu view={view.list} more={[board ? { label: "List", href: view.list.layouts.list } : { label: "Board", href: view.list.layouts.board }]} /></div>
     </header>
     {view.setup && <p className="so-work-setup" data-work-setup><a className="k-link" href={view.setup}>Finish setup</a></p>}
@@ -281,26 +317,49 @@ export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDe
         if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); move(event.key === "ArrowDown" ? 1 : -1); }
       }}>
         {said && <p className="so-home-approved" role="status" data-work-said><span className="so-work-said-t">{said.title}</span> {said.words}</p>}
+        {selecting && !board && (
+          <div className="so-work-select-bar" role="region" aria-label="Bulk actions" data-work-select-bar="">
+            <span className="k-note">{picked.size} selected</span>
+            <span className="k-grow" />
+            <KButton sm variant="outline" label="Move to Roadmap" disabled={picked.size === 0} data-work-bulk-move=""
+              onClick={event => openMoveDialog(event.currentTarget)} />
+            <KButton sm variant="ghost" label="Clear" onClick={() => { setPicked(new Set()); setSelecting(false); }} />
+          </div>
+        )}
         {view.empty ? <KEmpty title={view.empty.title} text={view.empty.text} action={<KLinkButton sm variant="primary" lead="plus" label="New task" href={view.list.newTask.href} />} />
           : board ? <TaskBoard view={view.list} match={() => true} />
           : sections.length === 0 ? <KEmpty title={current === "needs-you" ? "Nothing needs you." : view.list.empty?.text ?? "Nothing here."}
             {...(view.list.empty?.action && current !== "needs-you" ? { action: <KLinkButton sm label={view.list.empty.action.label} href={view.list.empty.action.href} /> } : {})} />
           : sections.map(section => <section key={section.key} className="so-work-grp" aria-label={`${section.label}, ${section.count}`} data-group={section.key}>
             <KGroup label={section.label} count={<KCount n={section.count} ink={isNeeds(section.key)} />} />
-            {section.items.map(item => <div key={item.id} data-row={item.id} data-selected={item.id === shownId && !oneColumn ? "" : undefined}
-              className={`so-work-row${item.id === leaving ? " so-ti-leave" : ""}`}
-              onClick={event => {
-                const target = event.target as HTMLElement;
-                if (oneColumn || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0 || target.closest("form, button")) return;
-                // The row is one choice: its title and its act both select it, in place.
-                if (target.closest("a")) event.preventDefault();
-                choose(item.id);
-              }}>
-              <KRow href={item.href} chip={<KChip word={item.chip.word} tone={item.chip.tone} />} title={item.title} wait={item.home !== null}
-                desc={<WithCode text={item.reason ?? item.home?.line ?? item.task?.detail ?? ""} />}
-                meta={[item.meta, presenceSummary(presence?.tasks[item.id])].filter(Boolean).join(" · ")}
-                action={item.task?.tidy?.label === "Restore" ? <RestoreAct tidy={item.task.tidy} /> : <KLinkButton sm label={item.act} href={item.href} tabIndex={-1} />} />
-            </div>)}
+            {section.items.map(item => {
+              const canPick = selecting && movableById.has(item.id);
+              const checked = canPick && picked.has(item.id);
+              return <div key={item.id} data-row={item.id} data-selected={item.id === shownId && !oneColumn ? "" : undefined}
+                className={`so-work-row${item.id === leaving ? " so-ti-leave" : ""}${canPick ? " so-work-row-pick" : ""}`}
+                onClick={event => {
+                  const target = event.target as HTMLElement;
+                  if (target.closest("input, form, button")) return;
+                  if (canPick) {
+                    if (target.closest("a")) event.preventDefault();
+                    togglePick(item.id);
+                    return;
+                  }
+                  if (oneColumn || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+                  // The row is one choice: its title and its act both select it, in place.
+                  if (target.closest("a")) event.preventDefault();
+                  choose(item.id);
+                }}>
+                {canPick && (
+                  <input type="checkbox" className="so-work-check" aria-label={`Select ${item.title}`}
+                    checked={checked} data-work-pick={item.id} onChange={() => togglePick(item.id)} />
+                )}
+                <KRow href={item.href} chip={<KChip word={item.chip.word} tone={item.chip.tone} />} title={item.title} wait={item.home !== null}
+                  desc={<WithCode text={item.reason ?? item.home?.line ?? item.task?.detail ?? ""} />}
+                  meta={[item.meta, presenceSummary(presence?.tasks[item.id])].filter(Boolean).join(" · ")}
+                  action={item.task?.tidy?.label === "Restore" ? <RestoreAct tidy={item.task.tidy} /> : <KLinkButton sm label={item.act} href={item.href} tabIndex={-1} />} />
+              </div>;
+            })}
           </section>)}
         {usageTiles && <p className="k-foot so-work-pages" data-usage-summary>Usage: <a href="/spend">{usageTiles.map((one, idx) => <Fragment key={one.key}>{idx > 0 && " · "}<span data-limit={one.key}>{one.text}</span></Fragment>)}</a></p>}
         {!board && current === "completed" && view.list.archived && !view.list.archived.active && <p className="k-foot so-work-pages"><a href={view.list.archived.href}>Archived tasks · {view.list.archived.count}</a></p>}
@@ -311,6 +370,26 @@ export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDe
       {!oneColumn && !drawer && <section className="so-tri-open so-work-panel" aria-label="Selected task" aria-live="polite" data-work-panel>{panel ?? <p className="so-open-x so-work-none">Choose a task to see it here.</p>}</section>}
     </div>
     {drawer && open && panel !== null && <WorkDrawer onClose={() => setOpen(false)}>{panel}</WorkDrawer>}
+    {moveOpen !== null && MoveDialog !== null && (
+      <MoveDialog
+        tasks={moveOpen.tasks}
+        csrf={csrf}
+        trigger={moveOpen.trigger}
+        onClose={() => setMoveOpen(null)}
+        onMoved={res => {
+          const movedIds = res.moved.map(one => one.rootId);
+          setGone(prev => new Set([...prev, ...movedIds]));
+          setPicked(new Set());
+          setSelecting(false);
+          setMoveOpen(null);
+          setSaid({
+            title: movedIds.length === 1 ? (res.moved[0]?.title ?? movedIds[0]!) : `${movedIds.length} tasks`,
+            words: `Moved to Roadmap → ${res.itemId}.`,
+          });
+          nudge();
+        }}
+      />
+    )}
     <KDock><KLinkButton variant="primary" lead="plus" label="New task" href={view.list.newTask.href} /></KDock>
     </>}
   </div>;

@@ -121,6 +121,7 @@ public struct InboxSidebarView: View {
             VStack(spacing: 1) {
                 workNavRow
                 roadmapNavRow
+                archiveNavRow
                 if store.decideController.isEnabled {
                     decideNavRow
                 }
@@ -160,8 +161,6 @@ public struct InboxSidebarView: View {
 
                     if !store.settledRows.isEmpty {
                         historySection
-                    } else if !store.archivedRows.isEmpty {
-                        archivedGroup(indented: false)
                     }
                 }
                 .padding(.vertical, 6)
@@ -453,6 +452,48 @@ public struct InboxSidebarView: View {
         .accessibilityLabel("Roadmap")
     }
 
+    private var archiveNavRow: some View {
+        let isArchiveActive = store.workspaceMode == .archive
+        let count = store.archivedRows.count
+        return Button {
+            withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
+                if isArchiveActive {
+                    store.workspaceMode = .workbench
+                } else {
+                    store.openArchive()
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "archivebox")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(isArchiveActive ? ToolrollPalette.ink : ToolrollPalette.muted)
+                    .frame(width: 16)
+                Text("Archive")
+                    .font(.system(size: 12.5, weight: isArchiveActive ? .semibold : .medium))
+                    .tracking(-0.15)
+                    .foregroundStyle(isArchiveActive ? ToolrollPalette.ink : ToolrollPalette.ink.opacity(0.85))
+                Spacer()
+                if count > 0 {
+                    Text("\(count)")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(ToolrollPalette.muted)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .background(
+                isArchiveActive ? Color.white.opacity(0.08) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Archive")
+    }
+
     private var decideNavRow: some View {
         let isDecideActive = store.workspaceMode == .decide
         let waiting = store.decideController.remainingCount
@@ -586,9 +627,6 @@ public struct InboxSidebarView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                if !store.archivedRows.isEmpty {
-                    archivedGroup(indented: true)
-                }
             }
         }
     }
@@ -701,36 +739,6 @@ public struct InboxSidebarView: View {
     private func activeRow(_ row: WorkRow) -> some View {
         SidebarHoverPeekTaskRow(store: store, row: row) {
             statusDot(for: row.status)
-        }
-    }
-
-    private func archivedGroup(indented: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Button {
-                withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) { store.isArchivedExpanded.toggle() }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: store.isArchivedExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .frame(width: 10)
-                    Text("Archived")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .tracking(-0.1)
-                    Spacer()
-                    Text("\(store.archivedRows.count)")
-                        .font(.system(size: 11))
-                        .monospacedDigit()
-                }
-                .foregroundStyle(ToolrollPalette.muted)
-                .padding(.leading, indented ? 20 : 12)
-                .padding(.trailing, 12)
-                .padding(.vertical, 4)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            if store.isArchivedExpanded {
-                ForEach(store.archivedRows) { row in settledRow(row, archived: true) }
-            }
         }
     }
 

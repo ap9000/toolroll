@@ -19,6 +19,7 @@ import { V214_LANDED_CLEANUP_DDL, V214_TASK_EDGE_DDL, V216_LANDED_CLEANUP_DDL, V
 import { V217_ALL_ADDED_DDL } from "../src/dispatch-skip-schema.js";
 import { V218_ALL_ADDED_DDL } from "../src/review-check-schema.js";
 import { V219_WIDENED } from "../src/grok-credential-schema.js";
+import { V217_TASK_ARCHIVE_DDL, V220_TASK_ARCHIVE_DDL, V220_WIDENED } from "../src/move-to-roadmap-schema.js";
 import { BASELINE_SCHEMA } from "../src/store-baseline.js";
 import { V203_CRASH_RECOVERIES_COLUMN } from "../src/run-host-schema.js";
 import { V195_WIDENED } from "../src/acp-providers-schema.js";
@@ -47,8 +48,15 @@ function withoutAdded(schema: string, added: string): string {
   return schema.replace(statement, "");
 }
 
+/** The v219 baseline, before v220 widened roadmap_item_task.relation and added task_archive.roadmap_item_id. */
+export const v219Schema = (): string => {
+  const out = narrowSchema(BASELINE_SCHEMA, V220_WIDENED);
+  if (out.split(V220_TASK_ARCHIVE_DDL).length !== 2) throw new Error("the schema does not hold v220's task_archive once");
+  return out.replace(V220_TASK_ARCHIVE_DDL, V217_TASK_ARCHIVE_DDL);
+};
+
 /** The v218 baseline, before v219 widened credential.kind to include 'grok'. */
-export const v218Schema = (): string => narrowSchema(BASELINE_SCHEMA, V219_WIDENED);
+export const v218Schema = (): string => narrowSchema(v219Schema(), V219_WIDENED);
 
 /** The v217 baseline, before v218 added project_review_check. */
 export const v217Schema = (): string => {
@@ -151,7 +159,8 @@ export const v197Schema = (): string => v198Schema().replace(V198_ACP_CHECK_REQU
 export const v196Schema = (): string => v197Schema().replace(V197_SKILL_BUNDLE_DDL, V196_SKILL_BUNDLE_DDL);
 export const v195Schema = (): string => narrowSchema(withoutAdded(withoutAdded(withoutAdded(withoutAdded(v196Schema(), V196_DIRECT_CHAT_SPEND_DDL), V196_DIRECT_CHAT_TOOLS_DDL), V196_PI_IMPORT_DDL), V196_DIRECT_CHAT_CUSTODY_DDL), V196_WIDENED);
 export const v194Schema = (): string => narrowSchema(v195Schema(), V195_WIDENED);
-/** schemaShape of each, as 0.9.132 (v194) through v218 shipped it. */
+/** schemaShape of each, as 0.9.132 (v194) through v219 shipped it. */
+export const V219_SHAPE_SHA256 = "445cdd17fa3233089613342e67808e909fefba842f514133c70197e8616b50c8";
 export const V218_SHAPE_SHA256 = "c6b9e2e1fbf6da97fe9986061e34da5a9eea07a4de42fb5e7caa5124b9399c5c";
 export const V217_SHAPE_SHA256 = "84f807742ec45fc91e1592d832c99cc0904e84baccee3b71592b3b731b8a355c";
 export const V216_SHAPE_SHA256 = "669ce67a3ba40d0a34b7d1e12c9f4ba56ff1810f8e3b285e8c60e136e5f083f1";

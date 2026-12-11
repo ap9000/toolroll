@@ -119,12 +119,41 @@ export type WorkSummaryAccess = (
  * tasks share the same result. The caller must authenticate/revalidate
  * its principal; this allowlist is not a credential. */
 export function taskWorkSummaryOf(store: Store, taskId: string, now: Date, access: WorkSummaryAccess): WorkSummary | null {
-  const ref = store.lookupRef(taskId);
-  if (ref === null || (ref.repo === null
+  const row = store.handle.prepare(
+    `SELECT r.id AS ref_id, r.repo, t.id, t.title, t.state, t.updated_at, a.roadmap_item_id, a.by AS moved_by, a.reason AS moved_reason
+       FROM task_ref r
+       JOIN task t ON t.id = r.external_id
+       LEFT JOIN task_archive a ON a.task_ref = r.id AND a.roadmap_item_id IS NOT NULL
+      WHERE r.backend = 'built-in' AND r.external_id = ?`
+  ).get(taskId) as { ref_id?: number; repo?: string | null; id?: string; title?: string; state?: string; updated_at?: string; roadmap_item_id?: number | null; moved_by?: string | null; moved_reason?: string | null } | undefined;
+  if (row === undefined || typeof row.ref_id !== "number" || typeof row.id !== "string") return null;
+  const ref = { id: row.ref_id, repo: row.repo == null ? null : String(row.repo) };
+  if (ref.repo === null
     ? access.principal !== "operator" || access.includeUnplaced !== true
-    : access.repos !== null && !access.repos.includes(ref.repo))) return null;
-  const task = store.getTask(taskId);
-  if (task === null) return null;
+    : access.repos !== null && !access.repos.includes(ref.repo)) return null;
+  const task = {
+    id: row.id,
+    title: String(row.title ?? ""),
+    state: String(row.state ?? "queued") as WorkFacts["state"],
+    updatedAt: String(row.updated_at ?? ""),
+  };
+  if (task.state !== "running" && row.roadmap_item_id != null) {
+    const itemId = `rm-${Number(row.roadmap_item_id)}`;
+    const by = String(row.moved_by ?? "");
+    const reason = String(row.moved_reason ?? "");
+    const detail = reason && reason !== "Moved to Roadmap" ? `Moved by ${by}: ${reason}` : `Moved to Roadmap (${itemId}) by ${by}`;
+    return {
+      taskId: task.id,
+      state: task.state,
+      resultRunId: null,
+      liveRunId: null,
+      status: { token: "moved-to-roadmap", label: `Moved to Roadmap → ${itemId}`, detail, tone: "muted", action: null, views: [], rank: 4 },
+      primaryAction: null,
+      nextActions: [],
+      diagnostics: [],
+      evidence: "recorded",
+    };
+  }
   const runs = store.runsFor(ref.id);
   const result = runs.find(one => one.finishedAt !== null && (one.role === "builder" || one.role === "scout")) ?? null;
   const proof = result === null ? null : store.proofVerdictFor(result.id);

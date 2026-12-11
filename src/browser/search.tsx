@@ -46,6 +46,7 @@ export const DESTINATIONS: readonly (readonly [title: string, href: string, wher
   ["Terminals", "/term", "Agents", "shell console"],
   ["Direct Chats", "/direct-chats", "Agents", "direct chat claude codex gemini pi conversation review ship"],
   ["Roadmap", "/roadmap", "Roadmap", "backlog board inbox next up kanban issues"],
+  ["Archive", "/archive", "Archive", "archived put away restore done"],
 ];
 /** Old names people still type, and where each thing lives now. */
 export const LEGACY: readonly (readonly [title: string, href: string, now: string, also?: string])[] = [
