@@ -17,9 +17,9 @@ import { loadConsoleUrl, readUpConsoleUrl } from "./webhooks.js";
 import { workIndexPage, type WorkAskGroup, type WorkIndexItem } from "./work-index.js";
 import type { WorkSummaryAccess } from "./work-summary.js";
 
-export type NeedItemKind = "task" | "release" | "flow" | "sign-in";
+type NeedItemKind = "task" | "release" | "flow" | "sign-in";
 
-export type NeedItem = {
+type NeedItem = {
   id: string;
   kind: NeedItemKind;
   group: WorkAskGroup;

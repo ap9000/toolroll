@@ -239,7 +239,7 @@ describe("Grok Bot forbidden authority attacks", () => {
     }
     withStore(store => {
       const checked = assignmentOf(store, finishedTaskId, NOW, { principal: "operator", repos: [repo] }, evidenceRoot);
-      expect(checked?.status).not.toBe("completed");
+      expect(checked?.state).not.toBe("complete");
     });
   });
 

@@ -20,10 +20,10 @@ import { envValue } from "./names.js";
 import { withTaskAlias } from "./task-aliases.js";
 
 /** File name inside `.toolroll-secrets/` beside the database. */
-export const GROK_TOKEN_FILE_NAME = "grok-token";
+const GROK_TOKEN_FILE_NAME = "grok-token";
 const GROK_TOKEN_MAX_BYTES = 512;
 
-export const GROK_ACTOR_NAME = "Grok Bot";
+const GROK_ACTOR_NAME = "Grok Bot";
 export const grokActorLabel = (owner: string): string => `${GROK_ACTOR_NAME} via ${owner}`;
 
 export const GROK_SCOPE_SUMMARY = Object.freeze({
@@ -48,7 +48,7 @@ export const GROK_SCOPE_SUMMARY = Object.freeze({
 });
 
 /** Closed allowlist of command invocations Grok Bot may run. Everything else is refused fail-closed. */
-export const GROK_ALLOWED_INVOCATIONS: ReadonlySet<string> = new Set([
+const GROK_ALLOWED_INVOCATIONS: ReadonlySet<string> = new Set([
   ...GROK_SCOPE_SUMMARY.read,
   ...GROK_SCOPE_SUMMARY.file,
   ...GROK_SCOPE_SUMMARY.steer,
@@ -245,7 +245,7 @@ export type GrokRequestState =
   | { requested: true; conflict?: string };
 
 /** Extract any explicit `--as <val>` / `--as=<val>` from raw CLI argv before `--`. */
-export function explicitAsFromArgv(argv: readonly string[]): string | undefined {
+function explicitAsFromArgv(argv: readonly string[]): string | undefined {
   let found: string | undefined;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
@@ -290,7 +290,7 @@ export function grokRequestedFromFlags(flags: ReadonlyMap<string, string | true>
 }
 
 /** Map an operate command + positionals to its canonical Grok invocation key (after task aliases). */
-export function grokInvocationOf(command: string, positional: readonly string[]): string {
+function grokInvocationOf(command: string, positional: readonly string[]): string {
   const normalized = command === "task" ? withTaskAlias(["task", ...positional]).slice(1) : positional;
   const sub = normalized[0];
   if (command === "task" || command === "roadmap" || command === "grok" || command === "release") {
