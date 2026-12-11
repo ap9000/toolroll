@@ -120,14 +120,14 @@ export type WorkSummaryAccess = (
  * its principal; this allowlist is not a credential. */
 export function taskWorkSummaryOf(store: Store, taskId: string, now: Date, access: WorkSummaryAccess): WorkSummary | null {
   const row = store.handle.prepare(
-    `SELECT r.id AS ref_id, r.repo, t.id, t.title, t.state, t.updated_at, a.roadmap_item_id, a.by AS moved_by, a.reason AS moved_reason
+    `SELECT r.id AS ref_id, r.repo, r.assigned_runner, r.plan_provider, t.id, t.title, t.state, t.updated_at, a.roadmap_item_id, a.by AS moved_by, a.reason AS moved_reason
        FROM task_ref r
        JOIN task t ON t.id = r.external_id
        LEFT JOIN task_archive a ON a.task_ref = r.id AND a.roadmap_item_id IS NOT NULL
-      WHERE r.backend = 'built-in' AND r.external_id = ?`
-  ).get(taskId) as { ref_id?: number; repo?: string | null; id?: string; title?: string; state?: string; updated_at?: string; roadmap_item_id?: number | null; moved_by?: string | null; moved_reason?: string | null } | undefined;
+      WHERE r.backend = 'built-in' AND r.external_id = ?`,
+  ).get(taskId) as { ref_id?: number; repo?: string | null; assigned_runner?: string | null; plan_provider?: string | null; id?: string; title?: string; state?: string; updated_at?: string; roadmap_item_id?: number | null; moved_by?: string | null; moved_reason?: string | null } | undefined;
   if (row === undefined || typeof row.ref_id !== "number" || typeof row.id !== "string") return null;
-  const ref = { id: row.ref_id, repo: row.repo == null ? null : String(row.repo) };
+  const ref = { id: row.ref_id, repo: row.repo == null ? null : String(row.repo), assignedRunner: row.assigned_runner == null ? null : String(row.assigned_runner), planProvider: row.plan_provider == null ? null : String(row.plan_provider) };
   if (ref.repo === null
     ? access.principal !== "operator" || access.includeUnplaced !== true
     : access.repos !== null && !access.repos.includes(ref.repo)) return null;
@@ -164,7 +164,7 @@ export function taskWorkSummaryOf(store: Store, taskId: string, now: Date, acces
     id: task.id, title: task.title, repo: ref.repo, state: task.state, updatedAt: task.updatedAt,
     ...(task.state === "done" && result !== null && completionStands(store, task.id, now, result.id) ? { completed: true } : {}),
     ...(machineChecked(store, task.id) ? { machine: true } : {}),
-    dispatch: diagnoseTaskDispatch(store, taskId, now, access.dependencyRepos !== undefined ? access.dependencyRepos : access.repos), liveRunId: live?.id ?? null,
+    dispatch: diagnoseTaskDispatch(store, taskId, now, access.dependencyRepos !== undefined ? access.dependencyRepos : access.repos, { state: task.state, ref }), liveRunId: live?.id ?? null,
     unfinishedRunId: runs.find(one => one.outcome === null && one.role !== "reviewer")?.id ?? null,
     control: taskControlOf(store, ref.id, now), openDecision: openWorkDecisionOf(store, ref.id, now), heldFindings: heldFindingCount(store, taskId),
     result: result === null ? null : {

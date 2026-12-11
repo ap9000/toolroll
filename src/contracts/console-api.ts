@@ -322,6 +322,8 @@ export const CONSOLE_FORMS = {
   taskArchive: formContract("POST /t/<task>/archive", ["reason", "return"]),
   taskRestore: formContract("POST /t/<task>/restore", ["return"]),
   taskMoveToRoadmap: formContract("POST /t/<task>/move-to-roadmap", ["itemId", "reason", "digest", "return"]),
+  workMoveToRoadmapPreview: formContract("POST /work/move-to-roadmap/preview", ["taskIds", "itemId", "reason", "digest"]),
+  workMoveToRoadmap: formContract("POST /work/move-to-roadmap", ["taskIds", "itemId", "reason", "digest"]),
   tasksPutAway: formContract("POST /work/put-away", ["digest", "days", "task", "password"]),
 
   // A task's verbs (/t/<task>/<verb>), one body each.

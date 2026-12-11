@@ -507,6 +507,87 @@ export function moveTasksToRoadmap(
   }
 }
 
+type TaskRoadmapArchiveState = {
+  archived: { by: string; byKind: "person" | "tidy"; reason: string; at: string } | null;
+  movedToRoadmap: { itemId: string; itemTitle: string | null; by: string; reason: string; at: string } | null;
+  promotedFromRoadmap: PromotedFromRoadmapInfo | null;
+};
+
+/** Read archive, moved-to-Roadmap, and promoted-from-Roadmap lineage for a task view in one SQL statement. */
+export function taskRoadmapArchiveStateOf(
+  store: Store,
+  taskRefId: number | null,
+  rootTaskId: string,
+  canSeeRepo: (repo: string | null) => boolean,
+): TaskRoadmapArchiveState {
+  const rows = store.handle.prepare(
+    `WITH latest_promoted AS (
+       SELECT lt.item_id, ri.title, ri.repo
+       FROM roadmap_item_task lt
+       JOIN roadmap_item ri ON ri.id = lt.item_id
+       WHERE lt.task_id = ? AND lt.relation = 'promoted'
+       ORDER BY lt.created_at DESC
+       LIMIT 1
+     )
+     SELECT
+       a.by AS arch_by, a.by_kind AS arch_by_kind, a.reason AS arch_reason, a.at AS arch_at, a.roadmap_item_id AS arch_item_id,
+       ri_m.title AS moved_title, ri_m.repo AS moved_repo,
+       lp.item_id AS promo_item_id, lp.title AS promo_title, lp.repo AS promo_repo,
+       e.task_id AS earlier_task_id, t.title AS earlier_title, tr.repo AS earlier_repo
+     FROM (SELECT 1) _
+     LEFT JOIN task_archive a ON a.task_ref = ?
+     LEFT JOIN roadmap_item ri_m ON ri_m.id = a.roadmap_item_id
+     LEFT JOIN latest_promoted lp ON 1 = 1
+     LEFT JOIN roadmap_item_task e ON e.item_id = lp.item_id AND e.relation = 'moved-from' AND e.task_id <> ?
+     LEFT JOIN task t ON t.id = e.task_id
+     LEFT JOIN task_ref tr ON tr.backend = 'built-in' AND tr.external_id = t.id
+     ORDER BY e.created_at DESC`,
+  ).all(rootTaskId, taskRefId ?? -1, rootTaskId) as {
+    arch_by: string | null;
+    arch_by_kind: string | null;
+    arch_reason: string | null;
+    arch_at: string | null;
+    arch_item_id: number | null;
+    moved_title: string | null;
+    moved_repo: string | null;
+    promo_item_id: number | null;
+    promo_title: string | null;
+    promo_repo: string | null;
+    earlier_task_id: string | null;
+    earlier_title: string | null;
+    earlier_repo: string | null;
+  }[];
+  const first = rows[0];
+  if (first === undefined) return { archived: null, movedToRoadmap: null, promotedFromRoadmap: null };
+  const archived = first.arch_by != null && first.arch_item_id == null
+    ? {
+        by: String(first.arch_by),
+        byKind: first.arch_by_kind === "tidy" ? ("tidy" as const) : ("person" as const),
+        reason: String(first.arch_reason ?? ""),
+        at: String(first.arch_at ?? ""),
+      }
+    : null;
+  const movedToRoadmap = first.arch_by != null && first.arch_item_id != null
+    ? {
+        itemId: formatRoadmapItemId(Number(first.arch_item_id)),
+        itemTitle: first.moved_title != null && canSeeRepo(first.moved_repo == null ? null : String(first.moved_repo)) ? String(first.moved_title) : null,
+        by: String(first.arch_by),
+        reason: String(first.arch_reason ?? ""),
+        at: String(first.arch_at ?? ""),
+      }
+    : null;
+  const promotedFromRoadmap = first.promo_item_id != null && canSeeRepo(first.promo_repo == null ? null : String(first.promo_repo))
+    ? {
+        itemId: formatRoadmapItemId(Number(first.promo_item_id)),
+        itemTitle: first.promo_title == null ? null : String(first.promo_title),
+        earlierTasks: rows
+          .filter(r => r.earlier_task_id != null && r.earlier_title != null && canSeeRepo(r.earlier_repo == null ? null : String(r.earlier_repo)))
+          .map(r => ({ taskId: String(r.earlier_task_id), title: String(r.earlier_title) })),
+      }
+    : null;
+  return { archived, movedToRoadmap, promotedFromRoadmap };
+}
+
 /**
  * If a task was promoted from a Roadmap item that was originally moved from an earlier task,
  * returns the Roadmap item and any visible earlier 'moved-from' tasks so the fresh task links back.
@@ -516,31 +597,39 @@ export function promotedRoadmapLineageOf(
   taskId: string,
   canSeeRepo: (repo: string | null) => boolean,
 ): PromotedFromRoadmapInfo | null {
-  const promoted = store.handle.prepare(
-    `SELECT lt.item_id, ri.title, ri.repo
-     FROM roadmap_item_task lt
-     JOIN roadmap_item ri ON ri.id = lt.item_id
-     WHERE lt.task_id = ? AND lt.relation = 'promoted'
-     ORDER BY lt.created_at DESC
-     LIMIT 1`,
-  ).get(taskId) as { item_id: number; title: string | null; repo: string | null } | undefined;
-  if (promoted === undefined) return null;
-  if (!canSeeRepo(promoted.repo == null ? null : String(promoted.repo))) return null;
-  const itemNum = Number(promoted.item_id);
-  const earlierRows = store.handle.prepare(
-    `SELECT lt.task_id, t.title, tr.repo
-     FROM roadmap_item_task lt
-     JOIN task t ON t.id = lt.task_id
+  const rows = store.handle.prepare(
+    `WITH latest_promoted AS (
+       SELECT lt.item_id, ri.title, ri.repo
+       FROM roadmap_item_task lt
+       JOIN roadmap_item ri ON ri.id = lt.item_id
+       WHERE lt.task_id = ? AND lt.relation = 'promoted'
+       ORDER BY lt.created_at DESC
+       LIMIT 1
+     )
+     SELECT lp.item_id, lp.title, lp.repo,
+            e.task_id AS earlier_task_id, t.title AS earlier_title, tr.repo AS earlier_repo
+     FROM latest_promoted lp
+     LEFT JOIN roadmap_item_task e ON e.item_id = lp.item_id AND e.relation = 'moved-from' AND e.task_id <> ?
+     LEFT JOIN task t ON t.id = e.task_id
      LEFT JOIN task_ref tr ON tr.backend = 'built-in' AND tr.external_id = t.id
-     WHERE lt.item_id = ? AND lt.relation = 'moved-from' AND lt.task_id <> ?
-     ORDER BY lt.created_at DESC`,
-  ).all(itemNum, taskId) as { task_id: string; title: string; repo: string | null }[];
-  const earlierTasks = earlierRows
-    .filter(r => canSeeRepo(r.repo == null ? null : String(r.repo)))
-    .map(r => ({ taskId: String(r.task_id), title: String(r.title) }));
+     ORDER BY e.created_at DESC`,
+  ).all(taskId, taskId) as {
+    item_id: number;
+    title: string | null;
+    repo: string | null;
+    earlier_task_id: string | null;
+    earlier_title: string | null;
+    earlier_repo: string | null;
+  }[];
+  const first = rows[0];
+  if (first === undefined) return null;
+  if (!canSeeRepo(first.repo == null ? null : String(first.repo))) return null;
+  const earlierTasks = rows
+    .filter(r => r.earlier_task_id != null && r.earlier_title != null && canSeeRepo(r.earlier_repo == null ? null : String(r.earlier_repo)))
+    .map(r => ({ taskId: String(r.earlier_task_id), title: String(r.earlier_title) }));
   return {
-    itemId: formatRoadmapItemId(itemNum),
-    itemTitle: promoted.title == null ? null : String(promoted.title),
+    itemId: formatRoadmapItemId(Number(first.item_id)),
+    itemTitle: first.title == null ? null : String(first.title),
     earlierTasks,
   };
 }
