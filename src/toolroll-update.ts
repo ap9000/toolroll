@@ -269,18 +269,6 @@ function ledger(databaseFile: string, now: Date, actor: string, action: string, 
   } finally { db.close(); }
 }
 
-/** Running work by name, for a refusal a person can act on. */
-export function runningWorkWords(db: DatabaseSync): string | null {
-  const active = activeUpdateWork(db);
-  if (Object.values(active).every(n => n === 0)) return null;
-  const runs = db.prepare("SELECT tr.external_id id, COALESCE(t.title, tr.external_id) title FROM run r JOIN task_ref tr ON tr.id = r.task_ref LEFT JOIN task t ON t.id = tr.external_id WHERE r.outcome IS NULL ORDER BY r.id LIMIT 3").all()
-    .map(row => `${String(row["id"])} (${String(row["title"]).slice(0, 60)})`);
-  const more = Number(active["runs"] ?? 0) - runs.length;
-  const other = Object.entries(active).filter(([key, n]) => key !== "runs" && n > 0).map(([key, n]) => `${n} ${key === "claims" ? "claimed task" : key === "conversations" ? "chat request" : key === "stopping" ? "run still stopping" : key === "codingDeliveries" ? "unconfirmed coding message" : "coding session"}${n === 1 ? "" : "s"}`);
-  const parts = [...(runs.length ? [`running ${runs.join(", ")}${more > 0 ? ` and ${more} more` : ""}`] : []), ...other];
-  return parts.join("; ");
-}
-
 /** Sigstore's certificate extensions (Fulcio's OID registry) and subjectAltName. */
 const OID = { issuerV1: "1.3.6.1.4.1.57264.1.1", repositoryV1: "1.3.6.1.4.1.57264.1.5", issuer: "1.3.6.1.4.1.57264.1.8", buildSigner: "1.3.6.1.4.1.57264.1.9", sourceRepository: "1.3.6.1.4.1.57264.1.12", subjectAltName: "2.5.29.17" } as const;
 
@@ -2886,12 +2874,6 @@ async function liveConsoleAt(databaseFile: string, version: string): Promise<boo
   try { return (await proveLiveConsole(databaseFile, { handle } as unknown as Parameters<typeof proveLiveConsole>[1], version)).ok; }
   catch { return false; }
   finally { handle.close(); }
-}
-
-export function newerThan(a: string, b: string): boolean {
-  const [x, y] = [a, b].map(v => v.split(".").map(Number));
-  for (let i = 0; i < 3; i++) if ((x![i] ?? 0) !== (y![i] ?? 0)) return (x![i] ?? 0) > (y![i] ?? 0);
-  return false;
 }
 
 // ---- appended helpers (keep top-level ordinals above stable for password-freshness.test.ts) ----------------
