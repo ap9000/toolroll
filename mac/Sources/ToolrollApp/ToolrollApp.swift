@@ -184,10 +184,15 @@ struct ToolrollMacApp: App {
                 }
                 .keyboardShortcut("3", modifiers: [.command])
 
-                Button("Toggle Task Terminal") {
-                    store.toggleTaskTerminalMode()
+                Button("Toggle Thread Terminal") {
+                    store.toggleThreadTerminalMode()
                 }
                 .keyboardShortcut("t", modifiers: [.command])
+
+                Button("Toggle Split Terminal") {
+                    store.toggleThreadSplitMode()
+                }
+                .keyboardShortcut("d", modifiers: [.command, .shift])
 
                 Button("Fork Approach…") {
                     if store.selectedRow != nil {

@@ -1,7 +1,14 @@
 import CryptoKit
 import Darwin
 import Foundation
+import Security
 import SQLite3
+
+public enum LocalSessionAuthMethod: String, Sendable, Equatable {
+    case localOwnerProver
+    case passwordSignIn
+    case keychainSignIn
+}
 
 public struct LocalSessionCredentials: Sendable, Equatable {
     public let origin: String
@@ -12,6 +19,11 @@ public struct LocalSessionCredentials: Sendable, Equatable {
     public let epoch: String
     public let databasePath: String
     public let passwordSet: Bool?
+    public let authMethod: LocalSessionAuthMethod
+
+    public var canProveTerminalStartWithoutPassword: Bool {
+        authMethod == .localOwnerProver
+    }
 
     public init(
         origin: String,
@@ -21,7 +33,8 @@ public struct LocalSessionCredentials: Sendable, Equatable {
         key: String,
         epoch: String,
         databasePath: String,
-        passwordSet: Bool? = nil
+        passwordSet: Bool? = nil,
+        authMethod: LocalSessionAuthMethod = .passwordSignIn
     ) {
         self.origin = origin
         self.account = account
@@ -31,6 +44,63 @@ public struct LocalSessionCredentials: Sendable, Equatable {
         self.epoch = epoch
         self.databasePath = databasePath
         self.passwordSet = passwordSet
+        self.authMethod = authMethod
+    }
+}
+
+public struct LocalConsoleDescriptor: Sendable, Equatable {
+    public let origin: String
+    public let databasePath: String
+    public let account: String
+
+    public init(origin: String, databasePath: String, account: String) {
+        self.origin = origin
+        self.databasePath = databasePath
+        self.account = account
+    }
+}
+
+public final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    public static let shared = NoRedirectSessionDelegate()
+
+    public func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+public final class SameOriginRedirectSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let expectedOrigin: URL
+    private let requireLoopback: Bool
+
+    public init(expectedOrigin: URL, requireLoopback: Bool) {
+        self.expectedOrigin = expectedOrigin
+        self.requireLoopback = requireLoopback
+    }
+
+    public func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let nextURL = request.url,
+              LocalConsoleConnector.matchesOrigin(nextURL, expected: expectedOrigin)
+        else {
+            completionHandler(nil)
+            return
+        }
+        if requireLoopback && !LocalConsoleConnector.isLoopbackHost(nextURL.host) {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
     }
 }
 
@@ -57,10 +127,57 @@ public enum LocalConsoleConnector {
         let passwordSet: Bool?
     }
 
+    public static func isLoopbackHost(_ host: String?) -> Bool {
+        guard let normalized = host?.lowercased() else { return false }
+        return normalized == "127.0.0.1" || normalized == "localhost" || normalized == "::1"
+    }
+
+    public static func validatedLoopbackOrigin(_ raw: String) throws -> URL {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
+        guard !stripped.isEmpty,
+              let comps = URLComponents(string: stripped),
+              let scheme = comps.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              comps.user == nil,
+              comps.password == nil,
+              isLoopbackHost(comps.host),
+              comps.path.isEmpty,
+              comps.query == nil,
+              comps.fragment == nil,
+              let url = comps.url
+        else {
+            throw ToolrollClientError.invalidOrigin(raw)
+        }
+        return url
+    }
+
+    public static func matchesOrigin(_ url: URL?, expected: URL) -> Bool {
+        guard let url,
+              let scheme = url.scheme?.lowercased(),
+              let expectedScheme = expected.scheme?.lowercased(),
+              scheme == expectedScheme,
+              let host = url.host?.lowercased(),
+              let expectedHost = expected.host?.lowercased(),
+              host == expectedHost
+        else { return false }
+        return effectivePort(url) == effectivePort(expected)
+    }
+
+    private static func effectivePort(_ url: URL) -> Int {
+        if let port = url.port { return port }
+        return url.scheme?.lowercased() == "https" ? 443 : 80
+    }
+
+    private static func isSafeSocketFilename(_ name: String) -> Bool {
+        !name.isEmpty && !name.contains("/") && !name.contains("\\") && name != "." && name != ".."
+    }
+
     public static func discoverAndConnect(session: URLSession = .shared) async -> LocalSessionCredentials? {
         for dbPath in candidateDatabasePaths() {
             guard FileManager.default.fileExists(atPath: dbPath),
-                  let row = readConsoleInstance(databasePath: dbPath)
+                  let row = readConsoleInstance(databasePath: dbPath),
+                  isSafeSocketFilename(row.socket)
             else { continue }
 
             let dir = (dbPath as NSString).deletingLastPathComponent
@@ -84,6 +201,85 @@ public enum LocalConsoleConnector {
             }
         }
         return nil
+    }
+
+    public static func discoverPasswordProtectedConsole() -> LocalConsoleDescriptor? {
+        for dbPath in candidateDatabasePaths() {
+            guard FileManager.default.fileExists(atPath: dbPath),
+                  let row = readConsoleInstance(databasePath: dbPath),
+                  isSafeSocketFilename(row.socket)
+            else { continue }
+
+            let dir = (dbPath as NSString).deletingLastPathComponent
+            let socketPath = ((dir as NSString).appendingPathComponent(".toolroll-run") as NSString)
+                .appendingPathComponent(row.socket)
+            guard FileManager.default.fileExists(atPath: socketPath),
+                  verifyConsoleHello(socketPath: socketPath, secret: row.secret, expectedPort: row.port),
+                  let account = readPrimaryApproverAccount(databasePath: dbPath)
+            else { continue }
+
+            return LocalConsoleDescriptor(
+                origin: "http://127.0.0.1:\(row.port)",
+                databasePath: dbPath,
+                account: account
+            )
+        }
+        return nil
+    }
+
+    public static func signInWithPassword(
+        origin: String,
+        account: String,
+        password: String,
+        databasePath: String,
+        session: URLSession = .shared,
+        authMethod: LocalSessionAuthMethod = .passwordSignIn
+    ) async throws -> LocalSessionCredentials {
+        let base = try validatedLoopbackOrigin(origin)
+        var comps = URLComponents(url: base, resolvingAgainstBaseURL: false)
+        comps?.path = "/login"
+        guard let url = comps?.url, matchesOrigin(url, expected: base) else {
+            throw ToolrollClientError.invalidOrigin(origin)
+        }
+        let encoded = formEncode([("name", account), ("token", password)])
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.httpMethod = "POST"
+        req.httpShouldHandleCookies = false
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("terminal", forHTTPHeaderField: "X-Toolroll-Client")
+        req.httpBody = Data(encoded.utf8)
+
+        let (data, resp) = try await session.data(for: req, delegate: NoRedirectSessionDelegate.shared)
+        guard let http = resp as? HTTPURLResponse else {
+            throw ToolrollClientError.unreachable("Non-HTTP response")
+        }
+        if (300...399).contains(http.statusCode) {
+            throw ToolrollClientError.refused("Refused unexpected redirect during local sign-in.")
+        }
+        guard matchesOrigin(http.url, expected: base) else {
+            throw ToolrollClientError.refused("Refused response from unexpected host during local sign-in.")
+        }
+        if http.statusCode != 200 {
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let msg = obj["error"] as? String, !msg.isEmpty {
+                throw ToolrollClientError.refused(msg)
+            }
+            throw ToolrollClientError.httpStatus(http.statusCode, String(data: data, encoding: .utf8) ?? "")
+        }
+        let redeemed = try JSONDecoder().decode(RedeemPayload.self, from: data)
+        let effectiveAuth: LocalSessionAuthMethod = authMethod == .keychainSignIn ? .keychainSignIn : .passwordSignIn
+        return LocalSessionCredentials(
+            origin: base.absoluteString,
+            account: redeemed.account,
+            cookieHeader: "\(redeemed.cookie.name)=\(redeemed.cookie.value)",
+            csrf: redeemed.csrf,
+            key: redeemed.key,
+            epoch: redeemed.epoch,
+            databasePath: databasePath,
+            passwordSet: redeemed.passwordSet,
+            authMethod: effectiveAuth
+        )
     }
 
     public static func candidateDatabasePaths() -> [String] {
@@ -126,6 +322,98 @@ public enum LocalConsoleConnector {
         let socket = String(cString: cSocket)
         guard port > 0 && port <= 65535 && !secret.isEmpty && !socket.isEmpty else { return nil }
         return InstanceRow(secret: secret, pid: pid, port: port, socket: socket, databasePath: databasePath)
+    }
+
+    private static func readPrimaryApproverAccount(databasePath: String) -> String? {
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(databasePath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            if let db { sqlite3_close(db) }
+            return nil
+        }
+        defer { sqlite3_close(db) }
+
+        var stmt: OpaquePointer?
+        let sql = "SELECT name FROM approver WHERE revoked_at IS NULL AND role = 'approver' ORDER BY added_at ASC LIMIT 1"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            return nil
+        }
+        defer { sqlite3_finalize(stmt) }
+
+        guard sqlite3_step(stmt) == SQLITE_ROW, let cName = sqlite3_column_text(stmt, 0) else {
+            return nil
+        }
+        let name = String(cString: cName)
+        return name.isEmpty ? nil : name
+    }
+
+    private static func verifyConsoleHello(socketPath: String, secret: String, expectedPort: Int) -> Bool {
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+
+        var timeout = timeval(tv_sec: 3, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let pathBytes = Array(socketPath.utf8)
+        let maxLen = MemoryLayout.size(ofValue: addr.sun_path) - 1
+        guard pathBytes.count <= maxLen else { return false }
+        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            ptr.withMemoryRebound(to: UInt8.self, capacity: maxLen + 1) { dst in
+                for i in 0..<pathBytes.count { dst[i] = pathBytes[i] }
+                dst[pathBytes.count] = 0
+            }
+        }
+
+        let connectResult = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.connect(fd, sa, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard connectResult == 0 else { return false }
+
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            return false
+        }
+        let challenge = bytes.map { String(format: "%02x", $0) }.joined()
+        guard writeLine(fd: fd, line: #"{"verb":"hello","challenge":"\#(challenge)"}"#),
+              let line = readLine(fd: fd),
+              let data = line.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let proof = obj["proof"] as? String,
+              let proofData = decodeHex(proof),
+              let port = obj["port"] as? Int,
+              port == expectedPort
+        else { return false }
+
+        let key = SymmetricKey(data: Data(secret.utf8))
+        return HMAC<SHA256>.isValidAuthenticationCode(proofData, authenticating: Data("socket:\(challenge)".utf8), using: key)
+    }
+
+    private static func decodeHex(_ hex: String) -> Data? {
+        guard hex.count == 64 else { return nil }
+        var out = Data(capacity: 32)
+        var idx = hex.startIndex
+        while idx < hex.endIndex {
+            let next = hex.index(idx, offsetBy: 2)
+            guard let byte = UInt8(hex[idx..<next], radix: 16) else { return nil }
+            out.append(byte)
+            idx = next
+        }
+        return out
+    }
+
+    private static func formEncode(_ pairs: [(String, String)]) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return pairs.map { key, value in
+            let k = key.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+            let v = value.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+            return "\(k)=\(v)"
+        }.joined(separator: "&")
     }
 
     private static func requestOneTimeLink(socketPath: String, secret: String) -> String? {
@@ -209,30 +497,39 @@ public enum LocalConsoleConnector {
         databasePath: String,
         session: URLSession
     ) async throws -> LocalSessionCredentials {
-        guard let url = URL(string: "\(origin)/login/once") else {
+        let base = try validatedLoopbackOrigin(origin)
+        var comps = URLComponents(url: base, resolvingAgainstBaseURL: false)
+        comps?.path = "/login/once"
+        guard let url = comps?.url, matchesOrigin(url, expected: base) else {
             throw ToolrollClientError.invalidOrigin(origin)
         }
         var req = URLRequest(url: url, timeoutInterval: 10)
         req.httpMethod = "POST"
+        req.httpShouldHandleCookies = false
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("terminal", forHTTPHeaderField: "x-toolroll-client")
         req.httpBody = try JSONSerialization.data(withJSONObject: ["code": code])
 
-        let (data, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
+        let (data, resp) = try await session.data(for: req, delegate: NoRedirectSessionDelegate.shared)
+        guard let http = resp as? HTTPURLResponse,
+              !(300...399).contains(http.statusCode),
+              matchesOrigin(http.url, expected: base),
+              http.statusCode == 200
+        else {
             throw ToolrollClientError.unauthenticated
         }
         let redeemed = try JSONDecoder().decode(RedeemPayload.self, from: data)
         return LocalSessionCredentials(
-            origin: origin,
+            origin: base.absoluteString,
             account: redeemed.account,
             cookieHeader: "\(redeemed.cookie.name)=\(redeemed.cookie.value)",
             csrf: redeemed.csrf,
             key: redeemed.key,
             epoch: redeemed.epoch,
             databasePath: databasePath,
-            passwordSet: redeemed.passwordSet
+            passwordSet: redeemed.passwordSet,
+            authMethod: .localOwnerProver
         )
     }
 }

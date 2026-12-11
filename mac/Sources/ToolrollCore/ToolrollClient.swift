@@ -151,14 +151,19 @@ public actor ToolrollClient {
     }
 
     func send<T: Decodable>(_ request: URLRequest, as type: T.Type) async throws -> T {
+        let base = try Self.normalizedOrigin(transport.origin)
+        let delegate = SameOriginRedirectSessionDelegate(expectedOrigin: base, requireLoopback: transport.isLocalSession)
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await session.data(for: request, delegate: delegate)
         } catch {
             throw ToolrollClientError.unreachable(error.localizedDescription)
         }
         guard let http = response as? HTTPURLResponse else {
             throw ToolrollClientError.unreachable("No HTTP response")
+        }
+        guard LocalConsoleConnector.matchesOrigin(http.url, expected: base) else {
+            throw ToolrollClientError.refused("Refused response from unexpected host.")
         }
         if http.statusCode == 401 {
             throw ToolrollClientError.unauthenticated
@@ -195,6 +200,9 @@ public actor ToolrollClient {
         if said == "Set a password to do this." { return .passwordNotSet(said) }
         if said == "Sign in with your password to do this." { return .fullSignInNeeded(said) }
         let lower = said.lowercased()
+        if lower.contains("sign in with it") || lower.contains("sign in again") || lower.contains("sign in with your password") {
+            return .fullSignInNeeded(said)
+        }
         if lower.contains("password") || lower.contains("step-up") { return .passwordRequired(said) }
         return .refused(said)
     }
@@ -203,10 +211,15 @@ public actor ToolrollClient {
         guard case .localSession(let s) = transport else {
             throw ToolrollClientError.refused("Set a password from Toolroll on this Mac.")
         }
+        let base = try LocalConsoleConnector.validatedLoopbackOrigin(s.origin)
         let body = Self.formEncoded([("csrf", s.csrf), ("password", password), ("again", password)])
         let req = try makeRequest(path: "/password/set", method: "POST", body: Data(body.utf8),
                                   contentType: "application/x-www-form-urlencoded", accept: "text/html", includeMutationKey: true)
-        do { _ = try await session.data(for: req) } catch { throw ToolrollClientError.unreachable(error.localizedDescription) }
+        let (_, response): (Data, URLResponse)
+        do { (_, response) = try await session.data(for: req, delegate: NoRedirectSessionDelegate.shared) } catch { throw ToolrollClientError.unreachable(error.localizedDescription) }
+        if let http = response as? HTTPURLResponse, !LocalConsoleConnector.matchesOrigin(http.url, expected: base) {
+            throw ToolrollClientError.refused("Refused response from unexpected host.")
+        }
     }
 
     private struct LocalLoginPayload: Decodable {
@@ -223,9 +236,21 @@ public actor ToolrollClient {
         let passwordSet: Bool?
     }
 
-    public func signInWithPassword(account: String, password: String) async throws -> LocalSessionCredentials {
+    public func signInWithPassword(
+        account: String,
+        password: String,
+        expectedOrigin: String? = nil,
+        authMethod: LocalSessionAuthMethod = .passwordSignIn
+    ) async throws -> LocalSessionCredentials {
         guard case .localSession(let current) = transport else {
             throw ToolrollClientError.refused("Sign in with your password on a local workspace.")
+        }
+        let base = try LocalConsoleConnector.validatedLoopbackOrigin(current.origin)
+        if let expectedOrigin {
+            let expected = try LocalConsoleConnector.validatedLoopbackOrigin(expectedOrigin)
+            guard LocalConsoleConnector.matchesOrigin(base, expected: expected) else {
+                throw ToolrollClientError.refused("Workspace host changed. Sign in again.")
+            }
         }
         let body = Self.formEncoded([("name", account), ("token", password)])
         var req = try makeRequest(
@@ -235,16 +260,25 @@ public actor ToolrollClient {
             contentType: "application/x-www-form-urlencoded",
             accept: "application/json"
         )
+        req.httpShouldHandleCookies = false
         req.setValue("terminal", forHTTPHeaderField: "X-Toolroll-Client")
         req.setValue(nil, forHTTPHeaderField: "Cookie")
+        req.setValue(nil, forHTTPHeaderField: "x-toolroll-key")
+        req.setValue(nil, forHTTPHeaderField: "x-csrf-token")
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await session.data(for: req)
+            (data, response) = try await session.data(for: req, delegate: NoRedirectSessionDelegate.shared)
         } catch {
             throw ToolrollClientError.unreachable(error.localizedDescription)
         }
         guard let http = response as? HTTPURLResponse else {
             throw ToolrollClientError.unreachable("No HTTP response from Toolroll.")
+        }
+        if (300...399).contains(http.statusCode) {
+            throw ToolrollClientError.refused("Refused unexpected redirect during sign-in.")
+        }
+        guard LocalConsoleConnector.matchesOrigin(http.url, expected: base) else {
+            throw ToolrollClientError.refused("Refused response from unexpected host during sign-in.")
         }
         if http.statusCode != 200 {
             struct ErrorPayload: Decodable { let error: String }
@@ -259,6 +293,7 @@ public actor ToolrollClient {
         } catch {
             throw ToolrollClientError.decoding(error.localizedDescription)
         }
+        let effectiveAuth: LocalSessionAuthMethod = authMethod == .keychainSignIn ? .keychainSignIn : .passwordSignIn
         let upgraded = LocalSessionCredentials(
             origin: current.origin,
             account: parsed.account,
@@ -267,7 +302,8 @@ public actor ToolrollClient {
             key: parsed.key,
             epoch: parsed.epoch,
             databasePath: current.databasePath,
-            passwordSet: parsed.passwordSet ?? true
+            passwordSet: parsed.passwordSet ?? true,
+            authMethod: effectiveAuth
         )
         transport = .localSession(upgraded)
         sessionRenewed?(upgraded)
@@ -345,14 +381,19 @@ public actor ToolrollClient {
             includeMutationKey: true
         )
 
+        let base = try Self.normalizedOrigin(transport.origin)
+        let delegate = SameOriginRedirectSessionDelegate(expectedOrigin: base, requireLoopback: transport.isLocalSession)
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await session.data(for: req)
+            (data, response) = try await session.data(for: req, delegate: delegate)
         } catch {
             throw ToolrollClientError.unreachable(error.localizedDescription)
         }
         guard let http = response as? HTTPURLResponse else {
             throw ToolrollClientError.unreachable("No HTTP response")
+        }
+        guard LocalConsoleConnector.matchesOrigin(http.url, expected: base) else {
+            throw ToolrollClientError.refused("Refused response from unexpected host.")
         }
         if http.statusCode == 401 {
             throw ToolrollClientError.unauthenticated
@@ -499,10 +540,7 @@ public actor ToolrollClient {
 
     public func fetchTerminals() async throws -> TermStateResponse {
         if transport.isLocalSession {
-            if let local = try? await send(try makeRequest(path: "/term/state"), as: TermStateResponse.self) {
-                return local
-            }
-            return TermStateResponse(available: true, problem: nil, programs: ["shell", "claude", "codex", "antigravity"], sessions: [])
+            return try await send(try makeRequest(path: "/term/state"), as: TermStateResponse.self)
         }
         return try await send(try makeRequest(path: "/api/handoff/terminals"), as: TermStateResponse.self)
     }
@@ -836,22 +874,45 @@ public actor ToolrollClient {
         return try await send(req, as: AgentsReadResponse.self)
     }
 
-    public func startAgentTerminal(kind: String, agentId: String, confirmCommand: String? = nil) async throws -> String {
-        try await renewingStaleSession { try await startAgentTerminalOnce(kind: kind, agentId: agentId, confirmCommand: confirmCommand) }
+    public func startAgentTerminal(kind: String, agentId: String, confirmCommand: String? = nil, password: String? = nil) async throws -> String {
+        try await renewingStaleSession {
+            try await startAgentTerminalOnce(kind: kind, agentId: agentId, confirmCommand: confirmCommand, password: password)
+        }
     }
 
-    private func startAgentTerminalOnce(kind: String, agentId: String, confirmCommand: String?) async throws -> String {
+    private func requireFreshPasswordForLocalTerminalStart(password: String?) async throws -> (LocalSessionCredentials, String) {
+        guard case .localSession(let current) = transport else {
+            throw ToolrollClientError.refused("Starting terminals requires a local Toolroll session on this Mac.")
+        }
+        if current.canProveTerminalStartWithoutPassword {
+            return (current, password ?? "")
+        }
+        guard let typed = password, !typed.isEmpty else {
+            throw ToolrollClientError.passwordRequired("Enter your Toolroll password to start a terminal.")
+        }
+        let verified = try await signInWithPassword(
+            account: current.account,
+            password: typed,
+            expectedOrigin: current.origin,
+            authMethod: .passwordSignIn
+        )
+        return (verified, typed)
+    }
+
+    private func startAgentTerminalOnce(kind: String, agentId: String, confirmCommand: String?, password: String?) async throws -> String {
         struct TermStartReply: Decodable {
             let ok: Bool?
             let id: String?
             let error: String?
         }
-        guard case .localSession(let s) = transport else {
+        guard case .localSession = transport else {
             throw ToolrollClientError.refused("Agent setup requires a local Toolroll session on this Mac.")
         }
+        let (verifiedSession, verifiedPassword) = try await requireFreshPasswordForLocalTerminalStart(password: password)
         var items = [
-            URLQueryItem(name: "csrf", value: s.csrf),
+            URLQueryItem(name: "csrf", value: verifiedSession.csrf),
             URLQueryItem(name: "agent", value: agentId),
+            URLQueryItem(name: "password", value: verifiedPassword),
         ]
         if let confirmCommand {
             items.append(URLQueryItem(name: "confirm", value: confirmCommand))
@@ -867,11 +928,28 @@ public actor ToolrollClient {
             accept: "application/json",
             includeMutationKey: true
         )
-        let reply = try await send(req, as: TermStartReply.self)
-        if let id = reply.id, !id.isEmpty {
+        let base = try LocalConsoleConnector.validatedLoopbackOrigin(verifiedSession.origin)
+        let (data, response) = try await session.data(for: req, delegate: NoRedirectSessionDelegate.shared)
+        if let http = response as? HTTPURLResponse {
+            if (300...399).contains(http.statusCode) {
+                throw ToolrollClientError.refused("Refused unexpected redirect while starting agent \(kind).")
+            }
+            guard LocalConsoleConnector.matchesOrigin(http.url, expected: base) else {
+                throw ToolrollClientError.refused("Refused response from unexpected host.")
+            }
+        }
+        let reply = try? JSONDecoder().decode(TermStartReply.self, from: data)
+        if let id = reply?.id, !id.isEmpty {
             return id
         }
-        throw ToolrollClientError.refused(reply.error ?? "Could not start agent \(kind).")
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if let message = reply?.error, !message.isEmpty {
+            throw Self.refusal(message)
+        }
+        if status == 401 {
+            throw ToolrollClientError.unauthenticated
+        }
+        throw ToolrollClientError.refused("Could not start agent \(kind) (HTTP \(status)).")
     }
 
     public func fetchModels() async throws -> ModelsReadResponse {
@@ -2049,10 +2127,49 @@ public actor ToolrollClient {
         taskId: String,
         project: String? = nil,
         runId: Int? = nil,
-        program: String = "shell"
+        program: String = "shell",
+        password: String? = nil
     ) async throws -> StartRemoteTerminalResponse {
         try await renewingStaleSession {
-            try await startOrReuseTerminalOnce(taskId: taskId, project: project, runId: runId, program: program)
+            try await startOrReuseTerminalOnce(
+                taskId: taskId,
+                project: project,
+                runId: runId,
+                program: program,
+                password: password,
+                reuseExisting: true
+            )
+        }
+    }
+
+    public func startNewTerminal(
+        project: String? = nil,
+        taskId: String? = nil,
+        runId: Int? = nil,
+        program: String = "shell",
+        password: String? = nil
+    ) async throws -> StartRemoteTerminalResponse {
+        try await renewingStaleSession {
+            try await startOrReuseTerminalOnce(
+                taskId: taskId ?? "",
+                project: project,
+                runId: runId,
+                program: program,
+                password: password,
+                reuseExisting: false
+            )
+        }
+    }
+
+    public func closeTerminal(terminalId: String) async throws {
+        try await renewingStaleSession {
+            try await postLocalTermAction(terminalId: terminalId, verb: "close")
+        }
+    }
+
+    public func removeTerminal(terminalId: String) async throws {
+        try await renewingStaleSession {
+            try await postLocalTermAction(terminalId: terminalId, verb: "remove")
         }
     }
 
@@ -2060,13 +2177,17 @@ public actor ToolrollClient {
         taskId: String,
         project: String?,
         runId: Int?,
-        program: String
+        program: String,
+        password: String?,
+        reuseExisting: Bool
     ) async throws -> StartRemoteTerminalResponse {
         switch transport {
-        case .localSession(let s):
-            // 1. Check /term/state for an existing live session bound specifically to THIS task
-            let state = try? await fetchTerminals()
-            if let existingForTask = state?.sessions.first(where: {
+        case .localSession:
+            let state = try await fetchTerminals()
+            if !state.available {
+                throw ToolrollClientError.refused(state.problem ?? "Terminals aren't available on this install.")
+            }
+            if reuseExisting, !taskId.isEmpty, let existingForTask = state.sessions.first(where: {
                 $0.endedAt == nil && $0.program == program && $0.task == taskId
                     && (runId == nil || $0.run == nil || $0.run == runId)
             }) {
@@ -2081,10 +2202,7 @@ public actor ToolrollClient {
             }
 
             let resolvedRepo: String? = {
-                guard let projects = state?.projects else {
-                    if let p = project, p.hasPrefix("/") { return p }
-                    return nil
-                }
+                let projects = state.projects
                 if let p = project, !p.isEmpty {
                     let pLower = p.lowercased()
                     let pBase = URL(fileURLWithPath: p).lastPathComponent.lowercased()
@@ -2101,22 +2219,39 @@ public actor ToolrollClient {
                 return projects.first?.path
             }()
 
-            // 2. Always try task+run take-over FIRST when a build run exists so Shell opens on the agent's exact build commit!
-            // A refusal (no committed build yet, a plan or review run) is kept in the server's words, never swallowed.
             var takeOverRefusal: String?
-            if let runId {
+            var verifiedStartAuth: (LocalSessionCredentials, String)?
+            if !taskId.isEmpty, let runId {
+                try TerminalSessionStore.validateTerminalCap(summaries: state.sessions)
+                let auth = try await requireFreshPasswordForLocalTerminalStart(password: password)
+                verifiedStartAuth = auth
                 do {
-                    let started = try await postLocalTermStart(csrf: s.csrf, program: program, taskId: taskId, runId: runId, repo: nil)
+                    let started = try await postLocalTermStart(
+                        csrf: auth.0.csrf,
+                        program: program,
+                        taskId: taskId,
+                        runId: runId,
+                        repo: nil,
+                        password: auth.1
+                    )
                     let branch = (try? await fetchTerminals().sessions.first(where: { $0.id == started })?.branch) ?? "tr/\(taskId)"
                     return StartRemoteTerminalResponse(ok: true, id: started, branch: branch, program: program, reused: false, scratch: false)
+                } catch let err as TerminalSessionStoreError {
+                    throw err
+                } catch let err as ToolrollClientError {
+                    switch err {
+                    case .passwordRequired, .passwordNotSet, .fullSignInNeeded, .unauthenticated:
+                        throw err
+                    default:
+                        takeOverRefusal = err.localizedDescription
+                    }
                 } catch {
                     takeOverRefusal = error.localizedDescription
                 }
             }
 
-            // 3. No committed build available to take over yet: reuse or start a repo-level scratch shell
             let projectBase = project.map { URL(fileURLWithPath: $0).lastPathComponent.lowercased() }
-            if let existingForProject = state?.sessions.first(where: {
+            if reuseExisting, let existingForProject = state.sessions.first(where: {
                 $0.endedAt == nil && $0.program == program && $0.task == nil && project != nil
                     && ($0.project.lowercased() == project!.lowercased()
                         || $0.project.lowercased() == projectBase)
@@ -2135,13 +2270,31 @@ public actor ToolrollClient {
             guard let repo = resolvedRepo else {
                 throw ToolrollClientError.refused("No project repository is registered with the local Toolroll engine yet.")
             }
-            let startedId = try await postLocalTermStart(csrf: s.csrf, program: program, taskId: nil, runId: nil, repo: repo)
+            try TerminalSessionStore.validateTerminalCap(summaries: state.sessions)
+            let auth: (LocalSessionCredentials, String)
+            if let alreadyVerified = verifiedStartAuth {
+                auth = alreadyVerified
+            } else {
+                auth = try await requireFreshPasswordForLocalTerminalStart(password: password)
+            }
+            let startedId = try await postLocalTermStart(
+                csrf: auth.0.csrf,
+                program: program,
+                taskId: nil,
+                runId: nil,
+                repo: repo,
+                password: auth.1
+            )
             let branch = (try? await fetchTerminals().sessions.first(where: { $0.id == startedId })?.branch) ?? "main"
             return StartRemoteTerminalResponse(ok: true, id: startedId, branch: branch, program: program, reused: false, scratch: true, note: takeOverRefusal)
 
         case .remoteBearer:
+            guard let typedPassword = password, !typedPassword.isEmpty else {
+                throw ToolrollClientError.passwordRequired("Enter your Toolroll password to start a terminal.")
+            }
             let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
-            let payload = try JSONSerialization.data(withJSONObject: ["program": program])
+            let bodyObj: [String: Any] = ["program": program, "password": typedPassword]
+            let payload = try JSONSerialization.data(withJSONObject: bodyObj)
             return try await send(
                 try makeRequest(path: "/api/handoff/task/\(enc)/terminal", method: "POST", body: payload),
                 as: StartRemoteTerminalResponse.self
@@ -2154,12 +2307,20 @@ public actor ToolrollClient {
         program: String,
         taskId: String?,
         runId: Int?,
-        repo: String?
+        repo: String?,
+        password: String?
     ) async throws -> String {
+        guard case .localSession(let current) = transport else {
+            throw ToolrollClientError.refused("Starting terminals requires a local Toolroll session on this Mac.")
+        }
+        let submittedPassword = password ?? ""
+        if !current.canProveTerminalStartWithoutPassword && submittedPassword.isEmpty {
+            throw ToolrollClientError.passwordRequired("Enter your Toolroll password to start a terminal.")
+        }
         var items: [URLQueryItem] = [
             URLQueryItem(name: "csrf", value: csrf),
             URLQueryItem(name: "program", value: program),
-            URLQueryItem(name: "password", value: ""),
+            URLQueryItem(name: "password", value: submittedPassword),
         ]
         if let taskId, let runId {
             items.append(URLQueryItem(name: "task", value: taskId))
@@ -2178,7 +2339,16 @@ public actor ToolrollClient {
             accept: "application/json",
             includeMutationKey: true
         )
-        let (data, response) = try await session.data(for: req)
+        let base = try Self.normalizedOrigin(transport.origin)
+        let (data, response) = try await session.data(for: req, delegate: NoRedirectSessionDelegate.shared)
+        if let http = response as? HTTPURLResponse {
+            if (300...399).contains(http.statusCode) {
+                throw ToolrollClientError.refused("Refused unexpected redirect while starting \(program) terminal.")
+            }
+            guard LocalConsoleConnector.matchesOrigin(http.url, expected: base) else {
+                throw ToolrollClientError.refused("Refused response from unexpected host.")
+            }
+        }
         struct LocalTermReply: Codable {
             let ok: Bool?
             let id: String?
@@ -2189,7 +2359,46 @@ public actor ToolrollClient {
             return id
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        throw ToolrollClientError.refused(reply?.error ?? "Could not start \(program) terminal (HTTP \(status)).")
+        if let message = reply?.error, !message.isEmpty {
+            throw Self.refusal(message)
+        }
+        if status == 401 {
+            throw ToolrollClientError.unauthenticated
+        }
+        throw ToolrollClientError.refused("Could not start \(program) terminal (HTTP \(status)).")
+    }
+
+    private func postLocalTermAction(terminalId: String, verb: String) async throws {
+        guard case .localSession(let s) = transport else {
+            throw ToolrollClientError.refused("Closing terminals is only available on a local Toolroll console.")
+        }
+        let enc = terminalId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? terminalId
+        let formBody = Self.formEncoded([("csrf", s.csrf)])
+        let req = try makeRequest(
+            path: "/term/\(enc)/\(verb)",
+            method: "POST",
+            body: Data(formBody.utf8),
+            contentType: "application/x-www-form-urlencoded",
+            accept: "application/json",
+            includeMutationKey: true
+        )
+        let (data, response) = try await session.data(for: req)
+        struct ActionReply: Codable {
+            let ok: Bool?
+            let error: String?
+        }
+        let reply = try? JSONDecoder().decode(ActionReply.self, from: data)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 200, reply?.ok == true {
+            return
+        }
+        if let message = reply?.error, !message.isEmpty {
+            throw Self.refusal(message)
+        }
+        if status == 401 {
+            throw ToolrollClientError.unauthenticated
+        }
+        throw ToolrollClientError.refused("Could not \(verb) terminal (HTTP \(status)).")
     }
 
     public func pingApproval(taskId: String) async throws -> String {

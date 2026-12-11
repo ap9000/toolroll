@@ -167,6 +167,67 @@ public struct AgentChatView: View {
                 HairlineDivider()
             }
 
+            if store.chatThreadViewMode == .terminal {
+                LiveTerminalPaneView(
+                    store: store,
+                    session: store.terminalSession(forChatThreadId: thread.id),
+                    summary: store.terminalSummary(forChatThreadId: thread.id),
+                    inMainPane: true,
+                    projectOverride: thread.projectName,
+                    threadKey: TerminalSessionStore.chatThreadKey(thread.id)
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if store.chatThreadViewMode == .split {
+                HSplitView {
+                    structuredChatPane
+                        .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+
+                    LiveTerminalPaneView(
+                        store: store,
+                        session: store.terminalSession(forChatThreadId: thread.id),
+                        summary: store.terminalSummary(forChatThreadId: thread.id),
+                        inMainPane: true,
+                        projectOverride: thread.projectName,
+                        threadKey: TerminalSessionStore.chatThreadKey(thread.id),
+                        onCloseSplit: {
+                            withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
+                                store.setChatThreadViewMode(.chat)
+                            }
+                        }
+                    )
+                    .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else {
+                structuredChatPane
+            }
+        }
+        .background(ToolrollPalette.ground)
+        .onAppear {
+            if store.chatThreadViewMode == .chat {
+                replyFocused = true
+            }
+            if !thread.id.hasPrefix("pending-") {
+                Task { await store.refreshDirectChatDetail(threadId: thread.id) }
+            }
+        }
+        .sheet(item: $lightboxSelection) { selection in
+            DirectChatArtifactLightbox(
+                store: store,
+                artifacts: selection.artifacts,
+                initialIndex: selection.initialIndex
+            )
+            .dismissSheetOnOutsideClick()
+        }
+        .sheet(isPresented: $isLocalLightboxOpen) {
+            if let preview = localAttachmentPreview {
+                LocalAttachmentLightbox(images: preview.0, initialIndex: preview.1)
+                    .dismissSheetOnOutsideClick()
+            }
+        }
+    }
+
+    private var structuredChatPane: some View {
+        VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
@@ -199,31 +260,52 @@ public struct AgentChatView: View {
 
             composerFooter
         }
-        .background(ToolrollPalette.ground)
-        .onAppear {
-            replyFocused = true
-            if !thread.id.hasPrefix("pending-") {
-                Task { await store.refreshDirectChatDetail(threadId: thread.id) }
+    }
+
+    private var chatModeGlassSwitch: some View {
+        let termState = store.terminalStore.terminalState(forChatThreadId: thread.id)
+        return HStack(spacing: 2) {
+            ForEach(ChatThreadViewMode.allCases) { mode in
+                let selected = store.chatThreadViewMode == mode
+                Button {
+                    withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
+                        store.setChatThreadViewMode(mode)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        if mode == .terminal, let termState, termState.isRunning {
+                            Circle()
+                                .fill(termState.isControlling ? ToolrollPalette.success : ToolrollPalette.live)
+                                .frame(width: 5, height: 5)
+                        }
+                        Text(mode.rawValue)
+                            .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                            .foregroundStyle(selected ? ToolrollPalette.ink : ToolrollPalette.muted)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .padding(.horizontal, 9)
+                    .frame(height: 21)
+                    .background(
+                        selected ? Color.white.opacity(0.14) : Color.clear,
+                        in: Capsule()
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .contentShape(Capsule())
             }
         }
-        .sheet(item: $lightboxSelection) { selection in
-            DirectChatArtifactLightbox(
-                store: store,
-                artifacts: selection.artifacts,
-                initialIndex: selection.initialIndex
-            )
-            .dismissSheetOnOutsideClick()
-        }
-        .sheet(isPresented: $isLocalLightboxOpen) {
-            if let preview = localAttachmentPreview {
-                LocalAttachmentLightbox(images: preview.0, initialIndex: preview.1)
-                    .dismissSheetOnOutsideClick()
-            }
-        }
+        .padding(2)
+        .toolrollGlassCapsule(interactive: true)
+        .fixedSize()
+        .help("Chat, Terminal (⌘T), or side-by-side Split (⌘⇧D)")
     }
 
     private var workspaceStatusStrip: some View {
         HStack(spacing: 8) {
+            chatModeGlassSwitch
+
             if !thread.branch.isEmpty {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.triangle.branch")

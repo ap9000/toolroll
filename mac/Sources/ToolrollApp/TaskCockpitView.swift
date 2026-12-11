@@ -72,106 +72,37 @@ public struct TaskCockpitView: View {
                 }
 
                 if store.taskViewMode == .terminal {
-                    LiveTerminalPaneView(store: store, session: store.terminalSession, inMainPane: true)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollViewReader { proxy in
-                        if let cards = store.stepCards?.cards, !cards.isEmpty {
-                            pipelineStepperBar(cards: cards, proxy: proxy)
-                            HairlineDivider()
-                        }
+                    LiveTerminalPaneView(
+                        store: store,
+                        session: store.terminalSession(forTaskId: row.id),
+                        summary: store.terminalStore.terminalSummary(forTaskId: row.id),
+                        inMainPane: true,
+                        projectOverride: row.project,
+                        threadKey: TerminalSessionStore.taskThreadKey(row.id)
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if store.taskViewMode == .split {
+                    HSplitView {
+                        taskActivityPane(row)
+                            .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
 
-                        if let overview = store.taskOverview,
-                           overview.taskId == row.id,
-                           let nowDoing = overview.nowDoing {
-                            livingNowDoingStrip(nowDoing)
-                            HairlineDivider()
-                        }
-
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 18) {
-                                if let overview = store.taskOverview,
-                                   overview.taskId == row.id,
-                                   hasLivingOverviewBody(overview) {
-                                    livingOverviewCard(row: row, overview: overview)
-                                        .id("living-overview-card")
-                                }
-
-                                if let question = store.stepCards?.question ?? row.need?.question {
-                                    questionCard(row: row, question: question)
-                                        .id("question-card")
-                                }
-
-                                if let result = store.taskResult, let report = result.report {
-                                    scoutReportSection(row: row, result: result, report: report)
-                                        .id("review-card")
-                                } else if let result = store.taskResult,
-                                          result.handoff != nil || !result.screenshots.isEmpty {
-                                    codeResultSection(row: row, result: result)
-                                        .id("review-card")
-                                } else if let review = store.stepCards?.review {
-                                    resultReviewCard(row: row, review: review)
-                                        .id("review-card")
-                                }
-
-                                if let card = store.approvalCard {
-                                    inAppApprovalCard(row: row, card: card)
-                                        .id("approval-card")
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                .strokeBorder(
-                                                    highlightedSection == "approval-card" ? ToolrollPalette.signal.opacity(0.55) : Color.clear,
-                                                    lineWidth: 1.5
-                                                )
-                                                .animation(.easeInOut(duration: 0.25), value: highlightedSection)
-                                        )
-                                } else if row.status == .needs,
-                                          (store.stepCards?.question ?? row.need?.question) == nil,
-                                          store.stepCards?.review == nil,
-                                          store.taskResult?.report == nil,
-                                          store.stepCards?.planStopped == nil {
-                                    fallbackApprovalCard(taskId: row.id, summary: row.ask ?? row.need?.ask ?? "Approval waiting on this task.")
-                                        .id("approval-card")
-                                }
-
-                                if let stopped = store.stepCards?.planStopped {
-                                    planStoppedCard(stopped)
-                                        .id("recovery-card")
-                                } else if let failure = store.stepCards?.failure {
-                                    failureCard(failure)
-                                        .id("recovery-card")
-                                }
-
-                                if let held = store.stepCards?.held {
-                                    heldBanner(held)
-                                }
-
-                                multiAgentActivitySection(row: row)
-                                    .id("agent-activity")
-
-                                if let cands = store.candidatesResponse?.candidates, !cands.isEmpty {
-                                    candidatesSection(taskId: row.id, candidates: cands)
-                                        .id("candidates-card")
+                        LiveTerminalPaneView(
+                            store: store,
+                            session: store.terminalSession(forTaskId: row.id),
+                            summary: store.terminalStore.terminalSummary(forTaskId: row.id),
+                            inMainPane: true,
+                            projectOverride: row.project,
+                            threadKey: TerminalSessionStore.taskThreadKey(row.id),
+                            onCloseSplit: {
+                                withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
+                                    store.setTaskViewMode(.activity)
                                 }
                             }
-                            .padding(.horizontal, 22)
-                            .padding(.top, 18)
-                            .padding(.bottom, 22)
-                            .frame(maxWidth: 860, alignment: .leading)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                        }
-                        .safeAreaInset(edge: .bottom, spacing: 0) {
-                            composerBar(taskId: row.id)
-                                .background(
-                                    LinearGradient(
-                                        colors: [ToolrollPalette.ground.opacity(0), ToolrollPalette.ground.opacity(0.92)],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-                                    .allowsHitTesting(false)
-                                )
-                        }
+                        )
+                        .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
                     }
+                } else {
+                    taskActivityPane(row)
                 }
             } else {
                 emptyState
@@ -269,6 +200,108 @@ public struct TaskCockpitView: View {
         }
     }
 
+    private func taskActivityPane(_ row: WorkRow) -> some View {
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                if let cards = store.stepCards?.cards, !cards.isEmpty {
+                    pipelineStepperBar(cards: cards, proxy: proxy)
+                    HairlineDivider()
+                }
+
+                if let overview = store.taskOverview,
+                   overview.taskId == row.id,
+                   let nowDoing = overview.nowDoing {
+                    livingNowDoingStrip(nowDoing)
+                    HairlineDivider()
+                }
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if let overview = store.taskOverview,
+                           overview.taskId == row.id,
+                           hasLivingOverviewBody(overview) {
+                            livingOverviewCard(row: row, overview: overview)
+                                .id("living-overview-card")
+                        }
+
+                        if let question = store.stepCards?.question ?? row.need?.question {
+                            questionCard(row: row, question: question)
+                                .id("question-card")
+                        }
+
+                        if let result = store.taskResult, let report = result.report {
+                            scoutReportSection(row: row, result: result, report: report)
+                                .id("review-card")
+                        } else if let result = store.taskResult,
+                                  result.handoff != nil || !result.screenshots.isEmpty {
+                            codeResultSection(row: row, result: result)
+                                .id("review-card")
+                        } else if let review = store.stepCards?.review {
+                            resultReviewCard(row: row, review: review)
+                                .id("review-card")
+                        }
+
+                        if let card = store.approvalCard {
+                            inAppApprovalCard(row: row, card: card)
+                                .id("approval-card")
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(
+                                            highlightedSection == "approval-card" ? ToolrollPalette.signal.opacity(0.55) : Color.clear,
+                                            lineWidth: 1.5
+                                        )
+                                        .animation(.easeInOut(duration: 0.25), value: highlightedSection)
+                                )
+                        } else if row.status == .needs,
+                                  (store.stepCards?.question ?? row.need?.question) == nil,
+                                  store.stepCards?.review == nil,
+                                  store.taskResult?.report == nil,
+                                  store.stepCards?.planStopped == nil {
+                            fallbackApprovalCard(taskId: row.id, summary: row.ask ?? row.need?.ask ?? "Approval waiting on this task.")
+                                .id("approval-card")
+                        }
+
+                        if let stopped = store.stepCards?.planStopped {
+                            planStoppedCard(stopped)
+                                .id("recovery-card")
+                        } else if let failure = store.stepCards?.failure {
+                            failureCard(failure)
+                                .id("recovery-card")
+                        }
+
+                        if let held = store.stepCards?.held {
+                            heldBanner(held)
+                        }
+
+                        multiAgentActivitySection(row: row)
+                            .id("agent-activity")
+
+                        if let cands = store.candidatesResponse?.candidates, !cands.isEmpty {
+                            candidatesSection(taskId: row.id, candidates: cands)
+                                .id("candidates-card")
+                        }
+                    }
+                    .padding(.horizontal, 22)
+                    .padding(.top, 18)
+                    .padding(.bottom, 22)
+                    .frame(maxWidth: 860, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    composerBar(taskId: row.id)
+                        .background(
+                            LinearGradient(
+                                colors: [ToolrollPalette.ground.opacity(0), ToolrollPalette.ground.opacity(0.92)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .allowsHitTesting(false)
+                        )
+                }
+            }
+        }
+    }
+
     private func performCockpitStepUp(_ kind: CockpitStepUpPrompt.Kind, password: String) async -> String? {
         switch kind {
         case .approvePlan:
@@ -359,7 +392,7 @@ public struct TaskCockpitView: View {
         .padding(2)
         .toolrollGlassCapsule(interactive: true)
         .fixedSize()
-        .help("Activity: multi-agent runs, plan & approvals · Shell: interactive worktree shell (⌘T)")
+        .help("Activity, Terminal (⌘T), or side-by-side Split (⌘⇧D)")
     }
 
     private func branchCopyPill(branch: String, maxWidth: CGFloat) -> some View {

@@ -278,20 +278,12 @@ public struct SetupWorkbenchView: View {
                                 }
                                 .buttonStyle(KitButtonStyle(.primary, compact: true))
                             }
-                            ScrollView {
-                                LazyVStack(alignment: .leading, spacing: 2) {
-                                    ForEach(store.terminalSession.renderLines) { line in
-                                        Text(line.plainText)
-                                            .font(.system(size: 11.5, design: .monospaced))
-                                            .foregroundStyle(ToolrollPalette.ink)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                    }
-                                }
-                                .padding(10)
+                            if let setupSession = store.activeAgentSetupSession {
+                                TerminalSurfaceHostView(session: setupSession)
+                                    .frame(height: 200)
+                                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.line, lineWidth: 1))
                             }
-                            .frame(height: 150)
-                            .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 5))
-                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.line, lineWidth: 1))
                         }
                         .padding(14)
                         .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 8))
