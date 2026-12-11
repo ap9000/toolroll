@@ -3246,19 +3246,27 @@ await journey("onboarding", SCRIPTED, "The first task's timeline fills in as it 
   await capture("approve");
   // You approve: the saved password, from the file `up` printed the place of.
   const password = secret;
+  await watchHydration(on);
   await on.goto(`${install.base}/t/${encodeURIComponent(install.task.id)}`);
-  // The plan's own approval box (task-view.tsx ApprovalBox): its button asks for the password in a popover when the
-  // rules say so, and posts the form as a page navigation.
+  await untilHydrated(on);
+  // The plan's own approval box / decision card: its button asks for the password in a popover when the
+  // rules say so (and posts the form as a page navigation), or approves in place on one click.
   const approve = on.locator("form[data-task-approval]").first();
   await waitFor(approve, "the approval box");
-  const navigated = on.waitForNavigation({ timeout: 30_000 });
-  await approve.locator(":scope > :not(.k-dock) .k-btn-primary").first().click();
-  const pop = on.locator('.k-pop[role="dialog"]:has(input[name="token"])');
-  if (await pop.waitFor({ state: "visible", timeout: 3_000 }).then(() => true, () => false)) {
+  const approveBtn = approve.locator(".k-slots button.k-btn-primary:visible, button.k-btn-primary:visible").first();
+  await waitFor(approveBtn, "the Approve button");
+  const approvalMode = await approveBtn.getAttribute("data-approval-mode");
+  const navigated = on.waitForNavigation({ timeout: 30_000 }).then(() => true, () => false);
+  await approveBtn.click();
+  if (approvalMode === "password") {
+    const pop = on.getByRole("dialog", { name: "Confirm with your password" });
+    await waitFor(pop, "the password popover");
     await pop.locator('input[name="token"]').fill(password);
     await pop.locator('button[type="submit"]').click();
+    await navigated;
+  } else {
+    await until("the in-place approval to record", async () => freshRows(install.db, `SELECT approved_by FROM task_scope WHERE task_id = '${install.task.id.replace(/'/g, "''")}'`)[0]?.approved_by != null, { timeoutMs: 30_000, everyMs: 300 }).catch(() => undefined);
   }
-  await navigated.catch(() => undefined);
   const said = (await on.locator(".problem, [role=alert]").allInnerTexts().catch(() => [])).join(" | ");
   await on.goto(`${install.base}/chat?task=${encodeURIComponent(install.task.id)}`);
   await until("the approval to take", async () => (await stepNow()) !== "approve", { timeoutMs: 30_000, seen: async () => `step ${await stepNow()}; the approval page said: ${said.slice(0, 300)}` });
@@ -3270,7 +3278,11 @@ await journey("onboarding", SCRIPTED, "The first task's timeline fills in as it 
   // The build's result: Ready, or held with its reason. Either way the timeline says where, never further than it is.
   await until("the first build's result", async () => freshRows(install.db, "SELECT 1 FROM task WHERE state = 'done'").length > 0, { timeoutMs: 6 * 60_000, everyMs: 2000, seen: stepNow });
   await on.reload();
-  await until("the timeline to show the result", async () => ["ready", "checks"].includes(await stepNow()), { timeoutMs: 30_000, seen: stepNow });
+  await until("the timeline to show the result", async () => {
+    const now = await stepNow();
+    if (now === "ready") return true;
+    return now === "checks" && await on.locator('[data-first-task-journey] [data-step="checks"][data-state="stuck"]').count() > 0;
+  }, { timeoutMs: 30_000, seen: stepNow });
   const ended = await stepNow();
   if (ended === "checks" && await on.locator('[data-first-task-journey] [data-step="checks"][data-state="stuck"]').count() === 0) throw new Error("a held result isn't marked at Checks");
   await bothSizes(on, `3-task-result-${ended}`);
