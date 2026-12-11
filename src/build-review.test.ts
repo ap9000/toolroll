@@ -25,7 +25,7 @@ import { readVerifiedArtifact, storeEvidence } from "./evidence.js";
 import { attachFindings, candidateReviewStanding, closeFinding, findingsOfTask, saveFindingAnswer, settleFindingAnswers } from "./findings.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { maybeRequestAutoReview } from "./dispose.js";
-import { adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, prepareReviewDiff, revisionNoteOf, splitReviewDiff, startReviewSlots, type BuildReviewReport } from "./build-review.js";
+import { adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, revisionNoteOf, splitReviewDiff, startReviewSlots, type BuildReviewReport } from "./build-review.js";
 import { createRunHostDir, runHostExitPath, writeRunHostRecord, writeRunHostSpec, type RunHostExitRecord, type RunHostRecord } from "./run-host.js";
 import { parseBuildFindings, type BuildFinding } from "./reviewer.js";
 import { assignmentOf } from "./assignment.js";
@@ -887,7 +887,7 @@ describe("reviewer diff hygiene (#9)", () => {
   const fileDiff = (path: string, body: string) =>
     [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, "@@ -1,1 +1,2 @@", body, ""].join("\n");
 
-  test("skips lockfiles, minified assets, and snapshots before applying the 256 KB cap and lists them by filename", () => {
+  test("skips lockfiles, minified assets, and snapshots before splitting by the 256 KB budget and lists them by filename", () => {
     const hugeLock = `+${"lock-entry ".repeat(30_000)}`;
     const raw = [
       fileDiff("package-lock.json", hugeLock),
@@ -901,9 +901,9 @@ describe("reviewer diff hygiene (#9)", () => {
       fileDiff("src/payouts.ts", "+export const limit = 100;"),
     ].join("");
 
-    const prepared = prepareReviewDiff(raw);
-    expect(prepared.cut).toBe(false);
-    expect(prepared.skipped).toEqual([
+    const split = splitReviewDiff(raw);
+    expect(split.parts).toHaveLength(1);
+    expect(split.skipped).toEqual([
       "package-lock.json",
       "pnpm-lock.yaml",
       "yarn.lock",
@@ -913,10 +913,11 @@ describe("reviewer diff hygiene (#9)", () => {
       "public/site.min.css",
       "src/__snapshots__/card.test.ts.snap",
     ]);
-    expect(prepared.diff).toContain("+export const limit = 100;");
-    expect(prepared.diff).not.toContain("lock-entry");
-    expect(prepared.diff).not.toContain("!function()");
-    expect(prepared.diff).not.toContain("exports[`card`]");
+    const kept = split.parts.join("");
+    expect(kept).toContain("+export const limit = 100;");
+    expect(kept).not.toContain("lock-entry");
+    expect(kept).not.toContain("!function()");
+    expect(kept).not.toContain("exports[`card`]");
   });
 
   test("buildReviewPass omits lockfiles from the inlined diff, names them in the brief, and sets 5m cache TTL for Claude", async () => {
