@@ -258,14 +258,11 @@ describe("companion decide.deck and roadmap triage RPCs", () => {
     const reads = createCompanionReads({
       runtime: scopedRuntime,
       readWorkRows: async () => null,
-      liveWindows: { read: () => null },
-      leadChat: null,
+      workspaceLabel: () => "MacBook",
+      toolrollVersion: "0.9.166",
     });
     const work = createCompanionWork({
       runtime: scopedRuntime,
-      readWorkRows: async () => null,
-      liveWindows: { read: () => null },
-      leadChat: null,
     });
 
     recordHarnessProblems(store, {
