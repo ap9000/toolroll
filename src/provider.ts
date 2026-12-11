@@ -26,7 +26,7 @@ import { claudeSteerHooks } from "./steer-mailbox.js";
 import { type ExecResult, type RunOptions } from "./exec.js";
 import { runStreamJsonl, runClaudeStreamJsonl, runGeminiStreamJsonl, runAcpSession, CLAUDE_COST_UNKNOWN } from "./exec.js";
 import { scanForSecrets } from "./evidence.js";
-import { FINDINGS_MODEL_SCHEMA } from "./contracts/review-findings.js";
+import { FINDINGS_MODEL_SCHEMA, INVARIANTS_MODEL_SCHEMA, RESOLUTIONS_MODEL_SCHEMA } from "./contracts/review-findings.js";
 import { REVIEW_OUTPUT_LIMITS } from "./structured-output.js";
 import { ACP_AGENTS, isAcpProvider, PI_AGENT, withAcp, type AcpProviderId, type NativeProviderId } from "./acp-agents.js";
 import { PI_BUILD_ENV, PI_BUILD_ISOLATION_ARGV, PI_INHERITED_ENV, piBuildArgv, piFinishedCleanly, piModelProblem, piTerminal, readPiOutcome, runPiStreamJsonl } from "./pi-build.js";
@@ -310,13 +310,13 @@ export function openRouterCodexArgs(): string[] {
 const CLAUDE_REVIEW_ISOLATION_ARGV: readonly string[] = [
   "--restricted",
   "--safe-mode",
+  "--setting-sources",
+  "",
   "--tools",
-  "Read",
+  "Read,Glob,Grep",
   "--permission-prompts",
   "none",
   "--strict-mcp-config",
-  "--mcp-config",
-  '{"mcpServers":{}}',
 ];
 
 /**
@@ -391,6 +391,8 @@ const CLAUDE_REVIEW_JSON_SCHEMA = {
     // The automatic build review's reply (build-review.ts), from its one
     // schema (src/contracts/review-findings.ts); parseBuildFindings reads it.
     findings: FINDINGS_MODEL_SCHEMA,
+    invariants: INVARIANTS_MODEL_SCHEMA,
+    resolutions: RESOLUTIONS_MODEL_SCHEMA,
     // The read request rides the same structured reply channel and
     // session. The machine validates the exact allowlist/hash/range
     // before supplying bytes; this only shapes the request.
@@ -461,7 +463,15 @@ const claudeArgv = (invocation: Invocation): string[] => [
   ...(() => { const effort = resolvedEffort(invocation, "claude"); return effort === null ? [] : ["--effort", effort]; })(),
   ...(invocation.maxBudgetUsd === undefined ? [] : ["--max-budget-usd", String(invocation.maxBudgetUsd)]),
   ...(invocation.phase === "review"
-    ? [...CLAUDE_REVIEW_ISOLATION_ARGV, "--json-schema", JSON.stringify(CLAUDE_REVIEW_JSON_SCHEMA)]
+    ? [
+        ...CLAUDE_REVIEW_ISOLATION_ARGV,
+        ...(invocation.toolArgv !== undefined && invocation.toolArgv.includes("--mcp-config")
+          ? invocation.toolArgv
+          : ["--mcp-config", EMPTY_MCP_CONFIG]),
+        ...(claudeSettingsCarryFence(invocation) ? claudeSettingsArgv(invocation) : []),
+        "--json-schema",
+        JSON.stringify(CLAUDE_REVIEW_JSON_SCHEMA),
+      ]
     : [
         // Headless (run 2085): a wakeup, cron job or monitor needs a later
         // turn that a -p process never gets. Denied at the harness too.
@@ -804,7 +814,8 @@ const codexArgv = (extra: readonly string[], provider: "codex" | "openrouter" = 
     ...(effort === null ? [] : ["-c", `model_reasoning_effort=${toml(effort)}`]),
     ...extra,
     // After `extra`: the tools' shell_environment_policy must be the last word (it keeps OpenRouter's key out too).
-    ...(invocation.phase === "review" ? [] : invocation.toolArgv ?? []),
+    // Review passes carry only the dedicated read-only review broker's toolArgv (never project tools).
+    ...(invocation.toolArgv ?? []),
     ...(invocation.phase === "review" ? (invocation.reviewImages ?? []).flatMap(path => ["--image", path]) : []),
     // Review includes the sealed text itself: no shell/read tool exists in
     // this posture. stdin avoids both per-argument and Windows argv limits.

@@ -21,6 +21,7 @@ import { skillTestResult } from "../project-skills.js";
 import { discoverTools,projectToolsOf } from "../project-tools.js";
 import { lookProjectMcp } from "../folder-look.js";
 import { publishingOf } from '../pull-request-flow.js';
+import { approveReviewCheck, listReviewChecks, revokeReviewCheck, type ProjectReviewCheck } from "../review-checks.js";
 import { labelOf, nameOf } from "../subagent-admin.js";
 import { grantTool } from "../subagent-tools.js";
 import { adapterPolicy } from "./route-policy.js";
@@ -753,7 +754,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const batch = projectBatchChecks(store, repo).on;
     const fast = fastStartOn(store, repo);
     const needsPassword = who.authority === "local-owner" && store.accountOf(who.name)?.passwordSet !== true;
-    return areaScreen(ctx, "Checks", { group: "projects", lead: `What runs after each build in ${projectName(repo)}.`, sections: buildChecksSections(repo, canChange, level, full, quick, suggestion, review.on, batch, fast, needsPassword) }, "projects");
+    const reviewChecks = listReviewChecks(store, repo);
+    return areaScreen(ctx, "Checks", { group: "projects", lead: `What runs after each build in ${projectName(repo)}.`, sections: buildChecksSections(repo, canChange, level, full, quick, suggestion, review.on, batch, fast, needsPassword, reviewChecks) }, "projects");
   }
   // Sprint 8: Settings → Backups, how the last backup went and the schedule. An instance operator's page.
   async function backupsPage(ctx: HandlerContext): Promise<void> {
@@ -1594,6 +1596,30 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       const cleared = store.clearVerifyCommand(quickVerifyKey(repo), who.name, now);
       if (cleared) store.recordAction({ at: now.toISOString(), actor: who.name, repo, taskId: null, runId: null, action: "quick check removed", outcome: "removed", source: "policy" });
       return back("said", cleared ? "Quick check removed. Quick builds run the full check." : "There was no quick check.");
+    }
+    if (act === "review-check-approve") {
+      const commandId = (body.get("command_id") ?? "").trim();
+      const kind = body.get("kind") === "files" ? "files" : "shell";
+      const seconds = Number(body.get("timeout") ?? "90");
+      const setupPolicy = body.get("setup_policy") === "readonly-deps" ? "readonly-deps" : "none";
+      const baseArgs = (body.get("base_args") ?? "").split(/\s+/).map(s => s.trim()).filter(Boolean);
+      const targetGlobs = (body.get("target_globs") ?? "").split(/[,\n]/).map(s => s.trim()).filter(Boolean);
+      const maxFiles = Number(body.get("max_files") ?? "10");
+      const saved = approveReviewCheck(store, {
+        repo,
+        commandId,
+        kind,
+        ...(kind === "shell" ? { command: body.get("command") ?? "" } : { binary: body.get("binary") ?? "", baseArgs, targetGlobs, maxFiles }),
+        setupPolicy,
+        timeoutMs: Math.round(seconds) * 1000,
+        approvedBy: who.name,
+      }, now);
+      return saved.ok ? back("said", `Review check "${saved.check.commandId}" approved.`) : back("problem", saved.problem);
+    }
+    if (act === "review-check-revoke") {
+      const commandId = (body.get("command_id") ?? "").trim();
+      const revoked = revokeReviewCheck(store, repo, commandId, who.name, now);
+      return back("said", revoked ? `Review check "${commandId}" revoked.` : "That review check was already revoked.");
     }
     return back("problem", "That change isn't available.");
   }
@@ -4804,6 +4830,7 @@ export function buildChecksSections(
   batch: boolean,
   fast: boolean,
   needsPassword: boolean,
+  reviewChecks: readonly ProjectReviewCheck[] = [],
 ): SettingsSectionBlock[] {
   const shellWord = (value: string) => /^[A-Za-z0-9_./~@%+=:,-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
   const cmdItems = (one: VerifyCommand): SettingsBlockItem[] => [{ type: "code", code: one.command }, { type: "note", text: `Up to ${Math.round(one.timeoutMs / 1000)}s · approved by ${one.approvedBy}` }];
@@ -4906,6 +4933,58 @@ export function buildChecksSections(
             ...(needsPassword ? [{ type: "note", text: "Setting a check needs a password. Run toolroll password set first." } satisfies SettingsBlockItem] : []),
           ]
         : cmdItems(full),
+    },
+    {
+      id: "review-checks",
+      title: "Review checks",
+      state: reviewChecks.length === 0 ? " · None yet" : ` · ${reviewChecks.length} approved`,
+      lead: "Offline, read-only test suites the automatic reviewer may run through the broker (max 90s, zero credentials).",
+      items: [
+        ...reviewChecks.flatMap((one): SettingsBlockItem[] => [
+          {
+            type: "code",
+            code: one.kind === "shell"
+              ? `${one.commandId} (shell): ${one.command}`
+              : `${one.commandId} (files): ${[one.binary, ...one.baseArgs].join(" ")} [${one.targetGlobs.join(", ")}, max ${one.maxFiles}]`,
+          },
+          { type: "note", text: `Up to ${Math.round(one.timeoutMs / 1000)}s · ${one.setupPolicy} · approved by ${one.approvedBy}` },
+          ...(canChange ? [{
+            type: "disclose" as const,
+            label: `Revoke ${one.commandId}`,
+            items: [{
+              type: "form" as const,
+              form: {
+                id: `review-check-revoke-${one.commandId}`,
+                proof: "checks",
+                action: "/settings/checks",
+                hidden: { repo, act: "review-check-revoke", command_id: one.commandId },
+                save: { label: "Revoke", variant: "danger" as const },
+                fields: [],
+              },
+            }],
+          }] : []),
+        ]),
+        ...(canChange ? [{
+          type: "disclose" as const,
+          label: "Approve review check",
+          items: [{
+            type: "form" as const,
+            form: {
+              id: "review-check-approve-form",
+              proof: "checks",
+              action: "/settings/checks",
+              hidden: { repo, act: "review-check-approve", kind: "shell" },
+              save: { label: "Approve review check", variant: "outline" as const },
+              note: "Runs strictly offline on a read-only review checkout with zero credentials.",
+              fields: [
+                { kind: "input" as const, id: "rc-id", name: "command_id", label: "Suite ID", value: "quick", required: true, layout: "inline" as const },
+                { kind: "textarea" as const, id: "rc-cmd", name: "command", label: "Command", value: "", rows: 2, required: true, mono: true, layout: "wide" as const },
+                { kind: "input" as const, id: "rc-timeout", name: "timeout", type: "number" as const, label: "Time limit", hint: "Seconds, up to 90.", value: "90", min: 1, max: 90, required: true, layout: "inline" as const },
+              ],
+            },
+          }],
+        }] : []),
+      ],
     },
   ];
 }

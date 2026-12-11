@@ -7,7 +7,7 @@
  */
 
 import { isAcpProvider } from "./acp-agents.js";
-import { FINDINGS_MODEL_SCHEMA } from "./contracts/review-findings.js";
+import { FINDINGS_MODEL_SCHEMA, INVARIANTS_MODEL_SCHEMA, RESOLUTIONS_MODEL_SCHEMA } from "./contracts/review-findings.js";
 import { describe, test, expect } from "vitest";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -253,19 +253,21 @@ describe("argv dialects", () => {
     expect(build).not.toContain("--restricted");
 
     const argv = adapterFor("claude").argv({ ...ASK, phase: "review" });
-    // A review's argv is unchanged by the build setup: byte-for-byte.
+    // Slice 3: review uses --setting-sources "", --tools Read,Glob,Grep, --strict-mcp-config, and review broker MCP config (or empty when none given).
     expect(argv.slice(0, argv.indexOf("--json-schema"))).toEqual([
       "-p", "do the thing", "--output-format", "stream-json", "--verbose", "--max-turns", "40", "--permission-mode", "auto",
-      "--restricted", "--safe-mode", "--tools", "Read", "--permission-prompts", "none", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+      "--restricted", "--safe-mode", "--setting-sources", "", "--tools", "Read,Glob,Grep", "--permission-prompts", "none", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
     ]);
-    const handed = adapterFor("claude").argv({ ...ASK, phase: "review", workspace: "/work/tree", fileToolFence: ["/h/.claude.json"], toolArgv: ["--mcp-config", "x"] });
-    expect(handed).toEqual(argv);
+    const handed = adapterFor("claude").argv({ ...ASK, phase: "review", workspace: "/work/tree", fileToolFence: ["/h/.claude.json"], toolArgv: ["--mcp-config", "/tmp/so-tools-rev/mcp.json"] });
+    expect(handed[handed.indexOf("--mcp-config") + 1]).toBe("/tmp/so-tools-rev/mcp.json");
+    expect(handed).toContain("--settings");
     expect(adapterFor("claude").env?.({ ...ASK, phase: "review", workspace: "/work/tree" })).toEqual({});
     expect(argv).toEqual(
       expect.arrayContaining([
         "--restricted",
         "--safe-mode",
-        "--tools", "Read",
+        "--setting-sources", "",
+        "--tools", "Read,Glob,Grep",
         "--permission-prompts", "none",
         "--strict-mcp-config",
         "--mcp-config", '{"mcpServers":{}}',
@@ -277,7 +279,7 @@ describe("argv dialects", () => {
     // Persistence must remain on for that resume to be real.
     expect(argv).not.toContain("--no-session-persistence");
     const resumed = adapterFor("claude").argv({ ...ASK, phase: "review", resumeSession: "review-session-1" });
-    expect(resumed).toEqual(expect.arrayContaining(["--resume", "review-session-1", "--restricted", "--safe-mode", "--tools", "Read"]));
+    expect(resumed).toEqual(expect.arrayContaining(["--resume", "review-session-1", "--restricted", "--safe-mode", "--setting-sources", "", "--tools", "Read,Glob,Grep"]));
     expect(resumed).toEqual(expect.arrayContaining(["--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--json-schema"]));
     expect(resumed).not.toContain("--no-session-persistence");
 
@@ -307,9 +309,11 @@ describe("argv dialects", () => {
     expect(schema["required"]).toEqual(["version"]);
     for (const combinator of ["anyOf", "oneOf", "allOf", "if", "not", "$ref", "$defs"]) expect(schema).not.toHaveProperty(combinator);
     const properties = schema["properties"] as Record<string, unknown>;
-    expect(Object.keys(properties).sort()).toEqual(["comments", "criteria", "findings", "learning", "learningAssessment", "readEvidence", "version"]);
-    // The build review's findings are their one schema (src/contracts/review-findings.ts), exactly.
+    expect(Object.keys(properties).sort()).toEqual(["comments", "criteria", "findings", "invariants", "learning", "learningAssessment", "readEvidence", "resolutions", "version"]);
+    // The build review's findings, invariants, and resolutions come from src/contracts/review-findings.ts.
     expect(properties["findings"]).toEqual(FINDINGS_MODEL_SCHEMA);
+    expect(properties["invariants"]).toEqual(INVARIANTS_MODEL_SCHEMA);
+    expect(properties["resolutions"]).toEqual(RESOLUTIONS_MODEL_SCHEMA);
     expect(properties["readEvidence"]).toMatchObject({ type: "object", required: ["file", "sha256", "offset", "length"], additionalProperties: false, properties: { file: { maxLength: 100 }, sha256: { pattern: "^[0-9a-f]{64}$" }, offset: { minimum: 0 }, length: { minimum: 1, maximum: 65536 } } });
     // The exact evidence-only reply the read brief dictates is admitted by the
     // machine parser; a reply carrying readEvidence beside review fields is

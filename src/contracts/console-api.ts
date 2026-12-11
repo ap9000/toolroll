@@ -187,7 +187,7 @@ export const CONSOLE_FORMS = {
   retention: formContract("POST /settings/retention", ["password", "evidence", "checkouts", "chat", "notifications"]),
   storage: formContract("POST /settings/storage, /settings/storage/clean, /settings/storage/discard", ["password", "cleanup", "idle", "low_disk_gb", "preview", "path"]),
   pullRequests: formContract("POST /settings/pull-requests", ["repo", "act", "password", "github", "base", "method", "when-green"]),
-  checks: formContract("POST /settings/checks", ["repo", "password", "act", "on", "level", "command", "timeout"]),
+  checks: formContract("POST /settings/checks", ["repo", "password", "act", "on", "level", "command", "timeout", "command_id", "kind", "binary", "base_args", "target_globs", "max_files", "setup_policy"]),
   backups: formContract("POST /settings/backups", ["password", "every", "keep", "folder", "live_every", "live_folder"]),
   data: formContract("POST /settings/data", ["password"]),
   flowsOn: formContract("POST /settings/flows/on", ["repo", "starter"]),

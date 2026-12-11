@@ -12,6 +12,7 @@ import { V214_IDLE_CHECK, V214_LOW_DISK_COLUMN } from "./storage-policy-schema.j
 import { V215_PASSKEY_CHALLENGES_KIND_CHECK } from "./update-passkey-schema.js";
 import { V216_LANDED_CLEANUP_DDL, V216_LANDED_CLEANUP_TASK_INDEX_DDL, V216_TASK_EDGE_DDL, V216_WAIT_UNTIL_LANDED_TRIGGERS } from "./wait-until-landed-schema.js";
 import { V217_ALL_ADDED_DDL } from "./dispatch-skip-schema.js";
+import { V218_ALL_ADDED_DDL } from "./review-check-schema.js";
 import { createHash } from "node:crypto";
 import { V195_ACP_PROVIDER_CHECK } from "./acp-providers-schema.js";
 import { V196_CHAT_CHECK, V196_CHAT_CONFIG_DDL, V196_DIRECT_CHAT_CHECK, V196_DIRECT_CHAT_CUSTODY_DDL, V196_DIRECT_CHAT_SPEND_DDL, V196_DIRECT_CHAT_TOOLS_DDL, V196_PI_IMPORT_DDL, V196_PROVIDER_CHECK } from "./every-agent-schema.js";
@@ -25,10 +26,10 @@ import type { Database } from "./store.js";
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 217;
+export const BASELINE_SCHEMA_VERSION = 218;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "84f807742ec45fc91e1592d832c99cc0904e84baccee3b71592b3b731b8a355c";
+export const BASELINE_SHAPE_SHA256 = "c6b9e2e1fbf6da97fe9986061e34da5a9eea07a4de42fb5e7caa5124b9399c5c";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -4905,6 +4906,7 @@ ${V212_ALL_ADDED_DDL.join(";\n")};
 ${V213_ALL_ADDED_DDL.join(";\n")};
 ${V216_WAIT_UNTIL_LANDED_TRIGGERS.join(";\n")};
 ${V217_ALL_ADDED_DDL.join(";\n")};
+${V218_ALL_ADDED_DDL.join(";\n")};
 INSERT INTO queue_state (id, revision) VALUES (1, 0);
 INSERT INTO permission_default (id, mode, updated_at, updated_by) VALUES (1, 'auto', NULL, NULL);
 INSERT INTO quality_default (id, mode, updated_at, updated_by) VALUES (1, 'default', NULL, NULL);

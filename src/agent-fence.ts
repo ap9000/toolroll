@@ -591,6 +591,10 @@ export type FenceGrants = { readOnly: string[]; readable: string[]; lookup: stri
   /** A Flexible thread's launch (flexible-thread.ts): none of the sandbox runtime's shared write folders (/tmp/claude),
    * which every other launch on this computer may also write; its temp is its own. */
   noSharedTemp?: true;
+  /** Private-only write policy (reviews and review checks): allows ONLY explicit run-private paths and standard
+   * character devices, excluding shared temp (/tmp/claude, /private/tmp/claude) and all home convenience directories
+   * (~/.npm/_logs, ~/.claude/debug, etc.). */
+  privateWritesOnly?: true;
   /** Denied to read, never to write (a Flexible thread's state folder: its own folder inside it is read back, and
    * written only where its write allowlist says, which a write deny around it would take away). */
   readDenyOnly?: string[];
@@ -686,14 +690,17 @@ export function writeAllowlist(options: {
   binding: WorktreeBinding | null;
   launchFolder: string | null;
   cache: string | null;
-  /** Narrow workspace access to read-only (investigate mode): checkout and git data stay unreadable-for-write. */
+  /** Narrow workspace access to read-only (investigate mode): checkout and git data stay write-denied. */
   readOnlyWorkspace?: boolean;
+  /** Private-only write policy (reviews & review checks): excludes workspace, caches, and all provider home write dirs. */
+  privateOnly?: boolean;
   /** Run-private folders outside the checkout that remain writable in read-only mode (e.g. handoff output dir). */
   extraWritable?: readonly string[];
 }): { writes: WriteAllowlist; readOnly: string[]; deny: string[] } {
   const home = real(options.home);
   const worktree = real(options.worktree);
-  const readOnlyWorkspace = options.readOnlyWorkspace === true;
+  const privateOnly = options.privateOnly === true;
+  const readOnlyWorkspace = options.readOnlyWorkspace === true || privateOnly;
   const subpaths = new Set<string>(readOnlyWorkspace ? [] : [worktree]);
   const prefixes = new Map<string, WritePrefix>();
   const readOnly = new Set<string>(readOnlyWorkspace ? [worktree] : []);
@@ -724,13 +731,17 @@ export function writeAllowlist(options: {
   if (options.launchFolder !== null) grant(options.launchFolder, false);
   if (!readOnlyWorkspace && options.cache !== null) grant(options.cache);
   if (options.provider === "claude") {
-    const folder = claudeProjectFolder(home, worktree);
-    if (folder.byPrefix) { made(dirname(folder.path)); prefixes.set(folder.path, { path: folder.path, suffix: CLAUDE_SHORTENED }); }
-    else grant(folder.path);
+    if (!privateOnly) {
+      const folder = claudeProjectFolder(home, worktree);
+      if (folder.byPrefix) { made(dirname(folder.path)); prefixes.set(folder.path, { path: folder.path, suffix: CLAUDE_SHORTENED }); }
+      else grant(folder.path);
+    }
     deny.add(join(home, ".claude", "sessions"));
   } else if (options.provider === "gemini") {
-    for (const name of ["history", "tmp"]) grant(join(home, ".gemini", name));
-    prefixes.set("gemini", { path: join(home, ".gemini", "projects.json"), suffix: ATOMIC_NAMES });
+    if (!privateOnly) {
+      for (const name of ["history", "tmp"]) grant(join(home, ".gemini", name));
+      prefixes.set("gemini", { path: join(home, ".gemini", "projects.json"), suffix: ATOMIC_NAMES });
+    }
   } else if (options.provider === "pi") {
     // A Pi build signs in and works in a folder of its launch's own (pi-build.ts isolatedPiHome, a run folder): nothing
     // of the operator's Pi folder is written (its sign-ins file resolves `!command` keys, its settings, extensions,
@@ -740,8 +751,10 @@ export function writeAllowlist(options: {
   } else if (Object.hasOwn(ACP_AGENTS, options.provider)) {
     // An ACP agent's configuration stays read-only whole (its MCP servers, hooks, plugins, agents and commands could
     // otherwise be planted for the operator's next session of it); only its known data folders are written (ACP_DATA).
-    for (const name of ACP_AGENTS[options.provider as keyof typeof ACP_AGENTS].home) if (/^\.local\/(share|state)\//.test(name)) grant(join(home, name));
-    for (const name of ACP_DATA[options.provider] ?? []) grant(join(home, name));
+    if (!privateOnly) {
+      for (const name of ACP_AGENTS[options.provider as keyof typeof ACP_AGENTS].home) if (/^\.local\/(share|state)\//.test(name)) grant(join(home, name));
+      for (const name of ACP_DATA[options.provider] ?? []) grant(join(home, name));
+    }
   }
   return { writes: { subpaths: [...subpaths].sort(), prefixes: [...prefixes.values()].sort((a, b) => a.path.localeCompare(b.path)) }, readOnly: [...readOnly].sort(), deny: [...deny].sort() };
 }
@@ -1271,11 +1284,15 @@ export function srtTermsOf(fence: readonly string[], grants: FenceGrants = NO_GR
   // A sign-ins check also writes Codex's session and log folders and its own Claude transcripts (never inside a
   // write deny: under policy v1 the home configuration stays unwritten whole).
   const signInWrites = [...grants.signIns?.writes ?? [], ...(grants.signIns?.transcripts ?? []).map(folder => join(folder, "*.jsonl"))];
+  const defaultWrites = grants.privateWritesOnly === true
+    ? PRIVATE_WRITE_DEVICES
+    : getDefaultWritePaths({ denyRead: readConfig.denyOnly, allowRead: readConfig.allowWithinDeny })
+        .filter(path => grants.noSharedTemp !== true || !SHARED_TEMP.includes(path));
+  const effectiveSignInWrites = grants.privateWritesOnly === true ? [] : signInWrites;
   // Writing anywhere: everything but the denies. The launch's own checkout and folder are named too, so a backend that
   // binds a read deny's re-allowed paths back (bubblewrap) binds those back writable.
   const allowOnly = writes === undefined ? ["/", ...(pool?.own == null ? [] : [real(pool.own)]), ...(folders?.own == null ? [] : [folders.own]), ...(folders?.alsoOwn ?? [])]
-    : [...writes.subpaths, ...(folders?.alsoOwn ?? []), ...writes.prefixes.map(one => `${one.path}*`), ...signInWrites, ...getDefaultWritePaths({ denyRead: readConfig.denyOnly, allowRead: readConfig.allowWithinDeny })
-      .filter(path => grants.noSharedTemp !== true || !SHARED_TEMP.includes(path))];
+    : [...writes.subpaths, ...(folders?.alsoOwn ?? []), ...writes.prefixes.map(one => `${one.path}*`), ...effectiveSignInWrites, ...defaultWrites];
   const network = grants.network;
   return {
     readConfig,
@@ -1311,6 +1328,16 @@ function containerReadBack(container: string, denyRead: ReadonlySet<string>): st
 /** The sandbox runtime's default write folders that every launch on this computer shares (sandbox-utils
  * SANDBOX_OWN_WRITE_PATHS): left out of a Flexible thread's writes (FenceGrants.noSharedTemp). */
 const SHARED_TEMP: readonly string[] = ["/tmp/claude", "/private/tmp/claude"];
+/** Character devices kept writable under `FenceGrants.privateWritesOnly` (reviews & review checks): excludes all shared
+ * temp folders and all home convenience write directories (~/.npm/_logs, ~/.claude/debug, etc.). */
+const PRIVATE_WRITE_DEVICES: readonly string[] = [
+  "/dev/stdout",
+  "/dev/stderr",
+  "/dev/null",
+  "/dev/tty",
+  "/dev/dtracehelper",
+  "/dev/autofs_nowait",
+];
 
 /** The spawn that runs `file args` from `cwd` inside the sandbox runtime's sandbox (sandbox-runtime.ts srtSpawn), and the
  * environment it needs beside the caller's. */
@@ -1422,8 +1449,9 @@ export type FencePolicy = 1 | 2;
 export const FENCE_POLICY_CURRENT: FencePolicy = 2;
 
 /** Who a launch is (docs/plans/sandbox-parity.md §3): a build's agent, its setup and check commands, a saved result's
- * checks, a flow's setup, script or trigger, or a tool server. Each gets its fence from `fenceFor`, and only from it. */
-export type FenceKind = "build" | "command" | "check" | "flow" | "tool-server";
+ * checks, a flow's setup, script or trigger, a tool server, or a dedicated read-only reviewer. Each gets its fence from
+ * `fenceFor`, and only from it. */
+export type FenceKind = "build" | "command" | "check" | "flow" | "tool-server" | "review";
 
 /**
  * What `fenceFor` needs. The boundary and the trusted binding are required, as values or an explicit null (a launch
@@ -1526,22 +1554,57 @@ export function fenceFor(kind: FenceKind, ctx: FenceContext): LaunchFence {
     try { lstatSync(path); } catch { return false; }
     throw new ExactFileChanged("A file this launch was to read changed before it started, so nothing was started.");
   });
+  const isReview = kind === "review";
+  const reviewReadOnly = isReview
+    ? new Set<string>([
+        ...made.readOnly,
+        ...(written?.readOnly ?? []),
+        ...made.readable,
+        ...(ctx.worktree === null ? [] : [real(ctx.worktree)]),
+        ...(ctx.binding === null ? [] : [real(ctx.binding.gitdir), real(join(ctx.binding.main, ".git")), real(ctx.binding.main)]),
+      ].map(real))
+    : null;
+  const reviewForbiddenWrite = (path: string): boolean => {
+    if (reviewReadOnly === null) return false;
+    const canon = real(path);
+    for (const ro of reviewReadOnly) if (canon === ro || inside(canon, ro)) return true;
+    return false;
+  };
+  const reviewWrites: WriteAllowlist | null = isReview
+    ? {
+        subpaths: [...new Set([
+          ...(ctx.runFolders.own === null ? [] : [ctx.runFolders.own]),
+          ...(ctx.runFolders.alsoOwn ?? []),
+        ].filter(path => !reviewForbiddenWrite(path)))].sort(),
+        prefixes: [],
+      }
+    : null;
+  const baseReadOnly = isReview
+    ? [...reviewReadOnly!].sort()
+    : written === null
+      ? made.readOnly
+      : [...new Set([...made.readOnly, ...written.readOnly])].sort();
   const grants: FenceGrants = {
     ...made,
-    ...(written === null ? {} : { writes: written.writes, readOnly: [...new Set([...made.readOnly, ...written.readOnly])].sort() }),
+    ...(isReview
+      ? { writes: reviewWrites!, readOnly: baseReadOnly, noSharedTemp: true as const, privateWritesOnly: true as const }
+      : written === null
+        ? {}
+        : { writes: written.writes, readOnly: baseReadOnly }),
     // Exact files, granted as the shared dependencies are, and never written (Claude's Edit rules read `readOnly`).
-    ...(exact.length === 0 ? {} : { readable: [...made.readable, ...exact], exactFiles: exact, exactRegular: exact, exactDigests, ...(exactFolders.length === 0 ? {} : { exactFolders }), readOnly: [...new Set([...made.readOnly, ...(written?.readOnly ?? []), ...exact])].sort() }),
+    ...(exact.length === 0 ? {} : { readable: [...made.readable, ...exact], exactFiles: exact, exactRegular: exact, exactDigests, ...(exactFolders.length === 0 ? {} : { exactFolders }), readOnly: [...new Set([...baseReadOnly, ...exact])].sort() }),
     ...(ctx.network === undefined ? {} : { network: ctx.network }),
     ...(ctx.machLookup === undefined || ctx.machLookup.length === 0 ? {} : { machLookup: [...ctx.machLookup] }),
     // A project's checks may drive a browser (Playwright's Chromium), and so may a flow's script zone whose browser use
-    // a person approved (the caller proves it at launch); builds, tool servers and every other flow launch don't get it.
+    // a person approved (the caller proves it at launch); builds, reviews, tool servers and every other flow launch don't get it.
     ...(kind === "check" || (kind === "flow" && ctx.browser === true) ? { browser: true as const } : {}),
-    // A build's agent signs in from the keychain (Claude Code does); nothing else it launches reaches it.
-    ...(kind === "build" ? { keychain: true as const } : {}),
+    // A build's agent signs in from the keychain (Claude Code does), and a Claude reviewer uses the same login;
+    // Codex/OpenRouter reviewers, review checks (`provider: "command"`), and every other launch never reach it.
+    ...(kind === "build" || (kind === "review" && ctx.provider === "claude") ? { keychain: true as const } : {}),
     // Under a write allowlist these are out of reach already; where the launch writes anywhere, they are denied by name.
     writeDenies: homeWriteDenies(ctx.home ?? homedir(), ctx.binding, ctx.provider ?? null),
     protectedStorage: storage,
-    ...(made.pool === undefined ? {} : { pool: { ...made.pool, ...(ctx.policy === 2 ? { readable: true as const } : {}),
+    ...(made.pool === undefined ? {} : { pool: { ...made.pool, ...(!isReview && ctx.policy === 2 ? { readable: true as const } : {}),
       // Flows' scratch folders in the pool (and any the caller names) stay denied whole, at every policy version.
       sealed: sealedScratch(ctx.poolRoots, ctx.scratchRoots ?? []) } }),
   };
