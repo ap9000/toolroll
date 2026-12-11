@@ -270,6 +270,13 @@ export function parseBuildFindings(
     }
     seenInv.add(inv.id);
   }
+  const seenRes = new Set<number>();
+  for (const res of resolutions ?? []) {
+    if (seenRes.has(res.findingId)) {
+      return { ok: false, problem: `duplicate resolution for finding #${res.findingId}` };
+    }
+    seenRes.add(res.findingId);
+  }
   const required = options.requiredInvariantIds;
   if (required !== undefined && required.size > 0) {
     const missing = [...required].filter(id => !seenInv.has(id));

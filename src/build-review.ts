@@ -896,6 +896,129 @@ export function deriveReviewInvariants(input: {
   return out;
 }
 
+export type EvaluatedReviewInvariants = {
+  /** Final settled per-ID invariant judgments (with multipart conflict notes when applicable). */
+  settled: ReviewInvariantJudgement[];
+  /** Missing required invariant IDs (never answered in any part). */
+  missing: string[];
+  /** Violated required (or volunteered) invariants that block clean standing. */
+  violated: { id: string; invariantClass: InvariantClass; note: string; disagreed: boolean }[];
+  /** Unresolved required invariants (`cannot-tell`, or multipart disagreement between `satisfied` and `cannot-tell`). */
+  unresolved: { id: string; reason: string; disagreed: boolean }[];
+  /** Synthesized HIGH blocker findings for violated invariants that lacked a matching HIGH finding in `findings`. */
+  synthesizedFindings: BuildFinding[];
+  /** Inconsistent payload diagnostics (e.g., `violated` with no HIGH finding, or HIGH finding contradicting `satisfied`). */
+  inconsistencies: string[];
+};
+
+/**
+ * Consume invariant judgments across single-part or multipart reviews before settlement (B3):
+ * - Missing required invariant IDs -> `missing` (incomplete outcome).
+ * - Any `violated` judgment across parts wins over `satisfied`/`cannot-tell` (multipart disagreement)
+ *   and synthesizes a blocking HIGH finding if no matching HIGH finding already names that invariantId.
+ * - Any HIGH finding citing `invariantId` while the judgment says `satisfied` or `cannot-tell` is treated
+ *   as an inconsistent payload and promoted to `violated` (never settled as `satisfied`).
+ * - Any required invariant without a violation that has `cannot-tell` (all parts or mixed `satisfied` vs
+ *   `cannot-tell` multipart disagreement) -> `unresolved` (explicit incomplete outcome, never clean).
+ */
+export function evaluateReviewInvariants(
+  required: readonly DerivedReviewInvariant[],
+  judgements: readonly ReviewInvariantJudgement[],
+  findings: readonly BuildFinding[],
+): EvaluatedReviewInvariants {
+  const requiredById = new Map(required.map(one => [one.id, one]));
+  const byId = new Map<string, ReviewInvariantJudgement[]>();
+  for (const j of judgements) {
+    const list = byId.get(j.id);
+    if (list === undefined) byId.set(j.id, [j]);
+    else list.push(j);
+  }
+  const highByInvariant = new Set<string>();
+  for (const f of findings) {
+    if (f.severity === "HIGH" && f.invariantId) highByInvariant.add(f.invariantId);
+  }
+
+  const settled: ReviewInvariantJudgement[] = [];
+  const missing: string[] = [];
+  const violated: EvaluatedReviewInvariants["violated"] = [];
+  const unresolved: EvaluatedReviewInvariants["unresolved"] = [];
+  const synthesizedFindings: BuildFinding[] = [];
+  const inconsistencies: string[] = [];
+
+  for (const req of required) {
+    const entries = byId.get(req.id) ?? [];
+    if (entries.length === 0) {
+      missing.push(req.id);
+      continue;
+    }
+    const statuses = [...new Set(entries.map(e => e.status))];
+    const hasHigh = highByInvariant.has(req.id);
+    if (statuses.includes("violated")) {
+      const v = entries.find(e => e.status === "violated")!;
+      const disagreed = statuses.length > 1;
+      const note = disagreed ? `${v.note} (multipart disagreement: ${statuses.join(" vs ")})` : v.note;
+      violated.push({ id: req.id, invariantClass: req.invariantClass, note, disagreed });
+      settled.push({ id: req.id, status: "violated", note, ...(v.receiptId === undefined ? {} : { receiptId: v.receiptId }) });
+      if (!hasHigh) {
+        inconsistencies.push(`invariant ${req.id} marked violated with no matching HIGH finding`);
+        synthesizedFindings.push({
+          severity: "HIGH",
+          file: "(invariant)",
+          line: 1,
+          scenario: `Required invariant ${req.id} violated: ${note}`.slice(0, TEXT_LIMITS.reviewNote),
+          invariantClass: req.invariantClass,
+          invariantId: req.id,
+        });
+      }
+    } else if (hasHigh) {
+      const first = entries[0]!;
+      const detail = `Inconsistent payload: HIGH finding raised for ${req.id} while invariant judgment reported ${statuses.join("/")}.`;
+      inconsistencies.push(detail);
+      violated.push({ id: req.id, invariantClass: req.invariantClass, note: detail, disagreed: statuses.length > 1 });
+      settled.push({ id: req.id, status: "violated", note: detail, ...(first.receiptId === undefined ? {} : { receiptId: first.receiptId }) });
+    } else if (statuses.includes("cannot-tell")) {
+      const u = entries.find(e => e.status === "cannot-tell")!;
+      const disagreed = statuses.length > 1;
+      const note = disagreed ? `${u.note} (multipart disagreement: ${statuses.join(" vs ")})` : u.note;
+      const reason = disagreed
+        ? `${req.id} (multipart disagreement: ${statuses.join(" vs ")})`
+        : `${req.id} (cannot-tell: ${u.note})`;
+      unresolved.push({ id: req.id, reason, disagreed });
+      settled.push({ id: req.id, status: "cannot-tell", note, ...(u.receiptId === undefined ? {} : { receiptId: u.receiptId }) });
+    } else {
+      const s = entries[0]!;
+      settled.push({ id: req.id, status: "satisfied", note: s.note, ...(s.receiptId === undefined ? {} : { receiptId: s.receiptId }) });
+    }
+  }
+
+  // Non-required volunteered judgments: a volunteered `violated` judgment can never silently settle as clean either.
+  for (const [id, entries] of byId) {
+    if (requiredById.has(id)) continue;
+    const statuses = [...new Set(entries.map(e => e.status))];
+    if (statuses.includes("violated")) {
+      const v = entries.find(e => e.status === "violated")!;
+      const disagreed = statuses.length > 1;
+      const note = disagreed ? `${v.note} (multipart disagreement: ${statuses.join(" vs ")})` : v.note;
+      const invClass: InvariantClass = id.startsWith("trust-boundary") ? "trust-boundary" : "functional";
+      violated.push({ id, invariantClass: invClass, note, disagreed });
+      settled.push({ id, status: "violated", note, ...(v.receiptId === undefined ? {} : { receiptId: v.receiptId }) });
+      if (!highByInvariant.has(id)) {
+        inconsistencies.push(`invariant ${id} marked violated with no matching HIGH finding`);
+        synthesizedFindings.push({
+          severity: "HIGH",
+          file: "(invariant)",
+          line: 1,
+          scenario: `Invariant ${id} violated: ${note}`.slice(0, TEXT_LIMITS.reviewNote),
+          invariantClass: invClass,
+          invariantId: id,
+        });
+      }
+    }
+  }
+
+  return { settled, missing, violated, unresolved, synthesizedFindings, inconsistencies };
+}
+
 type ReviewBriefContext = {
   part?: { index: number; total: number };
   base?: string;
@@ -1041,7 +1164,7 @@ const partIdOf = (index: number): string => `review-part-${String(index + 1).pad
 const partResultNameOf = (index: number): string => `review-part-result-${String(index + 1).padStart(4, "0")}.json`;
 
 type ReviewOutcome =
-  | { ok: true; findings: BuildFinding[]; resolutions: ReviewFindingResolution[]; invariants: ReviewInvariantJudgement[] }
+  | { ok: true; findings: BuildFinding[]; resolutions: ReviewFindingResolution[]; invariants: ReviewInvariantJudgement[]; requiredInvariants: DerivedReviewInvariant[] }
   | { ok: false; outcome: "failed" | "refused"; reason: string; words: string };
 
 const REVIEW_WORKTREES_DIR = "review-worktrees";
@@ -1135,9 +1258,10 @@ function tryExactReviewReuse(
     currentScopeDigest: string | null;
     provider: string;
     model: string | null;
+    requiredInvariants: readonly DerivedReviewInvariant[];
     root: string;
   },
-): BuildFinding[] | null {
+): { findings: BuildFinding[]; invariants: ReviewInvariantJudgement[] } | null {
   const { prior } = args;
   if (prior === null || prior.reviewerRun === null) return null;
   if (prior.reviewedHead === null || prior.reviewedHead !== args.sourceHead) return null;
@@ -1153,9 +1277,14 @@ function tryExactReviewReuse(
   const saved = readVerifiedArtifact(args.root, artifact);
   if (!saved.ok) return null;
   try {
-    const parsed = JSON.parse(saved.content.toString("utf8")) as { version?: unknown; findings?: unknown };
+    const parsed = JSON.parse(saved.content.toString("utf8")) as { version?: unknown; findings?: unknown; invariants?: unknown };
     if (parsed.version !== FINDINGS_VERSION || !Array.isArray(parsed.findings)) return null;
-    return parsed.findings as BuildFinding[];
+    const savedInvariants = Array.isArray(parsed.invariants) ? (parsed.invariants as ReviewInvariantJudgement[]) : [];
+    if (args.requiredInvariants.length > 0) {
+      const evalReuse = evaluateReviewInvariants(args.requiredInvariants, savedInvariants, parsed.findings as BuildFinding[]);
+      if (evalReuse.missing.length > 0 || evalReuse.unresolved.length > 0) return null;
+    }
+    return { findings: parsed.findings as BuildFinding[], invariants: savedInvariants };
   } catch {
     return null;
   }
@@ -1294,7 +1423,19 @@ async function runReviewer(store: Store, options: {
     ? findPriorReviewedPass(store, options.taskId, options.sourceRunId, passKind)
     : null;
 
-  // Exact verbatim reuse (plan-v2 §2.4): ONLY when head, baseHead, scopeDigest, approvedCheckDigest, and route match verbatim.
+  // Derived invariants (plan-v2 §2.2) from approved terms, sealed check status, and trust-boundary/protected paths.
+  const changedPaths = [...diffPathsOf(own.patch)];
+  const approvalRules = repo === undefined ? null : store.approvalRules(repo);
+  const protectedPaths = approvalRules === null ? [] : policyProtectedChanges(approvalRules, changedPaths);
+  const checkConfigured = runCheckLevel(store, options.sourceRunId) !== "off";
+  const derivedInvariants = deriveReviewInvariants({
+    scope,
+    checkConfigured,
+    changedPaths,
+    protectedPaths,
+  });
+
+  // Exact verbatim reuse (plan-v2 §2.4): ONLY when head, baseHead, scopeDigest, approvedCheckDigest, invariants, and route match verbatim.
   if (options.adoptRunHost === undefined) {
     const reused = tryExactReviewReuse(store, {
       prior: priorPass,
@@ -1304,15 +1445,20 @@ async function runReviewer(store: Store, options: {
       currentScopeDigest: sourceScopeDigest,
       provider: options.provider,
       model: options.model,
+      requiredInvariants: derivedInvariants,
       root: options.root,
     });
     if (reused !== null) {
       try {
         storeEvidence(store, options.root, options.reviewerRunId, "structured-output", "review-findings.json",
-          Buffer.from(JSON.stringify({ version: FINDINGS_VERSION, findings: reused } satisfies BuildFindings), "utf8"),
+          Buffer.from(JSON.stringify({
+            version: FINDINGS_VERSION,
+            findings: reused.findings,
+            ...(reused.invariants.length === 0 ? {} : { invariants: reused.invariants }),
+          } satisfies BuildFindings), "utf8"),
           "review-findings.json", options.clock(), { captureStatus: "ok" });
       } catch { /* best effort */ }
-      return { ok: true, findings: reused, resolutions: [], invariants: [] };
+      return { ok: true, findings: reused.findings, resolutions: [], invariants: reused.invariants, requiredInvariants: derivedInvariants };
     }
   }
 
@@ -1329,7 +1475,6 @@ async function runReviewer(store: Store, options: {
   let dedicatedPoolRoot: string | null = null;
   let ignoredBefore: Set<string> | null = null;
   let broker: ReviewBroker | null = null;
-  let brokerTools: ReturnType<typeof prepareReviewBrokerArgs> | null = null;
   let scratch: string | null = null;
   let handedOff = false;
 
@@ -1425,21 +1570,7 @@ async function runReviewer(store: Store, options: {
         }) ?? []),
       ];
       broker = await startReviewBroker({ checkout: dedicatedCheckout, head: sourceHead, extraTools });
-      brokerTools = prepareReviewBrokerArgs(broker, options.provider as ProviderId);
     }
-
-    // Derived invariants (plan-v2 §2.2) from approved terms, sealed check status, and trust-boundary/protected paths.
-    const changedPaths = [...diffPathsOf(own.patch)];
-    const approvalRules = repo === undefined ? null : store.approvalRules(repo);
-    const protectedPaths = approvalRules === null ? [] : policyProtectedChanges(approvalRules, changedPaths);
-    const checkConfigured = runCheckLevel(store, options.sourceRunId) !== "off";
-    const derivedInvariants = deriveReviewInvariants({
-      scope,
-      checkConfigured,
-      changedPaths,
-      protectedPaths,
-    });
-    const requiredInvariantIds = new Set<string>(derivedInvariants.map(one => one.id));
 
     // Incremental vs full-pass continuity (plan-v2 §2.4): SQLite continuity only, never reviewer chat resume.
     let passMode: "full" | "incremental" = "full";
@@ -1483,18 +1614,32 @@ async function runReviewer(store: Store, options: {
     }
 
     // For adopted pre-Slice-3 hosts that launched before `invariants_json` existed, enforce only persisted invariants.
-    const effectiveRequiredInvariantIds: ReadonlySet<string> = options.adoptRunHost !== undefined
+    const effectiveRequiredInvariants: DerivedReviewInvariant[] = options.adoptRunHost !== undefined
       ? (() => {
           const row = store.handle.prepare("SELECT invariants_json FROM review_pass WHERE request_id = ? ORDER BY id DESC LIMIT 1").get(options.requestId);
-          if (typeof row?.["invariants_json"] !== "string" || row["invariants_json"] === "") return new Set<string>();
+          if (typeof row?.["invariants_json"] !== "string" || row["invariants_json"] === "") return [];
           try {
-            const parsed = JSON.parse(row["invariants_json"]) as { id?: unknown }[];
-            return new Set(parsed.map(one => String(one.id ?? "")).filter(Boolean));
+            const parsed = JSON.parse(row["invariants_json"]) as { id?: unknown; kind?: unknown; statement?: unknown; invariantClass?: unknown }[];
+            const byId = new Map(derivedInvariants.map(one => [one.id, one]));
+            return parsed
+              .map(one => {
+                const id = String(one.id ?? "");
+                if (!id) return null;
+                const existing = byId.get(id);
+                if (existing !== undefined) return existing;
+                const invClass: InvariantClass = one.invariantClass === "trust-boundary" ? "trust-boundary" : "functional";
+                const kind: DerivedReviewInvariant["kind"] = one.kind === "acceptance" || one.kind === "out-of-scope" || one.kind === "verification" || one.kind === "trust-boundary"
+                  ? one.kind
+                  : "acceptance";
+                return { id, kind, statement: String(one.statement ?? id), invariantClass: invClass };
+              })
+              .filter((one): one is DerivedReviewInvariant => one !== null);
           } catch {
-            return requiredInvariantIds;
+            return derivedInvariants;
           }
         })()
-      : requiredInvariantIds;
+      : derivedInvariants;
+    const effectiveRequiredInvariantIds: ReadonlySet<string> = new Set(effectiveRequiredInvariants.map(one => one.id));
 
     const sharedContext: ReviewBriefContext = {
       ...(own.base === undefined ? {} : { base: own.base }),
@@ -1678,55 +1823,66 @@ async function runReviewer(store: Store, options: {
       const brief = briefs[i]!;
       const adoptingThisPart = i === startPartIndex && options.adoptRunHost !== undefined;
       const partLabel = multipart ? `incomplete review: part ${i + 1} of ${partRecords.length}: ` : "";
-      const invoked = await invokeAgent(store, options.reviewerRunId, { provider: options.provider as never, model: options.model }, {
-        phase: "review", brief, maxTurns: options.maxTurns ?? CLAUDE_LIMITS.maxTurns,
-        permissionMode: "plan", skipPermissions: false, resumeSession: null,
-        ...(options.effort === undefined ? {} : { effort: options.effort }),
-      }, {
-        cwd, idleTimeoutMs: options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS, timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-        ...(dedicatedCheckout === null || dedicatedPoolRoot === null || repo === undefined ? {} : {
-          reviewLaunch: {
-            repo,
-            checkout: dedicatedCheckout,
-            poolRoot: dedicatedPoolRoot,
-            brokerTools,
-          },
-          evidenceRoot: options.root,
-        }),
-        ...(i > 0 ? { accumulateUsage: true } : {}),
-        ...(options.provider === "claude" ? { env: { ...CLAUDE_ONE_SHOT_CACHE_ENV } } : {}),
-        omitEnv: [...TELEGRAM_TOKEN_ENVS], clock: options.clock, ...(options.agent === undefined ? {} : { runner: options.agent }),
-        ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
-        ...(options.shouldStop === undefined ? {} : { shouldStop: options.shouldStop }),
-        ...(options.hostProbe === undefined ? {} : { hostProbe: options.hostProbe }),
-        ...(adoptingThisPart ? { adoptHost: options.adoptRunHost } : {}),
-        adoptionContext: {
-          runId: options.reviewerRunId,
-          role: "reviewer",
-          taskId: options.taskId,
-          taskRef: reviewerRun?.taskRef ?? 0,
-          leaseId: reviewerRun?.leaseId ?? "",
-          runner: options.runner,
-          provider: options.provider,
-          model: options.model,
-          branch: null,
-          worktree: dedicatedCheckout,
-          baseRevision: currentBase,
-          reviewer: {
-            requestId: options.requestId,
-            sourceRunId: options.sourceRunId,
-            evidenceRoot: options.root,
-            ...(multipart ? { partIndex: i, partTotal: partRecords.length } : {}),
-            ...(dedicatedCheckout === null ? {} : {
+      const partBrokerTools = broker === null ? null : prepareReviewBrokerArgs(broker, options.provider as ProviderId);
+      let invoked: Awaited<ReturnType<typeof invokeAgent>>;
+      try {
+        invoked = await invokeAgent(store, options.reviewerRunId, { provider: options.provider as never, model: options.model }, {
+          phase: "review", brief, maxTurns: options.maxTurns ?? CLAUDE_LIMITS.maxTurns,
+          permissionMode: "plan", skipPermissions: false, resumeSession: null,
+          ...(options.effort === undefined ? {} : { effort: options.effort }),
+        }, {
+          cwd, idleTimeoutMs: options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS, timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+          ...(dedicatedCheckout === null || dedicatedPoolRoot === null || repo === undefined ? {} : {
+            reviewLaunch: {
+              repo,
               checkout: dedicatedCheckout,
-              ...(repo === undefined ? {} : { repo }),
-              sourceHead,
-              ...(dedicatedPoolRoot === null ? {} : { poolRoot: dedicatedPoolRoot }),
-              ...(ignoredBefore === null ? {} : { ignoredSnapshot: [...ignoredBefore] }),
-            }),
+              poolRoot: dedicatedPoolRoot,
+              brokerTools: partBrokerTools,
+            },
+            evidenceRoot: options.root,
+          }),
+          ...(i > 0 ? { accumulateUsage: true } : {}),
+          ...(options.provider === "claude" ? { env: { ...CLAUDE_ONE_SHOT_CACHE_ENV } } : {}),
+          omitEnv: [...TELEGRAM_TOKEN_ENVS], clock: options.clock, ...(options.agent === undefined ? {} : { runner: options.agent }),
+          ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
+          ...(options.shouldStop === undefined ? {} : { shouldStop: options.shouldStop }),
+          ...(options.hostProbe === undefined ? {} : { hostProbe: options.hostProbe }),
+          ...(adoptingThisPart ? { adoptHost: options.adoptRunHost } : {}),
+          adoptionContext: {
+            runId: options.reviewerRunId,
+            role: "reviewer",
+            taskId: options.taskId,
+            taskRef: reviewerRun?.taskRef ?? 0,
+            leaseId: reviewerRun?.leaseId ?? "",
+            runner: options.runner,
+            provider: options.provider,
+            model: options.model,
+            branch: null,
+            worktree: dedicatedCheckout,
+            baseRevision: currentBase,
+            reviewer: {
+              requestId: options.requestId,
+              sourceRunId: options.sourceRunId,
+              evidenceRoot: options.root,
+              ...(multipart ? { partIndex: i, partTotal: partRecords.length } : {}),
+              ...(dedicatedCheckout === null ? {} : {
+                checkout: dedicatedCheckout,
+                ...(repo === undefined ? {} : { repo }),
+                sourceHead,
+                ...(dedicatedPoolRoot === null ? {} : { poolRoot: dedicatedPoolRoot }),
+                ...(ignoredBefore === null ? {} : { ignoredSnapshot: [...ignoredBefore] }),
+              }),
+            },
           },
-        },
-      });
+        });
+      } catch (error) {
+        if (error instanceof RunHostHandedOff) handedOff = true;
+        throw error;
+      } finally {
+        if (!handedOff) {
+          try { partBrokerTools?.cleanup(); } catch { /* best effort */ }
+        }
+      }
       if (invoked.kind === "refused") {
         const msg = invoked.diagnostic ?? `the reviewer could not start (${invoked.reason})`;
         saveCoverage(false, `${partLabel}${msg}`);
@@ -1765,14 +1921,6 @@ async function runReviewer(store: Store, options: {
       saveCoverage(false, "not every diff part completed");
       return fail("incomplete", "incomplete review: not every diff part completed");
     }
-    if (multipart && effectiveRequiredInvariantIds.size > 0) {
-      const coveredInv = new Set(collectedInvariants.map(one => one.id));
-      const missing = [...effectiveRequiredInvariantIds].filter(id => !coveredInv.has(id));
-      if (missing.length > 0) {
-        saveCoverage(false, `missing required derived invariant judgement(s): ${missing.join(", ")}`);
-        return fail("malformed", `the reviewer's reply omitted required derived invariant judgement(s): ${missing.join(", ")}`);
-      }
-    }
     // Defense-in-depth clean-tree check on the detached read-only review checkout (ignored-dir residual documented in tree-proof.ts).
     if (dedicatedCheckout !== null && ignoredBefore !== null) {
       const proof = await proveTreeUntouched(git, dedicatedCheckout, { ignoredBefore, protocolFiles: [], marker: "" });
@@ -1784,18 +1932,52 @@ async function runReviewer(store: Store, options: {
         return fail("dirty-tree", detail, "refused");
       }
     }
-    saveCoverage(true);
     const mergedFindings = mergeReviewFindings(collected);
+    const evaluated = evaluateReviewInvariants(effectiveRequiredInvariants, collectedInvariants, mergedFindings);
+    if (effectiveRequiredInvariants.length > 0 || evaluated.settled.length > 0) {
+      const settledById = new Map(evaluated.settled.map(one => [one.id, one]));
+      const recordedInvariants = [
+        ...effectiveRequiredInvariants.map(req => {
+          const j = settledById.get(req.id);
+          return j === undefined ? req : { ...req, status: j.status, note: j.note, ...(j.receiptId === undefined ? {} : { receiptId: j.receiptId }) };
+        }),
+        ...evaluated.settled.filter(j => !effectiveRequiredInvariantIds.has(j.id)),
+      ];
+      try {
+        store.handle.prepare("UPDATE review_pass SET invariants_json = ? WHERE request_id = ? AND state = 'pending'")
+          .run(JSON.stringify(recordedInvariants), options.requestId);
+      } catch { /* best effort audit persistence */ }
+    }
+    if (evaluated.missing.length > 0) {
+      const detail = `incomplete review: missing required derived invariant judgement(s): ${evaluated.missing.join(", ")}`;
+      saveCoverage(false, detail);
+      return fail("incomplete", detail);
+    }
+    if (evaluated.violated.length === 0 && evaluated.unresolved.length > 0) {
+      const hasDisagreement = evaluated.unresolved.some(u => u.disagreed);
+      const detail = `incomplete review: ${hasDisagreement ? "multipart invariant disagreement" : "unresolved required invariant(s)"}: ${evaluated.unresolved.map(u => u.reason).join("; ")}`;
+      saveCoverage(false, detail);
+      return fail("incomplete", detail);
+    }
+    const finalFindings = evaluated.synthesizedFindings.length > 0
+      ? mergeReviewFindings([...mergedFindings, ...evaluated.synthesizedFindings])
+      : mergedFindings;
+    saveCoverage(true);
     try {
       storeEvidence(store, options.root, options.reviewerRunId, "structured-output", "review-findings.json",
-        Buffer.from(JSON.stringify({ version: FINDINGS_VERSION, findings: mergedFindings } satisfies BuildFindings), "utf8"),
+        Buffer.from(JSON.stringify({
+          version: FINDINGS_VERSION,
+          findings: finalFindings,
+          ...(evaluated.settled.length === 0 ? {} : { invariants: evaluated.settled }),
+        } satisfies BuildFindings), "utf8"),
         "review-findings.json", options.clock(), { captureStatus: "ok" });
     } catch { /* best effort */ }
     return {
       ok: true,
-      findings: mergedFindings,
+      findings: finalFindings,
       resolutions: collectedResolutions,
-      invariants: collectedInvariants,
+      invariants: evaluated.settled,
+      requiredInvariants: effectiveRequiredInvariants,
     };
   } catch (error) {
     if (error instanceof RunHostHandedOff) {
@@ -1806,7 +1988,6 @@ async function runReviewer(store: Store, options: {
   } finally {
     clearInterval(pulse);
     if (!handedOff) {
-      try { brokerTools?.cleanup(); } catch { /* best effort */ }
       try { broker?.close(); } catch { /* best effort */ }
       if (dedicatedCheckout !== null && repo !== undefined) {
         await cleanupReviewWorktree(repo, dedicatedCheckout, options.gitRunner);
@@ -1982,14 +2163,30 @@ function settleReviewPass(
     repo: string;
     root: string;
     findings: BuildFinding[];
+    invariants?: readonly ReviewInvariantJudgement[];
+    requiredInvariants?: readonly DerivedReviewInvariant[];
     resolutions?: readonly ReviewFindingResolution[];
     clock: () => Date;
     passKind?: ReviewPassKind;
     requestId?: number | null;
   },
 ): BuildReviewReport {
-  const { reviewerRunId, sourceRunId, taskId, repo, root, findings, clock } = input;
+  const { reviewerRunId, sourceRunId, taskId, repo, root, clock } = input;
   const passKind = input.passKind ?? "primary";
+  const evaluated = evaluateReviewInvariants(input.requiredInvariants ?? [], input.invariants ?? [], input.findings);
+  if (evaluated.missing.length > 0 || (evaluated.violated.length === 0 && evaluated.unresolved.length > 0)) {
+    const words = evaluated.missing.length > 0
+      ? `incomplete review: missing required derived invariant judgement(s): ${evaluated.missing.join(", ")}`
+      : `incomplete review: ${evaluated.unresolved.some(u => u.disagreed) ? "multipart invariant disagreement" : "unresolved required invariant(s)"}: ${evaluated.unresolved.map(u => u.reason).join("; ")}`;
+    store.transact(() => {
+      store.finishRun(reviewerRunId, { outcome: "failed", reason: "reviewer-incomplete", now: clock() });
+      settle(store, sourceRunId, "not-reviewed", { reason: words, passKind, requestId: input.requestId ?? null }, clock());
+    });
+    return { run: sourceRunId, outcome: "not-reviewed", detail: words };
+  }
+  const findings = evaluated.synthesizedFindings.length > 0
+    ? mergeReviewFindings([...input.findings, ...evaluated.synthesizedFindings])
+    : input.findings;
   const high = findings.filter(one => one.severity === "HIGH");
   const followUps = findings.filter(one => one.severity !== "HIGH");
   const sourceRunRow = store.getRun(sourceRunId);
@@ -2001,7 +2198,7 @@ function settleReviewPass(
     const sent = high.length > 0 && mayResend(store, taskId) ? sendBack(store, root, sourceRunId, taskId, repo, high, clock()) : null;
     const problem = sent !== null && !sent.ok ? `it could not be sent back (${sent.problem})` : null;
     const sentBackAs = sent?.ok ? sent.id : null;
-    if (sentBackAs === null) {
+    if (sentBackAs === null && high.length === 0 && evaluated.violated.length === 0 && evaluated.unresolved.length === 0) {
       reconcileVerifiedBlockersOnCleanReview(store, {
         taskId,
         sourceRunId,
@@ -2013,9 +2210,13 @@ function settleReviewPass(
       }, clock());
     }
     recordReviewFindings(store, { run: sourceRunId, taskId, sentBackAs, high, followUps, allFindings: findings, revision: reviewedHead, reviewerRun: reviewerRunId, passKind }, clock());
-    settle(store, sourceRunId, "reviewed", { findings, sentBackAs, ...(problem === null ? {} : { reason: problem }), passKind, requestId: input.requestId ?? null }, clock());
+    const unresolvedNote = evaluated.unresolved.length > 0
+      ? `unresolved required invariant(s): ${evaluated.unresolved.map(u => u.reason).join("; ")}`
+      : null;
+    const settleReason = [problem, unresolvedNote].filter((one): one is string => one !== null).join("; ") || null;
+    settle(store, sourceRunId, "reviewed", { findings, sentBackAs, ...(settleReason === null ? {} : { reason: settleReason }), passKind, requestId: input.requestId ?? null }, clock());
     const followUp = sentBackAs === null ? fileReviewFollowUp(store, { run: sourceRunId, taskId, repo, findings }, clock()) : null;
-    return { sentBackAs, problem, followUp };
+    return { sentBackAs, problem: settleReason, followUp };
   });
   const counted = `${findings.length} finding${findings.length === 1 ? "" : "s"}, ${high.length} high`;
   const detail = [counted, ...(settled.problem === null ? [] : [settled.problem]), ...(settled.followUp === null ? [] : [`follow-up ${settled.followUp}`])].join("; ");
@@ -2066,6 +2267,8 @@ async function runAdmittedReview(
       repo: admitted.repo,
       root: options.root,
       findings: reviewed.findings,
+      invariants: reviewed.invariants,
+      requiredInvariants: reviewed.requiredInvariants,
       resolutions: reviewed.resolutions,
       clock,
       passKind: request.passKind,
@@ -2146,6 +2349,8 @@ export async function adoptReviewHost(
       repo,
       root: rev.evidenceRoot ?? options.root,
       findings: reviewed.findings,
+      invariants: reviewed.invariants,
+      requiredInvariants: reviewed.requiredInvariants,
       resolutions: reviewed.resolutions,
       clock,
       passKind,

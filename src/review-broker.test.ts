@@ -17,11 +17,12 @@ import {
   trustedWorktreeBinding,
   writeAllowlist,
 } from "./agent-fence.js";
-import { buildReviewPass, deriveReviewInvariants } from "./build-review.js";
+import { buildReviewPass, deriveReviewInvariants, evaluateReviewInvariants } from "./build-review.js";
 import type { Runner } from "./builder.js";
 import { storeEvidence } from "./evidence.js";
 import {
   attachFindings,
+  candidateReviewStanding,
   findingsOfTask,
   getFinding,
   saveFindingAnswer,
@@ -40,6 +41,26 @@ import { fakePid } from "../test/fake-pid.js";
 const T0 = new Date("2026-12-10T12:00:00.000Z");
 const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
 const OK = { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
+
+const remotesFor = (patch: string, base: string) => ({
+  read: async () => ({
+    ok: true as const,
+    remote: {
+      url: "https://example.com/repo",
+      gitDir: "/unused",
+      main: base,
+      bring: async () => true,
+      git: async (args: readonly string[]) => ({
+        code: 0,
+        stdout: args.includes("merge-base") ? base : patch,
+        stderr: "",
+        timedOut: false,
+        notFound: false,
+      }),
+    },
+  }),
+  close: async () => {},
+});
 
 const dirs: string[] = [];
 const stores: Store[] = [];
@@ -427,26 +448,6 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
     store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, request, queued_at) VALUES (?, 't-tamper', ?, 'pending', ?, ?)")
       .run(runT, repo.dir, askT.id, at(2).toISOString());
 
-    const remotesFor = (patch: string, base: string) => ({
-      read: async () => ({
-        ok: true as const,
-        remote: {
-          url: "https://example.com/repo",
-          gitDir: "/unused",
-          main: base,
-          bring: async () => true,
-          git: async (args: readonly string[]) => ({
-            code: 0,
-            stdout: args.includes("merge-base") ? base : patch,
-            stderr: "",
-            timedOut: false,
-            notFound: false,
-          }),
-        },
-      }),
-      close: async () => {},
-    });
-
     let calledAgent = false;
     const tamperReports = await buildReviewPass(store, {
       runner: "worker-1",
@@ -786,5 +787,315 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
     });
     expect(calledOnReuse).toBe(false);
     expect(reports4[0], JSON.stringify(reports4[0])).toMatchObject({ outcome: "reviewed" });
+  });
+
+  test("B3: evaluateReviewInvariants handles violated+empty findings, inconsistent payloads, unresolved cannot-tell, and multipart disagreements", () => {
+    const required = deriveReviewInvariants({
+      scope: { goal: "Safe payouts", outOfScope: null, acceptance: [{ id: "c1", statement: "Add numbers" }] },
+      checkConfigured: true,
+      changedPaths: ["src/auth/payouts.ts", "src/math.ts"],
+      protectedPaths: ["src/auth/payouts.ts"],
+    });
+
+    // 1. Inconsistent payload: violated required invariant with findings: [] -> synthesizes HIGH blocker with preserved class!
+    const violatedEmpty = evaluateReviewInvariants(
+      required,
+      [
+        { id: "acc:c1", status: "satisfied", note: "ok" },
+        { id: "check:verification", status: "satisfied", note: "ok" },
+        { id: "trust-boundary:paths", status: "violated", note: "Auth guard bypassed on payout." },
+      ],
+      [],
+    );
+    expect(violatedEmpty.violated).toHaveLength(1);
+    expect(violatedEmpty.violated[0]).toMatchObject({ id: "trust-boundary:paths", invariantClass: "trust-boundary" });
+    expect(violatedEmpty.synthesizedFindings).toHaveLength(1);
+    expect(violatedEmpty.synthesizedFindings[0]).toMatchObject({
+      severity: "HIGH",
+      invariantClass: "trust-boundary",
+      invariantId: "trust-boundary:paths",
+    });
+    expect(violatedEmpty.inconsistencies.length).toBeGreaterThan(0);
+
+    // 2. Reverse inconsistent payload: HIGH finding claims acc:c1 failed while invariant says satisfied -> promoted to violated!
+    const highSaysBroken = evaluateReviewInvariants(
+      required,
+      [
+        { id: "acc:c1", status: "satisfied", note: "looks fine" },
+        { id: "check:verification", status: "satisfied", note: "ok" },
+        { id: "trust-boundary:paths", status: "satisfied", note: "ok" },
+      ],
+      [{ severity: "HIGH", file: "src/math.ts", line: 1, scenario: "add subtracts", invariantId: "acc:c1" }],
+    );
+    expect(highSaysBroken.violated.map(v => v.id)).toContain("acc:c1");
+    expect(highSaysBroken.settled.find(s => s.id === "acc:c1")?.status).toBe("violated");
+    expect(highSaysBroken.synthesizedFindings).toHaveLength(0);
+    expect(highSaysBroken.inconsistencies.length).toBeGreaterThan(0);
+
+    // 3. Unresolved required invariant (cannot-tell) -> unresolved (explicit incomplete outcome).
+    const cannotTell = evaluateReviewInvariants(
+      required,
+      [
+        { id: "acc:c1", status: "cannot-tell", note: "Could not inspect external dependency." },
+        { id: "check:verification", status: "satisfied", note: "ok" },
+        { id: "trust-boundary:paths", status: "satisfied", note: "ok" },
+      ],
+      [],
+    );
+    expect(cannotTell.violated).toHaveLength(0);
+    expect(cannotTell.unresolved).toHaveLength(1);
+    expect(cannotTell.unresolved[0]).toMatchObject({ id: "acc:c1", disagreed: false });
+
+    // 4. Multipart disagreement: satisfied vs cannot-tell -> unresolved with disagreed: true (never clean!).
+    const partDisagreeUnresolved = evaluateReviewInvariants(
+      required,
+      [
+        { id: "acc:c1", status: "satisfied", note: "part 1 looks ok" },
+        { id: "acc:c1", status: "cannot-tell", note: "part 2 uncertain" },
+        { id: "check:verification", status: "satisfied", note: "ok" },
+        { id: "trust-boundary:paths", status: "satisfied", note: "ok" },
+      ],
+      [],
+    );
+    expect(partDisagreeUnresolved.violated).toHaveLength(0);
+    expect(partDisagreeUnresolved.unresolved).toHaveLength(1);
+    expect(partDisagreeUnresolved.unresolved[0]).toMatchObject({ id: "acc:c1", disagreed: true });
+
+    // 5. Multipart disagreement: satisfied vs violated -> violated wins and synthesizes HIGH blocker!
+    const partDisagreeViolated = evaluateReviewInvariants(
+      required,
+      [
+        { id: "acc:c1", status: "satisfied", note: "part 1 ok" },
+        { id: "acc:c1", status: "violated", note: "part 2 violates c1" },
+        { id: "check:verification", status: "satisfied", note: "ok" },
+        { id: "trust-boundary:paths", status: "satisfied", note: "ok" },
+      ],
+      [],
+    );
+    expect(partDisagreeViolated.violated).toHaveLength(1);
+    expect(partDisagreeViolated.violated[0]).toMatchObject({ id: "acc:c1", disagreed: true });
+    expect(partDisagreeViolated.synthesizedFindings).toHaveLength(1);
+  });
+
+  test("B3 settlement: violated required invariant with findings:[] blocks clean standing; cannot-tell and multipart disagreements settle incomplete", async () => {
+    const dir = scratch("so-b3-settle-");
+    const dbPath = join(dir, "toolroll", "orders.db");
+    const evidenceRoot = join(dir, "toolroll", "evidence");
+    mkdirSync(join(dir, "toolroll"), { recursive: true });
+    mkdirSync(evidenceRoot, { recursive: true });
+    const store = openStore(dbPath);
+    stores.push(store);
+
+    const repo = makeGitRepo({ "src/auth.ts": "export const allow = false;\n", "src/math.ts": "export const add = (a: number, b: number) => a + b;\n" });
+    const baseSha = repo.git("rev-parse", "HEAD");
+    const head1 = repo.commit({ "src/auth.ts": "export const allow = true;\n" }, "change auth");
+    const patch1 = repo.gitRaw("diff", "--no-ext-diff", "--no-textconv", "--no-color", baseSha, head1);
+
+    const approver = addApprover(store, "alex", T0);
+    if (!approver.ok) throw new Error("approver");
+    const runnerToken = "tok-b3-worker";
+    register(store, { name: "worker-b3", host: "test", capacity: 4, repos: [repo.dir], now: T0, newToken: () => runnerToken });
+    const modeTerms = presetTerms("hands-off", new Date(T0.getTime() + 86_400_000).toISOString());
+    store.signMode({
+      repo: repo.dir,
+      name: "hands-off",
+      termsJson: modeTermsJson(modeTerms),
+      digest: modeDigestOf(modeTerms),
+      signedBy: "alex",
+      absoluteExpiry: modeTerms.absoluteExpiry,
+      publication: modeTerms.publication,
+    }, T0);
+    store.setVerifyCommand({ repo: repo.dir, command: "echo ok", timeoutMs: 60_000, approvedBy: "alex" }, T0);
+    store.setReviewSwitch(repo.dir, true, "alex", T0);
+    store.setPhaseConfig("installation", "plan", "claude", "sonnet", "alex", T0);
+    store.setPhaseConfig("installation", "build", "claude", "sonnet", "alex", T0);
+    store.setPhaseConfig("installation", "review", "claude", "sonnet", "alex", T0);
+
+    const setupTaskRun = (taskId: string, head: string, patch: string, minute: number, parentTaskId?: string) => {
+      store.createTask({ id: taskId, title: `Task ${taskId}` }, at(minute));
+      if (parentTaskId) {
+        store.handle.prepare("UPDATE task_ref SET revision_of = ? WHERE external_id = ?").run(parentTaskId, taskId);
+      }
+      const ref = store.lookupRef(taskId)!;
+      store.placeTask(ref.id, repo.dir);
+      propose(store, {
+        taskId,
+        goal: "Protect auth",
+        acceptance: [{ id: "c1", statement: "Auth stays fail-closed", how: null, evidence: ["check"] }],
+        now: at(minute),
+      });
+      const scopeDigest = store.getScope(taskId)!.digest;
+      expect(approve(store, taskId, "alex", at(minute), scopeDigest, approver.token).ok).toBe(true);
+      const auth = store.routeAuthorityFor(ref.id, "builder");
+      if (!auth?.ok) throw new Error("route");
+      const runId = store.startRun({ taskRef: ref.id, leaseId: `lease-${taskId}`, runner: "worker-b3", branch: `so/${taskId}`, worktree: repo.dir, route: auth.stamp, now: at(minute) });
+      store.stampRun(runId, { scopeDigest, baseRevision: baseSha });
+      storeEvidence(store, evidenceRoot, runId, "terminal-diff", "terminal-diff.patch", Buffer.from(patch), "git diff (exit 0)", at(minute), { captureStatus: "ok" });
+      storeEvidence(store, evidenceRoot, runId, "check-log", "check.txt", Buffer.from("ok\n"), "echo ok", at(minute), { captureStatus: "ok" });
+      store.recordOutcomeFacts(runId, { headRevision: head, handoff: "Done." });
+      store.finishRun(runId, { outcome: "built", committed: true, now: at(minute) });
+      sealVerificationReceipt(store, evidenceRoot, runId, head, store.liveVerifyCommand(repo.dir)!, { configured: true, ran: true, exitCode: 0 }, at(minute));
+      const ask = store.requestReview(runId, "automatic review", at(minute), undefined, "automatic", "primary", true);
+      if (!ask.ok) throw new Error("ask");
+      store.handle.prepare("INSERT INTO review_pass (source_run, task_id, repo, pass_kind, pass_mode, request_id, state, base_head, reviewed_head, scope_digest, queued_at) VALUES (?, ?, ?, 'primary', 'full', ?, 'pending', ?, ?, ?, ?)")
+        .run(runId, taskId, repo.dir, ask.id, baseSha, head, scopeDigest, at(minute).toISOString());
+      store.handle.prepare("INSERT INTO build_review (run, task_id, repo, state, request, queued_at) VALUES (?, ?, ?, 'pending', ?, ?)")
+        .run(runId, taskId, repo.dir, ask.id, at(minute).toISOString());
+      return { runId, scopeDigest };
+    };
+
+    // Case 1: Violated required trust-boundary invariant with findings: [] after AUTO_SEND_BACKS (2) are spent
+    // -> MUST NOT achieve clean standing; synthesizes HIGH trust-boundary blocker!
+    const { runId: rootRunId } = setupTaskRun("t-b3-root", head1, patch1, 1);
+    store.handle.prepare("UPDATE review_pass SET state = 'reviewed', sent_back_as = 't-b3-rev1' WHERE task_id = 't-b3-root'").run();
+    store.handle.prepare("UPDATE build_review SET state = 'reviewed', sent_back_as = 't-b3-rev1' WHERE task_id = 't-b3-root'").run();
+    store.handle.prepare("UPDATE review_request SET consumed_at = ? WHERE run = ?").run(at(1).toISOString(), rootRunId);
+
+    const { runId: rev1RunId } = setupTaskRun("t-b3-rev1", head1, patch1, 1, "t-b3-root");
+    store.handle.prepare("UPDATE review_pass SET state = 'reviewed', sent_back_as = 't-b3-rev' WHERE task_id = 't-b3-rev1'").run();
+    store.handle.prepare("UPDATE build_review SET state = 'reviewed', sent_back_as = 't-b3-rev' WHERE task_id = 't-b3-rev1'").run();
+    store.handle.prepare("UPDATE review_request SET consumed_at = ? WHERE run = ?").run(at(1).toISOString(), rev1RunId);
+
+    const { runId: revRunId, scopeDigest: revScope } = setupTaskRun("t-b3-rev", head1, patch1, 2, "t-b3-rev1");
+    const rViolated = await buildReviewPass(store, {
+      runner: "worker-b3",
+      token: runnerToken,
+      repos: [repo.dir],
+      root: evidenceRoot,
+      clock: () => at(3),
+      remotes: remotesFor(patch1, baseSha),
+      agent: async (_f, _a, opts) => {
+        opts?.onSpawn?.(fakePid(21));
+        return {
+          ...OK,
+          stdout: JSON.stringify({
+            structured_output: {
+              version: 1,
+              findings: [],
+              invariants: [
+                { id: "acc:c1", status: "satisfied", note: "Checked." },
+                { id: "check:verification", status: "satisfied", note: "Passed." },
+                { id: "trust-boundary:paths", status: "violated", note: "allow flipped to true." },
+              ],
+            },
+            session_id: "rev-b3-1",
+          }),
+        };
+      },
+    });
+    expect(rViolated[0]).toMatchObject({ outcome: "reviewed" });
+    expect(rViolated[0]!.detail).toContain("1 high");
+    const standingViolated = candidateReviewStanding(store, revRunId, head1, revScope);
+    expect(standingViolated.passed).toBe(false);
+    expect(standingViolated.unresolvedBlockers.length).toBeGreaterThan(0);
+    const synthFindings = findingsOfTask(store, "t-b3-rev");
+    expect(synthFindings.some(f => f.invariantId === "trust-boundary:paths" && f.invariantClass === "trust-boundary" && f.tier === "blocker")).toBe(true);
+
+    // Case 2: Unresolved required invariant (cannot-tell) with findings: [] -> explicit incomplete outcome (not-reviewed)!
+    const { runId: unresRunId, scopeDigest: unresScope } = setupTaskRun("t-b3-unres", head1, patch1, 4);
+    const rUnres = await buildReviewPass(store, {
+      runner: "worker-b3",
+      token: runnerToken,
+      repos: [repo.dir],
+      root: evidenceRoot,
+      clock: () => at(5),
+      remotes: remotesFor(patch1, baseSha),
+      agent: async (_f, _a, opts) => {
+        opts?.onSpawn?.(fakePid(22));
+        return {
+          ...OK,
+          stdout: JSON.stringify({
+            structured_output: {
+              version: 1,
+              findings: [],
+              invariants: [
+                { id: "acc:c1", status: "cannot-tell", note: "Need runtime trace." },
+                { id: "check:verification", status: "satisfied", note: "Passed." },
+                { id: "trust-boundary:paths", status: "satisfied", note: "Checked." },
+              ],
+            },
+            session_id: "rev-b3-2",
+          }),
+        };
+      },
+    });
+    expect(rUnres[0]).toMatchObject({ outcome: "not-reviewed" });
+    expect(rUnres[0]!.detail).toMatch(/incomplete review: unresolved required invariant/i);
+    expect(candidateReviewStanding(store, unresRunId, head1, unresScope)).toMatchObject({ passed: false, reviewState: "not-reviewed" });
+
+    // Case 3: Multipart disagreement (Part 1 satisfied vs Part 2 cannot-tell) -> explicit incomplete outcome!
+    const bigA = Array.from({ length: 1600 }, (_, i) => `export const a${i} = "${"x".repeat(45)}";`).join("\n") + "\n";
+    const bigB = Array.from({ length: 1600 }, (_, i) => `export const b${i} = "${"y".repeat(45)}";`).join("\n") + "\n";
+    const headBig = repo.commit({ "src/big-a.ts": bigA, "src/big-b.ts": bigB }, "big two-part diff");
+    const patchBig = repo.gitRaw("diff", "--no-ext-diff", "--no-textconv", "--no-color", baseSha, headBig);
+    expect(Buffer.byteLength(patchBig, "utf8")).toBeGreaterThan(130 * 1024);
+
+    const { runId: mpDisagreeRunId, scopeDigest: mpDisagreeScope } = setupTaskRun("t-b3-mp-unres", headBig, patchBig, 6);
+    let mpCall = 0;
+    const rMpDisagree = await buildReviewPass(store, {
+      runner: "worker-b3",
+      token: runnerToken,
+      repos: [repo.dir],
+      root: evidenceRoot,
+      clock: () => at(7),
+      remotes: remotesFor(patchBig, baseSha),
+      agent: async (_f, _a, opts) => {
+        mpCall++;
+        opts?.onSpawn?.(fakePid(22 + mpCall));
+        return {
+          ...OK,
+          stdout: JSON.stringify({
+            structured_output: {
+              version: 1,
+              findings: [],
+              invariants: [
+                { id: "acc:c1", status: mpCall === 1 ? "satisfied" : "cannot-tell", note: `Part ${mpCall}` },
+                { id: "check:verification", status: "satisfied", note: "Passed." },
+                { id: "trust-boundary:paths", status: "satisfied", note: "Checked." },
+              ],
+            },
+            session_id: `rev-b3-mp-${mpCall}`,
+          }),
+        };
+      },
+    });
+    expect(mpCall, JSON.stringify(rMpDisagree)).toBeGreaterThanOrEqual(2);
+    expect(rMpDisagree[0]).toMatchObject({ outcome: "not-reviewed" });
+    expect(rMpDisagree[0]!.detail).toMatch(/multipart invariant disagreement/i);
+    expect(candidateReviewStanding(store, mpDisagreeRunId, headBig, mpDisagreeScope)).toMatchObject({ passed: false, reviewState: "not-reviewed" });
+
+    // Case 4: Multipart disagreement (Part 1 satisfied vs Part 2 violated with findings: []) -> blocks clean standing (sends back)!
+    const { runId: mpViolRunId } = setupTaskRun("t-b3-mp-viol", headBig, patchBig, 8);
+    let mpViolCall = 0;
+    const rMpViol = await buildReviewPass(store, {
+      runner: "worker-b3",
+      token: runnerToken,
+      repos: [repo.dir],
+      root: evidenceRoot,
+      clock: () => at(9),
+      remotes: remotesFor(patchBig, baseSha),
+      agent: async (_f, _a, opts) => {
+        mpViolCall++;
+        opts?.onSpawn?.(fakePid(30 + mpViolCall));
+        return {
+          ...OK,
+          stdout: JSON.stringify({
+            structured_output: {
+              version: 1,
+              findings: [],
+              invariants: [
+                { id: "acc:c1", status: mpViolCall === 1 ? "satisfied" : "violated", note: mpViolCall === 1 ? "part 1 ok" : "part 2 violates c1" },
+                { id: "check:verification", status: "satisfied", note: "Passed." },
+                { id: "trust-boundary:paths", status: "satisfied", note: "Checked." },
+              ],
+            },
+            session_id: `rev-b3-mpv-${mpViolCall}`,
+          }),
+        };
+      },
+    });
+    expect(mpViolCall).toBeGreaterThanOrEqual(2);
+    expect(rMpViol[0]).toMatchObject({ outcome: "sent-back" });
+    expect(rMpViol[0]!.run).toBe(mpViolRunId);
   });
 });
