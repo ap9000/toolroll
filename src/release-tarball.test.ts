@@ -21,6 +21,7 @@ import {
   resolveVerifiedTarball,
   sha512MatchesIntegrity,
 } from "./release-tarball.js";
+import { directNodeHttpsFetch } from "./npm-release-shared.mjs";
 import { REGISTRY } from "./releases.js";
 import { machineSystem, startRuntimeRollback, UPDATE_STEPS, type UpdateSystem } from "./toolroll-update.js";
 import { TARBALL, fixture, provenance, sha512 } from "../test/toolroll-update-kit.js";
@@ -1009,6 +1010,7 @@ describe("rm-163: fresh npm version metadata read with CDN bypass and strict hos
   });
 
   test("P2 proxy: fresh metadata, normal metadata, latestVersionNow, and GitHub mirror downloads ignore NODE_USE_ENV_PROXY / HTTP(S)_PROXY", async () => {
+    await expect(directNodeHttpsFetch("http://registry.npmjs.org/toolroll/0.9.167")).rejects.toThrow(/https: URL/);
     const proxyHits: string[] = [];
     let targetHits = 0;
     const proxy = http.createServer((req, res) => {

@@ -77,6 +77,7 @@ export function parseArgs(argv) {
  * Verify a separately downloaded published tarball (e.g. from npm-cdn-wait.mjs --allow-github-mirror --download)
  * before installing: it must exist, must not resolve to the local --tarball artifact, must match its SHA-256,
  * and (when `integrity` is supplied) must match npm's strict SHA-512 `dist.integrity`.
+ * @param {{ tarball: string; verifiedTarball: string; integrity?: string | null }} options
  */
 export function verifyDownloadedTarball({ tarball, verifiedTarball, integrity = null }) {
   if (!existsSync(verifiedTarball)) {
