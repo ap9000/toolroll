@@ -266,8 +266,9 @@ describe("Slice 4: approval contract, target validation & broker run_review_chec
       // Verify broker receipts are in review_check_receipt and NEVER touch verificationEvidence!
       const receipts = store.handle.prepare("SELECT command_id, head, status, approval_digest FROM review_check_receipt WHERE reviewer_run = ? ORDER BY id").all(reviewerRun);
       expect(receipts.length).toBe(7);
-      expect(verificationEvidence(store, evidenceRoot, sourceRun).bytes).toBeNull();
-      expect(store.artifactsFor(sourceRun).some(a => a.kind === "verification-receipt")).toBe(false);
+      const ev = verificationEvidence(store, evidenceRoot, sourceRun);
+      expect(ev.ok ? ev.bytes : null).toBeNull();
+      expect(store.artifactsFor(sourceRun).some(a => a.key.endsWith("verification-receipt.json"))).toBe(false);
     } finally {
       broker.close();
     }

@@ -154,13 +154,13 @@ describe("B1: dedicated reviewer outer OS fence on invokeAgent launch path", () 
       vi.mocked(fencing.macosFenceAvailable).mockReturnValue(false);
       vi.mocked(fencing.linuxFenceAvailable).mockReturnValue(true);
 
-      const gitProbes: { file: string; args: readonly string[]; options?: RunOptions }[] = [];
+      const gitProbes: { file: string; args: readonly string[]; options: RunOptions | undefined }[] = [];
       vi.mocked(command.run).mockImplementation(async (file, args, options) => {
         gitProbes.push({ file, args, options });
         return OK;
       });
 
-      let capturedSpawn: { file: string; args: readonly string[]; options?: RunOptions; codexHomeReal?: string; cfgText?: string } | null = null;
+      let capturedSpawn: { file: string; args: readonly string[]; options: RunOptions | undefined; codexHomeReal?: string; cfgText?: string } | null = null;
       const captureAtSpawn = (file: string, args: readonly string[], options?: RunOptions) => {
         const codexHome = options?.env?.["CODEX_HOME"];
         const cfgFile = join(brokerTools.privateDir!, provider === "claude" ? "mcp.json" : "toolroll-review.json");
@@ -204,7 +204,7 @@ describe("B1: dedicated reviewer outer OS fence on invokeAgent launch path", () 
             },
           },
         );
-        expect(result.kind, result.kind === "refused" ? result.diagnostic : "").toBe("ran");
+        expect(result.kind, result.kind === "refused" ? (result.diagnostic ?? "") : "").toBe("ran");
         expect(capturedSpawn).not.toBeNull();
         expect(capturedSpawn!.options?.confinement).toBe("required");
         expect(capturedSpawn!.options?.fence?.length ?? 0).toBeGreaterThan(0);
@@ -360,7 +360,7 @@ describe("B1: dedicated reviewer outer OS fence on invokeAgent launch path", () 
             },
           },
         );
-        expect(result.kind, result.kind === "refused" ? result.diagnostic : "").toBe("ran");
+        expect(result.kind, result.kind === "refused" ? (result.diagnostic ?? "") : "").toBe("ran");
         expect(capturedOptions?.confinement).toBe("required");
         expect(capturedOptions?.fence?.length ?? 0).toBeGreaterThan(0);
         expect(fx.store.runFence(runId)).toMatchObject({ method: "macos-sandbox" });
