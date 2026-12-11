@@ -40,6 +40,7 @@ import type { RunAdoptionContext, RunHostRecord } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
 import { NO_RECORDED_REMOTE, RemoteMains, type RemoteMainRead } from "./remote-main.js";
 import { canonicalProject } from "./project.js";
+import { wholeChangeBaseOf } from "./task-base.js";
 import type { Runner as WorktreeRunner } from "./worktree.js";
 import { scanPatchForSecrets, redactSecretLines, readVerifiedArtifact, storeEvidence } from "./evidence.js";
 import { verificationEvidence } from "./verification-evidence.js";
@@ -1504,7 +1505,10 @@ async function runReviewer(store: Store, options: {
   });
   if (!own.ok) return own.tooLarge === true ? fail("too-large", own.problem, "refused") : fail("evidence", `the task's own diff could not be read (${own.problem})`);
 
-  const currentBase = own.base ?? sourceRun?.baseRevision ?? null;
+  const wholeChangeBase = sourceRun !== null && sourceRun.branch !== null
+    ? wholeChangeBaseOf(store, sourceRun.taskRef, sourceRun.branch)
+    : null;
+  const currentBase = own.base ?? wholeChangeBase ?? sourceRun?.baseRevision ?? null;
   const priorPass = options.adoptRunHost === undefined
     ? findPriorReviewedPass(store, options.taskId, options.sourceRunId, passKind)
     : null;
@@ -1616,7 +1620,7 @@ async function runReviewer(store: Store, options: {
         if (savedDiff === null || !savedDiff.ok) {
           return fail("evidence", "the sealed terminal-diff artifact could not be verified");
         }
-        const baseForSeal = sourceRun?.baseRevision ?? own.base ?? null;
+        const baseForSeal = wholeChangeBase ?? sourceRun?.baseRevision ?? own.base ?? null;
         if (baseForSeal !== null && COMMIT_SHA.test(baseForSeal)) {
           const actual = await git("git", ["-C", dedicatedCheckout, "--no-replace-objects", "diff", "--no-ext-diff", "--no-textconv", "--no-color", baseForSeal, sourceHead, "--"], { timeoutMs: 60_000 });
           if (actual.code !== 0 || actual.timedOut) {

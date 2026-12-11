@@ -393,6 +393,33 @@ export async function callMcp(configs, { server, tool, arguments: args = {} }, t
   });
 }
 
+/** Derived invariants listed in a review brief's "Required derived invariants (...)" block. */
+function reviewInvariantsFor(prompt, answer, findings) {
+  if (Array.isArray(answer.invariants)) return answer.invariants;
+  const marker = "Required derived invariants (";
+  const at = prompt.indexOf(marker);
+  if (at === -1) return undefined;
+  const section = prompt.slice(at);
+  const end = section.indexOf("\n\n");
+  const lines = (end === -1 ? section : section.slice(0, end)).split("\n").slice(1);
+  const violated = new Set(
+    findings
+      .filter(f => f && String(f.severity ?? "").toUpperCase() === "HIGH" && typeof f.invariantId === "string" && f.invariantId !== "")
+      .map(f => f.invariantId),
+  );
+  const ids = [];
+  for (const line of lines) {
+    const m = /^\|\s+([a-z][a-z0-9:_-]+)\s+\[[^\]]+\]:/.exec(line);
+    if (m && !ids.includes(m[1])) ids.push(m[1]);
+  }
+  if (ids.length === 0) return undefined;
+  return ids.map(id => ({
+    id,
+    status: violated.has(id) ? "violated" : "satisfied",
+    note: violated.has(id) ? "Violated by a scripted high finding." : "Verified.",
+  }));
+}
+
 /**
  * Carry the answer out for its role: the structured value a JSON turn returns, the files a planner or builder writes,
  * and the final message. Throws (a failed turn) when the answer can't be carried out.
@@ -425,7 +452,19 @@ async function perform(role, answer, { prompt, call, cwd, step, signal }) {
     }
     case "draft": return { text: String(answer.text ?? ""), mcp };
     case "sizing": return { value: { size: answer.size ?? "small", risky: answer.risky ?? false, reason: answer.reason ?? "Scripted." }, mcp };
-    case "reviewer": return { value: { version: 1, findings: answer.findings ?? [] }, mcp };
+    case "reviewer": {
+      const findings = answer.findings ?? [];
+      const invariants = reviewInvariantsFor(prompt, answer, findings);
+      return {
+        value: {
+          version: 1,
+          findings,
+          ...(invariants === undefined ? {} : { invariants }),
+          ...(Array.isArray(answer.resolutions) ? { resolutions: answer.resolutions } : {}),
+        },
+        mcp,
+      };
+    }
     case "memory": return { value: { text: JSON.stringify({ positive: answer.positive ?? [], negative: answer.negative ?? [], gaps: answer.gaps ?? [] }), calls: [] }, mcp };
     case "scout": return { value: answer.decision ? { kind: "question", decision: decision(answer.decision) } : { kind: "report", report: answer.report ?? DEFAULTS.scout.report }, mcp };
     case "planner": {
