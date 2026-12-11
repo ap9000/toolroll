@@ -2248,6 +2248,10 @@ export type ReviewCheckRunnerOptions = {
   evidenceRoot?: string | null;
   setupPolicy?: "none" | "readonly-deps";
   available?: () => boolean;
+  /** Revalidated synchronously immediately before spawn (after async fence preparation) and on transient spawn retries. */
+  beforeSpawn?: () => boolean;
+  /** Optional test seam invoked after async fence preparation and immediately before `beforeSpawn` revalidation. */
+  beforeSpawnRevalidate?: () => Promise<void> | void;
 };
 
 /**
@@ -2356,13 +2360,36 @@ export function fencedReviewCheckRunner(config: ReviewCheckRunnerOptions): Runne
         ...leadTokenEnvNames(process.env),
       ];
       const envAllowlist = options?.envAllowlist ?? REVIEW_CHECK_DEFAULT_ENV_ALLOWLIST;
-      return await runCommand(file, args, {
+      if (config.beforeSpawnRevalidate !== undefined) {
+        await config.beforeSpawnRevalidate();
+      }
+      if (config.beforeSpawn !== undefined && !config.beforeSpawn()) {
+        return {
+          code: 1,
+          stdout: "",
+          stderr: "Review check approval was revoked or changed before spawn, so nothing ran.\n",
+          timedOut: false,
+          notFound: false,
+        };
+      }
+      let approvalLapsedAtSpawn = false;
+      const spawnGate = config.beforeSpawn === undefined
+        ? options?.beforeSpawn
+        : () => {
+            if (!config.beforeSpawn!()) {
+              approvalLapsedAtSpawn = true;
+              return false;
+            }
+            return options?.beforeSpawn === undefined ? true : options.beforeSpawn();
+          };
+      const ran = await runCommand(file, args, {
         ...options,
         cwd: checkout,
         fence: launch.fence,
         fenceGrants: grants,
         confinement: "required",
         processGroup: true,
+        ...(spawnGate === undefined ? {} : { beforeSpawn: spawnGate }),
         envAllowlist,
         omitEnv,
         env: withoutLeadTokenEnv({
@@ -2376,6 +2403,16 @@ export function fencedReviewCheckRunner(config: ReviewCheckRunnerOptions): Runne
           TOOLROLL_DB: isolatedDbFile,
         }),
       });
+      if (approvalLapsedAtSpawn) {
+        return {
+          code: 1,
+          stdout: "",
+          stderr: "Review check approval was revoked or changed before spawn, so nothing ran.\n",
+          timedOut: false,
+          notFound: false,
+        };
+      }
+      return ran;
     } finally {
       rmSync(own, { recursive: true, force: true });
     }

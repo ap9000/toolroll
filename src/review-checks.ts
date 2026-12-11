@@ -383,6 +383,30 @@ export function liveReviewCheck(store: Store, repo: string, commandId: string): 
   }
 }
 
+/**
+ * Revalidate the exact approval row ID, project (`repo`), commandId, non-revoked status, and canonical SHA-256 digest
+ * immediately before spawning (B5). Fails closed on revocation, replacement, project change, or DB tampering.
+ */
+export function reviewCheckStillApproved(
+  store: Store,
+  expected: Pick<ProjectReviewCheck, "id" | "repo" | "commandId" | "digest">,
+): boolean {
+  try {
+    const row = store.handle.prepare(
+      "SELECT * FROM project_review_check WHERE id = ? AND repo = ? AND command_id = ? AND revoked_at IS NULL LIMIT 1",
+    ).get(expected.id, expected.repo, expected.commandId) as Record<string, unknown> | undefined;
+    if (row === undefined) return false;
+    const verified = rowToReviewCheck(row);
+    return verified !== null
+      && verified.id === expected.id
+      && verified.repo === expected.repo
+      && verified.commandId === expected.commandId
+      && verified.digest === expected.digest;
+  } catch {
+    return false;
+  }
+}
+
 export function listReviewChecks(store: Store, repo: string): ProjectReviewCheck[] {
   try {
     const rows = store.handle.prepare("SELECT * FROM project_review_check WHERE repo = ? AND revoked_at IS NULL ORDER BY command_id")
@@ -524,6 +548,8 @@ export type RunReviewCheckToolContext = {
   clock: () => Date;
   evidenceRoot?: string | null;
   available?: () => boolean;
+  /** Optional test seam invoked after preparation awaits and immediately before spawn revalidation. */
+  beforeSpawnRevalidate?: () => Promise<void> | void;
 };
 
 /**
@@ -661,6 +687,26 @@ export function createRunReviewCheckTool(ctx: RunReviewCheckToolContext): Review
         return respond({ receiptId, commandId: suite.commandId, head: ctx.head, status: "refused", reason }, true);
       }
 
+      // Revalidate exact approval row, digest, and project after async git check.
+      if (!reviewCheckStillApproved(ctx.store, suite)) {
+        const reason = `Approved review check '${suite.commandId}' was revoked or changed before execution.`;
+        const receiptId = insertReviewCheckReceipt(ctx.store, {
+          reviewerRunId: ctx.reviewerRunId,
+          sourceRunId: ctx.sourceRunId,
+          head: ctx.head,
+          commandId: suite.commandId,
+          approvalDigest: suite.digest,
+          targets: [],
+          status: "refused",
+          exitCode: null,
+          timedOut: false,
+          outputDigest: null,
+          excerpt: reason,
+          at: ctx.clock().toISOString(),
+        });
+        return respond({ receiptId, commandId: suite.commandId, head: ctx.head, status: "refused", reason }, true);
+      }
+
       let file: string;
       let execArgs: readonly string[];
       let validatedTargets: readonly string[] = [];
@@ -720,6 +766,8 @@ export function createRunReviewCheckTool(ctx: RunReviewCheckToolContext): Review
         evidenceRoot: ctx.evidenceRoot ?? null,
         setupPolicy: suite.setupPolicy,
         ...(ctx.available === undefined ? {} : { available: ctx.available }),
+        beforeSpawn: () => reviewCheckStillApproved(ctx.store, suite),
+        ...(ctx.beforeSpawnRevalidate === undefined ? {} : { beforeSpawnRevalidate: ctx.beforeSpawnRevalidate }),
       });
 
       const res = await runner(file, execArgs, {
@@ -735,8 +783,11 @@ export function createRunReviewCheckTool(ctx: RunReviewCheckToolContext): Review
       const bounded = boundStreamHeadTail(redacted, REVIEW_CHECK_MAX_OUTPUT_BYTES);
       const outputDigest = createHash("sha256").update(Buffer.from(redacted, "utf8")).digest("hex");
 
+      const approvalRevoked = /approval was revoked or changed before spawn/i.test(res.stderr);
       let status: ReviewCheckStatus;
-      if (res.timedOut) {
+      if (approvalRevoked) {
+        status = "refused";
+      } else if (res.timedOut) {
         status = "inconclusive";
       } else if (res.notFound) {
         status = "inconclusive";
@@ -756,12 +807,22 @@ export function createRunReviewCheckTool(ctx: RunReviewCheckToolContext): Review
         approvalDigest: suite.digest,
         targets: validatedTargets,
         status,
-        exitCode: res.code,
+        exitCode: approvalRevoked ? null : res.code,
         timedOut: res.timedOut,
         outputDigest,
         excerpt: bounded,
         at: ctx.clock().toISOString(),
       });
+
+      if (approvalRevoked) {
+        return respond({
+          receiptId,
+          commandId: suite.commandId,
+          head: ctx.head,
+          status: "refused",
+          reason: bounded.trim() || `Approved review check '${suite.commandId}' was revoked or changed before spawn.`,
+        }, true);
+      }
 
       return respond({
         receiptId,

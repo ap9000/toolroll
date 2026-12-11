@@ -13,6 +13,7 @@ import {
   createRunReviewCheckTool,
   listReviewChecks,
   liveReviewCheck,
+  reviewCheckStillApproved,
   revokeReviewCheck,
   REVIEW_CHECK_MAX_CALLS,
   validateReviewCheckTargets,
@@ -305,5 +306,129 @@ describe("Slice 4: approval contract, target validation & broker run_review_chec
     expect(revoked.code).toBe(0);
     const listedAfter = await runCli("review-check", "list", "--repo", repo, "--json");
     expect(JSON.parse(listedAfter.out).checks).toHaveLength(0);
+  });
+
+  test("B5: revoking, replacing, or tampering an approval during async preparation refuses immediately before spawn", async () => {
+    const env = makeRepoWithWorktree({
+      "test/canary.test.mjs": "process.stdout.write('CACHED_COMMAND_EXECUTED\\n');\n",
+    });
+    const dbDir = join(env.root, "state");
+    const evidenceRoot = join(dbDir, "evidence");
+    mkdirSync(evidenceRoot, { recursive: true });
+    const store = openStore(join(dbDir, "orders.db"));
+    stores.push(store);
+
+    const alex = addApprover(store, "alex", T0);
+    if (!alex.ok) throw new Error("approver");
+    for (const p of ["plan", "build", "review"] as const) store.setPhaseConfig("installation", p, "claude", "sonnet", "alex", T0);
+    register(store, { name: "w1", host: "test", capacity: 2, repos: [env.repo], now: T0, newToken: () => "tok-w1" });
+    store.createTask({ id: "t-b5", title: "B5 TOCTOU test" }, T0);
+    store.placeTask(store.lookupRef("t-b5")!.id, env.repo);
+    propose(store, { taskId: "t-b5", goal: "Test pre-spawn revalidation", acceptance: [{ id: "c1", statement: "ok", how: null, evidence: ["check"] }], now: T0 });
+    approve(store, "t-b5", "alex", T0, store.getScope("t-b5")!.digest, alex.token);
+    const ref = store.lookupRef("t-b5")!;
+    const auth = store.routeAuthorityFor(ref.id, "builder");
+    if (!auth?.ok) throw new Error("auth");
+    const sourceRun = store.startRun({ taskRef: ref.id, leaseId: "l-b5", runner: "w1", branch: "so/t-b5", worktree: env.repo, route: auth.stamp, now: T0 });
+    store.stampRun(sourceRun, { scopeDigest: store.getScope("t-b5")!.digest, baseRevision: env.head });
+    storeEvidence(store, evidenceRoot, sourceRun, "terminal-diff", "terminal-diff.patch", Buffer.from("diff --git a/a b/a\n"), "git diff", T0, { captureStatus: "ok" });
+    store.recordOutcomeFacts(sourceRun, { headRevision: env.head, handoff: "Done" });
+    store.finishRun(sourceRun, { outcome: "built", committed: true, now: T0 });
+    const ask = store.requestReview(sourceRun, "automatic review", at(1), undefined, "automatic", "primary", true);
+    if (!ask.ok) throw new Error(`requestReview: ${ask.reason}`);
+    const admitted = store.admitReview(ask.id, { runner: "w1", token: "tok-w1", provider: "claude", model: "sonnet" }, at(1));
+    if (!admitted.ok) throw new Error(`admitReview: ${admitted.reason}`);
+    const reviewerRun = admitted.reviewerRunId;
+
+    const approveSuite = (command: string, sec: number) => {
+      const res = approveReviewCheck(store, {
+        repo: env.repo,
+        commandId: "quick",
+        kind: "shell",
+        command,
+        setupPolicy: "none",
+        timeoutMs: 30_000,
+        approvedBy: "alex",
+      }, at(sec));
+      if (!res.ok) throw new Error(res.problem);
+      return res.check;
+    };
+
+    let onBeforeRevalidate: (() => void) | null = null;
+    const tool = createRunReviewCheckTool({
+      store,
+      repo: env.repo,
+      checkout: env.checkout,
+      poolRoot: env.pool,
+      head: env.head,
+      reviewerRunId: reviewerRun,
+      sourceRunId: sourceRun,
+      clock: () => at(10),
+      evidenceRoot,
+      beforeSpawnRevalidate: () => {
+        onBeforeRevalidate?.();
+      },
+    });
+    const broker = await startReviewBroker({ checkout: env.checkout, head: env.head, extraTools: [tool] });
+    try {
+      // 1. Deterministic revocation during preparation (after liveReviewCheck + git + prepareProtectedStorage, right before spawn):
+      const suite1 = approveSuite(`${process.execPath} test/canary.test.mjs`, 2);
+      expect(reviewCheckStillApproved(store, suite1)).toBe(true);
+      onBeforeRevalidate = () => {
+        expect(revokeReviewCheck(store, env.repo, "quick", "alex", at(3))).toBe(true);
+      };
+      const revokedRes = await callTool(broker.url, broker.token, "run_review_check", { commandId: "quick" });
+      expect(revokedRes.isError).toBe(true);
+      expect(revokedRes.parsed["status"]).toBe("refused");
+      expect(String(revokedRes.parsed["reason"] ?? "")).toMatch(/revoked or changed/i);
+      expect(JSON.stringify(revokedRes.parsed)).not.toContain("CACHED_COMMAND_EXECUTED");
+
+      // 2. Deterministic replacement with a new suite/digest during preparation:
+      const suite2 = approveSuite(`${process.execPath} test/canary.test.mjs`, 4);
+      onBeforeRevalidate = () => {
+        approveSuite("echo REPLACED_SUITE", 5);
+      };
+      const replacedRes = await callTool(broker.url, broker.token, "run_review_check", { commandId: "quick" });
+      expect(replacedRes.isError).toBe(true);
+      expect(replacedRes.parsed["status"]).toBe("refused");
+      expect(JSON.stringify(replacedRes.parsed)).not.toContain("CACHED_COMMAND_EXECUTED");
+      expect(JSON.stringify(replacedRes.parsed)).not.toContain("REPLACED_SUITE");
+      expect(reviewCheckStillApproved(store, suite2)).toBe(false);
+
+      // 3. Deterministic re-approval of the same command (new row ID) during preparation -> exact row ID mismatch refuses!
+      const suite3 = approveSuite(`${process.execPath} test/canary.test.mjs`, 6);
+      onBeforeRevalidate = () => {
+        const reapproved = approveSuite(`${process.execPath} test/canary.test.mjs`, 7);
+        expect(reapproved.id).not.toBe(suite3.id);
+      };
+      const reapprovedRes = await callTool(broker.url, broker.token, "run_review_check", { commandId: "quick" });
+      expect(reapprovedRes.isError).toBe(true);
+      expect(reapprovedRes.parsed["status"]).toBe("refused");
+      expect(JSON.stringify(reapprovedRes.parsed)).not.toContain("CACHED_COMMAND_EXECUTED");
+
+      // 4. Deterministic project (`repo`) or digest tamper during preparation -> refuses!
+      const suite4 = approveSuite(`${process.execPath} test/canary.test.mjs`, 8);
+      onBeforeRevalidate = () => {
+        store.handle.prepare("UPDATE project_review_check SET repo = '/other/repo' WHERE id = ?").run(suite4.id);
+      };
+      const tamperedRepoRes = await callTool(broker.url, broker.token, "run_review_check", { commandId: "quick" });
+      expect(tamperedRepoRes.isError).toBe(true);
+      expect(tamperedRepoRes.parsed["status"]).toBe("refused");
+      expect(JSON.stringify(tamperedRepoRes.parsed)).not.toContain("CACHED_COMMAND_EXECUTED");
+
+      // 5. Positive control: unchanged approval executes cleanly and records `passed`.
+      approveSuite(`${process.execPath} test/canary.test.mjs`, 9);
+      onBeforeRevalidate = null;
+      const okRes = await callTool(broker.url, broker.token, "run_review_check", { commandId: "quick" });
+      expect(okRes.isError).toBeFalsy();
+      expect(okRes.parsed["status"]).toBe("passed");
+      expect(String(okRes.parsed["excerpt"] ?? "")).toContain("CACHED_COMMAND_EXECUTED");
+
+      const receipts = store.handle.prepare("SELECT status FROM review_check_receipt WHERE reviewer_run = ? ORDER BY id")
+        .all(reviewerRun) as { status: string }[];
+      expect(receipts.map(r => r.status)).toEqual(["refused", "refused", "refused", "refused", "passed"]);
+    } finally {
+      broker.close();
+    }
   });
 });
