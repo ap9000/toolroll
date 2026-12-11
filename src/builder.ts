@@ -1796,7 +1796,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   const standingDirectionsContext = standingDirectionsText === "" ? "" : `${standingDirectionsText}\n\n`;
   const briefCheck = { ...checkCommandFor(store, leased.repo, effectiveCheckLevel(store, leased.repo, request.taskId).level), taskBase: wholeChangeBaseOf(store, taskRef, branch) ?? baseRevision };
   // Repository text stays quoted input; it never becomes a settings file or hook.
-  const repositoryInstructions = repositoryAgentsInstructions(worktree, request.provider ?? "claude");
+  const repositoryInstructions = repositoryAgentsInstructions(worktree);
   const repairFallbackText = repairTranscriptFallbackRun === null ? "" : repairFallbackBrief(store, root, repairTranscriptFallbackRun);
   if (repairTranscriptFallbackRun !== null) {
     store.addRunNote(request.runId, "Toolroll", NO_SESSION_RESUME_NOTE, clock());
@@ -4940,7 +4940,7 @@ function freshRepairPrompt(
  * Read and fence repository AGENTS.md for any build provider when CLAUDE.md is absent.
  * Repository text stays quoted input; it never becomes a settings file or hook.
  */
-export function repositoryAgentsInstructions(worktree: string, _provider?: string): string {
+export function repositoryAgentsInstructions(worktree: string): string {
   if (existsSync(join(worktree, "CLAUDE.md"))) return "";
   const agentsFile = readMailbox(join(worktree, "AGENTS.md"), 64 * 1024);
   if (agentsFile.ok) {

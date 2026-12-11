@@ -346,16 +346,15 @@ describe("root-cause-first contract (rm-90 / A28)", () => {
   test("repositoryAgentsInstructions injects fenced AGENTS.md for all providers when CLAUDE.md is absent, and brief() includes advisory how", () => {
     const wt = makeDir("so-agents-md-");
     writeFileSync(join(wt, "AGENTS.md"), "# Rules\nCheck siblings.\n", "utf8");
-    for (const provider of ["antigravity", "codex", "gemini", "claude"] as const) {
-      expect(repositoryAgentsInstructions(wt, provider)).toContain("| Check siblings.");
-    }
+    // The same fenced instructions reach every provider: the result does not depend on which agent runs.
+    expect(repositoryAgentsInstructions(wt)).toContain("| Check siblings.");
     writeFileSync(join(wt, "CLAUDE.md"), "# Claude\n", "utf8");
-    expect(repositoryAgentsInstructions(wt, "codex")).toBe("");
+    expect(repositoryAgentsInstructions(wt)).toBe("");
 
     const linked = makeDir("so-agents-link-");
     writeFileSync(join(linked, "outside.md"), "secret", "utf8");
     symlinkSync(join(linked, "outside.md"), join(linked, "AGENTS.md"));
-    expect(repositoryAgentsInstructions(linked, "antigravity")).toContain("could not be safely included");
+    expect(repositoryAgentsInstructions(linked)).toContain("could not be safely included");
 
     const text = brief(
       {
