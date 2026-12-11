@@ -3504,7 +3504,9 @@ async function laptopReady(id, after = 0) {
 async function approveLocally(on, base, id) {
   await until(`${id}'s plan`, async () => laptopRows(`SELECT 1 FROM task_scope WHERE task_id = '${id}'`).length > 0 && laptopRows(`SELECT plan FROM task_ref WHERE external_id = '${id}'`)[0]?.plan === "drafted",
     { timeoutMs: 120_000, everyMs: 500, seen: () => JSON.stringify(laptopRows(`SELECT plan FROM task_ref WHERE external_id = '${id}'`)) });
+  await watchHydration(on);
   await on.goto(`${base}/t/${encodeURIComponent(id)}`);
+  await untilHydrated(on);
   const form = on.locator("form[data-task-approval]");
   await waitFor(form, "the plan's approval", { timeoutMs: 30_000, seen: () => saysNow(on) });
   const terms = (await form.innerText()).replace(/\s+/g, " ");
@@ -3521,7 +3523,9 @@ async function approveLocally(on, base, id) {
 async function approveFromHome(on, base, id) {
   await until(`${id}'s plan`, async () => laptopRows(`SELECT 1 FROM task_scope WHERE task_id = '${id}'`).length > 0 && laptopRows(`SELECT plan FROM task_ref WHERE external_id = '${id}'`)[0]?.plan === "drafted",
     { timeoutMs: 120_000, everyMs: 500, seen: () => JSON.stringify(laptopRows(`SELECT plan FROM task_ref WHERE external_id = '${id}'`)) });
+  await watchHydration(on);
   await on.goto(`${base}/`);
+  await untilHydrated(on);
   const row = on.locator(`[data-work] [data-row="${id}"] .k-row-t`).first();
   await waitFor(row, `${id} on Work`, { timeoutMs: 30_000, seen: () => saysNow(on) });
   await row.click();
@@ -3643,7 +3647,9 @@ await journey("easy-start", SCRIPTED, "A new laptop install opens signed in with
   // Ready, then Complete.
   const run = await laptopReady(id);
   // The result leads the task page (one-workspace plan S1, outcome first): its decision is right there.
+  await watchHydration(on);
   await on.goto(`${install.base}/t/${encodeURIComponent(id)}`);
+  await untilHydrated(on);
   await waitFor(on.locator(`form[action="/t/${id}/complete"] button[data-accept-result]`).first(), "the completion on the result", { timeoutMs: 30_000, seen: () => saysNow(on) });
   // How it was approved, in its own words (never "password typed"): the Approval row says it when opened, in the
   // steps folded under "Plan and steps".
