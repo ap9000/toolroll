@@ -124,7 +124,7 @@ export type LeadCompareReport = {
   trials: CompareTrialResult[];
 };
 
-export type LeadWorldContext = {
+type LeadWorldContext = {
   worldDir: string;
   worldDb: string;
   evidenceRoot: string;
