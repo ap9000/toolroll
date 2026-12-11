@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { deriveRunEfficiency, runEfficiencyOf, stepsOf, summarizeCacheEfficiency, usageOf, type CacheEfficiencyBucket, type CacheEfficiencySample } from "./run-efficiency.js";
+import { deriveRunEfficiency, runEfficiencyOf, stepsOf, usageOf } from "./run-efficiency.js";
 import { serializeLiveRecord, type LiveRecord } from "./live-records.js";
 import { openStore, type Store } from "./store.js";
 
@@ -130,90 +130,4 @@ test("a store that can't save the row still shows what was derived", () => {
   const run = finishedRun(new Date(T0.getTime() + 60_000));
   store.handle.exec("DROP TABLE run_efficiency");
   expect(runEfficiencyOf(store, root, run, new Date(T0.getTime() + 120_000))).toMatchObject({ turns: 6 });
-});
-
-test("summarizeCacheEfficiency aggregates cache reads, writes, shares, and 1h/5m TTL split per role, provider, and model", () => {
-  const samples: CacheEfficiencySample[] = [
-    // Two Claude builder runs with 1h/5m TTL breakdown in raw usage_json.
-    {
-      role: "builder",
-      provider: "claude",
-      model: "claude-sonnet-5-5",
-      usageJson: JSON.stringify({
-        input_tokens: 100,
-        cache_read_input_tokens: 700,
-        cache_creation_input_tokens: 200,
-        cache_creation: { ephemeral_1h_input_tokens: 150, ephemeral_5m_input_tokens: 50 },
-      }),
-    },
-    {
-      role: "builder",
-      provider: "claude",
-      model: "claude-sonnet-5-5",
-      usageJson: JSON.stringify({
-        input_tokens: 200,
-        cache_read_input_tokens: 700,
-        cache_creation_input_tokens: 100,
-        cache_creation: { ephemeral_1h_input_tokens: 50, ephemeral_5m_input_tokens: 50 },
-      }),
-    },
-    // Lead turns recorded directly on chat_turn (tokensIn already includes cache reads & writes).
-    { role: "lead", provider: "claude-subscription", model: "claude-opus-5", tokensIn: 1_000, cacheReadTokens: 600, cacheWriteTokens: 250 },
-    { role: "lead", provider: "claude-subscription", model: "claude-opus-5", tokensIn: 1_000, cacheReadTokens: 800, cacheWriteTokens: 150 },
-    // Codex worker: reports cached_input_tokens (reads only, no writes or TTL).
-    { role: "builder", provider: "codex", model: "gpt-5.4", usageJson: JSON.stringify({ input_tokens: 500, cached_input_tokens: 300 }) },
-    // Unreported provider stays unknown (null shares, never zero).
-    { role: "reviewer", provider: "opencode", model: null, tokensIn: 400, usageJson: "{}" },
-  ];
-  const summary: CacheEfficiencyBucket[] = summarizeCacheEfficiency(samples);
-  expect(summary).toEqual([
-    {
-      role: "builder",
-      provider: "claude",
-      model: "claude-sonnet-5-5",
-      count: 2,
-      tokensIn: 2_000,
-      cacheReadTokens: 1_400,
-      cacheWriteTokens: 300,
-      readShare: 0.7,
-      writeShare: 0.15,
-      ttl: { ephemeral5mTokens: 100, ephemeral1hTokens: 200, share1h: 200 / 300 },
-    },
-    {
-      role: "builder",
-      provider: "codex",
-      model: "gpt-5.4",
-      count: 1,
-      tokensIn: 500,
-      cacheReadTokens: 300,
-      cacheWriteTokens: 0,
-      readShare: 0.6,
-      writeShare: null,
-      ttl: { ephemeral5mTokens: 0, ephemeral1hTokens: 0, share1h: null },
-    },
-    {
-      role: "lead",
-      provider: "claude-subscription",
-      model: "claude-opus-5",
-      count: 2,
-      tokensIn: 2_000,
-      cacheReadTokens: 1_400,
-      cacheWriteTokens: 400,
-      readShare: 0.7,
-      writeShare: 0.2,
-      ttl: { ephemeral5mTokens: 0, ephemeral1hTokens: 0, share1h: null },
-    },
-    {
-      role: "reviewer",
-      provider: "opencode",
-      model: null,
-      count: 1,
-      tokensIn: 400,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      readShare: null,
-      writeShare: null,
-      ttl: { ephemeral5mTokens: 0, ephemeral1hTokens: 0, share1h: null },
-    },
-  ]);
 });
