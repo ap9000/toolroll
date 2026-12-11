@@ -588,10 +588,18 @@ describe("the CI workflows", () => {
     // publishing, with provenance, no lifecycle scripts).
     expect(publishStep?.run?.trim()).toBe(`${guard}\nnpm publish "$RUNNER_TEMP/package/$TARBALL" --access public --ignore-scripts --provenance`);
     expect(publishStep?.env).toEqual({ GITHUB_TOKEN: "${{ github.token }}" });
-    expect(publisher.steps?.find(step => step.name === "GitHub release from the changelog")?.run).toContain(guard);
-    const dispatch = publisher.steps!.findIndex(step => step.name === "Dispatch signed macOS release");
+    const releaseStep = publisher.steps?.find(step => step.name === "GitHub release from the changelog");
+    expect(releaseStep?.run).toContain(guard);
+    // After npm publish succeeds: re-verify the exact tarball's sha256 and attach it + convenience manifest to the GitHub release.
+    const publishedAt = publisher.steps!.findIndex(step => /\bnpm publish\b/.test(step.run ?? ""));
     const created = publisher.steps!.findIndex(step => /\bgh release create\b/.test(step.run ?? ""));
-    expect(created).toBeGreaterThanOrEqual(0);
+    expect(publishedAt).toBeGreaterThanOrEqual(0);
+    expect(created).toBeGreaterThan(publishedAt);
+    expect(releaseStep?.run).toContain('tarball_path="$RUNNER_TEMP/package/$TARBALL"');
+    expect(releaseStep?.run).toContain('echo "$TARBALL_SHA256  $tarball_path" | sha256sum --strict -c -');
+    expect(releaseStep?.run).toContain('manifest_path="$manifest_dir/toolroll-$version.manifest.json"');
+    expect(releaseStep?.run).toContain('gh release create "$GITHUB_REF_NAME" "$tarball_path" "$manifest_path" --title "Toolroll $version" --notes-file release-notes.md --verify-tag');
+    const dispatch = publisher.steps!.findIndex(step => step.name === "Dispatch signed macOS release");
     expect(dispatch).toBeGreaterThan(created);
     expect(publisher.steps![dispatch]?.env).toEqual({ GH_TOKEN: "${{ github.token }}" });
     // Signed and never unsigned; a failed dispatch warns and never fails a publish that is already out.
