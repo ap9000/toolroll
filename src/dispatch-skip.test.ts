@@ -15,6 +15,7 @@ import { assignmentPresentationOf } from "./assignment-presentation.js";
 import { ASSIGNMENT_STATUS_ACTION, parseAssignmentStatusEvent } from "./assignment-status.js";
 import {
   DISPATCH_STALLED_KIND,
+  currentStallNotification,
   dispatchSkipEpisodeStart,
   dispatchSkipHistoryFor,
   dispatchSkipsFor,
@@ -25,6 +26,8 @@ import {
   recordDispatchSkips,
   stalledDispatchTasks,
 } from "./dispatch-skip.js";
+import { setFallbackChain } from "./fallback.js";
+import { setAuthMode } from "./keys.js";
 import { configureLeadFollow, runLeadFollowPass } from "./lead-follow.js";
 import type { LeadTurnInput, LeadTurnOutcome } from "./lead.js";
 import { EXIT, runOperate } from "./operate.js";
@@ -793,6 +796,143 @@ describe("dispatch_skip recording and stalled-task alerting", () => {
       expect(tick.envelope["newSkips"]).toEqual([expect.objectContaining({ taskRef: skippedRef, reason: "provider-unavailable" })]);
 
       await expectAlertOnFirstBeat(skippedRef, "t-skipped");
+    });
+  });
+
+  describe("quota and fallback waits do not count as stalls", () => {
+    test("a task waiting on provider-quota for over 10 min never stalls, even after the quota resets before claim", async () => {
+      const taskRef = fileApproved("t-quota", t0);
+      const reset = at(60);
+      store.recordProviderLimits(
+        {
+          provider: "claude",
+          plan: "max",
+          windows: [{ window: "five_hour", usedPercent: 100, windowMinutes: 300, resetsAt: reset.toISOString(), reached: true }],
+        },
+        t0,
+      );
+
+      const first = await runTick(t0);
+      expect(first.code).toBe(EXIT.refused);
+      expect(first.envelope["newSkips"]).toEqual([
+        expect.objectContaining({ taskRef, taskId: "t-quota", reason: "provider-quota" }),
+      ]);
+      expect(dispatchSkipsFor(store, taskRef)).toEqual([
+        expect.objectContaining({ taskRef, reason: "provider-quota", firstSeen: t0.toISOString(), count: 1 }),
+      ]);
+
+      await runTick(at(11));
+      store.touchRunner("builder-1", at(11));
+      expect(stalledDispatchTasks(store, at(11), { runner: "builder-1", repos: [repo] })).toEqual([]);
+      expect(noteStalledDispatch(store, "builder-1", at(11), { repos: [repo] })).toEqual([]);
+      expect(openStalledNotification(store, taskRef)).toBeNull();
+      expect(assignmentOf(store, "t-quota", at(11), { principal: "operator", repos: [repo] }, evidence)?.state).not.toBe("stalled");
+
+      // Once quota resets (before the next tick claims the task), the prior provider-quota skip row must not fire a stall alert.
+      store.touchRunner("builder-1", at(61));
+      expect(stalledDispatchTasks(store, at(61), { runner: "builder-1", repos: [repo] })).toEqual([]);
+      expect(noteStalledDispatch(store, "builder-1", at(61), { repos: [repo] })).toEqual([]);
+      expect(openStalledNotification(store, taskRef)).toBeNull();
+
+      // Runner-scoped quota exhaustion behaves the same way.
+      const runnerQuotaRef = fileApproved("t-runner-quota", t0);
+      store.stampQuota({ runner: "builder-1", provider: "claude", scope: "sonnet", reason: "usage limit reached", resetAt: at(120) }, at(61));
+      const second = await runTick(at(61));
+      expect(second.envelope["newSkips"]).toEqual(
+        expect.arrayContaining([expect.objectContaining({ taskRef: runnerQuotaRef, taskId: "t-runner-quota", reason: "provider-quota" })]),
+      );
+      store.touchRunner("builder-1", at(75));
+      expect(stalledDispatchTasks(store, at(75), { runner: "builder-1", repos: [repo] })).toEqual([]);
+      expect(noteStalledDispatch(store, "builder-1", at(75), { repos: [repo] })).toEqual([]);
+    });
+
+    test("exhausted or withheld fallback chains do not stall, while a usable fallback hitting a real skip does", async () => {
+      const reset = at(120);
+      store.recordProviderLimits(
+        {
+          provider: "claude",
+          plan: "max",
+          windows: [{ window: "five_hour", usedPercent: 100, windowMinutes: 300, resetsAt: reset.toISOString(), reached: true }],
+        },
+        t0,
+      );
+
+      // Paid fallback with paid grant off: primary out of quota and fallback disallowed -> waits on quota, never stalls.
+      expect(setFallbackChain(store, repo, [{ provider: "claude", model: "opus", authMode: "api-key" }], "operator", t0)).toEqual({ ok: true });
+      const paidRef = fileApproved("t-paid-wait", t0);
+      const paidTick = await runTick(t0);
+      expect(paidTick.envelope["newSkips"]).toEqual([
+        expect.objectContaining({ taskRef: paidRef, taskId: "t-paid-wait", reason: "provider-quota" }),
+      ]);
+      store.touchRunner("builder-1", at(15));
+      expect(stalledDispatchTasks(store, at(15), { runner: "builder-1", repos: [repo] })).toEqual([]);
+      expect(noteStalledDispatch(store, "builder-1", at(15), { repos: [repo] })).toEqual([]);
+
+      // Plan fallback where BOTH primary and fallback are out of quota -> waits on quota, never stalls.
+      expect(setFallbackChain(store, repo, [{ provider: "codex", model: "gpt-5", authMode: "subscription" }], "operator", t0)).toEqual({ ok: true });
+      const planRef = fileApproved("t-plan-fb", t0);
+      store.stampQuota({ runner: "builder-1", provider: "codex", scope: "gpt-5", reason: "usage limit reached", resetAt: reset }, t0);
+      const bothOutTick = await runTick(t0);
+      expect(bothOutTick.envelope["newSkips"]).toEqual(
+        expect.arrayContaining([expect.objectContaining({ taskRef: planRef, taskId: "t-plan-fb", reason: "provider-quota" })]),
+      );
+      store.touchRunner("builder-1", at(15));
+      expect(stalledDispatchTasks(store, at(15), { runner: "builder-1", repos: [repo] })).toEqual([]);
+      expect(noteStalledDispatch(store, "builder-1", at(15), { repos: [repo] })).toEqual([]);
+
+      // Once the approved fallback has capacity again, a real skip on that fallback DOES stall after 10 min.
+      store.clearQuota("builder-1", "codex", "gpt-5");
+      store.recordProviderReadiness("builder-1", [{ provider: "codex", state: "unavailable", reason: "not-signed-in", probe: "fixture" }], at(15));
+      const fbSkip = await runTick(at(15));
+      expect(fbSkip.envelope["newSkips"]).toEqual(
+        expect.arrayContaining([expect.objectContaining({ taskRef: planRef, taskId: "t-plan-fb", reason: "provider-unavailable" })]),
+      );
+      store.touchRunner("builder-1", at(26));
+      expect(noteStalledDispatch(store, "builder-1", at(26), { repos: [repo] })).toEqual([
+        expect.objectContaining({ taskRef: planRef, taskId: "t-plan-fb", reason: "provider-unavailable" }),
+      ]);
+    });
+
+    test("entering a quota wait resolves an existing stall alert, while API-key tasks ignore subscription limits", async () => {
+      const taskRef = fileApproved("t-mixed", t0);
+      store.recordProviderReadiness("builder-1", [{ provider: "claude", state: "unavailable", reason: "not-signed-in", probe: "fixture" }], t0);
+      await runTick(t0);
+
+      store.touchRunner("builder-1", at(11));
+      expect(noteStalledDispatch(store, "builder-1", at(11), { repos: [repo] })).toEqual([
+        expect.objectContaining({ taskRef, taskId: "t-mixed", reason: "provider-unavailable" }),
+      ]);
+      expect(currentStallNotification(store, taskRef, at(11), repo)).not.toBeNull();
+      expect(assignmentOf(store, "t-mixed", at(11), { principal: "operator", repos: [repo] }, evidence)?.state).toBe("stalled");
+
+      // Entering a subscription quota wait suspends the stall state and resolves the open stall alert.
+      store.recordProviderLimits(
+        {
+          provider: "claude",
+          plan: "max",
+          windows: [{ window: "five_hour", usedPercent: 100, windowMinutes: 300, resetsAt: at(120).toISOString(), reached: true }],
+        },
+        at(12),
+      );
+      store.touchRunner("builder-1", at(12));
+      expect(stalledDispatchTasks(store, at(12), { runner: "builder-1", repos: [repo] })).toEqual([]);
+      expect(currentStallNotification(store, taskRef, at(12), repo)).toBeNull();
+      expect(assignmentOf(store, "t-mixed", at(12), { principal: "operator", repos: [repo] }, evidence)?.state).not.toBe("stalled");
+      expect(noteStalledDispatch(store, "builder-1", at(12), { repos: [repo] })).toEqual([]);
+      expect(openStalledNotification(store, taskRef)).toBeNull();
+
+      // Under API-key auth mode, subscription-only quota exhaustion does not mask a real stall.
+      expect(setAuthMode("claude", "api-key")).toEqual({ ok: true });
+      try {
+        const apiRef = fileApproved("t-api-stall", at(12));
+        await runTick(at(12));
+        store.touchRunner("builder-1", at(23));
+        expect(noteStalledDispatch(store, "builder-1", at(23), { repos: [repo] })).toEqual(
+          expect.arrayContaining([expect.objectContaining({ taskRef: apiRef, taskId: "t-api-stall", reason: "provider-unavailable" })]),
+        );
+      } finally {
+        setAuthMode("claude", "subscription");
+      }
     });
   });
 });

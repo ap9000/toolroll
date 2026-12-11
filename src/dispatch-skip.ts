@@ -10,13 +10,19 @@
  * pre-scans read-only and enters a write transaction only when alerts must be
  * resolved or enqueued, bumping wake so leads observe `"stalled"`.
  */
+import { resolvePhaseAgent, routeOfTask } from "./agentconfig.js";
 import { authorityStandsSql } from "./approval-authority.js";
-import { taskReadinessBlocker } from "./dispatch.js";
+import { buildersFor, taskReadinessBlocker } from "./dispatch.js";
+import { outOfQuota, peekDispatchEntryOf, sealedBaseAuthModeOf } from "./fallback.js";
+import { readAuthModeStrict, type AuthMode } from "./keys.js";
+import { legOf } from "./phase-routing.js";
 import type { Store } from "./store.js";
 
 /** How long an approved, queued, unclaimed task may stay skipped before stalling. */
 const STALL_THRESHOLD_MS = 10 * 60_000;
 export const DISPATCH_STALLED_KIND = "dispatch-stalled" as const;
+/** Skip reasons that represent a legitimate, self-clearing wait already shown by dispatch diagnosis. */
+const NON_STALL_SKIP_REASON = "provider-quota";
 
 const dispatchStalledPrefix = (taskRef: number): string => `dispatch-stalled:${taskRef}`;
 export const dispatchStalledKey = (taskRef: number, episodeStart: string): string => `dispatch-stalled:${taskRef}:${episodeStart}`;
@@ -185,6 +191,77 @@ export function dispatchSkipEpisodeStart(store: Store, taskRef: number): string 
   return row?.["first_seen"] == null ? null : String(row["first_seen"]);
 }
 
+/** Start timestamp (`MIN(first_seen)`) of a task's active stall-eligible skip episode, or null when none. */
+function stallSkipEpisodeStart(store: Store, taskRef: number): string | null {
+  const row = store.handle
+    .prepare("SELECT MIN(first_seen) AS first_seen FROM dispatch_skip WHERE task_ref = ? AND ended_at IS NULL AND reason <> ?")
+    .get(taskRef, NON_STALL_SKIP_REASON);
+  return row?.["first_seen"] == null ? null : String(row["first_seen"]);
+}
+
+function candidateRunners(
+  store: Store,
+  effectiveRepo: string,
+  now: Date,
+  assignedRunner: string | null,
+  runner?: string,
+): readonly string[] | undefined {
+  if (runner !== undefined) return [runner];
+  const { eligible, alive, watching } = buildersFor(store, effectiveRepo, now, assignedRunner);
+  if (watching.length > 0) return watching.map(one => one.name);
+  if (alive.length > 0) return alive.map(one => one.name);
+  if (eligible.length > 0) return eligible.map(one => one.name);
+  return assignedRunner === null ? undefined : [assignedRunner];
+}
+
+/**
+ * Whether an approved build task is legitimately waiting on quota with no usable approved fallback ready to run it.
+ * Mirrors the pre-claim fallback/quota check in `tickCommand` and `diagnoseTaskDispatch` without mutating SQLite.
+ */
+function waitingOnQuota(
+  store: Store,
+  taskRef: number,
+  effectiveRepo: string,
+  now: Date,
+  runner?: string,
+): boolean {
+  const ref = store.refForId(taskRef);
+  if (ref === null || ref.deliverable === "report") return false;
+  const taskId = ref.externalId;
+  const taskRoute = routeOfTask(store, taskId, ref, now);
+  if (taskRoute !== null && taskRoute.kind === "unreadable") return false;
+  const route = taskRoute !== null && taskRoute.kind === "route" ? taskRoute : null;
+  const runners = candidateRunners(store, effectiveRepo, now, ref.assignedRunner, runner);
+  const fallback = route !== null && route.source === "approved"
+    ? peekDispatchEntryOf(store, taskRef, taskId, now, runners)
+    : null;
+  if (fallback !== null && "problem" in fallback) return false;
+
+  const sealedBuildLeg = route !== null && route.source === "approved"
+    ? fallback !== null
+      ? { provider: fallback.entry.profile.provider, model: fallback.entry.profile.model }
+      : legOf(route.route, "build")
+    : null;
+  const resolution = sealedBuildLeg !== null
+    ? resolvePhaseAgent(store, "build", effectiveRepo, { provider: sealedBuildLeg.provider, model: sealedBuildLeg.model }, ref)
+    : resolvePhaseAgent(store, "build", effectiveRepo, {}, ref);
+  if (!resolution.ok) return false;
+  const spec = resolution.spec;
+  if (sealedBuildLeg !== null && (spec.provider !== sealedBuildLeg.provider || spec.model !== sealedBuildLeg.model)) return false;
+  if (spec.model === null) return false;
+
+  const authModeRead = readAuthModeStrict(spec.provider);
+  if (!authModeRead.ok) return false;
+  const baseAuthMode: AuthMode = (route !== null && route.source === "approved" ? sealedBaseAuthModeOf(store, taskId) : null) ?? authModeRead.mode;
+  const effectiveAuthMode: AuthMode = fallback?.entry.authMode ?? baseAuthMode;
+  return outOfQuota(
+    store,
+    { provider: spec.provider, model: spec.model, authMode: effectiveAuthMode },
+    now,
+    runners === undefined ? {} : { runners },
+  ) !== null;
+}
+
 /** The active unresolved `dispatch-stalled` notification for a task, or null. */
 export function openStalledNotification(store: Store, taskRef: number): OpenStalledNotification | null {
   const head = `${dispatchStalledPrefix(taskRef)}:`;
@@ -276,8 +353,9 @@ function currentStallKey(store: Store, taskRef: number, now: Date, fallbackRepo:
   if (effectiveRepo === null) return null;
   const approvedAt = approvedAtForDispatch(store, taskRef, effectiveRepo, now);
   if (approvedAt === null) return null;
-  const firstSeen = dispatchSkipEpisodeStart(store, taskRef);
+  const firstSeen = stallSkipEpisodeStart(store, taskRef);
   if (firstSeen === null) return null;
+  if (waitingOnQuota(store, taskRef, effectiveRepo, now)) return null;
   const episode = laterTimestamp(firstSeen, approvedAt);
   return episode === null ? null : dispatchStalledKey(taskRef, episode.iso);
 }
@@ -364,11 +442,12 @@ function evaluateStalledTask(
        JOIN task t ON t.id = r.external_id AND r.backend = 'built-in'
        WHERE s.task_ref = ?
          AND s.ended_at IS NULL
+         AND s.reason <> ?
          AND t.state = 'queued'
          AND NOT EXISTS (SELECT 1 FROM task_archive a WHERE a.task_ref = r.id)
        GROUP BY s.task_ref`,
     )
-    .get(taskRef);
+    .get(taskRef, NON_STALL_SKIP_REASON);
   if (row === undefined) return null;
   const rawRepo = row["repo"] == null ? null : String(row["repo"]);
   const effectiveRepo = rawRepo ?? scope.fallbackRepo;
@@ -383,9 +462,10 @@ function evaluateStalledTask(
   const firstSeen = String(row["first_seen"]);
   const episode = laterTimestamp(firstSeen, approvedAt);
   if (episode === null || now.getTime() - episode.ms <= scope.thresholdMs) return null;
+  if (waitingOnQuota(store, taskRef, effectiveRepo, now, scope.runner)) return null;
   const latest = store.handle
-    .prepare("SELECT reason, detail FROM dispatch_skip WHERE task_ref = ? AND ended_at IS NULL ORDER BY last_seen DESC, reason ASC LIMIT 1")
-    .get(taskRef);
+    .prepare("SELECT reason, detail FROM dispatch_skip WHERE task_ref = ? AND ended_at IS NULL AND reason <> ? ORDER BY last_seen DESC, reason ASC LIMIT 1")
+    .get(taskRef, NON_STALL_SKIP_REASON);
   return {
     taskRef,
     taskId: String(row["task_id"]),
@@ -407,15 +487,15 @@ function selectStalledTasks(store: Store, now: Date, scope: StallScope): Stalled
         .prepare(
           `SELECT task_ref
            FROM dispatch_skip
-           WHERE ended_at IS NULL
+           WHERE ended_at IS NULL AND reason <> ?
            GROUP BY task_ref
            HAVING MIN(first_seen) < ?
            ORDER BY task_ref ASC`,
         )
-        .all(new Date(cutoffMs).toISOString())
+        .all(NON_STALL_SKIP_REASON, new Date(cutoffMs).toISOString())
     : store.handle
-        .prepare("SELECT DISTINCT task_ref FROM dispatch_skip WHERE ended_at IS NULL ORDER BY task_ref ASC")
-        .all();
+        .prepare("SELECT DISTINCT task_ref FROM dispatch_skip WHERE ended_at IS NULL AND reason <> ? ORDER BY task_ref ASC")
+        .all(NON_STALL_SKIP_REASON);
   const stalled: StalledDispatchTask[] = [];
   for (const row of refs) {
     const evaluated = evaluateStalledTask(store, Number(row["task_ref"]), now, scope);
