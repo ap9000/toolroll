@@ -24,10 +24,9 @@ export const PARENT_WAIT_OWNER = "parent:";
 /** The ledger row that records a wait was placed (outcome: the parent). */
 export const PARENT_WAIT_ACTION = "follow-up waits on parent";
 /** The ledger row that records a wait moved to a parent's replacement (outcome: the replacement). */
-export const PARENT_MOVED_ACTION = "follow-up parent moved";
+const PARENT_MOVED_ACTION = "follow-up parent moved";
 /** The ledger row that records a follow-up's parent landed (outcome: the landed parent). */
-export const PARENT_LANDED_ACTION = "follow-up parent landed";
-export { PARENT_WAIT_OVERRIDDEN_ACTION };
+const PARENT_LANDED_ACTION = "follow-up parent landed";
 const TRACKED_PARENT_ACTIONS = [PARENT_WAIT_ACTION, PARENT_MOVED_ACTION, PARENT_LANDED_ACTION] as const;
 /** The ledger actions that file a follow-up of a result (outcome: the follow-up's id; task_id: its parent). */
 const FOLLOW_UP_FILING_ACTIONS = ["review-follow-up", "tests task filed"] as const;
@@ -131,7 +130,7 @@ function parentLanded(store: Store, parentId: string): boolean {
 }
 
 /** Whether a person explicitly released this follow-up's parent wait (Start now / store.unhold). */
-export function parentWaitOverridden(store: Pick<Store, "handle">, followUpId: string): boolean {
+function parentWaitOverridden(store: Pick<Store, "handle">, followUpId: string): boolean {
   return store.handle
     .prepare("SELECT 1 FROM action_ledger WHERE task_id = ? AND action = ? LIMIT 1")
     .get(followUpId, PARENT_WAIT_OVERRIDDEN_ACTION) !== undefined;
@@ -156,7 +155,7 @@ function trackedFollowUpParent(
   return row === undefined ? null : { overridden: false, parent: String(row["outcome"]), held: false };
 }
 
-export type ParentStanding =
+type ParentStanding =
   | { kind: "archived"; parent: string }
   | { kind: "cancelled"; parent: string }
   | { kind: "unresolved"; parent: string }
@@ -167,7 +166,7 @@ export type ParentStanding =
  * Current standing of a follow-up's parent, resolving archival and supersession BEFORE accepting landing.
  * Fails closed (`unresolved`) when a parent is missing or its replacement chain cycles or exceeds the bound.
  */
-export function resolveParentStanding(store: Store, parentId: string): ParentStanding {
+function resolveParentStanding(store: Store, parentId: string): ParentStanding {
   const seen = new Set<string>();
   let cursor = parentId;
   while (seen.size < REPLACEMENT_STEPS) {

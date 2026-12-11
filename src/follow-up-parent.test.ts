@@ -189,11 +189,12 @@ describe("it starts on its own when the parent lands", () => {
       store.recordAction({ at: T0.toISOString(), actor: "operator:alex", repo: diskRepo, taskId: id, runId: run, action: COMPLETION_ACTION, outcome: "0".repeat(64), source: "work" });
       return run;
     };
+    const okExec = (stdout = "") => ({ code: 0, stdout, stderr: "", timedOut: false, notFound: false });
     const fakeGit: Git = async (_cwd, args) => {
-      if (args[0] === "for-each-ref") return { code: 0, stdout: `refs/heads/main\0${HEAD}\n`, stderr: "" };
-      if (args[0] === "worktree") return { code: 0, stdout: "", stderr: "" };
-      if (args[0] === "rev-parse") return { code: 0, stdout: `${HEAD}\n`, stderr: "" };
-      return { code: 0, stdout: "", stderr: "" };
+      if (args[0] === "for-each-ref") return okExec(`refs/heads/main\0${HEAD}\n`);
+      if (args[0] === "worktree") return okExec();
+      if (args[0] === "rev-parse") return okExec(`${HEAD}\n`);
+      return okExec();
     };
     let remoteReads = 0;
     const fakeRemotes = {
