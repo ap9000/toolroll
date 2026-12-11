@@ -436,4 +436,151 @@ describe("rm-88: two independent drafters + third synthesizer + disagreement + n
     expect(html).toContain("Encrypted flat file");
     expect(html).toContain("See both drafts");
   });
+
+  test("B3: checks live billing, paid approval, and budget immediately before EVERY member (A, B, synthesizer)", async () => {
+    const setupCommitteeTask = (id: string, paidApproved: boolean) => {
+      const filed = fileTaskProposal(store, {
+        id,
+        title: `Task ${id}`,
+        repo: REPO,
+        goal: "Refactor storage cleanly",
+        touches: ["src/store.ts"],
+        planMode: "committee",
+        ...(paidApproved ? { paidCommitteeApprovedBy: "alex" } : {}),
+        filedVia: "cli",
+        acceptance: [{ id: "c1", statement: "Storage refactored cleanly", evidence: ["check"], how: null }],
+      }, now());
+      expect(filed.ok).toBe(true);
+      const ref = store.lookupRef(id)!;
+      const auth = store.routeAuthorityFor(ref.id, "planner");
+      const runId = store.startRun({
+        taskRef: ref.id,
+        leaseId: `lease-${id}`,
+        runner: "planner-1",
+        branch: `toolroll-plan/${id}`,
+        worktree: `/pool/${id}`,
+        role: "planner",
+        provider: "claude",
+        model: "claude-opus-5-5",
+        route: {
+          routeDigest: auth !== null && auth.ok ? auth.stamp.routeDigest : "legacy",
+          phase: "plan",
+          provider: "claude",
+          model: "claude-opus-5-5",
+          chosen: "recommended",
+        },
+        now: now(),
+      });
+      return { ref, runId };
+    };
+
+    const validReply = (approach: string) => JSON.stringify({
+      version: 1,
+      goal: "Refactor storage cleanly",
+      outOfScope: "No UI changes",
+      touches: ["src/store.ts"],
+      acceptance: [{ id: "c1", statement: "Storage refactored cleanly", evidence: ["check"], how: null }],
+      plan: validPlanDoc(approach),
+      amendment: null,
+      waitsOn: [],
+    });
+
+    // Seed catalogue pricing so codex API spend is priceable under a hard-stop budget.
+    store.handle.prepare("INSERT INTO model_seen (source, id, name, input_usd, output_usd, context, tools, first_seen_at, last_seen_at) VALUES ('codex', 'gpt-5.4', 'GPT-5.4', 2.0, 8.0, 200000, 1, ?, ?)").run(now().toISOString(), now().toISOString());
+
+    // Case 1: Paid Drafter A exhausts the hard-stop monthly budget -> paid Drafter B MUST NOT run!
+    store.setBudget({ scope: "installation", key: "*", limitMicrousd: 500_000, hardStop: true }, "alex", now());
+    const t1 = setupCommitteeTask("b3-budget-after-a", true);
+    const roles1: string[] = [];
+    const res1 = await runCommitteePlan(store, {
+      taskId: "b3-budget-after-a",
+      repo: REPO,
+      runId: t1.runId,
+      evidenceRoot: root,
+      now: now(),
+      billingOf: () => "api-key",
+      invoker: async ({ role }) => {
+        roles1.push(role);
+        if (role === "drafter-a") {
+          // Drafter A spends $1.00 (> $0.50 budget).
+          store.handle.prepare("INSERT INTO side_spend (kind, repo, provider, model, cost_usd, billing, at) VALUES ('draft', ?, 'claude', 'claude-opus-5-5', 1.0, 'api-key', ?)").run(REPO, now().toISOString());
+        }
+        return { ok: true, raw: validReply(`Approach from ${role}`) };
+      },
+    });
+    expect(res1.ok).toBe(false);
+    if (!res1.ok) expect(res1.reason).toBe("budget");
+    expect(roles1).toEqual(["drafter-a"]);
+
+    // Clear budget spend for Case 2.
+    store.handle.prepare("DELETE FROM side_spend").run();
+
+    // Case 2: Live billing flips to api-key between Drafter A and Drafter B with paidApproved=false -> Drafter B MUST NOT run!
+    const t2 = setupCommitteeTask("b3-billing-flip-before-b", false);
+    const roles2: string[] = [];
+    let codexBilling: "subscription" | "api-key" = "subscription";
+    const res2 = await runCommitteePlan(store, {
+      taskId: "b3-billing-flip-before-b",
+      repo: REPO,
+      runId: t2.runId,
+      evidenceRoot: root,
+      now: now(),
+      billingOf: p => (p === "codex" ? codexBilling : "subscription"),
+      invoker: async ({ role }) => {
+        roles2.push(role);
+        if (role === "drafter-a") {
+          codexBilling = "api-key";
+        }
+        return { ok: true, raw: validReply(`Approach from ${role}`) };
+      },
+    });
+    expect(res2.ok).toBe(false);
+    if (!res2.ok) expect(res2.reason).toBe("paid-approval-required");
+    expect(roles2).toEqual(["drafter-a"]);
+
+    // Case 3: Paid approval revoked (or live billing flips to api-key) between Drafter B and Synthesizer -> Synthesizer MUST NOT run!
+    const t3 = setupCommitteeTask("b3-revoke-before-synth", true);
+    const roles3: string[] = [];
+    const res3 = await runCommitteePlan(store, {
+      taskId: "b3-revoke-before-synth",
+      repo: REPO,
+      runId: t3.runId,
+      evidenceRoot: root,
+      now: now(),
+      billingOf: () => "api-key",
+      invoker: async ({ role }) => {
+        roles3.push(role);
+        if (role === "drafter-b") {
+          // Revoke paid approval in the store before synthesizer runs.
+          store.setTaskPlanMode(t3.ref.id, "committee", now(), { paidApproved: false, approvedBy: null });
+        }
+        return { ok: true, raw: validReply(`Approach from ${role}`) };
+      },
+    });
+    expect(res3.ok).toBe(false);
+    if (!res3.ok) expect(res3.reason).toBe("paid-approval-required");
+    expect(roles3).toEqual(["drafter-a", "drafter-b"]);
+
+    // Case 4: Budget exhausted by Drafter B -> Synthesizer MUST NOT run!
+    const t4 = setupCommitteeTask("b3-budget-after-b", true);
+    const roles4: string[] = [];
+    const res4 = await runCommitteePlan(store, {
+      taskId: "b3-budget-after-b",
+      repo: REPO,
+      runId: t4.runId,
+      evidenceRoot: root,
+      now: now(),
+      billingOf: () => "api-key",
+      invoker: async ({ role }) => {
+        roles4.push(role);
+        if (role === "drafter-b") {
+          store.handle.prepare("INSERT INTO side_spend (kind, repo, provider, model, cost_usd, billing, at) VALUES ('draft', ?, 'codex', 'gpt-5.4', 1.0, 'api-key', ?)").run(REPO, now().toISOString());
+        }
+        return { ok: true, raw: validReply(`Approach from ${role}`) };
+      },
+    });
+    expect(res4.ok).toBe(false);
+    if (!res4.ok) expect(res4.reason).toBe("budget");
+    expect(roles4).toEqual(["drafter-a", "drafter-b"]);
+  });
 });

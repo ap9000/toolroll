@@ -74,7 +74,7 @@ import {
 import { canonicalJsonUndefinedAsNull } from "./canonical-json.js";
 import { agentSaidTail } from "./agent-said.js";
 import { stopRequestedFor, stopWords } from "./task-control.js";
-import { runCommitteePlan } from "./plan-committee.js";
+import { authorizeCommitteeMember, runCommitteePlan } from "./plan-committee.js";
 
 const GIT = "git";
 const AGENT_ENV_DENYLIST: readonly string[] = [...TELEGRAM_TOKEN_ENVS, ...LEAD_TOKEN_ENVS];
@@ -1077,6 +1077,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         runId: request.runId,
         evidenceRoot: root,
         now: clock(),
+        clock,
         invoker: async ({ role, member, prompt }) => {
           if (stopRequestedFor(store, request.runId, request.shouldStop)) {
             stoppedResult = {
@@ -1089,6 +1090,9 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
           }
           const beat = heartbeat(store, request.leaseId, clock());
           if (!beat.ok) return { ok: false, problem: "the lease was superseded during committee planning" };
+          // Re-check live billing, paid approval, and uncached budget right before starting the child run and invoking the provider.
+          const preStartAuth = authorizeCommitteeMember(store, { taskRef, repo: planRepo, member, now: clock() });
+          if (!preStartAuth.ok) return { ok: false, problem: preStartAuth.message };
           const memberStamp = parentRoute === null
             ? null
             : {
@@ -1116,6 +1120,11 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
             store.stampRun(memberRun, { baseRevision });
           } catch (error) {
             return { ok: false, problem: `committee ${role} run refused: ${error instanceof Error ? error.message : String(error)}` };
+          }
+          const preInvokeAuth = authorizeCommitteeMember(store, { taskRef, repo: planRepo, member, now: clock() });
+          if (!preInvokeAuth.ok) {
+            store.finishRun(memberRun, { outcome: "refused", reason: preInvokeAuth.reason, now: clock() });
+            return { ok: false, problem: preInvokeAuth.message };
           }
           let memberInvoked;
           try {

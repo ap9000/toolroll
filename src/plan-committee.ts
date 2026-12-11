@@ -23,7 +23,7 @@ import { exactModelId, phaseBar, type RouteCandidate } from "./phase-routing.js"
 import { plannerSourceOf, type PlannerSource } from "./planner-source.js";
 import { validateSpec, type ProviderId } from "./provider.js";
 import { billingOf, budgetHoldWords, monthOf, type Billing } from "./spend.js";
-import type { Store } from "./store.js";
+import { forgetSpendCache, type Store } from "./store.js";
 
 const COMMITTEE_PLAN_ARTIFACT = "plan-committee.json";
 const MAX_DISAGREEMENTS = 12;
@@ -180,6 +180,7 @@ export function resolveCommitteeRoster(
   // Respect budget hard-stop gates before spending.
   const now = options.now ?? new Date();
   if (eligible.some(one => one.billing === "api-key")) {
+    forgetSpendCache(store);
     const hold = store.budgetGate(now)({
       project: repo,
       person: null,
@@ -343,12 +344,66 @@ function structuralDisagreements(draftA: ParsedPlan, draftB: ParsedPlan): Commit
   return out;
 }
 
+export type CommitteeMemberAuthResult =
+  | { ok: true; member: CommitteeMember }
+  | { ok: false; reason: "paid-approval-required" | "budget"; message: string };
+
+/**
+ * Re-check live billing, paid committee approval, and uncached hard-stop budgets immediately before
+ * a single committee member invocation (Drafter A, Drafter B, or Synthesizer).
+ */
+export function authorizeCommitteeMember(
+  store: Store,
+  input: {
+    taskRef: number;
+    repo: string;
+    member: CommitteeMember;
+    now: Date;
+    paidApproved?: boolean;
+    authModeOf?: (provider: ProviderId) => AuthMode | null;
+    billingOf?: (provider: ProviderId) => Billing;
+  },
+): CommitteeMemberAuthResult {
+  const liveBilling = classifyBilling(store, input.member.provider, {
+    ...(input.authModeOf === undefined ? {} : { authModeOf: input.authModeOf }),
+    ...(input.billingOf === undefined ? {} : { billingOf: input.billingOf }),
+  });
+  const livePaidApproved = input.paidApproved !== undefined
+    ? input.paidApproved
+    : store.taskPlanModeOf(input.taskRef).paidApproved;
+  if (liveBilling === "api-key" && !livePaidApproved) {
+    return {
+      ok: false,
+      reason: "paid-approval-required",
+      message: `Committee ${input.member.role} blocked: ${input.member.provider} · ${input.member.model} bills per use and paid committee spend is not approved.`,
+    };
+  }
+  if (liveBilling === "api-key") {
+    forgetSpendCache(store);
+    const subject = store.budgetSubject(input.taskRef);
+    const hold = store.budgetGate(input.now)({
+      ...subject,
+      project: subject.project ?? (input.repo === "" ? null : input.repo),
+      agents: [{ provider: input.member.provider, billing: liveBilling }],
+    });
+    if (hold.over !== null) {
+      return {
+        ok: false,
+        reason: "budget",
+        message: `Committee ${input.member.role} blocked by spend limit: ${budgetHoldWords(hold, monthOf(input.now).name)}`,
+      };
+    }
+  }
+  return { ok: true, member: { ...input.member, billing: liveBilling } };
+}
+
 export type RunCommitteePlanInput = {
   taskId: string;
   repo: string;
   runId: number;
   evidenceRoot: string;
   now: Date;
+  clock?: () => Date;
   invoker: CommitteeMemberInvoker;
   paidApproved?: boolean;
   authModeOf?: (provider: ProviderId) => AuthMode | null;
@@ -362,8 +417,10 @@ export type RunCommitteePlanResult =
 /**
  * Execute committee planning:
  *  1. Resolve spend-safe 3-member roster (respecting paid approval & budget gate).
- *  2. Run Drafter A and Drafter B independently against the same `PlannerSource`.
- *  3. Run Synthesizer over both drafts, extract + backstop disagreements, and persist SHA-256 verified `plan-committee.json`.
+ *  2. Immediately before EVERY member invocation (Drafter A, Drafter B, Synthesizer), re-check live billing,
+ *     live paid approval, and uncached monthly hard-stop budgets.
+ *  3. Run Drafter A and Drafter B independently against the same `PlannerSource`.
+ *  4. Run Synthesizer over both drafts, extract + merge mechanical disagreements, and persist SHA-256 verified `plan-committee.json`.
  */
 export async function runCommitteePlan(
   store: Store,
@@ -371,11 +428,12 @@ export async function runCommitteePlan(
 ): Promise<RunCommitteePlanResult> {
   const ref = store.lookupRef(input.taskId);
   if (ref === null) return { ok: false, reason: "no-task", message: `No task ${input.taskId}.` };
+  const clock = input.clock ?? (() => input.now);
   const modeInfo = store.taskPlanModeOf(ref.id);
   const paidApproved = input.paidApproved ?? modeInfo.paidApproved;
   const rosterRes = resolveCommitteeRoster(store, input.repo, {
     paidApproved,
-    now: input.now,
+    now: clock(),
     ...(input.authModeOf === undefined ? {} : { authModeOf: input.authModeOf }),
     ...(input.billingOf === undefined ? {} : { billingOf: input.billingOf }),
   });
@@ -384,7 +442,21 @@ export async function runCommitteePlan(
   const sourceRes = plannerSourceOf(store, input.evidenceRoot, input.taskId, []);
   if (!sourceRes.ok) return { ok: false, reason: "no-source", message: sourceRes.message };
 
-  const [drafterA, drafterB, synthesizer] = rosterRes.roster;
+  let [drafterA, drafterB, synthesizer] = rosterRes.roster;
+  const memberGate = (member: CommitteeMember) => authorizeCommitteeMember(store, {
+    taskRef: ref.id,
+    repo: input.repo,
+    member,
+    now: clock(),
+    ...(input.paidApproved === undefined ? {} : { paidApproved: input.paidApproved }),
+    ...(input.authModeOf === undefined ? {} : { authModeOf: input.authModeOf }),
+    ...(input.billingOf === undefined ? {} : { billingOf: input.billingOf }),
+  });
+
+  // Live billing, paid approval, and budget gate immediately before Drafter A.
+  const authA = memberGate(drafterA);
+  if (!authA.ok) return authA;
+  drafterA = authA.member;
 
   // Independent Draft A
   const rawA = await input.invoker({ role: "drafter-a", member: drafterA, prompt: drafterPrompt("drafter-a", sourceRes.source) });
@@ -392,24 +464,21 @@ export async function runCommitteePlan(
   const parsedA = parsePlan(unwrapJson(rawA.raw));
   if (!parsedA.ok) return { ok: false, reason: "drafter-a-malformed", message: `Drafter A returned an invalid plan: ${parsedA.problems.join("; ")}` };
 
+  // Live billing, paid approval, and budget gate immediately before Drafter B.
+  const authB = memberGate(drafterB);
+  if (!authB.ok) return authB;
+  drafterB = authB.member;
+
   // Independent Draft B (never sees Draft A)
   const rawB = await input.invoker({ role: "drafter-b", member: drafterB, prompt: drafterPrompt("drafter-b", sourceRes.source) });
   if (!rawB.ok) return { ok: false, reason: "drafter-b-failed", message: `Drafter B failed: ${rawB.problem}` };
   const parsedB = parsePlan(unwrapJson(rawB.raw));
   if (!parsedB.ok) return { ok: false, reason: "drafter-b-malformed", message: `Drafter B returned an invalid plan: ${parsedB.problems.join("; ")}` };
 
-  // Re-check budget gate before Synthesizer spend if any API-key member is used.
-  if (rosterRes.roster.some(m => m.billing === "api-key")) {
-    const hold = store.budgetGate(input.now)({
-      project: input.repo,
-      person: null,
-      subagent: null,
-      agents: rosterRes.roster.map(m => ({ provider: m.provider, billing: m.billing })),
-    });
-    if (hold.over !== null) {
-      return { ok: false, reason: "budget", message: `Committee synthesis blocked by spend limit: ${budgetHoldWords(hold, monthOf(input.now).name)}` };
-    }
-  }
+  // Live billing, paid approval, and budget gate immediately before Synthesizer.
+  const authS = memberGate(synthesizer);
+  if (!authS.ok) return authS;
+  synthesizer = authS.member;
 
   // Third Synthesizer reads both independent drafts as fenced data.
   const rawSynth = await input.invoker({
