@@ -199,7 +199,7 @@ export async function fetchNpmReleaseMetadata(
     };
   }
 
-  const fresh = await probeFreshVersionMetadata({
+  const directProbe = await probeFreshVersionMetadata({
     pkg,
     version,
     registry,
@@ -207,16 +207,16 @@ export async function fetchNpmReleaseMetadata(
     timeoutMs,
     ...(options.cacheBust === undefined ? {} : { cacheBust: options.cacheBust }),
   });
-  if (fresh.ok) {
-    return { ok: true, source: "bypass", url: fresh.url, release: fresh.release };
+  if (directProbe.ok) {
+    return { ok: true, source: "bypass", url: directProbe.url, release: directProbe.release };
   }
-  if (!fresh.fallback) {
+  if (!directProbe.fallback) {
     return {
       ok: false,
       kind: "untrusted-host",
-      ...(fresh.status === undefined ? {} : { status: fresh.status }),
-      url: fresh.url,
-      reason: fresh.reason,
+      ...(directProbe.status === undefined ? {} : { status: directProbe.status }),
+      url: directProbe.url,
+      reason: directProbe.reason,
     };
   }
 
@@ -325,12 +325,12 @@ export async function fetchNpmReleaseMetadata(
   };
 
   const fallback = await readNormal();
-  if (!fallback.ok && fallback.kind !== "untrusted-host" && fresh.kind === "missing-integrity" && fresh.incompleteRelease !== undefined) {
+  if (!fallback.ok && fallback.kind !== "untrusted-host" && directProbe.kind === "missing-integrity" && directProbe.incompleteRelease !== undefined) {
     // Fresh metadata had valid host/pkg/version but lacked strict sha512 integrity, while the normal
     // registry endpoint is still catching up (e.g. 404). Return the incomplete release so
     // `resolveReleaseWithIntegrity` keeps polling on schedule instead of aborting early — never
     // accepting or contacting GitHub until strict sha512 integrity appears.
-    return { ok: true, source: "bypass", url: fresh.url, release: fresh.incompleteRelease };
+    return { ok: true, source: "bypass", url: directProbe.url, release: directProbe.incompleteRelease };
   }
   return fallback;
 }

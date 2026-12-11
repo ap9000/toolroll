@@ -403,7 +403,7 @@ export async function probeFreshVersionMetadata({
 
   return {
     ok: true,
-    source: "fresh",
+    source: "uncached",
     url: freshUrl,
     release: { version, tarball, integrity, attestations },
   };
