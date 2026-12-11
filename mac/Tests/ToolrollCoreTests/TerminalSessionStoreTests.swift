@@ -412,4 +412,49 @@ struct TerminalSessionStoreTests {
         #expect(startPosts[2].form["password"] == "correct-horse")
         #expect(startPosts[2].form["program"] == "claude")
     }
+
+    @Test("Thread live state tracks controlling, observing, detached, and exit phases without auto-sending PTY input")
+    func threadLiveStateAndNoAutoInput() throws {
+        let sockets = SocketRecorder()
+        let store = TerminalSessionStore(socketFactory: sockets.makeFactory())
+
+        store.syncSummaries([
+            makeSummary(id: "term-a", program: "claude", project: "demo", branch: "tr/a"),
+            makeSummary(id: "term-b", program: "codex", project: "demo", branch: "tr/b"),
+            makeSummary(id: "term-c", program: "shell", project: "demo", branch: "main"),
+        ])
+
+        store.bind(terminalId: "term-a", toThreadKey: TerminalSessionStore.chatThreadKey("chat-1"))
+        #expect(store.terminalState(forChatThreadId: "chat-1")?.shortLabel == "Running")
+
+        let sA = try store.reattach(terminalId: "term-a", request: fakeRequest("term-a"), makeActive: true)
+        sA.applyControlFrame(text: #"{"t":"control","role":"observer","controller":"sam","viewers":["sam","alex"],"epoch":1}"#)
+        #expect(store.terminalState(forChatThreadId: "chat-1")?.shortLabel == "Observing")
+        #expect(store.terminalState(forChatThreadId: "chat-1")?.isControlling == false)
+
+        sA.applyControlFrame(text: #"{"t":"control","role":"controller","controller":"alex","viewers":["alex"],"epoch":2}"#)
+        #expect(store.terminalState(forChatThreadId: "chat-1")?.shortLabel == "Live")
+        #expect(store.terminalState(forChatThreadId: "chat-1")?.isControlling == true)
+
+        let sB = try store.reattach(terminalId: "term-b", request: fakeRequest("term-b"), makeActive: false)
+        let sC = try store.reattach(terminalId: "term-c", request: fakeRequest("term-c"), makeActive: false)
+        store.splitTerminalId = "term-b"
+        store.detachAll(except: Set(["term-a", "term-b"]))
+        #expect(store.attachedTerminalIds == Set(["term-a", "term-b"]))
+        #expect(sC.isAttached == false)
+        #expect(store.terminalState(forTerminalId: "term-c")?.shortLabel == "Running")
+
+        store.markExited(terminalId: "term-b", code: 0, signal: nil)
+        #expect(store.terminalState(forTerminalId: "term-b")?.shortLabel == "Ended")
+        #expect(store.terminalState(forTerminalId: "term-b")?.isRunning == false)
+
+        store.markExited(terminalId: "term-c", code: 130, signal: nil)
+        #expect(store.terminalState(forTerminalId: "term-c")?.shortLabel == "Exit 130")
+
+        for sock in sockets.all {
+            let inputFrames = sock.sent.filter { $0.contains(#""t":"in""#) }
+            #expect(inputFrames.isEmpty)
+        }
+        _ = sB
+    }
 }

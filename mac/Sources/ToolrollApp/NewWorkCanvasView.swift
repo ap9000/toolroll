@@ -575,14 +575,19 @@ public struct NewWorkCanvasView: View {
 
     private func terminalEntryMenu(compact: Bool) -> some View {
         Menu {
-            Button("Start Shell in \(activeProjectLabel)") {
-                Task { await store.startProjectTerminal(project: resolvedProject, program: "shell") }
-            }
-            Button("Start Claude in \(activeProjectLabel)") {
-                Task { await store.startProjectTerminal(project: resolvedProject, program: "claude") }
-            }
-            Button("Start Codex in \(activeProjectLabel)") {
-                Task { await store.startProjectTerminal(project: resolvedProject, program: "codex") }
+            Section("Start terminal (\(store.terminalStore.liveTerminalCount)/\(store.terminalStore.maxLiveTerminals) live)") {
+                Button("Start Shell in \(activeProjectLabel)") {
+                    Task { await store.startProjectTerminal(project: resolvedProject, program: "shell", openDrawer: false, selectAsStandalone: true) }
+                }
+                .disabled(!store.terminalStore.canStartNewTerminal)
+                Button("Start Claude in \(activeProjectLabel)") {
+                    Task { await store.startProjectTerminal(project: resolvedProject, program: "claude", openDrawer: false, selectAsStandalone: true) }
+                }
+                .disabled(!store.terminalStore.canStartNewTerminal)
+                Button("Start Codex in \(activeProjectLabel)") {
+                    Task { await store.startProjectTerminal(project: resolvedProject, program: "codex", openDrawer: false, selectAsStandalone: true) }
+                }
+                .disabled(!store.terminalStore.canStartNewTerminal)
             }
         } label: {
             HStack(spacing: 6) {

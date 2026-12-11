@@ -78,6 +78,9 @@ public struct MainWorkbenchView: View {
                             } else if let chatThread = store.selectedChatThread {
                                 AgentChatView(store: store, thread: chatThread)
                                     .id(chatThread.id)
+                            } else if let terminalId = store.selectedTerminalId {
+                                StandaloneTerminalThreadView(store: store, terminalId: terminalId)
+                                    .id(terminalId)
                             } else if store.isComposingNewWork {
                                 NewWorkCanvasView(store: store)
                             } else if store.selectedRow == nil {
@@ -229,6 +232,15 @@ public struct MainWorkbenchView: View {
         if let chatThread = store.selectedChatThread {
             return "\(chatThread.agentName) · \(chatThread.projectName)"
         }
+        if let terminalId = store.selectedTerminalId {
+            let summary = store.terminalSummary(forId: terminalId)
+            let session = store.terminalStore.session(for: terminalId)
+            let project = (summary?.project.isEmpty == false ? summary?.project : session?.project)
+            if let project, !project.isEmpty {
+                return project
+            }
+            return nil
+        }
         guard store.workspaceMode == .workbench else { return nil }
         if store.isComposingNewWork { return store.activeProject ?? store.selectedProject }
         return store.selectedRow?.project
@@ -236,6 +248,14 @@ public struct MainWorkbenchView: View {
 
     private var breadcrumbTitle: String {
         if let chatThread = store.selectedChatThread { return chatThread.title }
+        if let terminalId = store.selectedTerminalId {
+            let summary = store.terminalSummary(forId: terminalId)
+            let session = store.terminalStore.session(for: terminalId)
+            let program = summary?.program ?? session?.program ?? "shell"
+            let branch = (session?.branch.isEmpty == false ? session?.branch : summary?.branch) ?? ""
+            let name = LiveTerminalPaneView.programDisplayName(program)
+            return branch.isEmpty ? name : "\(name) · \(branch)"
+        }
         switch store.workspaceMode {
         case .roadmap: return store.roadmapController.board?.board.name ?? "Roadmap"
         case .decide: return "Swipe to decide"
@@ -533,7 +553,14 @@ public struct MainWorkbenchView: View {
 
             Menu {
                 Button("Open Shell in \(thread.projectName)") {
-                    Task { await store.startProjectTerminal(project: thread.projectName, program: "shell") }
+                    store.setChatThreadViewMode(.terminal)
+                    Task {
+                        await store.startTerminalForCurrentContext(
+                            program: "shell",
+                            projectOverride: thread.projectName,
+                            threadKey: TerminalSessionStore.chatThreadKey(thread.id)
+                        )
+                    }
                 }
                 Button("Open Canvas for \(thread.projectName)") {
                     store.activeProject = thread.projectName
