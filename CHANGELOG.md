@@ -4,6 +4,24 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.163 — 2026-12-11
+
+The Roadmap on iPhone and iPad, one clear action on every decision, and full control from your phone.
+
+### New
+- **Roadmap on iPhone and iPad**: a Roadmap tab with grouped list and swipe actions (move, priority, turn into task),
+  a board on iPad with drag and keyboard shortcuts, and a Next up widget that shows only counts when titles are hidden.
+- **Add to Roadmap** from any app's share sheet or Shortcuts: it opens a filled-in draft and never files by itself.
+
+### Changed
+- The **Decision Card** is the default on the task page and the phone: one primary action, and a plan that changed
+  after your notes opens with what changed showing.
+- From the phone you can pause, resume and unblock work, and triage moves to the next decision on its own.
+
+### Fixed
+- An update approved on the phone applies only to the attempt you approved, never a later or replayed one.
+- Releases reuse the binaries CI already built for the same commit, so publishing takes minutes.
+
 ## 0.9.162 — 2026-12-10
 
 The Roadmap on the Mac, work that never silently stops, and faster releases.
