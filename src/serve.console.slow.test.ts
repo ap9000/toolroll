@@ -203,7 +203,8 @@ describe("the operations console", () => {
 
     // The task page: the approval summary restates the child's ACTUAL terms (the terms diet): one plain revision
     // sentence, the decisions, and the strict checks level as a difference from the project's usual one.
-    const page = await (await fetch(url(target), { headers: { cookie } })).text();
+    // The approval box (`?decide=0`: the decision card is the page's default for a waiting plan).
+    const page = await (await fetch(url(`${target}${target.includes("?") ? "&" : "?"}decide=0`), { headers: { cookie } })).text();
     const lineage = `Revises build #${run}:`;
     expect(page).toContain(lineage);
     expect(page).toMatch(/<dt>Checks<\/dt><dd><p>Strict \/ release/);
@@ -1558,7 +1559,9 @@ describe("the board — the pipeline as lanes, live in place", () => {
 
     const review = await (await fetch(url("/?view=board"), { headers: { cookie } })).text();
     expect(boardColumnOf(review, "needs").rows.find(one => one.id === "t-plan")?.action?.label).toBe("Review plan");
-    const drafted = await (await fetch(url("/t/t-plan"), { headers: { cookie } })).text();
+    // Review plan opens the decision card by default; `?decide=0` is the approval box.
+    expect(await (await fetch(url("/t/t-plan"), { headers: { cookie } })).text()).toContain("data-decision-card");
+    const drafted = await (await fetch(url("/t/t-plan?decide=0"), { headers: { cookie } })).text();
     expect(drafted).toContain("Do the thing carefully.");
     expect(drafted).toContain('class="k-approve"');
     expect(drafted).toContain("The negotiated goal");

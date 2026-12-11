@@ -1692,3 +1692,15 @@ describe("host engine and smoke binary caches prove every Cargo/rustup build inp
     expect(smokeKeysChecked).toBeGreaterThanOrEqual(1);
   });
 });
+
+describe("binary reuse on a tag fetches enough main history", () => {
+  test("the shallow main fetch is deeper than package-reuse's first-parent ancestor walk", () => {
+    const workflow = readFileSync(".github/workflows/package-build.yml", "utf8");
+    const reuse = readFileSync("scripts/package-reuse.mjs", "utf8");
+    const depth = Number(/--depth=(\d+) origin \+refs\/heads\/main/.exec(workflow)?.[1]);
+    const limit = Number(/const ANCESTOR_LIMIT = (\d+);/.exec(reuse)?.[1]);
+    expect(Number.isFinite(depth) && Number.isFinite(limit)).toBe(true);
+    // The walk reads each commit's parent; at depth == limit it hit the shallow edge and every tag rebuilt cold.
+    expect(depth).toBeGreaterThan(limit + 1);
+  });
+});

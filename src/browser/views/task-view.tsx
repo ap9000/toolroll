@@ -7,7 +7,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode, type SyntheticEvent } from "react";
 import { freshDraft, loadDraft, saveDraft, SteerNote, UnsentNote, type SteerDraft } from "./steer-composer.js";
 import { HEADLINE_TONE, HEADLINES, type Headline } from "../../task-status.js";
-import { PlanEditor, PlanSheet, PostForm, StepUpContext } from "../ui/index.js";
+import { PlanSheet, PostForm, StepUpContext } from "../ui/index.js";
 import { CheckProgressLine, CompletionReceiptCard, MilestoneProgress, TaskStatusFallbackCard } from "../ui/task-parts.js";
 import type { AssignmentCard } from "../../assignment-presentation.js";
 import type { BrowserPlanSheet, BrowserTaskApproval, BrowserTaskLeadBlock, BrowserTaskMore, BrowserTaskSection, BrowserTaskThreadItem, BrowserTaskView } from "../../browser-workspace.js";
@@ -17,7 +17,7 @@ import type { StepRow } from "../../workspace-projection.js";
 import { replaceAddress } from "../navigate.js";
 import { useApprovalPost } from "./approval-form.js";
 import { DecisionCard, type TaskDecideData } from "./decision-card.js";
-import { TaskApprovalCard, TaskCancelForm, TaskLeadCard, TaskPlanCard, TaskSectionBody } from "./task-view-parts.js";
+import { PlanEditor, TaskApprovalCard, TaskCancelForm, TaskLeadCard, TaskPlanCard, TaskSectionBody } from "./task-view-parts.js";
 import {
   KApprove, KButton, KChip, KCount, KDisclose, KDocHeader, KDock, KEmpty, KFacts, KHeadlineChip, KInfoLine, KLinkButton, KNote, KOverlay, KRow, KSelect,
   KNotice, KSlots, KStepRows, KTextarea, KTiming, KWork, KWorkRecords, KWorkSubagents, openOverlay, useConversation, useKMenu, usePasswordAsked, type KStepRowItem,
@@ -278,14 +278,16 @@ function usePlanEditing(): boolean {
   return editing;
 }
 
-function ApprovalBox({ approve, latest, onEdit, reject = false, inRow = false, sheet, decide = null }: { approve: NonNullable<BrowserTaskView["approve"]>; latest: BrowserTaskView["approve"]; onEdit: (() => void) | null; reject?: boolean;
+function ApprovalBox({ approve, latest, onEdit, reject = false, inRow = false, sheet, decide = null, onApproved }: { approve: NonNullable<BrowserTaskView["approve"]>; latest: BrowserTaskView["approve"]; onEdit: (() => void) | null; reject?: boolean;
   /** In the Approval row, which carries the Needs-you chip and the one outline itself. */
   inRow?: boolean;
   /** The plan sheet the yes signs (structured data, no form control): read between the heading and the acts, so the acts
    * come after the evidence, in reading order and in the document. */
   sheet?: BrowserPlanSheet | null | undefined;
-  /** When set (`/t/<id>?decide=1`), render the web decision card using these exact approval mechanics. */
-  decide?: TaskDecideData | null }) {
+  /** When set (a waiting plan's task page, by default), render the web decision card using these exact approval mechanics. */
+  decide?: TaskDecideData | null;
+  /** The card's approval was kept here: the page keeps the card (its `Approved.` and Next decision) after a refresh. */
+  onApproved?: () => void }) {
   const stepUp = useContext(StepUpContext);
   const editing = usePlanEditing();
   // The decision card writes its "Anything to add?" here; the one-click approve post reads it at press time.
@@ -312,7 +314,7 @@ function ApprovalBox({ approve, latest, onEdit, reject = false, inRow = false, s
     ...(decide === null ? {} : { noteFor: () => decideNote.current }),
   });
   if (decide !== null) {
-    return <DecisionCard decide={decide} controller={{ formRef, csrf, answered, changed, rememberedNow: facts.remembered === true, facts, terms, taskPage, approveNow }} editing={editing} onBackToEdit={() => backToEdit(onEdit)} noteRef={decideNote} />;
+    return <DecisionCard decide={decide} controller={{ formRef, csrf, answered, changed, rememberedNow: facts.remembered === true, facts, terms, taskPage, approveNow }} editing={editing} onBackToEdit={() => backToEdit(onEdit)} noteRef={decideNote} onApproved={onApproved} />;
   }
   const live = !changed && !editing && answered === null;
   return <PostForm ref={formRef} action={approve.action} className="k-approve" data-approval-kind={approve.kind} data-task-approval data-approval-fresh={fresh ? "" : undefined} data-editing={editing ? "" : undefined}>
@@ -800,11 +802,13 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
   const shownApproval = useRef(view.approve ?? null);
   if (shownApproval.current === null && view.approve != null) shownApproval.current = view.approve;
   const approve = view.approve != null ? shownApproval.current : null;
-  // The decision card (`/t/<id>?decide=1`) pins its initial snapshot the same way; while it shows, the duplicate
-  // ApprovalBox and KDock are hidden so the screen keeps one ink primary and one approval form.
+  // The decision card (a waiting plan's default) pins its initial snapshot the same way; while it shows, the duplicate
+  // ApprovalBox and KDock are hidden so the screen keeps one ink primary and one approval form. Once its approval is
+  // kept here it stays, so the refresh that follows can't take away its `Approved.` and Next decision.
   const shownDecide = useRef(view.decide ?? null);
   if (shownDecide.current === null && view.decide != null) shownDecide.current = view.decide;
-  const decide = shownDecide.current !== null && (view.decide != null || view.approve != null) ? shownDecide.current : null;
+  const [decideApproved, setDecideApproved] = useState(false);
+  const decide = shownDecide.current !== null && (view.decide != null || view.approve != null || decideApproved) ? shownDecide.current : null;
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => {
     const keys = new Set<string>((rows ?? []).filter(row => row.open).map(row => row.key));
     const asked = rowOfTab(view.tab);
@@ -1059,7 +1063,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
         </PostForm> : null}
         terms={view.archived.restore !== null ? "Restoring puts it back in Work. Its history and results were kept." : "An approver can restore it."} />}
       {landed.length > 0 && <div className="k-sec so-task-landed" data-task-landed="">{leadCards(landed)}</div>}
-      {decide !== null && <ApprovalBox key={`decide:${decide.approve.fields["digest"] ?? ""}`} approve={decide.approve} latest={view.approve ?? null} onEdit={null} decide={decide} />}
+      {decide !== null && <ApprovalBox key={`decide:${decide.approve.fields["digest"] ?? ""}`} approve={decide.approve} latest={view.approve ?? null} onEdit={null} decide={decide} onApproved={() => setDecideApproved(true)} />}
       {outcomeFirst && <div className="k-sec so-task-outcome" data-task-outcome="">
         {statusBox("ready", true)}
         {readyExtras(resultBody !== null)}

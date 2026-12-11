@@ -18,6 +18,7 @@
  * Kept apart from the store so the update road can read the lists without it.
  */
 import type { Database } from "./store.js";
+import { V215_PASSKEY_CHALLENGES_KIND_CHECK } from "./update-passkey-schema.js";
 
 const PASSKEY_KINDS = "'register', 'approve', 'accept', 'land', 'ship', 'unlock'";
 const STEER_VIAS = "'cli','web','chat'";
@@ -66,6 +67,7 @@ export function adoptPhoneApprovals(db: Database): void {
   for (const [table, before, after] of V193_WIDENED) {
     const sql = tableSql(db, table);
     if (sql === null) throw new Error(`the ${table} table is missing`);
+    if (table === "passkey_challenges" && occurrences(sql, V215_PASSKEY_CHALLENGES_KIND_CHECK) === 1 && occurrences(sql, before) === 0) continue;
     if (occurrences(sql, after) === 1 && occurrences(sql, before) === 0) continue;
     if (occurrences(sql, before) !== 1 || occurrences(sql, after) !== 0) throw new Error(`the ${table} table has an unknown shape; refusing to widen it`);
     pending.push({ table, before, after });
@@ -94,6 +96,7 @@ export function phoneApprovalsShapeProblem(db: Database): string | null {
   for (const [table, before, after] of V193_WIDENED) {
     const sql = tableSql(db, table);
     if (sql === null) return `the ${table} table is missing`;
+    if (table === "passkey_challenges" && occurrences(sql, V215_PASSKEY_CHALLENGES_KIND_CHECK) === 1 && occurrences(sql, before) === 0) continue;
     if (occurrences(sql, after) !== 1 || occurrences(sql, before) !== 0) return `the ${table} table has an unknown shape (it can't record the iPhone app)`;
   }
   const policy = tableSql(db, "phone_approval_policy");

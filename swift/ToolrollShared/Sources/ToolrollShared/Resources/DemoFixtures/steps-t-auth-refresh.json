@@ -28,7 +28,24 @@
        "usual": [
          {"label": "Writes", "words": "only its own copy of the project"},
          {"label": "Project checks", "words": "sandboxed"}
-       ]
+       ],
+       "decision": {
+         "question": "Build “Make the refresh cookie strict”?",
+         "from": "Claude Sonnet 5.5",
+         "summary": [
+           "Sets SameSite=Strict on the refresh cookie",
+           "Keeps the old cookie readable for 24 hours so signed-in phones stay signed in",
+           "Adds rotation tests in test/auth-rotation.test.ts"
+         ],
+         "planSteps": 3,
+         "planFiles": 3,
+         "agents": {"plan": "Claude Sonnet 5.5", "build": "Claude Opus 5.5", "review": null},
+         "estimateMinutes": 15,
+         "risk": {"reach": "low", "undo": "low", "proof": "low", "secrets": "low"},
+         "unusual": [],
+         "recommended": "approve",
+         "waiting": {"index": 1, "total": 2}
+       }
      }},
     {"key": "build", "label": "Build", "state": "todo", "mark": "todo", "sentence": "Starts when you approve",
      "at": null, "needsYou": false, "inChain": true, "agent": {"provider": "claude", "model": "claude-opus-5-5"},

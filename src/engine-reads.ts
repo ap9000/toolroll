@@ -39,6 +39,9 @@ import { viewedGitSync } from "./teardown-git.js";
 import { wasInterrupted } from "./run-ending.js";
 import { shownRunCostUsd } from "./reported-usage.js";
 import { agentChoicesFor, routeOfTask } from "./agentconfig.js";
+import { cleanFindingText, findingFromWords, findingRowsOfFamily, FINDING_TEXT_LIMIT } from "./findings.js";
+import { FINDINGS_MAX } from "./contracts/review-findings.js";
+import { taskControlOf } from "./task-control.js";
 
 /** A run that is the task's delivered result (task-views.ts runIsTaskResult): a finished build or investigation. */
 const isResultRun = (run: Pick<Run, "role" | "finishedAt">): boolean => run.finishedAt !== null && (run.role === "builder" || run.role === "scout");
@@ -158,7 +161,7 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
     // words the start refuses with (server/terminals.ts takeOverOf): asked before anything is confirmed.
     shell: shellOf(store, family,
       assignment !== null && assignment.state === "ready-to-check" && assignment.receipt !== null && assignment.receipt.taskId === current.id
-        ? assignment.receipt.runId : builds[0]?.id ?? null),
+        ? assignment.receipt.runId : builds[0]?.id ?? null, current.refId, runs),
     failure: current.state === "failed" ? failureOf(store, ref?.id ?? null, current.repo, builds) : null,
     waiting: (() => {
       const waiting = waitingOf(store, current.id, now);
@@ -191,6 +194,17 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
     // Every build of this task, its revisions' included, newest first: "attempt N" is the Nth of them, as the task page
     // numbers its results (one count the person reads everywhere; the console's build ids count across tasks).
     familyBuilds: familyBuildsOf(store, family, current.refId, runs),
+    // The findings sent to this family (omitted when empty), and the stopped attempt its Resume names (omitted when none;
+    // skipped for done, cancelled, live, or ready-to-check tasks so ordinary step reads stay within wire/SQL budgets).
+    ...(() => {
+      const findings = findingsOf(store, family.problem === null ? root.id : current.id, canSee);
+      return findings.length === 0 ? {} : { findings };
+    })(),
+    ...(() => {
+      if (ref === null || current.state === "done" || current.state === "cancelled" || live !== null || assignment?.state === "ready-to-check" || !runs.some(r => r.role !== "reviewer" && r.outcome !== null)) return {};
+      const control = taskControlOf(store, ref.id, now);
+      return control.kind === "paused" ? { stopped: { run: control.run } } : {};
+    })(),
     room: `task:${encodeURIComponent(root.id)}`,
   };
 }
@@ -200,6 +214,15 @@ function familyBuildsOf(store: Store, family: TaskFamily, currentRef: number, cu
   const isBuild = (run: Run) => run.role === "builder" || run.role === "scout" || run.role === "repair";
   return family.versions.flatMap(version => version.refId === currentRef ? currentRuns : store.runsFor(version.refId))
     .filter(isBuild).map(run => run.id).sort((a, b) => b - a);
+}
+
+/** The family's findings as rows (StepCards.findings): newest first, at most FINDINGS_MAX, read in one statement, only
+ * those on a project the reader can see, their words cleaned (no controls, no secrets). */
+function findingsOf(store: Store, familyRoot: string, canSee: (repo: string | null) => boolean): NonNullable<StepCards["findings"]> {
+  return findingRowsOfFamily(store, familyRoot, FINDINGS_MAX).filter(one => one.repo !== null && canSee(one.repo)).map(one => ({
+    id: one.id, source: one.source, from: cleanFindingText(findingFromWords(one), 200), severity: one.severity,
+    file: one.file === null ? null : cleanFindingText(one.file, 500) || null, line: one.line, summary: cleanFindingText(one.summary, FINDING_TEXT_LIMIT), state: one.state,
+  }));
 }
 
 /** What Run checks again posts (POST /r/<run>/checks `level`, the task page's own Run checks): the current result's build
@@ -232,10 +255,13 @@ export const SHELL_NO_RESULT = "This build has no saved result yet. Wait for it 
 export const SHELL_NO_COMMIT = "This build has no saved commit to open a terminal on.";
 
 /** Open build shell's build (`run`) and why it can't be opened (null: it can be, as far as the saved facts say). */
-function shellOf(store: Store, family: TaskFamily, runId: number | null): StepCards["shell"] {
+function shellOf(store: Store, family: TaskFamily, runId: number | null, currentRef?: number, currentRuns?: readonly Run[]): StepCards["shell"] {
   if (runId === null) return null;
-  const run = resultRunsOf(store, family).find(one => one.id === runId)
-    ?? takeOverRunsOf(store, family).find(one => one.id === runId)
+  const cached = currentRuns?.find(one => one.id === runId && isTakeOverRun(one)) ?? null;
+  const run = cached
+    ?? family.versions
+      .flatMap(version => version.refId === currentRef && currentRuns !== undefined ? currentRuns : store.runsFor(version.refId))
+      .find(one => one.id === runId && isTakeOverRun(one))
     ?? null;
   if (run === null) return { run: runId, why: SHELL_NO_RESULT };
   if (takeOverRevisionOf(run) === null) return { run: runId, why: SHELL_NO_COMMIT };

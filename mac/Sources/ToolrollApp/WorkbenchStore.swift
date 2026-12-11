@@ -134,9 +134,7 @@ public final class WorkbenchStore {
     public var activeProject: String? = nil {
         didSet { if activeProject != oldValue { pickerProjectChanged() } }
     }
-    /** The project whose agents and models the chat pickers show: an open chat's own, else the chosen project. */
     var pickerProject: String? { selectedChatThread?.projectName ?? activeProject ?? selectedProject ?? allProjects.first }
-    /** Gemini's route and models depend on the project (its network settings): a new project reads its own. */
     private func pickerProjectChanged() {
         guard let project = pickerProject, client != nil, isLocalSession else { return }
         Task { try? await refreshDirectChatPicker(project: project) }
@@ -371,7 +369,6 @@ public final class WorkbenchStore {
     private(set) var client: ToolrollClient?
     private var sseTask: Task<Void, Never>?
     private var sseRooms: [String] = []
-    /// When the live stream last said anything (a frame, a tick): silence past LiveStreamPolicy.tickTimeout reopens it.
     private var lastLiveFrameAt = Date.distantPast
     private var demoApprovedTasks: Set<String> = []
 
@@ -1296,7 +1293,6 @@ public final class WorkbenchStore {
         liveRunDiff = nil
         isChatDiffDrawerOpen = false
         composerFocusTick &+= 1
-        // Home's pickers show the chosen project's agents again, not the chat that was open.
         pickerProjectChanged()
         restartSSE()
     }
@@ -1379,8 +1375,6 @@ public final class WorkbenchStore {
         reconcileDefaultChatModel()
     }
 
-    /// Home's chosen model must be one this project offers: Gemini's models depend on the project's network settings
-    /// (its route), so after a project change a model only the old project offered is replaced by this one's first.
     private func reconcileDefaultChatModel() {
         guard selectedChatThreadId == nil, !useLeadForNextChat else { return }
         let offered = directChatModels.filter { $0.provider == defaultChatProvider }
@@ -1531,7 +1525,6 @@ public final class WorkbenchStore {
                 directChatModels = list.models
             }
             if selectedChatThreadId == nil, let project = activeProject ?? selectedProject ?? allProjects.first {
-                // The picker is extra: a failed read of it never holds back the threads themselves.
                 try? await refreshDirectChatPicker(project: project)
             }
             let existingById = Dictionary(uniqueKeysWithValues: chatThreads.map { ($0.id, $0) })
@@ -1570,7 +1563,6 @@ public final class WorkbenchStore {
             guard !deletingChatThreadIds.contains(threadId) else { return }
             let updated = AgentChatThread(detail: detail)
             if selectedChatThreadId == threadId {
-                // The picker is extra: a failed read of it never holds back the chat's own update.
                 try? await refreshDirectChatPicker(project: updated.projectName)
             }
             if let idx = chatThreads.firstIndex(where: { $0.id == threadId }) {
@@ -1940,8 +1932,6 @@ public final class WorkbenchStore {
         }
     }
 
-    /// An agent's name as the server's inventory gives it (a Gemini chat over ACP, `antigravity`, is Gemini), else this
-    /// app's own words for its id.
     public func agentName(for provider: AgentChatProvider) -> String {
         provider.displayName(serverLabel: agentsRead.agents.first(where: { $0.id == provider.rawValue })?.name)
     }
@@ -3256,9 +3246,6 @@ public final class WorkbenchStore {
         }
     }
 
-    /// A workspace write (GET /live's workspace room): the lists it shows, the lead's state, terminals and pending agent
-    /// requests, read again. Models, agents, projects and the selected task's details are not: they have their own rooms
-    /// or change only when opened (refreshAll).
     private func refreshWorkList() async {
         refreshAgentRequests(notifyNew: true)
         guard !activeProfile.isDemo, let client else { await refreshAll(); return }
@@ -3280,7 +3267,6 @@ public final class WorkbenchStore {
         if let terms = try? await termsReq { terminalsResponse = terms }
         if let fleet = try? await fleetReq { applyLiveFleetResponse(fleet) }
         automations = try? await client.fetchAutomations()
-        // A run that started or finished changes which rooms the stream should be in.
         restartSSE()
     }
 
@@ -4828,7 +4814,6 @@ public final class WorkbenchStore {
         guard leadChat.busy, let client, !activeProfile.isDemo else { return }
         let project = selectedProject
         leadBusyPollTask = Task { [weak self] in
-            // The chat room pushes the running reply and its end; this reads only while that stream is down.
             for _ in 0..<360 {
                 try? await Task.sleep(for: LiveStreamPolicy.leadBusyFallback)
                 if Task.isCancelled { return }
@@ -5292,8 +5277,6 @@ public final class WorkbenchStore {
     private func startAgentRequestPolling() {
         agentRequestPollTask?.cancel()
         agentRequestPollTask = Task { [weak self] in
-            // A new agent request is a workspace write: the workspace room re-reads them (refreshWorkList). This reads
-            // only while that stream is down.
             while !Task.isCancelled {
                 try? await Task.sleep(for: LiveStreamPolicy.agentRequestFallback)
                 guard !Task.isCancelled, let self else { return }
@@ -5622,7 +5605,6 @@ public final class WorkbenchStore {
     private func handleLiveStreamSignal(_ signal: LiveSignal) async {
         switch signal {
         case .hello:
-            // The server admitted every room: the stream is up, so the slow fallbacks stand down.
             sseConnected = true
         case .tick:
             sseConnected = true
@@ -5656,7 +5638,6 @@ public final class WorkbenchStore {
         }
     }
 
-    /// One room event: read again only what it names.
     private func handleLiveRoute(_ route: LiveRoomRoute) async {
         switch route {
         case .everything:

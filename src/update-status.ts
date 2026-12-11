@@ -42,6 +42,8 @@ export type UpdateStatus = {
   keptAside: string | null;
   notesUrl: string | null;
   rollbackTo: string | null;
+  /** Exact completed update journal id that `--rollback` would return from; omitted when rollback is unavailable. */
+  rollbackAttemptId?: string | null | undefined;
   cancellable: boolean;
   canEscalateNow: boolean;
   /** The canonical primary and secondary lines (section A), the same words on every surface. */
@@ -160,6 +162,7 @@ export function updateStatus(input: UpdateStatusInput): UpdateStatus {
   const live = input.liveAgents ?? (() => countOpenAgents(j?.databaseFile ?? join(input.stateDir, "orders.db")));
   const expectedRestartSeconds = estimateRestartSeconds(input.stateDir);
   const rollbackTo = last !== null && last.to.version === input.current ? last.from.version : null;
+  const rollbackAttemptId = rollbackTo !== null && last !== null ? last.id : null;
   const journalState = j === null ? null : stateOf(j, input.now);
   const active = j !== null && !runtimeUpdateTerminal(j.phase);
   const running = j !== null && active ? lockHeld(join(j.stageDir, "worker.sqlite")) : false;
@@ -169,7 +172,7 @@ export function updateStatus(input: UpdateStatusInput): UpdateStatus {
     base = {
       version: 1, state: newer === null ? "idle" : "available", id: null, kind: null, from: input.current, to: newer?.version ?? null,
       security: newer?.security ?? false, when: null, at: null, expectedRestartSeconds, carryingOver: live(), waitingOn: [], steps: stepsOf(null),
-      error: null, keptAside: null, notesUrl: newer?.url ?? null, rollbackTo, cancellable: false, canEscalateNow: false, running: false, updatedAt: null,
+      error: null, keptAside: null, notesUrl: newer?.url ?? null, rollbackTo, ...(rollbackAttemptId === null ? {} : { rollbackAttemptId }), cancellable: false, canEscalateNow: false, running: false, updatedAt: null,
     };
   } else {
     // The carried count belongs to this update only once it has carried runs over; before that, what is live now.
@@ -183,7 +186,7 @@ export function updateStatus(input: UpdateStatusInput): UpdateStatus {
       error: journalState === "failed" || journalState === "rolled-back" || journalState === "needs-attention" ? (j.error ?? null) : null,
       keptAside: j.keptAside ?? j.backupPath ?? null,
       notesUrl: j.kind === "update" ? `${RELEASES_PAGE}v${j.to.version}` : null,
-      rollbackTo, cancellable: active && CANCELLABLE.has(j.phase), canEscalateNow: runtimeUpdateEscalatable(j), running, updatedAt: j.updatedAt,
+      rollbackTo, ...(rollbackAttemptId === null ? {} : { rollbackAttemptId }), cancellable: active && CANCELLABLE.has(j.phase), canEscalateNow: runtimeUpdateEscalatable(j), running, updatedAt: j.updatedAt,
     };
     if (journalState === "needs-attention") base.keptAside = j.backupPath ?? j.keptAside ?? null;
     if (journalState === "rolled-back") base.keptAside = j.keptAside ?? null;
@@ -210,4 +213,9 @@ export function updateStatusLines(s: UpdateStatus): string[] {
   if (s.state === "done" && s.notesUrl !== null) lines.push(`What's new: ${s.notesUrl}`);
   if (s.next !== null) lines.push(`Next: ${s.next}`);
   return lines;
+}
+
+/** What makes an update status change worth notifying or pushing: the parts a person sees (never the clock alone). */
+export function updateChangeKey(status: UpdateStatus): string {
+  return JSON.stringify([status.state, status.id, status.to, status.primary, status.secondary, status.steps.map(one => one.status), status.waitingOn, status.carryingOver, status.cancellable, status.canEscalateNow]);
 }

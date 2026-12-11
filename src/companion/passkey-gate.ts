@@ -446,8 +446,14 @@ export function activePasskeyLease(store: Store, deviceId: string, accountName: 
   return { ...lease, expiresAtMs };
 }
 
+/** Verbs that an approvals window (lease) may carry. High-trust acts (`land`, `ship`, `policy`, `update`) are always refused. */
+const LEASE_ELIGIBLE_VERBS: ReadonlySet<PasskeyVerb> = new Set(["approve", "accept", "resume"]);
+
 /** Re-verifies a device's approvals window inside a verb's transaction (the domain gate's side of `PasskeyLeaseUse`). */
-export function verifyPasskeyLease(store: Store, input: { accountName: string; repo: string | null; proof: PasskeyLeaseUse; now: Date }): PasskeyGateResult {
+export function verifyPasskeyLease(store: Store, input: { accountName: string; repo: string | null; proof: PasskeyLeaseUse; now: Date; verb?: PasskeyVerb }): PasskeyGateResult {
+  if (input.verb !== undefined && !LEASE_ELIGIBLE_VERBS.has(input.verb)) {
+    return { ok: false, code: "step_up_required", message: "Confirm with your passkey for this action." };
+  }
   const lease = activePasskeyLease(store, input.proof.deviceId, input.accountName, input.now);
   if (lease === null) {
     return { ok: false, code: "step_up_required", message: "Your approvals window ended. Confirm with your passkey." };

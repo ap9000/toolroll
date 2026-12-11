@@ -363,6 +363,10 @@ fn a_busy_program_loses_no_output_while_someone_types() {
     }
     // A bound for a starved CI runner, not a latency measure: the fact waited on is the keys on screen, in order.
     run.wait_for(&format!("\u{2301} {typed}"), 20);
+    // Ensure the stream has actually crossed the 4 MiB output budget before stopping it.
+    wait_until("at least 4 MiB streamed", 20, || {
+        engine.state.lock().unwrap().term_stream_bytes > 4 << 20
+    });
     engine.state.lock().unwrap().term_stream_stop = true;
     // The same starved-runner bound: the fact is the stream's last line on screen (after every byte before it).
     run.wait_for("stream-end-7f3a", 20);

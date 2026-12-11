@@ -94,6 +94,7 @@ final class SystemSurfaces {
         lastSources = nil
         lastReloaded = nil
         if let store, let flag { note(CompanionGlanceWriter.remove(files: store, flag: flag)) }
+        ToolrollAppGroup.shareDraftStore?.clear()
         WidgetCenter.shared.reloadAllTimelines()
         activities.endAll()
     }

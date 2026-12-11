@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 enum IPadSelection: Hashable {
     case task(String)
     case thread(ChatThread)
+    case roadmap
     case deck
     case allMacs
 }
@@ -28,6 +29,7 @@ final class AppCommands {
         case settings
         case filter(WorkFilter)
         case lead
+        case roadmap
         case allMacs
     }
 
@@ -62,6 +64,8 @@ struct ToolrollCommands: Commands {
             Divider()
             Button("Lead") { AppCommands.shared.send(.lead) }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
+            Button("Roadmap") { AppCommands.shared.send(.roadmap) }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
             Button("All Macs") { AppCommands.shared.send(.allMacs) }
                 .keyboardShortcut("m", modifiers: [.command, .shift])
             Divider()
@@ -159,8 +163,9 @@ struct IPadRootView: View {
         .onChange(of: commands.generation) { _, _ in handle(commands.last) }
         .onChange(of: router.generation) { _, _ in takeRoutes() }
         .onChange(of: chat.tab) { _, tab in
-            // Siri's "Ask the lead" and the Lead route pick the Lead tab on iPhone; here they open the conversation.
+            // Siri's "Ask the lead" and the Lead/Roadmap routes pick the tab on iPhone; here they open the view.
             if tab == .lead, !isThread { select(.thread(chat.thread)) }
+            if tab == .roadmap, selection != .roadmap { select(.roadmap) }
         }
         .onChange(of: chat.thread) { _, thread in
             if isThread { selection = .thread(thread) }
@@ -211,6 +216,11 @@ struct IPadRootView: View {
             NavigationStack {
                 AllMacsView(appState: appState)
             }
+        case .roadmap:
+            IPadRoadmapView(
+                appState: appState,
+                onOpenTask: { taskId in select(.task(taskId)) }
+            )
         case .deck:
             NavigationStack {
                 DecideDeckView(
@@ -230,6 +240,8 @@ struct IPadRootView: View {
         case .thread(let thread):
             if chat.thread != thread { chat.open(thread) }
             chat.tab = .lead
+        case .roadmap:
+            chat.tab = .roadmap
         case .task, .deck, .allMacs:
             chat.tab = .work
         }
@@ -250,6 +262,7 @@ struct IPadRootView: View {
         case .settings?: showSettings = true
         case .filter(let next)?: filter = next
         case .lead?: select(.thread(chat.thread))
+        case .roadmap?: select(.roadmap)
         case .allMacs?: if appState.hasSeveralMacs { select(.allMacs) }
         case nil: break
         }
@@ -260,7 +273,7 @@ struct IPadRootView: View {
         let route = router.take {
             switch $0 {
             case .needsYou, .running, .task: return true
-            case .lead, .macTask: return false
+            case .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem, .updates, .macUpdates: return false
             }
         }.last
         switch route {
@@ -279,6 +292,7 @@ struct IPadRootView: View {
         switch parts.first {
         case "task" where parts.count >= 2: select(.task(parts[1]))
         case "lead": select(.thread(.lead))
+        case "roadmap": select(.roadmap)
         case "allmacs": select(.allMacs)
         case "jump": showJump = true
         case "settings": showSettings = true
@@ -326,12 +340,45 @@ private struct IPadSidebar: View {
                     MacNoticeCard(text: notice) { appState.notice = nil }
                 }
                 if case .unreachable(let hint) = appState.connection {
-                    if appState.localNetworkDenied { LocalNetworkCard() } else { OfflineCard(appState: appState, hint: hint, pairAgain: pairAgain) }
+                    if appState.isRestartingUpdate { RestartingCard(appState: appState) }
+                    else if appState.localNetworkDenied { LocalNetworkCard() }
+                    else { OfflineCard(appState: appState, hint: hint, pairAgain: pairAgain) }
                 }
                 if appState.isTerminal {
                     terminalCard
                 } else {
                     if appState.hasSeveralMacs { allMacsRow }
+                    Button {
+                        selection = .roadmap
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "rectangle.split.3x1")
+                                .font(.subheadline.weight(.medium))
+                            Text("Roadmap")
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            if let total = appState.roadmapBoardState.value?.totalCount, total > 0 {
+                                Text("\(total)")
+                                    .font(.caption.monospacedDigit())
+                                    .opacity(selection == .roadmap ? 0.85 : 0.65)
+                            }
+                        }
+                        .foregroundStyle(selection == .roadmap ? appearance.onSignal : ToolrollTheme.ink)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(
+                            selection == .roadmap ? appearance.signal : ToolrollTheme.surface,
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        )
+                        .overlay {
+                            if selection != .roadmap {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(ToolrollTheme.border, lineWidth: 1)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("ipad.sidebar.roadmap")
                     if appearance.swipeToDecide {
                         Button {
                             selection = .deck
@@ -362,9 +409,12 @@ private struct IPadSidebar: View {
                     }
                     if appState.approvalsNeedPasskey { ApprovalsNeedPasskeyCard(appState: appState) }
                     if !appState.isOffline {
-                        // Newest / Oldest first beside the filters while two or more wait (never a row of its own).
+                        // Newest / Oldest first and Project filter beside the filters (never a row of its own).
                         HStack(spacing: 8) {
                             filterPicker
+                            if appState.workProjectChoices.count >= 2 {
+                                WorkProjectMenu(project: Binding(get: { appState.workProject }, set: { appState.workProject = $0 }), choices: appState.workProjectChoices)
+                            }
                             if sortable { NeedsOrderMenu(order: Binding(get: { appState.needsOrder }, set: { appState.needsOrder = $0 }), compact: true) }
                         }
                         .padding(.vertical, 4)
@@ -383,17 +433,19 @@ private struct IPadSidebar: View {
             guard !appState.isTerminal else { return }
             await appState.loadInbox(filter.view)
             if filter != .running { await appState.loadInbox(.running, quiet: true) }
+            await appState.loadWorkProjects()
             await appState.loadLiveFleet(quiet: true)
             appState.refreshOtherMacs(force: true)
         }
-        .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)") {
+        .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)#\(appState.workProject?.id ?? "")") {
             await appState.loadInbox(filter.view)
             if filter != .running { await appState.loadInbox(.running, quiet: true) }
             if filter == .needsYou { await appState.loadInbox(.completed, quiet: true) }
             await appState.loadLiveFleet(quiet: true)
             await prefetch()
         }
-        .task(id: "\(filter.rawValue)#\(appState.isDemoMode)") {
+        .task(id: "\(appState.refreshTick)#\(appState.isDemoMode)") { await appState.loadWorkProjects() }
+        .task(id: "\(filter.rawValue)#\(appState.isDemoMode)#\(appState.workProject?.id ?? "")") {
             // The Mac pushes changes (workspace.events): a timed read runs only while that stream is down.
             while !Task.isCancelled {
                 try? await Task.sleep(for: appState.fallbackPoll(legacy: filter == .running ? 5 : 15))
@@ -796,6 +848,7 @@ private struct JumpView: View {
             }
         }
         out.append(Item(id: "c:lead", title: "Lead", detail: "Conversation", symbol: "bubble.left.and.bubble.right", target: .select(.thread(.lead))))
+        out.append(Item(id: "r:roadmap", title: "Roadmap", detail: "Board & grouped list", symbol: "rectangle.split.3x1", target: .select(.roadmap)))
         for recent in chat.recents {
             out.append(Item(id: "c:\(recent.id)", title: recent.title, detail: "Conversation", symbol: "text.bubble", target: .select(.thread(recent.thread))))
         }

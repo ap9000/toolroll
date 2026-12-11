@@ -32,7 +32,7 @@ import { randomBytes } from "node:crypto";
 import { boardRunOf } from "../agent-board.js";
 import { checkUpdateResponse, updateRequestSchema, type UpdateActed, type UpdateStatusRead } from "../contracts/engine-api.js";
 import { cancelUpdate, checkForUpdate, requestUpdate, rollbackUpdate, type UpdateActDeps, type UpdateActResult } from "../update-actions.js";
-import { updateStatus } from "../update-status.js";
+import { updateChangeKey, updateStatus } from "../update-status.js";
 import { currentRuntime, launchRuntimeUpdate } from "../toolroll-update.js";
 import { installMethod } from "../install-method.js";
 import { PACKAGE_VERSION } from "../version.js";
@@ -1101,6 +1101,26 @@ export type UpdateEngineRuntime = Pick<ServerRuntime, "store" | "clock" | "check
 
 const UPDATE_GUARD_FIELDS: ReadonlySet<string> = new Set(CONSOLE_FORMS.mutationGuard.fields);
 
+/** Builds UpdateActDeps from the console's runtime seams, shared by `/engine/update` and companion `update.*.v1` RPCs. */
+export function updateActDeps(input: {
+  stateDir: string;
+  databaseFile: string;
+  actor: string;
+  now: Date;
+  updates?: ServerRuntime["options"]["updates"];
+}): UpdateActDeps {
+  const version = input.updates?.current ?? PACKAGE_VERSION;
+  return {
+    stateDir: input.stateDir,
+    databaseFile: input.databaseFile,
+    current: { version, dist: input.updates?.dist ?? currentRuntime(version).dist },
+    method: input.updates?.method ?? installMethod(),
+    actor: input.actor,
+    now: input.now,
+    launch: input.updates?.launch ?? launchRuntimeUpdate,
+  };
+}
+
 /** The update routes' handlers by route id: the same acts (update-actions.ts) and status (update-status.ts) as
  * Settings → Updates and `toolroll update --status --json`. An instance operator's only. */
 export function createUpdateEngineHandlers(runtime: UpdateEngineRuntime) {
@@ -1113,18 +1133,13 @@ export function createUpdateEngineHandlers(runtime: UpdateEngineRuntime) {
   const statusNow = (stateDir: string): UpdateStatusRead => updateStatus({ stateDir, current: current(), now: clock() });
   const operatorOf = (ctx: HandlerContext): boolean => store.isInstanceOperator(ctx.who.name);
   const acted = (response: JsonResponse, stateDir: string, result: UpdateActResult | { ok: false; error: "password"; message: string }): void => {
-    const status = result.ok ? 200 : result.error === "password" ? 403 : result.error === "busy" || result.error === "past-switch" ? 409 : result.error === "launch" ? 500 : 400;
-    const payload: UpdateActed = { version: ENGINE_API_VERSION, ok: result.ok, error: result.ok ? null : result.error, message: result.message, status: statusNow(stateDir) };
+    const mappedError = result.ok ? null : result.error === "stale" ? "busy" : result.error;
+    const status = result.ok ? 200 : mappedError === "password" ? 403 : mappedError === "busy" || mappedError === "past-switch" ? 409 : mappedError === "launch" ? 500 : 400;
+    const payload: UpdateActed = { version: ENGINE_API_VERSION, ok: result.ok, error: mappedError, message: result.message, status: statusNow(stateDir) };
     json(response, status, checkUpdateResponse("updateActed", payload));
   };
-  const depsOf = (ctx: HandlerContext, at: { stateDir: string; databaseFile: string }): UpdateActDeps => {
-    const version = current();
-    return {
-      ...at, current: { version, dist: runtime.options.updates?.dist ?? currentRuntime(version).dist },
-      method: runtime.options.updates?.method ?? installMethod(), actor: ctx.who.name, now: clock(),
-      launch: runtime.options.updates?.launch ?? launchRuntimeUpdate,
-    };
-  };
+  const depsOf = (ctx: HandlerContext, at: { stateDir: string; databaseFile: string }): UpdateActDeps =>
+    updateActDeps({ ...at, actor: ctx.who.name, now: clock(), ...(runtime.options.updates === undefined ? {} : { updates: runtime.options.updates }) });
 
   /** GET /engine/update: the status payload, no query. */
   async function updateRead(ctx: HandlerContext): Promise<void> {
@@ -1180,6 +1195,4 @@ export function updateChangedEvent(status: UpdateStatusRead): string {
 }
 
 /** What makes an update.changed worth sending: the parts a person sees change (never the clock alone). */
-export function updateChangeKey(status: UpdateStatusRead): string {
-  return JSON.stringify([status.state, status.id, status.to, status.primary, status.secondary, status.steps.map(one => one.status), status.waitingOn, status.carryingOver, status.cancellable, status.canEscalateNow]);
-}
+export { updateChangeKey };

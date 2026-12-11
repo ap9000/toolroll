@@ -369,10 +369,15 @@ func approveParamsEncoding() throws {
     #expect(key.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"#, options: .regularExpression) != nil)
     let fresh = try json(LiveCompanionSource.approveParams(task: "t", digest: "d", challenge: "", idempotencyKey: key, assertion: nil, useFreshSession: true))
     #expect(fresh["assertion"] == nil)
+    #expect(fresh["note"] == nil)
     #expect(fresh["useFreshSession"] as? Bool == true)
     #expect(fresh["idempotencyKey"] as? String == key)
-    let live = try json(LiveCompanionSource.approveParams(task: "t", digest: "d", challenge: "c", idempotencyKey: key, assertion: assertion, useFreshSession: false))
+    let live = try json(LiveCompanionSource.approveParams(task: "t", digest: "d", note: "Keep old route", challenge: "c", idempotencyKey: key, assertion: assertion, useFreshSession: false))
     #expect((live["assertion"] as? [String: Any])?["credentialId"] as? String == "Y3JlZA")
+    #expect(live["note"] as? String == "Keep old route")
+    let withNote = ApprovalIntent.approve(task: "t", digest: "d", note: "Note A")
+    let differentNote = ApprovalIntent.approve(task: "t", digest: "d", note: "Note B")
+    #expect(withNote != differentNote)
 }
 
 @Test("a refusal the Mac replays inside a success envelope is thrown as that refusal")
@@ -770,4 +775,189 @@ func cardApprovalActDecodes() throws {
     #expect(try decode(#"{"id":1,"truncated":true,"act":{"kind":"approve","task":"t-1","digest":"7a4e"},"unlock":true}"#).approval == nil)
     #expect(try decode(#"{"id":1,"canConfirm":true,"actionLabel":"Resume","unlock":true}"#).needsUnlock)
     #expect(try decode(#"{"id":1,"kind":"task_action","canConfirm":true,"actionLabel":"Stop task"}"#).isStop)
+}
+
+private final class ScriptedFallbackMac: CompanionDataSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _steers: [TaskSteerRequest] = []
+    private var replies: [Result<TaskSteerResult, Error>]
+    private let onSteer: (@Sendable () -> Void)?
+
+    init(replies: [Result<TaskSteerResult, Error>] = [], onSteer: (@Sendable () -> Void)? = nil) {
+        self.replies = replies
+        self.onSteer = onSteer
+    }
+
+    var steers: [TaskSteerRequest] { lock.withLock { _steers } }
+
+    func steerTask(_ request: TaskSteerRequest) async throws -> TaskSteerResult {
+        let next: Result<TaskSteerResult, Error> = lock.withLock {
+            _steers.append(request)
+            return replies.isEmpty ? .success(TaskSteerResult(task: request.task, run: request.run, noteId: 1, replayed: false)) : replies.removeFirst()
+        }
+        onSteer?()
+        return try next.get()
+    }
+
+    // Unused by fallback tests.
+    func workRows(view: WorkView, cursor: String?) async throws -> WorkRows { throw CancellationError() }
+    func taskSteps(task: String) async throws -> StepCards { throw CancellationError() }
+    func taskDiff(task: String, run: Int?) async throws -> ResultDiff { throw CancellationError() }
+    func taskDiffFile(task: String, run: Int, file: Int) async throws -> ResultDiffFile { throw CancellationError() }
+    func runWindow(run: Int, cursor: String?) async throws -> LiveSessionWindow { throw CancellationError() }
+    func watchRun(run: Int, cursor: String?) async throws -> AsyncThrowingStream<LiveRecord, Error> { throw CancellationError() }
+    func passkeyStatus() async throws -> PasskeyStatus { throw CancellationError() }
+    func passkeyLock() async throws -> PasskeyLockResponse { throw CancellationError() }
+    func passkeyRegisterBegin() async throws -> PasskeyRegisterBeginResponse { throw CancellationError() }
+    func passkeyRegisterFinish(challenge: String, credentialId: String, clientDataJSON: String, attestationObject: String, label: String?) async throws -> PasskeyRegisterFinishResponse { throw CancellationError() }
+    var supportsApprovalsUnlock: Bool { false }
+    func approvalsUnlockChallenge(minutes: Int) async throws -> ApprovalChallengeResponse { throw CancellationError() }
+    func approvalsUnlock(minutes: Int, challenge: String, assertion: WebAuthnAssertion) async throws -> ApprovalsUnlockResponse { throw CancellationError() }
+    func approvalChallenge(verb: PasskeyApprovalVerb, task: String, digest: String?, runId: Int?, receiptDigest: String?, note: String?, publish: Bool?, forceFresh: Bool?) async throws -> ApprovalChallengeResponse { throw CancellationError() }
+    func approveTask(task: String, digest: String, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskApproveResponse { throw CancellationError() }
+    func acceptTask(task: String, runId: Int?, receiptDigest: String, note: String?, publish: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskAcceptResponse { throw CancellationError() }
+    func chatRead(thread: ChatThread) async throws -> PhoneChat { throw CancellationError() }
+    func chatSend(thread: ChatThread, text: String, idempotencyKey: String) async throws -> ChatSendResult { throw CancellationError() }
+    func watchChat(thread: ChatThread) async throws -> AsyncThrowingStream<ChatWatchRecord, Error> { throw CancellationError() }
+}
+
+@Test("older-Mac approval note fallback binds strictly to the original session and drops after a Mac switch (including during refreshAfterAction or in-flight steer)")
+@MainActor
+func approvalNoteFallbackBindsToOriginalSessionAndDropsAfterSwitch() async {
+    let olderMacResponse = TaskApproveResponse(ok: true, approved: true, task: "t-42", digest: "d1", noteSaved: nil)
+    let newerMacResponse = TaskApproveResponse(ok: true, approved: true, task: "t-42", digest: "d1", noteSaved: true)
+    let secondApproverResponse = TaskApproveResponse(ok: true, approved: false, secondApprover: true, have: 1, need: 2, task: "t-42", digest: "d1", noteSaved: false)
+
+    // 1. Same Mac stays active: older Mac receives task.steer on Mac A's own source/keys; Mac B is untouched.
+    var activeMac = "mac-a"
+    let macA = ScriptedFallbackMac()
+    let macB = ScriptedFallbackMac()
+    let keysA = ActionKeyLedger<WorkAction> { "key-a-1" }
+    let saved = await ApprovalNoteFallback.run(
+        taskId: "t-42",
+        note: "  Keep error messages concise  ",
+        response: olderMacResponse,
+        source: macA,
+        workKeys: keysA,
+        canRunActions: { true },
+        isOriginCurrent: { activeMac == "mac-a" },
+        pause: .zero
+    )
+    #expect(saved == .savedOnOriginalSession)
+    #expect(macA.steers.count == 1)
+    #expect(macA.steers.first?.note == "Keep error messages concise")
+    #expect(macA.steers.first?.idempotencyKey == "key-a-1")
+    #expect(macB.steers.isEmpty)
+
+    // 2. Switched from Mac A to Mac B during approval or during refreshAfterAction: fallback is dropped; neither Mac gets steer.
+    activeMac = "mac-b"
+    let macA2 = ScriptedFallbackMac()
+    let droppedBeforeSteer = await ApprovalNoteFallback.run(
+        taskId: "t-42",
+        note: "Mac A secret note",
+        response: olderMacResponse,
+        source: macA2,
+        workKeys: ActionKeyLedger<WorkAction>(),
+        canRunActions: { true },
+        isOriginCurrent: { activeMac == "mac-a" },
+        pause: .zero
+    )
+    #expect(droppedBeforeSteer == .droppedAfterSwitch)
+    #expect(macA2.steers.isEmpty)
+    #expect(macB.steers.isEmpty)
+
+    // 3. Switched from Mac A to Mac B while fallback steer is in flight (transient error): no retry and no error surfaced to Mac B.
+    final class ActiveFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _active = true
+        var active: Bool { lock.withLock { _active } }
+        func deactivate() { lock.withLock { _active = false } }
+    }
+    let originA3 = ActiveFlag()
+    let macA3 = ScriptedFallbackMac(
+        replies: [.failure(CompanionConnectionError.closed), .success(TaskSteerResult(task: "t-42", run: nil, noteId: 2, replayed: false))],
+        onSteer: { originA3.deactivate() }
+    )
+    let droppedMidRetry = await ApprovalNoteFallback.run(
+        taskId: "t-42",
+        note: "Mac A note mid-flight",
+        response: olderMacResponse,
+        source: macA3,
+        workKeys: ActionKeyLedger<WorkAction>(),
+        canRunActions: { true },
+        isOriginCurrent: { originA3.active },
+        pause: .zero
+    )
+    #expect(droppedMidRetry == .droppedAfterSwitch)
+    // Only the initial attempt ran before the switch; ActionRetry stopped instead of retrying after switch.
+    #expect(macA3.steers.count == 1)
+
+    // 4. Switched from Mac A to Mac B while fallback steer succeeded: outcome dropped so no loadTask/notice runs on Mac B.
+    let originA4 = ActiveFlag()
+    let macA4 = ScriptedFallbackMac(onSteer: { originA4.deactivate() })
+    let droppedAfterSuccess = await ApprovalNoteFallback.run(
+        taskId: "t-42",
+        note: "Mac A late success",
+        response: olderMacResponse,
+        source: macA4,
+        workKeys: ActionKeyLedger<WorkAction>(),
+        canRunActions: { true },
+        isOriginCurrent: { originA4.active },
+        pause: .zero
+    )
+    #expect(droppedAfterSuccess == .droppedAfterSwitch)
+
+    // 5. Newer Mac (noteSaved: true) sends no fallback steer; second approver reports unsaved only while origin is current.
+    let macA5 = ScriptedFallbackMac()
+    let atomic = await ApprovalNoteFallback.run(
+        taskId: "t-42",
+        note: "Saved atomically",
+        response: newerMacResponse,
+        source: macA5,
+        workKeys: ActionKeyLedger<WorkAction>(),
+        canRunActions: { true },
+        isOriginCurrent: { true },
+        pause: .zero
+    )
+    #expect(atomic == .notNeeded)
+    #expect(macA5.steers.isEmpty)
+
+    let secondSameMac = await ApprovalNoteFallback.run(
+        taskId: "t-42",
+        note: "Vote note",
+        response: secondApproverResponse,
+        source: macA5,
+        workKeys: ActionKeyLedger<WorkAction>(),
+        canRunActions: { true },
+        isOriginCurrent: { true },
+        pause: .zero
+    )
+    #expect(secondSameMac == .secondApproverNoteUnsaved)
+
+    let secondSwitched = await ApprovalNoteFallback.run(
+        taskId: "t-42",
+        note: "Vote note",
+        response: secondApproverResponse,
+        source: macA5,
+        workKeys: ActionKeyLedger<WorkAction>(),
+        canRunActions: { true },
+        isOriginCurrent: { false },
+        pause: .zero
+    )
+    #expect(secondSwitched == .droppedAfterSwitch)
+
+    // 6. Failure on original Mac while still active surfaces formatted error.
+    let macA6 = ScriptedFallbackMac(replies: [.failure(CompanionRPCError(code: "refused", message: "Task already finished"))])
+    let failedOnOrigin = await ApprovalNoteFallback.run(
+        taskId: "t-42",
+        note: "Late note",
+        response: olderMacResponse,
+        source: macA6,
+        workKeys: ActionKeyLedger<WorkAction>(),
+        canRunActions: { true },
+        isOriginCurrent: { true },
+        pause: .zero,
+        formatError: { ($0 as? CompanionRPCError)?.message ?? $0.localizedDescription }
+    )
+    #expect(failedOnOrigin == .failedOnOriginalSession("Task already finished"))
 }

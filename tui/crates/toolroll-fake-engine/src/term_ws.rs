@@ -64,11 +64,27 @@ async fn term_session_loop(s: Shared, socket: axum::extract::ws::WebSocket) {
     use axum::extract::ws::Message;
     use futures_util::SinkExt;
     let (mut sink, mut source) = socket.split();
-    // Bounded: a client that stops reading holds the stream back here too (the fake never buffers without limit).
-    let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<Message>(64);
+    // Bounded for the background stream (a client that stops reading holds the stream back here too), with a separate
+    // priority lane for initial screen/hello and interactive keystroke redraws so a busy stream cannot starve input
+    // processing or wedge 64 chunks ahead of each typed character.
+    let (stream_tx, mut stream_rx) = tokio::sync::mpsc::channel::<Message>(64);
+    let (priority_tx, mut priority_rx) = tokio::sync::mpsc::unbounded_channel::<Message>();
     let counted = s.clone();
     let writer = tokio::spawn(async move {
-        while let Some(m) = out_rx.recv().await {
+        let mut priority_open = true;
+        let mut stream_open = true;
+        while priority_open || stream_open {
+            let m = tokio::select! {
+                biased;
+                msg = priority_rx.recv(), if priority_open => match msg {
+                    Some(m) => m,
+                    None => { priority_open = false; continue; }
+                },
+                msg = stream_rx.recv(), if stream_open => match msg {
+                    Some(m) => m,
+                    None => { stream_open = false; continue; }
+                },
+            };
             let (len, redraw) = match &m {
                 Message::Binary(b) => (b.len() as u64, b.starts_with(REDRAW)),
                 _ => (0, false),
@@ -100,15 +116,13 @@ async fn term_session_loop(s: Shared, socket: axum::extract::ws::WebSocket) {
     let rows = Arc::new(std::sync::atomic::AtomicU16::new(30));
     let mut typed = String::new();
     for chunk in screen {
-        let _ = out_tx.send(Message::Binary(chunk.into())).await;
+        let _ = priority_tx.send(Message::Binary(chunk.into()));
     }
-    let _ = out_tx
-        .send(Message::Text(
-            r#"{"t":"hello","cols":100,"rows":30,"program":"shell","ended":false}"#.into(),
-        ))
-        .await;
+    let _ = priority_tx.send(Message::Text(
+        r#"{"t":"hello","cols":100,"rows":30,"program":"shell","ended":false}"#.into(),
+    ));
     let streamer = {
-        let out_tx = out_tx.clone();
+        let stream_tx = stream_tx.clone();
         let rows = rows.clone();
         let s = s.clone();
         tokio::spawn(async move {
@@ -130,12 +144,16 @@ async fn term_session_loop(s: Shared, socket: axum::extract::ws::WebSocket) {
                 s.state.lock().unwrap().term_stream_started = Some(started);
             }
             for chunk in std::iter::repeat_n(stream, repeat).flatten() {
-                if s.state.lock().unwrap().term_stream_stop {
-                    break;
+                {
+                    let mut st = s.state.lock().unwrap();
+                    st.term_stream_bytes = sent;
+                    if st.term_stream_stop {
+                        break;
+                    }
                 }
                 let chunk = in_full(chunk);
                 let len = chunk.len() as u64;
-                if out_tx.send(Message::Binary(chunk.into())).await.is_err() {
+                if stream_tx.send(Message::Binary(chunk.into())).await.is_err() {
                     return;
                 }
                 sent += len;
@@ -160,10 +178,11 @@ async fn term_session_loop(s: Shared, socket: axum::extract::ws::WebSocket) {
                 st.term_stream_ended = Some(std::time::Instant::now());
             }
             if !end.is_empty() {
-                let _ = out_tx.send(Message::Binary(in_full(end).into())).await;
+                let _ = stream_tx.send(Message::Binary(in_full(end).into())).await;
             }
         })
     };
+    drop(stream_tx);
     while let Some(Ok(frame)) = source.next().await {
         match frame {
             Message::Text(text) => {
@@ -187,12 +206,10 @@ async fn term_session_loop(s: Shared, socket: axum::extract::ws::WebSocket) {
                         "{}\x1b[2K\u{2301} {typed}\x1b8",
                         std::str::from_utf8(REDRAW).unwrap_or("")
                     );
-                    let _ = out_tx.send(Message::Binary(line.into_bytes().into())).await;
+                    let _ = priority_tx.send(Message::Binary(line.into_bytes().into()));
                 } else if v["t"] == "in" && echo {
                     let typed = v["d"].as_str().unwrap_or("").replace('\r', "\r\n");
-                    let _ = out_tx
-                        .send(Message::Binary(typed.into_bytes().into()))
-                        .await;
+                    let _ = priority_tx.send(Message::Binary(typed.into_bytes().into()));
                 }
             }
             Message::Close(_) => break,
@@ -200,6 +217,6 @@ async fn term_session_loop(s: Shared, socket: axum::extract::ws::WebSocket) {
         }
     }
     streamer.abort();
-    drop(out_tx);
+    drop(priority_tx);
     let _ = writer.await;
 }

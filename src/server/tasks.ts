@@ -611,8 +611,11 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       const ref = store.lookupRef(one.id);
       return ref === null ? [] : store.runsFor(ref.id).filter(run => resultRunAdmissible(one.id, run, readProject)).map(run => run.id);
     }));
-    const decide = url.searchParams.has("decide") && url.searchParams.get("decide") !== "0" && url.searchParams.get("decide") !== "false";
-    return taskScreen(response, who, shown, null, 200, undefined, undefined, url.searchParams.get("edit") === "plan", { tab, result, admissible, recordPack, decide });
+    // The decision card is the page's default for a waiting plan (taskScreen still asks for an approver, a sheet approval
+    // and decision data); `?decide=0` or editing the plan shows the approval box instead.
+    const editPlan = url.searchParams.get("edit") === "plan";
+    const decide = !editPlan && url.searchParams.get("decide") !== "0" && url.searchParams.get("decide") !== "false";
+    return taskScreen(response, who, shown, null, 200, undefined, undefined, editPlan, { tab, result, admissible, recordPack, decide });
   }
 
   // v103: a task's evidence pack, as a printable page or JSON (the whole family, sealed ledger entries included).

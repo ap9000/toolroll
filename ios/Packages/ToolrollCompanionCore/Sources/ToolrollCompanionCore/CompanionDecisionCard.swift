@@ -249,6 +249,43 @@ public struct ApprovalTerms: Codable, Equatable, Sendable {
         self.usual = usual
         self.decision = decision
     }
+
+    /// Consent-critical terms that must stay visible above Approve on the iPhone Decision Card:
+    /// warnings/unusual flags (deduplicated), revision/amendment notes, and every cost/access/deviation/revision-change row.
+    /// Only routine settings (`usual`) and full step-by-step plan prose stay folded behind "See the full plan".
+    public struct ConsentSurface: Equatable, Sendable {
+        public let warnings: [String]
+        public let revision: String?
+        public let rows: [ApprovalTerms.Row]
+
+        public var hasVisibleTerms: Bool {
+            !warnings.isEmpty || revision != nil || !rows.isEmpty
+        }
+    }
+
+    private static let summaryOnlyLabels: Set<String> = [
+        "goal", "done when", "done", "verify", "agent", "why model", "sized by",
+    ]
+
+    public func consentSurface(decision: ApprovalDecision?) -> ConsentSurface {
+        var combinedWarnings: [String] = []
+        var seen = Set<String>()
+        for line in (decision?.unusual ?? []) + warnings {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            combinedWarnings.append(trimmed)
+        }
+        let rev = revision?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanRevision = (rev?.isEmpty == false) ? rev : nil
+        let consentRows = rows.filter { row in
+            let lowerLabel = row.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let lowerWords = row.words.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            // Revision limit diffs ("was …, now …") are always consent-critical regardless of label.
+            if lowerWords.hasPrefix("was ") { return true }
+            return !Self.summaryOnlyLabels.contains(lowerLabel)
+        }
+        return ConsentSurface(warnings: combinedWarnings, revision: cleanRevision, rows: consentRows)
+    }
 }
 
 public struct StepCard: Codable, Equatable, Sendable, Identifiable {
@@ -331,6 +368,10 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let check: WorkCheck?
     public let runChecks: RunChecksOffer?
     public let behindMain: BehindMain?
+    /// The findings sent to this task (newest first; nil from an older Mac).
+    public let findings: [StepFinding]?
+    /// The stopped attempt Resume names (nil: nothing stopped waits, or an older Mac).
+    public let stopped: StepStopped?
     public let room: String?
     public let passkey: StepPasskeyHints?
     public let finish: StepFinish?
@@ -364,6 +405,8 @@ public struct StepCards: Codable, Equatable, Sendable {
         check: WorkCheck? = nil,
         runChecks: RunChecksOffer? = nil,
         behindMain: BehindMain? = nil,
+        findings: [StepFinding]? = nil,
+        stopped: StepStopped? = nil,
         room: String? = nil,
         passkey: StepPasskeyHints? = nil,
         finish: StepFinish? = nil,
@@ -396,6 +439,8 @@ public struct StepCards: Codable, Equatable, Sendable {
         self.check = check
         self.runChecks = runChecks
         self.behindMain = behindMain
+        self.findings = findings
+        self.stopped = stopped
         self.room = room
         self.passkey = passkey
         self.finish = finish

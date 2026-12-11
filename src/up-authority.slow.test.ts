@@ -150,8 +150,7 @@ describe("start authority (easy-start C4): a laptop start, local mode's link, an
   });
 
   test("a new laptop install opens signed in as its owner with no password, before and after a password is set", async () => {
-    const [p40, p41, p42, p43] = await freePorts(4);
-    const first = await interactive(["--laptop", "--repo", repo], p40);
+    const first = await interactive(["--laptop", "--repo", repo], await freePort());
     expect(first.code, lines.join("\n")).toBe(0);
     expect(first.opened).toHaveLength(1);
     expect(first.sessions).toEqual([{ authority: "local-owner", localGeneration: 1 }]);
@@ -165,8 +164,8 @@ describe("start authority (easy-start C4): a laptop start, local mode's link, an
     } finally { store.close(); }
 
     // The next start: local again, nothing asked or written.
-    const second = await interactive(["--laptop", "--repo", repo], p41);
-    expect(second.code).toBe(0);
+    const second = await interactive(["--laptop", "--repo", repo], await freePort());
+    expect(second.code, lines.join("\n")).toBe(0);
     expect(second.sessions.filter(one => one.authority === "local-owner")).toHaveLength(2);
     expect(existsSync(loginFile())).toBe(false);
 
@@ -177,15 +176,15 @@ describe("start authority (easy-start C4): a laptop start, local mode's link, an
       const owner = enrolled.listApprovers()[0]!.name;
       expect(enrollOwnerPassword(enrolled, owner, hashPassword("set-later"), 1, new Date()).ok).toBe(true);
     } finally { enrolled.close(); }
-    const third = await interactive(["--repo", repo], p42);
-    expect(third.code).toBe(0);
+    const third = await interactive(["--repo", repo], await freePort());
+    expect(third.code, lines.join("\n")).toBe(0);
     expect(third.opened).toHaveLength(1);
     expect(third.sessions).toEqual([{ authority: "local-owner", localGeneration: 1 }]);
     expect(existsSync(loginFile())).toBe(false);
 
     // --no-open: no link at all.
-    const quiet = await interactive(["--laptop", "--repo", repo, "--no-open"], p43);
-    expect(quiet.code).toBe(0);
+    const quiet = await interactive(["--laptop", "--repo", repo, "--no-open"], await freePort());
+    expect(quiet.code, lines.join("\n")).toBe(0);
     expect(quiet.opened).toEqual([]);
   });
 

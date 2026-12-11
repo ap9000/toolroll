@@ -10,6 +10,7 @@ import WidgetKit
 struct ToolrollWidgetsBundle: WidgetBundle {
     var body: some Widget {
         WorkGlanceWidget()
+        RoadmapNextUpWidget()
         WorkLiveActivity()
         if #available(iOS 18.0, *) {
             OpenNeedsYouControl()
@@ -53,7 +54,11 @@ extension CompanionGlance {
             ],
             runningCount: 1, runningMore: false,
             running: [.init(id: "s3", taskId: nil, title: "Speed up CI", project: "infra", status: "Building", age: "2m")],
-            lastResult: .init(id: "s4", taskId: nil, title: "Fix session refresh", project: "api", status: "Landed", age: "1h")
+            lastResult: .init(id: "s4", taskId: nil, title: "Fix session refresh", project: "api", status: "Landed", age: "1h"),
+            roadmapNextUp: .init(count: 3, items: [
+                .init(id: "rm_s1", title: "Tighten webhook replay window", priority: 3, project: "api", needsYou: true),
+                .init(id: "rm_s2", title: "Add iPad multi-column board drag", priority: 2, project: "ios", needsYou: false),
+            ])
         )
     }
 }
@@ -86,6 +91,38 @@ struct WorkGlanceView: View {
         case .systemMedium: MediumGlanceView(glance: entry.glance)
         case .systemLarge: LargeGlanceView(glance: entry.glance)
         default: SmallGlanceView(glance: entry.glance)
+        }
+    }
+}
+
+/// Optional Next-up Roadmap widget: reads `CompanionGlance.roadmapNextUp`, strictly obeys `SystemSurfaces.showsTitles`
+/// (counts-only when off) and is scrubbed on unpair when the glance file is removed.
+struct RoadmapNextUpWidget: Widget {
+    static let kind = "dev.toolroll.ios.widget.roadmap-next-up"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: Self.kind, provider: GlanceProvider()) { entry in
+            RoadmapNextUpWidgetView(entry: entry)
+                .containerBackground(for: .widget) { WidgetPalette.paper }
+        }
+        .configurationDisplayName("Roadmap Next up")
+        .description("Items queued in Next up on your Roadmap. Shows counts only unless Show task titles is on.")
+        .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular])
+    }
+}
+
+struct RoadmapNextUpWidgetView: View {
+    let entry: GlanceEntry
+    @Environment(\.widgetFamily) private var family
+
+    var body: some View {
+        switch family {
+        case .accessoryRectangular:
+            RoadmapAccessoryNextUpView(glance: entry.glance)
+        case .systemMedium:
+            RoadmapMediumNextUpView(glance: entry.glance)
+        default:
+            RoadmapSmallNextUpView(glance: entry.glance)
         }
     }
 }

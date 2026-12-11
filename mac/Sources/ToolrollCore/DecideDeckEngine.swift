@@ -166,8 +166,6 @@ public struct DecideCardPresentation: Sendable, Equatable {
         self.visibleCaveats = visibleCaveats
     }
 
-    /// Resolves a single consolidated top banner and deduplicates protected-work / password copy
-    /// so every gated card states its requirement once.
     public static func resolve(
         card: DecideCard,
         activeBanner: String? = nil,
@@ -287,8 +285,6 @@ public struct DecideUndoHoldBuffer: Sendable, Equatable {
         self.queue = pending.map { [$0] } ?? []
     }
 
-    /// Stages a new pending commit with its own independent Undo window.
-    /// Never displaces or flushes earlier queued swipes.
     @discardableResult
     public mutating func stage(
         card: DecideCard,
@@ -313,7 +309,6 @@ public struct DecideUndoHoldBuffer: Sendable, Equatable {
         return commit
     }
 
-    /// Undoes the specified pending commit, or the most recent one (LIFO) if `id` is nil.
     public mutating func undo(id: String? = nil) -> DecidePendingCommit? {
         guard !queue.isEmpty else { return nil }
         if let id {
@@ -323,7 +318,6 @@ public struct DecideUndoHoldBuffer: Sendable, Equatable {
         return queue.removeLast()
     }
 
-    /// Removes and returns the commit matching `id` when its individual hold window expires.
     public mutating func take(id: String) -> DecidePendingCommit? {
         guard let idx = queue.firstIndex(where: { $0.id == id }) else { return nil }
         return queue.remove(at: idx)

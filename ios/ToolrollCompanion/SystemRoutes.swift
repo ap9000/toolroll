@@ -40,6 +40,19 @@ private struct RootSystemRoutes: ViewModifier {
             } message: {
                 Text("Siri or Shortcuts asked to add “\(router.choosingMac.first ?? "")” to the Lead tab as a draft. Nothing is sent until you tap Send.")
             }
+            .confirmationDialog("Which Mac is this roadmap item for?", isPresented: Binding(
+                get: { !router.choosingRoadmapMac.isEmpty },
+                set: { if !$0 { router.choosingRoadmapMac = [] } }
+            ), titleVisibility: .visible) {
+                ForEach(macsOnScreenFirst, id: \.id) { mac in
+                    Button(mac.id == app.activeMacID ? "\(mac.displayLabel) (on screen)" : mac.displayLabel) { chooseRoadmapMac(mac.id) }
+                }
+                Button("Cancel", role: .cancel) {
+                    app.roadmapNotice = "Your roadmap draft wasn't added."
+                }
+            } message: {
+                Text("Open “\(router.choosingRoadmapMac.first?.title ?? "")” as a pre-filled draft on which Mac? Nothing is saved until you tap Add.")
+            }
             .alert("Your draft is too long to add this", isPresented: Binding(
                 get: { !router.held.isEmpty },
                 set: { if !$0, !router.held.isEmpty { router.held.removeFirst() } }
@@ -50,13 +63,62 @@ private struct RootSystemRoutes: ViewModifier {
             } message: { entry in
                 Text("Siri or Shortcuts asked to add this to the Lead tab\(heldFor(entry)), but with your unsent draft it's over \(CompanionLeadDraft.maxCharacters) characters. Nothing was sent.\n\n\(entry.text)")
             }
+            .sheet(isPresented: Binding(
+                get: { app.updateSheetMac != nil },
+                set: { if !$0 { app.updateSheetMac = nil } }
+            )) {
+                if let mac = app.updateSheetMac {
+                    UpdateSheet(appState: app, targetMacID: mac)
+                }
+            }
     }
 
     private func handle() {
         guard !router.pending.isEmpty, let latest = router.latest else { return }
-        // A task on a named Mac: that Mac comes on screen first (an unknown Mac is ignored), then the task opens there.
-        let onMac = router.take { if case .macTask = $0 { return true } else { return false } }
+        // A task or roadmap item on a named Mac: switch to that Mac first (unknown Mac ignored).
+        let onMac = router.take {
+            switch $0 {
+            case .macTask, .macRoadmapItem, .macUpdates, .updates: return true
+            default: return false
+            }
+        }
         if let last = onMac.last { app.open(last) }
+
+        // Roadmap routes (including Share Extension handoff & AddToRoadmapIntent pre-filled drafts).
+        let roadmapRoutes = router.take {
+            switch $0 {
+            case .roadmap, .roadmapPendingDraft, .roadmapItem: return true
+            default: return false
+            }
+        }
+        if !roadmapRoutes.isEmpty {
+            chat.tab = .roadmap
+            var incomingDrafts: [CompanionRoadmapDraft] = []
+            for route in roadmapRoutes {
+                switch route {
+                case .roadmap(let draft?):
+                    incomingDrafts.append(draft)
+                case .roadmapPendingDraft:
+                    if let shared = ToolrollAppGroup.shareDraftStore?.consume() {
+                        incomingDrafts.append(shared)
+                    }
+                case .roadmapItem(let id):
+                    app.pendingRoadmapItemId = id
+                default:
+                    break
+                }
+            }
+            if !incomingDrafts.isEmpty {
+                if app.macs.count > 1, router.roadmapDraftMac == nil || router.roadmapDraftMac != app.activeMacID {
+                    router.roadmapDraftMac = nil
+                    router.choosingRoadmapMac += incomingDrafts
+                } else {
+                    router.roadmapDraftMac = nil
+                    app.pendingRoadmapDraft = incomingDrafts.last
+                }
+            }
+        }
+
         let drafts = router.take { if case .lead = $0 { return true } else { return false } }
         if !drafts.isEmpty {
             chat.open(.lead)
@@ -74,6 +136,8 @@ private struct RootSystemRoutes: ViewModifier {
         }
         switch latest {
         case .lead: chat.tab = .lead
+        case .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem: chat.tab = .roadmap
+        case .updates, .macUpdates: break
         case .needsYou, .running, .task, .macTask: chat.tab = .work
         }
     }
@@ -142,6 +206,23 @@ extension RootSystemRoutes {
             chat.notice = "Couldn't switch to that Mac, so your message from Siri or Shortcuts wasn't added."
         }
     }
+
+    private func chooseRoadmapMac(_ id: String) {
+        let drafts = router.choosingRoadmapMac
+        router.choosingRoadmapMac = []
+        guard let draft = drafts.last else { return }
+        if id == app.activeMacID {
+            chat.tab = .roadmap
+            app.pendingRoadmapDraft = draft
+            return
+        }
+        router.roadmapDraftMac = id
+        app.switchMac(to: id, then: .roadmap(draft: draft))
+        if app.activeMacID != id {
+            router.roadmapDraftMac = nil
+            app.roadmapNotice = "Couldn't switch to that Mac, so your roadmap draft wasn't added."
+        }
+    }
 }
 
 private struct InboxSystemRoutes: ViewModifier {
@@ -160,7 +241,7 @@ private struct InboxSystemRoutes: ViewModifier {
         let route = router.take {
             switch $0 {
             case .needsYou, .running, .task: return true
-            case .lead, .macTask: return false
+            case .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem, .updates, .macUpdates: return false
             }
         }.last
         switch route {
@@ -172,7 +253,7 @@ private struct InboxSystemRoutes: ViewModifier {
             path = []
         case .task(let id):
             path = [.task(id)]
-        case .lead, .macTask, .none:
+        case .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem, .updates, .macUpdates, .none:
             break
         }
     }

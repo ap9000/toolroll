@@ -15,7 +15,13 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { dirname } from "node:path";
+import { readRuntimeUpdate } from "../toolroll-update.js";
+import { updateStatus } from "../update-status.js";
+import { PACKAGE_VERSION } from "../version.js";
 import { acceptAndCompleteAsOperator, acceptWindowCovers, assignmentOf } from "../assignment.js";
+import { validateNote } from "../decision.js";
+import { scanForSecrets } from "../evidence.js";
 import { land, landingWords, readLanding, type LandingPlan } from "../local-landing.js";
 import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
 import { completeAndOpenPullRequest, mergeAsPerson, pullRequestOnGitHub, pullRequestViewOf } from "../pull-request-flow.js";
@@ -60,9 +66,11 @@ import {
   PASSKEY_RP_NAME,
   randomChallenge32,
   sha256,
+  updateBindingForStatus,
   verifyRegistrationResponse,
   type PasskeyVerb,
   type PublishDestination,
+  type UpdatePasskeyAction,
   type VerbChallengeBinding,
   type WebAuthnAssertionPayload,
 } from "./webauthn.js";
@@ -105,9 +113,12 @@ export class CompanionActionError extends Error {
       | "idempotency_key_conflict"
       | "in_progress"
       | "outcome_unknown"
+      | "secret_in_message"
       | "refused"
       | "approvals_window_off"
       | "unavailable"
+      | "not_operator"
+      | "stale"
       /** Land / Ship: what the phone showed (and the passkey signed) is no longer what would happen. Nothing was done;
        * the phone shows the new terms for another look, never acts on them by itself. */
       | "changed"
@@ -556,8 +567,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       }
 
       const verbRaw = requireString(params, "verb");
-      if (verbRaw !== "approve" && verbRaw !== "accept" && verbRaw !== "land" && verbRaw !== "ship" && verbRaw !== "unlock" && verbRaw !== "resume" && verbRaw !== "policy") {
-        throw new CompanionActionError("invalid_params", "verb must be approve, accept, land, ship, resume, policy, or unlock");
+      if (verbRaw !== "approve" && verbRaw !== "accept" && verbRaw !== "land" && verbRaw !== "ship" && verbRaw !== "unlock" && verbRaw !== "resume" && verbRaw !== "policy" && verbRaw !== "update") {
+        throw new CompanionActionError("invalid_params", "verb must be approve, accept, land, ship, resume, policy, unlock, or update");
       }
       const verb = verbRaw as PasskeyVerb;
       const forceFresh = params["forceFresh"] === true;
@@ -686,6 +697,28 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         if (!isPhoneApprovalWindow(minutes)) throw new CompanionActionError("invalid_params", "minutes must be 0, 15, 60 or 480");
         binding = { verb: "policy", minutes };
         wording = `Change approvals on ${deviceName} to: ${phoneApprovalWords(minutes)}`;
+      } else if (verb === "update") {
+        // Toolroll's own update: standing instance operators only, always a live assertion bound to the exact attempt.
+        if (!store.isInstanceOperator(accountName)) {
+          throw new CompanionActionError("not_operator", "Only an instance operator can update Toolroll.");
+        }
+        const actionRaw = requireString(params, "action");
+        if (actionRaw !== "start" && actionRaw !== "cancel" && actionRaw !== "rollback") {
+          throw new CompanionActionError("invalid_params", "action must be start, cancel, or rollback");
+        }
+        const databaseFile = store.databaseFile();
+        if (databaseFile === null || databaseFile === "" || databaseFile === ":memory:") {
+          throw new CompanionActionError("unavailable", "Updates aren't available on this Mac.");
+        }
+        const stateDir = dirname(databaseFile);
+        const current = runtime.options.updates?.current ?? PACKAGE_VERSION;
+        const status = updateStatus({ stateDir, current, now: t });
+        let latestJournalId: string | null = null;
+        try { latestJournalId = readRuntimeUpdate(stateDir)?.id ?? null; } catch { latestJournalId = null; }
+        const derived = updateBindingForStatus({ ...status, current, latestJournalId }, actionRaw as UpdatePasskeyAction, params);
+        if (!derived.ok) throw new CompanionActionError(derived.code, derived.message);
+        windowCovers = false;
+        binding = derived.binding;
       } else {
         const windowMinutes = deviceApprovalWindowMinutes(store, principal.deviceId);
         if (windowMinutes <= 0) throw windowOff();
@@ -752,21 +785,77 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     taskApprove: async (principal, params) => {
       const taskId = requireString(params, "task");
       const sawDigest = requireString(params, "digest");
+      const rawNote = params["note"];
+      let note: string | null = null;
+      if (rawNote !== undefined && rawNote !== null) {
+        if (typeof rawNote !== "string") throw new CompanionActionError("invalid_params", "note must be a string");
+        const trimmed = rawNote.trim();
+        if (trimmed !== "") {
+          if (scanForSecrets(trimmed).length > 0) {
+            throw new CompanionActionError("secret_in_message", "That looks like it contains a password or key, so nothing was approved or saved. Remove it and try again.");
+          }
+          const checked = validateNote(trimmed);
+          if (!checked.ok) {
+            throw new CompanionActionError("invalid_params", `Not approved: your note couldn't be saved (${checked.problem}). Change or remove the note and approve again.`);
+          }
+          note = checked.note;
+        }
+      }
       const proof = proofOf(principal, params, true);
-      return perform(principal, params, "task.approve", { taskId, sawDigest }, ({ accountName }) => {
+      const target = note === null ? { taskId, sawDigest } : { taskId, sawDigest, note };
+      return perform(principal, params, "task.approve", target, ({ accountName }) => {
         const family = familyInView(runtime, accountName, taskId, false);
         // A release goes through its card (release.approve), never this road: said plainly, before approve() runs.
         if (releaseTaskOf(store, family.current.id) !== null) throw new CompanionActionError("refused", RELEASE_ON_MAC);
-        const res = approve(store, family.current.id, accountName, now(), sawDigest, "", {}, undefined, undefined, proof);
+        const at = now();
+        class ApprovalNoteFailure extends Error {
+          constructor(readonly problem: string) { super(problem); }
+        }
+        let res: ReturnType<typeof approve>;
+        try {
+          res = store.transact(() => {
+            const approved = approve(store, family.current.id, accountName, at, sawDigest, "", {}, undefined, undefined, proof);
+            if (approved.ok && note !== null) {
+              const filed = store.fileSteerNote(family.current.id, verifiedAuthor(accountName), note, at);
+              if (!filed.ok) {
+                const problem = filed.reason === "invalid-note" ? (filed.problem ?? "that note will not store")
+                  : filed.reason === "task-finished" ? "this task is already finished" : "no such task";
+                throw new ApprovalNoteFailure(problem);
+              }
+            }
+            return approved;
+          });
+        } catch (error) {
+          if (error instanceof ApprovalNoteFailure) {
+            throw new CompanionActionError("refused", `Not approved: your note couldn't be saved (${error.problem}). Change or remove the note and approve again.`);
+          }
+          throw error;
+        }
         if (!res.ok) {
           if (res.reason === "password-now") throw new CompanionActionError("passkey_step_up_required", "Confirm with your passkey to approve this task.");
           if (res.reason === "changed") throw new CompanionActionError("refused", "This plan changed. Refresh and review the latest terms.");
           if (res.reason === "policy") throw new CompanionActionError("refused", res.message);
           // A second approver's vote is recorded, and opens no approvals window.
-          if (res.reason === "second-approver") return { ok: true, approved: false, secondApprover: true, have: res.have, need: res.need };
+          if (res.reason === "second-approver") {
+            return {
+              ok: true,
+              approved: false,
+              secondApprover: true,
+              have: res.have,
+              need: res.need,
+              ...(note === null ? {} : { noteSaved: false }),
+            };
+          }
           throw new CompanionActionError("refused", `Couldn't approve this task (${res.reason}).`);
         }
-        return { ok: true, approved: true, task: family.current.id, digest: res.scope.digest, freshUntil: windowAfter(principal, proof) };
+        return {
+          ok: true,
+          approved: true,
+          task: family.current.id,
+          digest: res.scope.digest,
+          freshUntil: windowAfter(principal, proof),
+          ...(note === null ? {} : { noteSaved: true }),
+        };
       });
     },
 

@@ -23,6 +23,9 @@ struct RootTabs: View {
             LeadChatView(appState: appState, chat: chat)
                 .tabItem { Label("Lead", systemImage: "bubble.left.and.bubble.right") }
                 .tag(RootTab.lead)
+            RoadmapView(appState: appState)
+                .tabItem { Label("Roadmap", systemImage: "rectangle.split.3x1") }
+                .tag(RootTab.roadmap)
         }
         .sensoryFeedback(.selection, trigger: chat.tab)
     }

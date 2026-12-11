@@ -31,6 +31,8 @@ struct CompanionCache {
     var rows: [String: WorkRow] = [:]
     var steps: [String: Loadable<StepCards>] = [:]
     var diffs: [String: Loadable<ResultDiff>] = [:]
+    /// Each task's readable result (`task.result`); absent for a Mac that doesn't send it.
+    var results: [String: Loadable<PhoneTaskResult>] = [:]
     var diffFiles: [String: Loadable<ResultDiffFile>] = [:]
     /// Live fleet snapshot from `agents.live`, indexed by taskId for Running cards and Long-Press Peek.
     var liveFleet: [LiveFleetTile] = []
@@ -39,6 +41,12 @@ struct CompanionCache {
     var liveRunDiffs: [Int: Loadable<LiveRunDiff>] = [:]
     /// "Swipe to decide" deck (`decide.deck`).
     var decideDeck: Loadable<DecideDeckResponse> = Loadable()
+    /// Roadmap Slice 3 board, item details, and saved views (`roadmap.v1`).
+    var roadmapBoard: Loadable<RoadmapBoardResponse> = Loadable()
+    var roadmapDetails: [String: Loadable<RoadmapItemDetailResponse>] = [:]
+    var roadmapViews: RoadmapViewsResponse?
+    /// Last unfiltered Next-up column digest for the optional Roadmap Next-up widget.
+    var roadmapNextUp: CompanionSnapshot.RoadmapNextUpSnapshot?
     /// When each task was last opened (what the offline snapshot keeps).
     var opened: [String: Date] = [:]
 }
@@ -93,6 +101,15 @@ final class CompanionAppState {
     private(set) var liveStreamUp = false
     /// Bumped when a pushed event says the Work lists changed: Work re-reads them quietly.
     private(set) var liveWorkTick = 0
+    /// Bumped when a pushed event says the Roadmap changed: Roadmap re-reads quietly.
+    private(set) var liveRoadmapTick = 0
+    /// Pre-filled Roadmap draft from Share extension or AddToRoadmapIntent (opens quick-add sheet; never silent-submits).
+    var pendingRoadmapDraft: CompanionRoadmapDraft?
+    /// Pending Roadmap item id routed from widget / deep link.
+    var pendingRoadmapItemId: String?
+    /// Inline status/error message for Roadmap mutations.
+    var roadmapNotice: String?
+    private var roadmapGuard = RoadmapRequestGuard()
     /// Bumped per task when its room changed: that task's screen re-reads it quietly.
     private(set) var liveTaskTicks: [String: Int] = [:]
     /// The task on screen, whose room the stream joins.
@@ -139,6 +156,18 @@ final class CompanionAppState {
     private(set) var releaseCards: [String: ReleaseCard] = [:]
     /// Release tasks whose card couldn't be read (the dock then says to approve on the Mac).
     private(set) var releaseCardsUnavailable: Set<String> = []
+    /// Toolroll's own update status on the paired Mac (`update.status.v1`, operators only) and when it was seen.
+    private(set) var lastUpdateStatus: UpdateStatus?
+    private(set) var lastUpdateSeenAt: Date?
+    /// First moment the active Mac became `.unreachable` after the current restore or update status; cleared on connect or Mac switch.
+    private var unreachableSince: Date?
+    private(set) var updateLoading = false
+    private(set) var updateError: String?
+    /// Incremented when a restart continuity window expires so SwiftUI transitions calmly to Offline without waiting for input.
+    private var restartWindowGeneration = 0
+    @ObservationIgnored private var restartWindowTask: Task<Void, Never>?
+    /// Target Mac id for the Update sheet presented from a deep link; nil when closed.
+    var updateSheetMac: String?
     /// The one approval failure that interrupts: the outcome isn't known.
     var outcomeUnknownMessage: String?
     /// Passkey setup and lock feedback, shown in Settings only.
@@ -182,6 +211,16 @@ final class CompanionAppState {
             Task { await loadInbox(.needsYou) }
         }
     }
+    /// Work shows one project (from `task.projects`), or every project when nil. A change reads Work again from page 1.
+    var workProject: WorkProject? {
+        didSet {
+            guard workProject != oldValue else { return }
+            cache.inbox = [:]
+        }
+    }
+    /// The projects Work can show one of (`task.projects`); the menu appears with two or more.
+    private(set) var workProjectChoices: [WorkProject] = []
+
     /// "Unlock lasts": minutes asked of the Mac (it clamps); nil = the Mac's window.
     var unlockMinutes: Int? {
         didSet { UserDefaults.standard.set(unlockMinutes ?? 0, forKey: Self.unlockMinutesKey) }
@@ -357,6 +396,40 @@ final class CompanionAppState {
         }
     }
 
+    /// True when this paired Mac advertises `update.v1` (standing instance operators only).
+    var supportsUpdates: Bool {
+        !isDemoMode && !isDebugFrozen && macFeatures?.contains(UpdateFeature.flag) == true
+    }
+
+    private func activeKnownRestart(now: Date = Date()) -> RestartContinuity.KnownRestart? {
+        _ = restartWindowGeneration
+        guard let status = lastUpdateStatus else { return nil }
+        if status.state != .restarting {
+            guard unreachableSince != nil else { return nil }
+        }
+        return RestartContinuity.knownRestart(
+            status: status,
+            seenAt: lastUpdateSeenAt,
+            unreachableSince: unreachableSince,
+            now: now
+        )
+    }
+
+    /// True while the active Mac is inside a known update restart window (`max(3 * expectedRestartSeconds, 180s)`).
+    var isRestartingUpdate: Bool {
+        activeKnownRestart() != nil
+    }
+
+    var restartingBannerLine: String? {
+        guard let restart = activeKnownRestart(), let status = lastUpdateStatus else { return nil }
+        return RestartContinuity.bannerLine(status: status, macName: workspaceLabel, showsCount: restart.showsCount)
+    }
+
+    var restartingSecondaryLine: String? {
+        guard activeKnownRestart() != nil, let status = lastUpdateStatus else { return nil }
+        return RestartContinuity.secondaryLine(status: status)
+    }
+
     /// Refused or damaged: the pairing can't be used; only Pair again / Remove from this iPhone.
     var isTerminal: Bool {
         switch connection {
@@ -377,6 +450,7 @@ final class CompanionAppState {
     func row(_ task: String) -> WorkRow? { cache.rows[task] }
     func steps(_ task: String) -> Loadable<StepCards> { cache.steps[task] ?? Loadable() }
     func diff(_ task: String) -> Loadable<ResultDiff> { cache.diffs[task] ?? Loadable() }
+    func result(_ task: String) -> Loadable<PhoneTaskResult> { cache.results[task] ?? Loadable() }
     func diffFile(_ route: DiffRoute) -> Loadable<ResultDiffFile> { cache.diffFiles[Self.fileKey(route)] ?? Loadable() }
     var liveFleetTiles: [LiveFleetTile] { cache.liveFleet }
     func liveTile(for task: String) -> LiveFleetTile? { cache.liveFleetByTask[task] }
@@ -396,6 +470,7 @@ final class CompanionAppState {
         cancelPairing()
         cancelRetry()
         epoch += 1
+        roadmapGuard.resetSession()
         disconnectAll()
         pairingError = nil
         notice = nil
@@ -408,8 +483,12 @@ final class CompanionAppState {
 
     func exitDemoMode() {
         epoch += 1
+        roadmapGuard.resetSession()
         demoCache = CompanionCache()
         liveCache = CompanionCache()
+        pendingRoadmapDraft = nil
+        pendingRoadmapItemId = nil
+        roadmapNotice = nil
         clearApprovalState()
         passkeyStatus = nil
         connection = pairedRecord == nil ? .unpaired : .connecting
@@ -455,6 +534,7 @@ final class CompanionAppState {
             for row in page.rows { c.rows[row.id] = row }
         }
         c.needsCount = snapshot.needsCount
+        c.roadmapNextUp = snapshot.roadmapNextUp
         for (task, entry) in snapshot.tasks {
             if let row = entry.row { c.rows[task] = row }
             if let steps = entry.steps { c.steps[task] = Loadable(value: steps, phase: .loaded) }
@@ -465,6 +545,9 @@ final class CompanionAppState {
         lastUpdated = snapshot.savedAt
         consoleUrl = snapshot.consoleUrl
         if let id = activeMacID, pairings.mac(id)?.label == nil { workspaceLabel = snapshot.workspaceLabel }
+        lastUpdateStatus = snapshot.update
+        lastUpdateSeenAt = snapshot.updateSeenAt
+        syncRestartContinuity()
     }
 
     /// Saves the live cache a moment after the last successful read (coalesced).
@@ -485,7 +568,8 @@ final class CompanionAppState {
         let c = liveCache
         var snapshot = CompanionSnapshot(
             machineId: record.machineId, deviceId: record.deviceId, savedAt: lastUpdated ?? Date(),
-            workspaceLabel: workspaceLabel, consoleUrl: consoleUrl, needsCount: c.needsCount
+            workspaceLabel: workspaceLabel, consoleUrl: consoleUrl, needsCount: c.needsCount,
+            roadmapNextUp: c.roadmapNextUp, update: lastUpdateStatus, updateSeenAt: lastUpdateSeenAt
         )
         for (view, loadable) in c.inbox {
             if let page = loadable.value { snapshot.inbox[view.rawValue] = page }
@@ -809,6 +893,8 @@ final class CompanionAppState {
     /// Refused or damaged: no retries, nothing of this pairing's data stays on screen or on disk. The other Macs keep
     /// theirs.
     private func becomeTerminal(_ state: CompanionConnectionState) {
+        epoch += 1
+        roadmapGuard.resetSession()
         cancelRetry()
         stopLiveEvents()
         connectTask = nil
@@ -821,6 +907,9 @@ final class CompanionAppState {
         DiffReviews.shared.clear()
         ResultImages.shared.clear()
         liveCache = CompanionCache()
+        pendingRoadmapDraft = nil
+        pendingRoadmapItemId = nil
+        roadmapNotice = nil
         lastUpdated = nil
         connection = state
         if let session = sessions.active { Task { await session.client.disconnect() } }
@@ -1001,10 +1090,14 @@ final class CompanionAppState {
         guard let session = sessions.current(ticket) else { throw CompanionMacRoutingError.notActive }
         guard await reconnect(quiet: true), isCurrent(ticket, session) else { throw OfflineError() }
         do {
-            return try await read(session.source)
+            let value = try await read(session.source)
+            guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
+            return value
         } catch CompanionConnectionError.closed {
             guard isActive, await reconnect(quiet: true), isCurrent(ticket, session) else { throw OfflineError() }
-            return try await read(session.source)
+            let value = try await read(session.source)
+            guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
+            return value
         }
     }
 
@@ -1164,7 +1257,7 @@ final class CompanionAppState {
 
     /// What a Work read is asked under now (InboxTicket): its reply changes the screen only while this still holds.
     private func inboxTicket(_ view: WorkView) -> InboxTicket {
-        InboxTicket(view: view, epoch: epoch, demo: isDemoMode, order: needsOrder)
+        InboxTicket(view: view, epoch: epoch, demo: isDemoMode, order: needsOrder, project: workProject?.id)
     }
 
     /// `quiet`: a background refresh. The phase doesn't go to loading, and a failure keeps what's shown. A refresh
@@ -1173,7 +1266,7 @@ final class CompanionAppState {
         let asked = inboxTicket(view)
         if !quiet { cache.inbox[view, default: Loadable()].phase = .loading }
         do {
-            let page = try await fetch { try await $0.workRows(view: view, cursor: nil, order: asked.order) }
+            let page = try await fetch { try await $0.workRows(view: view, cursor: nil, order: asked.order, project: asked.project) }
             guard asked == inboxTicket(view) else { return }
             var c = cache
             c.inbox[view] = Loadable(value: InboxMerge.refreshed(current: c.inbox[view]?.value, firstPage: page), phase: .loaded)
@@ -1181,11 +1274,29 @@ final class CompanionAppState {
             for row in page.rows { c.rows[row.id] = row }
             cache = c
             noteSuccess()
+        } catch let error as CompanionRPCError where error.code == "not_found" && asked.project != nil {
+            // The project went out of view (removed, or this account lost it): back to every project.
+            guard asked == inboxTicket(view) else { return }
+            workProject = nil
+            await loadInbox(view, quiet: quiet)
         } catch {
             guard asked == inboxTicket(view), !quiet else { return }
             let existing = cache.inbox[view] ?? Loadable()
             cache.inbox[view]?.phase = failurePhase(error, keeping: existing)
         }
+    }
+
+    /// The projects Work's menu offers (`task.projects`). A chosen project that's gone goes back to every project; a Mac
+    /// without the route, or one that can't answer, offers none.
+    func loadWorkProjects() async {
+        let started = epoch, demo = isDemoMode
+        if !demo, let features = macFeatures, !features.contains(WorkFeature.flag) {
+            workProjectChoices = []
+            return
+        }
+        guard let answer = try? await fetch({ try await $0.workProjects() }), started == epoch, demo == isDemoMode else { return }
+        workProjectChoices = answer.projects
+        if let chosen = workProject, !answer.projects.contains(where: { $0.id == chosen.id }) { workProject = nil }
     }
 
     /// The next page. Allowed after a failure too (the button stays live); its error shows next to the button. The
@@ -1198,7 +1309,7 @@ final class CompanionAppState {
         cache.inbox[view]?.phase = .loading
         cache.inbox[view]?.value?.moreFailure = nil
         do {
-            let next = try await fetch { try await $0.workRows(view: view, cursor: cursor, order: asked.order) }
+            let next = try await fetch { try await $0.workRows(view: view, cursor: cursor, order: asked.order, project: asked.project) }
             guard asked == inboxTicket(view) else { return }
             var c = cache
             guard let merged = InboxMerge.appended(current: c.inbox[view]?.value, cursor: cursor, page: next) else {
@@ -1230,7 +1341,26 @@ final class CompanionAppState {
         if !isDemoMode { cache.opened[task] = Date() }
         async let steps: Void = loadSteps(task, quiet: quiet)
         async let diff: Void = loadDiff(task, quiet: quiet)
-        _ = await (steps, diff)
+        async let result: Void = loadResult(task, quiet: quiet)
+        _ = await (steps, diff, result)
+    }
+
+    /// The task's readable result. A Mac without `task.result` leaves nothing (no section, no error); any other failure
+    /// shows as one line, keeping what was read before.
+    func loadResult(_ task: String, quiet: Bool = false) async {
+        let started = epoch, demo = isDemoMode
+        do {
+            let result = try await fetch { try await $0.taskResult(task: task) }
+            guard started == epoch, demo == isDemoMode else { return }
+            cache.results[task] = Loadable(value: result, phase: .loaded)
+        } catch let error as CompanionRPCError where error.code == CompanionRPCError.unsupported {
+            guard started == epoch, demo == isDemoMode else { return }
+            cache.results[task] = nil
+        } catch {
+            guard started == epoch, demo == isDemoMode, !quiet else { return }
+            let existing = cache.results[task] ?? Loadable()
+            cache.results[task] = Loadable(value: existing.value, phase: failurePhase(error, keeping: existing))
+        }
     }
 
     func loadSteps(_ task: String, quiet: Bool = false) async {
@@ -1322,6 +1452,11 @@ final class CompanionAppState {
         !isDemoMode && !isDebugFrozen && macFeatures?.contains(LiveEventsFeature.flag) == true
     }
 
+    /// Whether this Mac serves Roadmap Slice 3 (`roadmap.v1`).
+    var supportsRoadmap: Bool {
+        isDemoMode || macFeatures?.contains(RoadmapFeature.flag) == true
+    }
+
     /// How long a screen waits between timed reads: slowly where the Mac pushes changes (the timer only runs while the
     /// stream is down), as before where it doesn't.
     func fallbackPoll(legacy seconds: Double) -> Duration {
@@ -1351,7 +1486,7 @@ final class CompanionAppState {
         let gen = epoch
         // The Lead tab follows its conversation on its own chat watch; the stream carries the workspace and the task.
         let loop = LiveEventsLoop(
-            rooms: LiveEventsPolicy.rooms(task: liveFocusTask, runs: liveRuns, chat: false),
+            rooms: LiveEventsPolicy.rooms(task: liveFocusTask, runs: liveRuns, chat: false, roadmap: supportsRoadmap, updates: supportsUpdates),
             open: { [weak self] rooms in
                 guard let self else { throw CancellationError() }
                 return try await self.openLiveEvents(ticket: ticket, rooms: rooms, gen: gen)
@@ -1375,6 +1510,14 @@ final class CompanionAppState {
     private func liveStateChanged(_ up: Bool, gen: Int) {
         guard gen == epoch, liveEventsTask != nil else { return }
         liveStreamUp = up
+        if up {
+            if unreachableSince != nil {
+                unreachableSince = nil
+                syncRestartContinuity()
+            }
+        } else {
+            recordUnreachableIfNeeded()
+        }
     }
 
     /// A pushed event: read again only what it names.
@@ -1384,8 +1527,196 @@ final class CompanionAppState {
         case .work: liveWorkTick += 1
         case .run(let id): Task { [weak self] in await self?.readLiveRun(id) }
         case .task(let id): liveTaskTicks[id, default: 0] += 1
+        case .roadmap: liveRoadmapTick += 1
+        case .update(let status):
+            if let status {
+                applyUpdateStatus(status)
+            } else {
+                Task { [weak self] in await self?.refreshUpdateStatus(quiet: true) }
+            }
         case .chat: break // The Lead tab's chat watch already follows its conversation.
         case .everything: refreshTick += 1
+        }
+    }
+
+    // MARK: Toolroll updates (`update.v1`, exact attempt binding)
+
+    private func clearUpdateState() {
+        restartWindowTask?.cancel()
+        restartWindowTask = nil
+        lastUpdateStatus = nil
+        lastUpdateSeenAt = nil
+        unreachableSince = nil
+        updateLoading = false
+        updateError = nil
+        updateSheetMac = nil
+    }
+
+    private func recordUnreachableIfNeeded() {
+        guard unreachableSince == nil else { return }
+        unreachableSince = Date()
+        syncRestartContinuity()
+    }
+
+    private func syncRestartContinuity(now: Date = Date()) {
+        restartWindowTask?.cancel()
+        restartWindowTask = nil
+        guard let restart = activeKnownRestart(now: now) else { return }
+        let remaining = restart.endsAt.timeIntervalSince(now)
+        guard remaining > 0 else { return }
+        restartWindowTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(remaining))
+            guard !Task.isCancelled, let self else { return }
+            self.restartWindowGeneration += 1
+            self.syncRestartContinuity()
+        }
+    }
+
+    private func applyUpdateStatus(_ status: UpdateStatus) {
+        lastUpdateStatus = status
+        lastUpdateSeenAt = Date()
+        unreachableSince = nil
+        updateError = nil
+        syncRestartContinuity()
+        scheduleSnapshot()
+    }
+
+    func refreshUpdateStatus(quiet: Bool = false, forMac expectedMac: String? = nil) async {
+        if let expectedMac, activeMacID != expectedMac { return }
+        guard supportsUpdates else { return }
+        guard let ticket = sessions.ticket(), let session = sessions.current(ticket) else { return }
+        if let expectedMac, session.id != expectedMac { return }
+        if !quiet {
+            updateLoading = true
+            updateError = nil
+        }
+        defer { if !quiet { updateLoading = false } }
+        do {
+            let status = try await session.source.updateStatus()
+            guard isCurrent(ticket, session), expectedMac == nil || activeMacID == expectedMac else { return }
+            applyUpdateStatus(status)
+        } catch let rpc as CompanionRPCError where rpc.code == "not_operator" || rpc.code == CompanionRPCError.unsupported {
+            guard isCurrent(ticket, session), expectedMac == nil || activeMacID == expectedMac else { return }
+            if !quiet { updateError = rpc.message }
+        } catch {
+            guard isCurrent(ticket, session), expectedMac == nil || activeMacID == expectedMac else { return }
+            if !quiet && !isRestartingUpdate {
+                updateError = loadFailureMessage(error)
+            }
+        }
+    }
+
+    /// Runs one passkey-gated Toolroll update act bound to the exact attemptId currently displayed.
+    @discardableResult
+    func performUpdateAction(_ action: UpdateSheetModel.Action, forMac expectedMac: String? = nil) async -> Bool {
+        if let expectedMac, activeMacID != expectedMac {
+            if updateSheetMac == expectedMac { updateSheetMac = nil }
+            return false
+        }
+        guard !actionInFlight, canRunActions, supportsUpdates else { return false }
+        guard let current = lastUpdateStatus else {
+            await refreshUpdateStatus(quiet: false, forMac: expectedMac)
+            return false
+        }
+        let model = UpdateSheetModel(status: current, macName: workspaceLabel)
+        let boundAttemptId = model.boundAttemptId(for: action)
+        let ticket = sessions.ticket()
+        guard let session = sessions.current(ticket), expectedMac == nil || session.id == expectedMac else {
+            if let expectedMac, updateSheetMac == expectedMac { updateSheetMac = nil }
+            return false
+        }
+        actionInFlight = true
+        updateError = nil
+        defer { actionInFlight = false }
+
+        do {
+            let response: UpdateActedResponse
+            switch action {
+            case .updateNow(let escalate):
+                let challenge = try await session.source.updateChallenge(
+                    action: .start, attemptId: boundAttemptId, from: current.from, to: current.to, when: .now, at: nil, escalate: escalate ? true : nil
+                )
+                let assertion = try await confirmWithPasskey(challenge, demo: false)
+                guard isCurrent(ticket, session), expectedMac == nil || activeMacID == expectedMac else {
+                    if let expectedMac, updateSheetMac == expectedMac { updateSheetMac = nil }
+                    return false
+                }
+                response = try await session.source.startUpdate(
+                    when: .now, at: nil, version: challenge.binding?.to ?? current.to, escalate: escalate,
+                    attemptId: challenge.binding?.attemptId ?? boundAttemptId,
+                    challenge: challenge.challenge, assertion: assertion
+                )
+            case .updateWhenIdle:
+                let challenge = try await session.source.updateChallenge(
+                    action: .start, attemptId: boundAttemptId, from: current.from, to: current.to, when: .whenIdle, at: nil, escalate: nil
+                )
+                let assertion = try await confirmWithPasskey(challenge, demo: false)
+                guard isCurrent(ticket, session), expectedMac == nil || activeMacID == expectedMac else {
+                    if let expectedMac, updateSheetMac == expectedMac { updateSheetMac = nil }
+                    return false
+                }
+                response = try await session.source.startUpdate(
+                    when: .whenIdle, at: nil, version: challenge.binding?.to ?? current.to, escalate: false,
+                    attemptId: challenge.binding?.attemptId ?? boundAttemptId,
+                    challenge: challenge.challenge, assertion: assertion
+                )
+            case .cancel:
+                let challenge = try await session.source.updateChallenge(
+                    action: .cancel, attemptId: boundAttemptId, from: current.from, to: current.to, when: nil, at: nil, escalate: nil
+                )
+                let assertion = try await confirmWithPasskey(challenge, demo: false)
+                guard isCurrent(ticket, session), expectedMac == nil || activeMacID == expectedMac else {
+                    if let expectedMac, updateSheetMac == expectedMac { updateSheetMac = nil }
+                    return false
+                }
+                response = try await session.source.cancelUpdate(
+                    to: challenge.binding?.to ?? current.to,
+                    attemptId: challenge.binding?.attemptId ?? boundAttemptId,
+                    challenge: challenge.challenge, assertion: assertion
+                )
+            case .rollback(let version):
+                let challenge = try await session.source.updateChallenge(
+                    action: .rollback, attemptId: boundAttemptId, from: current.from, to: version, when: nil, at: nil, escalate: nil
+                )
+                let assertion = try await confirmWithPasskey(challenge, demo: false)
+                guard isCurrent(ticket, session), expectedMac == nil || activeMacID == expectedMac else {
+                    if let expectedMac, updateSheetMac == expectedMac { updateSheetMac = nil }
+                    return false
+                }
+                response = try await session.source.rollbackUpdate(
+                    to: challenge.binding?.to ?? version,
+                    attemptId: challenge.binding?.attemptId ?? boundAttemptId,
+                    challenge: challenge.challenge, assertion: assertion
+                )
+            }
+            guard isCurrent(ticket, session), expectedMac == nil || activeMacID == expectedMac else {
+                if let expectedMac, updateSheetMac == expectedMac { updateSheetMac = nil }
+                return false
+            }
+            applyUpdateStatus(response.status)
+            if !response.ok {
+                updateError = response.message
+            }
+            return response.ok
+        } catch let rpc as CompanionRPCError where rpc.code == "stale" || rpc.code == ApprovalCopy.changed {
+            guard isCurrent(ticket, session), expectedMac == nil || activeMacID == expectedMac else { return false }
+            await refreshUpdateStatus(quiet: true, forMac: expectedMac)
+            updateError = rpc.message.isEmpty ? "Update status changed. Refreshed." : rpc.message
+            return false
+        } catch is CancellationError {
+            return false
+        } catch is CompanionConnectionError {
+            guard isCurrent(ticket, session), expectedMac == nil || activeMacID == expectedMac else { return false }
+            updateError = "Lost the connection to your Mac before it confirmed. Check Updates before trying again."
+            return false
+        } catch {
+            guard isCurrent(ticket, session), expectedMac == nil || activeMacID == expectedMac else { return false }
+            if let failure = ApprovalCopy.failure(error, verb: .approve) {
+                updateError = failure.message
+            } else {
+                updateError = loadFailureMessage(error)
+            }
+            return false
         }
     }
 
@@ -1456,9 +1787,13 @@ final class CompanionAppState {
         }
     }
 
-    func pauseTask(taskId: String) async throws -> TaskPauseResumeResult {
+    /// Pauses build `run` of the task. One key per tap: kept while the outcome is unknown, dropped on a definite answer.
+    func pauseTask(taskId: String, run: Int) async throws -> TaskPauseResumeResult {
         guard canRunActions, let owner = actOwner() else { throw OfflineError() }
-        let res = try await owner.source.pauseTask(id: taskId)
+        let source = owner.source
+        let res = try await ActionRetry.run(WorkAction.pause(task: taskId, run: run), keys: owner.workKeys) { key in
+            try await source.pauseTask(TaskPauseRequest(task: taskId, run: run, idempotencyKey: key))
+        }
         if owns(owner.ticket, owner.session) {
             await loadLiveFleet(quiet: true)
             await loadTask(taskId, quiet: true)
@@ -1466,9 +1801,13 @@ final class CompanionAppState {
         return res
     }
 
-    func resumeLiveTask(taskId: String) async throws -> TaskPauseResumeResult {
+    /// Resumes paused build `run` (the pause path; a stopped attempt resumes through `perform(.resume)`).
+    func resumeLiveTask(taskId: String, run: Int) async throws -> TaskPauseResumeResult {
         guard canRunActions, let owner = actOwner() else { throw OfflineError() }
-        let res = try await owner.source.resumeLiveTask(id: taskId)
+        let source = owner.source
+        let res = try await ActionRetry.run(WorkAction.liveResume(task: taskId, run: run), keys: owner.workKeys) { key in
+            try await source.resumeLiveTask(TaskPauseRequest(task: taskId, run: run, idempotencyKey: key))
+        }
         if owns(owner.ticket, owner.session) {
             await loadLiveFleet(quiet: true)
             await loadTask(taskId, quiet: true)
@@ -1528,6 +1867,9 @@ final class CompanionAppState {
         approvalsAccess = nil
         unlockProblem = nil
         approvalsSetup = nil
+        workProject = nil
+        workProjectChoices = []
+        clearUpdateState()
     }
 
     @discardableResult
@@ -1671,26 +2013,46 @@ final class CompanionAppState {
     /// Approve a plan or accept a result: one driver (ApprovalRunner), one idempotency key per intent, the task refreshed
     /// after every attempt, and one confirmation in that task's dock. `shownTerms`: the plan on screen when the person
     /// tapped (to highlight what changed if the Mac says it's stale).
+    private struct ApprovalOutcome {
+        let result: ApprovalResult
+        let source: any CompanionDataSource
+        let workKeys: ActionKeyLedger<WorkAction>
+        let ticket: MacSessions.Ticket?
+        let session: MacSession?
+        let demo: Bool
+    }
+
+    private func isApprovalOriginCurrent(_ outcome: ApprovalOutcome) -> Bool {
+        if outcome.demo { return isDemoMode || isDebugFrozen }
+        guard !isDemoMode && !isDebugFrozen, let session = outcome.session else { return false }
+        return isCurrent(outcome.ticket, session)
+    }
+
     @discardableResult
     func perform(_ intent: ApprovalIntent, shownTerms: ApprovalTerms? = nil) async -> Bool {
-        guard !actionInFlight else { return false }
+        await performApprovalResult(intent, shownTerms: shownTerms) != nil
+    }
+
+    private func performApprovalResult(_ intent: ApprovalIntent, shownTerms: ApprovalTerms? = nil) async -> ApprovalOutcome? {
+        guard !actionInFlight else { return nil }
         let task = intent.task
         setNotice(nil, for: task)
         outcomeUnknownMessage = nil
         guard canRunActions else {
             setNotice(.init(kind: .failed, text: "Approvals are paused until your Mac is back. Nothing is queued."), for: task)
-            return false
+            return nil
         }
         let demo = isDemoMode || isDebugFrozen
         // The Mac on screen when the person tapped: its challenge, its passkey ceremony and its submission, all on its
         // own link, under its own keys.
         let ticket = sessions.ticket()
         let session = demo ? nil : sessions.current(ticket)
-        guard demo || session != nil else { return false }
+        guard demo || session != nil else { return nil }
         actionInFlight = true
         defer { actionInFlight = false }
         let source: any CompanionDataSource = session?.source ?? demoSource
         let approvalKeys = session?.approvals ?? demoApprovals
+        let workKeys = session?.workKeys ?? demoWorkKeys
         let life = lifecycle
         /// The app left, or another Mac came on screen, while this ran: a routine approval may have opened a window on
         /// its own Mac after the leave-time lock, so that Mac (and only that Mac) is locked again.
@@ -1714,19 +2076,27 @@ final class CompanionAppState {
             await relockIfLeft()
             approvalKeys.settle(intent, error: nil)
             if demo { demoDoneTasks.insert(task) }
+            let outcome = ApprovalOutcome(
+                result: result,
+                source: source,
+                workKeys: workKeys,
+                ticket: ticket,
+                session: session,
+                demo: demo
+            )
             // Switched Macs while it ran: its confirmation belongs to the Mac it ran on, not this screen.
-            guard demo || isCurrent(ticket, session!) else { return true }
+            guard isApprovalOriginCurrent(outcome) else { return outcome }
             setNotice(.init(kind: .confirmed, text: ApprovalCopy.confirmation(result), at: Date()), for: task, clearAfter: .seconds(8))
             if !demo { await refreshAfterAction(task) }
-            return true
+            return outcome
         } catch {
             approvalKeys.settle(intent, error: error)
-            guard demo || isCurrent(ticket, session!) else { return false }
+            guard demo || isCurrent(ticket, session!) else { return nil }
             // Whatever happened, show what the Mac says now (the action may have gone through).
             if !demo { await refreshAfterAction(task) }
             // Said only on the Mac it happened on, if that Mac is still the one on screen.
-            guard demo || isCurrent(ticket, session!) else { return false }
-            guard let failure = ApprovalCopy.failure(error, verb: intent.verb) else { return false }
+            guard demo || isCurrent(ticket, session!) else { return nil }
+            guard let failure = ApprovalCopy.failure(error, verb: intent.verb) else { return nil }
             switch failure.kind {
             case .changed:
                 setNotice(.init(kind: .changed, text: failure.message, shownTerms: shownTerms), for: task)
@@ -1735,7 +2105,7 @@ final class CompanionAppState {
             case .failed:
                 setNotice(.init(kind: .failed, text: failure.message), for: task)
             }
-            return false
+            return nil
         }
     }
 
@@ -1914,6 +2284,304 @@ final class CompanionAppState {
         }
     }
 
+    // MARK: Roadmap Slice 3 (`roadmap.v1`)
+
+    private struct RoadmapOwner {
+        let ticket: MacSessions.Ticket?
+        let session: MacSession?
+        let demo: Bool
+    }
+
+    private func roadmapOwner() -> RoadmapOwner? {
+        if isDemoMode || isDebugFrozen { return RoadmapOwner(ticket: nil, session: nil, demo: true) }
+        guard let ticket = sessions.ticket(), let session = sessions.current(ticket) else { return nil }
+        return RoadmapOwner(ticket: ticket, session: session, demo: false)
+    }
+
+    private func roadmapOwnerCurrent(_ owner: RoadmapOwner) -> Bool {
+        if owner.demo { return isDemoMode || isDebugFrozen }
+        return !isDemoMode && !isDebugFrozen && owns(owner.ticket, owner.session)
+    }
+
+    private func roadmapFetch<T: Sendable>(
+        _ owner: RoadmapOwner, _ read: @escaping @Sendable (any CompanionDataSource) async throws -> T
+    ) async throws -> T {
+        if owner.demo {
+            let value = try await read(demoSource)
+            guard roadmapOwnerCurrent(owner) else { throw CompanionMacRoutingError.notActive }
+            return value
+        }
+        guard let ticket = owner.ticket else { throw CompanionMacRoutingError.notActive }
+        return try await fetch(ticket, read)
+    }
+
+    var roadmapBoardState: Loadable<RoadmapBoardResponse> { cache.roadmapBoard }
+
+    func roadmapDetail(_ itemId: String) -> Loadable<RoadmapItemDetailResponse> {
+        cache.roadmapDetails[itemId] ?? Loadable()
+    }
+
+    func loadRoadmap(_ request: CompanionRoadmapBoardRequest = .init(), quiet: Bool = false) async {
+        guard let owner = roadmapOwner() else {
+            if !quiet { cache.roadmapBoard.phase = .failed(loadFailureMessage(OfflineError())) }
+            return
+        }
+        let token = roadmapGuard.beginBoardLoad(request)
+        if !quiet { cache.roadmapBoard.phase = .loading }
+        do {
+            let board = try await roadmapFetch(owner) { try await $0.roadmapBoard(request) }
+            guard roadmapGuard.isCurrent(token), roadmapOwnerCurrent(owner) else { return }
+            var c = cache
+            c.roadmapBoard = Loadable(value: board, phase: .loaded)
+            if let nextUp = board.nextUpSnapshot(for: request) {
+                c.roadmapNextUp = nextUp
+            }
+            cache = c
+            noteSuccess()
+        } catch {
+            guard roadmapGuard.isCurrent(token), roadmapOwnerCurrent(owner), !quiet else { return }
+            let existing = cache.roadmapBoard
+            cache.roadmapBoard.phase = failurePhase(error, keeping: existing)
+        }
+    }
+
+    func loadMoreRoadmapGroup(groupId: String, isColumn: Bool, request: CompanionRoadmapBoardRequest) async {
+        guard let owner = roadmapOwner(),
+              let token = roadmapGuard.beginPagination(for: request),
+              let board = cache.roadmapBoard.value else { return }
+        let cursor: String?
+        if isColumn {
+            cursor = board.columns.first(where: { $0.id == groupId })?.nextCursor
+        } else {
+            cursor = board.groups?.first(where: { $0.id == groupId })?.nextCursor
+        }
+        guard let cursor, !cursor.isEmpty else { return }
+        let pageReq = CompanionRoadmapColumnRequest(
+            boardId: request.boardId,
+            columnId: isColumn ? groupId : "_group",
+            groupKey: isColumn ? nil : groupId,
+            cursor: cursor,
+            limit: request.perColumnLimit ?? 50,
+            repo: request.repo,
+            q: request.q,
+            columns: request.columns,
+            priorities: request.priorities,
+            whereLabels: request.whereLabels,
+            groupBy: request.groupBy,
+            groupLabelKey: request.groupLabelKey,
+            sort: request.sort,
+            orderCompletedByRecency: request.orderCompletedByRecency,
+            showCompleted: request.showCompleted,
+            showSubItems: request.showSubItems,
+            includeArchived: request.includeArchived
+        )
+        do {
+            let page = try await roadmapFetch(owner) { try await $0.roadmapColumn(pageReq) }
+            guard roadmapGuard.isCurrent(token), roadmapOwnerCurrent(owner),
+                  let current = cache.roadmapBoard.value else { return }
+            var nextColumns = current.columns
+            var nextGroups = current.groups
+            if page.reset == true {
+                await loadRoadmap(request, quiet: true)
+                return
+            }
+            if isColumn, let idx = nextColumns.firstIndex(where: { $0.id == groupId }) {
+                let col = nextColumns[idx]
+                let seen = Set(col.items.map(\.id))
+                let merged = col.items + page.items.filter { !seen.contains($0.id) }
+                nextColumns[idx] = RoadmapColumnView(
+                    id: col.id, name: col.name, role: col.role, wipLimit: col.wipLimit, position: col.position,
+                    totalCount: page.totalCount, shownCount: merged.count, hasMore: page.hasMore, nextCursor: page.nextCursor, items: merged
+                )
+            }
+            if var groups = nextGroups, let gIdx = groups.firstIndex(where: { $0.id == groupId }) {
+                let grp = groups[gIdx]
+                let seen = Set(grp.items.map(\.id))
+                let merged = grp.items + page.items.filter { !seen.contains($0.id) }
+                groups[gIdx] = RoadmapGroupView(
+                    id: grp.id, name: grp.name, role: grp.role, wipLimit: grp.wipLimit, isColumn: grp.isColumn,
+                    totalCount: page.totalCount, shownCount: merged.count, hasMore: page.hasMore, nextCursor: page.nextCursor, items: merged
+                )
+                nextGroups = groups
+            }
+            let updated = RoadmapBoardResponse(
+                version: current.version, board: current.board, columns: nextColumns, groups: nextGroups,
+                projects: current.projects, latestSeq: current.latestSeq, canEdit: current.canEdit,
+                totalCount: current.totalCount, shownCount: nextGroups?.reduce(0) { $0 + $1.shownCount } ?? nextColumns.reduce(0) { $0 + $1.shownCount }
+            )
+            var c = cache
+            c.roadmapBoard = Loadable(value: updated, phase: .loaded)
+            cache = c
+            noteSuccess()
+        } catch {
+            guard roadmapGuard.isCurrent(token), roadmapOwnerCurrent(owner) else { return }
+            roadmapNotice = error.localizedDescription
+        }
+    }
+
+    func loadRoadmapItem(id: String, quiet: Bool = false) async {
+        guard let owner = roadmapOwner() else {
+            if !quiet {
+                let existing = cache.roadmapDetails[id] ?? Loadable()
+                cache.roadmapDetails[id] = Loadable(value: existing.value, phase: .failed(loadFailureMessage(OfflineError())))
+            }
+            return
+        }
+        let token = roadmapGuard.beginItemLoad(id: id)
+        if !quiet {
+            var existing = cache.roadmapDetails[id] ?? Loadable()
+            existing.phase = .loading
+            cache.roadmapDetails[id] = existing
+        }
+        do {
+            let detail = try await roadmapFetch(owner) { try await $0.roadmapItem(id: id) }
+            guard roadmapGuard.isCurrent(token), roadmapOwnerCurrent(owner) else { return }
+            var c = cache
+            c.roadmapDetails[id] = Loadable(value: detail, phase: .loaded)
+            cache = c
+            noteSuccess()
+        } catch {
+            guard roadmapGuard.isCurrent(token), roadmapOwnerCurrent(owner), !quiet else { return }
+            let existing = cache.roadmapDetails[id] ?? Loadable()
+            cache.roadmapDetails[id] = Loadable(value: existing.value, phase: failurePhase(error, keeping: existing))
+        }
+    }
+
+    @discardableResult
+    func createRoadmapItem(_ request: CompanionRoadmapCreateRequest, reload: CompanionRoadmapBoardRequest = .init()) async -> (ok: Bool, itemId: String?, message: String?) {
+        guard let owner = actOwner() else { return (false, nil, "Your Mac isn't connected.") }
+        let token = roadmapGuard.beginSessionOperation()
+        do {
+            let res = try await owner.source.roadmapCreate(request)
+            guard roadmapGuard.isCurrent(token), owns(owner.ticket, owner.session) else { return (res.ok, res.itemId, res.message) }
+            await loadRoadmap(reload, quiet: true)
+            return (res.ok, res.itemId, res.message)
+        } catch {
+            return (false, nil, error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    func moveRoadmapItem(itemId: String, toColumn columnId: String, version: Int? = nil, reload: CompanionRoadmapBoardRequest = .init()) async -> (ok: Bool, message: String?) {
+        guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
+        let token = roadmapGuard.beginSessionOperation()
+        do {
+            let req = CompanionRoadmapMoveRequest(itemId: itemId, columnId: columnId, version: version, idempotencyKey: UUID().uuidString)
+            let res = try await owner.source.roadmapMove(req)
+            guard roadmapGuard.isCurrent(token), owns(owner.ticket, owner.session) else { return (res.ok, nil) }
+            await loadRoadmap(reload, quiet: true)
+            if cache.roadmapDetails[itemId]?.value != nil {
+                await loadRoadmapItem(id: itemId, quiet: true)
+            }
+            return (res.ok, nil)
+        } catch {
+            if roadmapGuard.isCurrent(token), owns(owner.ticket, owner.session) {
+                roadmapNotice = error.localizedDescription
+            }
+            return (false, error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    func updateRoadmapItem(_ request: CompanionRoadmapUpdateRequest, reload: CompanionRoadmapBoardRequest = .init()) async -> (ok: Bool, message: String?) {
+        guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
+        let token = roadmapGuard.beginSessionOperation()
+        do {
+            let res = try await owner.source.roadmapUpdate(request)
+            guard roadmapGuard.isCurrent(token), owns(owner.ticket, owner.session) else { return (res.ok, res.message) }
+            await loadRoadmap(reload, quiet: true)
+            if cache.roadmapDetails[request.itemId]?.value != nil {
+                await loadRoadmapItem(id: request.itemId, quiet: true)
+            }
+            return (res.ok, res.message)
+        } catch {
+            if roadmapGuard.isCurrent(token), owns(owner.ticket, owner.session) {
+                roadmapNotice = error.localizedDescription
+            }
+            return (false, error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    func archiveRoadmapItem(itemId: String, version: Int? = nil, fromSwipe: Bool = false, reload: CompanionRoadmapBoardRequest = .init()) async -> (ok: Bool, message: String?) {
+        guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
+        let token = roadmapGuard.beginSessionOperation()
+        do {
+            let req = CompanionRoadmapArchiveRequest(itemId: itemId, version: version, fromSwipe: fromSwipe, idempotencyKey: UUID().uuidString)
+            let res = try await owner.source.roadmapArchive(req)
+            guard roadmapGuard.isCurrent(token), owns(owner.ticket, owner.session) else { return (res.ok, nil) }
+            await loadRoadmap(reload, quiet: true)
+            return (res.ok, nil)
+        } catch {
+            if roadmapGuard.isCurrent(token), owns(owner.ticket, owner.session) {
+                roadmapNotice = error.localizedDescription
+            }
+            return (false, error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    func mutateRoadmapLabel(itemId: String, add: [String]? = nil, remove: [String]? = nil, reload: CompanionRoadmapBoardRequest = .init()) async -> (ok: Bool, message: String?) {
+        guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
+        let token = roadmapGuard.beginSessionOperation()
+        do {
+            let req = CompanionRoadmapLabelRequest(itemId: itemId, add: add, remove: remove, idempotencyKey: UUID().uuidString)
+            let res = try await owner.source.roadmapLabel(req)
+            guard roadmapGuard.isCurrent(token), owns(owner.ticket, owner.session) else { return (res.ok, res.message) }
+            await loadRoadmap(reload, quiet: true)
+            await loadRoadmapItem(id: itemId, quiet: true)
+            return (res.ok, res.message)
+        } catch {
+            if roadmapGuard.isCurrent(token), owns(owner.ticket, owner.session) {
+                roadmapNotice = error.localizedDescription
+            }
+            return (false, error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    func addRoadmapComment(itemId: String, body: String) async -> (ok: Bool, message: String?) {
+        guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
+        let token = roadmapGuard.beginSessionOperation()
+        do {
+            let req = CompanionRoadmapCommentRequest(itemId: itemId, body: body, idempotencyKey: UUID().uuidString)
+            let res = try await owner.source.roadmapComment(req)
+            guard roadmapGuard.isCurrent(token), owns(owner.ticket, owner.session) else { return (res.ok, res.message) }
+            await loadRoadmapItem(id: itemId, quiet: true)
+            return (res.ok, res.message)
+        } catch {
+            if roadmapGuard.isCurrent(token), owns(owner.ticket, owner.session) {
+                roadmapNotice = error.localizedDescription
+            }
+            return (false, error.localizedDescription)
+        }
+    }
+
+    func previewPromoteRoadmapItem(itemId: String, repo: String?) async throws -> RoadmapPromotePreviewResponse {
+        guard let owner = roadmapOwner() else { throw OfflineError() }
+        let token = roadmapGuard.beginSessionOperation()
+        let preview = try await roadmapFetch(owner) { try await $0.roadmapPromotePreview(itemId: itemId, repo: repo) }
+        guard roadmapGuard.isCurrent(token), roadmapOwnerCurrent(owner) else { throw CompanionMacRoutingError.notActive }
+        return preview
+    }
+
+    func promoteRoadmapItem(_ request: CompanionRoadmapPromoteRequest, reload: CompanionRoadmapBoardRequest = .init()) async -> (ok: Bool, taskId: String?, message: String?) {
+        guard let owner = actOwner() else { return (false, nil, "Your Mac isn't connected.") }
+        let token = roadmapGuard.beginSessionOperation()
+        do {
+            let promoted = try await owner.source.roadmapPromote(request)
+            guard roadmapGuard.isCurrent(token), owns(owner.ticket, owner.session) else { return (promoted.ok, promoted.taskId, nil) }
+            await loadRoadmap(reload, quiet: true)
+            if cache.roadmapDetails[request.itemId]?.value != nil {
+                await loadRoadmapItem(id: request.itemId, quiet: true)
+            }
+            await loadInbox(.needsYou, quiet: true)
+            return (promoted.ok, promoted.taskId, nil)
+        } catch {
+            return (false, nil, error.localizedDescription)
+        }
+    }
+
     // MARK: Wave 2 Task Controls (Answer, Unhold, Retry, Plan again, Steer, Stop)
 
     /// The on-screen Mac's keys for task controls and card acts (the demo's own in the demo). Each Mac keeps its own: a
@@ -1982,6 +2650,16 @@ final class CompanionAppState {
         return "\(index + 1) of \(ids.count) waiting"
     }
 
+    /// The next task waiting on the person once this one is answered (put-aside's order, the answered one left out), or
+    /// nil when nothing else waits.
+    func nextWaiting(after taskId: String) async -> String? {
+        if inbox(.needsYou).value == nil, !isOffline {
+            await loadInbox(.needsYou, quiet: true)
+        }
+        let others = orderedWaitingTaskIds.filter { $0 != taskId }
+        return others.first(where: { !putAsideTasks.contains($0) }) ?? others.first
+    }
+
     /// Moves to the next waiting task without answering; returns `nil` when no other waiting task is available.
     func putAside(from taskId: String) async -> String? {
         if inbox(.needsYou).value == nil, !isOffline {
@@ -2009,12 +2687,43 @@ final class CompanionAppState {
     func approveAndBuild(taskId: String, terms: ApprovalTerms, note: String?) async -> Bool {
         let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanNote = (trimmed?.isEmpty == false) ? trimmed : nil
-        let ok = await perform(.approve(task: taskId, digest: terms.key), shownTerms: terms)
-        guard ok else { return false }
-        if let cleanNote {
-            _ = try? await steerTask(taskId: taskId, run: nil, note: cleanNote)
+        guard let outcome = await performApprovalResult(.approve(task: taskId, digest: terms.key, note: cleanNote), shownTerms: terms) else {
+            return false
         }
-        return true
+        // Drop follow-ups and notices if the person switched Macs during the approval or refreshAfterAction.
+        guard isApprovalOriginCurrent(outcome) else { return false }
+        guard case .approved(let response, _) = outcome.result else { return true }
+        actionInFlight = true
+        let fallback = await ApprovalNoteFallback.run(
+            taskId: taskId,
+            note: cleanNote,
+            response: response,
+            source: outcome.source,
+            workKeys: outcome.workKeys,
+            canRunActions: { self.canRunActions },
+            isOriginCurrent: { self.isApprovalOriginCurrent(outcome) },
+            offlineMessage: loadFailureMessage(OfflineError()),
+            formatError: { loadFailureMessage($0) }
+        )
+        actionInFlight = false
+        switch fallback {
+        case .droppedAfterSwitch:
+            return false
+        case .notNeeded:
+            return isApprovalOriginCurrent(outcome)
+        case .secondApproverNoteUnsaved:
+            guard isApprovalOriginCurrent(outcome) else { return false }
+            setNotice(.init(kind: .failed, text: "Vote recorded. Your note wasn't saved: a note is filed once the task is approved."), for: taskId)
+            return false
+        case .savedOnOriginalSession:
+            guard isApprovalOriginCurrent(outcome) else { return false }
+            if !outcome.demo { await loadTask(taskId, quiet: true) }
+            return isApprovalOriginCurrent(outcome)
+        case .failedOnOriginalSession(let message):
+            guard isApprovalOriginCurrent(outcome) else { return false }
+            setNotice(.init(kind: .failed, text: "Approved, but couldn't save your note: \(message)"), for: taskId)
+            return false
+        }
     }
 
     @discardableResult
@@ -2023,7 +2732,20 @@ final class CompanionAppState {
         let cleanNote = (trimmed?.isEmpty == false) ? trimmed : nil
         if let stopped = cards.planStopped {
             if let cleanNote, canRunActions {
-                _ = try? await steerTask(taskId: taskId, run: nil, note: cleanNote)
+                guard let owner = actOwner() else {
+                    setNotice(.init(kind: .failed, text: "Couldn't save your note: \(loadFailureMessage(OfflineError()))"), for: taskId)
+                    return false
+                }
+                do {
+                    _ = try await steerTask(taskId: taskId, run: nil, note: cleanNote, owner: owner)
+                } catch CompanionMacRoutingError.notActive {
+                    return false
+                } catch {
+                    guard owns(owner.ticket, owner.session) else { return false }
+                    setNotice(.init(kind: .failed, text: "Couldn't save your note: \(loadFailureMessage(error))"), for: taskId)
+                    return false
+                }
+                guard owns(owner.ticket, owner.session) else { return false }
             }
             return await planTaskAgain(taskId: taskId, incident: stopped.incident)
         }
@@ -2042,8 +2764,9 @@ final class CompanionAppState {
         let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanNote = (trimmed?.isEmpty == false) ? trimmed : nil
         if let run = cards.liveRun {
-            if let cleanNote, canRunActions {
-                _ = try? await steerTask(taskId: taskId, run: run, note: cleanNote)
+            if let cleanNote, canRunActions, let owner = actOwner() {
+                _ = try? await steerTask(taskId: taskId, run: run, note: cleanNote, owner: owner)
+                guard owns(owner.ticket, owner.session) else { return false }
             }
             return await runWorkControl(
                 task: taskId,
@@ -2063,8 +2786,10 @@ final class CompanionAppState {
         }
     }
 
+    private typealias ActOwner = (source: any CompanionDataSource, workKeys: ActionKeyLedger<WorkAction>, ticket: MacSessions.Ticket?, session: MacSession?)
+
     /// The source, keys and ticket of the Mac on screen for one act (the demo's in the demo); nil with no Mac.
-    private func actOwner() -> (source: any CompanionDataSource, workKeys: ActionKeyLedger<WorkAction>, ticket: MacSessions.Ticket?, session: MacSession?)? {
+    private func actOwner() -> ActOwner? {
         if isDemoMode || isDebugFrozen { return (demoSource, demoWorkKeys, nil, nil) }
         guard let ticket = sessions.ticket(), let session = sessions.current(ticket) else { return nil }
         return (session.source, session.workKeys, ticket, session)
@@ -2073,14 +2798,20 @@ final class CompanionAppState {
     /// Still the Mac the act began on (always, in the demo).
     private func owns(_ ticket: MacSessions.Ticket?, _ session: MacSession?) -> Bool {
         guard let session else { return isDemoMode || isDebugFrozen }
-        return isCurrent(ticket, session)
+        return !isDemoMode && !isDebugFrozen && isCurrent(ticket, session)
     }
 
     func steerTask(taskId: String, run: Int?, note: String) async throws -> TaskSteerResult {
         guard canRunActions, let owner = actOwner() else { throw OfflineError() }
+        return try await steerTask(taskId: taskId, run: run, note: note, owner: owner)
+    }
+
+    private func steerTask(taskId: String, run: Int?, note: String, owner: ActOwner) async throws -> TaskSteerResult {
+        guard owns(owner.ticket, owner.session) else { throw CompanionMacRoutingError.notActive }
         let source = owner.source
         let res = try await ActionRetry.run(WorkAction.steer(task: taskId, run: run, note: note), keys: owner.workKeys) { key in
-            try await source.steerTask(TaskSteerRequest(task: taskId, run: run, note: note, idempotencyKey: key))
+            guard self.owns(owner.ticket, owner.session) else { throw CompanionMacRoutingError.notActive }
+            return try await source.steerTask(TaskSteerRequest(task: taskId, run: run, note: note, idempotencyKey: key))
         }
         if owner.session != nil, owns(owner.ticket, owner.session) { await loadTask(taskId, quiet: true) }
         return res
@@ -2507,6 +3238,7 @@ final class CompanionAppState {
             return
         }
         epoch += 1
+        roadmapGuard.resetSession()
         cancelPairing()
         cancelRetry()
         connectTask = nil
@@ -2525,6 +3257,9 @@ final class CompanionAppState {
         lockState = .open
         localNetworkDenied = false
         liveCache = CompanionCache()
+        pendingRoadmapDraft = nil
+        pendingRoadmapItemId = nil
+        roadmapNotice = nil
         demoCache = CompanionCache()
         lastUpdated = nil
         activeMacID = nil
@@ -2581,6 +3316,7 @@ final class CompanionAppState {
     /// acts, comments, the Lead tab's book), and work started under it never publishes.
     private func activate(_ mac: PairedMac) {
         epoch += 1
+        roadmapGuard.resetSession()
         cancelRetry()
         connectTask = nil
         sessions.activate(mac)
@@ -2602,6 +3338,9 @@ final class CompanionAppState {
         DiffReviews.shared.clear()
         ResultImages.shared.clear()
         liveCache = CompanionCache()
+        pendingRoadmapDraft = nil
+        pendingRoadmapItemId = nil
+        roadmapNotice = nil
         lastUpdated = nil
         localNetworkDenied = false
         connection = macReach[mac.id] == .refused ? .refused(reason: "device_revoked") : .connecting
@@ -2639,12 +3378,39 @@ final class CompanionAppState {
         if let route { SystemRouter.shared.route(route) }
     }
 
-    /// A route that names a Mac (a widget row, the Live Activity): switch to it first; an unknown Mac is ignored.
+    /// Opens the Update sheet scoped to the exact Mac named by `route`, switching to it first when needed.
+    func openUpdateRoute(_ route: CompanionSystemRoute) {
+        let decision = CompanionUpdateRoute.resolve(
+            route: route,
+            activeMac: activeMacID,
+            pairedMacs: Set(macs.map(\.id)),
+            canSwitch: pairing == .idle && !isDemoMode
+        )
+        switch decision {
+        case .open(let mac):
+            guard activeMacID == mac else { return }
+            updateSheetMac = mac
+        case .switchAndOpen(let mac):
+            switchMac(to: mac)
+            guard activeMacID == mac else { return }
+            updateSheetMac = mac
+        case .ignore:
+            break
+        }
+    }
+
+    /// A route that names a Mac (a widget row, the Live Activity, an update link): switch to it first; an unknown Mac is ignored.
     func open(_ route: CompanionSystemRoute) {
-        if case .macTask(let mac, let task) = route {
+        switch route {
+        case .macTask(let mac, let task):
             guard pairings.mac(mac) != nil else { return }
             switchMac(to: mac, then: .task(task))
-        } else {
+        case .macRoadmapItem(let mac, let item):
+            guard pairings.mac(mac) != nil else { return }
+            switchMac(to: mac, then: .roadmapItem(item))
+        case .macUpdates, .updates:
+            openUpdateRoute(route)
+        default:
             SystemRouter.shared.route(route)
         }
     }

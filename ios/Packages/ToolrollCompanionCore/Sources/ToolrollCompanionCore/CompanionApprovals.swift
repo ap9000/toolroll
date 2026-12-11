@@ -6,7 +6,7 @@ import Foundation
 /// intent (so a retry reuses its idempotency key); anything that changes what is signed (a new plan digest, another
 /// result, another note, another landing plan, another pull request head) is a different intent.
 public enum ApprovalIntent: Hashable, Sendable {
-    case approve(task: String, digest: String)
+    case approve(task: String, digest: String, note: String? = nil)
     case accept(task: String, runId: Int?, receiptDigest: String, note: String?, publish: Bool)
     /// Land (or undo) exactly the plan the Mac's challenge bound: its key, destination and direction.
     case land(task: String, key: String, into: String?, undo: Bool)
@@ -28,7 +28,7 @@ public enum ApprovalIntent: Hashable, Sendable {
 
     public var task: String {
         switch self {
-        case .approve(let task, _), .accept(let task, _, _, _, _), .land(let task, _, _, _), .ship(let task, _, _, _, _, _, _), .resume(let task, _): return task
+        case .approve(let task, _, _), .accept(let task, _, _, _, _), .land(let task, _, _, _), .ship(let task, _, _, _, _, _, _), .resume(let task, _): return task
         }
     }
 
@@ -132,8 +132,9 @@ public final class ApprovalKeyLedger {
                 || rpc.code == CompanionRPCError.invalidResponse
         }
         // Local failures (the passkey sheet, a cancelled task) happen before or around the call: keeping the key is
-        // harmless, and it keeps the retry the same request if the call had gone out.
-        return !(error is ApprovalLocalRefusal)
+        // harmless, and it keeps the retry the same request if the call had gone out. Local refusals and Mac routing
+        // errors never sent anything on the wire.
+        return !(error is ApprovalLocalRefusal) && !(error is CompanionMacRoutingError)
     }
 }
 
@@ -261,7 +262,7 @@ public enum ApprovalRunner {
 
     static func requestChallenge(_ intent: ApprovalIntent, source: any CompanionDataSource, forceFresh: Bool?) async throws -> ApprovalChallengeResponse {
         switch intent {
-        case .approve(let task, let digest):
+        case .approve(let task, let digest, _):
             return try await source.approvalChallenge(
                 verb: .approve, task: task, digest: digest, runId: nil, receiptDigest: nil, note: nil, publish: nil,
                 forceFresh: forceFresh
@@ -285,9 +286,9 @@ public enum ApprovalRunner {
     ) async throws -> ApprovalResult {
         let fresh = assertion == nil
         switch intent {
-        case .approve(let task, let digest):
+        case .approve(let task, let digest, let note):
             let result = try await source.approveTask(
-                task: task, digest: digest, challenge: challenge, idempotencyKey: key, assertion: assertion, useFreshSession: fresh
+                task: task, digest: digest, note: note, challenge: challenge, idempotencyKey: key, assertion: assertion, useFreshSession: fresh
             )
             return .approved(result, usedPasskey: !fresh)
         case .accept(let task, let runId, let receipt, let note, let publish):
@@ -641,5 +642,70 @@ public struct PinnedResult: Equatable, Sendable {
     public func isCurrent(_ review: StepReview?) -> Bool {
         guard let review else { return false }
         return review.run == run && review.receipt == receipt
+    }
+}
+
+// MARK: - Older-Mac approval note fallback (session-bound)
+
+/// Runs the older-Mac approval-note fallback strictly on the approval's original Mac session.
+///
+/// Current Macs file `note` atomically inside `task.approve` and report `noteSaved: true` (or `secondApprover: true`
+/// with `noteSaved: false`). Older Macs ignore `note` and omit `noteSaved`. When that fallback runs, it binds to the
+/// original approval's `source` and `workKeys` and drops immediately if the active Mac switched (including during
+/// `refreshAfterAction` or while the fallback steer call is in flight) so notes never cross Macs.
+public enum ApprovalNoteFallback {
+    public enum Outcome: Equatable, Sendable {
+        /// No note was provided, or the Mac already saved it atomically.
+        case notNeeded
+        /// The approval recorded a second-approver vote while a note was present (note wasn't filed).
+        case secondApproverNoteUnsaved
+        /// The approval's original Mac is no longer active; fallback and notices were dropped.
+        case droppedAfterSwitch
+        /// Fallback `task.steer` succeeded on the approval's original Mac while it remained active.
+        case savedOnOriginalSession
+        /// Fallback `task.steer` failed on the approval's original Mac while it remained active.
+        case failedOnOriginalSession(String)
+    }
+
+    @MainActor
+    public static func run(
+        taskId: String,
+        note: String?,
+        response: TaskApproveResponse,
+        source: any CompanionDataSource,
+        workKeys: ActionKeyLedger<WorkAction>,
+        canRunActions: () -> Bool,
+        isOriginCurrent: () -> Bool,
+        offlineMessage: String = "Can't reach your Mac.",
+        pause: Duration = .seconds(1),
+        formatError: (Error) -> String = { $0.localizedDescription }
+    ) async -> Outcome {
+        guard isOriginCurrent() else { return .droppedAfterSwitch }
+        guard let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return .notNeeded
+        }
+        if response.secondApprover == true {
+            return .secondApproverNoteUnsaved
+        }
+        guard response.noteSaved != true else {
+            return .notNeeded
+        }
+        guard isOriginCurrent() else { return .droppedAfterSwitch }
+        guard canRunActions() else {
+            return .failedOnOriginalSession(offlineMessage)
+        }
+        do {
+            _ = try await ActionRetry.run(WorkAction.steer(task: taskId, run: nil, note: trimmed), keys: workKeys, pause: pause) { key in
+                guard isOriginCurrent() else { throw CompanionMacRoutingError.notActive }
+                return try await source.steerTask(TaskSteerRequest(task: taskId, run: nil, note: trimmed, idempotencyKey: key))
+            }
+            guard isOriginCurrent() else { return .droppedAfterSwitch }
+            return .savedOnOriginalSession
+        } catch CompanionMacRoutingError.notActive {
+            return .droppedAfterSwitch
+        } catch {
+            guard isOriginCurrent() else { return .droppedAfterSwitch }
+            return .failedOnOriginalSession(formatError(error))
+        }
     }
 }

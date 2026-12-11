@@ -1,8 +1,6 @@
 import Foundation
 import ToolrollShared
 
-/// A Direct Chat's agent, as the server names it. The four Direct Chat runs today are named here; any other id the
-/// server sends (a new agent) is kept as its raw string, sent back unchanged, and shown with the server's own label.
 public struct AgentChatProvider: RawRepresentable, Codable, Hashable, Identifiable, Sendable {
     public let rawValue: String
 
@@ -22,12 +20,10 @@ public struct AgentChatProvider: RawRepresentable, Codable, Hashable, Identifiab
     public static let gemini = AgentChatProvider(rawValue: "gemini")
     public static let pi = AgentChatProvider(rawValue: "pi")
 
-    /// The agents this app knows how to show without the server's inventory (an older console, or before it answers).
     public static let allCases: [AgentChatProvider] = [.claude, .codex, .gemini, .pi]
 
     public var id: String { rawValue }
 
-    /// Whether this app has its own words for it; otherwise the server's label is shown.
     public var isBuiltIn: Bool { Self.allCases.contains(self) }
 
     public var displayName: String {
@@ -40,7 +36,6 @@ public struct AgentChatProvider: RawRepresentable, Codable, Hashable, Identifiab
         }
     }
 
-    /// The name to show: this app's own for the built-in four, else the server's label from the agent inventory.
     public func displayName(serverLabel: String?) -> String {
         if isBuiltIn { return displayName }
         if let serverLabel, !serverLabel.isEmpty { return serverLabel }
@@ -57,7 +52,6 @@ public struct AgentChatProvider: RawRepresentable, Codable, Hashable, Identifiab
         }
     }
 
-    /// An empty id lets the server choose the agent's default model.
     public var defaultModelId: String {
         switch self {
         case .claude: return "opus"
@@ -411,8 +405,6 @@ public struct DirectChatSummaryDTO: Codable, Equatable, Identifiable, Sendable {
     public let provider: AgentChatProvider
     public let modelId: String
     public let effort: String?
-    /// The server's name for the chat's agent (a Gemini chat is Gemini whichever way it runs) and the picker entry it
-    /// sits under (`gemini` for an `antigravity` chat). Absent from an older console.
     public let providerLabel: String?
     public let pickerProvider: AgentChatProvider?
     public let posture: DirectChatPosture
@@ -665,7 +657,6 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
     public var provider: AgentChatProvider
     public var modelId: String
     public var effort: String?
-    /// The server's name for this chat's agent, and the picker entry it sits under (DirectChatSummaryDTO).
     public var providerLabel: String?
     public var pickerProvider: AgentChatProvider?
     public var posture: DirectChatPosture
@@ -768,10 +759,8 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
 
     public var room: String { "direct-chat:\(id)" }
 
-    /// The name to show for this chat's agent: the server's, else this app's own words for its id.
     public var agentName: String { providerLabel.flatMap { $0.isEmpty ? nil : $0 } ?? provider.displayName }
 
-    /// The picker entry this chat sits under: the server's, else its own agent.
     public var pickerChoice: AgentChatProvider { pickerProvider ?? provider }
 
     public var relativeAge: String {

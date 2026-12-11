@@ -81,8 +81,6 @@ public final class DecideDeckController: ObservableObject {
         }
     }
 
-    /// Cancels all unsent holds and in-flight work and wipes workspace-scoped state so
-    /// pending actions from one workspace/account can never fire against another.
     public func resetSessionState() {
         sessionGeneration &+= 1
         for task in holdTimerTasks.values {
@@ -351,8 +349,6 @@ public final class DecideDeckController: ObservableObject {
         }
     }
 
-    /// Detaches the expired timer handle without cancelling the executing task and hands off
-    /// the HTTP execution to an independent task bound to this session generation.
     private func handleTimerExpired(entryId: String, expectedGeneration: UInt64) {
         holdTimerTasks.removeValue(forKey: entryId)
         guard sessionGeneration == expectedGeneration else { return }

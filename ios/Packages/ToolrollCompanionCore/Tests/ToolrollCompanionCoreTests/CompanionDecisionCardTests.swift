@@ -154,3 +154,59 @@ func stepCardsWaitingTermsCarriesDecision() throws {
     #expect(DecisionRiskLevel.low.barFraction < DecisionRiskLevel.medium.barFraction)
     #expect(DecisionRiskLevel.medium.barFraction < DecisionRiskLevel.high.barFraction)
 }
+
+@Test("iPhone demo waiting plan shows Decision Card by default and preserves exact approval digest binding")
+func demoWaitingPlanDefaultsToDecisionCard() throws {
+    let steps = try CompanionDemoFixtures.steps(task: CompanionDemoFixtures.decideTask)
+    let terms = try #require(steps.waitingTerms)
+    #expect(terms.key == "7a4e91c0b2f38411aa02c9d1e4f50b77")
+    let decision = try #require(terms.decision)
+    #expect(!decision.question.isEmpty)
+    #expect(decision.recommended == .approve)
+    #expect(!decision.summaryBullets.isEmpty)
+}
+
+@Test("consentSurface keeps costs, amendments/revisions, deviations and risky access visible above Approve while folding routine settings")
+func consentSurfaceKeepsConsentCriticalTermsVisible() {
+    let terms = ApprovalTerms(
+        key: "abcd",
+        revision: "This revises build #9. One limit changes from that build: network.",
+        rows: [
+            .init(label: "Goal", words: "Add export endpoint"),
+            .init(label: "Done when", words: "Tests pass"),
+            .init(label: "Agent", words: "Claude Sonnet builds"),
+            .init(label: "Network", words: "was provider only, now any host"),
+            .init(label: "Files", words: "any file in the project"),
+            .init(label: "May cost", words: "No spend cap · stops at its time limit (20 min without progress)"),
+            .init(label: "Writes", words: "anywhere on this computer"),
+            .init(label: "Checks", words: "Full (usually Default)"),
+        ],
+        warnings: [
+            "This project protects this work: two people must approve it.",
+            "Project checks: outside the sandbox.",
+        ],
+        usualLabel: "Your usual project settings",
+        usual: [
+            .init(label: "Reads", words: "only this checkout"),
+            .init(label: "Time limit", words: "stops after 20 min without progress"),
+        ]
+    )
+    let decision = ApprovalDecision(
+        question: "Build “Add export”?",
+        agents: .init(plan: nil, build: "Claude Sonnet", review: nil),
+        risk: .init(reach: .high, undo: .low, proof: .low, secrets: .high),
+        unusual: ["This project protects this work: two people must approve it."]
+    )
+
+    let surface = terms.consentSurface(decision: decision)
+    #expect(surface.hasVisibleTerms)
+    // Deduplicates shared warning while preserving warning only in `terms.warnings`.
+    #expect(surface.warnings == [
+        "This project protects this work: two people must approve it.",
+        "Project checks: outside the sandbox.",
+    ])
+    #expect(surface.revision == "This revises build #9. One limit changes from that build: network.")
+    // Keeps cost/no spend cap, revision diff, files, risky writes, and deviations visible; omits summary-only & routine usual settings.
+    #expect(surface.rows.map(\.label) == ["Network", "Files", "May cost", "Writes", "Checks"])
+    #expect(!surface.rows.contains { $0.label == "Reads" || $0.label == "Time limit" || $0.label == "Goal" || $0.label == "Agent" })
+}

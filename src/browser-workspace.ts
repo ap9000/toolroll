@@ -827,13 +827,15 @@ export type BrowserTaskView = {
     editor: BrowserPlanEditor | null;
     /** The terms line in words, when the rule isn't one of the kit's (easy-start C5: a laptop's own owner). */
     termsWords?: string } | null;
-  /** The web decision card (`/t/<id>?decide=1`): set only when `?decide` is requested, the viewer is an approver, and a
-   * sheet approval with decision data is waiting. Uses the same approval digest, nonce, cancel pins and plan door. */
+  /** The web decision card: shown by default on a task page (`?decide=0` or `?edit=plan` opts out) when the viewer is an
+   * approver and a sheet approval with decision data is waiting. Uses the same approval digest, nonce, cancel pins and plan door. */
   decide?: {
     decision: import("./approval-summary.js").ApprovalDecision;
     approve: NonNullable<BrowserTaskView["approve"]>;
     cancel: { action: string; fields: Record<string, string> } | null;
     planAction: string;
+    /** The next plan waiting on this person (its card's address) and how many others wait; null when none does. */
+    next: { href: string; left: number } | null;
   } | null;
   /** Ship: the pull request's checks, each on one time axis (task ship's twin). Null: no checks read yet. */
   ship?: { pr: number; head: string; state: "running" | "passed" | "failed" | "none"; rows: import("./design/kit.js").TimingRow[]; summary: string; observedAt: string } | null;

@@ -1,16 +1,16 @@
 /**
- * Web decision card (`/t/<id>?decide=1`, option B Infinitary-style): reads the same `ApprovalDecision` data as the
+ * Web decision card (a waiting plan's `/t/<id>` by default, option B Infinitary-style): reads the same `ApprovalDecision` data as the
  * iPhone card (`src/approval-decision.ts`) and reuses the existing approve, plan and cancel doors. Built only
  * from kit components (`src/browser/ui/kit`) and Signal tokens.
  */
 import { useEffect, useId, useState, type MutableRefObject } from "react";
 import type { ApprovalDecision } from "../../approval-summary.js";
-import type { BrowserTaskView } from "../../browser-workspace.js";
+import type { BrowserPlanSheet, BrowserTaskView } from "../../browser-workspace.js";
 import { TEXT_LIMITS } from "../../text-limits.js";
 import { ACT_TIMEOUT_MS, sentence } from "../act.js";
 import { keyed } from "../mutation-key.js";
-import { PlanSheet, PostForm } from "../ui/index.js";
-import { KApprove, KButton, KChip, KDisclose, KIcon, KSlots, KTextarea } from "../ui/kit/index.js";
+import { PlanSheet, PlanTermRow, PostForm } from "../ui/index.js";
+import { KApprove, KButton, KChip, KDisclose, KIcon, KLinkButton, KSlots, KTextarea } from "../ui/kit/index.js";
 import { cn } from "../ui/kit/utils.js";
 import type { ApprovalController } from "./approval-form.js";
 
@@ -19,11 +19,11 @@ export type TaskDecideData = NonNullable<BrowserTaskView["decide"]>;
 const RISK_ROWS: readonly { key: keyof ApprovalDecision["risk"]; label: string }[] = [
   { key: "reach", label: "Reach" },
   { key: "undo", label: "Undo" },
-  { key: "proof", label: "Proof" },
+  { key: "proof", label: "Checks" },
   { key: "secrets", label: "Secrets" },
 ];
 
-/** Compact 4-row risk chart (Reach, Undo, Proof, Secrets), neutral ink and grey tokens only. */
+/** Compact 4-row risk chart (Reach, Undo, Checks, Secrets), neutral ink and grey tokens only. */
 function DecisionRiskChart({ risk }: { risk: ApprovalDecision["risk"] }) {
   return (
     <ul className="so-risk-chart" aria-label="Risk summary" data-risk-chart="">
@@ -52,6 +52,67 @@ function DecisionRiskChart({ risk }: { risk: ApprovalDecision["risk"] }) {
       })}
     </ul>
   );
+}
+
+/** Consent-critical terms from a `BrowserPlanSheet` (amendments, warnings, risky access, deviations, release terms,
+ * and what it may do/cost), shown directly above Approve on the Decision Card so nothing consent-critical is folded.
+ * Kept in the lazy `task` chunk so non-task pages never pay its wire cost. */
+function PlanConsentTerms({
+  sheet,
+  omitWarnings = [],
+}: {
+  sheet: BrowserPlanSheet;
+  omitWarnings?: readonly string[];
+}) {
+  const { before, mayDo } = sheet;
+  const hiddenWarnings = new Set(omitWarnings);
+  const summaryWarnings = before.summaryWarnings.filter(one => !hiddenWarnings.has(one));
+  const hasBefore = before.amendment !== null || summaryWarnings.length > 0 || before.revisionNotes.length > 0
+    || before.revisionChanges.length > 0 || before.warnings.length > 0 || before.riskyRows.length > 0
+    || before.contractNote !== null;
+  if (sheet.coordinator === null && sheet.release === null && !hasBefore && mayDo.decisions.length === 0) return null;
+
+  return <div className="so-decide-terms" data-decide-terms="">
+    {sheet.coordinator !== null && <p className="approval-note">
+      An agent filed this: <span className="mono">{sheet.coordinator.label}</span>{sheet.coordinator.filedAgo === null ? "" : `, ${sheet.coordinator.filedAgo}`}. Nothing runs until you approve, and approving runs its request.
+    </p>}
+    {sheet.release !== null && <section className="plan-sheet-part" data-plan-release="">
+      <h3 className="plan-sheet-h">Release</h3>
+      {sheet.release.texts.map((text, index) => <p key={`rt-${index}`}>{text}</p>)}
+      {sheet.release.ciRunningNote !== null && <p className="meta">{sheet.release.ciRunningNote}</p>}
+      {sheet.release.asksAgain.length > 0 && <>
+        <p className="plan-sheet-sub">What asks again</p>
+        <ul className="plan-sheet-list">{sheet.release.asksAgain.map((line, index) => <li key={index}>{line}</li>)}</ul>
+      </>}
+      {sheet.release.extraLines.map((line, index) => <p key={`re-${index}`}>{line}</p>)}
+    </section>}
+    {hasBefore && <section className="plan-group plan-group-before" data-plan-group="before">
+      <h3 className="plan-sheet-h">Before you approve</h3>
+      <div className="plan-notice">
+        {before.amendment !== null && <div className="approval-amendment" id="contract-amendment">
+          <p><strong>{before.amendment.heading}</strong></p>
+          <ul>{before.amendment.lines.map((line, index) => <li key={index}>{line.prefix}{line.mono !== null && <> <span className="mono">{line.mono}</span></>}</li>)}</ul>
+          {before.amendment.why !== null && <p className="meta">Why: {before.amendment.why}</p>}
+        </div>}
+        {summaryWarnings.map((one, index) => <p key={`sw-${index}`} className="plan-sheet-warn" data-terms-warning="">{one}</p>)}
+        {before.revisionNotes.map((one, index) => <p key={`rn-${index}`} data-plan-revision-note="">{one}</p>)}
+        {before.revisionChanges.length > 0 && <dl className="approval-rows" data-plan-revision-changes="">
+          {before.revisionChanges.map((row, index) => <PlanTermRow key={index} row={row} />)}
+        </dl>}
+        {before.warnings.map((one, index) => <p key={`w-${index}`} className="plan-sheet-warn" data-plan-warning="">{one.charAt(0).toUpperCase()}{one.slice(1)}.</p>)}
+        {before.riskyRows.length > 0 && <dl className="approval-rows" data-terms-risky="">
+          {before.riskyRows.map((row, index) => <PlanTermRow key={index} row={row} />)}
+        </dl>}
+        {before.contractNote !== null && <p className="meta">{before.contractNote.text}{before.contractNote.run !== null && <> · <a href={`/r/${before.contractNote.run}`}>Planner&apos;s record</a></>}</p>}
+      </div>
+    </section>}
+    {mayDo.decisions.length > 0 && <section className="plan-group" data-plan-group="may-do">
+      <h3 className="plan-sheet-h">What it may do</h3>
+      <dl className="approval-rows" data-terms-summary="">
+        {mayDo.decisions.map((row, index) => <PlanTermRow key={index} row={row} />)}
+      </dl>
+    </section>}
+  </div>;
 }
 
 /** Format `<build> builds → <review> reviews · ~N min` and optional step/file counts for the Plan details disclosure. */
@@ -114,6 +175,7 @@ export function DecisionCard({
   editing,
   onBackToEdit,
   noteRef,
+  onApproved,
 }: {
   decide: TaskDecideData;
   controller: ApprovalController;
@@ -123,8 +185,10 @@ export function DecisionCard({
   /** Where the one-click approve reads this card's note at press time: it rides the approve post itself, so the server
    * files it in the approval's own transaction, before any builder can claim. */
   noteRef: MutableRefObject<string>;
+  /** Told once the approval is kept, so the page keeps this card through the refresh that follows. */
+  onApproved?: (() => void) | undefined;
 }) {
-  const { decision, approve, cancel, planAction } = decide;
+  const { decision, approve, cancel, planAction, next } = decide;
   const noteId = useId();
   const [note, setNote] = useState("");
   noteRef.current = note.trim();
@@ -133,12 +197,16 @@ export function DecisionCard({
   const [replanStale, setReplanStale] = useState(false);
   const [busyAct, setBusyAct] = useState<"replan" | "decline" | null>(null);
   const [confirmingDecline, setConfirmingDecline] = useState(false);
+  // Consent-critical terms (amendments, deviations, costs, risky access) sit openly above Approve; Plan details folds only the routine settings and full plan prose.
+  const [detailsOpen, setDetailsOpen] = useState(false);
 
   const { formRef, csrf, answered, changed, rememberedNow, facts, terms, taskPage, approveNow } = controller;
+  // Once this plan is answered, the next one waiting on this person is where the card goes: the deck advances in place.
+  const afterwards = next?.href ?? taskPage;
   // Filed with the yes: clear the note only once the approval is kept. A refusal (a note that won't save, a stale form)
   // keeps it on the card to change and approve again.
   const approvedNow = answered?.done === true && answered.words === "Approved.";
-  useEffect(() => { if (approvedNow) setNote(""); }, [approvedNow]);
+  useEffect(() => { if (approvedNow) { setNote(""); onApproved?.(); } }, [approvedNow]);
 
   const summaryBullets = decision.summary.map(one => one.trim()).filter(Boolean).slice(0, 3);
   const waitingLine = decision.waiting.index > 0 && decision.waiting.total > 0
@@ -164,7 +232,7 @@ export function DecisionCard({
       "Couldn’t send the plan back. Nothing changed.",
     );
     if (sent.ok) {
-      window.location.assign(taskPage);
+      window.location.assign(afterwards);
       return;
     }
     setCardError(sent.message);
@@ -184,7 +252,7 @@ export function DecisionCard({
       "Couldn’t decline this task. Nothing changed.",
     );
     if (sent.ok) {
-      window.location.assign(taskPage);
+      window.location.assign(afterwards);
       return;
     }
     setCardError(sent.message);
@@ -228,6 +296,10 @@ export function DecisionCard({
         </ul>
       )}
 
+      {approve.sheet != null && (
+        <PlanConsentTerms sheet={approve.sheet} omitWarnings={decision.unusual} />
+      )}
+
       {live && (
         <div className="k-field so-decide-note">
           <label htmlFor={noteId} className="k-label">Anything to add?</label>
@@ -249,10 +321,10 @@ export function DecisionCard({
 
       {approve.sheet != null && (
         <div className="so-decide-details" data-decide-details="">
-          <KDisclose summary="Plan details">
+          <KDisclose summary="Plan details" open={detailsOpen} onToggle={setDetailsOpen}>
             <div className="so-decide-details-body">
               {detailsMeta !== null && <p className="k-note k-mono so-decide-meta" data-decide-plan-meta="">{detailsMeta}</p>}
-              <PlanSheet sheet={approve.sheet} className="so-task-plan" />
+              <PlanSheet sheet={approve.sheet} className="so-task-plan" omitConsentTerms />
             </div>
           </KDisclose>
         </div>
@@ -261,7 +333,9 @@ export function DecisionCard({
   );
 
   const actsNode = answered !== null && !retry ? (
-    answered.done ? null : <KButton variant="primary" label="Reload" onClick={() => window.location.reload()} />
+    answered.done
+      ? approvedNow && next !== null ? <KLinkButton variant="primary" href={next.href} label="Next decision" data-decide-next="" /> : null
+      : <KButton variant="primary" label="Reload" onClick={() => window.location.reload()} />
   ) : changed || replanStale ? (
     <KButton variant="primary" label="Reload" onClick={() => window.location.reload()} />
   ) : editing ? (

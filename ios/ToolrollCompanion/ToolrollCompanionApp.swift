@@ -25,13 +25,17 @@ struct ToolrollCompanionApp: App {
                 }
                 #if DEBUG
                 .task { SystemSurfaces.shared.publishDemoIfAsked() }
-                // DEBUG only: `--siri-draft <words>` routes an "Ask the lead" draft exactly as AskLeadIntent.perform does
-                // (UI tests can't speak to Siri).
+                // DEBUG only: `--siri-draft <words>` routes an "Ask the lead" draft; `--roadmap-draft <title>` routes
+                // an AddToRoadmapIntent / Share extension draft (opens pre-filled sheet; never silent-submits).
                 .task {
                     let args = ProcessInfo.processInfo.arguments
                     if let i = args.firstIndex(of: "--siri-draft"), i + 1 < args.count,
                        case .success(let text) = CompanionLeadDraft.validate(args[i + 1]) {
                         SystemRouter.shared.route(.lead(draft: text))
+                    }
+                    if let i = args.firstIndex(of: "--roadmap-draft"), i + 1 < args.count,
+                       case .success(let draft) = CompanionRoadmapDraft.validate(title: args[i + 1]) {
+                        SystemRouter.shared.route(.roadmap(draft: draft))
                     }
                 }
                 #endif

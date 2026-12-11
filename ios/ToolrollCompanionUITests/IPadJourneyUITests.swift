@@ -82,4 +82,30 @@ final class IPadJourneyUITests: JourneyCase {
         XCTAssertFalse(element(containing: "this iPhone").exists)
         shot("ipad-11-settings")
     }
+
+    func test05RoadmapBoardAndDetailInLandscape() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launch(["-approvals.unlockOnOpen.v1", "<false/>"])
+        waitFor("Connected", timeout: 30)
+        let sidebarRoadmap = app.buttons["ipad.sidebar.roadmap"]
+        XCTAssertTrue(sidebarRoadmap.waitForExistence(timeout: 15))
+        sidebarRoadmap.tap()
+        waitFor("Show elapsed timer in Deck undo bar", timeout: 25)
+        shot("ipad-12-roadmap-board-landscape")
+
+        element(containing: "Show elapsed timer in Deck undo bar").tap()
+        XCTAssertTrue(app.buttons["roadmap.detail.promote"].waitForExistence(timeout: 15))
+        shot("ipad-13-roadmap-inspector-landscape")
+
+        let listToggle = app.buttons["List"].firstMatch
+        if listToggle.exists {
+            listToggle.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+            shot("ipad-14-roadmap-list-landscape")
+        }
+
+        XCUIDevice.shared.orientation = .portrait
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        shot("ipad-15-roadmap-portrait")
+    }
 }

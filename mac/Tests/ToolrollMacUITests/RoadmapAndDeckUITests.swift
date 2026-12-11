@@ -361,14 +361,13 @@ struct RoadmapAndDeckUITests {
         let controller = DecideDeckController(defaults: defaults)
         controller.configure(client: client, isDemo: false, viewerName: "alex", originURL: "http://127.0.0.1")
         await controller.reload()
-        controller.jumpTo(index: 1) // roadmap:rm-1
+        controller.jumpTo(index: 1)
 
         let verdict = controller.triggerSwipe(.right, autoFlush: true)
         #expect(verdict.allowed == true)
         #expect(controller.pendingCommits.count == 1)
         #expect(server.writeCount() == 0)
 
-        // Wait on the real URLSession POST arriving after automatic expiry (bounded wait).
         for _ in 0..<250 {
             if server.hasRequest(method: "POST", path: "/engine/roadmap/items/rm-1/move")
                 && controller.pendingCommits.isEmpty
@@ -404,7 +403,6 @@ struct RoadmapAndDeckUITests {
         await controller.reload()
         #expect(controller.cards.count == 3)
 
-        // Swipe A (index 0: task:t-auth-refresh), then swipe B (now index 0: roadmap:rm-1) 1s later.
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
         #expect(controller.triggerSwipe(.right, now: t0, autoFlush: true).allowed == true)
         #expect(controller.triggerSwipe(.right, now: t0.addingTimeInterval(1.0), autoFlush: true).allowed == true)
@@ -412,19 +410,16 @@ struct RoadmapAndDeckUITests {
         #expect(server.writeCount() == 0)
         #expect(controller.pendingCommits.map(\.card.id) == ["task:t-auth-refresh", "roadmap:rm-1"])
 
-        // ⌘Z undoes B first, keeping A still held unsent.
         #expect(controller.undoHeldCommit() == true)
         #expect(controller.pendingCommits.map(\.card.id) == ["task:t-auth-refresh"])
         #expect(controller.currentCard?.id == "roadmap:rm-1")
         #expect(server.writeCount() == 0)
 
-        // Second ⌘Z undoes A as well — zero writes ever sent.
         #expect(controller.undoHeldCommit() == true)
         #expect(controller.pendingCommits.isEmpty)
         #expect(controller.currentCard?.id == "task:t-auth-refresh")
         #expect(server.writeCount() == 0)
 
-        // Re-stage both at t0 and t0+2s; flushing at t0+4.1s sends ONLY A, leaving B still undoable.
         controller.jumpTo(index: 0)
         #expect(controller.triggerSwipe(.right, now: t0, autoFlush: false).allowed == true)
         #expect(controller.triggerSwipe(.right, now: t0.addingTimeInterval(2.0), autoFlush: false).allowed == true)
@@ -491,7 +486,6 @@ struct RoadmapAndDeckUITests {
         #expect(controller.remainingCount == 3)
         #expect(controller.hasMoreCursor == true)
 
-        // Mount view with truncated state to confirm clean rendering.
         let host = NSHostingView(rootView: DecideDeckMacView(controller: controller))
         host.frame = NSRect(x: 0, y: 0, width: 820, height: 640)
         host.layoutSubtreeIfNeeded()
@@ -551,7 +545,6 @@ struct RoadmapAndDeckUITests {
         controller.configure(client: client, isDemo: false, viewerName: "alex", originURL: "http://127.0.0.1:\(port)")
         await controller.reloadBoard()
 
-        // 1. Open A (rm-1), hide inspector, move focus to B (rm-2) with j, then mutate B.
         controller.isInspectorVisible = true
         await controller.openItem("rm-1")
         #expect(controller.selectedItemId == "rm-1")
@@ -586,7 +579,6 @@ struct RoadmapAndDeckUITests {
         #expect(controller.handleKey(RoadmapKeyInput(key: ".", command: true)) == .action(.copyId))
         #expect(copied == ["rm-2"])
 
-        // Clearing focus via Escape with hidden inspector leaves no target (never mutates hidden rm-1).
         #expect(controller.handleKey(RoadmapKeyInput(key: "Escape")) == .action(.escape))
         #expect(controller.focusedItemId == nil)
         #expect(controller.activeTargetItemId == nil)
@@ -595,7 +587,6 @@ struct RoadmapAndDeckUITests {
         try await Task.sleep(for: .milliseconds(50))
         #expect(server.writeCount() == writesBeforeHiddenAssign)
 
-        // 2. Visible inspector: open A (rm-1), press j -> focus AND inspector selection move to B (rm-2).
         controller.isInspectorVisible = true
         await controller.openItem("rm-1")
         #expect(controller.handleKey(RoadmapKeyInput(key: "j")) == .action(.moveDown))
@@ -627,7 +618,6 @@ struct RoadmapAndDeckUITests {
         #expect(controller.handleKey(RoadmapKeyInput(key: "j")) == .action(.moveDown))
         #expect(controller.activeTargetItemId != nil)
 
-        // Press "assign to me" in A, then switch to B before the queued action gets to run.
         #expect(controller.handleKey(RoadmapKeyInput(key: "i")) == .action(.assignMe))
         controller.configure(client: clientB, isDemo: false, viewerName: "dana", originURL: "http://127.0.0.1:\(portB)")
         try await Task.sleep(for: .milliseconds(200))
@@ -678,7 +668,6 @@ struct RoadmapAndDeckUITests {
             )!
         }
 
-        // Dispatch real AppKit NSEvents: j -> i -> Cmd+B
         let handledJ = RoadmapKeyMonitorView.Coordinator.dispatch(
             event: keyDown("j", 38, []),
             hostWindow: window,
@@ -710,7 +699,6 @@ struct RoadmapAndDeckUITests {
         #expect(handledCmdB == true)
         #expect(roadmap.layout == .list)
 
-        // When an NSTextField is first responder, native key monitor MUST NOT intercept typing.
         let textField = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
         window.contentView?.addSubview(textField)
         window.makeFirstResponder(textField)
@@ -723,7 +711,6 @@ struct RoadmapAndDeckUITests {
         )
         #expect(stolenWhileEditing == false)
 
-        // Reset firstResponder and verify DecideDeckKeyMonitorView native NSEvent dispatch (Right arrow -> Cmd+Z).
         window.makeFirstResponder(nil)
         let suiteName = "com.toolroll.tests.deckkeys.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

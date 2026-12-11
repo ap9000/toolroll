@@ -1088,7 +1088,8 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
 
   test('React task page frames the same parts as the HTML fallback', async () => {
     const cookie = await login();
-    const response = await fetch(url('/t/a?format=workspace'), { headers: { cookie } });
+    // The approval box's frame (`decide=0`: the decision card is the default for a waiting plan).
+    const response = await fetch(url('/t/a?format=workspace&decide=0'), { headers: { cookie } });
     expect(response.status).toBe(200);
     const data = await response.json() as import('./browser-workspace.js').BrowserWorkspace;
     // The scope awaits a signature, so the page is sensitive (no chrome

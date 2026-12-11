@@ -9,6 +9,7 @@ struct SettingsView: View {
     @State private var confirmUnpair = false
     @State private var removing = false
     @State private var showScanner = false
+    @State private var showUpdates = false
 
     var body: some View {
         NavigationStack {
@@ -41,10 +42,42 @@ struct SettingsView: View {
                     } else if appState.pairedRecord != nil {
                         // Every paired Mac: tap one to show it, remove one, or pair another.
                         section(appState.macs.count > 1 ? "Macs" : "Paired Mac") {
-                            MacsSettingsRows(
-                                appState: appState, activeStatus: statusText, activeStatusColor: statusColor,
-                                onSwitched: { dismiss() }, onPairAnother: { showScanner = true }
-                            )
+                            VStack(spacing: 0) {
+                                MacsSettingsRows(
+                                    appState: appState, activeStatus: statusText, activeStatusColor: statusColor,
+                                    onSwitched: { dismiss() }, onPairAnother: { showScanner = true }
+                                )
+                                if appState.supportsUpdates || appState.lastUpdateStatus != nil {
+                                    divider
+                                    Button {
+                                        showUpdates = true
+                                    } label: {
+                                        HStack(spacing: 12) {
+                                            Image(systemName: "arrow.down.circle")
+                                                .font(.body.weight(.medium))
+                                                .frame(width: 24)
+                                                .foregroundStyle(updateRowAccent)
+                                            Text("Toolroll updates")
+                                                .font(.system(size: 15, weight: .medium))
+                                                .foregroundStyle(ToolrollTheme.ink)
+                                            Spacer(minLength: 8)
+                                            if let summary = updateRowSummary {
+                                                Text(summary)
+                                                    .font(.footnote.weight(updateRowNeedsYou ? .semibold : .regular))
+                                                    .foregroundStyle(updateRowNeedsYou ? appearance.signalText : updateRowAccent)
+                                                    .lineLimit(1)
+                                            }
+                                            Image(systemName: "chevron.right")
+                                                .font(.footnote.weight(.semibold))
+                                                .foregroundStyle(ToolrollTheme.subtle)
+                                        }
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 14)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
                         }
                     }
 
@@ -247,11 +280,17 @@ struct SettingsView: View {
             .sensoryFeedback(.selection, trigger: appearance.accentHex)
             .task {
                 await appState.refreshPasskeyStatus()
+                await appState.refreshUpdateStatus(quiet: true)
             }
             .sheet(isPresented: $showScanner) {
                 PairingScannerSheet(deviceName: $appState.deviceName) { payload in
                     showScanner = false
                     appState.startPairing(payload: payload)
+                }
+            }
+            .sheet(isPresented: $showUpdates) {
+                if let mac = appState.activeMacID {
+                    UpdateSheet(appState: appState, targetMacID: mac)
                 }
             }
             .onChange(of: showScanner) { _, shown in appState.presentingSystemUI = shown }
@@ -539,7 +578,44 @@ struct SettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
+    private var updateRowNeedsYou: Bool {
+        guard let status = appState.lastUpdateStatus else { return false }
+        return (status.state == .available && status.security) || status.state == .needsAttention
+    }
+
+    private var updateRowAccent: Color {
+        guard let status = appState.lastUpdateStatus else { return ToolrollTheme.muted }
+        if updateRowNeedsYou { return appearance.signal }
+        switch status.state {
+        case .downloading, .waitingForIdle, .restarting, .scheduled: return ToolrollTheme.info
+        case .failed, .rolledBack: return ToolrollTheme.danger
+        case .done: return ToolrollTheme.success
+        default: return ToolrollTheme.muted
+        }
+    }
+
+    private var updateRowSummary: String? {
+        guard let status = appState.lastUpdateStatus else { return nil }
+        switch status.state {
+        case .available:
+            if status.security { return "Security release" }
+            return status.to.map { "\($0) available" }
+        case .scheduled: return "Scheduled"
+        case .downloading: return "Downloading…"
+        case .waitingForIdle: return "Waiting for idle"
+        case .restarting: return "Restarting…"
+        case .done: return status.to.map { "Updated to \($0)" } ?? "Updated"
+        case .failed: return "Update failed"
+        case .rolledBack: return "Rolled back"
+        case .needsAttention: return "Needs attention"
+        case .idle, .cancelled: return status.from
+        }
+    }
+
     private var statusText: String {
+        if appState.isRestartingUpdate {
+            return appState.restartingBannerLine ?? "Restarting…"
+        }
         switch appState.connection {
         case .connected: return connectionText ?? "Connected"
         case .connecting: return "Connecting…"
@@ -551,6 +627,7 @@ struct SettingsView: View {
     }
 
     private var statusColor: Color {
+        if appState.isRestartingUpdate { return ToolrollTheme.info }
         switch appState.connection {
         case .connected: return ToolrollTheme.success
         case .unreachable, .refused, .damaged: return ToolrollTheme.danger

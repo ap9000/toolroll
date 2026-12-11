@@ -8,7 +8,6 @@ struct PipeDrainTests {
     func largeOutputFinishes() async throws {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/sh")
-        // About 300 KB on each stream: several times a pipe's buffer.
         proc.arguments = ["-c", "i=0; while [ $i -lt 3000 ]; do printf '%0100d\\n' $i; printf '%0100d\\n' $i >&2; i=$((i+1)); done"]
         let outPipe = Pipe(), errPipe = Pipe()
         proc.standardOutput = outPipe
