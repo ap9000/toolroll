@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 
@@ -73,7 +74,6 @@ public final class LiveTerminalSession {
     public private(set) var takeoverArmed: Bool = false
     public private(set) var inputFullWarning: Bool = false
     public private(set) var statusNote: String?
-    public private(set) var renderLines: [TerminalRenderLine] = []
     public private(set) var cursorRow: Int = 0
     public private(set) var cursorCol: Int = 0
     public private(set) var cols: Int = 100
@@ -93,7 +93,7 @@ public final class LiveTerminalSession {
     private let socketFactory: TerminalSocketFactory
 
     public init(
-        surface: any TerminalSurfaceProtocol = VT100Emulator(cols: 100, rows: 28),
+        surface: any TerminalSurfaceProtocol = SwiftTermSurface(cols: 100, rows: 28),
         session: URLSession = .shared,
         socketFactory: TerminalSocketFactory? = nil
     ) {
@@ -107,10 +107,46 @@ public final class LiveTerminalSession {
                 URLSessionTerminalSocket(task: session.webSocketTask(with: request))
             }
         }
+        bindSurfaceCallbacks()
     }
 
     public var currentSurface: any TerminalSurfaceProtocol {
         surface
+    }
+
+    public var rendersDirectly: Bool {
+        surface.rendersDirectly
+    }
+
+    public var hostView: NSView? {
+        guard isAttached && isRendering else { return nil }
+        return surface.hostView
+    }
+
+    public var isAlternateScreen: Bool {
+        guard isAttached && isRendering else { return false }
+        return surface.isAlternateScreen
+    }
+
+    public var scrollbackCount: Int {
+        guard isAttached && isRendering else { return 0 }
+        return surface.scrollbackCount
+    }
+
+    public var renderLines: [TerminalRenderLine] {
+        _ = renderRevision
+        guard isAttached && isRendering else { return [] }
+        return surface.snapshotLines(includeScrollback: true)
+    }
+
+    public func plainText() -> String {
+        _ = renderRevision
+        guard isAttached && isRendering else { return "" }
+        return surface.plainText()
+    }
+
+    public func applyTheme(_ theme: TerminalSurfaceTheme) {
+        surface.applyTheme(theme)
     }
 
     public var isControlling: Bool {
@@ -135,15 +171,21 @@ public final class LiveTerminalSession {
     }
 
     public func replaceSurface(_ nextSurface: any TerminalSurfaceProtocol) {
+        surface.onUserInput = nil
+        surface.onResizeRequest = nil
+        surface.suspendRendering()
         surface = nextSurface
         cols = nextSurface.cols
         rows = nextSurface.rows
+        bindSurfaceCallbacks()
         if isAttached && isRendering {
+            surface.resumeRendering()
             syncSurface()
         } else {
-            renderLines = []
+            surface.suspendRendering()
             cursorRow = 0
             cursorCol = 0
+            renderRevision += 1
         }
     }
 
@@ -181,6 +223,7 @@ public final class LiveTerminalSession {
             )
         } catch {
             tearDownTransport()
+            surface.suspendRendering()
             self.isDemoMode = false
             self.terminalId = terminalId
             self.taskId = taskId
@@ -202,8 +245,9 @@ public final class LiveTerminalSession {
         branch: String
     ) {
         tearDownTransport()
+        surface.resumeRendering()
+        bindSurfaceCallbacks()
         surface.clear()
-        renderLines = []
         cursorRow = 0
         cursorCol = 0
         self.isDemoMode = false
@@ -223,6 +267,7 @@ public final class LiveTerminalSession {
         self.takeoverArmed = false
         self.inputFullWarning = false
         self.statusNote = nil
+        self.renderRevision += 1
 
         let conn = socketFactory(request)
         self.socketConnection = conn
@@ -241,6 +286,8 @@ public final class LiveTerminalSession {
         me: String = "alex"
     ) {
         tearDownTransport()
+        surface.resumeRendering()
+        bindSurfaceCallbacks()
         surface.clear()
         self.isDemoMode = true
         self.demoSelfAccount = me
@@ -294,7 +341,7 @@ public final class LiveTerminalSession {
         takeoverArmed = false
         inputFullWarning = false
         surface.clear()
-        renderLines = []
+        surface.suspendRendering()
         cursorRow = 0
         cursorCol = 0
         if !isExited && connectionState != .idle {
@@ -309,6 +356,7 @@ public final class LiveTerminalSession {
         takeoverArmed = false
         if !isAttached {
             isRendering = false
+            surface.suspendRendering()
         }
     }
 
@@ -324,7 +372,7 @@ public final class LiveTerminalSession {
         takeoverArmed = false
         inputFullWarning = false
         surface.clear()
-        renderLines = []
+        surface.suspendRendering()
         cursorRow = 0
         cursorCol = 0
         terminalId = nil
@@ -414,6 +462,17 @@ public final class LiveTerminalSession {
         }
     }
 
+    private func resizeFromSurface(cols newCols: Int, rows newRows: Int) {
+        let clampedCols = max(20, newCols)
+        let clampedRows = max(6, newRows)
+        guard clampedCols != cols || clampedRows != rows else { return }
+        cols = clampedCols
+        rows = clampedRows
+        if isAttached && connectionState == .connected && !isDemoMode && role == .controller {
+            sendJSON(["t": "resize", "cols": clampedCols, "rows": clampedRows])
+        }
+    }
+
     public func applyControlFrame(text: String) {
         guard let data = text.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -485,8 +544,16 @@ public final class LiveTerminalSession {
         syncSurface()
     }
 
+    private func bindSurfaceCallbacks() {
+        surface.onUserInput = { [weak self] text in
+            self?.sendInput(text)
+        }
+        surface.onResizeRequest = { [weak self] newCols, newRows in
+            self?.resizeFromSurface(cols: newCols, rows: newRows)
+        }
+    }
+
     private func syncSurface() {
-        renderLines = surface.snapshotLines(includeScrollback: true)
         cursorRow = surface.cursorRow
         cursorCol = surface.cursorCol
         renderRevision += 1
@@ -530,6 +597,7 @@ public final class LiveTerminalSession {
                     } else if connectionState != .detached {
                         isAttached = false
                         isRendering = false
+                        surface.suspendRendering()
                         connectionState = .disconnected(error.localizedDescription)
                         statusNote = "Terminal disconnected: \(error.localizedDescription)"
                     }

@@ -1,0 +1,305 @@
+import AppKit
+import Foundation
+import Testing
+@testable import ToolrollCore
+
+@MainActor
+private final class MockSwapSurface: TerminalSurfaceProtocol {
+    var cols: Int
+    var rows: Int
+    var cursorRow: Int = 0
+    var cursorCol: Int = 0
+    var scrollbackCount: Int = 0
+    var onUserInput: ((String) -> Void)?
+    var onResizeRequest: ((Int, Int) -> Void)?
+    private(set) var chunks: [Data] = []
+    private(set) var suspendCount = 0
+    private(set) var resumeCount = 0
+    private(set) var appliedThemes: [TerminalSurfaceTheme] = []
+
+    init(cols: Int = 80, rows: Int = 24) {
+        self.cols = cols
+        self.rows = rows
+    }
+
+    func feed(_ data: Data) {
+        chunks.append(data)
+    }
+
+    func resize(cols: Int, rows: Int) {
+        self.cols = cols
+        self.rows = rows
+    }
+
+    func clear() {
+        chunks.removeAll()
+    }
+
+    func suspendRendering() {
+        suspendCount += 1
+    }
+
+    func resumeRendering() {
+        resumeCount += 1
+    }
+
+    func applyTheme(_ theme: TerminalSurfaceTheme) {
+        appliedThemes.append(theme)
+    }
+
+    func snapshotLines(includeScrollback: Bool) -> [TerminalRenderLine] {
+        let joined = chunks.compactMap { String(data: $0, encoding: .utf8) }.joined()
+        guard !joined.isEmpty else { return [] }
+        return [TerminalRenderLine(id: 0, runs: [TerminalRun(text: joined, style: .plain)])]
+    }
+
+    func plainText() -> String {
+        chunks.compactMap { String(data: $0, encoding: .utf8) }.joined()
+    }
+}
+
+private final class SurfaceTestSocket: TerminalSocketConnection, @unchecked Sendable {
+    private let lock = NSLock()
+    private var sentTexts: [String] = []
+    private var closedFlag = false
+    private var waiting: CheckedContinuation<TerminalSocketMessage, Error>?
+
+    var sent: [String] {
+        lock.withLock { sentTexts }
+    }
+
+    func sendText(_ text: String) async throws {
+        let closed = lock.withLock {
+            if !closedFlag { sentTexts.append(text) }
+            return closedFlag
+        }
+        if closed { throw CancellationError() }
+    }
+
+    func receive() async throws -> TerminalSocketMessage {
+        try await withCheckedThrowingContinuation { cont in
+            let alreadyClosed = lock.withLock { () -> Bool in
+                if closedFlag { return true }
+                waiting = cont
+                return false
+            }
+            if alreadyClosed {
+                cont.resume(throwing: CancellationError())
+            }
+        }
+    }
+
+    func close() {
+        let cont: CheckedContinuation<TerminalSocketMessage, Error>? = lock.withLock {
+            closedFlag = true
+            let c = waiting
+            waiting = nil
+            return c
+        }
+        cont?.resume(throwing: CancellationError())
+    }
+}
+
+private func makeKeyEvent(
+    characters: String,
+    charactersIgnoringModifiers: String,
+    modifiers: NSEvent.ModifierFlags,
+    keyCode: UInt16
+) -> NSEvent {
+    NSEvent.keyEvent(
+        with: .keyDown,
+        location: .zero,
+        modifierFlags: modifiers,
+        timestamp: 0,
+        windowNumber: 0,
+        context: nil,
+        characters: characters,
+        charactersIgnoringModifiers: charactersIgnoringModifiers,
+        isARepeat: false,
+        keyCode: keyCode
+    )!
+}
+
+@Suite("TerminalSurfaceProtocol and SwiftTermSurface")
+@MainActor
+struct TerminalSurfaceProtocolTests {
+    @Test("LiveTerminalSession and TerminalSessionStore default to SwiftTermSurface")
+    func defaultsUseSwiftTermSurface() throws {
+        let session = LiveTerminalSession()
+        #expect(session.currentSurface is SwiftTermSurface)
+        #expect(session.rendersDirectly == true)
+
+        let store = TerminalSessionStore(socketFactory: { _ in SurfaceTestSocket() })
+        let req = URLRequest(url: URL(string: "ws://127.0.0.1:4180/term/t1/socket")!)
+        let attached = try store.attach(request: req, terminalId: "t1", program: "shell", branch: "main")
+        #expect(attached.currentSurface is SwiftTermSurface)
+        #expect(attached.hostView != nil)
+    }
+
+    @Test("Protocol swap works across SwiftTermSurface, VT100Emulator, and custom surfaces including runtime replaceSurface")
+    func protocolSwapWorksCleanly() async throws {
+        let socket = SurfaceTestSocket()
+        let req = URLRequest(url: URL(string: "ws://127.0.0.1:4180/term/swap/socket")!)
+
+        let swiftSession = LiveTerminalSession(
+            surface: SwiftTermSurface(cols: 80, rows: 24),
+            socketFactory: { _ in socket }
+        )
+        swiftSession.attach(request: req, terminalId: "swap", taskId: nil, program: "shell", branch: "main")
+        swiftSession.feedBytes(Data("swift-term-hello\r\n".utf8))
+        #expect(swiftSession.plainText().contains("swift-term-hello"))
+        #expect(swiftSession.hostView != nil)
+
+        let vtSession = LiveTerminalSession(
+            surface: VT100Emulator(cols: 80, rows: 24),
+            socketFactory: { _ in SurfaceTestSocket() }
+        )
+        vtSession.attach(request: req, terminalId: "swap-vt", taskId: nil, program: "shell", branch: "main")
+        vtSession.feedBytes(Data("vt100-hello\r\n".utf8))
+        #expect(vtSession.plainText().contains("vt100-hello"))
+        #expect(vtSession.hostView == nil)
+
+        let mockSurface = MockSwapSurface(cols: 90, rows: 30)
+        swiftSession.replaceSurface(mockSurface)
+        #expect(swiftSession.cols == 90)
+        #expect(swiftSession.rows == 30)
+        #expect(swiftSession.hostView == nil)
+        swiftSession.feedBytes(Data("after-runtime-swap".utf8))
+        #expect(swiftSession.plainText() == "after-runtime-swap")
+
+        swiftSession.applyControlFrame(text: #"{"t":"control","role":"controller","controller":"alex","viewers":["alex"],"epoch":1}"#)
+        mockSurface.onUserInput?("ls\r")
+        mockSurface.onResizeRequest?(120, 40)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(swiftSession.cols == 120)
+        #expect(swiftSession.rows == 40)
+        #expect(socket.sent.contains(where: { $0.contains(#""t":"in""#) && $0.contains("ls") }))
+        #expect(socket.sent.contains(where: { $0.contains(#""t":"resize""#) && $0.contains("120") }))
+
+        swiftSession.applyTheme(.defaultLight)
+        #expect(mockSurface.appliedThemes == [.defaultLight])
+    }
+
+    @Test("SwiftTermSurface handles alternate screen, truecolor RGB, 256-palette, split UTF-8, and >5k line scrollback")
+    func swiftTermFidelityAndDeepScrollback() {
+        let surface = SwiftTermSurface(cols: 80, rows: 24, maxScrollback: 10_000)
+
+        let rgbLine = "\u{1B}[38;2;12;34;56mRGB\u{1B}[0m \u{1B}[38;5;208mPAL\u{1B}[0m "
+        surface.feed(Data(rgbLine.utf8))
+        let checkBytes = Array("✓".utf8)
+        surface.feed(Data(checkBytes.prefix(2)))
+        surface.feed(Data(checkBytes.suffix(from: 2)))
+        surface.feed(Data("\r\n".utf8))
+
+        let lines = surface.snapshotLines(includeScrollback: true)
+        let firstLineRuns = lines.first?.runs ?? []
+        #expect(firstLineRuns.contains(where: { $0.text == "RGB" && $0.style.foreground == .rgb(12, 34, 56) }))
+        #expect(firstLineRuns.contains(where: { $0.text == "PAL" && $0.style.foreground == .palette(208) }))
+        #expect(surface.plainText().contains("✓"))
+
+        surface.feed(Data("\u{1B}[?1049h\u{1B}[2J\u{1B}[Hvim-alt-screen".utf8))
+        #expect(surface.isAlternateScreen == true)
+        #expect(surface.plainText().contains("vim-alt-screen"))
+        surface.feed(Data("\u{1B}[?1049l".utf8))
+        #expect(surface.isAlternateScreen == false)
+        #expect(surface.plainText().contains("RGB"))
+
+        surface.clear()
+        var batch = ""
+        batch.reserveCapacity(120_000)
+        for i in 1...5500 {
+            batch += "scroll-line-\(i)\r\n"
+        }
+        surface.feed(Data(batch.utf8))
+
+        #expect(surface.scrollbackCount >= 5000)
+        let allText = surface.plainText()
+        #expect(allText.contains("scroll-line-1"))
+        #expect(allText.contains("scroll-line-5500"))
+    }
+
+    @Test("SwiftTermSurface handles resize, selection copy, Option-as-Meta, Cmd combos, and passes app shortcuts through")
+    func swiftTermKeyboardSelectionAndResize() {
+        let surface = SwiftTermSurface(cols: 80, rows: 24)
+        var capturedInputs: [String] = []
+        surface.onUserInput = { capturedInputs.append($0) }
+
+        surface.resize(cols: 112, rows: 34)
+        #expect(surface.cols == 112)
+        #expect(surface.rows == 34)
+
+        surface.feed(Data("copy-me-swiftterm\r\n".utf8))
+        guard let tv = surface.swiftTermView else {
+            Issue.record("Expected ToolrollTerminalNSView")
+            return
+        }
+        #expect(tv.optionAsMetaKey == true)
+        #expect(tv.allowMouseReporting == true)
+
+        var copiedText: String? = nil
+        tv.copyHandler = { copiedText = $0 }
+        tv.pasteHandler = { "pasted-from-test" }
+
+        let selectAllEvent = makeKeyEvent(characters: "a", charactersIgnoringModifiers: "a", modifiers: [.command], keyCode: 0)
+        #expect(tv.handleKeyEquivalent(selectAllEvent) == true)
+        #expect(tv.selection.active == true)
+
+        let copyEvent = makeKeyEvent(characters: "c", charactersIgnoringModifiers: "c", modifiers: [.command], keyCode: 8)
+        #expect(tv.handleKeyEquivalent(copyEvent) == true)
+        #expect(copiedText?.contains("copy-me-swiftterm") == true)
+
+        capturedInputs.removeAll()
+        let pasteEvent = makeKeyEvent(characters: "v", charactersIgnoringModifiers: "v", modifiers: [.command], keyCode: 9)
+        #expect(tv.handleKeyEquivalent(pasteEvent) == true)
+        #expect(capturedInputs.joined().contains("pasted-from-test"))
+
+        let fontBefore = tv.currentFontSize
+        let zoomIn = makeKeyEvent(characters: "=", charactersIgnoringModifiers: "=", modifiers: [.command], keyCode: 24)
+        #expect(tv.handleKeyEquivalent(zoomIn) == true)
+        #expect(tv.currentFontSize == fontBefore + 1.0)
+        let zoomOut = makeKeyEvent(characters: "-", charactersIgnoringModifiers: "-", modifiers: [.command], keyCode: 27)
+        #expect(tv.handleKeyEquivalent(zoomOut) == true)
+        #expect(tv.currentFontSize == fontBefore)
+
+        let cmdLeft = makeKeyEvent(characters: "", charactersIgnoringModifiers: "", modifiers: [.command], keyCode: 123)
+        let cmdRight = makeKeyEvent(characters: "", charactersIgnoringModifiers: "", modifiers: [.command], keyCode: 124)
+        let cmdBack = makeKeyEvent(characters: "", charactersIgnoringModifiers: "", modifiers: [.command], keyCode: 51)
+        #expect(tv.handleKeyEquivalent(cmdLeft) == true)
+        #expect(tv.handleKeyEquivalent(cmdRight) == true)
+        #expect(tv.handleKeyEquivalent(cmdBack) == true)
+        #expect(capturedInputs.contains("\u{01}"))
+        #expect(capturedInputs.contains("\u{05}"))
+        #expect(capturedInputs.contains("\u{15}"))
+
+        capturedInputs.removeAll()
+        let optB = makeKeyEvent(characters: "∫", charactersIgnoringModifiers: "b", modifiers: [.option], keyCode: 11)
+        tv.keyDown(with: optB)
+        #expect(capturedInputs.joined() == "\u{1B}b")
+
+        let cmdT = makeKeyEvent(characters: "t", charactersIgnoringModifiers: "t", modifiers: [.command], keyCode: 17)
+        let cmdShiftD = makeKeyEvent(characters: "d", charactersIgnoringModifiers: "d", modifiers: [.command, .shift], keyCode: 2)
+        let cmdK = makeKeyEvent(characters: "k", charactersIgnoringModifiers: "k", modifiers: [.command], keyCode: 40)
+        #expect(tv.handleKeyEquivalent(cmdT) == false)
+        #expect(tv.handleKeyEquivalent(cmdShiftD) == false)
+        #expect(tv.handleKeyEquivalent(cmdK) == false)
+    }
+
+    @Test("SwiftTermSurface releases its NSView when detached and restores cleanly on reattach")
+    func swiftTermSuspendAndResumeLifecycle() {
+        let surface = SwiftTermSurface(cols: 80, rows: 24)
+        #expect(surface.hostView != nil)
+        surface.feed(Data("before-detach\r\n".utf8))
+        #expect(surface.plainText().contains("before-detach"))
+
+        surface.suspendRendering()
+        #expect(surface.hostView == nil)
+        surface.feed(Data("ignored-while-detached\r\n".utf8))
+        #expect(surface.plainText().isEmpty)
+
+        surface.resumeRendering()
+        #expect(surface.hostView != nil)
+        surface.feed(Data("after-reattach\r\n".utf8))
+        #expect(surface.plainText().contains("after-reattach"))
+        #expect(!surface.plainText().contains("ignored-while-detached"))
+    }
+}

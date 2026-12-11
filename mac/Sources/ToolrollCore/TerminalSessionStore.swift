@@ -100,7 +100,7 @@ public final class TerminalSessionStore {
     public init(
         maxLiveTerminals: Int = TerminalSessionStore.defaultMaxLiveTerminals,
         maxKeptTerminals: Int = TerminalSessionStore.defaultMaxKeptTerminals,
-        surfaceFactory: @escaping @MainActor () -> any TerminalSurfaceProtocol = { VT100Emulator(cols: 100, rows: 28) },
+        surfaceFactory: @escaping @MainActor () -> any TerminalSurfaceProtocol = { SwiftTermSurface(cols: 100, rows: 28) },
         socketFactory: TerminalSocketFactory? = nil
     ) {
         self.maxLiveTerminals = max(1, maxLiveTerminals)

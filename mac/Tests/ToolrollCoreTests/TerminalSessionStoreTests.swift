@@ -91,86 +91,44 @@ private final class SocketRecorder: @unchecked Sendable {
     }
 }
 
-private final class SpyTerminalSurface: TerminalSurfaceProtocol, @unchecked Sendable {
-    private let lock = NSLock()
+@MainActor
+private final class SpyTerminalSurface: TerminalSurfaceProtocol {
     private var inner: VT100Emulator
-    private var feedCountValue = 0
-    private var clearCountValue = 0
-    private var resizeCountValue = 0
+    private(set) var feedCount = 0
+    private(set) var clearCount = 0
+    private(set) var resizeCount = 0
 
     init(cols: Int = 80, rows: Int = 24) {
         self.inner = VT100Emulator(cols: cols, rows: rows)
     }
 
-    var cols: Int {
-        lock.lock(); defer { lock.unlock() }
-        return inner.cols
-    }
-
-    var rows: Int {
-        lock.lock(); defer { lock.unlock() }
-        return inner.rows
-    }
-
-    var cursorRow: Int {
-        lock.lock(); defer { lock.unlock() }
-        return inner.cursorRow
-    }
-
-    var cursorCol: Int {
-        lock.lock(); defer { lock.unlock() }
-        return inner.cursorCol
-    }
-
-    var scrollbackCount: Int {
-        lock.lock(); defer { lock.unlock() }
-        return inner.scrollbackCount
-    }
-
-    var feedCount: Int {
-        lock.lock(); defer { lock.unlock() }
-        return feedCountValue
-    }
-
-    var clearCount: Int {
-        lock.lock(); defer { lock.unlock() }
-        return clearCountValue
-    }
-
-    var resizeCount: Int {
-        lock.lock(); defer { lock.unlock() }
-        return resizeCountValue
-    }
+    var cols: Int { inner.cols }
+    var rows: Int { inner.rows }
+    var cursorRow: Int { inner.cursorRow }
+    var cursorCol: Int { inner.cursorCol }
+    var scrollbackCount: Int { inner.scrollbackCount }
 
     func feed(_ data: Data) {
-        lock.lock()
-        feedCountValue += 1
+        feedCount += 1
         inner.feed(data)
-        lock.unlock()
     }
 
     func resize(cols: Int, rows: Int) {
-        lock.lock()
-        resizeCountValue += 1
+        resizeCount += 1
         inner.resize(cols: cols, rows: rows)
-        lock.unlock()
     }
 
     func clear() {
-        lock.lock()
-        clearCountValue += 1
+        clearCount += 1
         inner.clear()
-        lock.unlock()
     }
 
     func snapshotLines(includeScrollback: Bool) -> [TerminalRenderLine] {
-        lock.lock(); defer { lock.unlock() }
-        return inner.snapshotLines(includeScrollback: includeScrollback)
+        inner.snapshotLines(includeScrollback: includeScrollback)
     }
 
     func plainText() -> String {
-        lock.lock(); defer { lock.unlock() }
-        return inner.plainText()
+        inner.plainText()
     }
 }
 
