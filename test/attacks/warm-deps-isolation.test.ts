@@ -81,8 +81,16 @@ describe("attack: warm pool and shared-deps isolation across checkouts", () => {
     try {
       expect(promoteInstall({ root: deps, repo, worktree: repo, key, lock: lockDigest(repo)!, node: "v22", setupDigest: "s", now: new Date() })).toBe("link");
       const shared = readyCopy(deps, key)!;
-      expect(linkInto(checkoutA, shared, { mode: "cow" })).toBe("clone");
-      expect(linkInto(checkoutB, shared, { mode: "cow" })).toBe("clone");
+      // Without copy-on-write (Linux ext4 runners) nothing is linked by default; prove isolation via the full copy.
+      const first = linkInto(checkoutA, shared, { mode: "cow" });
+      const fallback = first === null ? { allowFullCopyFallback: true } : {};
+      if (first === null) {
+        expect(existsSync(join(checkoutA, "node_modules"))).toBe(false);
+        expect(linkInto(checkoutA, shared, { mode: "cow", ...fallback })).toBe("clone");
+      } else {
+        expect(first).toBe("clone");
+      }
+      expect(linkInto(checkoutB, shared, { mode: "cow", ...fallback })).toBe("clone");
 
       writeFileSync(join(checkoutA, "node_modules", "pkg", "index.js"), "module.exports = 'poisoned';\n");
       expect(readFileSync(join(checkoutB, "node_modules", "pkg", "index.js"), "utf8")).toBe("module.exports = 'clean';\n");
