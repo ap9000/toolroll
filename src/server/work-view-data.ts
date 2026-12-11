@@ -8,6 +8,7 @@ import { projectName } from "../project.js";
 import type { TaskState } from "../store.js";
 import { TASK_GROUP_LABEL, TASK_STATES, workRowChip } from "../task-projection.js";
 import { archivedWords } from "../tidy.js";
+import { movedToRoadmapLabel, movedToRoadmapWords } from "../move-to-roadmap.js";
 import type { WorkIndexItem, WorkIndexPage, WorkOrder } from "../work-index.js";
 import { WORK_VIEWS, type WorkView } from "../workspace-projection.js";
 import { relativeAge } from "./chrome-helpers.js";
@@ -92,6 +93,28 @@ export function buildTasksView(
     const act = tidyAct(row);
     const tidy = act === null ? null : { action: act.action, label: act.label, returnTo };
     const chip = workRowChip(row);
+    if (row.movedToRoadmap !== undefined) {
+      const label = movedToRoadmapLabel(row.movedToRoadmap.itemId);
+      return {
+        id: row.rootId,
+        title: row.title,
+        href: taskHref(row.rootId),
+        project: projectOf(row),
+        age: relativeAge(row.movedToRoadmap.at, data.now),
+        status: { label, tone: "muted" as const, token: "moved-to-roadmap" },
+        chip: null,
+        word: { word: label, tone: "" as const },
+        ask: null,
+        group: "rest" as const,
+        rank: 4,
+        action: null,
+        detail: movedToRoadmapWords({ roadmapItemId: row.movedToRoadmap.itemId, by: row.movedToRoadmap.by, reason: row.movedToRoadmap.reason }),
+        problem: null,
+        notes: [],
+        tidy: null,
+        movedToRoadmap: { itemId: row.movedToRoadmap.itemId, by: row.movedToRoadmap.by, reason: row.movedToRoadmap.reason, at: row.movedToRoadmap.at },
+      };
+    }
     if (row.archived !== undefined) {
       return {
         id: row.rootId,
@@ -137,6 +160,7 @@ export function buildTasksView(
       problem: row.familyProblem,
       notes: (row.status.diagnostics ?? []).map(one => `${one.label} · ${one.detail}`),
       tidy,
+      ...(data.canPutAway === true && row.liveRunId === null && row.unfinishedRunId === null && !row.status.views.includes("running") ? { movable: true } : {}),
     };
   };
   const rows = data.work.items.map(rowOf);
@@ -206,6 +230,7 @@ export function buildTasksView(
     tools: toolLinks.map(([path, label]) => ({ label: label!, href: path! })),
     newTask: { label: "New task", href: newTaskHref },
     putAway: putAwayLink,
+    ...(data.canPutAway === true && data.view !== "archived" ? { canMoveToRoadmap: true } : {}),
     limits: data.limits ?? null,
     states: [
       { label: "Any state", href: href(data.view, undefined, null), active: (data.state ?? null) === null },

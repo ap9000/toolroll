@@ -38,7 +38,7 @@ import { structuredHandoffView,terminalDiffView } from "../result-evidence-reade
 import { resultCheckLevel } from '../result-follow-ups.js';
 import { projectCheckSet } from '../check-levels.js';
 import type { TaskFamily } from "../store.js";
-import { archiveOf } from "../store.js";
+import { taskRoadmapArchiveStateOf } from "../move-to-roadmap.js";
 import { runActivityOf } from "../task-activity.js";
 import { taskFingerprint } from "../task-live.js";
 import { pullRequestFactOf } from '../task-status.js';
@@ -934,13 +934,17 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     const data = taskViewData(taskId, who, problem, { mintNonce: requestContext.getStore()?.readPurpose !== "prefetch" });
     if (data === null) return refuse(response, who, 404, "no such task", "/");
     const family = runtime.familyOf(taskId);
+    const taskRefId = runtime.store.lookupRef(taskId)?.id ?? null;
+    const roadmapArchive = taskRoadmapArchiveStateOf(runtime.store, taskRefId, family?.root.id ?? taskId, runtime.visible);
     const presentedData: TaskViewInput = {
       ...data,
       rootId: family?.root.id ?? taskId,
       rootTitle: family?.root.title ?? data.task.title,
       ...(family === null || data.assignment != null ? {} : { historyData: familyHistoryData(family) }),
       versionLabel: family !== null && family.current.id !== taskId ? `Viewing ${family.versions.findIndex(one => one.id === taskId) === 0 ? "Original" : `Revision ${family.versions.findIndex(one => one.id === taskId)}`} · ${family.current.state === "running" ? "A newer revision is running" : "A newer revision is current"}` : null,
-      archived: archiveOf(runtime.store, taskId),
+      archived: roadmapArchive.archived,
+      movedToRoadmap: roadmapArchive.movedToRoadmap,
+      promotedFromRoadmap: roadmapArchive.promotedFromRoadmap,
       canPutAway: who.via === "cookie" && who.role === "approver",
       ...(scopeDraft === undefined ? {} : { scopeDraft }),
       ...(cancelDraft === undefined ? {} : { cancelDraft }),

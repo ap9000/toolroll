@@ -285,6 +285,8 @@ export type RoadmapCliContext = {
   credentials: { name: string; token: string } | null;
   projects: readonly string[];
   remote: RoadmapRemoteCaller | null;
+  /** Authenticated Grok Bot principal when invoked with `--as grok` / `TOOLROLL_AS=grok`. */
+  grok?: { account: string; projects: readonly string[] | null } | null;
 };
 
 type Flags = Map<string, string | true>;
@@ -426,6 +428,34 @@ function resolveWriteAuth(
   const { store, projects, remote } = context;
   const now = context.clock();
   const requiredAct = action === "promote" ? "file-task" : "roadmap-manage";
+
+  // 0. Grok Bot credential (`--as grok` / `TOOLROLL_AS=grok`): Inbox-only `roadmap add`, agent provenance & quotas.
+  if (context.grok != null) {
+    if (action !== "add") {
+      return { ok: false, reason: "grok-forbidden", message: `Grok Bot cannot run \`roadmap ${action}\`. Only read and adding items to Inbox are allowed.` };
+    }
+    const acct = store.accountOf(context.grok.account);
+    if (acct === null || acct.revokedAt !== null || acct.role !== "approver") {
+      return { ok: false, reason: "unauthenticated", message: "The account behind this Grok Bot credential can no longer file roadmap items." };
+    }
+    const allowed = acct.projects;
+    const repos = allowed === null ? null : [...allowed];
+    const includeUnscoped = allowed === null;
+    const ctx: RoadmapWriteContext = {
+      actor: { person: context.grok.account, agent: "Grok Bot" },
+      role: "approver",
+      repos,
+      includeUnscoped,
+      createdVia: "lead",
+      provenance: "agent",
+      now,
+    };
+    return {
+      ok: true,
+      ctx,
+      viewer: { person: context.grok.account, repos, includeUnscoped, canEdit: false, canPromote: false },
+    };
+  }
 
   // 1. Terminal local-owner invocation (runAsLocalOwner).
   if (currentLocalOwner() !== null) {
@@ -571,9 +601,21 @@ export async function runRoadmapCommand(
 
   const { store, projects, remote } = context;
   const now = context.clock();
-  const readAccess: RoadmapViewerAccess = remote !== null
-    ? { person: remote.account, repos: remote.unrestricted ? null : [...projects], includeUnscoped: remote.unrestricted, canEdit: false, canPromote: false }
-    : { person: "local", repos: null, includeUnscoped: true, canEdit: false, canPromote: false };
+  const readAccess: RoadmapViewerAccess = context.grok != null
+    ? {
+        person: context.grok.account,
+        repos: context.grok.projects === null ? null : [...context.grok.projects],
+        includeUnscoped: context.grok.projects === null,
+        canEdit: false,
+        canPromote: false,
+      }
+    : remote !== null
+      ? { person: remote.account, repos: remote.unrestricted ? null : [...projects], includeUnscoped: remote.unrestricted, canEdit: false, canPromote: false }
+      : { person: "local", repos: null, includeUnscoped: true, canEdit: false, canPromote: false };
+
+  if (context.grok != null && !["schema", "list", "show", "add"].includes(action)) {
+    return fail("grok-forbidden", `Grok Bot cannot run \`roadmap ${action}\`. Only schema, list, show, and add (to Inbox) are allowed.`, EXIT.refused);
+  }
 
   // ---- Reads --------------------------------------------------------------------------------------------------------
 

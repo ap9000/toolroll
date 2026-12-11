@@ -8,7 +8,7 @@ import type { AuthMethod } from "./scope.js";
  * credential standing in for them. A new method fails to compile here until someone decides which it is. */
 const METHOD_IS_PERSON: Record<AuthMethod, boolean> = {
   "password-now": true, "sso-now": true, "fresh-password": true, "fresh-sso": true, "session": true, "cli-login": true,
-  "remote-token": false, "lead-token": false,
+  "remote-token": false, "lead-token": false, "grok-token": false,
   // Easy-start C1: the laptop's own owner in an allowlisted act — a person, standing only while local mode stays on at
   // the generation it was given under (approval-authority.ts localSealStandsSql).
   "local-owner": true,

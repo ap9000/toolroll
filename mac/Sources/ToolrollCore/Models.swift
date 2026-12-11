@@ -1,6 +1,8 @@
 import Foundation
 import ToolrollShared
 
+public typealias TaskMovedToRoadmapInfo = ToolrollShared.StepMovedToRoadmap
+
 public struct ConnectionProfile: Codable, Sendable, Equatable, Identifiable {
     public var id: String { name }
     public var name: String
@@ -48,7 +50,7 @@ public enum TaskStatusTone: String, Codable, Sendable, Equatable {
 
     public init(workTone tone: String, token: String) {
         switch token {
-        case "cancelled", "assignment-cancelled", "complete", "assignment-complete": self = .finished
+        case "cancelled", "assignment-cancelled", "complete", "assignment-complete", "archived", "moved-to-roadmap", "assignment-moved-to-roadmap": self = .finished
         case "failed", "assignment-failed": self = .failed
         default:
             switch tone {
@@ -178,6 +180,8 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
     public let detail: String?
     public let problem: String?
     public let need: NeedRow?
+    public let archived: WorkRowArchived?
+    public let movedToRoadmap: WorkRowMovedToRoadmap?
 
     public init(
         id: String,
@@ -193,7 +197,9 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
         rank: Int = 0,
         detail: String? = nil,
         problem: String? = nil,
-        need: NeedRow? = nil
+        need: NeedRow? = nil,
+        archived: WorkRowArchived? = nil,
+        movedToRoadmap: WorkRowMovedToRoadmap? = nil
     ) {
         self.id = id
         self.title = title
@@ -209,6 +215,8 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
         self.detail = detail
         self.problem = problem
         self.need = need
+        self.archived = archived
+        self.movedToRoadmap = movedToRoadmap
     }
 
     private struct WireWord: Decodable {
@@ -223,7 +231,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, href, project, age, status, word, ask, chip, group, rank, detail, problem, need
+        case id, title, href, project, age, status, word, ask, chip, group, rank, detail, problem, need, archived, movedToRoadmap
     }
 
     public init(from decoder: Decoder) throws {
@@ -240,6 +248,8 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
         detail = try c.decodeIfPresent(String.self, forKey: .detail)
         problem = try c.decodeIfPresent(String.self, forKey: .problem)
         need = try? c.decodeIfPresent(NeedRow.self, forKey: .need)
+        archived = try? c.decodeIfPresent(WorkRowArchived.self, forKey: .archived)
+        movedToRoadmap = try? c.decodeIfPresent(WorkRowMovedToRoadmap.self, forKey: .movedToRoadmap)
 
         if let sObj = try? c.decode(WireStatus.self, forKey: .status) {
             status = TaskStatusTone(workTone: sObj.tone, token: sObj.token ?? group)
@@ -884,9 +894,10 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
     public let retry: RetryPins?
     public let held: TaskHold?
     public let question: TaskQuestion?
+    public let movedToRoadmap: StepMovedToRoadmap?
 
     enum CodingKeys: String, CodingKey {
-        case version, task, headline, cards, review, failure, plan, retry, held, question, models, scopeDigest, agentChoices, pendingAgentChange
+        case version, task, headline, cards, review, failure, plan, retry, held, question, models, scopeDigest, agentChoices, pendingAgentChange, movedToRoadmap
         case liveRun = "live_run"
         case latestRun = "latest_run"
         case planStopped = "plan_stopped"
@@ -911,7 +922,8 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
         plan: PlanAsk? = nil,
         retry: RetryPins? = nil,
         held: TaskHold? = nil,
-        question: TaskQuestion? = nil
+        question: TaskQuestion? = nil,
+        movedToRoadmap: StepMovedToRoadmap? = nil
     ) {
         self.version = version
         self.task = task
@@ -930,6 +942,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
         self.retry = retry
         self.held = held
         self.question = question
+        self.movedToRoadmap = movedToRoadmap
     }
 
     public init(from decoder: Decoder) throws {
@@ -955,6 +968,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
         retry = try? c.decodeIfPresent(RetryPins.self, forKey: .retry)
         held = try? c.decodeIfPresent(TaskHold.self, forKey: .held)
         question = try? c.decodeIfPresent(TaskQuestion.self, forKey: .question)
+        movedToRoadmap = try? c.decodeIfPresent(StepMovedToRoadmap.self, forKey: .movedToRoadmap)
     }
 
     public func modelLabel(forPhase phase: String) -> String? {

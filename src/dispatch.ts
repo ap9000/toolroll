@@ -365,9 +365,15 @@ export function firstRunBuilderRepo(store: Store, selected: string | null, visib
   return store.hasAnyWork() ? null : managed[0] ?? null;
 }
 
-export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, readableRepos: readonly string[] | null = null): DispatchDiagnosis | null {
-  const task = store.getTask(taskId);
-  const ref = store.lookupRef(taskId);
+export function diagnoseTaskDispatch(
+  store: Store,
+  taskId: string,
+  now: Date,
+  readableRepos: readonly string[] | null = null,
+  known?: { state: import("./store.js").TaskState; ref: { id: number; repo: string | null; assignedRunner: string | null; planProvider: string | null } },
+): DispatchDiagnosis | null {
+  const task = known !== undefined ? { state: known.state } : store.getTask(taskId);
+  const ref = known !== undefined ? known.ref : store.lookupRef(taskId);
   if (task === null || ref === null) return null;
 
   if (task.state === "done") {

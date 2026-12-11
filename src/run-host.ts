@@ -123,6 +123,8 @@ export type RunHostSpec = {
   piRenewal?: RunHostPiRenewalSpec | null;
   /** Pi sessions copy-back on clean exit. */
   piSessions?: { dir: string; keepTo: string } | null;
+  /** Detached read-only review worktree owned by this host when handed off across restarts. */
+  ownedReviewWorktree?: { repo: string; checkout: string } | null;
 };
 
 /** One sequenced event written to `events.jsonl`. Monotonically increasing `seq >= 1` makes re-reading idempotent. */
@@ -232,13 +234,18 @@ export type RunAdoptionContext = {
       digest: string;
     };
   };
-  /** Reviewer request linkage, when role === "reviewer". */
+  /** Reviewer request linkage and detached checkout custody, when role === "reviewer". */
   reviewer?: {
     requestId: number;
     sourceRunId: number;
     evidenceRoot?: string;
     partIndex?: number;
     partTotal?: number;
+    checkout?: string;
+    repo?: string;
+    sourceHead?: string;
+    poolRoot?: string;
+    ignoredSnapshot?: string[];
   };
   /** Planner options, when role === "planner". */
   planner?: {

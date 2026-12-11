@@ -7,6 +7,7 @@ import {
   ActionReviewView,
   AgentsView,
   ArchiveTasksView,
+  ArchiveView,
   CapsView,
   ChatFallbackView,
   CodeMapView,
@@ -103,6 +104,8 @@ function renderView(
       return <TasksView view={view} />;
     case "task":
       return <TaskView view={view} chat={taskChat} details={taskDetails} csrf={csrf} result={taskResult} />;
+    case "archive":
+      return <ArchiveView view={view} />;
     case "projects":
       return <ProjectsView view={view} csrf={csrf} />;
     case "result":

@@ -89,3 +89,9 @@
   [data-view] .so-work .so-work-h .k-seg { flex: 1 1 auto; padding-right: var(--so-space-xl); -webkit-mask-image: linear-gradient(to right, var(--so-ink) 88%, transparent); mask-image: linear-gradient(to right, var(--so-ink) 88%, transparent); }
   [data-view] .so-work .so-work-split { display: block; flex: none; border-top: 0; }
 }
+.so-archive-search { display: flex; gap: var(--so-space-sm); align-items: center; margin: var(--so-space-md) 0; flex-wrap: wrap; }
+.so-work-select-bar { display: flex; align-items: center; gap: var(--so-space-sm); padding: var(--so-space-sm) var(--so-space-xl); border-bottom: 1px solid var(--so-line); background: var(--so-soft); }
+.so-work-row-pick { display: flex; align-items: center; gap: var(--so-space-sm); }
+.so-work-row-pick > .k-row { flex: 1; min-width: 0; }
+.so-work-check { width: 18px; height: 18px; margin-left: var(--so-space-xl); accent-color: var(--so-ink); cursor: pointer; flex: none; }
+.so-move-dialog { display: flex; flex-direction: column; gap: var(--so-space-md); }

@@ -3,7 +3,9 @@ import { installSkillBundle, listSkillBundles, removeSkillBundle, rollbackSkillB
 import { FLEXIBLE_CANDIDATE_FIXED, FLEXIBLE_FILED_PREFIX, flexibleMergeRefusal } from "./agent-thread/guards.js";
 import { readPiConfiguredModels } from "./agent-thread/providers.js";
 import { executeTaskHandoff } from "./agent-handoff.js";
-import { CARD_HELP, configHelp, FLOWS_HELP, LEAD_HELP, MODELS_HELP } from "./cli-help.js";
+import { CARD_HELP, configHelp, FLOWS_HELP, GROK_HELP, LEAD_HELP, MODELS_HELP } from "./cli-help.js";
+import { checkGrokPolicy, GROK_SCOPE_SUMMARY, grokActorLabel, grokRequestedFromFlags, inspectGrokTokenFile, readGrokTokenFile, removeGrokTokenFile, writeGrokTokenFile } from "./grok.js";
+import { collectNeeds, consoleDeepLink, parseSinceTime, resolveConsoleBaseUrl, resolveNeedsProject, stateDirOfDatabase } from "./needs-cli.js";
 import { legacyLiveLogPath, liveLogPath, liveSubLogPath } from "./live.js";
 import { parseLiveRecords } from "./live-records.js";
 import { clearResolvedAgentRequests, fileAgentRequest, listAgentRequests, resolveAgentRequest, waitForAgentRequest, type AgentRequest } from "./agent-requests.js";
@@ -117,6 +119,8 @@ import { runKnowledgeApply, runKnowledgeCommand } from "./knowledge-cli.js";
 import { FLOWS_VALUE_FLAGS, runFlowsCommand } from "./flows-cli.js";
 import { ROADMAP_LABEL_VALUE_FLAGS, runRoadmapCommand } from "./roadmap-cli.js";
 import { pruneRoadmapTables } from "./roadmap.js";
+import { parseRoadmapItemId } from "./roadmap-types.js";
+import { movedToRoadmapLabel, movedToRoadmapWords, moveTasksToRoadmap, previewMoveToRoadmap } from "./move-to-roadmap.js";
 import { captureRoadmapFollowUps } from "./roadmap-ingest.js";
 import { reconcileRoadmapSync } from "./roadmap-sync.js";
 import { approvalSummaryFor, approvalSummaryOf, describeScope, summaryContextOf, summaryLines } from "./approval-summary.js";
@@ -182,8 +186,8 @@ import { deleteProject, holdingsWords, projectHoldings, projectRunning, PROJECT_
 import { pushPass } from "./push.js";
 import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeSync, writeFileSync } from "node:fs";
 import { BRANCH_PREFIX, envValue, existingOrFirst, taskBranches, withoutLeadTokenEnv } from "./names.js";
-import { claimActor, currentActor, withActor, type Actor } from "./actor.js";
-import { parseLeadToken } from "./api-tokens.js";
+import { actorLabel, claimActor, currentActor, withActor, type Actor } from "./actor.js";
+import { parseGrokToken, parseLeadToken } from "./api-tokens.js";
 import { MAX_NETWORK_HOSTS, normalizeHost, type ProjectNetwork } from "./egress.js";
 import { isWritesMode, writesWords, type WritesMode } from "./writes-mode.js";
 import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
@@ -303,6 +307,7 @@ import {
   describePublicationGrant, observeChecks, publishPass, type PublishExec, sweepMerges,
 } from "./publish.js";
 import { checkPublishing, publishingOf, savePublishing, followPullRequests, newestPullRequestOf } from "./pull-request-flow.js";
+import { approveReviewCheck, listReviewChecks, revokeReviewCheck } from "./review-checks.js";
 import { starterOf, startersFor, switchOnStarter } from "./flow-starters.js";
 
 type CapabilityKind = Capability["kind"];
@@ -634,6 +639,8 @@ export const OPERATE_HELP = `toolroll — operating the queue
   toolroll task restore <id...>      bring put-away tasks back exactly as they were
   toolroll task tidy --preview [--days N]   what Put away old tasks would put away, and why (read-only)
   toolroll task tidy --apply --digest <d> [--except <id,...>]   put away exactly that list
+  toolroll task move-to-roadmap <id...> [--item rm-N] [--reason <why>] [--yes --digest <d>]
+                                        move non-running tasks to the Roadmap (preview-first; a person's act)
   toolroll task show <id>
   toolroll task wait <id> [--timeout <seconds>]
                                         wait for this attempt to finish or need a person
@@ -1080,7 +1087,7 @@ export const TASK_ACTIONS = [
   "add", "new", "keep", "list", "show", "log", "send", "handoff", "attach", "wait", "state", "block", "unblock", "next", "steer", "pause", "continue", "assign",
   "reopen", "scope", "approve", "hold", "unhold", "require", "requeue", "regate", "plan",
   "review", "accept", "repair", "route", "stop", "resume", "complete", "revise", "merge", "ask",
-  "checks", "add-tests", "archive", "restore", "tidy", "ship", "ready", "handover", "before-after", "failing-first", "land",
+  "checks", "add-tests", "archive", "restore", "tidy", "move-to-roadmap", "ship", "ready", "handover", "before-after", "failing-first", "land",
 ] as const;
 export const PUBLISH_ACTIONS = ["setup", "grant", "revoke", "status", "unblock", "rearm", "merge", "refire"] as const;
 export const CONFIG_ACTIONS = ["show", "set", "clear"] as const;
@@ -1132,6 +1139,8 @@ export const OPERATE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "template", "steps", "about", "language", "timeout-minutes", "body", "description", "zone", "option",
   // task tidy --apply: the previewed tasks to leave out.
   "except",
+  // task move-to-roadmap --item rm-N: existing Roadmap item to link.
+  "item",
   "token-env", "after", "repair-max-attempts", "consumer", "batch", "feedback", "source", "view", "cursor", "why", "supersedes", "decision", "sessions", "timeout",
   // pings follow responsibility: replacements.
   "replaced-by", "replaces",
@@ -1327,7 +1336,9 @@ async function runOperateLocal(
           ? FLOWS_HELP
           : command === "lead"
             ? LEAD_HELP
-            : command === "card"
+            : command === "grok"
+              ? GROK_HELP
+              : command === "card"
               ? CARD_HELP
               : command === "config"
                 ? configHelp(PROVIDER_IDS)
@@ -1340,6 +1351,18 @@ async function runOperateLocal(
       write(helpText);
     }
     return EXIT.ok;
+  }
+
+  // Grok Bot (`--as grok` or `TOOLROLL_AS=grok`): enforce closed allowlist BEFORE local-owner, non-DB commands, or opening the DB.
+  const grokReq = grokRequestedFromFlags(flags, process.env);
+  if (grokReq.requested) {
+    if (grokReq.conflict !== undefined) return fail(write, json, command, "grok-forbidden", grokReq.conflict, EXIT.refused);
+    const policy = checkGrokPolicy(command, positional, flags);
+    if (!policy.ok) return fail(write, json, command, policy.reason, policy.message, EXIT.refused);
+  }
+  const rawTokenFlag = text(flags, "token");
+  if (rawTokenFlag !== undefined && parseGrokToken(rawTokenFlag) !== null) {
+    return fail(write, json, command, "grok-forbidden", "Grok Bot credentials are read automatically from their private file with --as grok or TOOLROLL_AS=grok, never passed via --token.", EXIT.refused);
   }
 
   // Easy-start C3: the terminal UI's local owner runs only commands marked for it — decided here, before any command
@@ -1417,6 +1440,29 @@ async function runOperateLocal(
       try { store.close(); } catch { /* already closed */ }
     });
   };
+  // Grok Bot authentication: prove the private 0600 file against the live credential table, touch last_used_at,
+  // strip `--as` so strict read/write flag allowlists accept it, and run exclusively as `{ account: owner, lead: false, grok: true }`.
+  if (grokReq.requested) {
+    const loaded = readGrokTokenFile(file);
+    if (!loaded.ok) {
+      store.close();
+      return fail(write, json, command, "unauthenticated", loaded.message, EXIT.refused);
+    }
+    const grok = store.grokFor(loaded.token);
+    if (grok === null) {
+      store.close();
+      return fail(write, json, command, "unauthenticated", "That Grok Bot credential is invalid, revoked, or its owner can no longer act. Run `toolroll grok connect` to reconnect.", EXIT.refused);
+    }
+    store.touchGrokCredential(grok.id, now);
+    flags.delete("as");
+    const grokActor: Actor = { account: grok.owner, lead: false, grok: true };
+    try {
+      return await dispatchOn(command, positional, flags, parsed.repoList, { store, write, json, file, now, holdStoreWhile, grokToken: loaded.token }, options,
+        run => withActor(grokActor, run));
+    } finally {
+      closeStore();
+    }
+  }
   // Easy-start C3: the terminal UI's commands run as the local owner (runAsLocalOwner; never argv or the environment):
   // bound here from local mode as it reads now, and only a command marked for the local owner (surface.ts LOCAL_ALLOW).
   // A person's own shell on a laptop install is the same door as the terminal UI: no password for what the workbench
@@ -1471,7 +1517,7 @@ async function dispatchOn(
   positional: readonly string[],
   flags: Map<string, string | true>,
   repoList: string[],
-  base: { store: Store; write: Write; json: boolean; file: string; now: Date; leadToken?: string; holdStoreWhile?: (wait: Promise<unknown>) => void },
+  base: { store: Store; write: Write; json: boolean; file: string; now: Date; leadToken?: string; grokToken?: string; holdStoreWhile?: (wait: Promise<unknown>) => void },
   options: OperateOptions,
   enter: (run: () => Promise<number>) => Promise<number>,
 ): Promise<number> {
@@ -1491,6 +1537,7 @@ async function dispatchOn(
   try {
     const run = (): Promise<number> => dispatch(command, positional, flags, {
       ...(base.leadToken === undefined ? {} : { leadToken: base.leadToken }),
+      ...(base.grokToken === undefined ? {} : { grokToken: base.grokToken }),
       ...(base.holdStoreWhile === undefined ? {} : { holdStoreWhile: base.holdStoreWhile }),
       store,
       write,
@@ -1619,7 +1666,7 @@ function remoteFile(remote: RemoteRun, path: string): string {
 }
 
 /** The short commands a lead token works for, and where whoever signs in is recorded as the actor. */
-const LEAD_COMMANDS: ReadonlySet<string> = new Set(["plugin", "task", "assignment", "status", "ready", "brief", "peek", "check-progress", "notifications", "lead"]);
+const LEAD_COMMANDS: ReadonlySet<string> = new Set(["plugin", "task", "assignment", "status", "needs", "ready", "brief", "peek", "check-progress", "notifications", "lead"]);
 
 /** The injected seams (OperateOptions) every command reads as they were given. */
 const SEAMS = [
@@ -1635,6 +1682,8 @@ type Context = Pick<OperateOptions, Seam> & {
   principal?: RemoteRun;
   /** The lead token this command runs under: it signs in as its owner. */
   leadToken?: string;
+  /** The Grok Bot token this command runs under: read from the 0600 file and scoped to Grok Bot's allowlist. */
+  grokToken?: string;
   store: Store;
   write: Write;
   json: boolean;
@@ -4363,17 +4412,40 @@ async function briefCommand(
   context: Context,
 ): Promise<number> {
   const { store, write, json, clock } = context;
+  const now = clock();
+  const explicitRepo = text(flags, "repo");
   const repo = repoFrom(flags);
+  const lens = context.principal?.lens ?? grokLensOf(store);
+  const canonicalFilterRepo = explicitRepo === undefined ? null : (canonicalProject(explicitRepo) ?? resolve(explicitRepo));
+  if (canonicalFilterRepo !== null && lens !== null && !lens.includes(canonicalFilterRepo)) {
+    return fail(write, json, "brief", "outside-ceiling", "That repository is outside your account's project access.", EXIT.refused);
+  }
 
   // --latest-watch bounds the report to one service window's actual edges
   // (§6): the last watch episode's window and runner, instead of "the last
   // 24 hours" — which can mix two windows, or none.
   const episode = flags.has("latest-watch") ? store.latestWatchEpisode(repo) : null;
   if (flags.has("latest-watch") && episode === null) return fail(write, json, "brief", "no-watch", "no watch episode recorded for this repo yet — run `toolroll watch` first", EXIT.refused);
-  const since =
-    episode?.startedAt ??
-    text(flags, "since") ??
-    new Date(clock().getTime() - 24 * 60 * 60_000).toISOString();
+  const rawSince = text(flags, "since");
+  let since: string;
+  if (episode !== null) {
+    since = episode.startedAt;
+  } else if (rawSince !== undefined) {
+    const parsedSince = parseSinceTime(rawSince, now);
+    if (parsedSince === null) {
+      return fail(write, json, "brief", "usage", "--since takes a relative duration (30m, 12h, 24h, 7d) or an ISO timestamp.", EXIT.usage);
+    }
+    since = parsedSince;
+  } else {
+    since = new Date(now.getTime() - 24 * 60 * 60_000).toISOString();
+  }
+
+  const repoVisible = (candidateRepo: string | null): boolean => {
+    if (canonicalFilterRepo !== null) return candidateRepo === canonicalFilterRepo;
+    if (lens !== null) return candidateRepo !== null && lens.includes(candidateRepo);
+    return true;
+  };
+  const taskRepoOf = (taskId: string): string | null => store.lookupRef(taskId)?.repo ?? null;
 
   let runs = store.runsSince(since);
   if (episode !== null) {
@@ -4383,11 +4455,14 @@ async function briefCommand(
         (episode.endedAt === null || one.startedAt <= episode.endedAt),
     );
   }
+  if (lens !== null || canonicalFilterRepo !== null) {
+    runs = runs.filter(one => repoVisible(taskRepoOf(one.taskId)));
+  }
   // One arithmetic, shared with the console — see summary.ts for why the
   // measured/invoked distinction exists.
   const { built, failed, refused, cutDown, invoked, measured, spend, tokens } = tally(runs);
 
-  const gaps = computeGaps(store, repo, clock());
+  const gaps = computeGaps(store, repo, now);
   // What still wants a person: routine progress facts (Telegram task
   // updates) are delivery, not attention, and never pad this tally — but a
   // task update the live pairing tried and failed to send is trouble, and
@@ -4397,21 +4472,21 @@ async function briefCommand(
   // Deadlines are swept wherever decisions are shown, so "overdue" is a fact
   // the brief computes rather than one it hopes somebody else computed.
   // A report never expires or changes a saved decision.
-  const decisions = store.listDecisions("unanswered");
+  const decisions = store.listDecisions("unanswered").filter(one => repoVisible(taskRepoOf(one.taskId)));
   // No time window on incidents: a task held by a malformed park last
   // Tuesday is still held, and a brief that let it age out of view would
   // make the stall silent — which is the one thing an incident exists to
   // prevent.
-  const incidents = store.openIncidents();
+  const incidents = store.openIncidents().filter(one => repoVisible(taskRepoOf(one.taskId)));
   // Nor on stranded work: a queued task behind a terminally failed blocker
   // never becomes ready, silently, forever — unless it is said here.
-  const stranded = store.strandedTasks();
+  const stranded = store.strandedTasks().filter(one => repoVisible(taskRepoOf(one.id)));
 
   let review:
     | { state: "read"; pulls: { number: number; title: string }[] }
     | { state: "not-read"; why: string };
-  if (flags.has("local")) {
-    review = { state: "not-read", why: "--local, the network was not asked" };
+  if (flags.has("local") || currentActor()?.grok === true) {
+    review = { state: "not-read", why: flags.has("local") ? "--local, the network was not asked" : "local brief; network was not asked" };
   } else {
     const read = await readPulls(repo);
     review =
@@ -4420,16 +4495,90 @@ async function briefCommand(
         : { state: "read", pulls: read.pulls.map(one => ({ number: one.number, title: one.title })) };
   }
 
+  const stateDir = stateDirOfDatabase(context.databaseFile);
+  const consoleUrl = stateDir === "" ? null : resolveConsoleBaseUrl(stateDir);
+  const viewerAccount = currentActor()?.account ?? null;
+  const viewerAcct = viewerAccount === null ? null : store.accountOf(viewerAccount);
+  const needsYou = collectNeeds(store, now, {
+    stateDir,
+    evidenceRoot: context.evidenceRoot,
+    access: { principal: "operator", repos: lens, includeUnplaced: lens === null },
+    viewer: viewerAccount === null || viewerAcct === null ? null : { name: viewerAccount, approver: viewerAcct.role === "approver" && viewerAcct.revokedAt === null },
+    project: canonicalFilterRepo,
+    limit: 50,
+  });
+
+  const finishedItems = built.map(one => {
+    const runRepo = taskRepoOf(one.taskId);
+    const href = `/r/${one.id}`;
+    return {
+      taskId: one.taskId,
+      title: store.getTask(one.taskId)?.title ?? one.taskId,
+      repo: runRepo,
+      project: runRepo === null ? null : projectName(runRepo),
+      run: one.id,
+      role: one.role,
+      outcome: one.outcome,
+      branch: one.branch,
+      committed: one.committed,
+      head: one.headRevision,
+      finishedAt: one.finishedAt,
+      href,
+      url: consoleDeepLink(consoleUrl, href),
+    };
+  });
+  const failedItems = [...failed, ...cutDown].map(one => {
+    const runRepo = taskRepoOf(one.taskId);
+    const href = `/t/${encodeURIComponent(one.taskId)}`;
+    return {
+      taskId: one.taskId,
+      title: store.getTask(one.taskId)?.title ?? one.taskId,
+      repo: runRepo,
+      project: runRepo === null ? null : projectName(runRepo),
+      run: one.id,
+      role: one.role,
+      outcome: one.outcome ?? "cut-down",
+      reason: one.reason ?? "stopped unexpectedly",
+      finishedAt: one.finishedAt,
+      href,
+      url: consoleDeepLink(consoleUrl, href),
+    };
+  });
+  const until = now.toISOString();
+  const windowSpendItems = spendItems(store.handle, since, until).filter(item => repoVisible(item.project));
+  const windowTotalMicrousd = windowSpendItems.reduce((sum, item) => sum + (item.microusd ?? 0), 0);
+  const windowUnpriced = windowSpendItems.filter(item => item.microusd === null && (item.tokensIn !== null || item.kind !== "run")).length;
+  const spendByProjectMap = new Map<string, number>();
+  for (const item of windowSpendItems) {
+    if (item.project !== null) spendByProjectMap.set(item.project, (spendByProjectMap.get(item.project) ?? 0) + (item.microusd ?? 0));
+  }
+  const spendSummary = {
+    since,
+    until,
+    totalMicrousd: windowTotalMicrousd,
+    totalUsd: spendUsd(windowTotalMicrousd),
+    items: windowSpendItems.length,
+    unpriced: windowUnpriced,
+    byProject: [...spendByProjectMap.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([projectRepo, microusd]) => ({ repo: projectRepo, project: projectName(projectRepo), microusd, usd: spendUsd(microusd) })),
+  };
+
   if (json) {
     write(
       envelopeJson(
         {
           ok: true,
           command: "brief",
-          repo,
+          repo: explicitRepo === undefined && currentActor()?.grok === true ? null : repo,
           since,
+          until,
           episode,
           tally: { built, failed, refused, cutDown },
+          finished: finishedItems,
+          failed: failedItems,
+          needsYou,
+          spend: spendSummary,
           economics: {
             invocations: invoked.length,
             measured: measured.length,
@@ -5033,6 +5182,9 @@ async function reviewTaskCommand(
     const [runText] = positional;
     runId = Number(runText ?? "");
     if (runText === undefined || !Number.isInteger(runId) || runId < 1) return fail(write, json, "task review", "usage", "`toolroll task review <run-id> [--retry]`", EXIT.usage);
+    if (flags.has("retry") && currentActor()?.grok === true) {
+      return fail(write, json, "task review", "grok-forbidden", "Grok Bot cannot retry reviews; retrying spends model tokens and requires a person.", EXIT.refused);
+    }
     if (flags.has("retry")) {
       const allowed = new Set(["retry", "json", "db", "as", "token"]);
       for (const name of flags.keys()) if (!allowed.has(name)) return fail(write, json, "task review", "usage", `--${name} is not a task review --retry option.`, EXIT.usage);
@@ -5053,7 +5205,7 @@ async function reviewTaskCommand(
   if (wantsBrief) {
     const repos = viewer === null ? null : store.knownRepos().filter(repo => store.accountCanAccess(viewer!, repo));
     const result = taskReviewBrief(store, task!, context.evidenceRoot, context.now, { principal: "operator", repos, includeUnplaced: viewer === null },
-      { ...(selected === undefined ? {} : { run: Number(selected) }), all: flags.has("all"), secrets: [context.leadToken ?? "", text(flags, "token") ?? ""] });
+      { ...(selected === undefined ? {} : { run: Number(selected) }), all: flags.has("all"), secrets: [context.leadToken ?? "", context.grokToken ?? "", text(flags, "token") ?? ""] });
     if (!result.ok) return fail(write, json, "task review", result.reason, result.message, EXIT.refused);
     return succeed(write, json, "task review", { brief: result.brief }, () => renderReviewBrief(result.brief));
   }
@@ -5077,6 +5229,13 @@ async function reviewTaskCommand(
     );
   }
   // Read-only: the run's one automatic review, when it had one.
+  if (currentActor()?.grok === true) {
+    const run = store.getRun(runId);
+    const repo = run === null ? null : (store.refForId(run.taskRef)?.repo ?? null);
+    if (repo !== null && !store.accountCanAccess(currentActor()!.account, repo)) {
+      return fail(write, json, "task review", "not-found", `Run ${runId} is not available in your projects.`, EXIT.refused);
+    }
+  }
   const review = buildReviewOf(store, runId);
   if (review !== null) {
     const retryable = review.state === "not-reviewed" ? canRetryBuildReview(store, runId) : null;
@@ -6389,18 +6548,65 @@ async function verifyCommand(
     ]);
   }
 
-  if (action !== "set" && action !== "clear") return fail(write, json, "verify", "usage", "`toolroll verify [show|level quick|full|off|set --command <cmd>|--quick <cmd> [--timeout-seconds <n>] [--self-heal --setup-digest <shown>] --yes|clear [--level quick]] --repo <path> --as <you> --token <t>`", EXIT.usage);
+  // Approved per-project read-only review checks (Slice 4, `project_review_check`).
+  // `list` needs no approver credential; `set` and `revoke` share `verifyCommand`'s approver gate below.
+  const reviewCheckSub = action === "review-check" ? (positional[1] ?? "list") : null;
+  if (action === "review-check" && reviewCheckSub === "list") {
+    if (repo === undefined) return fail(write, json, "verify review-check list", "usage", "which repo? --repo <path>", EXIT.usage);
+    const checks = listReviewChecks(store, repo);
+    return succeed(write, json, "verify review-check list", { repo, checks }, () =>
+      checks.length === 0
+        ? [`No approved review checks for ${repo}.`]
+        : checks.map(one => one.kind === "shell"
+          ? `${one.commandId} (shell, ${Math.round(one.timeoutMs / 1000)}s, ${one.setupPolicy}): ${one.command} · digest ${one.digest.slice(0, 12)}`
+          : `${one.commandId} (files, ${Math.round(one.timeoutMs / 1000)}s, ${one.setupPolicy}): ${[one.binary, ...one.baseArgs].join(" ")} [${one.targetGlobs.join(", ")}, max ${one.maxFiles}] · digest ${one.digest.slice(0, 12)}`),
+    );
+  }
+  if (action === "review-check" && reviewCheckSub !== "set" && reviewCheckSub !== "revoke") {
+    return fail(write, json, "verify review-check", "usage", "`toolroll verify review-check [list|set --id <id> (--command <cmd> | --kind files --binary <bin> [--base-args <a,b>] --target-globs <g1,g2> [--max-files <n>]) [--setup-policy none|readonly-deps] [--timeout-seconds <n>]|revoke --id <id>] --repo <path> --as <you> --token <t>`", EXIT.usage);
+  }
+
+  if (action !== "set" && action !== "clear" && action !== "review-check") return fail(write, json, "verify", "usage", "`toolroll verify [show|level quick|full|off|set --command <cmd>|--quick <cmd> [--timeout-seconds <n>] [--self-heal --setup-digest <shown>] --yes|clear [--level quick]|review-check list|set|revoke] --repo <path> --as <you> --token <t>`", EXIT.usage);
   // The quick command is its own approved grant beside the full one.
   const quickValue = text(flags, "quick");
   const quickClear = action === "clear" && text(flags, "level") === "quick";
   const grantKey = repo === undefined ? undefined : quickValue !== undefined || quickClear ? quickVerifyKey(repo) : repo;
   if (repo === undefined) return fail(write, json, `verify ${action}`, "usage", "which repo? --repo <path>", EXIT.usage);
   // A password-free install has no password to give: say so as the browser does, before any prompt.
-  if (passwordFreeInstall(store, flags, context.principal !== undefined)) return fail(write, json, `verify ${action}`, "local-owner", `${action === "set" ? "Setting" : "Clearing"} a check needs a password. Run \`toolroll password set\` first.`, EXIT.refused);
+  if (passwordFreeInstall(store, flags, context.principal !== undefined)) return fail(write, json, `verify ${action}`, "local-owner", `${action === "set" ? "Setting" : action === "review-check" ? "Changing" : "Clearing"} a check needs a password. Run \`toolroll password set\` first.`, EXIT.refused);
 
   const acting = await askCredentials(flags, context);
   const verified = acting === null ? null : authenticateApprover(store, acting.name, acting.token);
   if (acting === null || !verified?.ok) return refuseApprover(context, `verify ${action}`, verified, "an approved verification command runs unattended after every future build — changing it takes `--as <you> --token <t>`", repo);
+
+  if (action === "review-check") {
+    const commandId = text(flags, "id") ?? "";
+    if (reviewCheckSub === "revoke") {
+      const revoked = revokeReviewCheck(store, repo, commandId, acting.name, clock());
+      return succeed(write, json, "verify review-check revoke", { repo, commandId, revoked }, () => [
+        revoked ? `Revoked review check "${commandId}" for ${repo}.` : `No active review check "${commandId}" for ${repo}.`,
+      ]);
+    }
+    const kind = text(flags, "kind") === "files" || text(flags, "binary") !== undefined ? "files" : "shell";
+    const timeoutSeconds = Number(text(flags, "timeout-seconds") ?? "90");
+    const setupPolicy = text(flags, "setup-policy") === "readonly-deps" ? "readonly-deps" : "none";
+    const baseArgs = (text(flags, "base-args") ?? "").split(",").map(s => s.trim()).filter(Boolean);
+    const targetGlobs = (text(flags, "target-globs") ?? "").split(",").map(s => s.trim()).filter(Boolean);
+    const maxFiles = Number(text(flags, "max-files") ?? "10");
+    const saved = approveReviewCheck(store, {
+      repo,
+      commandId,
+      kind,
+      ...(kind === "shell" ? { command: text(flags, "command") ?? "" } : { binary: text(flags, "binary") ?? "", baseArgs, targetGlobs, maxFiles }),
+      setupPolicy,
+      timeoutMs: Math.round(timeoutSeconds) * 1000,
+      approvedBy: acting.name,
+    }, clock());
+    if (!saved.ok) return fail(write, json, "verify review-check set", "invalid", saved.problem, EXIT.usage);
+    return succeed(write, json, "verify review-check set", { repo, check: saved.check }, () => [
+      `Approved review check "${saved.check.commandId}" (${saved.check.kind}) for ${repo} · digest ${saved.check.digest.slice(0, 12)}.`,
+    ]);
+  }
 
   if (action === "clear") {
     // Clearing only narrows: the old literal-named command goes with this project's.
@@ -10712,7 +10918,7 @@ async function statusCommand(
   const viewer = currentActor()?.account ?? readLoginFile(savedLoginFile(dirname(context.databaseFile)))?.name ?? null;
   // A remote person limited to some projects sees only those (remoteLensOf): their tasks and counts, and nothing
   // that belongs to the installation or other projects (updates, integrations, builds by project, unsent replies).
-  const lens = context.principal?.lens ?? null;
+  const lens = context.principal?.lens ?? grokLensOf(context.store);
   if (lens !== null) {
     const status = installationStatus(context.store, context.clock(), viewer, lens, context.evidenceRoot);
     return succeed(context.write, context.json, command, { ...status, projects: [] }, () => renderInstallationStatus(status, true));
@@ -10951,6 +11157,8 @@ function taskAction(
       return restoreTasksCommand(rest, flags, context);
     case "tidy":
       return tidyTasksCommand(rest, flags, context);
+    case "move-to-roadmap":
+      return moveToRoadmapCommand(rest, flags, context);
     case "show":
       return showTask(rest, context);
     case "log":
@@ -11133,6 +11341,19 @@ async function addTask(
     ]);
   }
 
+  const grokActor = currentActor()?.grok === true ? currentActor()! : null;
+  if (grokActor !== null) {
+    const acct = store.accountOf(grokActor.account);
+    if (acct === null || acct.revokedAt !== null || acct.role !== "approver") {
+      return fail(write, json, "task add", "unauthenticated", "The account behind this Grok Bot credential can no longer file tasks.", EXIT.refused);
+    }
+    if (validationRepo !== null && !store.accountCanAccess(grokActor.account, validationRepo)) {
+      return fail(write, json, "task add", "outside-ceiling", "That repository is outside your account's project access.", EXIT.refused);
+    }
+    if (validationRepo === null && acct.projects !== null) {
+      return fail(write, json, "task add", "outside-ceiling", "Name a repository with --repo <path> within your account's project access.", EXIT.refused);
+    }
+  }
   // Remote creation cannot probe global IDs, including predictable title/time collisions.
   const id = text(flags, "id") ?? (activeRemote() === null ? slug(title, now) : `task-${randomBytes(16).toString("hex")}`);
   // Re-filing: the new task replaces an earlier one, which is cancelled and reads "Replaced by <id>".
@@ -11169,7 +11390,8 @@ async function addTask(
           ...(flags.has("report") ? { deliverable: "report" as const } : {}),
           ...(builderAgent === undefined ? {} : { builderAgent }),
           ...(reviewerAgent === undefined ? {} : { reviewerAgent }),
-          filedVia: "cli",
+          filedVia: grokActor !== null ? "grok" : "cli",
+          ...(grokActor !== null ? { proposedVia: "coordinator" as const, filedBy: { name: grokActor.account, kind: "coordinator" as const } } : {}),
         }, now);
         return filed.ok ? { ok: true as const, task: store.getTask(filed.id)! } : filed;
       }
@@ -11204,7 +11426,7 @@ async function addTask(
     }
   }
   remote?.noteTask(filedId);
-  if (replaces === undefined) store.stampFiledVia(store.refFor(BUILT_IN, filedId).id, "cli");
+  if (replaces === undefined) store.stampFiledVia(store.refFor(BUILT_IN, filedId).id, grokActor !== null ? "grok" : "cli");
 
   // Placement is explicit, never inferred from where the command happened to
   // run: a task filed from the wrong directory would silently bind to it.
@@ -11255,6 +11477,7 @@ async function addTask(
       ...(link === null ? {} : { links: { task: link } }),
       ...(noAgent === null ? {} : { waiting: noAgent }),
       ...(next === null ? {} : { next }),
+      ...(grokActor === null ? {} : { actor: actorLabel(grokActor) }),
     },
     () => [
       `Queued ${outcome.task.id} — ${outcome.task.title}${flags.has("report") ? " (a scout task: it delivers a report)" : ""}${checks === undefined ? "" : ` · checks: ${CHECK_LEVEL_WORDS[checks]}`}`,
@@ -11522,7 +11745,7 @@ function listTasks(flags: Map<string, string | true>, context: Context): number 
     return fail(write, json, 'task list', 'usage', '--view takes all, needs-you, running, queued, completed or archived; --limit takes 1–100', EXIT.usage);
   }
   // A remote person limited to some projects (remoteLensOf) pages and counts only theirs.
-  const lens = context.principal?.lens ?? null;
+  const lens = context.principal?.lens ?? grokLensOf(store);
   const access = { principal: 'operator' as const, repos: lens, includeUnplaced: lens === null };
   const options = {
     view: parseWorkView(rawView ?? null), limit, cursor: text(flags, 'cursor') ?? null,
@@ -11575,6 +11798,10 @@ function showTask(positional: readonly string[], context: Context): number {
   if (task === null) return fail(write, json, "task show", "unknown-task", `no task \`${id}\``, EXIT.refused);
 
   const ref = store.refFor(BUILT_IN, id);
+  const lens = context.principal?.lens ?? grokLensOf(store);
+  if (lens !== null && (ref.repo === null || !lens.includes(ref.repo))) {
+    return fail(write, json, "task show", "unknown-task", `no task \`${id}\``, EXIT.refused);
+  }
   const scope = store.getScope(id);
   const runs = store.runsFor(ref.id);
   // v40 fix: a reviewer run finishes after the build it reviews and
@@ -11587,7 +11814,6 @@ function showTask(positional: readonly string[], context: Context): number {
   // whatever readiness this task's runners have reported.
   const routed = routeOfTask(store, id, ref, now);
   const readiness = store.readinessLookupFor(ref.repo, ref.assignedRunner, now);
-  const lens = context.principal?.lens ?? null;
   const access = { principal: "operator" as const, repos: lens, includeUnplaced: lens === null, dependencyRepos: lens };
   const blockerEdges = store.blockerEdges(id);
   const blockers = blockerEdges.map(one => one.blocker);
@@ -11608,8 +11834,10 @@ function showTask(positional: readonly string[], context: Context): number {
   const base = taskBaseOf(store, id);
   // Its landing history (everyday-9 E1): the same words the task page leads with, when its work is on the branch.
   const landedNow = current === null ? null : landedNowOf(store, current)?.words ?? null;
+  const moved = listed?.movedToRoadmap ?? null;
   const detail = {
     task,
+    ...(moved === null ? {} : { movedToRoadmap: moved }),
     work: work === null || listed === null ? work : { ...work, status: { ...work.status, label: listed.status.label, detail: listed.status.detail, tone: listed.status.tone }, primaryAction },
     status: shared === null ? null : { headline: shared.headline, sentence: shared.sentence },
     assignment: assignmentBrief(current),
@@ -11681,8 +11909,9 @@ function showTask(positional: readonly string[], context: Context): number {
   const shownMatrix = checkedByPerson ? detail.proofMatrix.map(row => ({ ...row, detail: row.detail.filter(line => manualReviewCriterionOf(line) === null) })) : detail.proofMatrix;
   return succeed(write, json, "task show", detail, () => [
     // One status word, the one every surface says (the raw lifecycle state stays in --json as `state`).
-    `${task.id}  ${shared?.headline ?? detail.work?.status.label ?? task.state}${ref.deliverable === "report" ? "  (scout — delivers a report)" : ""}`,
+    `${task.id}  ${moved !== null ? movedToRoadmapLabel(moved.itemId) : shared?.headline ?? detail.work?.status.label ?? task.state}${ref.deliverable === "report" ? "  (scout — delivers a report)" : ""}`,
     `  ${task.title}`,
+    ...(moved === null ? [] : [`  roadmap: ${movedToRoadmapWords({ roadmapItemId: moved.itemId, by: moved.by, reason: moved.reason })}`]),
     // Where its work landed comes first, right under the title (the task page leads with it too).
     ...(landedNow === null ? [] : [`  landing: ${landedNow}`]),
     ...(ref.builderProvider != null && ref.builderModel != null ? [`  builder: ${ref.builderProvider} · ${ref.builderModel}`] : []),
@@ -12050,7 +12279,7 @@ async function leadCommand(positional: readonly string[], flags: Map<string, str
   const command = "lead token";
   if (action !== "token" || extra.length > 0) return fail(write, json, `lead ${action ?? ""}`.trim(), "usage", "`toolroll lead token [--revoke] --as <you> --token <password>` · `toolroll lead say \"<text>\" [--task <id>]` · `toolroll lead cache [--days <n>] [--json]`", EXIT.usage);
   for (const name of flags.keys()) if (!["as", "token", "revoke", "db", "json"].includes(name)) return fail(write, json, command, "usage", `--${name} is not a lead token option.`, EXIT.usage);
-  if (currentActor()?.lead === true) return fail(write, json, command, "refused", "A lead cannot mint lead tokens. The person it acts for runs this with their password.", EXIT.refused);
+  if (currentActor()?.lead === true || currentActor()?.grok === true) return fail(write, json, command, "refused", "An agent cannot mint lead tokens. The person it acts for runs this with their password.", EXIT.refused);
   const acting = await askCredentials(flags, context);
   const verified = acting === null ? null : (flags.has("revoke") ? authenticateApprover(store, acting.name, acting.token) : credentialApprover(store, acting.name, acting.token));
   if (acting === null || !verified?.ok) return fail(write, json, command, "unauthenticated", "A lead token is minted behind your password: pass --as and --token (or use the remembered login).", EXIT.refused);
@@ -12160,9 +12389,20 @@ async function steerTask(
   if (acting === null) return fail(write, json, "task steer", "usage", "steering takes `--as <you> --token <t>` — anonymous notes never reach an agent's brief", EXIT.usage);
   const authed = authenticateApprover(store, acting.name, acting.token);
   if (!authed.ok) return fail(write, json, "task steer", "not-an-approver", "that is not an approver, or the token does not match", EXIT.refused);
+  const grok = currentActor()?.grok === true;
+  if (grok) {
+    const targetRef = store.lookupRef(id);
+    if (targetRef !== null && targetRef.repo !== null && !store.accountCanAccess(acting.name, targetRef.repo)) {
+      return fail(write, json, "task steer", "unknown-task", `no task \`${id}\``, EXIT.refused);
+    }
+    if (flags.get("now") === true) {
+      return fail(write, json, "task steer", "grok-forbidden", "Grok Bot can leave steering notes, not pause running builds (--now).", EXIT.refused);
+    }
+  }
+  const authorName = grok ? actorLabel(currentActor()!) : acting.name;
   // --now: Pause and steer — the running Claude build's turn stops, then this note continues it.
-  if (flags.get("now") === true) return pauseRunningBuild("task steer", id, note, verifiedAuthor(acting.name), flags, context);
-  const filed = store.fileSteerNote(id, verifiedAuthor(acting.name), note, context.now, mutationFrom(flags, context.now));
+  if (flags.get("now") === true) return pauseRunningBuild("task steer", id, note, verifiedAuthor(authorName), flags, context);
+  const filed = store.fileSteerNote(id, verifiedAuthor(authorName), note, context.now, mutationFrom(flags, context.now));
   if (!filed.ok) {
     const detail =
       filed.reason === "unknown-task"
@@ -12173,9 +12413,22 @@ async function steerTask(
     return fail(write, json, "task steer", filed.reason, detail, EXIT.refused);
   }
   const steered = store.lookupRef(id);
+  if (grok) {
+    store.recordAction({
+      at: context.now.toISOString(),
+      actor: authorName,
+      repo: steered?.repo ?? null,
+      taskId: id,
+      runId: null,
+      action: "task steer",
+      outcome: "noted",
+      source: "work",
+      detail: note.trim().slice(0, 200),
+    });
+  }
   const live = steered !== null && store.steeringLiveBuild(steered.id, context.now) !== null;
   const liveInput = steered !== null && store.liveInputRun(steered.id, context.now) !== null;
-  return succeed(write, json, "task steer", { task: id, note: filed.id, standing: live ? "waiting" : "next-attempt" }, () => [
+  return succeed(write, json, "task steer", { task: id, note: filed.id, standing: live ? "waiting" : "next-attempt", ...(grok ? { actor: authorName } : {}) }, () => [
     `Noted. ${steerDestinationWords(live, liveInput)} \`task show ${id}\` says when it has been read.`,
   ]);
 }
@@ -12560,7 +12813,7 @@ async function scopeTask(
     const previous = store.getScope(id);
     if (ref === null || ref.deliverable === "report" || candidateGiven !== undefined ||
         ref.sizing?.source === "person" || approvalOf(previous).approved ||
-        previous?.proposedVia === "coordinator" || store.filedViaOf(id)?.startsWith("mcp:")) return null;
+        previous?.proposedVia === "coordinator" || store.filedViaOf(id)?.startsWith("mcp:") || store.filedViaOf(id) === "grok") return null;
     const input = { title: store.getTask(id)!.title, goal, outOfScope: text(flags, "not") ?? null, touches };
     const sized = store.applySizing(id, filingSizing(store, input), { followPlanning: true }, now);
     if (sized.ok) refinement = refineFiledSizing(store, id, input, true, context.clock);
@@ -13048,7 +13301,7 @@ async function chatCommand(flags: Map<string, string | true>, context: Context):
  */
 function credentialsFrom(
   flags: Map<string, string | true>,
-  context: { databaseFile: string; leadToken?: string },
+  context: { databaseFile: string; leadToken?: string; grokToken?: string },
   allowRemembered = true,
 ): { name: string | undefined; token: string | undefined } {
   // A remote run is its token's person, whatever the flags or this machine's saved login say.
@@ -13057,9 +13310,10 @@ function credentialsFrom(
   // Easy-start C3: the terminal UI's local owner has no password; the prover proves its allowlisted act instead.
   const local = currentLocalOwner();
   if (local !== null) return { name: local.account, token: "" };
-  // The lead signs in as its owner with its own token, never the owner's password.
-  const lead = currentActor();
-  if (context.leadToken !== undefined && lead?.lead === true) return { name: lead.account, token: context.leadToken };
+  // The lead or Grok Bot signs in as its owner with its own token, never the owner's password.
+  const acting = currentActor();
+  if (context.leadToken !== undefined && acting?.lead === true) return { name: acting.account, token: context.leadToken };
+  if (context.grokToken !== undefined && acting?.grok === true) return { name: acting.account, token: context.grokToken };
   let name = text(flags, "as");
   let token = text(flags, "token");
   if (token === undefined && allowRemembered) {
@@ -13690,14 +13944,18 @@ async function spendCommand(flags: Map<string, string | true>, context: Context)
   for (const name of flags.keys()) if (!["month", "csv", "live", "db", "json"].includes(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a spend option.`, EXIT.usage);
   const month = text(flags, "month") === undefined ? monthOf(context.clock()) : monthNamed(text(flags, "month") ?? null);
   if (month === null) return fail(context.write, context.json, command, "usage", "Use spend --month YYYY-MM.", EXIT.usage);
+  if (flags.has("live") && currentActor()?.grok === true) return fail(context.write, context.json, command, "grok-forbidden", "Grok Bot can only read saved spend summaries; --live is not allowed.", EXIT.refused);
   const refreshed = flags.has("live")
     ? await refreshSubscriptions(context.store, context.databaseFile, { forceClaude: true, forceGemini: true, now: context.clock() })
     : null;
   const gemini = refreshed?.gemini ?? readStoredGeminiStatus(context.databaseFile);
-  const items = spendItems(context.store.handle, month.from, month.to);
+  const lens = context.principal?.lens ?? grokLensOf(context.store);
+  const allItems = spendItems(context.store.handle, month.from, month.to);
+  const items = lens === null ? allItems : allItems.filter(item => item.project !== null && lens.includes(item.project));
   const names = subagentNames(context.store.handle);
   if (flags.has("csv")) { context.write(spendCsv(items, names).replace(/^\ufeff/, "").trimEnd()); return EXIT.ok; }
-  const budgets = budgetStates(context.store.budgets(), items);
+  const allBudgets = budgetStates(context.store.budgets(), items);
+  const budgets = lens === null ? allBudgets : allBudgets.filter(one => one.scope === "project" && lens.includes(one.key));
   const total = items.reduce((sum, item) => sum + (item.microusd ?? 0), 0);
   const unpriced = items.filter(item => item.microusd === null && (item.tokensIn !== null || item.kind !== "run")).length;
   const byProject = new Map<string, number>();
@@ -13705,7 +13963,7 @@ async function spendCommand(flags: Map<string, string | true>, context: Context)
   const limits = context.store.providerLimits();
   const windows = limitsView(limits, [], { project: repo => basename(repo), subagent: id => String(id) }, context.clock())?.tiles ?? [];
   const tiers = tierReport(context.store.handle, month.from, month.to, items);
-  const suggestions = savingsReportOrError(context.store, context.store.knownRepos(), context.clock());
+  const suggestions = savingsReportOrError(context.store, lens ?? context.store.knownRepos(), context.clock());
   return succeed(context.write, context.json, command, { month: month.name, totalMicrousd: total, unpriced, items: items.length, budgets, limits, ...(gemini !== null ? { gemini } : {}), tiers: { rows: tiers.rows, saved: tiers.saved }, suggestions }, () => [
     `${month.name}: ${spendUsd(total)} (${items.length} pieces of work${unpriced > 0 ? `, ${unpriced} unpriced` : ""}; subscription work is $0)`,
     ...windows.map(tile => `  ${`${tile.name} ${tile.window}`.padEnd(24)} ${tile.value}% · ${tile.detail}`),
@@ -16386,18 +16644,119 @@ async function restoreTasksCommand(positional: readonly string[], flags: Map<str
   if (acting === null || !verified?.ok) return refuseApprover(context, command, verified, "restoring takes `--as <you> --token <t>` — it is recorded against your name", ids[0]);
   const personal = refuseMachineTidy(context, command, verified.method);
   if (personal !== null) return personal;
-  const restored: string[] = [], refused: { id: string; reason: string; message: string }[] = [];
+  const lens = context.principal?.lens ?? null;
+  const inLens = (repo: string | null) => lens === null || (repo !== null && lens.includes(repo));
+  const restored: { id: string; fromRoadmapItemId: string | null }[] = [], refused: { id: string; reason: string; message: string }[] = [];
   for (const id of ids) {
     const ref = store.lookupRef(id);
-    if (ref === null || store.getTask(id) === null || !store.accountCanAccess(acting.name, ref.repo)) { refused.push({ id, reason: "unknown-task", message: `No task ${id}.` }); continue; }
-    const done = restoreTaskFamily(store, id, acting.name, clock(), refs => approverStandsNow(store, acting.name, familyRepoOf(store, refs)));
-    if (done.ok) restored.push(id); else refused.push({ id, reason: done.reason, message: done.message });
+    if (ref === null || store.getTask(id) === null || !inLens(ref.repo) || !store.accountCanAccess(acting.name, ref.repo)) { refused.push({ id, reason: "unknown-task", message: `No task ${id}.` }); continue; }
+    const done = restoreTaskFamily(store, id, acting.name, clock(), (refs, itemRepos = []) => {
+      const taskRepos = [...new Set(refs.map(one => store.refById(one)?.repo ?? null))];
+      for (const taskRepo of taskRepos.length > 0 ? taskRepos : [familyRepoOf(store, refs)]) {
+        if (!inLens(taskRepo)) return `${acting.name} can't put away or restore tasks in this project.`;
+        const taskBlocked = approverStandsNow(store, acting.name, taskRepo);
+        if (taskBlocked !== null) return taskBlocked;
+      }
+      for (const itemRepo of itemRepos) {
+        if (!inLens(itemRepo) || approverStandsNow(store, acting.name, itemRepo) !== null) {
+          return `${acting.name} can't restore this task because its linked Roadmap item is outside their projects.`;
+        }
+      }
+      return null;
+    });
+    if (done.ok) restored.push({ id, fromRoadmapItemId: done.fromRoadmapItemId ?? null }); else refused.push({ id, reason: done.reason, message: done.message });
   }
-  const lines = () => [...restored.map(id => `Restored ${id}.`), ...refused.map(one => `Not restored: ${one.message}`)];
-  if (refused.length === 0) return succeed(write, json, command, { restored, refused }, lines);
-  if (json) return fail(write, json, command, refused[0]!.reason, refused[0]!.message, EXIT.refused, { restored, refused });
+  const lines = () => [
+    ...restored.map(one => one.fromRoadmapItemId === null ? `Restored ${one.id}.` : `Restored ${one.id} from Roadmap (${one.fromRoadmapItemId}).`),
+    ...refused.map(one => `Not restored: ${one.message}`),
+  ];
+  const restoredIds = restored.map(one => one.id);
+  const fromRoadmap = Object.fromEntries(restored.filter(one => one.fromRoadmapItemId !== null).map(one => [one.id, one.fromRoadmapItemId!]));
+  const payload = Object.keys(fromRoadmap).length === 0 ? { restored: restoredIds, refused } : { restored: restoredIds, fromRoadmap, refused };
+  if (refused.length === 0) return succeed(write, json, command, payload, lines);
+  if (json) return fail(write, json, command, refused[0]!.reason, refused[0]!.message, EXIT.refused, payload);
   write(lines().join("\n"));
   return EXIT.refused;
+}
+
+/** `toolroll task move-to-roadmap <id...> [--item rm-N] [--reason <why>]` (preview-first) and `--yes [--digest <d>]`
+ * (person's act; bulk requires --digest). Moves non-running tasks out of Work/Needs you onto the Roadmap. */
+async function moveToRoadmapCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
+  const { store, write, json, clock } = context;
+  const command = "task move-to-roadmap";
+  const ids = [...new Set(positional.map(id => resolveTaskId(store, id)))];
+  const itemRaw = text(flags, "item")?.trim();
+  const itemId = itemRaw === undefined || itemRaw === "" ? null : itemRaw;
+  const reason = text(flags, "reason") ?? null;
+  const yes = flag(flags, "yes");
+  const digest = text(flags, "digest") ?? null;
+  const usage = "`toolroll task move-to-roadmap <id...> [--item rm-N] [--reason <why>] [--yes --digest <d>]` — 1 to 100 tasks";
+  if (ids.length === 0 || ids.length > 100 || (!yes && digest !== null)) return fail(write, json, command, "usage", usage, EXIT.usage);
+  if (itemId !== null && parseRoadmapItemId(itemId) === null) return fail(write, json, command, "usage", `Invalid Roadmap item id ${JSON.stringify(itemId)}. Use rm-<n>.`, EXIT.usage);
+  const previewAs = text(flags, "as") ?? readLoginFile(savedLoginFile(dirname(context.databaseFile)))?.name;
+  const lens = context.principal?.lens ?? null;
+  const own = { principal: "operator" as const, repos: lens, includeUnplaced: lens === null };
+  const access = previewAs !== undefined ? withinLens(accessOf(store, previewAs), lens) : own;
+  const targetArg = itemId === null ? "" : ` --item ${itemId}`;
+  const reasonArg = reason === null || reason.trim() === "" ? "" : ` --reason ${JSON.stringify(reason.trim())}`;
+  const asArg = previewAs === undefined ? "" : ` --as ${previewAs}`;
+  if (!yes) {
+    const previewRes = previewMoveToRoadmap(store, clock(), { taskIds: ids, itemId, reason, access });
+    if (!previewRes.ok) {
+      return fail(write, json, command, previewRes.error, previewRes.message, previewRes.status === 400 ? EXIT.usage : EXIT.refused);
+    }
+    const preview = previewRes.preview;
+    const next = preview.eligible.length === 0 ? null : `toolroll task move-to-roadmap ${ids.join(" ")}${targetArg}${reasonArg} --yes --digest ${preview.digest}${asArg}`;
+    return succeed(write, json, command, { preview: true, digest: preview.digest, target: preview.target, eligible: preview.eligible, skipped: preview.skipped, next }, () => [
+      preview.eligible.length === 0
+        ? "Nothing eligible to move to the Roadmap."
+        : `Move to Roadmap preview: ${preview.eligible.length} task${preview.eligible.length === 1 ? "" : "s"} (${preview.target.kind === "existing" ? `link to ${preview.target.itemId}: ${preview.target.itemTitle}` : "create new Inbox item" + (preview.eligible.length === 1 ? "" : "s")}).`,
+      ...preview.eligible.map(one => `  ${one.rootId}  ${one.title}${one.members.length > 1 ? ` (${one.members.length} versions)` : ""}`),
+      ...preview.skipped.map(one => `  Skipped ${one.taskId}: ${one.message}`),
+      ...(next === null ? [] : ["", `To apply, run: ${next}`]),
+    ]);
+  }
+  const machine = refuseMachineTidy(context, command);
+  if (machine !== null) return machine;
+  const demo = refuseDemo(context, command);
+  if (demo !== null) return demo;
+  if (ids.length > 1 && digest === null) {
+    return fail(write, json, command, "usage", "Moving multiple tasks requires `--digest <d>` from the preview. Run without `--yes` first.", EXIT.usage);
+  }
+  const acting = await askCredentials(flags, context);
+  const verified = acting === null ? null : authenticateApprover(store, acting.name, acting.token, firstVisibleRepo(store, acting.name, ids));
+  if (acting === null || !verified?.ok) return refuseApprover(context, command, verified, "moving tasks to the Roadmap takes `--as <you> --token <t>` — it is recorded against your name", ids[0]);
+  const personal = refuseMachineTidy(context, command, verified.method);
+  if (personal !== null) return personal;
+  const mine = withinLens(accessOf(store, acting.name), lens);
+  const done = moveTasksToRoadmap(store, {
+    person: acting.name,
+    agent: null,
+    role: "approver",
+    createdVia: "cli",
+    repos: mine.repos,
+    includeUnscoped: mine.principal === "operator" && mine.includeUnplaced === true,
+    now: clock(),
+  }, {
+    taskIds: ids,
+    itemId,
+    reason,
+    digest,
+    requireDigest: ids.length > 1 || digest !== null,
+  });
+  if (!done.ok) {
+    const freshDigest = done.preview?.digest;
+    const next = freshDigest === undefined ? null : `toolroll task move-to-roadmap ${ids.join(" ")}${targetArg}${reasonArg} --yes --digest ${freshDigest}${asArg}`;
+    return fail(write, json, command, done.error, done.error === "changed" ? `${done.message} Preview again without --yes.` : done.message, EXIT.refused, {
+      ...(freshDigest === undefined ? {} : { digest: freshDigest, next }),
+      ...(done.preview === undefined ? {} : { skipped: done.preview.skipped }),
+    });
+  }
+  return succeed(write, json, command, { moved: done.moved, skipped: done.skipped, digest: done.digest }, () => [
+    ...done.moved.map(one => `${movedToRoadmapLabel(one.itemId)}: ${one.rootId} (${one.title})`),
+    ...done.skipped.map(one => `Not moved: ${one.message}`),
+    ...(done.moved.length === 0 ? [] : [`Restore with \`toolroll task restore ${done.moved.map(one => one.rootId).join(" ")}\`.`]),
+  ]);
 }
 
 /** `toolroll task tidy --preview [--days N]` (read-only, no credential) and `toolroll task tidy --apply --digest <d>
@@ -17106,6 +17465,7 @@ function followThroughContext(context: Context, flags: Map<string, string | true
     ok: (command, result, lines) => succeed(write, json, command, result, lines),
     no: (command, reason, message) => fail(write, json, command, reason, message, reason === "usage" ? EXIT.usage : EXIT.refused),
     prove: async (command, repo) => {
+      if (currentActor()?.grok === true) { fail(write, json, command, "grok-forbidden", "Grok Bot cannot close or change findings.", EXIT.refused); return null; }
       const acting = await askCredentials(flags, context);
       if (acting === null) { fail(write, json, command, "usage", "this takes `--as <you> --token <t>`", EXIT.usage); return null; }
       const authed = authenticateApprover(store, acting.name, acting.token, repo);
@@ -18543,8 +18903,10 @@ const PROJECT_COMMANDS: Record<string, Handler> = {
 };
 
 export const COMMANDS: Record<DispatchedCommand, Handler> = {
+  grok: grokCommand,
   plugin: pluginCommand,
   status: statusCommand,
+  needs: needsCommand,
   // `toolroll release approve` (cli.ts routes only this verb here; every other `release` form is release-cli.ts).
   release: releaseApproveCommand,
   evals: evalsCommand, ready: flagsOnly(readyCommand), task: taskCommand, ledger: ledgerCommand,
@@ -18574,7 +18936,7 @@ export const COMMANDS: Record<DispatchedCommand, Handler> = {
   chat: flagsOnly(chatCommand), proposals: proposalsCommand, mode: modeCommand, "chat-approval": chatApprovalCommand, people: peopleCommand,
   tokens: (positional, flags, context) => runTokensCommand(positional, flags, {
     store: context.store, write: context.write, json: context.json, clock: context.clock,
-    caller: activeRemote() !== null ? "remote" : currentActor()?.lead === true || context.leadToken !== undefined ? "lead" : "local",
+    caller: activeRemote() !== null ? "remote" : currentActor()?.lead === true || currentActor()?.grok === true || context.leadToken !== undefined || context.grokToken !== undefined ? "lead" : "local",
     rememberedName: readLoginFile(savedLoginFile(dirname(context.databaseFile)))?.name ?? null,
     interactive, ask, askHidden, readStdin: readBoundedStdin,
   }),
@@ -18606,7 +18968,7 @@ async function knowledgeCommand(positional: readonly string[], flags: Map<string
   if (positional[0] !== "apply") return runKnowledgeCommand(positional, flags, { ...context, now: context.clock() });
   if (positional.length !== 1) return fail(context.write, context.json, "knowledge apply", "usage", "knowledge apply takes no query.", EXIT.usage);
   // A person's password, never the lead's token: the lead may not carry knowledge forward.
-  const acting = currentActor()?.lead === true ? null : await askCredentials(flags, context);
+  const acting = currentActor()?.lead === true || currentActor()?.grok === true ? null : await askCredentials(flags, context);
   const repo = text(flags, "repo");
   const lead = acting !== null && parseLeadToken(acting.token) !== null;
   const verified = acting === null || lead ? null : authenticateApprover(context.store, acting.name, acting.token, repo === undefined ? null : resolve(repo));
@@ -18629,7 +18991,7 @@ async function modelsCommand(positional: readonly string[], flags: Map<string, s
 async function memoryCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
   // The remembered local login (or --as/--token) names the person; reads
   // and writes both record who asked. Writes are a person's: never the lead's token or chain (like knowledge apply).
-  if (memoryWriteVerb(positional) && currentActor()?.lead === true) return fail(context.write, context.json, `memory ${positional[0]}`, "unauthenticated", MEMORY_WRITE_REFUSAL, EXIT.refused);
+  if (memoryWriteVerb(positional) && (currentActor()?.lead === true || currentActor()?.grok === true)) return fail(context.write, context.json, `memory ${positional[0]}`, "unauthenticated", MEMORY_WRITE_REFUSAL, EXIT.refused);
   const acting = await askCredentials(flags, context);
   if (memoryWriteVerb(positional) && acting !== null && parseLeadToken(acting.token) !== null) return fail(context.write, context.json, `memory ${positional[0]}`, "unauthenticated", MEMORY_WRITE_REFUSAL, EXIT.refused);
   // The laptop's local owner: only the rows LOCAL_ALLOW names reach here, and each writer checks the exact act.
@@ -18979,6 +19341,7 @@ async function attachTaskCommand(
  */
 function shellActsAsLocalOwner(store: Store, command: string, positional: readonly string[], flags: Map<string, string | true>, options: OperateOptions): boolean {
   if (machineActing() || currentActor() !== null || shellRunsUnderAgent(options)) return false;
+  if (grokRequestedFromFlags(flags, process.env).requested) return false;
   if (envValue(process.env, "LEAD_TOKEN") !== undefined) return false;
   // Toolroll's own agent runs carry one of these: whatever runs inside one is never the person.
   if (["TOOLROLL_SKILLS_DIR", "TOOLROLL_REMOTE_TOKEN", "TOOLROLL_SESSION_SECRET"].some(name => (process.env[name] ?? "") !== "")) return false;
@@ -20737,12 +21100,17 @@ async function roadmapCommand(positional: readonly string[], flags: Map<string, 
   const { store } = context;
   const registered = await loadRepos(registryPathOf(context)).catch(() => ({ error: "unreadable" }));
   const remote = activeRemote();
+  const grokActor = currentActor()?.grok === true ? currentActor()! : null;
+  const grokAccount = grokActor === null ? null : store.accountOf(grokActor.account);
+  const grokCaller = grokActor === null || grokAccount === null || grokAccount.revokedAt !== null
+    ? null
+    : { account: grokActor.account, projects: grokAccount.projects };
   const projects = [...new Set([...store.knownRepos(), ...store.listProjects().map(one => one.path), ...("error" in registered ? [] : registered.repos)])]
-    .filter(one => remote === null || remote.allows(one));
+    .filter(one => (remote === null || remote.allows(one)) && (grokCaller === null || store.accountCanAccess(grokCaller.account, one)));
   const action = positional[0] ?? "list";
   const isRead = action === "schema" || action === "list" || action === "show" || action === "events" || action === "wait"
     || (action === "promote" && !flags.has("yes"));
-  const needsCreds = !isRead && !flags.has("help") && remote === null && currentLocalOwner() === null
+  const needsCreds = !isRead && !flags.has("help") && remote === null && grokCaller === null && currentLocalOwner() === null
     && (flags.has("as") || flags.has("token") || !passwordFreeOwner(store));
   const acting = needsCreds ? await askCredentials(flags, context) : null;
   return runRoadmapCommand(positional, flags, {
@@ -20752,6 +21120,7 @@ async function roadmapCommand(positional: readonly string[], flags: Map<string, 
     clock: context.clock,
     credentials: acting,
     projects,
+    grok: grokCaller,
     remote: remote === null ? null : {
       account: remote.account,
       capability: remote.scope,
@@ -20760,4 +21129,174 @@ async function roadmapCommand(positional: readonly string[], flags: Map<string, 
       allows: repo => remote.allows(repo),
     },
   });
+}
+
+/** Project access lens for an authenticated Grok Bot principal (null = unrestricted owner or not Grok). Appended at EOF to preserve freshness ordinals. */
+function grokLensOf(store: Store): string[] | null {
+  const actor = currentActor();
+  if (actor?.grok !== true) return null;
+  const acct = store.accountOf(actor.account);
+  if (acct === null || acct.revokedAt !== null) return [];
+  return acct.projects === null ? null : [...acct.projects];
+}
+
+/**
+ * `toolroll grok connect | disconnect | status`: mint, revoke, or inspect the scoped Grok Bot credential.
+ * Appended at EOF to preserve password-freshness.test.ts function ordinals.
+ */
+async function grokCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
+  const { store, write, json } = context;
+  const [action, ...extra] = positional;
+  const command = `grok ${action ?? ""}`.trim();
+  if (action !== "connect" && action !== "disconnect" && action !== "status") {
+    return fail(write, json, command, "usage", "`toolroll grok connect | disconnect | status [--json]`", EXIT.usage);
+  }
+  if (extra.length > 0) {
+    return fail(write, json, command, "usage", `\`toolroll grok ${action}\` takes no extra arguments.`, EXIT.usage);
+  }
+  const now = context.clock();
+  if (action === "status") {
+    for (const name of flags.keys()) if (!["db", "json"].includes(name)) return fail(write, json, command, "usage", `--${name} is not a grok status option.`, EXIT.usage);
+    const inspected = inspectGrokTokenFile(context.databaseFile);
+    const read = readGrokTokenFile(context.databaseFile);
+    const matched = read.ok ? store.grokFor(read.token) : null;
+    const ownerFilter = currentActor()?.grok === true ? currentActor()!.account : null;
+    const live = store.liveGrokCredentials(ownerFilter);
+    const problem = matched !== null
+      ? null
+      : read.ok
+        ? "The credential file is revoked or no longer valid. Run `toolroll grok connect` to reconnect."
+        : inspected.present
+          ? inspected.problem
+          : null;
+    const payload = {
+      connected: matched !== null,
+      owner: matched?.owner ?? null,
+      actor: matched === null ? null : grokActorLabel(matched.owner),
+      id: matched?.id ?? null,
+      createdAt: matched?.createdAt ?? null,
+      lastUsedAt: matched?.lastUsedAt ?? null,
+      tokenFile: inspected.path,
+      filePresent: inspected.present,
+      fileMode: inspected.mode,
+      fileValid: inspected.valid && matched !== null,
+      liveCredentials: live.map(one => ({ id: one.id, owner: one.owner, actor: grokActorLabel(one.owner), createdAt: one.createdAt, lastUsedAt: one.lastUsedAt })),
+      scope: GROK_SCOPE_SUMMARY,
+      ...(problem === null ? {} : { problem }),
+    };
+    return succeed(write, json, command, payload, () => {
+      if (matched === null) {
+        return [
+          "Grok Bot is not connected.",
+          ...(problem === null ? [] : [`  ${problem}`]),
+          "Connect behind your password: toolroll grok connect",
+        ];
+      }
+      return [
+        `Connected as ${grokActorLabel(matched.owner)} (${matched.id}).`,
+        `  credential file: ${inspected.path ?? "(none)"} (mode ${inspected.mode ?? "unknown"})`,
+        `  created: ${matched.createdAt}${matched.lastUsedAt === null ? "" : ` · last used: ${matched.lastUsedAt}`}`,
+        "  use with: toolroll <command> --as grok --json  (or TOOLROLL_AS=grok)",
+      ];
+    });
+  }
+
+  for (const name of flags.keys()) if (!["as", "token", "db", "json"].includes(name)) return fail(write, json, command, "usage", `--${name} is not a grok ${action} option.`, EXIT.usage);
+  if (currentActor()?.lead === true || currentActor()?.grok === true || activeRemote() !== null || currentLocalOwner() !== null) {
+    return fail(write, json, command, "refused", `Only a person proved with their password can run \`toolroll grok ${action}\`.`, EXIT.refused);
+  }
+  const acting = await askCredentials(flags, context);
+  const verified = acting === null ? null : (action === "disconnect" ? authenticateApprover(store, acting.name, acting.token) : credentialApprover(store, acting.name, acting.token));
+  if (acting === null || !verified?.ok) {
+    return fail(
+      write,
+      json,
+      command,
+      "unauthenticated",
+      `\`toolroll grok ${action}\` requires your password (same proof as \`toolroll lead token\`): pass --as <you> --token <password> or sign in at your terminal.`,
+      EXIT.refused,
+    );
+  }
+  if (action === "disconnect") {
+    const revoked = store.revokeGrokCredentials(acting.name, acting.name, now);
+    const currentFile = readGrokTokenFile(context.databaseFile);
+    const shouldRemove = !currentFile.ok || store.grokFor(currentFile.token) === null;
+    const fileRemoved = shouldRemove ? removeGrokTokenFile(context.databaseFile) : false;
+    return succeed(write, json, command, {
+      connected: false,
+      owner: acting.name,
+      actor: grokActorLabel(acting.name),
+      revoked,
+      fileRemoved,
+    }, () => [
+      revoked === 0 && !fileRemoved
+        ? `No live Grok Bot credential was active for ${acting.name}.`
+        : `Disconnected ${grokActorLabel(acting.name)}. Revocation takes effect immediately.`,
+    ]);
+  }
+  if (context.databaseFile === ":memory:") {
+    return fail(write, json, command, "usage", "Grok Bot credentials require a database file on disk.", EXIT.usage);
+  }
+  const minted = store.mintGrokCredential(acting.name, acting.name, now);
+  let tokenFile: string;
+  try {
+    tokenFile = writeGrokTokenFile(context.databaseFile, minted.token);
+  } catch (error) {
+    store.revokeGrokCredentials(acting.name, acting.name, now);
+    return fail(write, json, command, "failed", `Could not write private Grok Bot credential file: ${describe(error)}. Credential was revoked.`, EXIT.failed);
+  }
+  return succeed(write, json, command, {
+    connected: true,
+    owner: acting.name,
+    actor: grokActorLabel(acting.name),
+    id: minted.id,
+    createdAt: minted.createdAt,
+    tokenFile,
+    fileMode: "0600",
+    scope: GROK_SCOPE_SUMMARY,
+  }, () => [
+    `Connected ${grokActorLabel(acting.name)} (${minted.id}).`,
+    `Credential saved to ${tokenFile} (mode 0600; never printed).`,
+    "Use with: toolroll <command> --as grok --json  (or TOOLROLL_AS=grok)",
+    "Scope: read status/needs/brief/tasks/roadmap/spend/release status, file into Inbox/queued, steer/send-back (attributed \"Grok Bot via " + acting.name + "\").",
+    "Never allowed: approve, accept, close findings, release, change settings/sandbox/network, start terminals, spend, or read secrets.",
+    "Revoke any time: toolroll grok disconnect",
+  ]);
+}
+
+/**
+ * `toolroll needs [--repo <path>] [--limit <n>] [--json]`: one line per item waiting on a person,
+ * with a deep console URL to open and act. Appended at EOF to preserve freshness ordinals.
+ */
+function needsCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): number {
+  const { store, write, json } = context;
+  const command = "needs";
+  const allowed = new Set(["db", "json", "repo", "limit"]);
+  for (const name of flags.keys()) {
+    if (!allowed.has(name)) return fail(write, json, command, "usage", `--${name} is not a needs option.`, EXIT.usage);
+  }
+  if (positional.length > 0) {
+    return fail(write, json, command, "usage", "Use `toolroll needs [--repo <path>] [--limit <1-100>] [--json]`.", EXIT.usage);
+  }
+  const rawLimit = text(flags, "limit");
+  const limit = rawLimit === undefined ? 50 : Number(rawLimit);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+    return fail(write, json, command, "usage", "--limit must be a whole number from 1 to 100.", EXIT.usage);
+  }
+  const lens = context.principal?.lens ?? grokLensOf(store);
+  const project = resolveNeedsProject(text(flags, "repo"));
+  if (project !== null && lens !== null && !lens.includes(project)) {
+    return fail(write, json, command, "outside-ceiling", "That repository is outside your account's project access.", EXIT.refused);
+  }
+  const viewerName = currentActor()?.account ?? null;
+  const viewerAcct = viewerName === null ? null : store.accountOf(viewerName);
+  const report = collectNeeds(store, context.clock(), {
+    stateDir: stateDirOfDatabase(context.databaseFile),
+    evidenceRoot: context.evidenceRoot,
+    access: { principal: "operator", repos: lens, includeUnplaced: lens === null },
+    viewer: viewerName === null || viewerAcct === null ? null : { name: viewerName, approver: viewerAcct.role === "approver" && viewerAcct.revokedAt === null },
+    project,
+    limit,
+  });
+  return succeed(write, json, command, report, () => report.items.length === 0 ? ["Nothing needs you right now."] : report.items.map(one => one.line));
 }

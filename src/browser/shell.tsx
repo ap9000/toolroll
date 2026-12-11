@@ -63,7 +63,7 @@ export function publishNeeds(states: readonly BrowserProjectState[], total: numb
   if (count !== null) publish(value.href, count);
 }
 
-const NAV_ICONS: Record<string, KitIcon> = { Work: "tasks", Roadmap: "board", Home: "home", Tasks: "tasks", Flows: "flows", Agents: "agents", Projects: "projects", Settings: "settings" };
+const NAV_ICONS: Record<string, KitIcon> = { Work: "tasks", Roadmap: "board", Archive: "file", Home: "home", Tasks: "tasks", Flows: "flows", Agents: "agents", Projects: "projects", Settings: "settings" };
 export const OPEN_SEARCH_EVENT = "so:open-search";
 const openSearch = (trigger?: HTMLElement | null): void => { window.dispatchEvent(new CustomEvent(OPEN_SEARCH_EVENT, { detail: trigger ?? null })); };
 

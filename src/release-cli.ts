@@ -30,6 +30,7 @@ import { allowAutoPublish, setReleaseApproval } from "./release-auto.js";
 import { createNightlyCheckFlow } from "./nightly-check.js";
 import { aliasNightlyLane, optInGithubNightly, retireNightlyLane } from "./nightly-github.js";
 import { parseSchedule } from "./flow-schedule.js";
+import { grokRequestedFromArgv, readGrokTokenFile } from "./grok.js";
 
 const RELEASE_HELP = `toolroll release [<version>] — release Toolroll from main: proves the version's release commit passed every
   required check on its pull request, asks you, runs the deploy check on this Mac, deploys here, tags, publishes.
@@ -151,7 +152,7 @@ export type ReleaseCliDeps = {
   now?: () => Date;
 };
 
-const VALUE_FLAGS = new Set(["--repo", "--limit", "--tap", "--release-gate", "--to", "--request", "--as", "--token", "--schedule", "--stage", "--lane-retire", "--branch", "--notes"]);
+const VALUE_FLAGS = new Set(["--repo", "--limit", "--tap", "--release-gate", "--to", "--request", "--as", "--token", "--schedule", "--stage", "--lane-retire", "--branch", "--notes", "--db"]);
 const BARE_FLAGS = new Set(["--new", "--json", "--help", "--yes", "--no-carry", "--start", "--recover-deploy", "--github", "--full"]);
 /** A version, as `toolroll release <version>` takes it: never a branch (a branch shaped so is named with --branch). */
 const VERSION_ARG = /^\d+\.\d+\.\d+$/;
@@ -182,7 +183,7 @@ export async function runReleaseCommand(args: readonly string[], write: (line: s
   let branchFlag: string | undefined, literal = false, branchFlags = 0;
   // Only what follows `--` is literal: it never changes how the words before it read.
   const literalArgs: string[] = [];
-  let repo: string | undefined, tap: string | undefined, gate: string | undefined, to: string | undefined, request: string | undefined, as: string | undefined, token: string | undefined, scheduleFlag: string | undefined, notes: string | undefined;
+  let repo: string | undefined, tap: string | undefined, gate: string | undefined, to: string | undefined, request: string | undefined, as: string | undefined, token: string | undefined, scheduleFlag: string | undefined, notes: string | undefined, dbFlag: string | undefined;
   for (let i = 0; i < args.length; i += 1) {
     const raw = args[i]!;
     // After `--`, every argument is a branch name, never a flag or a subcommand.
@@ -218,6 +219,7 @@ export async function runReleaseCommand(args: readonly string[], write: (line: s
       else if (arg === "--lane-retire") laneRetire = value;
       else if (arg === "--branch") { branchFlag = value; branchFlags += 1; }
       else if (arg === "--notes") notes = value;
+      else if (arg === "--db") dbFlag = value;
       else {
         const match = /^([a-z]+)=([0-9]+)$/.exec(value);
         if (match === null || !(match[1]! in RELEASE_LIMITS) || Number(match[2]) < 1) return refuse("usage", `--limit takes <step>=<minutes> for one of: ${Object.keys(RELEASE_LIMITS).join(", ")}.`, 2);
@@ -229,6 +231,21 @@ export async function runReleaseCommand(args: readonly string[], write: (line: s
     positional.push(arg);
   }
   if (bare.has("--help")) { write(RELEASE_HELP); return 0; }
+  const grokReq = grokRequestedFromArgv(args, process.env);
+  if (grokReq.requested) {
+    if (grokReq.conflict !== undefined) return refuse("grok-forbidden", grokReq.conflict, 3);
+    if (token !== undefined) return refuse("grok-forbidden", "Grok Bot authenticates only from its private credential file; --token is not allowed.", 3);
+    const isStatusOnly = branchFlag === undefined && literalArgs.length === 0 && positional[0] === "status" && positional.length <= 2
+      && args.every(arg => {
+        if (!arg.startsWith("--")) return true;
+        const k = arg.split("=")[0]!;
+        return k === "--json" || k === "--as" || k === "--db";
+      });
+    if (!isStatusOnly) {
+      return refuse("grok-forbidden", "Grok Bot can only read `toolroll release status`. Starting, preparing, approving, or changing releases requires a person.", 3);
+    }
+    return runStatusCommand(positional[1], write, json, dbFlag === undefined ? deps : { ...deps, database: dbFlag }, true);
+  }
   if (gate !== undefined) {
     if (positional.length > 0 || branchFlag !== undefined || literalArgs.length > 0 || args.some(arg => ["--repo", "--limit", "--tap", "--new"].includes(arg))) return refuse("usage", "--release-gate <id> takes no branch or release options.", 2);
     return runGateRelease(gate, bare.has("--yes"), write, json, deps.gateWorld ?? installedGateWorld());
@@ -253,8 +270,8 @@ export async function runReleaseCommand(args: readonly string[], write: (line: s
   // `release status [<task>]`: the steps recorded for a release. A branch named "status" is released with
   // `--branch status` (or `-- status`).
   if (!named && positional[0] === "status" && positional.length <= 2) {
-    if (args.some(arg => VALUE_FLAGS.has(arg.split("=")[0]!) || ["--new", "--no-carry", "--start"].includes(arg))) return refuse("usage", "`toolroll release status [<task>]` takes only --json.", 2);
-    return runStatusCommand(positional[1], write, json, deps);
+    if (args.some(arg => { const k = arg.split("=")[0]!; return (VALUE_FLAGS.has(k) && k !== "--db") || ["--new", "--no-carry", "--start"].includes(arg); })) return refuse("usage", "`toolroll release status [<task>]` takes only --json.", 2);
+    return runStatusCommand(positional[1], write, json, dbFlag === undefined ? deps : { ...deps, database: dbFlag });
   }
   // `release approve` is the toolroll command's own (cli.ts routes it to the operate commands); never a branch here.
   if (!named && positional[0] === "approve") return refuse("usage", "Run `toolroll release approve [<branch>]`. A branch named approve is released with `--branch approve`.", 2);
@@ -578,16 +595,35 @@ async function runGithubNightlyCommand(flags: { repo: string | undefined; as: st
 }
 
 /** `toolroll release status [<task>]` (read-only): the release's recorded steps (store.ts release_step, v146). */
-async function runStatusCommand(task: string | undefined, write: (line: string) => void, json: boolean, deps: ReleaseCliDeps): Promise<number> {
+async function runStatusCommand(task: string | undefined, write: (line: string) => void, json: boolean, deps: ReleaseCliDeps, grokMode = false): Promise<number> {
   const command = "release status";
   const refuse = (reason: string, message: string, code: number) => { write(json ? checkedEnvelopeJson({ ok: false, command, reason, message }) : message); return code; };
   const database = deps.database ?? databasePath(process.env, homedir());
   if (!existsSync(database)) return refuse("no-plane", "This machine has no Toolroll database.", 1);
+  let loadedGrokToken: string | null = null;
+  if (grokMode) {
+    const loaded = readGrokTokenFile(database);
+    if (!loaded.ok) return refuse("unauthenticated", loaded.message, 3);
+    loadedGrokToken = loaded.token;
+  }
   const store = openStore(database);
   try {
     const now = (deps.now ?? (() => new Date()))();
+    let grokOwner: string | null = null;
+    if (grokMode) {
+      const grok = store.grokFor(loadedGrokToken!);
+      if (grok === null) return refuse("unauthenticated", "That Grok Bot credential is invalid, revoked, or its owner can no longer act. Run `toolroll grok connect` to reconnect.", 3);
+      store.touchGrokCredential(grok.id, now);
+      grokOwner = grok.owner;
+    }
     const taskId = task ?? latestReleaseStepTask(store);
     if (taskId === null) return refuse("no-release", "No release has recorded its steps yet.", 1);
+    if (grokOwner !== null) {
+      const repo = store.lookupRef(taskId)?.repo ?? null;
+      if (repo !== null && !store.accountCanAccess(grokOwner, repo)) {
+        return refuse("no-release", "No release steps are recorded for your projects.", 1);
+      }
+    }
     const progress = releaseProgressFor(store, taskId);
     if (progress === null) return refuse("no-release", `No release steps are recorded for ${taskId}.`, 1);
     const steps = progress.steps.map(one => ({ ...one, seconds: elapsedSeconds(one.startedAt, one.endedAt, now) }));

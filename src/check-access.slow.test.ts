@@ -128,7 +128,9 @@ describe.skipIf(!FENCED)("check access in the fence", () => {
 const online = (() => { try { execFileSync("curl", ["-sS", "-o", "/dev/null", "--max-time", "5", "https://api.github.com"], { stdio: "ignore" }); return true; } catch { return false; } })();
 
 describe.skipIf(!FENCED || !online || !SIGN_INS)("a sign-ins check's network is exactly the project's", () => {
-  const reach = `curl -sS -o /dev/null --max-time 10 https://api.github.com 2>/dev/null && echo github-reached || echo github-refused`;
+  // Retry only TCP connection-refused on the local Linux relay while it finishes binding under load;
+  // HTTP 403 refusals from the egress proxy fail immediately without retry.
+  const reach = `curl -sS -o /dev/null --max-time 10 --retry 3 --retry-delay 1 --retry-connrefused https://api.github.com && echo github-reached || echo github-refused`;
   test("the services the sign-ins are for aren't reachable unless the check's network names their hosts", async () => {
     const before = await fencedCheckoutCommands(store, repo, checkout, run, undefined, "sign-ins", NOWHERE)("/bin/sh", ["-c", reach], { cwd: checkout });
     expect(before.stdout.trim(), before.stderr).toBe("github-refused");

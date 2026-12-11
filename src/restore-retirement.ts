@@ -94,10 +94,13 @@ export function retireRestoredAuthority(
     }
   }
 
-  // 3. Retire lead credentials via the trusted owner.
+  // 3. Retire lead and Grok Bot credentials via the trusted owner.
   const leadCredentials = count(store, "SELECT count(*) AS n FROM credential WHERE kind = 'lead' AND revoked_at IS NULL");
   for (const row of store.handle.prepare("SELECT DISTINCT account FROM credential WHERE kind = 'lead' AND revoked_at IS NULL").all()) {
     store.revokeLeadCredentials(String(row["account"]), actor, now);
+  }
+  for (const row of store.handle.prepare("SELECT DISTINCT account FROM credential WHERE kind = 'grok' AND revoked_at IS NULL").all()) {
+    store.revokeGrokCredentials(String(row["account"]), actor, now);
   }
 
   // 4. Retire coordinator credentials and sweep pending/confirming proposals.

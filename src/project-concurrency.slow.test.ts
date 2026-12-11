@@ -219,7 +219,18 @@ describe("parallel builds from the service's builder", () => {
         } finally {
           check.close();
         }
-        return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [] }, session_id: `rev-${reviewCalls}` }) };
+        const requiredIds = [...prompt.matchAll(/^\| ([a-z][a-z0-9:_-]+) \[[^\]]+\]:/gm)].map(m => m[1]!);
+        return {
+          ...OK,
+          stdout: JSON.stringify({
+            structured_output: {
+              version: 1,
+              findings: [],
+              invariants: requiredIds.map(id => ({ id, status: "satisfied", note: "Verified." })),
+            },
+            session_id: `rev-${reviewCalls}`,
+          }),
+        };
       }
       if (prompt.includes("t-long")) {
         longBlocked = true;

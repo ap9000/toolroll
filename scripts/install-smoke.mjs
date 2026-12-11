@@ -18,13 +18,13 @@
  * The demo's port is always explicit: --port, else a free one picked here; 4180 (the default service's) is refused. It
  * reads no secret, calls no model and needs only the public npm registry (the package's dependencies).
  *
- *   node scripts/install-smoke.mjs [--port <n>] [--skip-build] [--tarball <file.tgz>] [--work <empty dir>] [--keep]
+ *   node scripts/install-smoke.mjs [--port <n>] [--skip-build] [--tarball <file.tgz>] [--published <pkg@ver> | --verified-tarball <file.tgz>] [--work <empty dir>] [--keep]
  *
  * Exit 0 when every check passed, 1 when one failed (each says what it saw), 2 on a usage error.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, appendFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
@@ -33,33 +33,74 @@ import { fileURLToPath } from "node:url";
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FORBIDDEN_PORT = 4180;
 
+class UsageError extends Error {}
+
 function usage(message) {
-  process.stderr.write(`${message}\nusage: node scripts/install-smoke.mjs [--port <n>] [--skip-build] [--tarball <file.tgz>] [--published <pkg@ver>] [--work <empty dir>] [--keep]\n`);
+  process.stderr.write(`${message}\nusage: node scripts/install-smoke.mjs [--port <n>] [--skip-build] [--tarball <file.tgz>] [--published <pkg@ver> | --verified-tarball <file.tgz>] [--work <empty dir>] [--keep]\n`);
   process.exit(2);
 }
 
-function parseArgs(argv) {
-  const options = { port: null, skipBuild: false, tarball: null, published: null, work: null, keep: false };
+export function parseArgs(argv) {
+  const fail = message => { throw new UsageError(message); };
+  const options = { port: null, skipBuild: false, tarball: null, published: null, verifiedTarball: null, work: null, keep: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    const value = () => { const next = argv[++i]; if (next === undefined || next.startsWith("--")) usage(`${arg} needs a value`); return next; };
+    const value = () => { const next = argv[++i]; if (next === undefined || next.startsWith("--")) fail(`${arg} needs a value`); return next; };
     if (arg === "--port") {
       const port = Number(value());
-      if (!Number.isInteger(port) || port < 1 || port > 65_535) usage("--port must be a number from 1 to 65535");
-      if (port === FORBIDDEN_PORT) usage(`--port ${FORBIDDEN_PORT} is the default service's port; pick another`);
+      if (!Number.isInteger(port) || port < 1 || port > 65_535) fail("--port must be a number from 1 to 65535");
+      if (port === FORBIDDEN_PORT) fail(`--port ${FORBIDDEN_PORT} is the default service's port; pick another`);
       options.port = port;
     } else if (arg === "--skip-build") options.skipBuild = true;
     else if (arg === "--tarball") options.tarball = resolve(value());
     else if (arg === "--published") options.published = value();
+    else if (arg === "--verified-tarball") options.verifiedTarball = resolve(value());
     else if (arg === "--work") options.work = resolve(value());
     else if (arg === "--keep") options.keep = true;
-    else usage(`unknown argument: ${arg}`);
+    else fail(`unknown argument: ${arg}`);
   }
-  if (options.published !== null && options.tarball === null) usage("--published requires --tarball to verify installed bytes against the assembled package");
+  if (options.published !== null && options.verifiedTarball !== null) fail("--published and --verified-tarball cannot be used together");
+  if (options.published !== null && options.tarball === null) fail("--published requires --tarball to verify installed bytes against the assembled package");
+  if (options.verifiedTarball !== null && options.tarball === null) fail("--verified-tarball requires --tarball to verify installed bytes against the assembled package");
   return options;
 }
 
-const options = parseArgs(process.argv.slice(2));
+/**
+ * Verify a separately downloaded published tarball (e.g. from npm-cdn-wait.mjs --allow-github-mirror --download)
+ * before installing: it must exist, must not resolve to the local --tarball artifact, and must match its SHA-256.
+ */
+export function verifyDownloadedTarball({ tarball, verifiedTarball }) {
+  if (!existsSync(verifiedTarball)) {
+    return { ok: false, check: "verified tarball exists", detail: verifiedTarball };
+  }
+  if (realpathSync(verifiedTarball) === realpathSync(tarball)) {
+    return {
+      ok: false,
+      check: "verified tarball is a separate downloaded file",
+      detail: "must not point at the local --tarball artifact",
+    };
+  }
+  const expected = createHash("sha256").update(readFileSync(tarball)).digest();
+  const bytes = readFileSync(verifiedTarball);
+  const actual = createHash("sha256").update(bytes).digest();
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
+    return {
+      ok: false,
+      check: "verified tarball matches the assembled package digest",
+      detail: `sha256 ${actual.toString("hex").slice(0, 12)}… != expected ${expected.toString("hex").slice(0, 12)}…`,
+    };
+  }
+  return { ok: true, sha256: expected.toString("hex"), bytes };
+}
+
+async function runCliMain(argv) {
+let options;
+try {
+  options = parseArgs(argv);
+} catch (error) {
+  if (error instanceof UsageError) usage(error.message);
+  throw error;
+}
 const version = JSON.parse(readFileSync(join(repo, "package.json"), "utf8")).version;
 const results = [];
 const started = Date.now();
@@ -193,15 +234,25 @@ async function main() {
   const missing = needed.filter(one => !entries.includes(one));
   check("tarball holds the bin", listed.code === 0 && missing.length === 0, missing.length === 0 ? `${entries.filter(Boolean).length} files` : `missing ${missing.join(", ")}`);
 
-  // 2. npm i -g, as the README's npm road (from the public registry when --published is set, else the local tarball).
-  const installSpec = options.published ?? tarball;
+  // 2. npm i -g, as the README's npm road (from the public registry when --published is set, from the verified downloaded
+  //    release tarball when --verified-tarball is set, else the local tarball).
   if (options.published !== null) {
     check("--published names this package's exact version", options.published === `toolroll@${version}`, `got ${JSON.stringify(options.published)}, package.json says toolroll@${version}`);
   }
+  let verifiedCopy = null;
+  if (options.verifiedTarball !== null) {
+    const verified = verifyDownloadedTarball({ tarball, verifiedTarball: options.verifiedTarball });
+    check(verified.ok ? "verified tarball matches the assembled package digest" : verified.check, verified.ok, verified.ok ? `sha256 ${verified.sha256.slice(0, 12)}` : verified.detail);
+    // Stage the exact verified bytes in our private work folder so npm install and install.sh cannot observe a post-check swap.
+    verifiedCopy = join(dirs.pack, `verified-toolroll-${version}.tgz`);
+    writeFileSync(verifiedCopy, verified.bytes, { mode: 0o600 });
+  }
+  const installSpec = options.published ?? verifiedCopy ?? tarball;
+  const installLabel = options.published ?? (options.verifiedTarball !== null ? "<verified-tarball>" : "<tarball>");
   const npmEnv = envFor(dirs.prefixNpm);
   let at = Date.now();
   const installed = run("npm", ["install", "--global", installSpec, "--no-audit", "--no-fund"], { env: npmEnv, timeout: 300_000 });
-  check(`npm i -g ${options.published ? options.published : "<tarball>"}`, installed.code === 0, installed.code === 0 ? "" : tail(installed.stderr || installed.stdout), at);
+  check(`npm i -g ${installLabel}`, installed.code === 0, installed.code === 0 ? "" : tail(installed.stderr || installed.stdout), at);
   const bin = join(dirs.prefixNpm, "bin", "toolroll");
   const packedCli = sha256(spawnSync("tar", ["-xzOf", tarball, "package/dist/cli.js"], { maxBuffer: 256 * 1024 * 1024 }).stdout ?? "");
   check("installed files are the tarball's", installedCli(dirs.prefixNpm) === packedCli, `dist/cli.js sha256 ${packedCli.slice(0, 12)}`);
@@ -302,3 +353,8 @@ if (process.env.GITHUB_STEP_SUMMARY) {
 if (options.keep) process.stdout.write(`kept: ${work}\n`);
 else rmSync(work, { recursive: true, force: true });
 process.exit(code);
+}
+
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await runCliMain(process.argv.slice(2));
+}

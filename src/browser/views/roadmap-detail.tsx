@@ -52,7 +52,10 @@ function eventSummary(ev: RoadmapEventView, colNames: ReadonlyMap<string, string
     }
     case "dep_changed": return `${who} ${d["action"] === "remove" ? "removed" : "added"} ${d["kind"] ?? "dependency"} ${d["targetItemId"] ?? d["target"] ?? ""}`.trim();
     case "commented": return `${who} commented`;
-    case "linked": return `${who} ${d["action"] === "unlink" ? "unlinked" : "linked"} task ${d["taskId"] ?? ""}`.trim();
+    case "linked":
+      if (d["action"] === "moved-from") return `${who} moved task ${d["taskId"] ?? ""} to this item`.trim();
+      if (d["action"] === "unmoved") return `${who} restored task ${d["taskId"] ?? ""} to Work`.trim();
+      return `${who} ${d["action"] === "unlink" ? "unlinked" : "linked"} task ${d["taskId"] ?? ""}`.trim();
     case "promoted": return `${who} turned this into task ${d["taskId"] ?? ""}`.trim();
     case "synced": {
       const toId = d["toColumnId"] ?? "";
@@ -443,6 +446,8 @@ export function ItemDetailBody({
                 {item.allLinkedTasks.map(task => (
                   <a key={task.taskId} className="rm-subitem" href={task.href}>
                     <span className="rm-id">{task.taskId}</span>
+                    {task.relation === "moved-from" && <span className="rm-pill">Moved from</span>}
+                    {task.relation === "promoted" && <span className="rm-pill">Promoted</span>}
                     <span className="rm-row-link">{task.title}</span>
                     <span className="rm-toolbar-spacer" />
                     <KChip word={task.statusWord} tone={task.needsYou ? "needs" : task.statusTone} />

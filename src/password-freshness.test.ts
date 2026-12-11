@@ -408,7 +408,9 @@ describe("where freshness may be honoured", () => {
       // nightly-github: turning GitHub's nightly on, a lane alias and a lane's retirement, each a person proved now.
       "src/nightly-github.ts": 1,
       // config show|clear flexible-sign-in: your own sign-in's status, and its removal, each a person proved now.
-      "src/operate.ts": 71, "src/pull-request-flow.ts": 1,
+      // grok disconnect: revoking Grok Bot's credential is a person proved now.
+      // task move-to-roadmap: moving tasks to the Roadmap is a person's act proved via authenticateApprover.
+      "src/operate.ts": 73, "src/pull-request-flow.ts": 1,
       // server/flows.ts: allowing browser use in a flow's script zones (flow-browser.ts) is a person's own step-up.
       // release-cli: ask-every-commit, unsandboxed-carry, and publish-ok (auto-approve-green: a person lets a held release go on).
       // server/settings.ts 27: results routing's raising rule acts (accept a suggestion, keep a paused rule, turn
@@ -536,10 +538,13 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/operate.ts#knowledgeCommand@1": 1,
     "src/operate.ts#modelsCommand@1": 1,
     "src/operate.ts#incidentCommand@1": 1,
+    "src/operate.ts#grokCommand@1": 1,
     "src/operate.ts#intakeCommand@1": 1,
     "src/operate.ts#leadCommand@1": 1,
     "src/operate.ts#ledgerCommand@1": 1,
     "src/operate.ts#modeCommand@1": 1,
+    // task move-to-roadmap: moving tasks to the Roadmap is a person's act proved via authenticateApprover.
+    "src/operate.ts#moveToRoadmapCommand@1": 1,
     "src/operate.ts#notificationsCommand@1": 1,
     "src/operate.ts#onboardLogin@1": 1,
     "src/operate.ts#pauseTask@1": 1,
@@ -819,6 +824,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/mcp-oauth.ts#createOAuthHttp@1>consentHtml@1": 1,
     "src/model-catalog.ts#recordCatalog@1>store.transact(_)@1": 2,
     "src/models-cli.ts#runModelsCommand@1": 3,
+    // Not a password: the re-computed move-to-roadmap preview (`fresh`) inside the write transaction.
+    "src/move-to-roadmap.ts#moveTasksToRoadmap@1>result:store.transact(_)@1": 4,
     "src/oidc.ts#providerKeys@1": 2,
     "src/operate.ts#daemonCommand@1": 2,
     "src/orphan-sweep.ts#sweepOrphans@1": 5,
@@ -1147,6 +1154,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/operate.ts#modeCommand@1": 1,
     "src/operate.ts#bridgeCommand@1": 1,
     "src/operate.ts#leadCommand@1": 1,
+    "src/operate.ts#grokCommand@1": 1,
     "src/operate.ts#credentialApprover@1": 1,
     // Agent Baseline arc 1: a project's network and unconfined agents change with a password typed now.
     "src/operate.ts#projectNetworkCommand@1": 1,

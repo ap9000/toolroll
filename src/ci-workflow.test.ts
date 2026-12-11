@@ -7,7 +7,7 @@
  * are held here too: each way to get around them is one row.
  */
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
@@ -588,10 +588,18 @@ describe("the CI workflows", () => {
     // publishing, with provenance, no lifecycle scripts).
     expect(publishStep?.run?.trim()).toBe(`${guard}\nnpm publish "$RUNNER_TEMP/package/$TARBALL" --access public --ignore-scripts --provenance`);
     expect(publishStep?.env).toEqual({ GITHUB_TOKEN: "${{ github.token }}" });
-    expect(publisher.steps?.find(step => step.name === "GitHub release from the changelog")?.run).toContain(guard);
-    const dispatch = publisher.steps!.findIndex(step => step.name === "Dispatch signed macOS release");
+    const releaseStep = publisher.steps?.find(step => step.name === "GitHub release from the changelog");
+    expect(releaseStep?.run).toContain(guard);
+    // After npm publish succeeds: re-verify the exact tarball's sha256 and attach it + convenience manifest to the GitHub release.
+    const publishedAt = publisher.steps!.findIndex(step => /\bnpm publish\b/.test(step.run ?? ""));
     const created = publisher.steps!.findIndex(step => /\bgh release create\b/.test(step.run ?? ""));
-    expect(created).toBeGreaterThanOrEqual(0);
+    expect(publishedAt).toBeGreaterThanOrEqual(0);
+    expect(created).toBeGreaterThan(publishedAt);
+    expect(releaseStep?.run).toContain('tarball_path="$RUNNER_TEMP/package/$TARBALL"');
+    expect(releaseStep?.run).toContain('echo "$TARBALL_SHA256  $tarball_path" | sha256sum --strict -c -');
+    expect(releaseStep?.run).toContain('manifest_path="$manifest_dir/toolroll-$version.manifest.json"');
+    expect(releaseStep?.run).toContain('gh release create "$GITHUB_REF_NAME" "$tarball_path" "$manifest_path" --title "Toolroll $version" --notes-file release-notes.md --verify-tag');
+    const dispatch = publisher.steps!.findIndex(step => step.name === "Dispatch signed macOS release");
     expect(dispatch).toBeGreaterThan(created);
     expect(publisher.steps![dispatch]?.env).toEqual({ GH_TOKEN: "${{ github.token }}" });
     // Signed and never unsigned; a failed dispatch warns and never fails a publish that is already out.
@@ -608,11 +616,56 @@ describe("the CI workflows", () => {
     expect(cdnWait).toBeGreaterThanOrEqual(0);
     expect(smoke).toBeGreaterThan(cdnWait);
     expect(flagFail).toBeGreaterThan(smoke);
-    expect(verify.steps![cdnWait]?.run).toContain('node scripts/npm-cdn-wait.mjs --package toolroll --version "$VERSION" --sha256 "$TARBALL_SHA256" --timeout-seconds 1800');
+    expect(verify.steps![cdnWait]?.id).toBe("wait");
+    expect(verify.steps![cdnWait]?.run).toContain('node scripts/npm-cdn-wait.mjs --package toolroll --version "$VERSION" --sha256 "$TARBALL_SHA256" --allow-github-mirror --download "$RUNNER_TEMP/verified/$TARBALL" --output "$GITHUB_OUTPUT" --timeout-seconds 1800');
+    expect(verify.steps![smoke]?.env).toMatchObject({ VERIFIED_SOURCE: "${{ steps.wait.outputs.source }}" });
+    expect(verify.steps![smoke]?.run).toContain('node scripts/install-smoke.mjs --tarball "$RUNNER_TEMP/package/$TARBALL" --verified-tarball "$RUNNER_TEMP/verified/$TARBALL"');
     expect(verify.steps![smoke]?.run).toContain('node scripts/install-smoke.mjs --tarball "$RUNNER_TEMP/package/$TARBALL" --published "toolroll@$VERSION"');
     expect(verify.steps![flagFail]?.if).toBe("${{ failure() }}");
     expect(verify.steps![flagFail]?.run).toContain("::error::");
     expect(runsOf(verify).filter(run => /\$\{\{/.test(run))).toEqual([]);
+    // Execute verify-install.yml's actual smoke dispatch step: github -> --verified-tarball, npm -> --published, unknown -> fail closed.
+    const smokeScratch = mkdtempSync(join(tmpdir(), "so-verify-install-step-"));
+    try {
+      const fakeBin = join(smokeScratch, "bin");
+      const argvLog = join(smokeScratch, "argv.log");
+      mkdirSync(fakeBin, { recursive: true });
+      const nodeStub = join(fakeBin, "node");
+      writeFileSync(nodeStub, `#!/bin/sh\nprintf '%s\\n' "$@" > "${argvLog}"\n`);
+      chmodSync(nodeStub, 0o755);
+      const runSmokeStep = (source: string) => spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", String(verify.steps![smoke]?.run)], {
+        cwd: smokeScratch,
+        encoding: "utf8",
+        env: {
+          PATH: `${fakeBin}:/usr/bin:/bin`,
+          RUNNER_TEMP: join(smokeScratch, "runner-temp"),
+          VERSION: "0.9.166",
+          TARBALL: "toolroll-0.9.166.tgz",
+          VERIFIED_SOURCE: source,
+        },
+      });
+      const ghRun = runSmokeStep("github");
+      expect(ghRun.status, ghRun.stderr).toBe(0);
+      expect(readFileSync(argvLog, "utf8").trim().split("\n")).toEqual([
+        "scripts/install-smoke.mjs",
+        "--tarball", join(smokeScratch, "runner-temp", "package", "toolroll-0.9.166.tgz"),
+        "--verified-tarball", join(smokeScratch, "runner-temp", "verified", "toolroll-0.9.166.tgz"),
+      ]);
+      const npmRun = runSmokeStep("npm");
+      expect(npmRun.status, npmRun.stderr).toBe(0);
+      expect(readFileSync(argvLog, "utf8").trim().split("\n")).toEqual([
+        "scripts/install-smoke.mjs",
+        "--tarball", join(smokeScratch, "runner-temp", "package", "toolroll-0.9.166.tgz"),
+        "--published", "toolroll@0.9.166",
+      ]);
+      for (const badSource of ["", "other"]) {
+        rmSync(argvLog, { force: true });
+        const badRun = runSmokeStep(badSource);
+        expect(badRun.status, badSource).toBe(1);
+        expect(badRun.stdout).toContain("::error::");
+        expect(readdirSync(smokeScratch)).not.toContain("argv.log");
+      }
+    } finally { rmSync(smokeScratch, { recursive: true, force: true }); }
     expect(Object.entries(publish.jobs).filter(([, job]) => job.permissions?.["actions"] === "write").map(([id]) => id)).toEqual(["publish"]);
     // The tag runs no tests: its only macOS runners build the workbench's macOS binaries (signing needs a Mac).
     expect(reported({ kind: "push", tag: "v0.9.80" }).filter(one => /macos/.test(one.runner)).map(one => one.name).sort()).toEqual(["package / binary · darwin-arm64", "package / binary · darwin-x64"]);

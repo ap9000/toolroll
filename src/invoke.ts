@@ -18,7 +18,7 @@
  */
 
 import { takeEvalDispatch } from "./eval-gate.js";
-import { leadTokenEnvNames, withoutLeadTokenEnv } from "./names.js";
+import { leadTokenEnvNames, TELEGRAM_TOKEN_ENVS, withoutLeadTokenEnv } from "./names.js";
 import { launchSettingsGrants, removeLaunchSettings, settingsNeedFile, writeLaunchSettings } from "./launch-settings.js";
 import { adapterFor, auditOf, claudePluginEnv, claudeSettingsCarryFence, claudeSettingsJson, isolationUnsupported, resolvedEffort, ALL_CREDENTIAL_ENV, type AgentSpec, type Invocation, type ProviderRunner, type AgentEnding } from "./provider.js";
 import { readProviderKey, readAuthModeStrict, PROVIDER_KEY_ENV, OWN_KEY_ENV, type AuthMode } from "./keys.js";
@@ -278,12 +278,25 @@ async function waitForHostCustody(
   }
 }
 
+export type ReviewLaunchOptions = {
+  /** The project repository recorded in Toolroll's store (trusted). */
+  repo: string;
+  /** The detached read-only review checkout created by Toolroll in the review pool. */
+  checkout: string;
+  /** The review pool root directory (for trustedWorktreeBinding). */
+  poolRoot: string;
+  /** Review broker MCP launch args (Claude --mcp-config or Codex -c mcp_servers.toolroll-review.*). */
+  brokerTools?: ToolLaunchArgs | null;
+};
+
 export async function invokeAgent(
   store: Store,
   runId: number,
   spec: AgentSpec,
   invocation: Omit<Invocation, "model">,
   options: RunOptions & { runner?: ProviderRunner; clock?: () => Date; versionProbe?: VersionProbe; keyHome?: string; accumulateUsage?: boolean; network?: LaunchNetwork; writes?: WritesMode; sandbox?: LaunchSandbox;
+    /** Dedicated read-only review launch custody (checkout, pool, review broker). */
+    reviewLaunch?: ReviewLaunchOptions;
     /** Narrow workspace access to read-only (investigate mode): checkout and git data stay write-denied in the OS fence. */
     readOnlyWorkspace?: boolean;
     /** Run-private folders outside the checkout allowed for writing in read-only mode (e.g. handoff output dir). */
@@ -695,6 +708,7 @@ export async function invokeAgent(
     network: launchNetwork,
     writes: launchWrites,
     sandbox: launchSandbox,
+    reviewLaunch: launchReview,
     readOnlyWorkspace: launchReadOnlyWorkspace,
     extraWritable: launchExtraWritable,
     shouldHandoff: launchShouldHandoff,
@@ -781,17 +795,24 @@ export async function invokeAgent(
   // already ambient in the environment keeps working; the managed file,
   // being deliberate, wins.
   const isolatedDb = isolatedAgentDatabase(runId);
-  // Where the build runs: Claude reads the repository's CLAUDE.md from here.
-  const workspace = invocation.phase === "review" ? null : runOptions.cwd ?? run.worktree ?? null;
+  // Where the build or dedicated read-only review runs.
+  const workspace = invocation.phase === "review" ? (launchReview?.checkout ?? null) : runOptions.cwd ?? run.worktree ?? null;
   // How a tool server the broker starts is fenced: as its agent is, once that fence is fixed below.
   let serverFence: ((file: string, args: readonly string[], cwd?: string) => { file: string; args: string[]; env: Record<string, string> }) | null = null;
   // The run's containment, fixed before any tool is prepared: this platform and the OS fence its run gets (a build
   // has one wherever the plane has a database to fence). It decides which tools may hold secrets in a process the
   // build could otherwise read; nothing the launch or the checkout writes feeds it.
-  const containment: ToolContainment = { platform: process.platform, fence: invocation.phase === "review" ? "none" : fenceMethod(spec.provider, store.databaseFile() !== null) };
+  const isDedicatedReview = invocation.phase === "review" && launchReview !== undefined;
+  const containment: ToolContainment = {
+    platform: process.platform,
+    fence: invocation.phase === "review" && launchReview === undefined
+      ? "none"
+      : fenceMethod(spec.provider, store.databaseFile() !== null || launchReview !== undefined, { requireOsFence: isDedicatedReview }),
+  };
   // The project's tools (v80): exactly its MCP servers, and none of the
   // operator's global or a repository's own, served by this launch's broker
-  // (tool-broker.ts), which alone holds their secrets. A review keeps its isolation.
+  // (tool-broker.ts), which alone holds their secrets. A review receives ONLY
+  // its dedicated read-only review broker (never project tools).
   // Set once the fence is known: a fenced build's servers never start outside a fence.
   let serverMustBeFenced = false;
   // Pinned for the attempt (sandbox parity C11): whether an instance operator allowed unconfined agents, read once now.
@@ -799,7 +820,9 @@ export async function invokeAgent(
   const unconfinedAtLaunch = store.unfencedAgentsAllowed();
   // What the build writes (its checkout, its project's caches): a tool server never runs from there, nor reads it at all.
   const serverUntrusted = workspace === null ? [] : toolUntrusted(store, workspace, keyHome);
-  const launchTools = invocation.phase === "review" ? null : await runTools(store, runId, spec, options.keyHome, clock, invocation.readOnlyTools, invocation.researchWithheld, containment, {
+  const launchTools = invocation.phase === "review"
+    ? (launchReview?.brokerTools ?? null)
+    : await runTools(store, runId, spec, options.keyHome, clock, invocation.readOnlyTools, invocation.researchWithheld, containment, {
     env: { ...process.env, ...runOptions.env },
     omitEnv: [...(runOptions.omitEnv ?? []), ...ALL_CREDENTIAL_ENV, ...leadTokenEnvNames(process.env)],
     pass: childDatabaseEnv(isolatedDb.file),
@@ -819,14 +842,24 @@ export async function invokeAgent(
   const codexHarness = spec.provider === "codex" || spec.provider === "openrouter";
   // Codex in its own permission profile (no OS fence here): its harness runs outside the command sandbox, its commands
   // offline. On a Mac it runs inside the OS fence instead, its own sandbox off, like every other agent (codex-os-fence.md).
-  const codexProfile = codexHarness && containment.fence !== "macos-sandbox";
+  // Dedicated reviews NEVER use codex-profile: they always run inside an outer OS fence (macOS sandbox or Linux bubblewrap).
+  const codexProfile = codexHarness && containment.fence === "codex-profile";
   // A Codex build's own CODEX_HOME (provider-home.ts): a copy of the operator's sign-in and this task's own sessions,
   // nothing that leads back to the operator's Codex folder or another task's sessions.
+  // Reviews ALWAYS use an empty isolated Codex home (`sessions: null`, zero carry-back; never `keptCodexSessions`).
   let codexHome: CodexHome | null = null;
   // Where this task keeps its Codex and Pi sessions: a detached run host copies them back itself (run-host.ts).
   let codexKeptSessions: string | null = null;
   let piKeptSessions: string | null = null;
-  if (codexHarness && invocation.phase !== "review") {
+  if (codexHarness && invocation.phase === "review") {
+    try {
+      codexHome = reviewProviderHome(spec.provider === "openrouter" ? "openrouter" : "codex", { ...process.env, ...runOptions.env }, keyHome ?? homedir());
+    } catch {
+      tools?.cleanup();
+      removeAgentDatabase(isolatedDb.dir);
+      return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null, diagnostic: "The review's private Codex home could not be created; check access to its sign-in folder, then retry." };
+    }
+  } else if (codexHarness && invocation.phase !== "review") {
     try {
       // Kept sessions of tasks that closed (or of an earlier database or generation here) go first, and this task's are
       // copied in, under the kept folder's one lock (a concurrent launch's prune never takes a folder being filled).
@@ -870,7 +903,11 @@ export async function invokeAgent(
   const ownTools = tools?.privateDir === undefined ? null : realpathSync(tools.privateDir);
   const readOnlyWorkspace = launchReadOnlyWorkspace === true || invocation.readOnly === true;
   const extraWritable = (launchExtraWritable ?? []).map(p => realpathSync(p));
-  const fenceOf = invocation.phase === "review" ? { fence: [], fileTools: [], grants: NO_GRANTS, gitPaths: [], cache: undefined, problem: undefined } : await runFence(store, runId, spec.provider, options.keyHome, codexProfile ? null : ownTools, launchWrites ?? WRITES_DEFAULT, launchSandbox ?? LEGACY_SANDBOX, options.skills ?? null, options.evidenceRoot ?? null, readOnlyWorkspace, extraWritable);
+  const fenceOf = invocation.phase === "review"
+    ? (launchReview === undefined
+      ? { fence: [], fileTools: [], grants: NO_GRANTS, gitPaths: [], cache: undefined, problem: undefined }
+      : await reviewFence(store, spec.provider, options.keyHome, codexProfile ? null : ownTools, launchReview, options.evidenceRoot ?? null))
+    : await runFence(store, runId, spec.provider, options.keyHome, codexProfile ? null : ownTools, launchWrites ?? WRITES_DEFAULT, launchSandbox ?? LEGACY_SANDBOX, options.skills ?? null, options.evidenceRoot ?? null, readOnlyWorkspace, extraWritable);
   // A skill file that changed since Toolroll wrote it is not granted; the run says so, and the agent works without it.
   if ("skillsProblem" in fenceOf && fenceOf.skillsProblem !== undefined) {
     try { store.addRunNote(runId, "Toolroll", `Project skills weren't shared with the agent: ${fenceOf.skillsProblem}.`, clock()); } catch { /* the launch goes on without them either way */ }
@@ -884,8 +921,10 @@ export async function invokeAgent(
   }
   const fence = [...fenceOf.fence, ...(fenceOf.fence.length > 0 && codexProfile ? [ownTools, codexHome === null ? null : realpathSync(codexHome.dir)].filter((path): path is string => path !== null) : [])];
   const grants: FenceGrants = { ...fenceOf.grants };
-  // The run's network (egress.ts): sealed by its approval, or the provider's hosts alone, or the caller's own proxy.
-  const network: LaunchNetwork = launchNetwork ?? { policy: providerOnlyNetwork(spec.provider, spec.model) };
+  // The run's network (egress.ts): reviews are ALWAYS provider-only (+ review broker loopback port); builds use their sealed policy.
+  const network: LaunchNetwork = invocation.phase === "review"
+    ? { policy: providerOnlyNetwork(spec.provider, spec.model) }
+    : (launchNetwork ?? { policy: providerOnlyNetwork(spec.provider, spec.model) });
   // Codex's command sandbox has no proxy (its argv is fixed just below): its commands are online only for a sealed
   // open network, and offline otherwise.
   if (fence.length > 0 && codexProfile) {
@@ -913,13 +952,19 @@ export async function invokeAgent(
   // Operator home defaults on non-review phases: model applies only when spec.model is null, while effort and
   // alwaysThinking apply even on sealed models whenever not already sealed on the invocation.
   const inherited = invocation.phase !== "review" ? inheritedDefaults(spec.provider, { ...process.env, ...runOptions.env }, keyHome ?? homedir()) : undefined;
-  const buildInvocation = { ...resolvedInvocation, ...(tools === null ? {} : { toolArgv: tools.argv, fence, fenceGrants: grants, fileToolFence: fenceOf.fileTools, fileToolReadFiles: (options.skills?.attachments?.files ?? []).map(one => one.path) }), ...(workspace === null ? {} : { workspace }), ...(inherited === undefined ? {} : { inherited }) };
+  const buildInvocation = {
+    ...resolvedInvocation,
+    ...(tools === null ? {} : { toolArgv: tools.argv }),
+    ...(tools === null && fence.length === 0 ? {} : { fence, fenceGrants: grants, fileToolFence: fenceOf.fileTools, fileToolReadFiles: (options.skills?.attachments?.files ?? []).map(one => one.path) }),
+    ...(workspace === null ? {} : { workspace }),
+    ...(inherited === undefined ? {} : { inherited }),
+  };
   const acpEffort = isAcpProvider(spec.provider) ? resolvedEffort(buildInvocation, spec.provider) : null;
-  const fenced = fenceLaunch(spec.provider, fence);
+  const fenced = fenceLaunch(spec.provider, fence, { requireOsFence: isDedicatedReview });
   // A Claude fence too long for the command line (spawn E2BIG) rides a launch-private settings file holding the same
   // JSON, write-denied to the agent (launch-settings.ts). Removed with the launch folder, and by name after the run.
   let settingsFile: string | null = null;
-  if (tools !== null && spec.provider === "claude" && ownTools !== null && invocation.phase !== "review") {
+  if (tools !== null && spec.provider === "claude" && ownTools !== null && (invocation.phase !== "review" || launchReview !== undefined)) {
     const settingsJson = claudeSettingsJson(buildInvocation);
     // Only inside the OS fence: its write deny is what keeps the agent from rewriting the file (FenceGrants.writeDenies).
     // A launch without the OS wrapper keeps the JSON inline; it has no second `sh -c` copy, so it fits the command line.
@@ -935,7 +980,7 @@ export async function invokeAgent(
       }
     }
   }
-  const launchArgv = tools === null ? argv : adapter.argv({ ...buildInvocation, fenceMethod: fenced.method, ...(settingsFile === null ? {} : { settingsFile }) });
+  const launchArgv = (tools === null && fence.length === 0) ? argv : adapter.argv({ ...buildInvocation, fenceMethod: fenced.method, ...(settingsFile === null ? {} : { settingsFile }) });
   // An ACP agent, and Pi, run only inside the OS fence: nothing else holds them (they run commands without asking).
   if ((isAcpProvider(spec.provider) || spec.provider === "pi") && fenced.method !== "macos-sandbox" && fenced.method !== "linux-bubblewrap") {
     tools?.cleanup();
@@ -971,13 +1016,18 @@ export async function invokeAgent(
   // rules, Gemini to nothing — doesn't start unless the instance operator allowed unconfined agents here. An injected
   // runner (tests) starts no real agent.
   const unconfined = fence.length > 0 && (fenced.method === "claude-rules" || fenced.method === "none");
-  if (unconfined && runner === undefined && !store.unfencedAgentsAllowed()) {
+  // Dedicated review launches ALWAYS require an outer OS fence (macOS sandbox or Linux bubblewrap) and NEVER honor `unfencedAgentsAllowed`.
+  const reviewRequiresFence = isDedicatedReview && runner === undefined
+    && ((fenced.method !== "macos-sandbox" && fenced.method !== "linux-bubblewrap") || fenced.wrap.length === 0);
+  if ((unconfined && runner === undefined && !store.unfencedAgentsAllowed()) || reviewRequiresFence) {
     tools?.cleanup();
     codexHome?.cleanup();
     piHome?.cleanup();
     removeAgentDatabase(isolatedDb.dir);
     return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null,
-      diagnostic: noConfinementWords("an agent", "nothing was started") };
+      diagnostic: reviewRequiresFence
+        ? "This machine can't confine a dedicated reviewer at the OS (macOS sandbox or Linux bubblewrap required), so nothing was started."
+        : noConfinementWords("an agent", "nothing was started") };
   }
   let egress: EgressProxy | null = null;
   let hostNetworkSpec: RunHostNetworkSpec | null = null;
@@ -1051,7 +1101,7 @@ export async function invokeAgent(
   }
   // The attempt's pinned fence, stamped on the run (C11): its method, policy version, the digest of exactly what it was
   // given, and the sandbox engine and version it runs in.
-  if (invocation.phase !== "review") store.recordRunFence(runId, { method: fenced.method, paths: fence.length, policy: (launchSandbox ?? LEGACY_SANDBOX).policy,
+  if (invocation.phase !== "review" || launchReview !== undefined) store.recordRunFence(runId, { method: fenced.method, paths: fence.length, policy: invocation.phase === "review" ? 1 : (launchSandbox ?? LEGACY_SANDBOX).policy,
     digest: fenceDigest(fence, grants), engine: sandboxRuntimeWords() }, clock());
   const billingSeen: ClaudeBillingSeen = { keySource: null, model: null, planWindows: false, answered: false };
   // v105: a Codex run on its sign-in bills as Codex says it's signed in (a ChatGPT plan, or a saved key, or Bedrock),
@@ -1092,8 +1142,8 @@ export async function invokeAgent(
   // The one omit list (childAuthEnv): the live plan proof read with this same list.
   const childOmitEnv = childAuth.omitEnv;
   const launchOptions: RunOptions = {
-    ...(fenced.wrap.length === 0 ? {} : { fence: fenced.wrap, fenceGrants: settingsFile === null ? grants : launchSettingsGrants(grants, settingsFile), confinement: "required" as const }),
     ...runOptions,
+    ...(fenced.wrap.length === 0 ? {} : { fence: fenced.wrap, fenceGrants: settingsFile === null ? grants : launchSettingsGrants(grants, settingsFile), confinement: "required" as const }),
     // A provider that keeps only listed variables of Toolroll's environment (Pi) gets exactly those, whatever a caller passed;
     // in fast mode (owner decision 7), also forward GitHub/git-push credentials while keeping lead tokens stripped.
     ...(adapter.inheritEnv === undefined ? {} : { envAllowlist: fastMode && invocation.phase !== "review" ? [...new Set([...adapter.inheritEnv, ...FAST_BUILD_GITHUB_ENV])] : adapter.inheritEnv }),
@@ -1370,6 +1420,7 @@ export async function invokeAgent(
         codexSessions: codexHome !== null && codexKeptSessions !== null ? { dir: codexHome.dir, keepTo: codexKeptSessions } : null,
         piRenewal: piRenewalHost === null ? null : { provider: piRenewalHost.provider, copiedEnv: PI_RENEWAL_ENV, dir: piRenewalHost.dir, personHome: keyHome ?? homedir() },
         piSessions: piHome !== null && piKeptSessions !== null ? { dir: piHome.dir, keepTo: piKeptSessions } : null,
+        ...(launchReview === undefined ? {} : { ownedReviewWorktree: { repo: launchReview.repo, checkout: launchReview.checkout } }),
       };
       hostOwnsFolders = true;
       const ref = store.refById(run.taskRef);
@@ -1860,6 +1911,88 @@ function linkedFor(store: Store, worktree: string | null): { repo: string; setup
   return row === null ? null : { repo: row.repo, setupDigest: row.setupDigest ?? null };
 }
 
+/** Dedicated empty isolated provider home for Codex/OpenRouter reviews (`sessions: null`, zero carry-back). */
+function reviewProviderHome(
+  provider: "codex" | "openrouter",
+  env: Readonly<Record<string, string | undefined>>,
+  home: string,
+): CodexHome {
+  const source = codexHomeDir(env, home);
+  return isolatedCodexHome(source, undefined, { signIn: provider === "codex", sessions: null });
+}
+
+/**
+ * Dedicated OS read-only fence for a detached review checkout (`FenceKind = "review"`, plan-v2 §2.3):
+ * verifies trustedWorktreeBinding against Toolroll's recorded repo & review pool, denies Toolroll DB/secrets/
+ * primary checkout/other repos/other worktrees (policy 1), holds checkout/.git/linked deps strictly read-only,
+ * and allows writes only to private temp/launch folders.
+ */
+async function reviewFence(
+  store: Store,
+  provider: AgentSpec["provider"],
+  keyHome: string | undefined,
+  ownTools: string | null,
+  reviewLaunch: ReviewLaunchOptions,
+  customEvidenceRoot: string | null = null,
+): Promise<{ fence: string[]; fileTools: string[]; grants: FenceGrants; gitPaths?: string[]; cache?: string; problem?: string; storageRefused?: true }> {
+  try {
+    const databaseFile = store.databaseFile();
+    const homeDir = keyHome ?? homedir();
+    const home = keyHome === undefined ? {} : { home: keyHome };
+    const poolRoots = [
+      reviewLaunch.poolRoot,
+      ...(databaseFile === null ? [] : [join(dirname(databaseFile), "worktrees"), join(dirname(databaseFile), "review-worktrees")]),
+      ...store.listWorktrees().map(record => poolRootOf(record.path, record.repo)),
+    ];
+    const binding = trustedWorktreeBinding(reviewLaunch.repo, reviewLaunch.checkout, poolRoots);
+    const storageMethod = fenceMethod(provider, true, { requireOsFence: true });
+    const storage = await prepareProtectedStorage(homeDir, process.env, process.platform, undefined, undefined, {
+      sandboxEnforced: storageMethod === "macos-sandbox" || storageMethod === "linux-bubblewrap",
+      ...(databaseFile === null ? {} : { databaseFile }),
+      store,
+    });
+    const boundary = taskBoundary({ worktree: reviewLaunch.checkout, provider, ...home, binding, policy: 1, storage });
+    const folders = runFolders(ownTools);
+    const allowed = writeAllowlist({
+      provider,
+      home: homeDir,
+      worktree: reviewLaunch.checkout,
+      binding,
+      launchFolder: ownTools,
+      cache: null,
+      readOnlyWorkspace: true,
+      privateOnly: true,
+    });
+    const launch = fenceFor("review", {
+      databaseFile,
+      worktree: reviewLaunch.checkout,
+      ...home,
+      boundary,
+      binding,
+      runFolders: folders,
+      poolRoots,
+      storage,
+      evidenceRoot: customEvidenceRoot,
+      extra: allowed.deny,
+      linked: linkedFor(store, reviewLaunch.checkout),
+      writes: { writes: allowed.writes, readOnly: allowed.readOnly },
+      readDeny: store.projectSandbox(reviewLaunch.repo).readDeny.map(one => readDenyPath(one, homeDir)),
+      policy: 1,
+      provider,
+    });
+    return {
+      fence: launch.fence,
+      fileTools: boundary.fileTools,
+      grants: launch.fenceGrants,
+      gitPaths: [binding.gitdir, join(binding.main, ".git")],
+    };
+  } catch (error) {
+    const refused = storageRefusalOf(error);
+    if (refused !== null) return { fence: [], fileTools: [], grants: NO_GRANTS, problem: refused.message, storageRefused: true };
+    return { fence: [], fileTools: [], grants: NO_GRANTS, problem: error instanceof CheckoutBindingError || error instanceof ExactFileChanged ? error.message : "The review fence could not be prepared." };
+  }
+}
+
 /** The paths this run's agent may not reach: the state folder around the live database (but not its own worktree),
  * ~/.toolroll (or its older name), its task boundary and other launches' private folders; what the fence gives back
  * (FenceGrants); and what only Claude's file tools refuse. */
@@ -2102,6 +2235,190 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
   };
 }
 
+const REVIEW_CHECK_DEFAULT_ENV_ALLOWLIST: readonly string[] = [
+  "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "USER", "LOGNAME", "SHELL",
+  "LANG", "LC_ALL", "TERM", "TZ", "CI", "NODE_ENV", "NO_COLOR", "FORCE_COLOR",
+];
+
+export type ReviewCheckRunnerOptions = {
+  store: Store;
+  repo: string;
+  checkout: string;
+  poolRoot: string;
+  evidenceRoot?: string | null;
+  setupPolicy?: "none" | "readonly-deps";
+  available?: () => boolean;
+  /** Revalidated synchronously immediately before spawn (after async fence preparation) and on transient spawn retries. */
+  beforeSpawn?: () => boolean;
+  /** Optional test seam invoked after async fence preparation and immediately before `beforeSpawn` revalidation. */
+  beforeSpawnRevalidate?: () => Promise<void> | void;
+};
+
+/**
+ * Non-overridable OS-fenced runner for approved review checks (`run_review_check`, plan-v2 §2.3 Slice 4).
+ *
+ * Always invokes `runCommand` directly (never accepts an injected `inner` runner, never uses `checkoutRunner`):
+ * - refuses unconditionally if OS confinement is unavailable (ignores `unfencedAgentsAllowed` and `unsandboxed`),
+ * - binds `checkout` to `repo` inside `poolRoot` via `trustedWorktreeBinding`,
+ * - holds checkout, `.git`, primary repo, and linked deps strictly read-only (`FenceKind = "review"`),
+ * - grants writes ONLY to a private temp dir (`TMPDIR`) and isolated `TOOLROLL_DB` dir,
+ * - strictly offline (`proxyPort: 0, brokerPorts: [], loopback: "proxy-only"`, no external or loopback access),
+ * - zero credentials (no `sign-ins`, no `fastGh`, no keychain, strips `ALL_CREDENTIAL_ENV`, Telegram & lead tokens).
+ */
+export function fencedReviewCheckRunner(config: ReviewCheckRunnerOptions): Runner {
+  const { store, repo, checkout, poolRoot, evidenceRoot = null, setupPolicy = "none" } = config;
+  const available = config.available ?? (() => macosFenceAvailable() || linuxFenceAvailable());
+  return async (file, args, options) => {
+    if (!available()) {
+      return {
+        code: 1,
+        stdout: "",
+        stderr: `${noConfinementWords("review checks", "they didn't run")} (OS fence unavailable).\n`,
+        timedOut: false,
+        notFound: false,
+      };
+    }
+    const databaseFile = store.databaseFile();
+    const own = realpathSync(mkdtempSync(join(checkLaunchRoot(), "so-revchk-")));
+    try {
+      const temp = join(own, "tmp");
+      const dbDir = join(own, "db");
+      mkdirSync(temp, { mode: 0o700 });
+      mkdirSync(dbDir, { mode: 0o700 });
+      const isolatedDbFile = join(dbDir, "orders.db");
+      const poolRoots = [
+        poolRoot,
+        ...(databaseFile === null ? [] : [join(dirname(databaseFile), "worktrees"), join(dirname(databaseFile), "review-worktrees")]),
+        ...store.listWorktrees().map(record => poolRootOf(record.path, record.repo)),
+      ];
+      let binding: WorktreeBinding;
+      try {
+        binding = trustedWorktreeBinding(repo, checkout, poolRoots);
+      } catch (error) {
+        return {
+          code: 1,
+          stdout: "",
+          stderr: `${error instanceof Error ? error.message : "The review check checkout couldn't be bound to its project, so nothing ran."}\n`,
+          timedOut: false,
+          notFound: false,
+        };
+      }
+      let storage: ProtectedStorage;
+      try {
+        storage = await prepareProtectedStorage(homedir(), process.env, process.platform, undefined, undefined, {
+          sandboxEnforced: true,
+          ...(databaseFile === null ? {} : { databaseFile }),
+          store,
+        });
+      } catch (error) {
+        return {
+          code: 1,
+          stdout: "",
+          stderr: `${storageRefusalOf(error)?.message ?? "The review check's fence could not be prepared, so nothing ran."}\n`,
+          timedOut: false,
+          notFound: false,
+        };
+      }
+      const homeDir = homedir();
+      const boundary = taskBoundary({ worktree: checkout, provider: "command", binding, policy: 1, storage });
+      const folders = runFolders(own);
+      const allowed = writeAllowlist({
+        provider: "command",
+        home: homeDir,
+        worktree: checkout,
+        binding,
+        launchFolder: own,
+        cache: null,
+        readOnlyWorkspace: true,
+        privateOnly: true,
+      });
+      const launch = fenceFor("review", {
+        databaseFile,
+        worktree: checkout,
+        boundary,
+        binding,
+        runFolders: folders,
+        poolRoots,
+        storage,
+        evidenceRoot,
+        extra: allowed.deny,
+        linked: setupPolicy === "readonly-deps" ? linkedFor(store, checkout) : null,
+        writes: { writes: allowed.writes, readOnly: allowed.readOnly },
+        readDeny: store.projectSandbox(repo).readDeny.map(one => readDenyPath(one, homeDir)),
+        policy: 1,
+        provider: "command",
+      });
+      // Strictly offline: zero external egress and zero loopback access to the review broker or console.
+      const grants: FenceGrants = {
+        ...launch.fenceGrants,
+        network: { mode: "allowlist", proxyPort: 0, brokerPorts: [], loopback: "proxy-only", socketRoots: [temp] },
+      };
+      const omitEnv = [
+        ...(options?.omitEnv ?? []),
+        ...ALL_CREDENTIAL_ENV,
+        ...TELEGRAM_TOKEN_ENVS,
+        ...leadTokenEnvNames(process.env),
+      ];
+      const envAllowlist = options?.envAllowlist ?? REVIEW_CHECK_DEFAULT_ENV_ALLOWLIST;
+      if (config.beforeSpawnRevalidate !== undefined) {
+        await config.beforeSpawnRevalidate();
+      }
+      if (config.beforeSpawn !== undefined && !config.beforeSpawn()) {
+        return {
+          code: 1,
+          stdout: "",
+          stderr: "Review check approval was revoked or changed before spawn, so nothing ran.\n",
+          timedOut: false,
+          notFound: false,
+        };
+      }
+      let approvalLapsedAtSpawn = false;
+      const spawnGate = config.beforeSpawn === undefined
+        ? options?.beforeSpawn
+        : () => {
+            if (!config.beforeSpawn!()) {
+              approvalLapsedAtSpawn = true;
+              return false;
+            }
+            return options?.beforeSpawn === undefined ? true : options.beforeSpawn();
+          };
+      const ran = await runCommand(file, args, {
+        ...options,
+        cwd: checkout,
+        fence: launch.fence,
+        fenceGrants: grants,
+        confinement: "required",
+        processGroup: true,
+        ...(spawnGate === undefined ? {} : { beforeSpawn: spawnGate }),
+        envAllowlist,
+        omitEnv,
+        env: withoutLeadTokenEnv({
+          ...options?.env,
+          TMPDIR: temp,
+          TMP: temp,
+          TEMP: temp,
+          npm_config_cache: join(temp, "npm-cache"),
+          npm_config_logs_dir: join(temp, "npm-logs"),
+          XDG_CACHE_HOME: join(temp, "cache"),
+          TOOLROLL_DB: isolatedDbFile,
+        }),
+      });
+      if (approvalLapsedAtSpawn) {
+        return {
+          code: 1,
+          stdout: "",
+          stderr: "Review check approval was revoked or changed before spawn, so nothing ran.\n",
+          timedOut: false,
+          notFound: false,
+        };
+      }
+      return ran;
+    } finally {
+      rmSync(own, { recursive: true, force: true });
+    }
+  };
+}
+
 /** What a build writes that a tool server must never run from: its checkout and its project's caches. A checkout with
  * no record never gets this far: its fence refuses the launch (runFence) before any tool server can start. */
 function toolUntrusted(store: Store, workspace: string, keyHome: string | undefined): string[] {
@@ -2120,14 +2437,19 @@ function inheritedDefaults(provider: AgentSpec["provider"], env: Readonly<Record
  * (already in its argv; wrapping it would nest sandboxes), Claude and
  * Gemini inside the macOS sandbox the spawn road applies (`wrap`), Claude
  * elsewhere through its own file-tool rules only. */
-function fenceLaunch(provider: AgentSpec["provider"], fence: readonly string[]): { wrap: readonly string[]; method: FenceMethod } {
-  const method = fenceMethod(provider, fence.length > 0);
+function fenceLaunch(provider: AgentSpec["provider"], fence: readonly string[], options: { requireOsFence?: boolean } = {}): { wrap: readonly string[]; method: FenceMethod } {
+  const method = fenceMethod(provider, fence.length > 0, options);
   return { wrap: method === "macos-sandbox" || method === "linux-bubblewrap" ? fence : [], method };
 }
 
 /** The fence a launch gets, from its provider, whether it has anything to fence, and what this platform supports. */
-function fenceMethod(provider: AgentSpec["provider"], fenced: boolean): FenceMethod {
+function fenceMethod(provider: AgentSpec["provider"], fenced: boolean, options: { requireOsFence?: boolean } = {}): FenceMethod {
   if (!fenced) return "none";
+  if (options.requireOsFence === true) {
+    if (macosFenceAvailable()) return "macos-sandbox";
+    if (linuxFenceAvailable()) return "linux-bubblewrap";
+    return "none";
+  }
   // Codex and OpenRouter run inside the OS fence on a Mac (their own sandbox off); elsewhere in Codex's own profile.
   if (provider === "codex" || provider === "openrouter") return macosFenceAvailable() ? "macos-sandbox" : "codex-profile";
   if (macosFenceAvailable()) return "macos-sandbox";

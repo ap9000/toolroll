@@ -117,12 +117,15 @@ function makeGitRepo(files: Record<string, string>): {
 
 function reviewerAgent(findings: BuildFinding[]): Runner {
   let seq = 0;
-  return async (_file, _args, options) => {
+  return async (_file, args, options) => {
     seq++;
     options?.onSpawn?.(fakePid(seq));
+    const prompt = options?.stdin ?? (args.includes("-p") ? args[args.indexOf("-p") + 1] ?? "" : "");
+    const invariants = [...new Set([...prompt.matchAll(/^\| ([^\s:]+:[^\s[]+) \[/gm)].map(m => m[1]!))]
+      .map(id => ({ id, status: "satisfied" as const, note: "Verified." }));
     return {
       ...OK,
-      stdout: JSON.stringify({ structured_output: { version: 1, findings }, session_id: `rev-${seq}` }),
+      stdout: JSON.stringify({ structured_output: { version: 1, findings, ...(invariants.length === 0 ? {} : { invariants }) }, session_id: `rev-${seq}` }),
     };
   };
 }
@@ -915,11 +918,15 @@ describe("Codex rl1full BLOCKERs 1-6 and follow-ups 7-9", () => {
     expect(getFinding(store, sent.id)).toMatchObject({ state: "accepted", closureState: "proposed-close", verifiedSha: null });
     expect(candidateReviewStanding(store, runB, headB, scopeB)).toMatchObject({ passed: false });
 
-    // Probe 3: with a passing broker-authored review_check_receipt on exact (reviewerRun, runB, headB) -> auto-closes cleanly!
+    // Probe 3 (B4): even with counted exact-head answer + matching pass + passing broker receipt,
+    // omitting an explicit `propose-close` for THIS finding (or proposing close for a different finding,
+    // citing an invalid receiptId, or conflicting with `keep-open`) MUST leave it blocking!
     const revRunB = buildReviewOf(store, runB)!.reviewerRun!;
-    store.handle.prepare(`INSERT INTO review_check_receipt (
+    const receiptB = Number(store.handle.prepare(`INSERT INTO review_check_receipt (
       reviewer_run, source_run, head, command_id, approval_digest, targets_json, status, exit_code, timed_out, at
-    ) VALUES (?, ?, ?, 'quick', 'appr-b', '[]', 'passed', 0, 0, ?)`).run(revRunB, runB, headB, at(6).toISOString());
+    ) VALUES (?, ?, ?, 'quick', 'appr-b', '[]', 'passed', 0, 0, ?)`).run(revRunB, runB, headB, at(6).toISOString()).lastInsertRowid);
+
+    // 3a. Omitted resolution -> MUST NOT auto-close (stays accepted / blocking).
     reconcileVerifiedBlockersOnCleanReview(store, {
       taskId: "t-b2",
       sourceRunId: runB,
@@ -928,8 +935,80 @@ describe("Codex rl1full BLOCKERs 1-6 and follow-ups 7-9", () => {
       scopeDigest: scopeB,
       currentHigh: [],
     }, at(6));
+    expect(getFinding(store, sent.id)).toMatchObject({ state: "accepted", closureState: "proposed-close", verifiedSha: null });
+    expect(candidateReviewStanding(store, runB, headB, scopeB)).toMatchObject({ passed: false });
+
+    // 3b. Propose-close for a different findingId -> MUST NOT close `sent.id`.
+    reconcileVerifiedBlockersOnCleanReview(store, {
+      taskId: "t-b2",
+      sourceRunId: runB,
+      reviewerRunId: revRunB,
+      reviewedHead: headB,
+      scopeDigest: scopeB,
+      currentHigh: [],
+      resolutions: [{ findingId: sent.id + 999, proposal: "propose-close", note: "Wrong finding", receiptId: receiptB }],
+    }, at(6));
+    expect(getFinding(store, sent.id)).toMatchObject({ state: "accepted", verifiedSha: null });
+
+    // 3c. Multipart conflict (`keep-open` + `propose-close` for same finding) -> `keep-open` wins, stays blocking.
+    reconcileVerifiedBlockersOnCleanReview(store, {
+      taskId: "t-b2",
+      sourceRunId: runB,
+      reviewerRunId: revRunB,
+      reviewedHead: headB,
+      scopeDigest: scopeB,
+      currentHigh: [],
+      resolutions: [
+        { findingId: sent.id, proposal: "keep-open", note: "Still broken in part 1" },
+        { findingId: sent.id, proposal: "propose-close", note: "Looks fine in part 2", receiptId: receiptB },
+      ],
+    }, at(6));
+    expect(getFinding(store, sent.id)).toMatchObject({ state: "accepted", verifiedSha: null });
+
+    // 3d. Explicit `propose-close` citing a non-existent receiptId -> MUST NOT fall back to defaultPassingReceiptId.
+    reconcileVerifiedBlockersOnCleanReview(store, {
+      taskId: "t-b2",
+      sourceRunId: runB,
+      reviewerRunId: revRunB,
+      reviewedHead: headB,
+      scopeDigest: scopeB,
+      currentHigh: [],
+      resolutions: [{ findingId: sent.id, proposal: "propose-close", note: "Bad receipt ref", receiptId: receiptB + 999 }],
+    }, at(6));
+    expect(getFinding(store, sent.id)).toMatchObject({ state: "accepted", verifiedSha: null });
+
+    // 3e. Explicit `propose-close` for THIS finding + exact-head answer + matching pass + valid passing receipt -> auto-closes cleanly!
+    reconcileVerifiedBlockersOnCleanReview(store, {
+      taskId: "t-b2",
+      sourceRunId: runB,
+      reviewerRunId: revRunB,
+      reviewedHead: headB,
+      scopeDigest: scopeB,
+      currentHigh: [],
+      resolutions: [{ findingId: sent.id, proposal: "propose-close", note: "Verified fixed on headB.", receiptId: receiptB }],
+    }, at(6));
     expect(getFinding(store, sent.id)).toMatchObject({ state: "closed", closureState: null, verifiedSha: headB, verifiedByRun: revRunB });
     expect(candidateReviewStanding(store, runB, headB, scopeB)).toMatchObject({ passed: true, unresolvedBlockers: [] });
+
+    // Probe 4 (B4 residual): a closure carried to a new head needs the same explicit proposal and receipt check.
+    const revRunC = buildReviewOf(store, runC)!.reviewerRun!;
+    const receiptC = Number(store.handle.prepare(`INSERT INTO review_check_receipt (
+      reviewer_run, source_run, head, command_id, approval_digest, targets_json, status, exit_code, timed_out, at
+    ) VALUES (?, ?, ?, 'quick', 'appr-c', '[]', 'passed', 0, 0, ?)`).run(revRunC, runC, headC, at(7).toISOString()).lastInsertRowid);
+    const reviewC = (resolutions?: { findingId: number; proposal: "propose-close" | "keep-open"; note: string; receiptId?: number }[]) =>
+      reconcileVerifiedBlockersOnCleanReview(store, {
+        taskId: "t-b2", sourceRunId: runC, reviewerRunId: revRunC, reviewedHead: headC, scopeDigest: scopeC, currentHigh: [],
+        ...(resolutions === undefined ? {} : { resolutions }),
+      }, at(7));
+    // 4a. Omitted proposal -> the closure is NOT re-verified on headC.
+    reviewC();
+    expect(getFinding(store, sent.id)).toMatchObject({ state: "closed", verifiedSha: headB });
+    // 4b. propose-close citing a receipt that doesn't exist -> still not re-verified (no fallback receipt).
+    reviewC([{ findingId: sent.id, proposal: "propose-close", note: "Bad receipt", receiptId: receiptC + 999 }]);
+    expect(getFinding(store, sent.id)).toMatchObject({ state: "closed", verifiedSha: headB });
+    // 4c. Explicit propose-close with this head's passing receipt -> re-verified on headC.
+    reviewC([{ findingId: sent.id, proposal: "propose-close", note: "Still fixed on headC.", receiptId: receiptC }]);
+    expect(getFinding(store, sent.id)).toMatchObject({ state: "closed", verifiedSha: headC, verifiedByRun: revRunC });
   });
 
   test("BLOCKER 3 & Hole 6 — verified closure NEVER carries to another head or another scope (no verifiedByRun < runId shortcut)", async () => {

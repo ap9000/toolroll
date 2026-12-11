@@ -5,11 +5,13 @@
  */
 const OPERATE_COMMAND_NAMES = [
   "up", "evals",
+  // Grok Bot credential management (`toolroll grok connect|disconnect|status`).
+  "grok",
   // Only `lead token` reaches here; the central service's lead verbs answer first.
   "lead",
   // Only `release approve` reaches here: every other `release` form is release-cli.ts, routed before this set.
   "release",
-  "plugin", "onboard", "status", "ready", "task",
+  "plugin", "onboard", "status", "needs", "ready", "task",
   // A person's own interactive agent threads (threads for everyday use, S8): list, show, end, remove, ship.
   "thread",
   "project", "ledger", "audit", "storage", "monitoring", "integrations", "check-progress", "spend", "budget", "retention", "notifications",

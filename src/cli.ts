@@ -55,7 +55,8 @@ import type { BackendGrant } from "./grant.js";
 import type { OperateOptions } from "./operate.js";
 import { renderReport, renderPulls, renderGraph, type PullGroup, type RemoteMap } from "./render.js";
 import { DEFAULT_MAX_DEPTH } from "./scan.js";
-import { CARD_HELP, configHelp, FLOWS_HELP, HANDOFF_HELP, HELP, INTERNALS_HELP, LEAD_HELP, MODELS_HELP, REPOS_HELP, SCAN_HELP, VIEW_HELP } from "./cli-help.js";
+import { CARD_HELP, configHelp, FLOWS_HELP, GROK_HELP, HANDOFF_HELP, HELP, INTERNALS_HELP, LEAD_HELP, MODELS_HELP, REPOS_HELP, SCAN_HELP, VIEW_HELP } from "./cli-help.js";
+import { GROK_ALLOWED_ROOTS, grokRequestedFromArgv } from "./grok.js";
 import { withTaskAlias } from "./task-aliases.js";
 import { OPERATE_COMMANDS } from "./operate-commands.js";
 import { quickAnswer } from "./cli-fast.js";
@@ -330,6 +331,21 @@ async function dispatch(
 ): Promise<number> {
   // People's names for task commands (task send-back, retry, recheck) are the commands they name, before anything else.
   argv = withTaskAlias(argv);
+  // Grok Bot (`--as grok` or `TOOLROLL_AS=grok`): confine BEFORE any remote/connect/non-operate door runs.
+  const grokReq = grokRequestedFromArgv(argv, process.env);
+  if (grokReq.requested) {
+    const json = argv.includes("--json");
+    const root = argv[0] ?? "";
+    if (grokReq.conflict !== undefined) {
+      write(json ? envelopeJson({ ok: false, command: root || "grok", reason: "grok-forbidden", message: grokReq.conflict }) : grokReq.conflict);
+      return 3;
+    }
+    if (!GROK_ALLOWED_ROOTS.has(root)) {
+      const message = `Grok Bot cannot run \`toolroll ${root || "(scan)"}\`. Approvals, acceptance, closing findings, releases, settings, terminals, spending, and secrets require a person.`;
+      write(json ? envelopeJson({ ok: false, command: root || "scan", reason: "grok-forbidden", message }) : message);
+      return 3;
+    }
+  }
   // v115: routines became scheduled flows. Every old `routine …` invocation answers with one line pointing there —
   // hidden from help and the contract, before anything remote or local opens, changing nothing.
   if (argv[0] === "routine") return routinesMoved(argv, write);
@@ -348,10 +364,10 @@ async function dispatch(
   if (argv[0] === 'internals' && argv.slice(1).every(arg => arg === '--help' || arg === '-h')) { write(INTERNALS_HELP); return 0; }
   // This computer's own service, read here and never on a central server.
   if (argv[0] === 'doctor') return (await import("./doctor.js")).runDoctorCommand(argv.slice(1), write);
-  const central = await maybeRunRemoteCommand(argv, mainOptions.remote ?? mainOptions.connect);
+  const central = grokReq.requested ? null : await maybeRunRemoteCommand(argv, mainOptions.remote ?? mainOptions.connect);
   if (typeof central === "number") return central;
   if (central !== null) argv = central.local;
-  const connected = await maybeRunConnectCommand(argv, write, mainOptions.connect);
+  const connected = grokReq.requested ? null : await maybeRunConnectCommand(argv, write, mainOptions.connect);
   if (connected !== null) return connected;
   if (argv[0] === "handoff") {
     if (argv.slice(1).includes("--help") || argv.slice(1).includes("-h")) {
@@ -402,6 +418,10 @@ async function dispatch(
   }
   if (first === "lead" && (rest.includes("--help") || rest.includes("-h")) && !rest.includes("--json")) {
     write(LEAD_HELP);
+    return 0;
+  }
+  if (first === "grok" && (rest.includes("--help") || rest.includes("-h")) && !rest.includes("--json")) {
+    write(GROK_HELP);
     return 0;
   }
   if (first === "card" && (rest.includes("--help") || rest.includes("-h")) && !rest.includes("--json")) {

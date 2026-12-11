@@ -101,6 +101,7 @@ import { rereadBrowser } from "./live.js";
 import { workNeeds } from "./home.js";
 import type { WorkList } from "./tasks.js";
 import { blockedProjectAsks, flowAsks, NO_HOME_ASKS, releaseAsks, setupAsks, type HomeAsks } from "./home-asks.js";
+import { movedToRoadmapLabel } from "../move-to-roadmap.js";
 import { workIndexPage } from "../work-index.js";
 import { checkEngineResponse, ENGINE_API_VERSION, type WorkRows } from "../contracts/engine-api.js";
 import { readRunLive } from "./engine-api.js";
@@ -244,17 +245,39 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     const access = workAccess();
     const live = workIndexPage(store, now, access, { view: "all", limit: 100, root: evidenceRoot });
     const archived = workIndexPage(store, now, access, { view: "archived", limit: 40, root: evidenceRoot });
-    const multi = new Set(live.items.map(one => one.repo ?? "")).size > 1;
-    const tasks = words.length === 0 ? [] : [...live.items, ...archived.items]
-      .filter(one => words.every(word => `${one.title} ${one.rootId}`.toLowerCase().includes(word)))
-      .slice(0, 60)
-      .map(one => {
-        const waits = one.status.views.includes("needs-you");
-        const tone = one.archived !== undefined ? "" as const : waits ? "needs" as const
-          : ({ attention: "needs", ready: "needs", live: "live", done: "done", problem: "failed", muted: "", neutral: "" } as const)[one.status.tone];
-        return { id: one.rootId, title: one.title, href: taskHref(one.rootId), project: multi || one.repo === null ? (one.repo === null ? "Unplaced" : projectName(one.repo)) : null,
-          age: relativeAgeOf(one.archived?.at ?? one.updatedAt, now), chip: { word: one.archived !== undefined ? "Archived" : waits ? "Needs you" : one.status.label, tone }, archived: one.archived !== undefined };
-      });
+    const movedRows = words.length === 0 ? [] : (store.handle.prepare(`
+      SELECT r.external_id AS task_id, t.title, r.repo, a.roadmap_item_id, a.at
+      FROM task_archive a
+      JOIN task_ref r ON r.id = a.task_ref AND r.backend = 'built-in'
+      JOIN task t ON t.id = r.external_id
+      WHERE a.roadmap_item_id IS NOT NULL AND r.revision_of IS NULL
+      ORDER BY a.at DESC
+      LIMIT 40
+    `).all() as { task_id: string; title: string; repo: string | null; roadmap_item_id: number; at: string }[])
+      .filter(one => (one.repo === null ? access.principal === "operator" && access.includeUnplaced === true : access.repos === null || access.repos.includes(one.repo)));
+    const multi = new Set([...live.items.map(one => one.repo ?? ""), ...movedRows.map(one => one.repo ?? "")]).size > 1;
+    const tasks = words.length === 0 ? [] : [
+      ...[...live.items, ...archived.items]
+        .filter(one => words.every(word => `${one.title} ${one.rootId}`.toLowerCase().includes(word)))
+        .map(one => {
+          const waits = one.status.views.includes("needs-you");
+          const tone = one.archived !== undefined ? "" as const : waits ? "needs" as const
+            : ({ attention: "needs", ready: "needs", live: "live", done: "done", problem: "failed", muted: "", neutral: "" } as const)[one.status.tone];
+          return { id: one.rootId, title: one.title, href: taskHref(one.rootId), project: multi || one.repo === null ? (one.repo === null ? "Unplaced" : projectName(one.repo)) : null,
+            age: relativeAgeOf(one.archived?.at ?? one.updatedAt, now), chip: { word: one.archived !== undefined ? "Archived" : waits ? "Needs you" : one.status.label, tone }, archived: one.archived !== undefined };
+        }),
+      ...movedRows
+        .filter(one => words.every(word => `${one.title} ${one.task_id} rm-${one.roadmap_item_id}`.toLowerCase().includes(word)))
+        .map(one => ({
+          id: one.task_id,
+          title: one.title,
+          href: taskHref(one.task_id),
+          project: multi || one.repo === null ? (one.repo === null ? "Unplaced" : projectName(one.repo)) : null,
+          age: relativeAgeOf(one.at, now),
+          chip: { word: movedToRoadmapLabel(`rm-${one.roadmap_item_id}`), tone: "" as const },
+          archived: false,
+        })),
+    ].slice(0, 60);
     const view = { kind: "search" as const, q, tasks, truncated: live.nextCursor !== null || archived.nextCursor !== null };
     return sendScreen(response, 200, viewScreen("Search", view, { chrome: chromeFor(null, "none") }));
   }
@@ -1626,12 +1649,18 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     const waiting = waitingForTasks(store, list.rows.map(row => row.id), now);
     // Complete work already on its branch: its landing words, the mark the terminal's row shows (display only).
     const landed = landedRowsOf(store, built.work.items);
+    const rawById = new Map(built.work.items.map(one => [one.rootId, one]));
     const body: WorkRows = {
       version: ENGINE_API_VERSION, project: view.project, projectName: view.projectName, needsCount: view.needsCount, groups: list.groups,
-      rows: list.rows.map(row => ({ id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, status: row.status, word: row.word, ask: row.ask,
-        chip: row.chip, group: row.group, rank: row.rank, ...(row.check === undefined ? {} : { check: row.check }),
-        ...(landed.has(row.id) ? { landed: landed.get(row.id)! } : {}), detail: row.detail, problem: row.problem, need: row.need === undefined ? null : needOf(row.need),
-        waiting: waiting.get(row.id) ?? null })),
+      rows: list.rows.map(row => {
+        const raw = rawById.get(row.id);
+        return { id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, status: row.status, word: row.word, ask: row.ask,
+          chip: row.chip, group: row.group, rank: row.rank, ...(row.check === undefined ? {} : { check: row.check }),
+          ...(landed.has(row.id) ? { landed: landed.get(row.id)! } : {}), detail: row.detail, problem: row.problem, need: row.need === undefined ? null : needOf(row.need),
+          waiting: waiting.get(row.id) ?? null,
+          ...(raw?.archived === undefined ? {} : { archived: { by: raw.archived.by, byKind: raw.archived.byKind, reason: raw.archived.reason, at: raw.archived.at } }),
+          ...(raw?.movedToRoadmap === undefined ? {} : { movedToRoadmap: { itemId: raw.movedToRoadmap.itemId, by: raw.movedToRoadmap.by, reason: raw.movedToRoadmap.reason, at: raw.movedToRoadmap.at } }) };
+      }),
       needs: view.needs.map(group => ({ key: group.key, label: group.label, count: group.count, rows: group.rows.map(needOf) })),
       next: list.pages.next, room: "workspace", spend, limits,
     };

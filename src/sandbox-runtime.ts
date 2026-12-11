@@ -14,9 +14,9 @@
  * (sandbox-launch.ts) that changes into the launch's folder, asks the runtime for the command, runs it and cleans up.
  */
 import { spawnSync } from "node:child_process";
-import { accessSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { wrapCommandWithSandboxMacOS } from "@anthropic-ai/sandbox-runtime/dist/sandbox/macos-sandbox-utils.js";
 import { checkLinuxDependencies, getLinuxDependencyStatus } from "@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.js";
@@ -448,8 +448,8 @@ export function srtMacosCommand(file: string, args: readonly string[], terms: Sr
     binShell: "/bin/bash",
     needsNetworkRestriction: network.kind === "proxy",
     ...(network.kind === "proxy" ? {
-      httpProxyPort: network.httpPort,
-      ...(network.socksPort === undefined ? {} : { socksProxyPort: network.socksPort }),
+      ...(network.httpPort > 0 ? { httpProxyPort: network.httpPort } : {}),
+      ...(network.socksPort !== undefined && network.socksPort > 0 ? { socksProxyPort: network.socksPort } : {}),
       ...(network.token === undefined ? {} : { proxyAuthToken: network.token }),
       allowLocalBinding: network.localServices,
       ...(network.unixSockets.length === 0 ? {} : { allowUnixSockets: network.unixSockets }),
@@ -458,12 +458,19 @@ export function srtMacosCommand(file: string, args: readonly string[], terms: Sr
     readConfig: terms.readConfig,
     writeConfig: terms.writeConfig,
   };
-  // The runtime anchors its mandatory write denies at this process's working folder: the launch's, for this call.
-  const before = process.cwd();
-  process.chdir(cwd);
+  // The runtime anchors its mandatory write denies at `process.cwd()`: bind it for this synchronous call without
+  // `process.chdir()`, which throws in worker threads (review/dispatch workers) and mutates cwd across all threads.
+  const targetCwd = realpathSync(resolve(process.cwd(), cwd));
+  if (!statSync(targetCwd).isDirectory()) {
+    throw Object.assign(new Error(`ENOTDIR: not a directory, cwd '${cwd}'`), { code: "ENOTDIR" });
+  }
+  const cwdDescriptor = Object.getOwnPropertyDescriptor(process, "cwd");
+  Object.defineProperty(process, "cwd", { value: () => targetCwd, writable: true, enumerable: true, configurable: true });
   let command: string;
   try { command = withRuntimeTemp(temp, () => wrapCommandWithSandboxMacOS(params)); }
-  finally { process.chdir(before); }
+  finally {
+    if (cwdDescriptor !== undefined) Object.defineProperty(process, "cwd", cwdDescriptor);
+  }
   return withSeatbeltRules(command, seatbeltRulesFor(terms), params.command);
 }
 

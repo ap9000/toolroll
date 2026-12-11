@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "56b9e9565e33f2c7f73e30c62b2a36a9a2625e37b27e4d5279eea528a371f85f";
+    "6f93409dc2cfaf27800520fdbc8f01f72c653aebe501e5f9dcc4229f0a79a2ad";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -437,7 +437,25 @@ pub struct Waiting {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct WorkRowArchived {
+    pub by: String,
+    pub by_kind: String,
+    pub reason: String,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct WorkRowMovedToRoadmap {
+    pub item_id: String,
+    pub by: String,
+    pub reason: String,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct WorkRow {
     pub id: String,
     pub title: String,
@@ -458,6 +476,10 @@ pub struct WorkRow {
     pub problem: Option<String>,
     pub need: Option<NeedRow>,
     pub waiting: Option<Waiting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<WorkRowArchived>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to_roadmap: Option<WorkRowMovedToRoadmap>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -777,6 +799,16 @@ pub struct StepStopped {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StepMovedToRoadmap {
+    pub item_id: String,
+    pub item_title: Option<String>,
+    pub by: String,
+    pub reason: String,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct StepCards {
     pub version: u32,
     pub task: StepTask,
@@ -822,6 +854,8 @@ pub struct StepCards {
     pub findings: Option<Vec<StepFinding>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<StepStopped>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to_roadmap: Option<StepMovedToRoadmap>,
     pub room: String,
 }
 

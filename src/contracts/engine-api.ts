@@ -252,6 +252,10 @@ const workRowSchema = z.object({
   need: needRowSchema.nullable(),
   /** A queued task waiting to try again (waitingSchema); null for every other row. */
   waiting: waitingSchema.nullable(),
+  /** Put-away metadata when this row is archived (`?view=archived`). Absent on active rows. */
+  archived: z.object({ by: z.string(), byKind: z.enum(["person", "tidy"]), reason: z.string(), at: iso }).optional(),
+  /** Roadmap link metadata when this task was moved to the Roadmap. Absent on active/archived rows. */
+  movedToRoadmap: z.object({ itemId: z.string(), by: z.string(), reason: z.string(), at: iso }).optional(),
 });
 
 /** `GET /work/rows`: Work's list (`/`) as data, same grouping and Needs-you facts, under the same query keys. */
@@ -440,6 +444,8 @@ export const stepCardsSchema = z.object({
   /** The stopped attempt that can be resumed (task-control.ts taskControlOf `paused`, the fact the task page's Resume
    * button names): display only; Gate 2 `task.resume` proves it again. */
   stopped: z.object({ run: z.number().int() }).nullable().optional(),
+  /** Present when this task was moved to the Roadmap (read-only on Mac/iOS). Absent otherwise. */
+  movedToRoadmap: z.object({ itemId: z.string(), itemTitle: z.string().nullable(), by: z.string(), reason: z.string(), at: iso }).nullable().optional(),
   room: z.string(),
 });
 

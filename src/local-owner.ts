@@ -348,7 +348,7 @@ export const CHAT_ACTION_LOCAL_ACTS: Readonly<Record<ChatAction, LocalOwnerAct |
   kit_setup: null, decision_record: null, decision_retire: null, lead_about_you: null,
   // Chat and console parity: decided one by one, and none is a local owner's act yet. A password opens them.
   mode_revoke: null, flow_unattended_off: null, flow_archive: null, provider_resume: null, worker_note: null, lead_identity: null,
-  task_archive: null, task_restore: null, incident_resolve: null, memory_decide: null,
+  task_archive: null, task_restore: null, task_move_to_roadmap: null, incident_resolve: null, memory_decide: null,
   finding_send: null, finding_resend: null,
   task_reopen: null, revision_accept: null, revision_reject: null, flow_unattended: null,
   // Results routing: Not now only lowers (the rule door checks this exact act).
@@ -444,7 +444,7 @@ export const LOCAL_OWNER_ELSEWHERE = "This sign-in works only on the computer ru
  * `proveAccountNow` saying yes to any act.
  */
 export function localActNow(store: Pick<Store, "handle" | "accountOf" | "webSession">, act: LocalOwnerAct): LocalPrincipal | null {
-  if (activeRemote() !== null || currentActor()?.lead === true) return null;
+  if (activeRemote() !== null || currentActor()?.lead === true || currentActor()?.grok === true) return null;
   const local = currentLocalOwner();
   if (local === null || local.act !== act || !localOwnerInFlight(local) || !localOwnerStandsNow(store, local)) return null;
   return local;

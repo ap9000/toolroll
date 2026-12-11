@@ -290,6 +290,9 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "engine.browser.close": "shared-browser",
   "task.act.archive": "archive-task",
   "task.act.restore": "archive-task",
+  "task.act.move-to-roadmap": "roadmap-manage",
+  "work.move-to-roadmap.preview": "read",
+  "work.move-to-roadmap": "roadmap-manage",
   "projects.open": "add-project",
   "projects.github-list": "add-project",
   "projects.onboard-preview": "add-project",
@@ -653,11 +656,16 @@ get("pages", "search", "/search", { limited: "collection", ...free });
 const RETIRED = { limited: "collection", ...free, retired: true } as const;
 get("tasks", "inbox", "/inbox", RETIRED);
 get("tasks", "work", "/work", RETIRED);
+// Archive: the third place, distinct from Work and Roadmap, listing put-away tasks with search and Restore.
+get("tasks", "archive.page", "/archive", { limited: "collection", ...free });
 // Archive old tasks (task-tidy.md): the preview reads only, at /tasks/archive; archiving is an approver's step-up in a
 // browser session, and keeps its POST /work/put-away exactly.
 get("tasks", "work.put-away", "/work/put-away", { ...RETIRED, callers: ["cookie"], ...approver("Only an approver can archive tasks.", "/tasks") });
 get("tasks", "tasks.archive", "/tasks/archive", { limited: "collection", ...free, callers: ["cookie"], ...approver("Only an approver can archive tasks.", "/tasks") });
 post("tasks", "work.put-away.apply", "/work/put-away", { scope: "step-up", limited: "collection", ...approver("Only an approver can archive tasks.", "/tasks") });
+// Move to Roadmap (v220): a person's act from a browser session (never a bearer/agent token), with digest-bound bulk preview.
+post("tasks", "work.move-to-roadmap.preview", "/work/move-to-roadmap/preview", { limited: "collection", callers: ["cookie"], jsonBody: true, ...approver("Only an approver can move tasks to the Roadmap.", "/") });
+post("tasks", "work.move-to-roadmap", "/work/move-to-roadmap", { limited: "collection", callers: ["cookie"], jsonBody: true, ...approver("Only an approver can move tasks to the Roadmap.", "/") });
 get("tasks", "next", "/next", RETIRED);
 get("pages", "morning", "/morning", { limited: "collection", ...free }); // a redirect to / now
 get("pages", "workbench", "/workbench", RETIRED);
@@ -1101,9 +1109,10 @@ post("tasks", "task.act.land", `^\\/t\\/${TASK}\\/land$`, { project: "task", lim
 post("tasks", "task.act.recheck-stopped", `^\\/t\\/${TASK}\\/recheck-stopped$`, { project: "task", limited: "resource", sample: "/t/one/recheck-stopped", ...approver("Only an approver can have Toolroll check a build again.") });
 post("tasks", "task.act.stop-carrying", `^\\/t\\/${TASK}\\/stop-carrying$`, { project: "task", limited: "resource", sample: "/t/one/stop-carrying", ...approver("Only an approver can stop carrying a release.") });
 post("tasks", "task.act.stop", `^\\/t\\/${TASK}\\/stop$`, { project: "task", limited: "resource", sample: "/t/one/stop" });
-// Putting one task away and bringing it back (task-tidy.md): a person's act, so only a browser session.
+// Putting one task away, bringing it back, and moving it to the Roadmap: a person's act, so only a browser session.
 post("tasks", "task.act.archive", `^\\/t\\/${TASK}\\/archive$`, { project: "task", limited: "resource", sample: "/t/one/archive", callers: ["cookie"], ...approver("Only an approver can put a task away.") });
 post("tasks", "task.act.restore", `^\\/t\\/${TASK}\\/restore$`, { project: "task", limited: "resource", sample: "/t/one/restore", callers: ["cookie"], ...approver("Only an approver can restore a task.") });
+post("tasks", "task.act.move-to-roadmap", `^\\/t\\/${TASK}\\/move-to-roadmap$`, { project: "task", limited: "resource", sample: "/t/one/move-to-roadmap", callers: ["cookie"], jsonBody: true, ...approver("Only an approver can move a task to the Roadmap.") });
 post("tasks", "task.act.pause", `^\\/t\\/${TASK}\\/pause$`, { project: "task", limited: "resource", sample: "/t/one/pause" });
 post("tasks", "task.act.resume-arm", `^\\/t\\/${TASK}\\/resume-arm$`, { project: "task", limited: "resource", sample: "/t/one/resume-arm" });
 post("tasks", "task.act.resume", `^\\/t\\/${TASK}\\/resume$`, { scope: "step-up", project: "task", limited: "resource", sample: "/t/one/resume" });

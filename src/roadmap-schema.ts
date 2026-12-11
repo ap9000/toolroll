@@ -2,6 +2,7 @@
  * idempotency, quotas, and ingest receipts). Strictly additive: older builds never read them, and zero engine_dirty
  * triggers are installed on roadmap edits. */
 import { tableSql } from "./acp-providers-schema.js";
+import { V213_ROADMAP_ITEM_TASK_RELATION_CHECK, V220_ROADMAP_ITEM_TASK_RELATION_CHECK } from "./move-to-roadmap-schema.js";
 import type { Database } from "./store.js";
 
 export const V213_STEPS = Object.freeze(["roadmap"] as const);
@@ -199,10 +200,19 @@ const indexSql = (db: Database, name: string): string | null => {
   return typeof row?.["sql"] === "string" ? row["sql"] : null;
 };
 
+const matchesTable = (name: string, actual: string, ddl: string): boolean => {
+  const c = canonical(actual);
+  if (c === canonical(ddl)) return true;
+  if (name === "roadmap_item_task") {
+    return c === canonical(ddl.replace(V213_ROADMAP_ITEM_TASK_RELATION_CHECK, V220_ROADMAP_ITEM_TASK_RELATION_CHECK));
+  }
+  return false;
+};
+
 export function roadmapShapeProblem(db: Database): string | null {
   for (const [name, ddl] of V213_TABLES) {
     const actual = tableSql(db, name);
-    if (actual === null || canonical(actual) !== canonical(ddl)) return `the ${name} table has an unknown shape`;
+    if (actual === null || !matchesTable(name, actual, ddl)) return `the ${name} table has an unknown shape`;
   }
   for (const [name, ddl] of V213_INDEXES) {
     const actual = indexSql(db, name);
@@ -216,7 +226,7 @@ export function adoptRoadmapSchema(db: Database): void {
   for (const [name, ddl] of V213_TABLES) {
     const actual = tableSql(db, name);
     if (actual === null) db.exec(ddl);
-    else if (canonical(actual) !== canonical(ddl)) throw Error(`the ${name} table has an unknown shape`);
+    else if (!matchesTable(name, actual, ddl)) throw Error(`the ${name} table has an unknown shape`);
   }
   for (const [name, ddl] of V213_INDEXES) {
     const actual = indexSql(db, name);

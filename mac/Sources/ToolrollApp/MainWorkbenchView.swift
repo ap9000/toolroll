@@ -75,6 +75,8 @@ public struct MainWorkbenchView: View {
                                 CanvasWorkspaceView(store: store)
                             } else if store.workspaceMode == .automations {
                                 AutomationsView(store: store)
+                            } else if store.workspaceMode == .archive {
+                                ArchiveView(store: store)
                             } else if let chatThread = store.selectedChatThread {
                                 AgentChatView(store: store, thread: chatThread)
                                     .id(chatThread.id)
@@ -224,6 +226,7 @@ public struct MainWorkbenchView: View {
         case .fleet: return "Live Fleet"
         case .canvas: return "Canvas"
         case .automations: return "Automations"
+        case .archive: return "Archive"
         case .workbench: break
         }
         if store.isComposingNewWork { return "New task" }

@@ -4,7 +4,8 @@
  * holds the one action, a step not reached is one grey line. Under the rows, "More about this task". Forms, ceremonies
  * and ledgers stay the server's own HTML (same ids, same page scripts); this page only frames them. A task with no
  * road (cancelled) keeps its status block. */
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode, type SyntheticEvent } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type MouseEvent, type ReactNode, type SyntheticEvent } from "react";
+import type { MoveTaskRef } from "./move-to-roadmap-dialog.js";
 import { freshDraft, loadDraft, saveDraft, SteerNote, UnsentNote, type SteerDraft } from "./steer-composer.js";
 import { HEADLINE_TONE, HEADLINES, type Headline } from "../../task-status.js";
 import { PlanSheet, PostForm, StepUpContext } from "../ui/index.js";
@@ -656,21 +657,23 @@ function AttemptsPanel({ view }: { view: BrowserTaskView }) {
 /** ⋯ More actions: the task's secondary acts in one menu, the same order everywhere — Work, Share & reuse, Danger
  * last. A one-click POST submits its own small form (outside the menu, so closing the menu never drops it); a go-to
  * opens what holds the item's one form (a row, the Activity panel), opens it and focuses it. */
-function MoreMenu({ items, show }: { items: BrowserTaskMore[]; show: (place: Place) => void }) {
+function MoreMenu({ items, show, onMoveToRoadmap }: { items: BrowserTaskMore[]; show: (place: Place) => void; onMoveToRoadmap?: (trigger: HTMLElement | null) => void }) {
   const forms = useRef(new Map<number, HTMLFormElement | null>());
+  const triggerRef = useRef<HTMLElement | null>(null);
   const menu = useKMenu();
   if (items.length === 0) return null;
   const order = { work: 0, share: 1, danger: 2 } as const;
   const sorted = items.map((item, index) => ({ item, index })).sort((a, b) => order[a.item.group] - order[b.item.group] || a.index - b.index);
   const select = (item: BrowserTaskMore, index: number) => {
     if (item.kind === "post") forms.current.get(index)?.requestSubmit();
+    else if (item.kind === "move-to-roadmap") onMoveToRoadmap?.(triggerRef.current);
     else if (item.kind === "goto") { if (item.tab === "activity") show({ activity: true }); revealTarget(item.target, show, true); }
     else if (item.kind === "link") window.location.assign(item.href);
     else void navigator.clipboard?.writeText(window.location.href).catch(() => {});
   };
   return <>
     <KButton variant="ghost" sm iconOnly="more" label="More actions" aria-haspopup="dialog" data-task-more=""
-      onClick={event => menu(event.currentTarget, "More actions", sorted.map(({ item, index }) => ({ label: item.label, act: () => select(item, index) })))} />
+      onClick={event => { triggerRef.current = event.currentTarget; menu(event.currentTarget, "More actions", sorted.map(({ item, index }) => ({ label: item.label, act: () => select(item, index) }))); }} />
     {items.map((item, index) => item.kind !== "post" ? null : <PostForm key={index} action={item.action} hidden ref={form => { forms.current.set(index, form); }} data-more-form={item.label}>
       {Object.entries(item.fields).map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />)}
     </PostForm>)}
@@ -792,6 +795,21 @@ function WorkPanel({ view, chat, csrf, open, onClose, onClick }: { view: Browser
 export function TaskView({ view, chat = null, csrf = "", result }: { view: BrowserTaskView; chat?: ThreadChat | null; details?: boolean; csrf?: string; result?: ResultSlot }) {
   // The Ready status box's act slot: the result below renders its one act there (ResultStatusAct).
   const [statusAct, setStatusAct] = useState<HTMLElement | null>(null);
+  const [moveOpen, setMoveOpen] = useState<HTMLElement | null | false>(false);
+  const [MoveDialog, setMoveDialog] = useState<ComponentType<{
+    tasks: readonly MoveTaskRef[];
+    csrf: string;
+    trigger: HTMLElement | null;
+    onClose: () => void;
+    onMoved: (result: { moved: { rootId: string; itemId: string; title: string }[]; itemId: string; itemHref: string }) => void;
+  }> | null>(null);
+  const openMoveDialog = (trigger: HTMLElement | null) => {
+    if (view.moveToRoadmap == null) return;
+    setMoveOpen(trigger);
+    if (MoveDialog === null) {
+      void import("./move-to-roadmap-dialog.js").then(mod => { setMoveDialog(() => mod.MoveToRoadmapDialog); });
+    }
+  };
   // The leading status box's place for the current result's own warnings, above its act (ResultStatusWarnings).
   const [statusWarnings, setStatusWarnings] = useState<HTMLElement | null>(null);
   // The result the page loaded with (a later one is announced in its row, never swapped in).
@@ -1041,7 +1059,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
   const terminalHref = terminalRunId === null
     ? null
     : `/term?task=${encodeURIComponent(view.id)}&run=${terminalRunId}&program=${terminalProgram}`;
-  return <ResultStatusAct.Provider value={statusAct}><ResultStatusWarnings.Provider value={outcomeFirst ? statusWarnings : null}><div data-kit-page data-task-page={view.id} data-archived={view.archived != null ? "" : undefined} className={cn("so-task-page", activity && "so-task-page--work")}>
+  return <ResultStatusAct.Provider value={statusAct}><ResultStatusWarnings.Provider value={outcomeFirst ? statusWarnings : null}><div data-kit-page data-task-page={view.id} data-archived={view.archived != null ? "" : undefined} data-moved-to-roadmap={view.movedToRoadmap != null ? view.movedToRoadmap.itemId : undefined} className={cn("so-task-page", activity && "so-task-page--work")}>
     <div className="k-doc" onClick={inPage}>
       <KDocHeader back={["/", "Work"]} title={view.title} meta={meta}
         right={<nav className="k-acts so-task-tools" aria-label="Task tools">
@@ -1050,11 +1068,21 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
           <KButton ref={activityButton} variant="ghost" sm label="Activity" aria-expanded={activity} aria-controls="task-activity" onClick={() => activity ? closeActivity() : openActivity()} data-open-activity="" />
           <KButton ref={detailsButton} variant="ghost" sm lead="panel" label="Details" className="k-desk-only" aria-haspopup="dialog" onClick={event => setDetails(event.currentTarget)} data-open-details="" />
           <KButton variant="ghost" sm iconOnly="panel" label="Details" className="k-phone-only" aria-haspopup="dialog" onClick={event => setDetails(event.currentTarget)} />
-          <MoreMenu items={[...(view.more ?? []), ...(view.everyTime ? [{ group: "share" as const, label: "Do this every time…", kind: "link" as const, href: view.everyTime.href }] : [])]} show={show} />
+          <MoreMenu items={[...(view.more ?? []), ...(view.everyTime ? [{ group: "share" as const, label: "Do this every time…", kind: "link" as const, href: view.everyTime.href }] : [])]} show={show} onMoveToRoadmap={openMoveDialog} />
         </nav>} />
       <TaskVitals details={view.details} />
       <TaskMultiplayerBar taskId={view.id} csrf={csrf} presence={workspacePresence} />
       {view.version !== null && <KInfoLine>{view.version.label} · <a className="k-link" href={view.version.current.href}>{view.version.current.label}</a></KInfoLine>}
+      {view.promotedFromRoadmap != null && (
+        <KInfoLine>
+          From Roadmap → <a className="k-link" href={view.promotedFromRoadmap.itemHref}>{view.promotedFromRoadmap.itemTitle ? `${view.promotedFromRoadmap.itemId} · ${view.promotedFromRoadmap.itemTitle}` : view.promotedFromRoadmap.itemId}</a>
+          {view.promotedFromRoadmap.earlierTasks.length > 0 && (
+            <> · Earlier task{view.promotedFromRoadmap.earlierTasks.length === 1 ? "" : "s"}: {view.promotedFromRoadmap.earlierTasks.map((one, idx) => (
+              <span key={one.taskId}>{idx > 0 && ", "}<a className="k-link" href={one.href}>{one.title}</a></span>
+            ))}</>
+          )}
+        </KInfoLine>
+      )}
       {view.archived != null && <KSlots status={<><KChip word="Archived" /><h2>Put away</h2></>}
         text={<>{view.archived.words} · <time dateTime={view.archived.at} title={fullWhen(view.archived.at, renderZone())}>{shortWhen(view.archived.at, renderNow(), renderZone())}</time></>}
         acts={view.archived.restore !== null ? <PostForm action={view.archived.restore.action}>
@@ -1062,6 +1090,16 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
           <KButton type="submit" variant="primary" label="Restore" data-restore="" />
         </PostForm> : null}
         terms={view.archived.restore !== null ? "Restoring puts it back in Work. Its history and results were kept." : "An approver can restore it."} />}
+      {view.movedToRoadmap != null && <KSlots status={<><KChip word="Moved to Roadmap" /><h2>{view.movedToRoadmap.label}</h2></>}
+        text={<>{view.movedToRoadmap.words} · <time dateTime={view.movedToRoadmap.at} title={fullWhen(view.movedToRoadmap.at, renderZone())}>{shortWhen(view.movedToRoadmap.at, renderNow(), renderZone())}</time></>}
+        acts={<div className="k-acts">
+          <KLinkButton variant="outline" label={`Open ${view.movedToRoadmap.itemId}`} href={view.movedToRoadmap.itemHref} />
+          {view.movedToRoadmap.restore !== null && <PostForm action={view.movedToRoadmap.restore.action}>
+            <input type="hidden" name="return" value={view.movedToRoadmap.restore.returnTo} />
+            <KButton type="submit" variant="primary" label="Restore to Work" data-restore="" />
+          </PostForm>}
+        </div>}
+        terms={view.movedToRoadmap.restore !== null ? "Tracked on the Roadmap. Restoring returns this task to Work and keeps the Roadmap item intact." : "Tracked on the Roadmap. An approver can restore it to Work."} />}
       {landed.length > 0 && <div className="k-sec so-task-landed" data-task-landed="">{leadCards(landed)}</div>}
       {decide !== null && <ApprovalBox key={`decide:${decide.approve.fields["digest"] ?? ""}`} approve={decide.approve} latest={view.approve ?? null} onEdit={null} decide={decide} onApproved={() => setDecideApproved(true)} />}
       {outcomeFirst && <div className="k-sec so-task-outcome" data-task-outcome="">
@@ -1090,6 +1128,15 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
     </div>
     <WorkPanel view={view} chat={chat} csrf={csrf} open={activity} onClose={closeActivity} onClick={inPage} />
     {details !== null && <KOverlay kind="drawer" title="Details" trigger={details} onClose={() => setDetails(null)}><TaskDetails view={view} /></KOverlay>}
+    {moveOpen !== false && MoveDialog !== null && view.moveToRoadmap != null && (
+      <MoveDialog
+        tasks={[{ id: view.moveToRoadmap.taskId, title: view.moveToRoadmap.title }]}
+        csrf={csrf}
+        trigger={moveOpen}
+        onClose={() => setMoveOpen(false)}
+        onMoved={() => { setMoveOpen(false); window.location.assign(window.location.href); }}
+      />
+    )}
     {primary !== null && <KDock>{primary}</KDock>}
   </div></ResultStatusWarnings.Provider></ResultStatusAct.Provider>;
 }

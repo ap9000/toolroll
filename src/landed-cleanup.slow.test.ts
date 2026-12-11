@@ -702,13 +702,14 @@ describe("the housekeeping thread runs beside the builds: teardown is serialized
     await built("outside", { "src/outside.ts": "outside\n" });
     merge("toolroll/outside");
     const candidate = (await landedResults(store, git, repo, root, NOW)).found[0]!;
-    const transact = store.transact.bind(store), getTask = store.getTask.bind(store);
+    const transact = store.transact.bind(store), taskFamilyOf = store.taskFamilyOf.bind(store), artifactsFor = store.artifactsFor.bind(store);
     let inside = false, projectedInside = 0, projected = 0;
     store.transact = (<T>(body: () => T): T => { if (inside) return transact(body); inside = true; try { return transact(body); } finally { inside = false; } }) as typeof store.transact;
-    store.getTask = ((id: string) => { projected++; if (inside) projectedInside++; return getTask(id); }) as typeof store.getTask;
+    store.taskFamilyOf = ((...args: Parameters<Store["taskFamilyOf"]>) => { projected++; if (inside) projectedInside++; return taskFamilyOf(...args); }) as typeof store.taskFamilyOf;
+    store.artifactsFor = ((...args: Parameters<Store["artifactsFor"]>) => { projected++; if (inside) projectedInside++; return artifactsFor(...args); }) as typeof store.artifactsFor;
     try {
       expect(recordLandedIntent(store, candidate, NOW, root)).toMatchObject({ ok: true, completed: true });
-    } finally { store.transact = transact as typeof store.transact; store.getTask = getTask as typeof store.getTask; }
+    } finally { store.transact = transact as typeof store.transact; store.taskFamilyOf = taskFamilyOf as typeof store.taskFamilyOf; store.artifactsFor = artifactsFor as typeof store.artifactsFor; }
     expect(projected).toBeGreaterThan(0);
     expect(projectedInside).toBe(0);
     expect(ledger(COMPLETION_ACTION)).toHaveLength(1);

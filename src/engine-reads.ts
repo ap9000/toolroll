@@ -10,7 +10,9 @@
  */
 import { closeSync, constants as fsConstants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
-import { agentSaidOf, planProblemsOf, type Run, type Store, type TaskFamily } from "./store.js";
+import { agentSaidOf, movedToRoadmapOf, planProblemsOf, type Run, type Store, type TaskFamily } from "./store.js";
+import { movedToRoadmapLabel } from "./move-to-roadmap.js";
+import { parseRoadmapItemId } from "./roadmap-types.js";
 import { codexOfflineDependencySuggestion, failedAttemptSentence, latestFinishedAttempt, stopSuggestionOf } from "./needs-you.js";
 import { pendingAgentChangeOf, planSourceOf, retryPinsOf } from "./local-owner-acts.js";
 import { assignmentOf, owedAcceptance, personCompletionRefusal, type AssignmentSnapshot } from "./assignment.js";
@@ -138,13 +140,21 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
       at: latest.finishedAt, needsYou: false, inChain: true, ...runFacts(reviews),
     });
   }
+  const moved = item?.status.token === "moved-to-roadmap" ? movedToRoadmapOf(store, current.id) : null;
+  const movedMeta = moved === null ? null : (() => {
+    const parsedId = parseRoadmapItemId(moved.roadmapItemId);
+    const row = parsedId === null ? undefined : store.handle.prepare("SELECT title, repo FROM roadmap_item WHERE id = ?").get(parsedId) as { title?: unknown; repo?: unknown } | undefined;
+    const itemRepo = row?.repo == null ? null : String(row.repo);
+    const itemTitle = row?.title != null && canSee(itemRepo) ? String(row.title) : null;
+    return { itemId: moved.roadmapItemId, itemTitle, by: moved.by, reason: moved.reason, at: moved.at };
+  })();
   return {
     version: ENGINE_API_VERSION,
     task: { id: current.id, root: root.id, title: root.title, state: current.state, project: current.repo },
     chain: justCode ? "just-code" : "plan-first",
-    // A cancelled task's own word (the stage's is "Stopped"): it ended because a person cancelled it.
-    headline: current.state === "cancelled" ? "Cancelled" : card?.status.headline ?? null,
-    liveRun: live?.id ?? null,
+    // A moved or cancelled task keeps its own headline.
+    headline: movedMeta !== null ? movedToRoadmapLabel(movedMeta.itemId) : current.state === "cancelled" ? "Cancelled" : card?.status.headline ?? null,
+    liveRun: movedMeta !== null ? null : live?.id ?? null,
     // The newest run of this task, live or finished: what a cancel names as the build it showed (store.cancelTask).
     latestRun: runs.reduce<number | null>((max, run) => max === null || run.id > max ? run.id : max, null),
     // The agent each step of THIS task runs (its approved, proposed or recommended route); null when it has no exact route.
@@ -154,16 +164,16 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
     })(),
     cards,
     // The result this task's page offers Accept and Send back on (chat-decide.ts resultFresh reads the same facts).
-    review: assignment !== null && assignment.state === "ready-to-check" && assignment.receipt !== null && assignment.receipt.taskId === current.id
+    review: movedMeta !== null ? null : assignment !== null && assignment.state === "ready-to-check" && assignment.receipt !== null && assignment.receipt.taskId === current.id
       ? { run: assignment.receipt.runId, receipt: assignment.receipt.digest, source: revisionSourceOf(scope?.digest ?? null),
         accept: acceptFactsOf(store, assignment, viewer, evidenceRoot) } : null,
     // The build Open build shell would open (the result waiting, else the newest build), and why it can't be, in the
     // words the start refuses with (server/terminals.ts takeOverOf): asked before anything is confirmed.
-    shell: shellOf(store, family,
+    shell: movedMeta !== null ? null : shellOf(store, family,
       assignment !== null && assignment.state === "ready-to-check" && assignment.receipt !== null && assignment.receipt.taskId === current.id
         ? assignment.receipt.runId : builds[0]?.id ?? null, current.refId, runs),
-    failure: current.state === "failed" ? failureOf(store, ref?.id ?? null, current.repo, builds) : null,
-    waiting: (() => {
+    failure: movedMeta !== null ? null : current.state === "failed" ? failureOf(store, ref?.id ?? null, current.repo, builds) : null,
+    waiting: movedMeta !== null ? null : (() => {
       const waiting = waitingOf(store, current.id, now);
       if (waiting === null) return null;
       // What the agent said on its way out of the attempt that failed (a build, or a plan attempt), while it waits to try
@@ -171,26 +181,26 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
       const last = waiting.attempt === "plan" ? latestFinishedPlanner(plannerRuns) : latestFinishedAttempt(builds);
       return { ...waiting, agentSaid: last !== null && last.outcome === "failed" ? agentSaidOf(store, last.id) : null };
     })(),
-    // A hold matters only while the task could still run: a cancelled or finished task has nothing to resume.
-    held: current.state === "cancelled" || current.state === "done" ? null : heldOf(store, ref?.id ?? null, builds, now),
-    retry: current.state === "failed" ? (() => { const pins = retryPinsOf(store, current.id); return pins === null ? null : { run: pins.run, digest: pins.digest }; })() : null,
-    planStopped: planStoppedOf(store, current.id, ref?.id ?? null, plannerRuns),
-    plan: planAskOf(store, current.id, current.state, ref, scope, live !== null, now),
-    planQueued: planQueuedOf(store, current.state, ref, scope, live !== null, now),
+    // A hold matters only while the task could still run: a cancelled, finished, or moved task has nothing to resume.
+    held: movedMeta !== null || current.state === "cancelled" || current.state === "done" ? null : heldOf(store, ref?.id ?? null, builds, now),
+    retry: movedMeta !== null ? null : current.state === "failed" ? (() => { const pins = retryPinsOf(store, current.id); return pins === null ? null : { run: pins.run, digest: pins.digest }; })() : null,
+    planStopped: movedMeta !== null ? null : planStoppedOf(store, current.id, ref?.id ?? null, plannerRuns),
+    plan: movedMeta !== null ? null : planAskOf(store, current.id, current.state, ref, scope, live !== null, now),
+    planQueued: movedMeta !== null ? false : planQueuedOf(store, current.state, ref, scope, live !== null, now),
     approval: scope !== null && approved && scope.approvedBy !== null
       ? { by: scope.approvedBy, you: viewer !== null && scope.approvedBy === viewer, automatic: AUTOMATIC.has(String(scope.approvalBasis ?? "")) } : null,
     // A model pick (POST /t/<task>/route): the digest it binds to, the configured choices it may name, and one waiting.
     scopeDigest: scope?.digest ?? null,
-    agentChoices: scope === null || !withChoices ? null : agentChoicesOf(store, current.id, ref, now),
+    agentChoices: movedMeta !== null || scope === null || !withChoices ? null : agentChoicesOf(store, current.id, ref, now),
     pendingAgentChange: ref === null ? null : pendingAgentChangeOf(store, ref.id),
     // Its landing history, when its work is already on its branch (display only).
     landing: assignment === null ? null : landedNowOf(store, assignment),
     // The approved check, when it holds the result back without a failure headline saying so: failed (a Complete task's
     // check that ran again), out of date (its command changed) or unreadable. A terminal marks only a failure as one.
     ...(card?.status.check === "failed" || card?.status.check === "stale" || card?.status.check === "unreadable" ? { check: card.status.check } : {}),
-    ...(() => { const offer = runChecksOfferOf(store, assignment, card?.status.check ?? null); return offer === null ? {} : { runChecks: offer }; })(),
+    ...(movedMeta !== null ? {} : (() => { const offer = runChecksOfferOf(store, assignment, card?.status.check ?? null); return offer === null ? {} : { runChecks: offer }; })()),
     // An accepted result behind main (stranger 17): Send back brings it up to date, so a terminal's r offers it too.
-    ...(() => { const offer = assignment === null || assignment.receipt?.taskId !== current.id ? null : behindMainOfferOf(store, assignment, scope?.digest ?? null); return offer === null ? {} : { behindMain: offer }; })(),
+    ...(movedMeta !== null ? {} : (() => { const offer = assignment === null || assignment.receipt?.taskId !== current.id ? null : behindMainOfferOf(store, assignment, scope?.digest ?? null); return offer === null ? {} : { behindMain: offer }; })()),
     // Every build of this task, its revisions' included, newest first: "attempt N" is the Nth of them, as the task page
     // numbers its results (one count the person reads everywhere; the console's build ids count across tasks).
     familyBuilds: familyBuildsOf(store, family, current.refId, runs),
@@ -201,10 +211,11 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
       return findings.length === 0 ? {} : { findings };
     })(),
     ...(() => {
-      if (ref === null || current.state === "done" || current.state === "cancelled" || live !== null || assignment?.state === "ready-to-check" || !runs.some(r => r.role !== "reviewer" && r.outcome !== null)) return {};
+      if (movedMeta !== null || ref === null || current.state === "done" || current.state === "cancelled" || live !== null || assignment?.state === "ready-to-check" || !runs.some(r => r.role !== "reviewer" && r.outcome !== null)) return {};
       const control = taskControlOf(store, ref.id, now);
       return control.kind === "paused" ? { stopped: { run: control.run } } : {};
     })(),
+    ...(movedMeta === null ? {} : { movedToRoadmap: movedMeta }),
     room: `task:${encodeURIComponent(root.id)}`,
   };
 }

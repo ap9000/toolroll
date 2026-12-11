@@ -33,6 +33,7 @@ public enum WorkspaceMode: String, CaseIterable, Identifiable, Sendable {
     case fleet = "Fleet"
     case canvas = "Canvas"
     case automations = "Automations"
+    case archive = "Archive"
     public var id: String { rawValue }
 }
 
@@ -477,6 +478,14 @@ public final class WorkbenchStore {
         syncRoadmapAndDecideClient()
         restartSSE()
         Task { await decideController.reload() }
+    }
+
+    public func openArchive() {
+        isComposingNewWork = false
+        selectedCliThreadId = nil
+        selectedChatThreadId = nil
+        workspaceMode = .archive
+        Task { await refreshAll() }
     }
 
     public func toggleZenFocus() {

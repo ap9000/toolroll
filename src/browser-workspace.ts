@@ -257,6 +257,8 @@ export type BrowserTasksView = {
   newTask: BrowserLink;
   /** Put away old tasks (an approver's): the preview page. */
   putAway?: BrowserLink | null;
+  /** Approvers may multi-select non-running tasks to move to the Roadmap. */
+  canMoveToRoadmap?: boolean;
   /** v105: subscription windows and monthly budgets, one tile each (an instance operator's; null when there are none). */
   limits: BrowserLimits | null;
   /** The stored-state filter (Any state, Queued, Running, Done, Failed, Cancelled), each a real link starting on page one. */
@@ -279,6 +281,10 @@ export type BrowserTaskRow = {
   action: BrowserLink | null; detail: string | null; problem: string | null; notes: string[];
   /** Put away, or Restore in Archived (task-tidy.md): a POST to the task's own route; null for a viewer or live work. */
   tidy?: { action: string; label: 'Archive' | 'Restore'; returnTo: string } | null;
+  /** True when an approver can select this row to move to the Roadmap (not archived, moved, or running). */
+  movable?: boolean;
+  /** Present when this task was moved to the Roadmap. */
+  movedToRoadmap?: { itemId: string; by: string; reason: string; at: string };
   /** Work (S2a): what this waiting row asks, as Home said it (its ask, line, one act, an agent's question), on the very
    * row the list sends: Needs you is the page's own rows, never a second copy. */
   need?: BrowserHomeRow;
@@ -710,6 +716,12 @@ export type BrowserTaskView = {
   version: { label: string; current: BrowserLink } | null;
   /** Put away (task-tidy.md): "Archived by tidy: <why>", when, and Restore for an approver. */
   archived?: { words: string; at: string; restore: { action: string; returnTo: string } | null } | null;
+  /** Moved to Roadmap (v220): link to the Roadmap item, who/when/reason, and Restore for an approver. */
+  movedToRoadmap?: { itemId: string; itemTitle: string | null; itemHref: string; label: string; words: string; at: string; restore: { action: string; returnTo: string } | null } | null;
+  /** Non-running task an approver can move to the Roadmap (opens the Move to Roadmap dialog). */
+  moveToRoadmap?: { taskId: string; title: string; repo: string | null } | null;
+  /** Task created by promoting a Roadmap item that had earlier moved-from task(s). */
+  promotedFromRoadmap?: { itemId: string; itemTitle: string | null; itemHref: string; earlierTasks: { taskId: string; title: string; href: string }[] } | null;
   /** The status card; `statusCard` stands in when no assignment projection exists. */
   status: AssignmentCard | null;
   statusCard?: BrowserTaskStatusFallback | null;
@@ -860,6 +872,7 @@ export type BrowserTaskMore = { group: "work" | "share" | "danger"; label: strin
   | { kind: "link"; href: string }
   | { kind: "copy" }
   | { kind: "post"; action: string; fields: Record<string, string> }
+  | { kind: "move-to-roadmap" }
   | { kind: "goto"; tab: BrowserTaskTab; target: string });
 /** One project on the Projects page; opening it is a POST to /projects/open. */
 export type BrowserProjectRow = {
@@ -1662,9 +1675,35 @@ export type BrowserRoadmapItemView = {
   viewer?: string;
 };
 
+type BrowserArchiveRow = {
+  id: string;
+  title: string;
+  href: string;
+  project: string | null;
+  by: string;
+  byKind: 'person' | 'tidy';
+  reason: string;
+  at: string;
+  age: string;
+  restore: { action: string; returnTo: string } | null;
+};
+
+/** Archive ("/archive"): put-away tasks (done with it, distinct from Roadmap) with search, reason, who/when, and Restore. */
+export type BrowserArchiveView = {
+  kind: 'archive';
+  q: string;
+  project: string | null;
+  projects: { key: string; label: string; href: string; active: boolean }[] | null;
+  totalCount: number;
+  rows: BrowserArchiveRow[];
+  pages: { first: string | null; next: string | null };
+  putAway: BrowserLink | null;
+};
+
 export type BrowserView =
   | BrowserTasksView
   | BrowserTaskView
+  | BrowserArchiveView
   | BrowserProjectsView
   | BrowserResultView
   | BrowserFlowView
@@ -1976,6 +2015,7 @@ export function browserNavigationOf(path: string, needsYou = 0, needsYouLabel?: 
     { label: 'Work', href: '/', active: pathname === '/' || under('/tasks', '/t', '/r', '/review', '/d', '/activity', '/morning'),
       ...(needsYou > 0 ? { count: needsYou, ...(needsYouLabel === undefined ? {} : { countLabel: needsYouLabel }) } : {}) },
     { label: 'Roadmap', href: '/roadmap', active: under('/roadmap') },
+    { label: 'Archive', href: '/archive', active: under('/archive') },
     { label: 'Chat', href: '/chat', active: under('/chat') },
     { label: 'Settings', href: '/settings', active: under('/settings', '/spend', '/mode', '/people', '/ledger', '/menu',
       '/flows', '/recipes', '/kits', '/routines', '/agents', '/peek', '/term', '/fleet', '/system', '/runs') },

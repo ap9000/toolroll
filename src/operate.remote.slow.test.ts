@@ -721,7 +721,7 @@ describe("the remote policy table", () => {
   it("scopes every cross-project row as a listing or says why it needs every project", () => {
     const installation = [...REMOTE_SCOPES].filter(([, scope]) => scope.kind === "installation").map(([row]) => row);
     expect([...REMOTE_ALL_PROJECTS_ONLY.keys()].sort()).toEqual(installation.sort());
-    expect([...REMOTE_SCOPES].filter(([, scope]) => scope.kind === "listing").map(([row]) => row).sort()).toEqual(["ready", "status", "task list"]);
+    expect([...REMOTE_SCOPES].filter(([, scope]) => scope.kind === "listing").map(([row]) => row).sort()).toEqual(["needs", "ready", "status", "task list"]);
   });
 
   it("gives every runnable row a project scope, routes it to this dispatcher, and finds each row from its own words", () => {

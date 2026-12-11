@@ -53,7 +53,7 @@
  */
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { availableParallelism, hostname, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -542,8 +542,18 @@ export function ownedCacheDir(path) {
   return path;
 }
 
-/** npm's integrity string for some bytes. */
-const integrityOf = bytes => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+/** Strict single-algorithm SHA-512 SRI integrity (`sha512-<86 base64 chars>==`). */
+const STRICT_SHA512_SRI = /^sha512-[A-Za-z0-9+/]{86}==$/;
+const isStrictSha512Integrity = value => typeof value === "string" && STRICT_SHA512_SRI.test(value);
+
+/** Constant-time check that `bytes` match npm's `dist.integrity` (strict SHA-512 SRI). */
+const sha512MatchesIntegrity = (bytes, expected) => {
+  if (!isStrictSha512Integrity(expected)) return false;
+  const want = Buffer.from(expected.slice("sha512-".length), "base64");
+  if (want.length !== 64) return false;
+  const actual = createHash("sha512").update(bytes).digest();
+  return actual.length === want.length && timingSafeEqual(actual, want);
+};
 
 /** The registry's integrity for toolroll@version (npm view). */
 function registryIntegrity(version, env) {
@@ -551,17 +561,43 @@ function registryIntegrity(version, env) {
 }
 
 /**
+ * Fallback download via GitHub release mirror when npm metadata (`npm view`) already lists `toolroll@version`
+ * with a valid sha512 `dist.integrity` but npm's CDN hasn't served the tarball yet. Uses `scripts/npm-cdn-wait.mjs`
+ * with `--allow-github-mirror --any-version` so the same strict URL, redirect, HTTP 200, Content-Length, and
+ * npm-packument `dist.integrity` checks apply; `installPublished` also re-checks the returned bytes against `expected`.
+ */
+function downloadGithubReleaseTarball(version, into, env) {
+  const target = join(into, `toolroll-${version}.tgz`);
+  const argv = [
+    join(dirname(SELF), "npm-cdn-wait.mjs"),
+    "--package", "toolroll",
+    "--version", version,
+    "--allow-github-mirror",
+    "--any-version",
+    "--timeout-seconds", "0",
+    "--interval-seconds", "1",
+    "--download", target,
+    ...(env?.npm_config_registry ? ["--registry", env.npm_config_registry] : []),
+  ];
+  must(sh(process.execPath, argv, { env, timeout: 60_000 }), `GitHub release tarball mirror for toolroll@${version}`);
+  return target;
+}
+
+/**
  * `toolroll@version` installed globally under `prefix`, a fresh folder, every time. The cache keeps only the registry's
  * tarballs: each is read once into memory, checked against the registry's integrity, and that same verified copy is
  * written to a run-owned file beside `prefix` that npm installs from — so a cached tarball swapped after the check is
- * never what gets installed. A cached tarball that doesn't match is discarded and fetched again; a fetched one that
- * doesn't match is never installed. Says whether the tarball came from the cache. `over` installs on top of the release
- * already under `prefix`, as a person's `npm i -g` does (the bridge release below the floor).
+ * never what gets installed. A cached tarball that doesn't match is discarded and fetched again; when `npm pack` fails
+ * (e.g. npm CDN lag right after publish) and npm's `dist.integrity` is a valid sha512 SRI, falls back to the GitHub
+ * release tarball verified against that exact npm integrity. A fetched tarball that doesn't match is never installed.
+ * Says whether the tarball came from the cache. `over` installs on top of the release already under `prefix`, as a
+ * person's `npm i -g` does (the bridge release below the floor).
  */
 export function installPublished(version, prefix, env, {
   cache = CACHE,
   integrity = v => registryIntegrity(v, env),
   fetch = into => { const out = must(sh("npm", ["pack", `toolroll@${version}`, "--json", "--pack-destination", into], { env }), `npm pack toolroll@${version}`); return join(into, JSON.parse(out)[0].filename); },
+  fetchGithub = into => downloadGithubReleaseTarball(version, into, env),
   install = (into, tarball) => must(sh("npm", ["install", "--global", "--prefix", into, tarball, "--no-audit", "--no-fund", "--no-color"], { env }), `npm install -g toolroll@${version}`),
   over = false,
 } = {}) {
@@ -572,13 +608,27 @@ export function installPublished(version, prefix, env, {
   const expected = integrity(version);
   let bytes = null, cached = false;
   try { bytes = readFileSync(kept); } catch { /* not cached yet */ }
-  if (bytes !== null && integrityOf(bytes) === expected) cached = true;
+  if (bytes !== null && bytes.length > 0 && sha512MatchesIntegrity(bytes, expected)) cached = true;
   else {
     if (bytes !== null) rmSync(kept, { force: true });
     const part = mkdtempSync(join(root, `${version}.part-`));
     try {
-      bytes = readFileSync(fetch(part));
-      if (integrityOf(bytes) !== expected) throw Error(`toolroll@${version}'s tarball doesn't match the registry's integrity: not installed`);
+      let fromGithub = false;
+      try {
+        bytes = readFileSync(fetch(part));
+      } catch (npmError) {
+        // Non-negotiable trust rule: never attempt GitHub fallback unless npm already lists a strict sha512 dist.integrity.
+        if (!isStrictSha512Integrity(expected)) throw npmError;
+        try {
+          bytes = readFileSync(fetchGithub(part));
+        } catch (ghError) {
+          throw Error(`${npmError?.message ?? npmError}; GitHub release mirror fallback also failed (${ghError?.message ?? ghError})`);
+        }
+        fromGithub = true;
+      }
+      if (bytes.length === 0 || !sha512MatchesIntegrity(bytes, expected)) {
+        throw Error(`toolroll@${version}'s${fromGithub ? " GitHub release" : ""} tarball doesn't match the registry's integrity: not installed`);
+      }
       writeFileSync(join(part, "verified.tgz"), bytes, { mode: 0o600 });
       renameSync(join(part, "verified.tgz"), kept);
     } finally { rmSync(part, { recursive: true, force: true }); }

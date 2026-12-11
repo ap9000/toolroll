@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { checkLinuxDependencies } from "@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.js";
-import { LINUX_SANDBOX_TOOLS, SANDBOX_LAUNCH_SPEC, linuxSandboxInstallLine, missingLinuxSandboxTools, sandboxRuntimeProblem, srtSpawn, type SandboxLaunchSpec, type SrtTerms } from "./sandbox-runtime.js";
+import { LINUX_SANDBOX_TOOLS, SANDBOX_LAUNCH_SPEC, linuxSandboxInstallLine, missingLinuxSandboxTools, sandboxRuntimeProblem, srtMacosCommand, srtSpawn, type SandboxLaunchSpec, type SrtTerms } from "./sandbox-runtime.js";
 import { managerLine, managerReinstall, packageSystem, reinstallLine } from "./linux-packages.js";
 import { hasUnsafeText } from "./shown-text.js";
 import { checkSeccompHelper, resolveLinuxSandboxTools, sandboxToolsRepair, sandboxToolExclusions, seccompHelperPath, verifyLinuxSandboxTools, type LinuxSandboxTools, type ToolTrust } from "./sandbox-tools.js";
@@ -374,4 +374,29 @@ describe("the Linux sandbox's own programs: root's own, by exact path, checked a
       expect(toolrollInstall(null, join(world, "home")).some(root => target === root || target.startsWith(`${root}/`))).toBe(true);
     });
   });
+
+  if (process.platform === "darwin") {
+    test("srtMacosCommand anchors mandatory write denies at cwd without calling process.chdir (worker-thread safe)", () => {
+      const work = folder("worker-cwd", SYSTEM);
+      const canonicalWork = realpathSync(work);
+      const chdirDescriptor = Object.getOwnPropertyDescriptor(process, "chdir");
+      const beforeCwd = process.cwd();
+      Object.defineProperty(process, "chdir", {
+        value: () => {
+          throw Object.assign(new Error("process.chdir() is not supported in workers"), { code: "ERR_WORKER_UNSUPPORTED_OPERATION" });
+        },
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+      try {
+        const command = srtMacosCommand("/usr/bin/true", [], terms(canonicalWork), work);
+        expect(command).toContain("/usr/bin/sandbox-exec");
+        expect(command).toContain(canonicalWork);
+        expect(process.cwd()).toBe(beforeCwd);
+      } finally {
+        if (chdirDescriptor !== undefined) Object.defineProperty(process, "chdir", chdirDescriptor);
+      }
+    });
+  }
 });

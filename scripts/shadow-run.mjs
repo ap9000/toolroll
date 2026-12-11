@@ -741,7 +741,8 @@ const finish = text => {
   if (finished) return;
   finished = true;
   const done = DONE.exec(text);
-  const reply = done !== null ? "Wrote proof.txt." : JSON.stringify({ version: 1, findings: [] });
+  const inv = [...new Set([...text.matchAll(/^\\| ([^\\s:]+:[^\\s\\[]+) \\[/gm)].map(m => m[1]))].map(id => ({ id, status: "satisfied", note: "Verified." }));
+  const reply = done !== null ? "Wrote proof.txt." : JSON.stringify({ version: 1, findings: [], invariants: inv });
   if (done !== null) {
     writeFileSync("proof.txt", "built " + new Date().toISOString() + "\\n");
     writeFileSync(done[0], JSON.stringify({ version: 1, status: "completed", conclusion: "Wrote proof.txt." }));

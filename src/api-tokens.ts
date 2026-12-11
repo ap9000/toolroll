@@ -12,21 +12,21 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 export type TokenAccess = "read" | "act";
 export type TokenPurpose = "api" | "mcp";
-/** Who a credential stands for: a person (their API token), a person's lead, or a coordinator. */
-export type CredentialKind = "person" | "lead" | "coordinator";
+/** Who a credential stands for: a person (their API token), a person's lead, a coordinator, or Grok Bot. */
+export type CredentialKind = "person" | "lead" | "coordinator" | "grok";
 export const MCP_ROTATION_REFUSAL = "Reconnect the MCP client to renew this token. You can still revoke it here.";
 
 /** Missing purpose is an old ordinary token; an unrecognised stored purpose is never treated as ordinary. */
 export const tokenPurpose = (value: unknown): TokenPurpose => value === undefined || value === "api" ? "api" : "mcp";
 export const tokenRotationProblem = (token: { purpose: TokenPurpose }): string | null => token.purpose === "api" ? null : MCP_ROTATION_REFUSAL;
 export const TOKEN_DAYS = [30, 90, 365] as const;
-/** The prefixed shapes: so_ (a person's API token) and lt_ (a lead token), each `<prefix>_<12 hex>_<43 base64url>`. */
-const PRESENTED = /^(so|lt)_([a-f0-9]{12})_([A-Za-z0-9_-]{43})$/;
-const PREFIX = { person: "so", lead: "lt" } as const;
+/** The prefixed shapes: so_ (a person's API token), lt_ (a lead token), and gb_ (Grok Bot), each `<prefix>_<12 hex>_<43 base64url>`. */
+const PRESENTED = /^(so|lt|gb)_([a-f0-9]{12})_([A-Za-z0-9_-]{43})$/;
+const PREFIX = { person: "so", lead: "lt", grok: "gb" } as const;
 const CID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 
 /** What a presented secret says it is, before any check. A coordinator's secret has no prefix and is hashed whole. */
-export type PresentedCredential = { kind: "person" | "lead"; id: string; secret: string } | { kind: "coordinator"; secret: string };
+export type PresentedCredential = { kind: "person" | "lead" | "grok"; id: string; secret: string } | { kind: "coordinator"; secret: string };
 
 /** A new credential of `kind`: its id, the secret shown once, and the only thing kept, its hash. */
 export function mintCredential(kind: CredentialKind): { id: string; secret: string; token: string; hash: string } {
@@ -42,16 +42,21 @@ export function mintCredential(kind: CredentialKind): { id: string; secret: stri
 
 export const hashSecret = (secret: string) => createHash("sha256").update(secret, "utf8").digest("hex");
 
-/** Read a presented credential's kind and parts; null for nothing at all. A lead token may carry surrounding space. */
+/** Read a presented credential's kind and parts; null for nothing at all. A lead or Grok token may carry surrounding space. */
 export function parseCredential(presented: string): PresentedCredential | null {
   if (presented === "") return null;
-  const match = PRESENTED.exec(presented) ?? (presented.trim().startsWith("lt_") ? PRESENTED.exec(presented.trim()) : null);
-  if (match !== null) return { kind: match[1] === "so" ? "person" : "lead", id: match[2]!, secret: match[3]! };
+  const trimmed = presented.trim();
+  const match = PRESENTED.exec(presented) ?? ((trimmed.startsWith("lt_") || trimmed.startsWith("gb_")) ? PRESENTED.exec(trimmed) : null);
+  if (match !== null) {
+    const kind = match[1] === "so" ? "person" : match[1] === "lt" ? "lead" : "grok";
+    return { kind, id: match[2]!, secret: match[3]! };
+  }
   return { kind: "coordinator", secret: presented };
 }
 
 export const mintApiToken = () => mintCredential("person");
 export const mintLeadToken = () => mintCredential("lead");
+export const mintGrokToken = () => mintCredential("grok");
 
 /** The id and secret of something shaped like an API token, or null. */
 export function parseApiToken(presented: string): { id: string; secret: string } | null {
@@ -63,6 +68,12 @@ export function parseApiToken(presented: string): { id: string; secret: string }
 export function parseLeadToken(presented: string): { id: string; secret: string } | null {
   const parsed = parseCredential(presented);
   return parsed?.kind === "lead" ? { id: parsed.id, secret: parsed.secret } : null;
+}
+
+/** The id and secret of something shaped like a Grok Bot token, or null. */
+export function parseGrokToken(presented: string): { id: string; secret: string } | null {
+  const parsed = parseCredential(presented);
+  return parsed?.kind === "grok" ? { id: parsed.id, secret: parsed.secret } : null;
 }
 
 /** Whether the secret is the one whose hash was kept, in constant time. */

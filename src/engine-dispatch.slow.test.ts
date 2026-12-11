@@ -22,6 +22,7 @@ import { EngineRoleClient, OwnEngine, spawnEngine, type EngineChannel } from "./
 import { DispatchCoordinator, startDispatchWorker } from "./dispatch-worker.js";
 import { setProjectCheckLevel } from "./check-levels.js";
 import { termsArgs } from "../test/approval-terms.js";
+import { outsideTempDir } from "../test/short-temp.js";
 import type { Runner } from "./builder.js";
 import { clearProviderKey, saveProviderKey } from "./keys.js";
 import { modeDigestOf, modeTermsJson, presetTerms } from "./modes.js";
@@ -540,14 +541,19 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
   }, 45_000);
 
   test("HIGH (e): graceful shutdown drains admitted reviews on the review thread before terminating it", async () => {
-    const dir = scratch("tr-review-drain-");
-    const dbFile = join(dir, "orders.db");
-    const evidenceRoot = join(dir, "evidence");
-    const repo = join(dir, "repo");
+    const dir = outsideTempDir(".so-review-drain-");
+    dirs.push(dir);
+    // Separate Toolroll's fenced state folder from binDir/repo/signals (all outside TMPDIR so Linux bwrap's
+    // fresh /tmp and macOS launch-folder denies never hide binDir/claude or reviewGo, while keeping stateDir denied).
+    const stateDir = join(dir, "state");
+    const dbFile = join(stateDir, "orders.db");
+    const evidenceRoot = join(stateDir, "evidence");
+    // Place repo in its own projects/ folder so taskBoundary's sibling-repo deny stays inside projects/
+    // and does not deny binDir/claude or reviewGo (just like /usr/local/bin sits outside ~/Developer).
+    const repo = join(dir, "projects", "repo");
     const origin = join(dir, "origin.git");
     const trustedUrl = "https://trusted.example/repo.git";
     const binDir = join(dir, "bin");
-    const reviewStarted = join(dir, "review-started.flag");
     const reviewGo = join(dir, "review-go.flag");
     initGitRepo(repo);
     execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
@@ -567,6 +573,7 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
     mkdirSync(evidenceRoot, { recursive: true });
 
     // Stand-in git wrapper maps the recorded trusted remote URL to the test's local bare origin (offline).
+    writeFileSync(join(binDir, "package.json"), '{"type":"commonjs"}\n');
     const gitBin = join(binDir, "git");
     writeFileSync(
       gitBin,
@@ -574,13 +581,27 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
     );
     chmodSync(gitBin, 0o755);
 
-    // Stand-in claude binary for the review thread: signals start, waits for go, emits valid review stream-json.
+    // Stand-in claude binary for the review thread: runs inside the real private-only OS fence, waits for
+    // readable reviewGo outside stateDir (never writes outside its private temp), and emits valid review output
+    // including required derived invariant judgements.
     const claudeBin = join(binDir, "claude");
     writeFileSync(
       claudeBin,
-      `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.76 (Claude Code)"; exit 0; fi\ntouch "${reviewStarted}"\ni=0\nwhile [ ! -f "${reviewGo}" ] && [ "$i" -lt 400 ]; do\n  sleep 0.05\n  i=$((i + 1))\ndone\nprintf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"result":"Clean review.","structured_output":{"version":1,"findings":[]},"session_id":"rev-shutdown-1"}'\n`,
+      `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.76 (Claude Code)"; exit 0; fi\nprintf '%s\\n' '{"type":"system","subtype":"init","session_id":"rev-shutdown-1","model":"claude-sonnet"}'\ni=0\nwhile [ ! -f "${reviewGo}" ] && [ "$i" -lt 400 ]; do\n  sleep 0.05\n  i=$((i + 1))\ndone\nprintf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"result":"Clean review.","structured_output":{"version":1,"findings":[],"invariants":[{"id":"acc:c1","status":"satisfied","note":"Verified."},{"id":"check:verification","status":"satisfied","note":"Verified."}]},"session_id":"rev-shutdown-1"}'\n`,
     );
     chmodSync(claudeBin, 0o755);
+
+    const activeReviewerRunId = (afterId = 0): number | null => {
+      const check = openStore(dbFile);
+      try {
+        const ref = check.lookupRef("t-rev-1");
+        if (ref === null) return null;
+        const found = check.runsFor(ref.id).find(r => r.role === "reviewer" && r.id > afterId && r.outcome === null && r.providerStartedAt !== null);
+        return found?.id ?? null;
+      } finally {
+        check.close();
+      }
+    };
 
     const savedPath = process.env["PATH"];
     process.env["PATH"] = `${binDir}:${savedPath ?? ""}`;
@@ -614,8 +635,8 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
         const base = baseSha;
         buildRunId = store.startRun({ taskRef: ref.id, leaseId: "lease-rev-1", runner: "r-rev-drain", branch: "toolroll/t-rev-1", worktree: join(dir, "wt"), route: authority.stamp, now });
         store.stampRun(buildRunId, { scopeDigest: store.getScope("t-rev-1")!.digest, baseRevision: base });
-        const patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n";
-        storeEvidence(store, evidenceRoot, buildRunId, "terminal-diff", "terminal-diff.patch", Buffer.from(patch), "git diff (exit 0)", now, { captureStatus: "ok" });
+        const patch = execFileSync("git", ["-C", repo, "--no-replace-objects", "diff", "--no-ext-diff", "--no-textconv", "--no-color", base, head, "--"]);
+        storeEvidence(store, evidenceRoot, buildRunId, "terminal-diff", "terminal-diff.patch", patch, "git diff (exit 0)", now, { captureStatus: "ok" });
         storeEvidence(store, evidenceRoot, buildRunId, "check-log", "check.txt", Buffer.from("ok"), "true", now, { captureStatus: "ok" });
         store.recordOutcomeFacts(buildRunId, { headRevision: head, handoff: "Updated a.txt." });
         store.finishRun(buildRunId, { outcome: "built", committed: true, now });
@@ -632,7 +653,12 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
         // Path 1: per-repo watch cleanup calls drainReviews([repo], true) and waits for admitted reviews to settle.
         const beat = await worker.reviewBeat({ runner: "r-rev-drain", token: runnerToken, repos: [repo], watchIncarnation: "inc-rev-drain" });
         expect(beat.error).toBeUndefined();
-        await waitForFact("admitted review start on review thread", () => existsSync(reviewStarted));
+        let firstReviewerRunId = 0;
+        await waitForFact("admitted review start on review thread", () => {
+          const id = activeReviewerRunId(0);
+          if (id !== null) firstReviewerRunId = id;
+          return id !== null;
+        });
         let drained = false;
         const draining = worker.drainReviews([repo], true).then(() => { drained = true; });
         await new Promise(resolve => setTimeout(resolve, 100)); // guard: bound verify drain waits for active review
@@ -650,7 +676,6 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
 
         // Path 2: worker.close() drains admitted reviews on graceful shutdown before terminating the review thread,
         // and a repo that previously drained during watch relaunch can still run new reviews.
-        rmSync(reviewStarted, { force: true });
         rmSync(reviewGo, { force: true });
         const s2 = openStore(dbFile);
         let buildRunId2 = 0;
@@ -661,7 +686,8 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
           if (!authority?.ok) throw new Error("expected builder authority");
           buildRunId2 = s2.startRun({ taskRef: ref.id, leaseId: "lease-rev-2", runner: "r-rev-drain", branch: "toolroll/t-rev-1", worktree: join(dir, "wt2"), route: authority.stamp, now: now2 });
           s2.stampRun(buildRunId2, { scopeDigest: s2.getScope("t-rev-1")!.digest, baseRevision: baseSha });
-          storeEvidence(s2, evidenceRoot, buildRunId2, "terminal-diff", "terminal-diff.patch", Buffer.from("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-new\n+newer\n"), "git diff (exit 0)", now2, { captureStatus: "ok" });
+          const patch2 = execFileSync("git", ["-C", repo, "--no-replace-objects", "diff", "--no-ext-diff", "--no-textconv", "--no-color", baseSha, head2, "--"]);
+          storeEvidence(s2, evidenceRoot, buildRunId2, "terminal-diff", "terminal-diff.patch", patch2, "git diff (exit 0)", now2, { captureStatus: "ok" });
           storeEvidence(s2, evidenceRoot, buildRunId2, "check-log", "check.txt", Buffer.from("ok"), "true", now2, { captureStatus: "ok" });
           s2.recordOutcomeFacts(buildRunId2, { headRevision: head2, handoff: "Updated a.txt again." });
           s2.finishRun(buildRunId2, { outcome: "built", committed: true, now: now2 });
@@ -673,7 +699,7 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
 
         const beat2 = await worker.reviewBeat({ runner: "r-rev-drain", token: runnerToken, repos: [repo], watchIncarnation: "inc-rev-drain" });
         expect(beat2.error).toBeUndefined();
-        await waitForFact("second admitted review start on review thread", () => existsSync(reviewStarted));
+        await waitForFact("second admitted review start on review thread", () => activeReviewerRunId(firstReviewerRunId) !== null);
         const closing = worker.close();
         writeFileSync(reviewGo, "go\n");
         await closing;
