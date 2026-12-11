@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { isAllowedTarballUrl, probeNpmCdn, runCli, waitForNpmCdn } from "../scripts/npm-cdn-wait.mjs";
+import { isAllowedGithubDownloadUrl, isAllowedTarballUrl, probeNpmCdn, runCli, waitForNpmCdn } from "../scripts/npm-cdn-wait.mjs";
 
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+const sha512Sri = (bytes: Buffer) => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
 
 describe("scripts/npm-cdn-wait.mjs", () => {
   test("isAllowedTarballUrl accepts only HTTPS URLs on the exact registry origin without credentials", () => {
@@ -166,5 +170,155 @@ describe("scripts/npm-cdn-wait.mjs", () => {
     );
     expect(okCode).toBe(0);
     expect(okLogs.some(line => line.includes("npm CDN installable: toolroll@0.9.161 verified"))).toBe(true);
+  });
+
+  test("isAllowedGithubDownloadUrl allows only HTTPS GitHub asset hosts without credentials", () => {
+    for (const good of [
+      "https://github.com/ap9000/toolroll/releases/download/v0.9.166/toolroll-0.9.166.tgz",
+      "https://objects.githubusercontent.com/github-production-release-asset/foo",
+      "https://release-assets.githubusercontent.com/foo",
+      "https://github-releases.githubusercontent.com/foo",
+    ]) {
+      expect(isAllowedGithubDownloadUrl(good), good).toBe(true);
+    }
+    for (const bad of [
+      "",
+      "http://github.com/ap9000/toolroll/releases/download/v0.9.166/toolroll-0.9.166.tgz",
+      "https://user:pass@github.com/ap9000/toolroll/releases/download/v0.9.166/toolroll-0.9.166.tgz",
+      "https://evil.example/toolroll-0.9.166.tgz",
+      "https://github.com.evil.example/toolroll-0.9.166.tgz",
+    ]) {
+      expect(isAllowedGithubDownloadUrl(bad), bad).toBe(false);
+    }
+  });
+
+  test("--allow-github-mirror accepts GitHub release bytes matching npm dist.integrity and writes verified --download output", async () => {
+    const root = mkdtempSync(join(tmpdir(), "so-cdn-wait-gh-"));
+    try {
+      const version = "0.9.166";
+      const goodBytes = Buffer.from("verified-release-tarball-0.9.166");
+      const integrity = sha512Sri(goodBytes);
+      const npmTarballUrl = `https://registry.npmjs.org/toolroll/-/toolroll-${version}.tgz`;
+      const ghUrl = `https://github.com/ap9000/toolroll/releases/download/v${version}/toolroll-${version}.tgz`;
+      const ghAssetUrl = `https://objects.githubusercontent.com/asset/toolroll-${version}.tgz`;
+      const outPath = join(root, `toolroll-${version}.tgz`);
+
+      const fetchImpl = (async (url: string | URL) => {
+        const target = String(url);
+        if (target === "https://registry.npmjs.org/toolroll") {
+          return new Response(JSON.stringify({
+            "dist-tags": { latest: version },
+            versions: { [version]: { dist: { tarball: npmTarballUrl, integrity } } },
+          }), { status: 200 });
+        }
+        if (target === npmTarballUrl) return new Response("CDN lag", { status: 404 });
+        if (target === ghUrl) return new Response(null, { status: 302, headers: { location: ghAssetUrl } });
+        if (target === ghAssetUrl) {
+          return new Response(goodBytes, { status: 200, headers: { "content-length": String(goodBytes.length) } });
+        }
+        throw new Error(`unexpected URL: ${target}`);
+      }) as typeof fetch;
+
+      const logs: string[] = [];
+      const code = await runCli(
+        ["--package", "toolroll", "--version", version, "--allow-github-mirror", "--download", outPath, "--timeout-seconds", "10", "--interval-seconds", "5"],
+        { fetchImpl, now: () => 0, sleep: async () => {}, log: (line: string) => logs.push(line) },
+      );
+
+      expect(code).toBe(0);
+      expect(readFileSync(outPath)).toEqual(goodBytes);
+      expect(logs.some(line => line.includes("via GitHub release mirror verified against npm integrity"))).toBe(true);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test("--allow-github-mirror refuses mismatched/partial/unreachable GitHub bytes and falls back to npm, and refuses missing packument version or integrity", async () => {
+    const version = "0.9.166";
+    const goodBytes = Buffer.from("canonical-tarball-0.9.166");
+    const integrity = sha512Sri(goodBytes);
+    const npmTarballUrl = `https://registry.npmjs.org/toolroll/-/toolroll-${version}.tgz`;
+    const ghUrl = `https://github.com/ap9000/toolroll/releases/download/v${version}/toolroll-${version}.tgz`;
+
+    // 1. Version missing from packument or missing/downgraded integrity -> refuses without calling GitHub.
+    for (const doc of [
+      { "dist-tags": { latest: "0.9.165" }, versions: {} },
+      { "dist-tags": { latest: version }, versions: { [version]: { dist: { tarball: npmTarballUrl } } } },
+      { "dist-tags": { latest: version }, versions: { [version]: { dist: { tarball: npmTarballUrl, integrity: "sha256-abc" } } } },
+    ]) {
+      const seen: string[] = [];
+      const probe = await probeNpmCdn({
+        pkg: "toolroll",
+        version,
+        allowGithubMirror: true,
+        fetchImpl: (async (url: string | URL) => {
+          seen.push(String(url));
+          return new Response(JSON.stringify(doc), { status: 200 });
+        }) as typeof fetch,
+      });
+      expect(probe.ready).toBe(false);
+      expect(seen.some(u => u.includes("github.com"))).toBe(false);
+    }
+
+    // 2. Attempt 1: GitHub mismatch -> refused; Attempt 2: GitHub unreachable -> refused; Attempt 3: GitHub partial (206 & truncated) -> refused; Attempt 5: npm catches up -> succeeds.
+    let attempt = 0;
+    let clock = 0;
+    const logs: string[] = [];
+    const fetchImpl = (async (url: string | URL) => {
+      const target = String(url);
+      if (target === "https://registry.npmjs.org/toolroll") {
+        attempt += 1;
+        return new Response(JSON.stringify({
+          "dist-tags": { latest: version },
+          versions: { [version]: { dist: { tarball: npmTarballUrl, integrity } } },
+        }), { status: 200 });
+      }
+      if (target === npmTarballUrl) {
+        if (attempt < 5) return new Response("CDN lag", { status: 404 });
+        return new Response(goodBytes, { status: 200, headers: { "content-length": String(goodBytes.length) } });
+      }
+      if (target === ghUrl) {
+        if (attempt === 1) return new Response(Buffer.from("wrong-github-bytes"), { status: 200 });
+        if (attempt === 2) throw new TypeError("fetch failed");
+        if (attempt === 3) return new Response(goodBytes.subarray(0, 8), { status: 206 });
+        if (attempt === 4) {
+          return new Response(goodBytes.subarray(0, 10), {
+            status: 200,
+            headers: { "content-length": String(goodBytes.length) },
+          });
+        }
+      }
+      throw new Error(`unexpected URL: ${target}`);
+    }) as typeof fetch;
+
+    const root = mkdtempSync(join(tmpdir(), "so-cdn-wait-fallback-"));
+    try {
+      const outPath = join(root, "toolroll.tgz");
+      const res = await waitForNpmCdn({
+        pkg: "toolroll",
+        version,
+        allowGithubMirror: true,
+        downloadPath: outPath,
+        timeoutMs: 60_000,
+        intervalMs: 5_000,
+        fetchImpl,
+        now: () => clock,
+        sleep: async ms => { clock += ms; },
+        log: line => logs.push(line),
+      });
+      expect(res).toEqual({
+        ready: true,
+        elapsedSeconds: 20,
+        attempts: 5,
+        bytes: goodBytes.length,
+        tarballUrl: npmTarballUrl,
+        source: "npm",
+        integrity,
+      });
+      expect(existsSync(outPath)).toBe(true);
+      expect(readFileSync(outPath)).toEqual(goodBytes);
+      expect(logs[0]).toContain("does not match npm dist.integrity");
+      expect(logs[1]).toContain("fetch failed");
+      expect(logs[2]).toContain("HTTP 206");
+      expect(logs[3]).toContain("truncated");
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

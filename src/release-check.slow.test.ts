@@ -543,6 +543,57 @@ describe("the upgrade path step", () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  test("when npm pack lags behind npm view, installPublished falls back to GitHub release bytes matching npm dist.integrity and refuses mismatched or unanchored bytes", () => {
+    const root = mkdtempSync(join(tmpdir(), "so-upgrade-gh-mirror-"));
+    try {
+      const cache = join(root, "cache");
+      const npm = fakeNpm();
+      let ghCalls = 0;
+
+      // 1. Matching GitHub bytes install and cache when npm pack fails.
+      expect(installPublished("0.9.7", join(root, "ok"), {}, {
+        cache,
+        ...npm.seams,
+        fetch: () => { throw new Error("npm pack E404"); },
+        fetchGithub: into => {
+          ghCalls += 1;
+          const at = join(into, "toolroll-0.9.7.tgz");
+          writeFileSync(at, npm.bytes("0.9.7"));
+          return at;
+        },
+      })).toBe("installed");
+      expect(ghCalls).toBe(1);
+      expect(npm.handed.at(-1)).toBe(npm.bytes("0.9.7"));
+
+      // 2. Mismatched GitHub bytes are refused without caching or installing.
+      expect(() => installPublished("0.9.8", join(root, "bad-bytes"), {}, {
+        cache,
+        ...npm.seams,
+        fetch: () => { throw new Error("npm pack E404"); },
+        fetchGithub: into => {
+          ghCalls += 1;
+          const at = join(into, "toolroll-0.9.8.tgz");
+          writeFileSync(at, "tampered-github-bytes\n");
+          return at;
+        },
+      })).toThrow(/GitHub release tarball doesn't match the registry's integrity/);
+      expect(existsSync(join(root, "bad-bytes"))).toBe(false);
+      expect(existsSync(join(cache, "toolroll-0.9.8.tgz"))).toBe(false);
+
+      // 3. Missing or non-sha512 registry integrity never calls fetchGithub.
+      const beforeCalls = ghCalls;
+      expect(() => installPublished("0.9.9", join(root, "no-integrity"), {}, {
+        cache,
+        ...npm.seams,
+        integrity: () => "sha256-not-sha512",
+        fetch: () => { throw new Error("npm pack E404"); },
+        fetchGithub: () => { ghCalls += 1; throw new Error("should never run"); },
+      })).toThrow(/npm pack E404/);
+      expect(ghCalls).toBe(beforeCalls);
+      expect(existsSync(join(root, "no-integrity"))).toBe(false);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   test("published releases, oldest first; a prerelease is not one", () => {
     expect(lastPublished(["0.9.10", "0.9.4", "0.9.9-beta.1", "0.9.8", "0.10.0", "0.9.9"], 3)).toEqual(["0.9.9", "0.9.10", "0.10.0"]);
     expect(lastPublished(["0.9.10", "0.9.4", "0.9.9-beta.1"])).toEqual(["0.9.4", "0.9.10"]);
