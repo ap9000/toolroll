@@ -51,6 +51,11 @@ import {
   isWarmPath,
   WORKTREE_INCLUDE_FILE,
 } from "./warm-pool.js";
+import {
+  allocateCheckoutResources,
+  releaseCheckoutResources,
+  type CheckoutResources,
+} from "./checkout-resources.js";
 
 export type Runner = (
   file: string,
@@ -116,6 +121,8 @@ export type LeaseResult =
       warmClaimed?: boolean;
       /** Files copied from the project's `.worktreeinclude` into this newly created checkout. */
       includedFiles?: string[];
+      /** Exclusive per-checkout port range and isolated database resources for this lease. */
+      resources?: CheckoutResources;
       reclaimed?: string;
       resumedFromRun?: number;
       recoveryKind?: "completed" | "partial";
@@ -719,10 +726,35 @@ export class WorktreePool {
       };
     }
 
-    this.store.saveWorktree(row);
-    if (prelinkedSetupDigest !== null) {
-      this.store.stampWorktreeSetup(path, prelinkedSetupDigest);
-      row.setupDigest = prelinkedSetupDigest;
+    const taskId = request.taskRef === undefined ? null : this.store.refForId(request.taskRef)?.externalId ?? null;
+    const allocated = await allocateCheckoutResources({
+      poolRoot: this.options.root,
+      worktree: path,
+      taskId,
+      branch: request.branch,
+      token: row.leaseEpoch ?? null,
+      now: request.now,
+      isOccupied: other => worktreeProcessOccupancy(other).held,
+    });
+    if (!allocated.ok) {
+      try { rmSync(join(path, MARKER), { force: true }); } catch { /* best-effort */ }
+      return {
+        ok: false,
+        reason: "reservation",
+        message: `${path} could not reserve isolated ports/database: ${allocated.message}`,
+      };
+    }
+
+    try {
+      this.store.saveWorktree(row);
+      if (prelinkedSetupDigest !== null) {
+        this.store.stampWorktreeSetup(path, prelinkedSetupDigest);
+        row.setupDigest = prelinkedSetupDigest;
+      }
+    } catch (error) {
+      await releaseCheckoutResources(this.options.root, path);
+      try { rmSync(join(path, MARKER), { force: true }); } catch { /* best-effort */ }
+      throw error;
     }
     return {
       ok: true,
@@ -730,6 +762,7 @@ export class WorktreePool {
       created,
       ...(warmClaimed ? { warmClaimed: true } : {}),
       ...(includedFiles.length > 0 ? { includedFiles } : {}),
+      resources: allocated.resources,
       ...(reclaimed === undefined ? {} : { reclaimed }),
       ...(resumedFromRun === undefined ? {} : { resumedFromRun }),
       ...(recoveryKind === undefined ? {} : { recoveryKind }),
@@ -893,6 +926,7 @@ export class WorktreePool {
       this.store.saveWorktree(row);
       rmSync(join(path, MARKER), { force: true });
     });
+    await releaseCheckoutResources(this.options.root, path);
 
     if (dirty === null) {
       return { ok: false, reason: "git", message: `${path} could not be inspected on release` };
@@ -932,6 +966,7 @@ export class WorktreePool {
     // The branch is disposable too; a failure here is bookkeeping, not custody.
     await this.teardown(existing.repo, ["branch", "-D", existing.branch]);
     forgetIncludedRecord(path);
+    await releaseCheckoutResources(this.options.root, path);
     this.store.forgetWorktree(path);
     void now;
     return { ok: true };
@@ -1264,6 +1299,7 @@ export class WorktreePool {
     try { writeFileSync(note, `${process.pid} storage-retention removing ${currentBootId() ?? "unknown"} ${hostname()} ${currentMachineId() ?? "unknown"}\n`, "utf8"); } catch { return false; }
     const gone = await this.teardown(row.repo, ["worktree", "remove", "--force", row.path]);
     if (gone.code !== 0) { rmSync(note, { force: true }); return false; }
+    await releaseCheckoutResources(this.options.root, row.path);
     this.forgetRemoved(row);
     return true;
   }
@@ -1292,6 +1328,7 @@ export class WorktreePool {
     });
     if (aborted) return "aborted";
     if (gone.code !== 0) return (await this.isDirty(row.path, false, git)) === false ? "git refused" : "has changes";
+    await releaseCheckoutResources(this.options.root, row.path);
     this.forgetRemoved(row);
     return "removed";
   }
