@@ -26,6 +26,7 @@ import { attachFindings, candidateReviewStanding, closeFinding, findingsOfTask, 
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { maybeRequestAutoReview } from "./dispose.js";
 import { adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, prepareReviewDiff, revisionNoteOf, splitReviewDiff, startReviewSlots, type BuildReviewReport } from "./build-review.js";
+import { handoffBytes } from "../test/handoff-fixture.js";
 import { createRunHostDir, runHostExitPath, writeRunHostRecord, writeRunHostSpec, type RunHostExitRecord, type RunHostRecord } from "./run-host.js";
 import { parseBuildFindings, type BuildFinding } from "./reviewer.js";
 import { assignmentOf } from "./assignment.js";
@@ -81,6 +82,15 @@ function finishedBuild(taskId: string, exit = 0, patch = PATCH, opts: { head?: s
   store.stampRun(run, { scopeDigest: store.getScope(taskId)!.digest, baseRevision: buildBase });
   storeEvidence(store, root, run, "terminal-diff", "terminal-diff.patch", Buffer.from(patch), "git diff (exit 0)", at, { captureStatus: "ok" });
   storeEvidence(store, root, run, "check-log", "check.txt", Buffer.from(exit === 0 ? "1 passed" : "1 failed"), "npm test", at, { captureStatus: "ok" });
+  storeEvidence(store, root, run, "handoff", "handoff.json", handoffBytes(run, {
+    taskId,
+    branch: `so/${taskId}`,
+    base: buildBase,
+    head: buildHead,
+    conclusion: "Added the payout limit.",
+    rootCause: "No defect — added the requested payout cap across callers.",
+    checkedSurfaces: ["src/payouts.ts"],
+  }), "builder handoff", at, { captureStatus: "ok" });
   store.recordOutcomeFacts(run, { headRevision: buildHead, handoff: "Added the payout limit." });
   store.finishRun(run, { outcome: "built", committed: true, now: at });
   store.setTaskState(taskId, "done", at);

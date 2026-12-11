@@ -268,6 +268,9 @@ export type ParsedHandoff = {
   assumptions: string[];
   notDone: string[];
   risks: string[];
+  /** Root-cause-first audit: one-line root cause and audited sibling callers/projections/surfaces (agent declaration, never verification). */
+  rootCause: string | null;
+  checkedSurfaces: string[];
   /** The builder's own self-check notes (builder-self-check.ts): agent-reported display text, never a check. */
   selfCheck?: HandoffSelfCheck;
 };
@@ -472,6 +475,37 @@ export function handoffReportOf(handoff: Pick<ParsedHandoff, (typeof HANDOFF_REP
   return Object.fromEntries(HANDOFF_REPORT_FIELDS.filter(field => handoff[field].length > 0).map(field => [field, [...handoff[field]]]));
 }
 
+/** One-line root cause from a handoff: dropped when empty or disguised with controls / direction overrides. */
+function handoffRootCause(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  if (value.trim() === "" || hasDisguisedText(value)) return null;
+  return compactHandoffText(value, HANDOFF_ITEM_CAP);
+}
+
+/** Audited sibling callers, projections, or surfaces: one line each, capped, never disguised. */
+function handoffSurfaces(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((one): one is string => typeof one === "string" && one.trim() !== "" && !hasDisguisedText(one))
+    .slice(0, HANDOFF_LIST_CAP)
+    .map(one => compactHandoffText(one, HANDOFF_ITEM_CAP));
+}
+
+/** The root-cause audit fields a handoff artifact or typed HandoffResult keeps: present only when reported. */
+export function handoffRootCauseOf(
+  handoff: Pick<ParsedHandoff, "rootCause" | "checkedSurfaces">,
+): { rootCause?: string; checkedSurfaces?: string[] } {
+  return {
+    ...(handoff.rootCause === null ? {} : { rootCause: handoff.rootCause }),
+    ...(handoff.checkedSurfaces.length === 0 ? {} : { checkedSurfaces: [...handoff.checkedSurfaces] }),
+  };
+}
+
+type ParseHandoffOptions = {
+  /** Require non-empty rootCause and at least one checkedSurfaces entry when status is "completed" or "no-change". */
+  requireRootCause?: boolean;
+};
+
 /**
  * The handoff's optional `selfCheck` block: at most 8 tests (a one-line command and passed, failed or not-run) and at
  * most 5 one-line notes, compacted like the report lists. A malformed entry is dropped, never the handoff; a block
@@ -494,6 +528,7 @@ function handoffSelfCheckOf(value: unknown): HandoffSelfCheck | undefined {
 
 export function parseHandoff(
   raw: string,
+  options?: ParseHandoffOptions,
 ): { ok: true; handoff: ParsedHandoff } | { ok: false; problems: Problem[] } {
   if (Buffer.byteLength(raw, "utf8") > HANDOFF_PAYLOAD_CAP) {
     return { ok: false, problems: [{ reason: "too-large", message: `the handoff is over ${HANDOFF_PAYLOAD_CAP} bytes` }] };
@@ -558,6 +593,18 @@ export function parseHandoff(
   }
 
   const findingReplies = parseHandoffFindingReplies(body["findingReplies"], problems);
+  const rootCause = handoffRootCause(body["rootCause"]);
+  const checkedSurfaces = handoffSurfaces(body["checkedSurfaces"]);
+  if (options?.requireRootCause === true && (status === "completed" || status === "no-change") && (rootCause === null || checkedSurfaces.length === 0)) {
+    const missing = [
+      ...(rootCause === null ? ['non-empty "rootCause"'] : []),
+      ...(checkedSurfaces.length === 0 ? ['at least one "checkedSurfaces" entry'] : []),
+    ];
+    problems.push({
+      reason: "missing-root-cause",
+      message: `a completed or no-change handoff requires ${missing.join(" and ")}`,
+    });
+  }
   if (problems.length > 0) return { ok: false, problems };
 
   const parsedChanges = parseHandoffChanges(body["changes"]);
@@ -581,6 +628,8 @@ export function parseHandoff(
       assumptions: handoffReportList(body["assumptions"]),
       notDone: handoffReportList(body["notDone"]),
       risks: handoffReportList(body["risks"]),
+      rootCause,
+      checkedSurfaces,
       ...(selfCheck === undefined ? {} : { selfCheck }),
     },
   };

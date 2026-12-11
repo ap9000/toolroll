@@ -127,6 +127,12 @@ export function parseHandoffResult(
       }
     }
   }
+  if (r.rootCause !== undefined && (r.rootCause.trim() === "" || hasDisguisedText(r.rootCause))) {
+    return { ok: false, reason: "invalid", problem: "HandoffResult rootCause must be plain non-empty text." };
+  }
+  if (r.checkedSurfaces !== undefined && r.checkedSurfaces.some(item => item.trim() === "" || hasDisguisedText(item))) {
+    return { ok: false, reason: "invalid", problem: "HandoffResult checkedSurfaces contains blank or disguised entries." };
+  }
   if (r.head.branch.trim() === "" || hasDisguisedText(r.head.branch) || !/^[0-9a-f]{7,64}$/i.test(r.head.sha)) {
     return { ok: false, reason: "invalid", problem: "HandoffResult head must name a valid branch and commit SHA." };
   }
@@ -152,6 +158,8 @@ export function parseHandoffResult(
         ...(rep.file === undefined ? {} : { file: rep.file }),
       })),
     }),
+    ...(r.rootCause === undefined ? {} : { rootCause: cleanLine(r.rootCause) }),
+    ...(r.checkedSurfaces === undefined ? {} : { checkedSurfaces: r.checkedSurfaces.map(cleanLine) }),
     ...(r.selfCheck === undefined ? {} : {
       selfCheck: {
         ...r.selfCheck,

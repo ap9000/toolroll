@@ -91,6 +91,7 @@ describe("the handoff contract", () => {
       read: readResult,
       valid: [
         { name: "full typed HandoffResult with findingReplies", input: validResult },
+        { name: "typed HandoffResult with rootCause and checkedSurfaces", input: { ...validResult, rootCause: "Missing cap check in worker.", checkedSurfaces: ["src/worker.ts", "src/http.ts"] } },
         { name: "typed HandoffResult with selfCheck", input: { ...validResult, selfCheck: SELF_CHECK } },
         { name: "failed HandoffResult without findingReplies", input: { ...validResult, outcome: "failed", findingReplies: undefined } },
       ],

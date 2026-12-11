@@ -96,6 +96,9 @@ export const handoffResultSchema = z.strictObject({
   artifacts: z.array(z.string().min(1).max(300)).max(32),
   head: handoffHeadSchema,
   findingReplies: z.array(handoffFindingReplySchema).max(64).optional(),
+  /** Root-cause-first audit for bug fixes: one-line root cause and audited sibling surfaces (untrusted agent declaration, never verification). */
+  rootCause: z.string().min(1).max(300).optional(),
+  checkedSurfaces: z.array(z.string().min(1).max(300)).max(20).optional(),
   /** Machine-recorded self-check on current main before handoff; absent on historical results. */
   selfCheck: handoffSelfCheckSchema.optional(),
 });
@@ -129,6 +132,9 @@ export const handoffSchema = versioned(HANDOFF_VERSION, {
   assumptions: z.array(z.string()).optional(),
   notDone: z.array(z.string()).optional(),
   risks: z.array(z.string()).optional(),
+  /** Root-cause-first audit (bug fixes): one-line root cause and audited sibling surfaces; agent declaration, never verification. */
+  rootCause: z.string().optional(),
+  checkedSurfaces: z.array(z.string()).optional(),
   /** Wave 2 typed HandoffResult. Absent on historical handoffs written before Wave 2. */
   result: handoffResultSchema.optional(),
   /** Absent on handoffs written before the self-check existed (and on roads that never run one), read as not checked. */
