@@ -9,8 +9,11 @@
  *      unless `--any-version` is set) when the fresh endpoint is unavailable. Every metadata
  *      request/response URL and `dist.tarball` must stay on an exact allowlisted npm-owned HTTPS
  *      host (`registry.npmjs.org`, no credentials, default port, no untrusted redirects).
- *   2. Fetching that tarball URL returns HTTP 200 (complete body matching Content-Length) whose digest matches
- *      the expected SHA-256 and/or npm's packument `dist.integrity` (strict `sha512-...`);
+ *   2. Both fresh and normal metadata MUST carry a strict `sha512-...` `dist.integrity` (identical to the
+ *      updater, even when Publish's `--sha256` is supplied); missing/empty/non-sha512 integrity in fresh
+ *      metadata falls back to the normal registry read and stays not ready until strict `sha512` appears.
+ *      Fetching the tarball URL must return HTTP 200 (complete body matching Content-Length) whose bytes
+ *      ALWAYS match npm's `dist.integrity` (strict `sha512-...`) and `--sha256` when supplied;
  *   3. With `--allow-github-mirror`, when npm metadata already lists `<version>` with a valid `sha512` `dist.integrity`
  *      but npm's CDN tarball is not served yet (404/410/502/503/504 or request failure), downloads the exact release
  *      tarball from `https://github.com/<repo>/releases/download/v<version>/<pkg>-<version>.tgz` and accepts it ONLY
@@ -353,12 +356,16 @@ async function probeFreshMetadata({
   if (!isAllowedTarballUrl(tarballUrl, base)) {
     return { ok: false, kind: "untrusted-host", why: `tarball URL rejected (${cleanMessage(tarballUrl)})` };
   }
+  const integrity = doc?.dist?.integrity;
+  if (!isStrictSha512Integrity(integrity)) {
+    return { ok: false, kind: "missing-integrity", why: `versions[${version}] missing valid sha512 dist.integrity in fresh metadata` };
+  }
   return {
     ok: true,
     source: "fresh",
     url: freshUrl,
     tarballUrl,
-    integrity: doc?.dist?.integrity,
+    integrity,
   };
 }
 
@@ -473,13 +480,9 @@ export async function probeNpmCdn({
   const { tarballUrl, integrity: npmIntegrity, source: metadataSource } = metadata;
   const freshField = metadataSource === "fresh" ? { metadataSource: "fresh" } : {};
   const hasSha256 = typeof sha256 === "string" && sha256 !== "";
-  const hasStrictSha512 = isStrictSha512Integrity(npmIntegrity);
-  if (npmIntegrity !== undefined && npmIntegrity !== null && npmIntegrity !== "" && !hasStrictSha512) {
-    // Non-empty non-sha512 / malformed integrity in npm metadata: never use the mirror; keep retrying npm.
-    return { ready: false, why: `versions[${version}] missing valid sha512 dist.integrity in packument` };
-  }
-  if (!hasSha256 && !hasStrictSha512) {
-    // Without --sha256, dist.integrity is also the only npm digest anchor: never use the mirror; keep retrying npm.
+  if (!isStrictSha512Integrity(npmIntegrity)) {
+    // Non-negotiable trust rule (identical to updater): npm metadata MUST carry a strict sha512
+    // dist.integrity before accepting either npm or GitHub bytes, even when --sha256 is supplied.
     return { ready: false, why: `versions[${version}] missing valid sha512 dist.integrity in packument` };
   }
 
@@ -496,28 +499,19 @@ export async function probeNpmCdn({
       const actualSha = createHash("sha256").update(bytes).digest("hex");
       return { ready: false, why: `tarball sha256 ${actualSha.slice(0, 12)}… != expected ${sha256.slice(0, 12)}…` };
     }
-    if (hasStrictSha512 && !sha512MatchesIntegrity(bytes, npmIntegrity)) {
+    if (!sha512MatchesIntegrity(bytes, npmIntegrity)) {
       return { ready: false, why: "tarball sha512 integrity does not match npm dist.integrity" };
     }
     if (downloadPath !== undefined && downloadPath !== "") {
       writeVerifiedFile(downloadPath, bytes);
     }
     return allowGithubMirror
-      ? { ready: true, tarballUrl, bytes: bytes.length, source: "npm", ...(hasStrictSha512 ? { integrity: npmIntegrity } : {}), ...freshField }
-      : { ready: true, tarballUrl, bytes: bytes.length, ...freshField };
+      ? { ready: true, tarballUrl, bytes: bytes.length, source: "npm", integrity: npmIntegrity, ...freshField }
+      : { ready: true, tarballUrl, bytes: bytes.length, integrity: npmIntegrity, ...freshField };
   }
 
   if (!allowGithubMirror || !npmDownload.unavailable) {
     return { ready: false, why: npmDownload.why };
-  }
-
-  // Non-negotiable trust rule: when npm metadata lacks strict sha512 dist.integrity for the version,
-  // never use the GitHub mirror; keep retrying npm on the existing schedule.
-  if (!hasStrictSha512) {
-    return {
-      ready: false,
-      why: `${npmDownload.why}; versions[${version}] missing valid sha512 dist.integrity in packument (GitHub mirror refused; waiting for npm)`,
-    };
   }
 
   const githubUrl = githubReleaseTarballUrl(version, pkg, githubRepo);
@@ -593,8 +587,8 @@ export async function waitForNpmCdn({
     if (probe.ready) {
       const freshField = probe.metadataSource === "fresh" ? { metadataSource: "fresh" } : {};
       return allowGithubMirror
-        ? { ready: true, elapsedSeconds, attempts, bytes: probe.bytes, tarballUrl: probe.tarballUrl, source: probe.source, ...(probe.integrity ? { integrity: probe.integrity } : {}), ...freshField }
-        : { ready: true, elapsedSeconds, attempts, bytes: probe.bytes, tarballUrl: probe.tarballUrl, ...freshField };
+        ? { ready: true, elapsedSeconds, attempts, bytes: probe.bytes, tarballUrl: probe.tarballUrl, source: probe.source, integrity: probe.integrity, ...freshField }
+        : { ready: true, elapsedSeconds, attempts, bytes: probe.bytes, tarballUrl: probe.tarballUrl, integrity: probe.integrity, ...freshField };
     }
     lastWhy = probe.why;
     log(`npm-cdn-wait [${elapsedSeconds}s, attempt ${attempts}]: ${lastWhy}`);
@@ -805,13 +799,19 @@ export async function runCli(args, deps = {}) {
     log,
   });
   if (result.ready) {
+    if (!isStrictSha512Integrity(result.integrity)) {
+      const err = `npm CDN probe succeeded without strict sha512 dist.integrity for ${pkg}@${version}`;
+      log(`::error::${err}`);
+      if (summary !== undefined && summary !== "") appendFileSync(summary, `Error: ${err}\n`);
+      return 1;
+    }
     const source = result.source === "github"
       ? "github"
       : (allowGithubMirror && downloadPath !== undefined && downloadPath !== "" && result.metadataSource === "fresh"
         ? "npm-fresh"
         : "npm");
     if (outputPath !== undefined && outputPath !== "") {
-      appendFileSync(outputPath, `source=${source}\n`);
+      appendFileSync(outputPath, `source=${source}\nintegrity=${result.integrity}\n`);
     }
     const digestNote = sha256 !== "" ? `sha256 ${sha256.slice(0, 12)}…` : `integrity ${String(result.integrity ?? "").slice(0, 19)}…`;
     const via = source === "github"

@@ -27,6 +27,7 @@ describe("scripts/npm-cdn-wait.mjs", () => {
   test("polls until dist-tags.latest and tarball SHA-256 both match the published artifact", async () => {
     const tarballBytes = Buffer.from("synthetic-tarball-bytes-0.9.161");
     const expectedSha = sha256(tarballBytes);
+    const expectedIntegrity = sha512Sri(tarballBytes);
     const tarballUrl = "https://registry.npmjs.org/toolroll/-/toolroll-0.9.161.tgz";
     let step = 0;
     const fetchImpl = async (url: string | URL) => {
@@ -39,7 +40,7 @@ describe("scripts/npm-cdn-wait.mjs", () => {
         }
         return new Response(JSON.stringify({
           "dist-tags": { latest: "0.9.161" },
-          versions: { "0.9.161": { dist: { tarball: tarballUrl } } },
+          versions: { "0.9.161": { dist: { tarball: tarballUrl, integrity: expectedIntegrity } } },
         }), { status: 200 });
       }
       if (target === tarballUrl) {
@@ -70,6 +71,7 @@ describe("scripts/npm-cdn-wait.mjs", () => {
       attempts: 4,
       bytes: tarballBytes.length,
       tarballUrl,
+      integrity: expectedIntegrity,
     });
     expect(logs).toHaveLength(3);
     expect(logs[0]).toContain("dist-tags.latest is \"0.9.160\"");
@@ -108,6 +110,7 @@ describe("scripts/npm-cdn-wait.mjs", () => {
   test("runCli fails closed (exit 1) on timeout and on tarball digest mismatch, and succeeds (exit 0) when verified", async () => {
     const goodBytes = Buffer.from("verified-tarball-0.9.161");
     const goodSha = sha256(goodBytes);
+    const goodIntegrity = sha512Sri(goodBytes);
     const tarballUrl = "https://registry.npmjs.org/toolroll/-/toolroll-0.9.161.tgz";
 
     // 1. Timeout -> exit 1 with ::error:: (never fails open with 0).
@@ -133,7 +136,7 @@ describe("scripts/npm-cdn-wait.mjs", () => {
       if (String(url) === "https://registry.npmjs.org/toolroll") {
         return new Response(JSON.stringify({
           "dist-tags": { latest: "0.9.161" },
-          versions: { "0.9.161": { dist: { tarball: tarballUrl } } },
+          versions: { "0.9.161": { dist: { tarball: tarballUrl, integrity: goodIntegrity } } },
         }), { status: 200 });
       }
       return new Response(Buffer.from("corrupted-tarball"), { status: 200 });
@@ -155,7 +158,7 @@ describe("scripts/npm-cdn-wait.mjs", () => {
       if (String(url) === "https://registry.npmjs.org/toolroll") {
         return new Response(JSON.stringify({
           "dist-tags": { latest: "0.9.161" },
-          versions: { "0.9.161": { dist: { tarball: tarballUrl } } },
+          versions: { "0.9.161": { dist: { tarball: tarballUrl, integrity: goodIntegrity } } },
         }), { status: 200 });
       }
       return new Response(goodBytes, { status: 200 });
@@ -332,8 +335,9 @@ describe("scripts/npm-cdn-wait.mjs", () => {
     const npmTarballUrl = `https://registry.npmjs.org/toolroll/-/toolroll-${version}.tgz`;
     const ghUrl = `https://github.com/ap9000/toolroll/releases/download/v${version}/toolroll-${version}.tgz`;
 
-    // 1. With --sha256 (verify-install.yml mode): packument omits dist.integrity while npm CDN is 404 on attempts 1-2;
-    //    never calls GitHub, keeps retrying npm on intervalMs, succeeds from npm when attempt 3 serves matching sha256.
+    // 1. With --sha256 (verify-install.yml mode): packument omits dist.integrity on attempts 1-2 (even when npm tarball
+    //    serves 200 matching --sha256); never calls GitHub, keeps retrying npm on intervalMs, and succeeds only once
+    //    attempt 3 serves strict sha512 dist.integrity matching the bytes.
     {
       let attempt = 0;
       let clock = 0;
@@ -354,11 +358,17 @@ describe("scripts/npm-cdn-wait.mjs", () => {
             attempt += 1;
             return new Response(JSON.stringify({
               "dist-tags": { latest: version },
-              versions: { [version]: { dist: { tarball: npmTarballUrl } } },
+              versions: {
+                [version]: {
+                  dist: {
+                    tarball: npmTarballUrl,
+                    ...(attempt >= 3 ? { integrity } : {}),
+                  },
+                },
+              },
             }), { status: 200 });
           }
           if (target === npmTarballUrl) {
-            if (attempt < 3) return new Response("CDN lag", { status: 404 });
             return new Response(goodBytes, { status: 200, headers: { "content-length": String(goodBytes.length) } });
           }
           if (target === ghUrl) {
@@ -378,11 +388,11 @@ describe("scripts/npm-cdn-wait.mjs", () => {
         bytes: goodBytes.length,
         tarballUrl: npmTarballUrl,
         source: "npm",
+        integrity,
       });
       expect(sleeps).toEqual([5_000, 5_000]);
       expect(seenUrls.some(u => u.includes("github.com"))).toBe(false);
       expect(logs[0]).toContain("missing valid sha512 dist.integrity");
-      expect(logs[0]).toContain("GitHub mirror refused");
     }
 
     // 2. Without --sha256: packument omits dist.integrity on attempts 1-2, recovers on attempt 3 with npm serving 200;
@@ -530,7 +540,7 @@ describe("scripts/npm-cdn-wait.mjs", () => {
         },
       );
       expect(ghCode).toBe(0);
-      expect(readFileSync(ghOutput, "utf8")).toBe("source=github\n");
+      expect(readFileSync(ghOutput, "utf8")).toBe(`source=github\nintegrity=${integrity}\n`);
       expect(readFileSync(verifiedPath)).toEqual(artifactBytes);
 
       // The next step (scripts/install-smoke.mjs) parses --verified-tarball and verifies it is a distinct file with matching SHA-256.
@@ -590,7 +600,7 @@ describe("scripts/npm-cdn-wait.mjs", () => {
       );
       expect(npmCode).toBe(0);
       expect(attempt).toBe(2);
-      expect(readFileSync(npmOutput, "utf8")).toBe("source=npm\n");
+      expect(readFileSync(npmOutput, "utf8")).toBe(`source=npm\nintegrity=${integrity}\n`);
       expect(readFileSync(npmVerifiedPath)).toEqual(artifactBytes);
 
       // 3. Real scripts/install-smoke.mjs CLI refuses invalid flag combos (exit 2), same-file local artifact (exit 1),
@@ -698,7 +708,7 @@ describe("scripts/npm-cdn-wait.mjs", () => {
         },
       );
       expect(ghCode).toBe(0);
-      expect(readFileSync(ghOutputPath, "utf8")).toBe("source=github\n");
+      expect(readFileSync(ghOutputPath, "utf8")).toBe(`source=github\nintegrity=${integrity}\n`);
       expect(readFileSync(ghDownloadPath)).toEqual(goodBytes);
       expect(seenFresh[0]!.url).toBe(`https://registry.npmjs.org/toolroll/${version}?_=bust-gh`);
       expect(seenFresh[0]!.headers.get("cache-control")).toBe("no-cache");
@@ -744,7 +754,7 @@ describe("scripts/npm-cdn-wait.mjs", () => {
         },
       );
       expect(npmFreshCode).toBe(0);
-      expect(readFileSync(npmFreshOut, "utf8")).toBe("source=npm-fresh\n");
+      expect(readFileSync(npmFreshOut, "utf8")).toBe(`source=npm-fresh\nintegrity=${integrity}\n`);
       expect(readFileSync(npmFreshPath)).toEqual(goodBytes);
 
       // 4. Wrong host refused (registry option, untrusted redirect, untrusted response.url, untrusted dist.tarball) without calling GitHub or falling back.
@@ -998,5 +1008,148 @@ describe("scripts/npm-cdn-wait.mjs", () => {
       expect(res.ok).toBe(false);
       expect(res.why).toContain("disagree on dist.integrity");
     }
+  });
+
+  test("P1: release gate requires strict sha512 dist.integrity even when Publish --sha256 matches, tries normal registry when fresh lacks integrity, and compares bytes against sha512", async () => {
+    const version = "0.9.167";
+    const goodBytes = Buffer.from("verified-release-tarball-p1-0.9.167");
+    const goodSha256 = sha256(goodBytes);
+    const goodIntegrity = sha512Sri(goodBytes);
+    const wrongIntegrity = sha512Sri(Buffer.from("different-bytes-for-sha512-mismatch"));
+    const npmTarballUrl = `https://registry.npmjs.org/toolroll/-/toolroll-${version}.tgz`;
+
+    // 1. Fresh metadata omits or empties dist.integrity AND normal packument also omits it -> NOT ready even though --sha256 matches and npm tarball serves 200.
+    for (const missingIntegrity of [undefined, ""]) {
+      const seen: string[] = [];
+      const probe = await probeNpmCdn({
+        pkg: "toolroll",
+        version,
+        sha256: goodSha256,
+        allowGithubMirror: true,
+        cacheBust: () => "p1-missing",
+        fetchImpl: (async (input: string | URL | Request) => {
+          const target = String(input);
+          seen.push(target);
+          if (target === `https://registry.npmjs.org/toolroll/${version}?_=p1-missing`) {
+            return new Response(JSON.stringify({
+              name: "toolroll",
+              version,
+              dist: { tarball: npmTarballUrl, ...(missingIntegrity !== undefined ? { integrity: missingIntegrity } : {}) },
+            }), { status: 200 });
+          }
+          if (target === "https://registry.npmjs.org/toolroll") {
+            return new Response(JSON.stringify({
+              "dist-tags": { latest: version },
+              versions: {
+                [version]: {
+                  dist: { tarball: npmTarballUrl, ...(missingIntegrity !== undefined ? { integrity: missingIntegrity } : {}) },
+                },
+              },
+            }), { status: 200 });
+          }
+          if (target === npmTarballUrl) {
+            return new Response(goodBytes, { status: 200, headers: { "content-length": String(goodBytes.length) } });
+          }
+          throw new Error(`unexpected URL: ${target}`);
+        }) as typeof fetch,
+      });
+      expect(probe.ready, `missing=${String(missingIntegrity)}`).toBe(false);
+      expect(probe.why, `missing=${String(missingIntegrity)}`).toContain("missing valid sha512 dist.integrity");
+      // Must try normal registry read after fresh lacked integrity, and must NOT download tarball without integrity.
+      expect(seen, `missing=${String(missingIntegrity)}`).toEqual([
+        `https://registry.npmjs.org/toolroll/${version}?_=p1-missing`,
+        "https://registry.npmjs.org/toolroll",
+      ]);
+    }
+
+    // 2. Fresh metadata lacks dist.integrity, while normal packument has strict sha512 -> falls back to normal registry and succeeds with source="npm" and integrity.
+    {
+      const seen: string[] = [];
+      const probe = await probeNpmCdn({
+        pkg: "toolroll",
+        version,
+        sha256: goodSha256,
+        allowGithubMirror: true,
+        cacheBust: () => "p1-fallback",
+        fetchImpl: (async (input: string | URL | Request) => {
+          const target = String(input);
+          seen.push(target);
+          if (target === `https://registry.npmjs.org/toolroll/${version}?_=p1-fallback`) {
+            return new Response(JSON.stringify({
+              name: "toolroll",
+              version,
+              dist: { tarball: npmTarballUrl },
+            }), { status: 200 });
+          }
+          if (target === "https://registry.npmjs.org/toolroll") {
+            return new Response(JSON.stringify({
+              "dist-tags": { latest: version },
+              versions: { [version]: { dist: { tarball: npmTarballUrl, integrity: goodIntegrity } } },
+            }), { status: 200 });
+          }
+          if (target === npmTarballUrl) {
+            return new Response(goodBytes, { status: 200, headers: { "content-length": String(goodBytes.length) } });
+          }
+          throw new Error(`unexpected URL: ${target}`);
+        }) as typeof fetch,
+      });
+      expect(probe).toEqual({
+        ready: true,
+        tarballUrl: npmTarballUrl,
+        bytes: goodBytes.length,
+        source: "npm",
+        integrity: goodIntegrity,
+      });
+      expect(seen).toEqual([
+        `https://registry.npmjs.org/toolroll/${version}?_=p1-fallback`,
+        "https://registry.npmjs.org/toolroll",
+        npmTarballUrl,
+      ]);
+    }
+
+    // 3. Even when --sha256 matches the bytes, a mismatching npm sha512 dist.integrity is ALWAYS refused.
+    {
+      const probe = await probeNpmCdn({
+        pkg: "toolroll",
+        version,
+        sha256: goodSha256,
+        allowGithubMirror: true,
+        cacheBust: () => "p1-sha512-mismatch",
+        fetchImpl: (async (input: string | URL | Request) => {
+          const target = String(input);
+          if (target === `https://registry.npmjs.org/toolroll/${version}?_=p1-sha512-mismatch`) {
+            return new Response(JSON.stringify({
+              name: "toolroll",
+              version,
+              dist: { tarball: npmTarballUrl, integrity: wrongIntegrity },
+            }), { status: 200 });
+          }
+          if (target === npmTarballUrl) {
+            return new Response(goodBytes, { status: 200, headers: { "content-length": String(goodBytes.length) } });
+          }
+          throw new Error(`unexpected URL: ${target}`);
+        }) as typeof fetch,
+      });
+      expect(probe.ready).toBe(false);
+      expect(probe.why).toContain("sha512 integrity does not match npm dist.integrity");
+    }
+
+    // 4. install-smoke.mjs --integrity refuses wrong sha512 even when --tarball SHA-256 matches.
+    const root = mkdtempSync(join(tmpdir(), "so-p1-smoke-integrity-"));
+    try {
+      const a = join(root, "pkg.tgz");
+      const b = join(root, "verified.tgz");
+      writeFileSync(a, goodBytes);
+      writeFileSync(b, goodBytes);
+      expect(verifyDownloadedTarball({ tarball: a, verifiedTarball: b, integrity: goodIntegrity })).toMatchObject({ ok: true });
+      expect(verifyDownloadedTarball({ tarball: a, verifiedTarball: b, integrity: wrongIntegrity })).toMatchObject({
+        ok: false,
+        check: expect.stringContaining("sha512"),
+      });
+      expect(verifyDownloadedTarball({ tarball: a, verifiedTarball: b, integrity: "sha256-not-allowed" })).toMatchObject({
+        ok: false,
+        check: expect.stringContaining("sha512"),
+      });
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
