@@ -37,6 +37,7 @@ import { register } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { addStandingDirection } from "./standing-directions.js";
 import { openStore, type Store } from "./store.js";
+import { wholeChangeBaseOf } from "./task-base.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { fakePid } from "../test/fake-pid.js";
 
@@ -716,7 +717,10 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
     const patch3 = repo.gitRaw("diff", "--no-ext-diff", "--no-textconv", "--no-color", newBase, head3);
     const run3 = store.startRun({ taskRef: ref2.id, leaseId: "lease-3", runner: "worker-1", branch: `so/${revTaskId}`, worktree: repo.dir, route: auth2.stamp, now: at(10) });
     store.stampRun(run3, { scopeDigest: revScopeDigest, baseRevision: newBase });
-    storeEvidence(store, evidenceRoot, run3, "terminal-diff", "terminal-diff.patch", Buffer.from(patch3), "git diff (exit 0)", at(10), { captureStatus: "ok" });
+    // builder.ts seals terminal-diff cumulatively from wholeChangeBaseOf(store, taskRef, branch) ?? baseRevision.
+    const sealBase3 = wholeChangeBaseOf(store, ref2.id, `so/${revTaskId}`) ?? newBase;
+    const sealedPatch3 = repo.gitRaw("diff", "--no-ext-diff", "--no-textconv", "--no-color", sealBase3, head3);
+    storeEvidence(store, evidenceRoot, run3, "terminal-diff", "terminal-diff.patch", Buffer.from(sealedPatch3), "git diff (exit 0)", at(10), { captureStatus: "ok" });
     storeEvidence(store, evidenceRoot, run3, "check-log", "check.txt", Buffer.from("1 passed\n"), "npm test", at(10), { captureStatus: "ok" });
     store.recordOutcomeFacts(run3, { headRevision: head3, handoff: "Rebased." });
     store.finishRun(run3, { outcome: "built", committed: true, now: at(10) });
@@ -763,7 +767,7 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
     // 5. Exact verbatim reuse when head, baseHead, scopeDigest, checkDigest, and route match!
     const run4 = store.startRun({ taskRef: ref2.id, leaseId: "lease-4", runner: "worker-1", branch: `so/${revTaskId}`, worktree: repo.dir, route: auth2.stamp, now: at(12) });
     store.stampRun(run4, { scopeDigest: revScopeDigest, baseRevision: newBase });
-    storeEvidence(store, evidenceRoot, run4, "terminal-diff", "terminal-diff.patch", Buffer.from(patch3), "git diff (exit 0)", at(12), { captureStatus: "ok" });
+    storeEvidence(store, evidenceRoot, run4, "terminal-diff", "terminal-diff.patch", Buffer.from(sealedPatch3), "git diff (exit 0)", at(12), { captureStatus: "ok" });
     storeEvidence(store, evidenceRoot, run4, "check-log", "check.txt", Buffer.from("1 passed\n"), "npm test", at(12), { captureStatus: "ok" });
     store.recordOutcomeFacts(run4, { headRevision: head3, handoff: "Same head." });
     store.finishRun(run4, { outcome: "built", committed: true, now: at(12) });
