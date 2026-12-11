@@ -436,9 +436,9 @@ describe("the lead's turn", () => {
     const step1Stamp = (req1.messages[0]!.content as MsgBlock[]).at(-1)!["text"] as string;
     const step2Stamp = (req2.messages[2]!.content as MsgBlock[]).at(-1)!["text"] as string;
     const step3Stamp = (req3.messages.at(-1)!.content as MsgBlock[]).at(-1)!["text"] as string;
-    expect(step1Stamp).toMatch(/^\[Step 1\/8 · 240s left · /);
-    expect(step2Stamp).toMatch(/^\[Step 2\/8 · 200s left · /);
-    expect(step3Stamp).toMatch(/^\[Step 3\/8 · 160s left · /);
+    expect(step1Stamp).toMatch(/^\[Step 1\/8 · 0s elapsed · 240s left · \$\d+\.\d{2} budget left · /);
+    expect(step2Stamp).toMatch(/^\[Step 2\/8 · 40s elapsed · 200s left · \$\d+\.\d{2} budget left · /);
+    expect(step3Stamp).toMatch(/^\[Step 3\/8 · 80s elapsed · 160s left · \$\d+\.\d{2} budget left · /);
     expect((req2.messages[0]!.content as MsgBlock[]).at(-1)).toEqual({ type: "text", text: step1Stamp });
     expect((req3.messages[0]!.content as MsgBlock[]).at(-1)).toEqual({ type: "text", text: step1Stamp });
     expect((req3.messages[2]!.content as MsgBlock[]).at(-1)).toEqual({ type: "text", text: step2Stamp });
@@ -967,33 +967,49 @@ describe("the lead's turn", () => {
     expect(answerRefused).toMatchObject({ ok: false, message: expect.stringContaining("get_decision") });
   });
 
-  test("each Lead step carries a [Step N/M · Xs left · HH:MM tz] volatile tail after the cache breakpoint without mutating prior DATA", async () => {
+  test("each Lead step appends a live [Step N/M · elapsed · left · budget · HH:MM tz] stamp onto the new turn without editing earlier messages", async () => {
     const script = scripted([
-      () => { clockAt += 35_000; return answer([call("list_repos", {})]); },
+      () => { clockAt += 35_000; return answer([
+        { type: "thinking", thinking: "Need repos.", signature: "sig-step-1" },
+        call("list_repos", {}),
+      ]); },
+      () => { clockAt += 20_000; return answer([
+        { type: "thinking", thinking: "Check again.", signature: "sig-step-2" },
+        call("list_repos", {}),
+      ]); },
       () => text("All set."),
     ]);
     const outcome = await turn("What projects do we have?", script.fetcher);
-    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, steps: 2 });
-    expect(script.bodies).toHaveLength(2);
-    expect(script.bodies[0]).toMatch(/\[Step 1\/8 · 240s left · \d{2}:\d{2} [^\]]+\]/);
-    expect(script.bodies[1]).toMatch(/\[Step 2\/8 · 205s left · \d{2}:\d{2} [^\]]+\]/);
-    // Step 1's opening operator message, DATA block, and step-1 stamp stay byte-identical on step 2 (modulo moved
-    // cache_control) so step 2 hits the cache entry written at DATA without editing history before thinking blocks.
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, steps: 3 });
+    expect(script.bodies).toHaveLength(3);
+    expect(script.bodies[0]).toMatch(/\[Step 1\/8 · 0s elapsed · 240s left · \$\d+\.\d{2} budget left · \d{2}:\d{2} [^\]]+\]/);
+    expect(script.bodies[1]).toMatch(/\[Step 2\/8 · 35s elapsed · 205s left · \$\d+\.\d{2} budget left · \d{2}:\d{2} [^\]]+\]/);
+    expect(script.bodies[2]).toMatch(/\[Step 3\/8 · 55s elapsed · 185s left · \$\d+\.\d{2} budget left · \d{2}:\d{2} [^\]]+\]/);
+    // Earlier messages keep their original step stamp (appended, never edited or dropped) so thinking replay stays intact.
     type Block = { type: string; text?: string; cache_control?: unknown };
+    const stripCache = (blocks: Block[]) => blocks.map(({ cache_control: _, ...rest }) => rest);
     const firstReq = JSON.parse(script.bodies[0]!) as { messages: { role: string; content: Block[] }[] };
     const secondReq = JSON.parse(script.bodies[1]!) as { messages: { role: string; content: Block[] }[] };
+    const thirdReq = JSON.parse(script.bodies[2]!) as { messages: { role: string; content: Block[] }[] };
     expect(firstReq.messages[0]!.content).toHaveLength(3);
     expect(firstReq.messages[0]!.content[1]!.cache_control).toEqual({ type: "ephemeral" });
-    expect(firstReq.messages[0]!.content[2]).toEqual({ type: "text", text: expect.stringMatching(/^\[Step 1\/8 · 240s left · \d{2}:\d{2} [^\]]+\]$/) });
-    // DATA carries only the date (no minute clock), while current time sits in the volatile tail after the last breakpoint.
+    expect(firstReq.messages[0]!.content[2]).toEqual({ type: "text", text: expect.stringMatching(/^\[Step 1\/8 · 0s elapsed · 240s left · \$\d+\.\d{2} budget left · \d{2}:\d{2} [^\]]+\]$/) });
+    // DATA carries only the date (no minute clock), while live time/budget rides in the appended per-step stamp.
     expect(firstReq.messages[0]!.content[1]!.text).not.toMatch(/"today":"[^"]+\d{2}:\d{2}"/);
+    // Step 2 keeps all 3 blocks of messages[0] (including step 1's stamp!) byte-identical in content.
     expect(secondReq.messages[0]!.content).toHaveLength(3);
-    expect(secondReq.messages[0]!.content[0]).toEqual(firstReq.messages[0]!.content[0]);
-    expect(secondReq.messages[0]!.content[1]!.text).toBe(firstReq.messages[0]!.content[1]!.text);
-    expect(secondReq.messages[0]!.content[2]).toEqual(firstReq.messages[0]!.content[2]);
+    expect(JSON.stringify(stripCache(secondReq.messages[0]!.content))).toBe(JSON.stringify(stripCache(firstReq.messages[0]!.content)));
     expect(secondReq.messages.at(-1)!.content).toEqual([
       expect.objectContaining({ type: "tool_result", cache_control: { type: "ephemeral" } }),
-      { type: "text", text: expect.stringMatching(/^\[Step 2\/8 · 205s left · \d{2}:\d{2} [^\]]+\]$/) },
+      { type: "text", text: expect.stringMatching(/^\[Step 2\/8 · 35s elapsed · 205s left · \$\d+\.\d{2} budget left · \d{2}:\d{2} [^\]]+\]$/) },
+    ]);
+    // Step 3 keeps messages[0..1] literally byte-identical to step 2 (including cache_control + thinking signature)
+    // and keeps messages[2]'s content blocks (including step 2's stamp) byte-identical.
+    expect(JSON.stringify(thirdReq.messages.slice(0, 2))).toBe(JSON.stringify(secondReq.messages.slice(0, 2)));
+    expect(JSON.stringify(stripCache(thirdReq.messages[2]!.content))).toBe(JSON.stringify(stripCache(secondReq.messages[2]!.content)));
+    expect(thirdReq.messages.at(-1)!.content).toEqual([
+      expect.objectContaining({ type: "tool_result", cache_control: { type: "ephemeral" } }),
+      { type: "text", text: expect.stringMatching(/^\[Step 3\/8 · 55s elapsed · 185s left · \$\d+\.\d{2} budget left · \d{2}:\d{2} [^\]]+\]$/) },
     ]);
     // On the final step of the loop, the stamp explicitly warns the Lead to reply now without calling tools.
     const eightStep = scripted([
@@ -1002,7 +1018,7 @@ describe("the lead's turn", () => {
     ]);
     const capped = await turn("Keep checking", eightStep.fetcher);
     expect(capped).toMatchObject({ ok: true, steps: 8 });
-    expect(eightStep.bodies[7]).toMatch(/\[Step 8\/8 · 240s left · \d{2}:\d{2} [^\]]+ · final step: reply now without calling tools\]/);
+    expect(eightStep.bodies[7]).toMatch(/\[Step 8\/8 · 0s elapsed · 240s left · \$\d+\.\d{2} budget left · \d{2}:\d{2} [^\]]+ · final step: reply now without calling tools\]/);
   });
 
   test("canary: only admitted project display metadata names basenames; paths, accounts and free text stay scrubbed", async () => {
@@ -1504,13 +1520,13 @@ describe("the lead's turn", () => {
       expect(step1Blocks).toEqual([
         expect.objectContaining({ type: "text", text: "set up a flow", cache_control: { type: "ephemeral" } }),
         expect.objectContaining({ type: "text", text: expect.stringContaining("DATA:\n"), cache_control: { type: "ephemeral" } }),
-        { type: "text", text: expect.stringMatching(/^\[Step 1\/8 · \d+s left · \d{2}:\d{2} [^\]]+\]$/) },
+        { type: "text", text: expect.stringMatching(/^\[Step 1\/8 · \d+s elapsed · \d+s left · \$\d+\.\d{2} budget left · \d{2}:\d{2} [^\]]+\]$/) },
       ]);
       // Step 2: tail breakpoint moves onto the growing tool_result so steps 2-8 read history & tool results from cache.
       const step2Tail = bodies[1]!.messages.at(-1)!.content as Block[];
       expect(step2Tail).toEqual([
         expect.objectContaining({ type: "tool_result", cache_control: { type: "ephemeral" } }),
-        { type: "text", text: expect.stringMatching(/^\[Step 2\/8 · \d+s left · \d{2}:\d{2} [^\]]+\]$/) },
+        { type: "text", text: expect.stringMatching(/^\[Step 2\/8 · \d+s elapsed · \d+s left · \$\d+\.\d{2} budget left · \d{2}:\d{2} [^\]]+\]$/) },
       ]);
       // The second request's prefix up to the first breakpoint is byte-identical to the first's; propose_flow follows it.
       expect(JSON.stringify(bodies[1]!.tools.slice(0, core))).toBe(JSON.stringify(bodies[0]!.tools.slice(0, core)));
@@ -1525,7 +1541,7 @@ describe("the lead's turn", () => {
       expect(turn2.messages[2]!.content).toEqual([
         expect.objectContaining({ type: "text", text: "what next?", cache_control: { type: "ephemeral" } }),
         expect.objectContaining({ type: "text", text: expect.stringContaining("DATA:\n"), cache_control: { type: "ephemeral" } }),
-        { type: "text", text: expect.stringMatching(/^\[Step 1\/8 · \d+s left · \d{2}:\d{2} [^\]]+\]$/) },
+        { type: "text", text: expect.stringMatching(/^\[Step 1\/8 · \d+s elapsed · \d+s left · \$\d+\.\d{2} budget left · \d{2}:\d{2} [^\]]+\]$/) },
       ]);
 
       // OpenRouter Anthropic models also receive cache_control on system, core tool boundary, history boundary, and tail.
@@ -1551,7 +1567,7 @@ describe("the lead's turn", () => {
       expect(orBody.messages.at(-1)!.content).toEqual([
         expect.objectContaining({ type: "text", text: "hello", cache_control: { type: "ephemeral" } }),
         expect.objectContaining({ type: "text", text: expect.stringContaining("DATA:\n"), cache_control: { type: "ephemeral" } }),
-        { type: "text", text: expect.stringMatching(/^\[Step 1\/8 · 240s left · \d{2}:\d{2} [^\]]+\]$/) },
+        { type: "text", text: expect.stringMatching(/^\[Step 1\/8 · 0s elapsed · 240s left · \$10\.00 budget left · \d{2}:\d{2} [^\]]+\]$/) },
       ]);
     });
     test("cache usage is read and settled per category; the reservation (at the cache-write rate) covers the worst settlement", async () => {

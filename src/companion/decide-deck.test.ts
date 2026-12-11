@@ -243,4 +243,64 @@ describe("companion decide.deck and roadmap triage RPCs", () => {
     const archived = await work.call(phone, "roadmap.archive", { itemId, fromSwipe: true, idempotencyKey: KEY(5) }) as { ok: boolean };
     expect(archived.ok).toBe(true);
   });
+
+  test("B3: companion harness_problem.dismiss clears reports for admitted approvers and refuses viewers/out-of-scope", async () => {
+    const { openHarnessProblems, recordHarnessProblems } = await import("../harness-problems.js");
+    const approverPhone = pairDevice("alex", DEVICE_ID, "approver");
+    const viewerPhone = pairDevice("sam", "dev_viewer_hp", "viewer");
+    const scopedRuntime: CompanionReadRuntime = {
+      ...makeRuntime(),
+      visible: (r: string | null) => r === repo,
+      workAccess: () => ({ principal: "operator" as const, repos: [repo], includeUnplaced: false, viewer: null }),
+      liveCeiling: () => ({ repos: [repo], roots: [dir] }),
+      managedRepos: () => [repo],
+    };
+    const reads = createCompanionReads({
+      runtime: scopedRuntime,
+      readWorkRows: async () => null,
+      workspaceLabel: () => "MacBook",
+      toolrollVersion: "0.9.166",
+    });
+    const work = createCompanionWork({
+      runtime: scopedRuntime,
+    });
+
+    recordHarnessProblems(store, {
+      problems: [{ kind: "credential", summary: "Token expired on iPhone deck", target: "GITHUB_TOKEN" }],
+      source: { project: repo },
+      agentRole: "builder",
+      now: NOW,
+    });
+    recordHarnessProblems(store, {
+      problems: [{ kind: "tool-failure", summary: "Hidden repo tool failure", target: "mcp:hidden" }],
+      source: { project: otherRepo },
+      agentRole: "builder",
+      now: NOW,
+    });
+    const visibleItem = openHarnessProblems(store, { project: repo })[0]!;
+    const hiddenItem = openHarnessProblems(store, { project: otherRepo })[0]!;
+
+    // Visible in companion decide.deck with attributed quote and dismiss choice
+    const deckBefore = (await reads.decideDeck!(approverPhone, {})) as DecideDeckRead;
+    const hpCard = deckBefore.cards.find(c => c.id === `harness-problem:${visibleItem.id}`);
+    expect(hpCard).toBeDefined();
+    expect(hpCard!.title).toBe("An agent reported a problem with a credential");
+    expect(hpCard!.agentQuote?.attribution).toBe("Reported by builder:");
+    expect(hpCard!.mainChoice?.actKind).toBe("dismiss-harness-problem");
+
+    // Viewer refused
+    await expect(work.call(viewerPhone, "harness_problem.dismiss", { id: visibleItem.id, idempotencyKey: KEY(10) }))
+      .rejects.toThrow(CompanionWorkError);
+    // Out-of-scope project refused
+    await expect(work.call(approverPhone, "harness_problem.dismiss", { id: hiddenItem.id, idempotencyKey: KEY(11) }))
+      .rejects.toThrow(CompanionWorkError);
+    expect(openHarnessProblems(store, { project: otherRepo })).toHaveLength(1);
+
+    // Admitted approver dismisses cleanly + idempotent replay
+    const res = await work.call(approverPhone, "harness_problem.dismiss", { id: visibleItem.id, idempotencyKey: KEY(12) }) as { ok: boolean; id: number; resolved: number; replayed: boolean };
+    expect(res).toMatchObject({ ok: true, id: visibleItem.id, resolved: 1, replayed: false });
+    const replay = await work.call(approverPhone, "harness_problem.dismiss", { id: visibleItem.id, idempotencyKey: KEY(12) }) as { ok: boolean; id: number; resolved: number; replayed: boolean };
+    expect(replay).toMatchObject({ ok: true, id: visibleItem.id, resolved: 1, replayed: true });
+    expect(openHarnessProblems(store, { project: repo })).toHaveLength(0);
+  });
 });

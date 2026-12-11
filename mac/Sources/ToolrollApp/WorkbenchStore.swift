@@ -4481,6 +4481,22 @@ public final class WorkbenchStore {
         }
     }
 
+    public func dismissHarnessProblem(needId: String) async {
+        guard let client, !activeProfile.isDemo else { return }
+        guard needId.hasPrefix("harness-problem:"),
+              let id = Int(needId.dropFirst("harness-problem:".count)),
+              id > 0 else { return }
+        busyLabel = "Dismissing…"
+        defer { busyLabel = nil }
+        do {
+            let said = try await client.dismissHarnessProblem(id: id)
+            notice = WorkbenchNotice(kind: .info, message: said)
+            await refreshWorkList()
+        } catch {
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+        }
+    }
+
     public func openLeadLink(_ link: LeadChatLink) async {
         if let taskId = link.task, !taskId.isEmpty {
             await selectTask(taskId)

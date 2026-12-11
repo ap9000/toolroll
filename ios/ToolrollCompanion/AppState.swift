@@ -2128,6 +2128,30 @@ final class CompanionAppState {
         }
     }
 
+    /// Dismisses an agent-reported harness problem alert from a Needs-you row or the Decide deck.
+    func dismissHarnessProblem(needId: String) async -> (ok: Bool, message: String) {
+        guard needId.hasPrefix("harness-problem:"),
+              let id = Int(needId.dropFirst("harness-problem:".count)),
+              id > 0 else {
+            return (false, "Missing harness problem id.")
+        }
+        return await dismissHarnessProblem(id: id, idempotencyKey: UUID().uuidString.lowercased())
+    }
+
+    func dismissHarnessProblem(id: Int, idempotencyKey: String) async -> (ok: Bool, message: String) {
+        guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
+        do {
+            _ = try await owner.source.dismissHarnessProblem(
+                HarnessProblemDismissRequest(id: id, idempotencyKey: idempotencyKey)
+            )
+            await loadInbox(.needsYou, quiet: true)
+            await loadDecideDeck(quiet: true)
+            return (true, "Dismissed.")
+        } catch {
+            return (false, error.localizedDescription)
+        }
+    }
+
     /// Executes one Swipe to decide choice strictly through existing Mac RPCs and passkey ceremonies (zero new authority).
     func executeDeckChoice(card: DecideCard, choice: DecideChoice, idempotencyKey: String, note: String? = nil) async -> (ok: Bool, message: String) {
         guard !choice.destructive else {
@@ -2242,6 +2266,16 @@ final class CompanionAppState {
             } catch {
                 return (false, error.localizedDescription)
             }
+
+        case "dismiss-harness-problem":
+            let problemId: Int? = choice.incidentId ?? {
+                guard card.id.hasPrefix("harness-problem:") else { return nil }
+                return Int(card.id.dropFirst("harness-problem:".count))
+            }()
+            guard let problemId, problemId > 0 else {
+                return (false, "Missing harness problem id.")
+            }
+            return await dismissHarnessProblem(id: problemId, idempotencyKey: idempotencyKey)
 
         case "roadmap-promote":
             guard let itemId = choice.roadmapItemId else { return (false, "Missing Roadmap item id.") }

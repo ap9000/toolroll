@@ -143,6 +143,8 @@ public protocol CompanionDataSource: Sendable {
     func confirmChatCard(_ request: ChatCardActRequest) async throws -> ChatCardConfirmResult
     /// `chat.card.dismiss`: dismisses a lead card.
     func dismissChatCard(_ request: ChatCardActRequest) async throws -> ChatCardDismissResult
+    /// `harness_problem.dismiss`: dismisses/resolves an agent-reported harness problem alert.
+    func dismissHarnessProblem(_ request: HarnessProblemDismissRequest) async throws -> HarnessProblemDismissResult
 
     // MARK: App unlock ("Unlock approvals when I open Toolroll")
     /// Whether this source can run the unlock ceremony (the demo can't).
@@ -344,6 +346,34 @@ public extension CompanionDataSource {
 }
 
 // MARK: - Live (RPCs over the relay)
+
+public struct HarnessProblemDismissRequest: Codable, Equatable, Sendable {
+    public let id: Int
+    public let idempotencyKey: String
+
+    public init(id: Int, idempotencyKey: String) {
+        self.id = id
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct HarnessProblemDismissResult: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let id: Int
+    public let resolved: Int
+
+    public init(ok: Bool, id: Int, resolved: Int) {
+        self.ok = ok
+        self.id = id
+        self.resolved = resolved
+    }
+}
+
+public extension CompanionDataSource {
+    func dismissHarnessProblem(_ request: HarnessProblemDismissRequest) async throws -> HarnessProblemDismissResult {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "This Mac doesn't support dismissing harness problem alerts yet.")
+    }
+}
 
 public struct LiveCompanionSource: CompanionDataSource {
     let client: CompanionRelayClient

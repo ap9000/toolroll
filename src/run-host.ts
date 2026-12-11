@@ -69,6 +69,7 @@ export type RunHostAcpSpec = {
   resumeSession?: string;
   handshakeMs?: number;
   mcpOffer?: NonNullable<RunOptions["acp"]>["mcpOffer"];
+  budget?: NonNullable<RunOptions["acp"]>["budget"];
 };
 
 export type RunHostPiRenewalSpec = {
@@ -2254,6 +2255,10 @@ export async function runHostProcess(
       liveInput = new LiveInput({
         ...(spec.liveMaxTurns === undefined ? {} : { maxTurns: spec.liveMaxTurns }),
         ...(spec.timeoutMs === undefined ? {} : { hardDeadlineMs: spec.timeoutMs }),
+        liveBudget: {
+          startedAtMs: Date.now(),
+          ...(spec.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: spec.idleTimeoutMs }),
+        },
       });
       liveInput.begin(spec.liveBrief);
       const inbox = runHostLiveInputPath(spec.hostDir);
@@ -2317,6 +2322,7 @@ export async function runHostProcess(
           ...(spec.acp.resumeSession === undefined ? {} : { resumeSession: spec.acp.resumeSession }),
           ...(spec.acp.handshakeMs === undefined ? {} : { handshakeMs: spec.acp.handshakeMs }),
           ...(spec.acp.mcpOffer === undefined ? {} : { mcpOffer: spec.acp.mcpOffer }),
+          ...(spec.acp.budget === undefined ? {} : { budget: spec.acp.budget }),
         },
       }),
       beforeSpawn: () => {

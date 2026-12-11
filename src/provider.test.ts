@@ -8,6 +8,7 @@
 
 import { isAcpProvider } from "./acp-agents.js";
 import { FINDINGS_MODEL_SCHEMA, INVARIANTS_MODEL_SCHEMA, RESOLUTIONS_MODEL_SCHEMA } from "./contracts/review-findings.js";
+import { HARNESS_PROBLEMS_MODEL_SCHEMA } from "./contracts/harness-problem.js";
 import { describe, test, expect } from "vitest";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -202,6 +203,17 @@ describe("argv dialects", () => {
     expect(granted.permissions.deny).toContain(`Edit(/${attachment})`);
     // Every other provider relies on the brief's own rule to look.
     expect(adapterFor("codex").argv({ ...ASK, steerFolder }).join(" ")).not.toContain("STANDING-ORDERS-STEER-");
+
+    // rm-158: budgetClock merges a rate-limited PostToolUse status hook into Claude's --settings (alone or beside steer hooks),
+    // while Codex/Gemini/Pi skip mid-session hooks under build isolation.
+    const budgetClock = { startedAtMs: 1_700_000_000_000, timeoutMs: 600_000, maxTurns: 40, maxBudgetUsd: 5, stampId: "run-99" };
+    const withBudgetOnly = settingsOf(adapterFor("claude").argv({ ...ASK, budgetClock }));
+    expect(withBudgetOnly.hooks.PostToolUse[0].hooks).toHaveLength(1);
+    expect(withBudgetOnly.hooks.PostToolUse[0].hooks[0].command).toContain("[Run status: %s%s]");
+    const withBoth = settingsOf(adapterFor("claude").argv({ ...ASK, steerFolder, budgetClock }));
+    expect(withBoth.hooks.PostToolUse[0].hooks).toHaveLength(3);
+    expect(withBoth.hooks.PostToolUse[0].hooks[2].command).toContain("[Run status: %s%s]");
+    expect(adapterFor("codex").argv({ ...ASK, budgetClock }).join(" ")).not.toContain("Run status");
   });
 
   test("codex: exec --json, sandboxed workspace-write, brief positional, resume a subcommand", () => {
@@ -309,11 +321,12 @@ describe("argv dialects", () => {
     expect(schema["required"]).toEqual(["version"]);
     for (const combinator of ["anyOf", "oneOf", "allOf", "if", "not", "$ref", "$defs"]) expect(schema).not.toHaveProperty(combinator);
     const properties = schema["properties"] as Record<string, unknown>;
-    expect(Object.keys(properties).sort()).toEqual(["comments", "criteria", "findings", "invariants", "learning", "learningAssessment", "readEvidence", "resolutions", "version"]);
+    expect(Object.keys(properties).sort()).toEqual(["comments", "criteria", "findings", "harnessProblems", "invariants", "learning", "learningAssessment", "readEvidence", "resolutions", "version"]);
     // The build review's findings, invariants, and resolutions come from src/contracts/review-findings.ts.
     expect(properties["findings"]).toEqual(FINDINGS_MODEL_SCHEMA);
     expect(properties["invariants"]).toEqual(INVARIANTS_MODEL_SCHEMA);
     expect(properties["resolutions"]).toEqual(RESOLUTIONS_MODEL_SCHEMA);
+    expect(properties["harnessProblems"]).toEqual(HARNESS_PROBLEMS_MODEL_SCHEMA);
     expect(properties["readEvidence"]).toMatchObject({ type: "object", required: ["file", "sha256", "offset", "length"], additionalProperties: false, properties: { file: { maxLength: 100 }, sha256: { pattern: "^[0-9a-f]{64}$" }, offset: { minimum: 0 }, length: { minimum: 1, maximum: 65536 } } });
     // The exact evidence-only reply the read brief dictates is admitted by the
     // machine parser; a reply carrying readEvidence beside review fields is

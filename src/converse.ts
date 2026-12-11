@@ -753,15 +753,20 @@ export type LeadHistoryMessage =
 
 /** Pin a step's resource stamp onto the trailing cacheable history entry (`operator`, `tool`, or `data_delta`, skipping
  * any trailing `tool_addition`) so later steps replay every earlier message byte-identically before replayed thinking
- * blocks. Never overwrites a stamp that was already sent on an entry. */
-export function attachLeadStepBudget(history: LeadHistoryMessage[], stepBudget: string): void {
+ * blocks. Never overwrites a stamp that was already sent on an entry. Returns true when the trailing entry carries a
+ * pinned stamp. */
+export function attachLeadStepBudget(history: LeadHistoryMessage[], stepBudget: string): boolean {
   let idx = history.length - 1;
   while (idx >= 0 && history[idx]!.role === "tool_addition") idx--;
-  if (idx < 0) return;
+  if (idx < 0) return false;
   const target = history[idx]!;
-  if ((target.role === "operator" || target.role === "tool" || target.role === "data_delta") && target.stepBudget === undefined) {
-    history[idx] = { ...target, stepBudget };
+  if (target.role === "operator" || target.role === "tool" || target.role === "data_delta") {
+    if (target.stepBudget === undefined) {
+      history[idx] = { ...target, stepBudget };
+    }
+    return true;
   }
+  return false;
 }
 
 /** Validate one Anthropic `thinking` or `redacted_thinking` block, returning its exact wire shape unchanged. */

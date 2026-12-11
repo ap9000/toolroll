@@ -12,6 +12,7 @@ import { parseAcceptanceCriteria, type AcceptanceCriterion } from "./scope.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { contractProblemOf, type ContractIssue } from "./contracts/contract.js";
 import { planPayloadBody, readPlanPayload } from "./contracts/plan.js";
+import type { HarnessProblem } from "./contracts/harness-problem.js";
 
 export type PlanProblem = { reason: string; message: string };
 
@@ -33,6 +34,8 @@ export type ParsedPlan = {
   amendment: string | null;
   /** Structured task ids this plan waits on to land on main (deduped, max 8). */
   waitsOn?: string[];
+  /** Optional harness-level problems reported by the planner (rm-157); advisory only, never fails planning. */
+  harnessProblems?: HarnessProblem[];
 };
 
 /** A deliberately small execution plan. The signed scope remains the
@@ -325,6 +328,9 @@ export function parsePlan(raw: string): PlanParseResult {
       plan: payload.plan,
       amendment: payload.amendment === undefined || payload.amendment === null || payload.amendment === "" ? null : payload.amendment,
       waitsOn: [...new Set(payload.waitsOn ?? [])],
+      ...(payload.harnessProblems !== undefined && payload.harnessProblems.length > 0
+        ? { harnessProblems: payload.harnessProblems }
+        : {}),
     },
   };
 }

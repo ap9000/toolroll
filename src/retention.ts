@@ -23,6 +23,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { lstat, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { RETENTION_NOTE } from "./evidence.js";
+import { expireStaleHarnessProblems } from "./harness-problems.js";
 import { finishedTask } from "./finished-task-sql.js";
 import { lifecycleWords, NOTIFICATION_RETENTION_WORDS, sweepNotificationLifecycle, UNDER_LIFECYCLE_KEY, type NotificationLifecycleSweep } from "./notification-retention.js";
 import { bytesWords, treeBytesAsync } from "./storage.js";
@@ -195,6 +196,8 @@ export async function sweepRetention(store: Store, evidenceRoot: string, now: Da
   store.setServiceCursor(SWEEP_CURSOR, now.getTime(), now);
   // Progress updates and undeliverable legacy receipts go on a fixed rule, whatever the chosen periods.
   const lifecycle = sweepNotificationLifecycle(store, now);
+  // Stale agent-reported harness problems auto-resolve once their run ends + retention window.
+  try { expireStaleHarnessProblems(store, now); } catch { /* advisory cleanup never blocks retention */ }
   // A family held over (too large for one sweep) is reported in the ledger too.
   const lifecycleDid = lifecycle.settled + lifecycle.pings + lifecycle.legacyCleared + lifecycle.deferred.families > 0;
   if (!lifecycleDid && RETENTION_KINDS.every(({ kind }) => periods[kind] === null)) return { at: now.toISOString(), counts: [], freed: 0, ledgerId: null, lifecycle };

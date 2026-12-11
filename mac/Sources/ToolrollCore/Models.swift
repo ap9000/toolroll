@@ -148,20 +148,24 @@ public struct TaskQuestion: Codable, Sendable, Equatable, Identifiable {
 
 public struct NeedRow: Codable, Sendable, Equatable {
     public let id: String
+    public var title: String? = nil
     public var at: String? = nil
     public let state: String
     public let ask: String?
     public let reason: String?
     public let line: String?
     public let question: TaskQuestion?
+    public var agentQuote: AgentReportQuote? = nil
 
-    public init(id: String, state: String = "", ask: String? = nil, reason: String? = nil, line: String? = nil, question: TaskQuestion? = nil) {
+    public init(id: String, title: String? = nil, state: String = "", ask: String? = nil, reason: String? = nil, line: String? = nil, question: TaskQuestion? = nil, agentQuote: AgentReportQuote? = nil) {
         self.id = id
+        self.title = title
         self.state = state
         self.ask = ask
         self.reason = reason
         self.line = line
         self.question = question
+        self.agentQuote = agentQuote
     }
 }
 

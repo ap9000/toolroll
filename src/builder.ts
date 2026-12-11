@@ -1,6 +1,7 @@
 import { readTaskHandoffMode } from "./agent-handoff.js";
 import { endedInterrupted } from "./run-ending.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
+import { autoResolveHarnessProblemsOnSuccess, recordHarnessProblems } from "./harness-problems.js";
 import { builderRevisionContext } from "./builder-revision.js";
 import { legacyNetwork, repositoryEcosystems, type NetworkProfile } from "./egress.js";
 import { STRUCTURED_REPAIR_ATTEMPTS, STRUCTURED_REPAIR_MAX_TURNS, STRUCTURED_REPAIR_TIMEOUT_MS } from "./structured-output.js";
@@ -1740,14 +1741,43 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   // The steering folder exists before the brief names it, and only on the
   // agent road: a prepared candidate or read-only investigate run spawns no writable worktree mailbox.
   steerBox = !investigateMode && steerable && (scope?.candidate ?? null) === null ? openSteerMailbox(worktree, steerFolder, request.runId, taskRef, randomBytes(8).toString("hex")) : null;
+  const builderRemainingBudgetUsd = (observedRunSpendUsd = 0): number | undefined => {
+    let remaining: number | undefined;
+    if (request.maxBudgetUsd !== undefined && Number.isFinite(request.maxBudgetUsd) && request.maxBudgetUsd > 0) {
+      remaining = Math.max(0, request.maxBudgetUsd - observedRunSpendUsd);
+    }
+    try {
+      const hold = store.budgetGate(clock())({
+        project: leased.repo,
+        person: null,
+        subagent: null,
+        agents: [store.agentFor(provider, effective.model, runner)],
+      });
+      if (hold.remainingMicrousd !== null) {
+        const storeRemaining = Math.max(0, hold.remainingMicrousd / 1_000_000 - observedRunSpendUsd);
+        remaining = remaining === undefined ? storeRemaining : Math.min(remaining, storeRemaining);
+      }
+    } catch {
+      // Advisory settled-spend lookup never blocks a build.
+    }
+    return remaining;
+  };
   if (steerBox !== null) {
     store.markSteerFolderOpened(request.runId, clock());
     // Only through a transport that keeps stdin open: an injected runner opts in (exec.ts STREAM_INPUT).
     if (provider === "claude" && streamsInput(agent ?? runClaudeStreamJsonl)) {
       const handoffFiles = [done, mailbox, proposal];
+      const buildStartedAtMs = clock().getTime();
       liveSession = new LiveInput({
         maxTurns: effective.maxTurns ?? maxTurns,
         ...(!idleClock(effective.profile) ? { hardDeadlineMs: effective.timeoutMs } : {}),
+        liveBudget: {
+          startedAtMs: buildStartedAtMs,
+          ...(idleClock(effective.profile) ? { idleTimeoutMs: effective.timeoutMs } : {}),
+          ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
+          remainingBudgetUsd: builderRemainingBudgetUsd,
+          now: () => clock().getTime(),
+        },
         finished: () => handoffFiles.some(name => existsSync(join(worktree, name))),
         // A paused build can wait as long as the idle limit allows (live-input.ts idleLimit); a wall-clock profile has none.
         onOpen: () => store.markLiveInputOpened(request.runId, clock(), idleClock(effective.profile) ? effective.timeoutMs : null),
@@ -1945,6 +1975,21 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
           : {}),
         ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
         ...(steerBox === null ? {} : { steerFolder: { dir: steerBox.dir, name: steerFolder } }),
+        ...(provider === "claude" || isAcpProvider(provider)
+          ? (() => {
+              const startingRemaining = builderRemainingBudgetUsd(0);
+              return {
+                budgetClock: {
+                  startedAtMs: clock().getTime(),
+                  ...watchdogsOf(effective.profile, effective.timeoutMs),
+                  ...(effective.profile.provider === "claude" ? { maxTurns: effective.maxTurns ?? maxTurns } : {}),
+                  ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
+                  ...(startingRemaining === undefined ? {} : { startingRemainingBudgetUsd: startingRemaining }),
+                  stampId: String(request.runId),
+                },
+              };
+            })()
+          : {}),
       },
       {
         cwd: worktree,
@@ -2506,6 +2551,7 @@ function typedHandoffResultOf(
     ...(handoff.findingReplies.length === 0 ? {} : { findingReplies: handoff.findingReplies }),
     ...handoffRootCauseOf(handoff),
     ...(selfCheck === undefined ? {} : { selfCheck }),
+    ...(handoff.harnessProblems.length === 0 ? {} : { harnessProblems: handoff.harnessProblems }),
   };
   const checked = readHandoffResult(candidate);
   return checked.ok ? checked.value : undefined;
@@ -2735,12 +2781,43 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     };
   }
   const handoff = parsedHandoff.handoff;
+  const runRow = store.getRun(request.runId);
+  const runRole = runRow?.role === "repair" ? "repair" : "builder";
+  if (handoff.harnessProblems.length > 0) {
+    try {
+      recordHarnessProblems(store, {
+        problems: handoff.harnessProblems,
+        source: { run: request.runId },
+        agentRole: runRole,
+        taskId,
+        runId: request.runId,
+        now: clock(),
+      });
+    } catch {
+      // Advisory reporting must never block or fail settlement.
+    }
+  }
 
   if (handoff.status === "failed") {
     // The model's own verdict, in its own words — gnhf's agent-reported
     // failure, distinct from infrastructure breaking.
     store.recordOutcomeFacts(request.runId, { handoff: handoff.conclusion });
     return { ok: false, reason: "agent-reported", message: handoff.conclusion };
+  }
+
+  // Later successful builder/repair completion auto-resolves earlier open reports from the same role on this project
+  // (excluding any problem kinds still reported in this run).
+  try {
+    const ref = store.refForId(taskRef);
+    autoResolveHarnessProblemsOnSuccess(store, {
+      project: ref?.repo ?? null,
+      agentRole: runRole,
+      currentRunId: request.runId,
+      excludeKinds: new Set(handoff.harnessProblems.map(p => p.kind)),
+      now: clock(),
+    });
+  } catch {
+    // Advisory cleanup must never block or fail settlement.
   }
 
   if (captured.investigate !== undefined && handoff.status !== "no-change") {
@@ -5229,6 +5306,13 @@ export function brief(
     '  took as true without checking), "notDone" (what the goal asked for that',
     '  you left out) and "risks" (what could go wrong). Leave a list out rather',
     "  than pad it; the person sees these before deciding, labelled as yours.",
+    '  If the harness itself gets in your way (a failing credential, a missing',
+    '  file you were told exists, a silent tool failure, or a sandbox refusal',
+    '  you cannot work around), you can add an optional "harnessProblems" list:',
+    '  [{ "kind": "credential" | "missing-file" | "tool-failure" | "sandbox-refusal" | "other",',
+    '  "summary": "<what broke>", "target": "<optional file/tool/var>",',
+    '  "detail": "<optional context>" }]. Reporting one flags it for a person',
+    "  without blocking or failing your run.",
     `  The whole file must be under ${HANDOFF_PAYLOAD_CAP} bytes, and the conclusion and every`,
     "  list item should be one line of plain text. Allowed whitespace is flattened",
     "  and long prose is shortened; invalid optional list items are omitted.",

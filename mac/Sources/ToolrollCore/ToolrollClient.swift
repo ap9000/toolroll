@@ -1674,6 +1674,14 @@ public actor ToolrollClient {
         )
     }
 
+    public func dismissHarnessProblem(id: Int) async throws -> String {
+        return try await sendFormAct(
+            path: "/harness-problems/\(id)/dismiss",
+            fields: [("return", "/")],
+            defaultDone: "Dismissed."
+        )
+    }
+
     public func stopLeadTurn(turnId: Int?) async throws -> String {
         var fields: [(String, String)] = [("return", "/chat")]
         if let turnId {

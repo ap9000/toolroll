@@ -10,6 +10,7 @@
 
 import { z } from "zod";
 import { parseContract, readJson, pickKnown, readVersioned, versioned, type ContractResult } from "./contract.js";
+import { HARNESS_PROBLEMS_MAX, harnessProblemSchema } from "./harness-problem.js";
 
 export const ROUTE_PHASES = ["plan", "build", "repair", "review"] as const;
 const ROUTE_CHOICES = ["recommended", "override", "pinned", "legacy", "fallback"] as const;
@@ -101,6 +102,7 @@ export const handoffResultSchema = z.strictObject({
   checkedSurfaces: z.array(z.string().min(1).max(300)).max(20).optional(),
   /** Machine-recorded self-check on current main before handoff; absent on historical results. */
   selfCheck: handoffSelfCheckSchema.optional(),
+  harnessProblems: z.array(harnessProblemSchema).max(HARNESS_PROBLEMS_MAX).optional(),
 });
 export type HandoffResult = z.infer<typeof handoffResultSchema>;
 

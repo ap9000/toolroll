@@ -390,4 +390,66 @@ describe("the Claude stream transport with live input (a real child process)", (
     const parsed = adapterFor("claude").parse(result.stdout);
     expect(parsed.costUnknown).toBe(true);
   });
+
+  test("rm-158: liveBudget appends live elapsed/remaining/turn/spend status onto new frames without modifying earlier frames", () => {
+    let nowMs = 1_000_000;
+    const { session, lines, io } = recorded({
+      maxTurns: 10,
+      hardDeadlineMs: 600_000,
+      liveBudget: { startedAtMs: nowMs, maxBudgetUsd: 5, now: () => nowMs },
+    });
+    session.begin("Build the feature", "brief-1");
+    session.attach(io);
+    const briefSnapshot = JSON.stringify(lines[0]);
+
+    session.observe(assistant("m1"));
+    session.observe(assistant("m2"));
+    nowMs += 90_000;
+    expect(session.send("Keep the diff minimal.", "note-1")).toBe(true);
+    expect(lines).toHaveLength(2);
+    // Earlier brief frame stays 100% byte-identical.
+    expect(JSON.stringify(lines[0])).toBe(briefSnapshot);
+    const noteContent = String((lines[1]!["message"] as { content: string }).content);
+    expect(noteContent).toBe("Keep the diff minimal.\n\n[Run status: Turn 2/10 · 1m 30s elapsed · 8m 30s left · spend cap $5.00]");
+
+    // Advance to turn-budget wrap-up (turn 8 of 10): wrap-up frame carries live status, earlier frames stay byte-identical.
+    const noteSnapshot = JSON.stringify(lines[1]);
+    nowMs += 120_000;
+    for (let t = 3; t <= 8; t++) session.observe(assistant(`m${t}`));
+    expect(JSON.stringify(lines[0])).toBe(briefSnapshot);
+    expect(JSON.stringify(lines[1])).toBe(noteSnapshot);
+    const warnContent = String((lines.at(-1)!["message"] as { content: string }).content);
+    expect(warnContent).toContain("Turn budget warning: used 8 of 10 turns");
+    expect(warnContent).toContain("[Run status: Turn 8/10 · 3m 30s elapsed · 6m 30s left · spend cap $5.00]");
+  });
+
+  test("rm-158: builder LiveInput live spend signal subtracts settled stream cost and live settled budget like the Lead", () => {
+    let nowMs = 2_000_000;
+    let storeSettledSpend = 1.0;
+    const { session, lines, io } = recorded({
+      maxTurns: 10,
+      hardDeadlineMs: 600_000,
+      liveBudget: {
+        startedAtMs: nowMs,
+        maxBudgetUsd: 5,
+        remainingBudgetUsd: (observedRunSpendUsd: number) => Math.max(0, 5 - storeSettledSpend - observedRunSpendUsd),
+        now: () => nowMs,
+      },
+    });
+    session.begin("Build feature", "brief-spend-1");
+    session.attach(io);
+    session.observe(assistant("m1"));
+    nowMs += 30_000;
+    expect(session.send("First follow-up", "note-spend-1")).toBe(true);
+    expect(String((lines.at(-1)!["message"] as { content: string }).content)).toContain("$4.00 budget left");
+
+    // Pause, observe settled result event carrying total_cost_usd: 1.25, plus sibling store spend +0.50
+    expect(session.interrupt("req-pause")).toBe("sent");
+    session.observe({ type: "result", subtype: "success", total_cost_usd: 1.25 });
+    storeSettledSpend += 0.5;
+    nowMs += 30_000;
+    expect(session.resume("note-spend-2")).toBe("sent");
+    // Remaining = 5.00 - 1.50 (store) - 1.25 (observed run settled cost) = $2.25
+    expect(String((lines.at(-1)!["message"] as { content: string }).content)).toContain("$2.25 budget left");
+  });
 });

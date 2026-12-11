@@ -344,6 +344,7 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "release.start": "start-release",
   "agents.seen": "mark-seen",
   "agents.watch": "watch-agent",
+  "harness-problems.dismiss": "mark-seen",
 });
 /** Console GET rows refused to a local owner (none so far: every GET is a read; adapter-inventory.test.ts proves no GET
  * writes beyond the allowlisted session touch and review nonce). */
@@ -1053,6 +1054,7 @@ post("pages", "projects.select", "/projects/select", { project: "form-path", lim
 post("pages", "projects.map-refresh", "^\\/projects\\/[^/]+\\/map\\/refresh$", { project: "form", sample: "/projects/payments-api/map/refresh", ...approver("An approver asks for a check of main.", "/projects") });
 post("pages", "projects.remove", "/projects/remove", { project: "form", ...operator("An instance operator removes projects.", "/settings/project") });
 post("pages", "projects.retry-access", "/projects/retry-access", { project: "form", callers: ["cookie"], ...operator("An instance operator manages unreadable projects.", "/projects") });
+post("pages", "harness-problems.dismiss", "^\\/harness-problems\\/([1-9][0-9]*)\\/dismiss$", { sample: "/harness-problems/1/dismiss", project: "none", callers: ["cookie"], ...approver("An approver can dismiss a harness problem.", "/") });
 // The opener resolves and authorizes the path itself (off the console's thread: the ceiling, the account's projects, or
 // for a repository outside every projects folder the password typed now), so admission names no project: a folder the
 // picker already resolved must still reach that ceremony instead of being turned away as outside the ceiling.

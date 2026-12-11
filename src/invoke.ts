@@ -1162,7 +1162,7 @@ export async function invokeAgent(
     ...(stdin === undefined ? {} : { stdin }),
     ...(liveInput === null ? {} : { liveInput }),
     // One ACP conversation: the brief, the sealed model (and effort), its auth method (when needed), optional resume session, and who the check says the agent is.
-    ...(acpLaunch === null || spec.model === null ? {} : { acp: { prompt: buildInvocation.brief, model: spec.model, ...(acpEffort === null ? {} : { effort: acpEffort }), expect: acpAttestation?.agent ?? null, authMethod: isAcpProvider(spec.provider) ? (ACP_AGENTS[spec.provider].authMethod ?? null) : null, ...(resolvedInvocation.resumeSession === null ? {} : { resumeSession: resolvedInvocation.resumeSession }), ...(runOptions.acp?.onControl === undefined ? {} : { onControl: runOptions.acp.onControl }), ...(runOptions.acp?.handshakeMs === undefined ? {} : { handshakeMs: runOptions.acp.handshakeMs }), ...(runOptions.acp?.shutdownMs === undefined ? {} : { shutdownMs: runOptions.acp.shutdownMs }), ...(runOptions.acp?.pipesAfterExitMs === undefined ? {} : { pipesAfterExitMs: runOptions.acp.pipesAfterExitMs }), ...(tools?.acpMcpOffer === undefined ? {} : { mcpOffer: tools.acpMcpOffer }) } }),
+    ...(acpLaunch === null || spec.model === null ? {} : { acp: { prompt: buildInvocation.brief, model: spec.model, ...(acpEffort === null ? {} : { effort: acpEffort }), expect: acpAttestation?.agent ?? null, authMethod: isAcpProvider(spec.provider) ? (ACP_AGENTS[spec.provider].authMethod ?? null) : null, ...(resolvedInvocation.resumeSession === null ? {} : { resumeSession: resolvedInvocation.resumeSession }), ...(runOptions.acp?.onControl === undefined ? {} : { onControl: runOptions.acp.onControl }), ...(runOptions.acp?.handshakeMs === undefined ? {} : { handshakeMs: runOptions.acp.handshakeMs }), ...(runOptions.acp?.shutdownMs === undefined ? {} : { shutdownMs: runOptions.acp.shutdownMs }), ...(runOptions.acp?.pipesAfterExitMs === undefined ? {} : { pipesAfterExitMs: runOptions.acp.pipesAfterExitMs }), ...(tools?.acpMcpOffer === undefined ? {} : { mcpOffer: tools.acpMcpOffer }), ...(runOptions.acp?.budget !== undefined ? { budget: runOptions.acp.budget } : resolvedInvocation.budgetClock !== undefined ? { budget: resolvedInvocation.budgetClock } : {}) } }),
     ...(hardTimeoutMs === undefined ? {} : { timeoutMs: hardTimeoutMs }),
     ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
     ...(defaultTimeoutMs === undefined ? {} : { timeoutMs: defaultTimeoutMs }),
@@ -1414,6 +1414,7 @@ export async function invokeAgent(
             ...(launchOptions.acp.resumeSession == null ? {} : { resumeSession: launchOptions.acp.resumeSession }),
             ...(launchOptions.acp.handshakeMs === undefined ? {} : { handshakeMs: launchOptions.acp.handshakeMs }),
             ...(launchOptions.acp.mcpOffer === undefined ? {} : { mcpOffer: launchOptions.acp.mcpOffer }),
+            ...(launchOptions.acp.budget === undefined ? {} : { budget: launchOptions.acp.budget }),
           },
         }),
         ownedPaths,

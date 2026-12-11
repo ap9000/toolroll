@@ -168,6 +168,14 @@ export function parseHandoffResult(
         notes: r.selfCheck.notes.filter(one => one.trim() !== "" && !hasDisguisedText(one)).slice(0, HANDOFF_REPORT_CAP).map(cleanLine),
       },
     }),
+    ...(r.harnessProblems === undefined || r.harnessProblems.length === 0 ? {} : {
+      harnessProblems: r.harnessProblems.map(one => ({
+        kind: one.kind,
+        summary: cleanLine(one.summary),
+        ...(one.target === undefined ? {} : { target: cleanLine(one.target) }),
+        ...(one.detail === undefined ? {} : { detail: cleanLine(one.detail) }),
+      })),
+    }),
   };
   return { ok: true, result };
 }

@@ -401,3 +401,72 @@ test("the phone's Needs-you sheet lists every waiting task and ask; its sort, in
   expect(document.cookie).toContain("so-needs-order=oldest");
   document.cookie = "so-needs-order=; Path=/; Max-Age=0";
 });
+
+test("B1: WorkView renders harness-problem agent text only in attributed quote blocks, never as title or Toolroll copy", async () => {
+  const hpRow = row("harness-problem:77", {
+    title: "An agent reported a problem with a credential",
+    href: "/t/t-hp",
+    ask: "wrong",
+    group: "unblock",
+    reason: null,
+    line: "Check the credential or sign-in in Settings -> Integrations or Tools, refresh it if expired, then retry.",
+    action: { label: "Open task", href: "/t/t-hp" },
+    agentQuote: {
+      attribution: "Reported by builder in run #42 (task t-hp):",
+      text: "Untrusted text with `backticks` and <b>tags</b>",
+    },
+  });
+  await mount(view({
+    needs: [{ key: "unblock", label: "Unblock", count: 1, rows: [hpRow] }],
+    list: list({ rows: [] }),
+  }));
+
+  const listRow = document.querySelector('[data-row="harness-problem:77"]')!;
+  expect(listRow.querySelector(".k-row-t")?.textContent).toBe("An agent reported a problem with a credential");
+  expect(listRow.querySelector(".k-row-t")?.textContent).not.toContain("Untrusted text");
+  const rowQuote = listRow.querySelector("[data-agent-quote]");
+  expect(rowQuote).not.toBeNull();
+  expect(rowQuote!.querySelector("figcaption")?.textContent).toContain("Reported by builder in run #42 (task t-hp):");
+  expect(rowQuote!.querySelector("blockquote")?.textContent).toBe("Untrusted text with `backticks` and <b>tags</b>");
+  expect(rowQuote!.querySelector("blockquote code, blockquote b")).toBeNull();
+
+  // Desktop detail pane renders the Toolroll title + attributed quote block too (never falls through to TaskPanel)
+  expect(pane().querySelector(".so-open-t")?.textContent).toBe("An agent reported a problem with a credential");
+  const paneQuote = pane().querySelector("[data-agent-quote]");
+  expect(paneQuote).not.toBeNull();
+  expect(paneQuote!.querySelector("figcaption")?.textContent).toContain("Reported by builder in run #42 (task t-hp):");
+  expect(paneQuote!.querySelector("blockquote")?.textContent).toBe("Untrusted text with `backticks` and <b>tags</b>");
+});
+
+test("B3: WorkView lets a person dismiss a harness-problem report from its Needs-you row", async () => {
+  const fetchMock = vi.fn(async () => new Response(JSON.stringify({ outcome: "done", words: "Dismissed." }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  }));
+  vi.stubGlobal("fetch", fetchMock);
+  const hpRow = row("harness-problem:77", {
+    title: "An agent reported a problem with a credential",
+    href: "/t/t-hp",
+    ask: "wrong",
+    group: "unblock",
+    reason: null,
+    line: "Check the credential or sign-in in Settings -> Integrations or Tools, refresh it if expired, then retry.",
+    action: { label: "Open task", href: "/t/t-hp" },
+    agentQuote: {
+      attribution: "Reported by builder in run #42 (task t-hp):",
+      text: "GitHub token expired",
+    },
+  });
+  await mount(view({
+    needs: [{ key: "unblock", label: "Unblock", count: 1, rows: [hpRow] }],
+    list: list({ rows: [] }),
+  }));
+
+  const dismissBtn = document.querySelector<HTMLButtonElement>('[data-row="harness-problem:77"] [data-dismiss-harness-problem="77"]');
+  expect(dismissBtn).not.toBeNull();
+  await act(async () => { dismissBtn!.click(); await Promise.resolve(); });
+  expect(fetchMock).toHaveBeenCalledWith(
+    "/harness-problems/77/dismiss",
+    expect.objectContaining({ method: "POST" }),
+  );
+});

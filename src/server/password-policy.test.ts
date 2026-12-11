@@ -92,6 +92,8 @@ const COOKIE_ONLY_POSTS = [
   'direct-chat.page-ship-review', 'direct-chat.page-ship', 'direct-chat.page-reply',
   // Deferred project permission recovery (0.9.154 part C): operator cookie session only, never a token.
   'projects.retry-access',
+  // Dismissing an agent-reported harness problem (rm-157 B3): approver cookie session only, never a token.
+  'harness-problems.dismiss',
 ];
 
 test('cookie-only POST routes match the independent browser-only list exactly', () => {

@@ -77,7 +77,7 @@ import { leadsStillAdmitted, leadTilesFor } from './agents-live-lead.js';
 import { approvalFactsNow, settingsRows, viewScreen, workToolRows } from "./screen.js";
 import { relativeAge as relativeAgeOf } from "./chrome-helpers.js";
 import { refuse } from "./refuse.js";
-import { redirect,refusedInPlace,respond,safeReturn,SAFETY,taskHref } from "./http.js";
+import { answersInPlace,redirect,refusedInPlace,respond,safeReturn,SAFETY,taskHref } from "./http.js";
 import { taskLinkOf } from "../task-link.js";
 import { assignmentOf } from "../assignment.js";
 import { assignmentTaskStatusOf } from "../assignment-presentation.js";
@@ -100,7 +100,8 @@ import { type Who } from "./session.js";
 import { rereadBrowser } from "./live.js";
 import { workNeeds } from "./home.js";
 import type { WorkList } from "./tasks.js";
-import { blockedProjectAsks, flowAsks, NO_HOME_ASKS, releaseAsks, setupAsks, type HomeAsks } from "./home-asks.js";
+import { dismissHarnessProblem } from "../harness-problems.js";
+import { blockedProjectAsks, flowAsks, harnessProblemAsks, NO_HOME_ASKS, releaseAsks, setupAsks, type HomeAsks } from "./home-asks.js";
 import { movedToRoadmapLabel } from "../move-to-roadmap.js";
 import { workIndexPage } from "../work-index.js";
 import { checkEngineResponse, ENGINE_API_VERSION, type WorkRows } from "../contracts/engine-api.js";
@@ -678,6 +679,36 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     }
     if (!requestDeferredProjectRetry(store, block.path, now)) return refuse(response, who, 404, "That project is not waiting on folder access.", "/projects");
     return redirect(response, `/projects?said=${encodeURIComponent(`Checking ${projectName(block.path)} again now.`)}`);
+  }
+
+  async function harnessProblemDismiss(ctx: HandlerContext): Promise<void> {
+    const { request, response, who, url, posted, now } = ctx;
+    const body = readForm(posted, CONSOLE_FORMS.harnessProblemDismiss);
+    const back = safeReturn(body.get("return") ?? undefined) ?? "/";
+    if (who.via !== "cookie") {
+      return refuse(response, who, 403, "Dismissing a harness problem requires a signed-in session.", back);
+    }
+    const idMatch = /^\/harness-problems\/([1-9][0-9]*)\/dismiss$/.exec(url.pathname);
+    const id = idMatch === null ? 0 : Number(idMatch[1]);
+    const account = store.accountOf(who.name);
+    const result = dismissHarnessProblem(store, {
+      id,
+      actor: who.name,
+      approver: who.role === "approver",
+      canAccessProject: repo => store.accountCanAccess(who.name, repo) && visible(repo),
+      allowUnscoped: !restricted() && account?.projects === null,
+      now,
+    });
+    if (!result.ok) {
+      if (answersInPlace(request)) {
+        return respond(response, result.status, "application/json", JSON.stringify({ outcome: "refused", words: result.message }));
+      }
+      return refuse(response, who, result.status, result.message, back);
+    }
+    if (answersInPlace(request)) {
+      return respond(response, 200, "application/json", JSON.stringify({ outcome: "done", words: "Dismissed." }));
+    }
+    return redirect(response, back);
   }
 
   async function projectsOpen(ctx: HandlerContext): Promise<void> {
@@ -1345,6 +1376,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     "projects.select": projectsSelect,
     "projects.remove": projectsRemove,
     "projects.retry-access": projectsRetryAccess,
+    "harness-problems.dismiss": harnessProblemDismiss,
     "projects.open": projectsOpen,
     "fleet.register": fleetRegister,
     "fleet.retire": fleetRetire,
@@ -1368,7 +1400,8 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     const approver = who.role === "approver";
     const steps = withBuilderStep(firstRunStepsNow(now), builderReadyFor(store, firstRunBuilderRepo(store, project, visible, runtime.managedRepos()), now));
     return { ...releaseAsks(store, now, access, project, approver), flows: flowAsks(store, consoleProjects(), { name: who.name, approver }, project),
-      setup: setupAsks(steps, approver), projects: blockedProjectAsks(store, project, approver && !restricted(), blockedProjectVisible) };
+      setup: setupAsks(steps, approver), projects: blockedProjectAsks(store, project, approver && !restricted(), blockedProjectVisible),
+      harnessProblems: harnessProblemAsks(store, project, approver, repo => store.accountCanAccess(who.name, repo), store.accountOf(who.name)?.projects === null, now) };
   }
 
   // ---- Adding a repository: the picker and the checks every addition passes ---------------------------------------
@@ -1644,7 +1677,8 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     const limits = providerRows === null ? null : providerRows.map(one => ({ provider: one.provider, plan: one.plan, window: one.window,
       usedPercent: one.usedPercent, reached: one.reached, resetsAt: one.resetsAt, observedAt: one.observedAt }));
     const needOf = (row: BrowserHomeRow) => ({ id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, ...(row.at === undefined ? {} : { at: row.at }), state: row.state, ask: row.ask,
-      ...(row.group === undefined ? {} : { group: row.group }), reason: row.reason, line: row.line, action: row.action, question: row.question });
+      ...(row.group === undefined ? {} : { group: row.group }), reason: row.reason, line: row.line, action: row.action, question: row.question,
+      ...(row.agentQuote == null ? {} : { agentQuote: row.agentQuote }) });
     // Every row's wait, read at once (one statement, never a few per row: the wire budgets hold it).
     const waiting = waitingForTasks(store, list.rows.map(row => row.id), now);
     // Complete work already on its branch: its landing words, the mark the terminal's row shows (display only).

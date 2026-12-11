@@ -1237,6 +1237,68 @@ function buildFindingOrUnblockCard(input: {
 
 function buildAskRowCard(row: HomeAskRow, kind: "release" | "flow" | "unblock", chip: string, canAct: boolean, now: Date, surface: DecideDeckSurface): DecideCard {
   const isRelease = kind === "release";
+  const harnessProblemMatch = /^harness-problem:([1-9][0-9]*)$/.exec(row.id);
+  if (harnessProblemMatch !== null) {
+    const problemId = Number(harnessProblemMatch[1]);
+    const blockCode: DecideSwipeBlockCode | null = canAct ? null : "viewer-only";
+    const reason = canAct ? null : "Your account can view only.";
+    const openOther = makeChoice({
+      id: "open",
+      label: row.action.label,
+      tone: "neutral",
+      swipeAllowed: false,
+      blockCode: "needs-review",
+      reason: "Open the card to inspect the run or system.",
+      requiresAuth: "none",
+      opensPrompt: "card",
+      actKind: "open",
+      endpoint: row.href,
+    });
+    return {
+      id: row.id,
+      kind,
+      source: "needs-you",
+      title: row.title,
+      summary: row.line ? oneLineOf(row.line, 220) : null,
+      project: row.repo ? projectName(row.repo) : null,
+      repo: row.repo,
+      age: row.at === null ? "" : relativeAge(row.at, now),
+      at: row.at,
+      href: row.href,
+      chip,
+      chipTone: "failed",
+      facts: [row.action.label],
+      caveats: [],
+      swipeAllowed: canAct,
+      blockCode,
+      reason,
+      requiresAuth: "none",
+      mainChoice: makeChoice({
+        id: "dismiss",
+        label: "Dismiss",
+        tone: "primary",
+        swipeAllowed: canAct,
+        blockCode,
+        reason,
+        requiresAuth: "none",
+        opensPrompt: "none",
+        actKind: "dismiss-harness-problem",
+        endpoint: `/harness-problems/${problemId}/dismiss`,
+        incidentId: problemId,
+      }),
+      otherChoices: [openOther],
+      upChoice: null,
+      taskId: null,
+      roadmapItemId: null,
+      roadmapBoardId: null,
+      roadmapVersion: null,
+      isPaid: false,
+      hasSecurityFinding: false,
+      alreadyAnswered: false,
+      hasUnansweredRequiredQuestion: false,
+      ...(row.agentQuote === undefined ? {} : { agentQuote: row.agentQuote }),
+    };
+  }
   const blockCode: DecideSwipeBlockCode = !canAct ? "viewer-only" : isRelease ? "auth-required" : "needs-review";
   const requiresAuth: DecideAuthKind = isRelease && canAct ? "passkey" : "none";
   const reason = !canAct
@@ -1287,6 +1349,7 @@ function buildAskRowCard(row: HomeAskRow, kind: "release" | "flow" | "unblock", 
     hasSecurityFinding: false,
     alreadyAnswered: false,
     hasUnansweredRequiredQuestion: false,
+    ...(row.agentQuote === undefined ? {} : { agentQuote: row.agentQuote }),
   };
 }
 
@@ -1535,6 +1598,7 @@ export function buildDecideDeck(input: BuildDecideDeckInput): DecideDeckRead {
     for (const h of asks.held) askCards.push(buildAskRowCard(h, "release", "Release", canAct, now, surface));
     for (const f of asks.flows) askCards.push(buildAskRowCard(f, "flow", "Flow", canAct, now, surface));
     for (const p of asks.projects ?? []) askCards.push(buildAskRowCard(p, "unblock", "Folder access", canAct, now, surface));
+    for (const h of asks.harnessProblems ?? []) askCards.push(buildAskRowCard(h, "unblock", "Harness problem", canAct, now, surface));
     for (const s of asks.setup) {
       if (s.key === "builder" && needsPage.builderWaits > 0) continue;
       askCards.push(buildAskRowCard(s, "unblock", "Setup", canAct, now, surface));
