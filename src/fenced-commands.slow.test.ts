@@ -13,6 +13,7 @@ import { fencedCheckoutCommands, fencedCommands } from "./invoke.js";
 import { register } from "./runner.js";
 import { openStore, runCheckStamp, type Store } from "./store.js";
 import { WorktreePool } from "./worktree.js";
+import { manifestDigest } from "./shared-deps.js";
 import { outsideTempDir } from "../test/short-temp.js";
 
 const FENCED = macosFenceAvailable() || linuxFenceAvailable();
@@ -112,7 +113,7 @@ describe.skipIf(!FENCED)("a project's checks in a checkout that links the shared
       mkdirSync(pkg, { recursive: true });
       writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "pkg", main: "index.js" }));
       writeFileSync(join(pkg, "index.js"), `module.exports = ${JSON.stringify(key)};\n`);
-      writeFileSync(join(state, "deps", key, "ready.json"), JSON.stringify({ version: 1, repo, key, lock: "lock", node: "node", setup: "setup-1", tree: null, createdAt: "2026-10-12T00:00:00.000Z" }));
+      writeFileSync(join(state, "deps", key, "ready.json"), JSON.stringify({ version: 1, repo, key, lock: "lock", node: "node", setup: "setup-1", tree: null, manifest: manifestDigest(join(state, "deps", key, "node_modules")), createdAt: "2026-10-12T00:00:00.000Z" }));
     }
     const shared = join(state, "deps", KEY, "node_modules");
     mkdirSync(join(worktree, "node_modules"));

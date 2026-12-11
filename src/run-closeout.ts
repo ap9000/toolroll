@@ -20,6 +20,7 @@ import { ownedProcessCount, runOwnerTag } from "./exec.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { localWitnessSql, type Store, type WorktreeRow } from "./store.js";
 import { sleep as defaultSleep } from "./sleep.js";
+import { LSOF } from "./lsof.js";
 
 /** How long a process has after SIGTERM before SIGKILL. */
 const STOP_GRACE_MS = 10_000;
@@ -189,7 +190,7 @@ export function processesIn(paths: readonly string[]): Map<string, number[]> {
     return found;
   }
   let text = "";
-  try { text = execFileSync("lsof", ["-nP", "-d", "cwd", "-Fpn"], { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"], env: withoutLeadTokenEnv(process.env) }); }
+  try { text = execFileSync(LSOF, ["-nP", "-d", "cwd", "-Fpn"], { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"], env: withoutLeadTokenEnv(process.env) }); }
   catch (error) { text = String((error as { stdout?: unknown }).stdout ?? ""); }
   let pid = 0;
   for (const line of text.split("\n")) {

@@ -3,6 +3,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { LSOF } from "../src/lsof.js";
 import type { ProcessRow } from "../src/run-closeout.js";
 
 export type SweepObservation = ProcessRow & { cwd?: string; exe?: string; argv?: string[] };
@@ -28,7 +29,7 @@ export function sweepObservations(root: string) {
       }
       // foreground (see foregroundSweeps below): the background policy is left out for tests that don't assert it.
       if (file === '/usr/sbin/taskpolicy' && data().foreground) return '';
-      if (file === 'lsof') return selected(args).map(row => 'p'+row.pid+'\\n'+(row.cwd?'fcwd\\nn'+row.cwd+'\\n':'')+(row.exe?'ftxt\\nn'+row.exe+'\\n':'')).join('');
+      if (file === ${JSON.stringify(LSOF)}) return selected(args).map(row => 'p'+row.pid+'\\n'+(row.cwd?'fcwd\\nn'+row.cwd+'\\n':'')+(row.exe && !args.includes('cwd')?'ftxt\\nn'+row.exe+'\\n':'')).join('');
       return exec(file, args, options);
     };
     // Linux process paths use /proc rather than lsof. Only fixture PIDs are supplied by the synthetic census.

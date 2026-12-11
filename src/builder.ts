@@ -159,7 +159,8 @@ import {
 import { maybeSettleRepairChain } from "./dispose.js";
 import { settleCheckRepairs } from "./check-repair.js";
 import { followThroughBrief } from "./follow-through-brief.js";
-import { detachShared, linkInto, linkedKey, promoteInstall, readyCopy, sharedDepsRoot, sharingFor } from "./shared-deps.js";
+import { detachShared, linkInto, linkedKey, materializeWritableDeps, promoteInstall, readyCopy, sharedDepsRoot, sharingFor } from "./shared-deps.js";
+import { checkoutResourceEnvFor, readVerifiedCheckoutResources } from "./checkout-resources.js";
 
 /** Where this store keeps shared dependencies; null for an in-memory store, which shares nothing. */
 function sharedDepsRootOf(store: Store): string | null {
@@ -172,6 +173,13 @@ function sharedDepsBrief(store: Store, worktree: string): string {
   const root = sharedDepsRootOf(store);
   return root === null || linkedKey(worktree, root) === null ? "" :
     "node_modules here links a shared, read-only install. If you change package.json or the lockfile, replace it with your own install first: `rm -rf node_modules && npm install`.\n";
+}
+
+/** The one line an agent needs when its checkout holds isolated ports and database resources. */
+function checkoutResourcesBrief(worktree: string): string {
+  const res = readVerifiedCheckoutResources(worktree);
+  return res === null ? "" :
+    `Isolated checkout resources: ports ${res.portBase}-${res.portEnd} (PORT=${res.portBase}, TOOLROLL_PORT_RANGE=${res.portBase}-${res.portEnd}); database ${res.dbName} (PGDATABASE, TOOLROLL_CHECKOUT_DB_NAME) and SQLite file ${res.sqliteFile} (SQLITE_DB_PATH, TOOLROLL_CHECKOUT_SQLITE_FILE).\n`;
 }
 
 export type Runner = (
@@ -654,7 +662,7 @@ export function launchInlineCheck(launch: InlineCheckLaunch): Promise<ExecResult
     ...(launch.beforeSpawn === undefined ? {} : { beforeSpawn: launch.beforeSpawn }),
     ...(launch.onSpawn === undefined ? {} : { onSpawn: launch.onSpawn }),
     envAllowlist: launch.envAllowlist ?? setupEnvAllowlistFor(launch.store),
-    env: { ...launch.env, TOOLROLL_TASK_BASE: launch.taskBase },
+    env: { ...checkoutResourceEnvFor(launch.cwd), ...launch.env, TOOLROLL_TASK_BASE: launch.taskBase },
     omitEnv: SETUP_ENV_DENYLIST,
     ...(launch.stdin === undefined ? {} : { stdin: launch.stdin }),
     ...(launch.onStdout === undefined ? {} : { onStdout: launch.onStdout }),
@@ -1156,7 +1164,10 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   } };
   const runApprovedSetup = async (force = false): Promise<BuildResult | null> => {
     const setupWanted = store.liveWorktreeSetup(leased.repo);
-    if (setupWanted !== null && (force || leased.setupDigest !== setupWanted.digest)) {
+    const depsRootForCheck = sharedDepsRootOf(store);
+    const linkedBefore = depsRootForCheck === null ? null : linkedKey(worktree, depsRootForCheck);
+    const linkedInvalid = linkedBefore !== null && depsRootForCheck !== null && readyCopy(depsRootForCheck, linkedBefore) === null;
+    if (setupWanted !== null && (force || leased.setupDigest !== setupWanted.digest || linkedInvalid)) {
       // Setup is a process spawn like any other (review finding 4): the
       // runner tuple is re-proven against LIVE rows immediately before it —
       // a takeover between the claim and this instant runs nothing here.
@@ -1196,6 +1207,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
           if (stopRequestedFor(store, request.runId, request.shouldStop)) throw new Error("the attempt was stopped before spawn custody completed");
         },
         envAllowlist: setupEnvAllowlistFor(store),
+        env: checkoutResourceEnvFor(worktree),
         omitEnv: SETUP_ENV_DENYLIST,
       }));
       if (stopRequestedFor(store, request.runId, request.shouldStop)) {
@@ -1870,7 +1882,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
       ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
       pacing: "finish",
     },
-  ) + repairFallbackText + `\nCanonical signed rubric: ${investigateDir !== null ? join(investigateDir, rubric) : rubric}. Its statement fields are exact; evidence requirements are separate fields. Do not edit this input. The lead or user reads these criteria directly; no restatement is needed.\n` + sharedDepsBrief(store, worktree)
+  ) + repairFallbackText + `\nCanonical signed rubric: ${investigateDir !== null ? join(investigateDir, rubric) : rubric}. Its statement fields are exact; evidence requirements are separate fields. Do not edit this input. The lead or user reads these criteria directly; no restatement is needed.\n` + sharedDepsBrief(store, worktree) + checkoutResourcesBrief(worktree)
     + (statusPath === null || statusName === null ? "" : statusBrief(statusName, steerBox === null ? null : steerFolder))
     + ((scope?.candidate ?? null) !== null ? "" : followThroughBrief(store, root, { taskId: request.taskId, taskRef, runId: request.runId, newSession: resumeSession === null, steer: steerBox === null ? null : { folder: steerFolder, key: steerBox.key }, now: clock() }));
 
@@ -2912,7 +2924,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
         if (!eligible()) throw Error("The observation source or execution authority changed.");
         const execute: Runner = (file, args, options) => underStopWatch(store, request.runId, () => runWithIsolatedDatabase(witnessedRunner(store, request.runId, clock, commandRunner(store, request.runId, captured.effective.profile, request.verify ?? run, root)), file, args, {
           ...options, processGroup: true, owner: runOwnerTag(store, request.runId), beforeSpawn: eligible,
-          onSpawn: pid => request.onProviderSpawn?.(pid), envAllowlist: setupEnvAllowlistFor(store), omitEnv: SETUP_ENV_DENYLIST,
+          onSpawn: pid => request.onProviderSpawn?.(pid), envAllowlist: setupEnvAllowlistFor(store), env: { ...checkoutResourceEnvFor(worktree), ...options?.env }, omitEnv: SETUP_ENV_DENYLIST,
         }));
         await collectObservations(store, root, request.runId, worktree, observation, cases, execute, clock);
         if (!eligible()) throw Error("The observation authority changed before settlement.");
@@ -3568,7 +3580,12 @@ async function settleProof(
       if (linked === null || live === null) return null;
       if (sharingFor({ repo, worktree, setup: live, root: depsRoot })?.key === linked && readyCopy(depsRoot, linked) !== null) return null;
       if (!store.proveRunnerCustodyForSpawn(runId, now())) return "custody-lost";
-      detachShared(worktree, depsRoot);
+      // For incremental `npm install` / `npm i`, materialize a writable CoW clone of the verified shared tree first so
+      // npm reuses existing packages without touching the shared copy; for `npm ci` (or if CoW fails), detach cleanly.
+      const incrementalInstall = /^\s*npm\s+(?:install|i)(?:\s|$)/.test(live.command);
+      if (!incrementalInstall || materializeWritableDeps(worktree, depsRoot) === null) {
+        detachShared(worktree, depsRoot);
+      }
       const label = "Own install · approved project setup (package.json or lockfile changed)";
       const setupShell = approvedCommandShell(live.command);
       const installed = await underStopWatch(store, runId, () => runWithIsolatedDatabase(witnessedRunner(store, runId, now, commandRunner(store, runId, captured.effective.profile, request.setup ?? run, root)), setupShell.file, setupShell.args, {
@@ -3582,6 +3599,7 @@ async function settleProof(
           if (stopRequestedFor(store, runId, request.shouldStop)) throw new Error("the attempt was stopped before spawn custody completed");
         },
         envAllowlist: setupEnvAllowlistFor(store),
+        env: checkoutResourceEnvFor(worktree),
         omitEnv: SETUP_ENV_DENYLIST,
       }));
       checkOutcomes.push(attemptOutcome(label, installed));
@@ -3663,6 +3681,7 @@ async function settleProof(
                 if (stopRequestedFor(store, runId, request.shouldStop)) throw new Error("the attempt was stopped before spawn custody completed");
               },
               envAllowlist: setupEnvAllowlistFor(store),
+              env: checkoutResourceEnvFor(worktree),
               omitEnv: SETUP_ENV_DENYLIST,
             }));
             checkOutcomes.push(attemptOutcome("Automatic recovery · approved project setup", restored));

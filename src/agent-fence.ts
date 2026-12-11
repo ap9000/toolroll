@@ -26,7 +26,7 @@ import { INSTANCE_DIR } from "./console-instance.js";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, PI_AGENT } from "./acp-agents.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { homedir, tmpdir } from "node:os";
@@ -729,7 +729,14 @@ export function writeAllowlist(options: {
   }
   for (const path of options.extraWritable ?? []) grant(path, true);
   if (options.launchFolder !== null) grant(options.launchFolder, false);
-  if (!readOnlyWorkspace && options.cache !== null) grant(options.cache);
+  if (!readOnlyWorkspace && options.cache !== null) {
+    // Never grant a repository-wide cache folder (or an ancestor of it) writable: only a checkout-specific subfolder may be granted.
+    const repoCache = options.binding === null ? null : real(buildCacheFolder(options.binding.main, home));
+    const requestedCache = real(options.cache);
+    if (repoCache === null || (requestedCache !== repoCache && !inside(repoCache, requestedCache))) {
+      grant(options.cache);
+    }
+  }
   if (options.provider === "claude") {
     if (!privateOnly) {
       const folder = claudeProjectFolder(home, worktree);
@@ -759,11 +766,36 @@ export function writeAllowlist(options: {
   return { writes: { subpaths: [...subpaths].sort(), prefixes: [...prefixes.values()].sort((a, b) => a.path.localeCompare(b.path)) }, readOnly: [...readOnly].sort(), deny: [...deny].sort() };
 }
 
-/** Where a project's builds keep their package caches: one folder per project (one trust domain), never used by the
- * plane's own tools, below the user's cache folder. */
+/** Where a project's builds keep their package caches: parent namespace per project below the user's cache folder
+ * (never granted writable as a whole — each checkout receives its own isolated subfolder via `checkoutBuildCacheFolder`),
+ * never used by the plane's own tools. */
 export function buildCacheFolder(repo: string, home: string = homedir(), platform: NodeJS.Platform = process.platform, env: Readonly<Record<string, string | undefined>> = process.env): string {
   const root = platform === "darwin" ? join(home, "Library", "Caches") : env["XDG_CACHE_HOME"] !== undefined && isAbsolute(env["XDG_CACHE_HOME"]) ? env["XDG_CACHE_HOME"] : join(home, ".cache");
   return join(root, "toolroll-builds", createHash("sha256").update(real(repo)).digest("hex").slice(0, 16));
+}
+
+/** Per-checkout writable package cache folder inside the project's cache namespace: parallel checkouts of the same
+ * repository never share a writable cache directory (including Corepack, Cargo, npm, pnpm, yarn, pip, etc.). */
+export function checkoutBuildCacheFolder(repo: string, worktree: string, home: string = homedir(), platform: NodeJS.Platform = process.platform, env: Readonly<Record<string, string | undefined>> = process.env): string {
+  return join(buildCacheFolder(repo, home, platform, env), "checkouts", createHash("sha256").update(real(worktree)).digest("hex").slice(0, 16));
+}
+
+/** Best-effort removal of a removed checkout's private cache folder, refusing to follow symlinks. */
+export function removeCheckoutBuildCache(repo: string, worktree: string, home: string = homedir(), platform: NodeJS.Platform = process.platform, env: Readonly<Record<string, string | undefined>> = process.env): void {
+  const repoCache = buildCacheFolder(repo, home, platform, env);
+  const checkoutsDir = join(repoCache, "checkouts");
+  const target = checkoutBuildCacheFolder(repo, worktree, home, platform, env);
+  try {
+    if (lstatSync(repoCache).isSymbolicLink() || lstatSync(checkoutsDir).isSymbolicLink()) return;
+    const st = lstatSync(target);
+    if (st.isSymbolicLink()) {
+      rmSync(target, { force: true });
+      return;
+    }
+    if (!st.isDirectory()) return;
+    if (dirname(realpathSync(target)) !== realpathSync(checkoutsDir)) return;
+    rmSync(target, { recursive: true, force: true });
+  } catch { /* absent or already cleaned */ }
 }
 
 /** The plain settings of Toolroll's own environment an agent it launches may start with (its path, locale, terminal,

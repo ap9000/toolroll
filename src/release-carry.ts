@@ -42,6 +42,7 @@ import {
   carryReleaseApproval, releaseAuthority, releaseCarryTo, sealAnchorArtifact, taskCheckStamp,
   type ReleaseAuthority, type ReleaseCarry, type Store,
 } from "./store.js";
+import { LSOF } from "./lsof.js";
 
 // ------------------------------------------------------------------ the rules
 
@@ -416,7 +417,7 @@ const realScanIO = (): WriterScanIO => ({
     } catch { return null; }
   },
   lsof: () => {
-    try { return { stdout: execFileSync("lsof", ["-nP", "-d", "cwd", "-Fpn"], { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"], env: withoutLeadTokenEnv(process.env) }), status: 0, signal: null, code: null }; }
+    try { return { stdout: execFileSync(LSOF, ["-nP", "-d", "cwd", "-Fpn"], { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"], env: withoutLeadTokenEnv(process.env) }), status: 0, signal: null, code: null }; }
     catch (error) {
       const e = error as { stdout?: unknown; status?: unknown; signal?: unknown; code?: unknown };
       return { stdout: typeof e.stdout === "string" ? e.stdout : "", status: typeof e.status === "number" ? e.status : null, signal: typeof e.signal === "string" ? e.signal : null, code: typeof e.code === "string" ? e.code : null };
