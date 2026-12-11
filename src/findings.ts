@@ -1151,8 +1151,9 @@ export function recordReviewFindings(
  * - Automatic closure of a host-classified `functional` finding requires ALL of:
  *   (1) authoritative `sourceRun` head & scope match `(reviewedHead, scopeDigest)`,
  *   (2) a matching `review_pass` bound to `(sourceRunId, reviewerRunId, reviewedHead, scopeDigest)`,
- *   (3) a counted code-verified `finding_answer` for the current round ON THE EXACT `reviewedHead` (`!== finding.revision`),
- *   (4) a passing broker-authored `review_check_receipt` on `(reviewerRunId, sourceRunId, reviewedHead)` (`status='passed'`, `exit_code=0`, `timed_out=0`).
+ *   (3) an explicit `propose-close` resolution for that exact finding (with `keep-open` winning on conflict),
+ *   (4) a counted code-verified `finding_answer` for the current round ON THE EXACT `reviewedHead` (`!== finding.revision`),
+ *   (5) a passing broker-authored `review_check_receipt` on `(reviewerRunId, sourceRunId, reviewedHead)` (`status='passed'`, `exit_code=0`, `timed_out=0`).
  * - Without every proof above, the finding remains `state = 'accepted'` with `closure_state = 'proposed-close'` (blocking).
  */
 export function reconcileVerifiedBlockersOnCleanReview(
@@ -1195,7 +1196,12 @@ export function reconcileVerifiedBlockersOnCleanReview(
     const passingReceiptIds = new Set(passingReceiptRows.map(r => Number(r.id)).filter(n => Number.isSafeInteger(n)));
     const defaultPassingReceiptId = passingReceiptRows.length > 0 ? optNumber(passingReceiptRows[0]?.id) : null;
     const resolutionByFinding = new Map<number, ReviewFindingResolution>();
-    for (const res of input.resolutions ?? []) resolutionByFinding.set(res.findingId, res);
+    for (const res of input.resolutions ?? []) {
+      // Fail closed across multipart resolutions: any `keep-open` beats `propose-close`.
+      const prev = resolutionByFinding.get(res.findingId);
+      if (prev?.proposal === "keep-open") continue;
+      resolutionByFinding.set(res.findingId, res);
+    }
 
     const ancestry = provenAncestryOf(store, sourceTask);
     const root = ancestry.familyRoot;
@@ -1222,7 +1228,7 @@ export function reconcileVerifiedBlockersOnCleanReview(
 
       if (f.state === "closed" && f.verifiedSha !== null) {
         // Verified closure NEVER carries onto a new head/scope without a fresh passing receipt on THIS exact candidate.
-        if (effectiveClass === "functional" && f.invariantClass === "functional" && hasMatchingPass && defaultPassingReceiptId !== null) {
+        if (resolutionByFinding.get(f.id)?.proposal !== "keep-open" && effectiveClass === "functional" && f.invariantClass === "functional" && hasMatchingPass && defaultPassingReceiptId !== null) {
           store.handle.prepare("UPDATE finding SET verified_sha = ?, verified_by_run = ? WHERE id = ? AND state = 'closed' AND invariant_class = 'functional' AND verified_sha IS NOT NULL")
             .run(reviewedHead, input.reviewerRunId, f.id);
           appendFindingEvent(store, {
@@ -1243,6 +1249,7 @@ export function reconcileVerifiedBlockersOnCleanReview(
 
       const resolution = resolutionByFinding.get(f.id);
       if (resolution?.proposal === "keep-open") continue;
+      const hasProposeClose = resolution?.proposal === "propose-close";
       // When the reviewer cites a specific receiptId, verify that exact broker receipt belongs to this run+head and passed.
       const passingReceiptId = resolution?.receiptId != null
         ? (passingReceiptIds.has(resolution.receiptId) ? resolution.receiptId : null)
@@ -1274,12 +1281,14 @@ export function reconcileVerifiedBlockersOnCleanReview(
           detail: "Reviewer found no recurrence on this commit; protected finding requires person closure.",
           at: now.toISOString(),
         });
-      } else if (!hasExactHeadAnswer || !hasMatchingPass || passingReceiptId === null) {
-        const why = !hasExactHeadAnswer
-          ? `Counted fix answer was on ${anyAnswerRev.slice(0, 7)}, not reviewed head ${reviewedHead.slice(0, 7)}.`
-          : !hasMatchingPass
-            ? "Review pass identity does not match this commit and scope."
-            : "No passing review check receipt recorded on this commit.";
+      } else if (!hasProposeClose || !hasExactHeadAnswer || !hasMatchingPass || passingReceiptId === null) {
+        const why = !hasProposeClose
+          ? "No explicit propose-close resolution submitted for this finding."
+          : !hasExactHeadAnswer
+            ? `Counted fix answer was on ${anyAnswerRev.slice(0, 7)}, not reviewed head ${reviewedHead.slice(0, 7)}.`
+            : !hasMatchingPass
+              ? "Review pass identity does not match this commit and scope."
+              : "No passing review check receipt recorded on this commit.";
         store.handle.prepare("UPDATE finding SET closure_state = 'proposed-close' WHERE id = ? AND state = 'accepted'").run(f.id);
         appendFindingEvent(store, {
           findingId: f.id,

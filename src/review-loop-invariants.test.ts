@@ -918,11 +918,15 @@ describe("Codex rl1full BLOCKERs 1-6 and follow-ups 7-9", () => {
     expect(getFinding(store, sent.id)).toMatchObject({ state: "accepted", closureState: "proposed-close", verifiedSha: null });
     expect(candidateReviewStanding(store, runB, headB, scopeB)).toMatchObject({ passed: false });
 
-    // Probe 3: with a passing broker-authored review_check_receipt on exact (reviewerRun, runB, headB) -> auto-closes cleanly!
+    // Probe 3 (B4): even with counted exact-head answer + matching pass + passing broker receipt,
+    // omitting an explicit `propose-close` for THIS finding (or proposing close for a different finding,
+    // citing an invalid receiptId, or conflicting with `keep-open`) MUST leave it blocking!
     const revRunB = buildReviewOf(store, runB)!.reviewerRun!;
-    store.handle.prepare(`INSERT INTO review_check_receipt (
+    const receiptB = Number(store.handle.prepare(`INSERT INTO review_check_receipt (
       reviewer_run, source_run, head, command_id, approval_digest, targets_json, status, exit_code, timed_out, at
-    ) VALUES (?, ?, ?, 'quick', 'appr-b', '[]', 'passed', 0, 0, ?)`).run(revRunB, runB, headB, at(6).toISOString());
+    ) VALUES (?, ?, ?, 'quick', 'appr-b', '[]', 'passed', 0, 0, ?)`).run(revRunB, runB, headB, at(6).toISOString()).lastInsertRowid);
+
+    // 3a. Omitted resolution -> MUST NOT auto-close (stays accepted / blocking).
     reconcileVerifiedBlockersOnCleanReview(store, {
       taskId: "t-b2",
       sourceRunId: runB,
@@ -930,6 +934,58 @@ describe("Codex rl1full BLOCKERs 1-6 and follow-ups 7-9", () => {
       reviewedHead: headB,
       scopeDigest: scopeB,
       currentHigh: [],
+    }, at(6));
+    expect(getFinding(store, sent.id)).toMatchObject({ state: "accepted", closureState: "proposed-close", verifiedSha: null });
+    expect(candidateReviewStanding(store, runB, headB, scopeB)).toMatchObject({ passed: false });
+
+    // 3b. Propose-close for a different findingId -> MUST NOT close `sent.id`.
+    reconcileVerifiedBlockersOnCleanReview(store, {
+      taskId: "t-b2",
+      sourceRunId: runB,
+      reviewerRunId: revRunB,
+      reviewedHead: headB,
+      scopeDigest: scopeB,
+      currentHigh: [],
+      resolutions: [{ findingId: sent.id + 999, proposal: "propose-close", note: "Wrong finding", receiptId: receiptB }],
+    }, at(6));
+    expect(getFinding(store, sent.id)).toMatchObject({ state: "accepted", verifiedSha: null });
+
+    // 3c. Multipart conflict (`keep-open` + `propose-close` for same finding) -> `keep-open` wins, stays blocking.
+    reconcileVerifiedBlockersOnCleanReview(store, {
+      taskId: "t-b2",
+      sourceRunId: runB,
+      reviewerRunId: revRunB,
+      reviewedHead: headB,
+      scopeDigest: scopeB,
+      currentHigh: [],
+      resolutions: [
+        { findingId: sent.id, proposal: "keep-open", note: "Still broken in part 1" },
+        { findingId: sent.id, proposal: "propose-close", note: "Looks fine in part 2", receiptId: receiptB },
+      ],
+    }, at(6));
+    expect(getFinding(store, sent.id)).toMatchObject({ state: "accepted", verifiedSha: null });
+
+    // 3d. Explicit `propose-close` citing a non-existent receiptId -> MUST NOT fall back to defaultPassingReceiptId.
+    reconcileVerifiedBlockersOnCleanReview(store, {
+      taskId: "t-b2",
+      sourceRunId: runB,
+      reviewerRunId: revRunB,
+      reviewedHead: headB,
+      scopeDigest: scopeB,
+      currentHigh: [],
+      resolutions: [{ findingId: sent.id, proposal: "propose-close", note: "Bad receipt ref", receiptId: receiptB + 999 }],
+    }, at(6));
+    expect(getFinding(store, sent.id)).toMatchObject({ state: "accepted", verifiedSha: null });
+
+    // 3e. Explicit `propose-close` for THIS finding + exact-head answer + matching pass + valid passing receipt -> auto-closes cleanly!
+    reconcileVerifiedBlockersOnCleanReview(store, {
+      taskId: "t-b2",
+      sourceRunId: runB,
+      reviewerRunId: revRunB,
+      reviewedHead: headB,
+      scopeDigest: scopeB,
+      currentHigh: [],
+      resolutions: [{ findingId: sent.id, proposal: "propose-close", note: "Verified fixed on headB.", receiptId: receiptB }],
     }, at(6));
     expect(getFinding(store, sent.id)).toMatchObject({ state: "closed", closureState: null, verifiedSha: headB, verifiedByRun: revRunB });
     expect(candidateReviewStanding(store, runB, headB, scopeB)).toMatchObject({ passed: true, unresolvedBlockers: [] });
