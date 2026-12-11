@@ -2013,12 +2013,27 @@ final class CompanionAppState {
     /// Approve a plan or accept a result: one driver (ApprovalRunner), one idempotency key per intent, the task refreshed
     /// after every attempt, and one confirmation in that task's dock. `shownTerms`: the plan on screen when the person
     /// tapped (to highlight what changed if the Mac says it's stale).
+    private struct ApprovalOutcome {
+        let result: ApprovalResult
+        let source: any CompanionDataSource
+        let workKeys: ActionKeyLedger<WorkAction>
+        let ticket: MacSessions.Ticket?
+        let session: MacSession?
+        let demo: Bool
+    }
+
+    private func isApprovalOriginCurrent(_ outcome: ApprovalOutcome) -> Bool {
+        if outcome.demo { return isDemoMode || isDebugFrozen }
+        guard !isDemoMode && !isDebugFrozen, let session = outcome.session else { return false }
+        return isCurrent(outcome.ticket, session)
+    }
+
     @discardableResult
     func perform(_ intent: ApprovalIntent, shownTerms: ApprovalTerms? = nil) async -> Bool {
         await performApprovalResult(intent, shownTerms: shownTerms) != nil
     }
 
-    private func performApprovalResult(_ intent: ApprovalIntent, shownTerms: ApprovalTerms? = nil) async -> ApprovalResult? {
+    private func performApprovalResult(_ intent: ApprovalIntent, shownTerms: ApprovalTerms? = nil) async -> ApprovalOutcome? {
         guard !actionInFlight else { return nil }
         let task = intent.task
         setNotice(nil, for: task)
@@ -2037,6 +2052,7 @@ final class CompanionAppState {
         defer { actionInFlight = false }
         let source: any CompanionDataSource = session?.source ?? demoSource
         let approvalKeys = session?.approvals ?? demoApprovals
+        let workKeys = session?.workKeys ?? demoWorkKeys
         let life = lifecycle
         /// The app left, or another Mac came on screen, while this ran: a routine approval may have opened a window on
         /// its own Mac after the leave-time lock, so that Mac (and only that Mac) is locked again.
@@ -2060,11 +2076,19 @@ final class CompanionAppState {
             await relockIfLeft()
             approvalKeys.settle(intent, error: nil)
             if demo { demoDoneTasks.insert(task) }
+            let outcome = ApprovalOutcome(
+                result: result,
+                source: source,
+                workKeys: workKeys,
+                ticket: ticket,
+                session: session,
+                demo: demo
+            )
             // Switched Macs while it ran: its confirmation belongs to the Mac it ran on, not this screen.
-            guard demo || isCurrent(ticket, session!) else { return result }
+            guard isApprovalOriginCurrent(outcome) else { return outcome }
             setNotice(.init(kind: .confirmed, text: ApprovalCopy.confirmation(result), at: Date()), for: task, clearAfter: .seconds(8))
             if !demo { await refreshAfterAction(task) }
-            return result
+            return outcome
         } catch {
             approvalKeys.settle(intent, error: error)
             guard demo || isCurrent(ticket, session!) else { return nil }
@@ -2663,27 +2687,43 @@ final class CompanionAppState {
     func approveAndBuild(taskId: String, terms: ApprovalTerms, note: String?) async -> Bool {
         let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanNote = (trimmed?.isEmpty == false) ? trimmed : nil
-        guard let result = await performApprovalResult(.approve(task: taskId, digest: terms.key, note: cleanNote), shownTerms: terms) else {
+        guard let outcome = await performApprovalResult(.approve(task: taskId, digest: terms.key, note: cleanNote), shownTerms: terms) else {
             return false
         }
-        guard case .approved(let response, _) = result else { return true }
-        if response.secondApprover == true {
-            if cleanNote != nil {
-                setNotice(.init(kind: .failed, text: "Vote recorded. Your note wasn't saved: a note is filed once the task is approved."), for: taskId)
-                return false
-            }
-            return true
+        // Drop follow-ups and notices if the person switched Macs during the approval or refreshAfterAction.
+        guard isApprovalOriginCurrent(outcome) else { return false }
+        guard case .approved(let response, _) = outcome.result else { return true }
+        actionInFlight = true
+        let fallback = await ApprovalNoteFallback.run(
+            taskId: taskId,
+            note: cleanNote,
+            response: response,
+            source: outcome.source,
+            workKeys: outcome.workKeys,
+            canRunActions: { self.canRunActions },
+            isOriginCurrent: { self.isApprovalOriginCurrent(outcome) },
+            offlineMessage: loadFailureMessage(OfflineError()),
+            formatError: { loadFailureMessage($0) }
+        )
+        actionInFlight = false
+        switch fallback {
+        case .droppedAfterSwitch:
+            return false
+        case .notNeeded:
+            return isApprovalOriginCurrent(outcome)
+        case .secondApproverNoteUnsaved:
+            guard isApprovalOriginCurrent(outcome) else { return false }
+            setNotice(.init(kind: .failed, text: "Vote recorded. Your note wasn't saved: a note is filed once the task is approved."), for: taskId)
+            return false
+        case .savedOnOriginalSession:
+            guard isApprovalOriginCurrent(outcome) else { return false }
+            if !outcome.demo { await loadTask(taskId, quiet: true) }
+            return isApprovalOriginCurrent(outcome)
+        case .failedOnOriginalSession(let message):
+            guard isApprovalOriginCurrent(outcome) else { return false }
+            setNotice(.init(kind: .failed, text: "Approved, but couldn't save your note: \(message)"), for: taskId)
+            return false
         }
-        // Older Macs ignore the atomic `note` field and omit `noteSaved`; fall back to steering and surface any failure.
-        if let cleanNote, response.noteSaved != true {
-            do {
-                _ = try await steerTask(taskId: taskId, run: nil, note: cleanNote)
-            } catch {
-                setNotice(.init(kind: .failed, text: "Approved, but couldn't save your note: \(loadFailureMessage(error))"), for: taskId)
-                return false
-            }
-        }
-        return true
     }
 
     @discardableResult
@@ -2692,12 +2732,20 @@ final class CompanionAppState {
         let cleanNote = (trimmed?.isEmpty == false) ? trimmed : nil
         if let stopped = cards.planStopped {
             if let cleanNote, canRunActions {
+                guard let owner = actOwner() else {
+                    setNotice(.init(kind: .failed, text: "Couldn't save your note: \(loadFailureMessage(OfflineError()))"), for: taskId)
+                    return false
+                }
                 do {
-                    _ = try await steerTask(taskId: taskId, run: nil, note: cleanNote)
+                    _ = try await steerTask(taskId: taskId, run: nil, note: cleanNote, owner: owner)
+                } catch CompanionMacRoutingError.notActive {
+                    return false
                 } catch {
+                    guard owns(owner.ticket, owner.session) else { return false }
                     setNotice(.init(kind: .failed, text: "Couldn't save your note: \(loadFailureMessage(error))"), for: taskId)
                     return false
                 }
+                guard owns(owner.ticket, owner.session) else { return false }
             }
             return await planTaskAgain(taskId: taskId, incident: stopped.incident)
         }
@@ -2716,8 +2764,9 @@ final class CompanionAppState {
         let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanNote = (trimmed?.isEmpty == false) ? trimmed : nil
         if let run = cards.liveRun {
-            if let cleanNote, canRunActions {
-                _ = try? await steerTask(taskId: taskId, run: run, note: cleanNote)
+            if let cleanNote, canRunActions, let owner = actOwner() {
+                _ = try? await steerTask(taskId: taskId, run: run, note: cleanNote, owner: owner)
+                guard owns(owner.ticket, owner.session) else { return false }
             }
             return await runWorkControl(
                 task: taskId,
@@ -2737,8 +2786,10 @@ final class CompanionAppState {
         }
     }
 
+    private typealias ActOwner = (source: any CompanionDataSource, workKeys: ActionKeyLedger<WorkAction>, ticket: MacSessions.Ticket?, session: MacSession?)
+
     /// The source, keys and ticket of the Mac on screen for one act (the demo's in the demo); nil with no Mac.
-    private func actOwner() -> (source: any CompanionDataSource, workKeys: ActionKeyLedger<WorkAction>, ticket: MacSessions.Ticket?, session: MacSession?)? {
+    private func actOwner() -> ActOwner? {
         if isDemoMode || isDebugFrozen { return (demoSource, demoWorkKeys, nil, nil) }
         guard let ticket = sessions.ticket(), let session = sessions.current(ticket) else { return nil }
         return (session.source, session.workKeys, ticket, session)
@@ -2747,14 +2798,20 @@ final class CompanionAppState {
     /// Still the Mac the act began on (always, in the demo).
     private func owns(_ ticket: MacSessions.Ticket?, _ session: MacSession?) -> Bool {
         guard let session else { return isDemoMode || isDebugFrozen }
-        return isCurrent(ticket, session)
+        return !isDemoMode && !isDebugFrozen && isCurrent(ticket, session)
     }
 
     func steerTask(taskId: String, run: Int?, note: String) async throws -> TaskSteerResult {
         guard canRunActions, let owner = actOwner() else { throw OfflineError() }
+        return try await steerTask(taskId: taskId, run: run, note: note, owner: owner)
+    }
+
+    private func steerTask(taskId: String, run: Int?, note: String, owner: ActOwner) async throws -> TaskSteerResult {
+        guard owns(owner.ticket, owner.session) else { throw CompanionMacRoutingError.notActive }
         let source = owner.source
         let res = try await ActionRetry.run(WorkAction.steer(task: taskId, run: run, note: note), keys: owner.workKeys) { key in
-            try await source.steerTask(TaskSteerRequest(task: taskId, run: run, note: note, idempotencyKey: key))
+            guard self.owns(owner.ticket, owner.session) else { throw CompanionMacRoutingError.notActive }
+            return try await source.steerTask(TaskSteerRequest(task: taskId, run: run, note: note, idempotencyKey: key))
         }
         if owner.session != nil, owns(owner.ticket, owner.session) { await loadTask(taskId, quiet: true) }
         return res
