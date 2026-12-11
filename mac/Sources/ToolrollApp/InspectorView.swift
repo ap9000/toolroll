@@ -36,7 +36,7 @@ public struct InspectorView: View {
                     case .artifact:
                         ArtifactPaneView(store: store)
                     case .terminal:
-                        LiveTerminalPaneView(store: store, session: store.terminalSession)
+                        LiveTerminalPaneView(store: store, session: store.activeTerminalSession)
                     case .diff:
                         DiffInspectorView(store: store)
                     case .lead:
@@ -100,7 +100,7 @@ public struct InspectorView: View {
 
 struct LiveTerminalPaneView: View {
     @Bindable var store: WorkbenchStore
-    @Bindable var session: LiveTerminalSession
+    var session: LiveTerminalSession?
     var inMainPane: Bool = false
     @State private var selectedProgram: String = "shell"
 
@@ -123,7 +123,7 @@ struct LiveTerminalPaneView: View {
             leaseControlBar
             HairlineDivider()
 
-            if let note = session.statusNote {
+            if let session, let note = session.statusNote {
                 HStack(spacing: 6) {
                     Circle()
                         .fill(session.takeoverArmed ? ToolrollPalette.warning : ToolrollPalette.live)
@@ -150,10 +150,10 @@ struct LiveTerminalPaneView: View {
                 HairlineDivider()
             }
 
-            if session.connectionState == .idle {
-                detachedPlaceholder
+            if let session, session.connectionState != .idle && session.connectionState != .detached {
+                terminalCanvas(session)
             } else {
-                terminalCanvas
+                detachedPlaceholder
             }
         }
     }
@@ -188,7 +188,7 @@ struct LiveTerminalPaneView: View {
                 .help("This is your interactive worktree shell — switch to Activity to view autonomous Planner, Builder, and Reviewer agent runs")
             }
 
-            if session.connectionState == .connected {
+            if let session, session.connectionState == .connected {
                 if session.isControlling {
                     Button("Release") {
                         session.releaseControl()
@@ -215,25 +215,15 @@ struct LiveTerminalPaneView: View {
                             Task { await store.attachOrStartTerminal(taskId: taskId, program: prog, openDrawer: !inMainPane) }
                         }
                     }
-                    if Self.isExecutableInstalled("gemini") {
-                        Button("Launch Gemini CLI in shell") {
-                            selectedProgram = "shell"
-                            Task {
-                                await store.attachOrStartTerminal(taskId: taskId, program: "shell", openDrawer: !inMainPane)
-                                try? await Task.sleep(for: .milliseconds(350))
-                                session.sendInput("gemini\r")
-                            }
-                        }
-                    }
-                    if session.connectionState != .idle {
+                    if let session, session.isAttached, let tid = session.terminalId {
                         Divider()
                         Button("Detach Terminal") {
-                            session.disconnect(clearOutput: true)
+                            store.detachTerminal(id: tid)
                         }
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Text(session.terminalId == nil ? selectedProgram : session.program)
+                        Text(session?.terminalId == nil ? selectedProgram : (session?.program ?? selectedProgram))
                             .font(.system(size: 11, design: .monospaced))
                         Image(systemName: "chevron.down")
                             .font(.system(size: 8.5, weight: .semibold))
@@ -255,8 +245,9 @@ struct LiveTerminalPaneView: View {
     }
 
     private var leaseDotColor: Color {
+        guard let session else { return ToolrollPalette.muted }
         switch session.connectionState {
-        case .idle: return ToolrollPalette.muted
+        case .idle, .detached: return ToolrollPalette.muted
         case .connecting: return ToolrollPalette.live
         case .connected: return session.isControlling ? ToolrollPalette.success : ToolrollPalette.live
         case .exited: return ToolrollPalette.muted
@@ -265,8 +256,9 @@ struct LiveTerminalPaneView: View {
     }
 
     private var leaseSummary: String {
+        guard let session else { return "Detached" }
         switch session.connectionState {
-        case .idle:
+        case .idle, .detached:
             return "Detached"
         case .connecting:
             return "Connecting…"
@@ -287,7 +279,7 @@ struct LiveTerminalPaneView: View {
         }
     }
 
-    private var terminalCanvas: some View {
+    private func terminalCanvas(_ session: LiveTerminalSession) -> some View {
         ZStack(alignment: .topLeading) {
             ToolrollPalette.codeBg
 

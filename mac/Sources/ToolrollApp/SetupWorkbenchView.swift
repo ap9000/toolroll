@@ -280,7 +280,7 @@ public struct SetupWorkbenchView: View {
                             }
                             ScrollView {
                                 LazyVStack(alignment: .leading, spacing: 2) {
-                                    ForEach(store.terminalSession.renderLines) { line in
+                                    ForEach(store.activeAgentSetupSession?.renderLines ?? []) { line in
                                         Text(line.plainText)
                                             .font(.system(size: 11.5, design: .monospaced))
                                             .foregroundStyle(ToolrollPalette.ink)

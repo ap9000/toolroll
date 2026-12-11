@@ -66,6 +66,18 @@ public enum NoticeAction: Equatable, Sendable {
     case restoreAll(taskIds: [String])
 }
 
+public struct PendingTerminalStart: Equatable, Sendable, Identifiable {
+    public let id = UUID()
+    public let taskId: String?
+    public let project: String?
+    public let runId: Int?
+    public let program: String
+    public let openDrawer: Bool
+    public let reuseExisting: Bool
+    public let threadKey: String?
+    public let message: String
+}
+
 public struct PendingCancel: Equatable, Sendable, Identifiable {
     public var id: String { taskId }
     public let taskId: String
@@ -122,6 +134,7 @@ public final class WorkbenchStore {
             UserDefaults.standard.set(workspaceMode.rawValue, forKey: "toolroll.workspaceMode")
             if workspaceMode != oldValue {
                 restartSSE()
+                detachHiddenTerminals()
                 if workspaceMode == .fleet {
                     Task { await refreshLiveFleet() }
                 }
@@ -160,9 +173,18 @@ public final class WorkbenchStore {
         didSet {
             UserDefaults.standard.set(isInspectorVisible, forKey: "toolroll.inspectorVisible")
             roadmapController.isInspectorVisible = isInspectorVisible
+            if !isInspectorVisible {
+                detachHiddenTerminals()
+            }
         }
     }
-    public var inspectorTab: InspectorTab = .diff
+    public var inspectorTab: InspectorTab = .diff {
+        didSet {
+            if inspectorTab != oldValue && inspectorTab != .terminal {
+                detachHiddenTerminals()
+            }
+        }
+    }
     public var isCommandPaletteOpen: Bool = false
     public var isNotificationBellOpen: Bool = false
     public private(set) var directChatAlerts: [DirectChatAlert] = []
@@ -247,6 +269,8 @@ public final class WorkbenchStore {
     public internal(set) var canvasHeadCommit: String = ""
     public internal(set) var canvasCaptureConfirmation: (surfaceId: String, root: String)? = nil
     public private(set) var activeAgentSetupTitle: String? = nil
+    public private(set) var activeAgentSetupTerminalId: String? = nil
+    public var pendingTerminalStart: PendingTerminalStart? = nil
     public private(set) var missingRuntimeInstallCommand: String? = nil
     private var attemptedAutoBootstrap: Bool = false
     public private(set) var localSessionCookie: (name: String, value: String, origin: String)? = nil
@@ -355,15 +379,51 @@ public final class WorkbenchStore {
     public private(set) var inlineDiffComments: [InlineDiffComment] = []
     public private(set) var pendingTaskReviewComments: [InlineDiffComment] = []
     public private(set) var selectedDiffRunId: Int? = nil
-    public private(set) var terminalsResponse: TermStateResponse?
+    public private(set) var terminalsResponse: TermStateResponse? {
+        didSet {
+            if let sessions = terminalsResponse?.sessions {
+                terminalStore.syncSummaries(sessions)
+            }
+        }
+    }
     public private(set) var leadChat: LeadChatResponse = LeadChatResponse()
 
     public private(set) var openArtifacts: [WorkbenchArtifact] = []
     public var activeArtifactId: String? = nil
 
-    public let terminalSession = LiveTerminalSession()
+    public let terminalStore = TerminalSessionStore()
     public let roadmapController = RoadmapController()
     public let decideController = DecideDeckController()
+
+    public var activeTerminalSession: LiveTerminalSession? {
+        terminalStore.activeSession
+    }
+
+    public var activeAgentSetupSession: LiveTerminalSession? {
+        activeAgentSetupTerminalId.flatMap { terminalStore.session(for: $0) }
+    }
+
+    public var visibleTerminalIds: Set<String> {
+        var ids = Set<String>()
+        if let setupId = activeAgentSetupTerminalId {
+            ids.insert(setupId)
+        }
+        let showingMainTerminal = workspaceMode == .workbench && taskViewMode == .terminal
+        let showingInspectorTerminal = isInspectorVisible && inspectorTab == .terminal
+        if showingMainTerminal || showingInspectorTerminal {
+            if let active = terminalStore.activeTerminalId {
+                ids.insert(active)
+            }
+            if let split = terminalStore.splitTerminalId {
+                ids.insert(split)
+            }
+        }
+        return ids
+    }
+
+    public func detachHiddenTerminals() {
+        terminalStore.detachAll(except: visibleTerminalIds)
+    }
 
     private let profileStore: ProfileStore
     private(set) var client: ToolrollClient?
@@ -521,7 +581,7 @@ public final class WorkbenchStore {
         }
     }
 
-    public func runAgentSetup(kind: String, agent: AgentRow) async {
+    public func runAgentSetup(kind: String, agent: AgentRow, password: String? = nil) async {
         guard let client, isLocalSession else {
             notice = WorkbenchNotice(kind: .refusal, message: "Connect to your local Toolroll engine to \(kind) \(agent.name).")
             return
@@ -531,16 +591,28 @@ public final class WorkbenchStore {
 
         do {
             let confirm = (kind == "install") ? agent.setup.install : nil
-            let termId = try await client.startAgentTerminal(kind: kind, agentId: agent.id, confirmCommand: confirm)
+            let termId = try await client.startAgentTerminal(
+                kind: kind,
+                agentId: agent.id,
+                confirmCommand: confirm,
+                password: password
+            )
             activeAgentSetupTitle = "\(kind == "install" ? "Installing" : "Signing in to") \(agent.name)"
-            await terminalSession.attach(
+            activeAgentSetupTerminalId = termId
+            let session = try await terminalStore.attach(
                 client: client,
                 terminalId: termId,
                 taskId: nil,
+                project: "",
                 program: agent.id,
-                branch: "setup"
+                branch: "setup",
+                makeActive: false
             )
-            _ = terminalSession.requestTakeControl()
+            _ = session.requestTakeControl()
+        } catch ToolrollClientError.fullSignInNeeded {
+            isSignInSheetOpen = true
+        } catch ToolrollClientError.passwordNotSet {
+            isSetPasswordOpen = true
         } catch {
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
@@ -548,7 +620,10 @@ public final class WorkbenchStore {
 
     public func finishAgentSetupAndRecheck() async {
         activeAgentSetupTitle = nil
-        terminalSession.disconnect(clearOutput: true)
+        if let setupId = activeAgentSetupTerminalId {
+            terminalStore.remove(terminalId: setupId)
+            activeAgentSetupTerminalId = nil
+        }
         guard let client else { return }
         busyLabel = "Rechecking agents…"
         defer { busyLabel = nil }
@@ -2860,8 +2935,8 @@ public final class WorkbenchStore {
     }
 
     public var activeTerminalCount: Int {
-        if activeProfile.isDemo { return 1 }
-        return terminalsResponse?.sessions.filter { $0.endedAt == nil }.count ?? 0
+        if activeProfile.isDemo { return max(1, terminalStore.liveTerminalCount) }
+        return terminalStore.liveTerminalCount
     }
 
     public func paletteItems() -> [PaletteItem] {
@@ -2872,7 +2947,7 @@ public final class WorkbenchStore {
             candidates: candidatesResponse?.candidates ?? [],
             profiles: profiles,
             activeProfileName: activeProfile.name,
-            terminalControlling: terminalSession.isControlling,
+            terminalControlling: terminalStore.hasActiveControllingSession,
             roadmapCards: roadmapController.flatCards,
             selectedRoadmapItemId: roadmapController.activeTargetItemId,
             roadmapCanEdit: roadmapController.board?.canEdit ?? true,
@@ -3080,7 +3155,9 @@ public final class WorkbenchStore {
             let cval = String(creds.cookieHeader[creds.cookieHeader.index(after: eq)...])
             self.localSessionCookie = (cname, cval, creds.origin)
         }
-        self.terminalSession.disconnect(clearOutput: true)
+        self.terminalStore.reset()
+        self.activeAgentSetupTerminalId = nil
+        self.pendingTerminalStart = nil
         self.selectedTaskId = nil
         self.notice = silent ? nil : WorkbenchNotice(kind: .info, message: "Connected to Local Toolroll at \(creds.origin) as \(creds.account).")
         await refreshAll()
@@ -3138,7 +3215,9 @@ public final class WorkbenchStore {
             client = nil
         }
         syncRoadmapAndDecideClient()
-        terminalSession.disconnect(clearOutput: true)
+        terminalStore.reset()
+        activeAgentSetupTerminalId = nil
+        pendingTerminalStart = nil
         selectedTaskId = nil
         approvalCard = nil
         approvalPasswordPrompt = nil
@@ -3157,7 +3236,9 @@ public final class WorkbenchStore {
             client = ToolrollClient(profile: profile)
             syncRoadmapAndDecideClient()
             isPairSheetOpen = false
-            terminalSession.disconnect(clearOutput: true)
+            terminalStore.reset()
+            activeAgentSetupTerminalId = nil
+            pendingTerminalStart = nil
             selectedTaskId = nil
             approvalCard = nil
             approvalPasswordPrompt = nil
@@ -3282,6 +3363,7 @@ public final class WorkbenchStore {
         guard selectedTaskId != taskId || stepCards?.task.id != taskId else { return }
         selectedTaskId = taskId
         taskViewMode = .activity
+        detachHiddenTerminals()
         taskResult = nil
         taskOverview = nil
         pendingSendBackPrefill = nil
@@ -3468,8 +3550,18 @@ public final class WorkbenchStore {
                 selectedDiffPath = firstPath
                 selectedDiffFile = DemoFixtures.diffFile(path: firstPath)
             }
-            if taskId == "t-handoff-rebase" && terminalSession.taskId != taskId {
-                terminalSession.attachDemo(taskId: taskId, program: "shell", branch: "tr/t-handoff-rebase/c-8a2f", controller: "sam", me: "alex")
+            if taskId == "t-handoff-rebase" && terminalStore.terminalId(forTaskId: taskId) == nil {
+                _ = try? terminalStore.attachDemo(
+                    terminalId: "demo-term-\(taskId)",
+                    taskId: taskId,
+                    project: "toolroll",
+                    program: "shell",
+                    branch: "tr/t-handoff-rebase/c-8a2f",
+                    controller: "sam",
+                    me: "alex",
+                    makeActive: true
+                )
+                terminalStore.bind(terminalId: "demo-term-\(taskId)", toThreadKey: TerminalSessionStore.taskThreadKey(taskId))
             }
             syncTaskArtifacts()
             return
@@ -4161,7 +4253,12 @@ public final class WorkbenchStore {
         }
     }
 
-    public func attachOrStartTerminal(taskId: String, program: String = "shell", openDrawer: Bool = true) async {
+    public func attachOrStartTerminal(
+        taskId: String,
+        program: String = "shell",
+        openDrawer: Bool = true,
+        password: String? = nil
+    ) async {
         if openDrawer {
             isInspectorVisible = true
             inspectorTab = .terminal
@@ -4169,8 +4266,25 @@ public final class WorkbenchStore {
         busyLabel = "Attaching \(program) Live Terminal…"
         defer { busyLabel = nil }
 
+        let taskThreadKey = TerminalSessionStore.taskThreadKey(taskId)
         if activeProfile.isDemo {
-            terminalSession.attachDemo(taskId: taskId, program: program, branch: "tr/\(taskId)/live", controller: "sam", me: "alex")
+            let demoId = "demo-term-\(taskId)-\(program)"
+            do {
+                _ = try terminalStore.attachDemo(
+                    terminalId: demoId,
+                    taskId: taskId,
+                    project: selectedRow?.project ?? "toolroll",
+                    program: program,
+                    branch: "tr/\(taskId)/live",
+                    controller: "sam",
+                    me: "alex",
+                    makeActive: true
+                )
+                terminalStore.bind(terminalId: demoId, toThreadKey: taskThreadKey)
+                detachHiddenTerminals()
+            } catch {
+                notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+            }
             return
         }
         guard let client else { return }
@@ -4186,20 +4300,44 @@ public final class WorkbenchStore {
             .first(where: { $0.label.lowercased().contains("build") })?
             .runs.max()
         let targetRun = stepCards?.review?.run ?? buildStepRun ?? stepCards?.liveRun ?? stepCards?.cards.flatMap(\.runs).max()
+
+        if let existingId = terminalStore.terminalId(forTaskId: taskId),
+           let state = terminalStore.terminalState(forTerminalId: existingId),
+           state.isRunning,
+           state.program == program {
+            do {
+                _ = try await terminalStore.reattach(terminalId: existingId, client: client, makeActive: true)
+                terminalStore.bind(terminalId: existingId, toThreadKey: taskThreadKey)
+                detachHiddenTerminals()
+                return
+            } catch {
+                notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+                return
+            }
+        }
+
         do {
             let started = try await client.startOrReuseTerminal(
                 taskId: taskId,
                 project: targetProject,
                 runId: targetRun,
-                program: program
+                program: program,
+                password: password
             )
-            await terminalSession.attach(
+            _ = try await terminalStore.attach(
                 client: client,
                 terminalId: started.id,
                 taskId: taskId,
+                project: targetProjectName,
                 program: started.program,
-                branch: started.branch
+                branch: started.branch,
+                makeActive: true
             )
+            terminalStore.bind(terminalId: started.id, toThreadKey: taskThreadKey)
+            detachHiddenTerminals()
+            if let fresh = try? await client.fetchTerminals() {
+                terminalsResponse = fresh
+            }
             let isRepoScratch = started.scratch ?? (started.branch == "main")
             terminalIsScratch = isRepoScratch
             if isRepoScratch {
@@ -4216,41 +4354,219 @@ public final class WorkbenchStore {
                         : "Opened \(started.program) take-over shell on \(started.branch)."
                 )
             }
+        } catch ToolrollClientError.passwordRequired(let msg) {
+            pendingTerminalStart = PendingTerminalStart(
+                taskId: taskId,
+                project: targetProject,
+                runId: targetRun,
+                program: program,
+                openDrawer: openDrawer,
+                reuseExisting: true,
+                threadKey: taskThreadKey,
+                message: msg
+            )
+        } catch ToolrollClientError.fullSignInNeeded {
+            isSignInSheetOpen = true
+        } catch ToolrollClientError.passwordNotSet {
+            isSetPasswordOpen = true
         } catch {
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
     }
 
-    public func startProjectTerminal(project: String?, program: String = "shell") async {
-        isInspectorVisible = true
-        inspectorTab = .terminal
+    public func startProjectTerminal(
+        project: String?,
+        program: String = "shell",
+        reuseExisting: Bool = false,
+        openDrawer: Bool = true,
+        threadKey: String? = nil,
+        password: String? = nil
+    ) async {
+        if openDrawer {
+            isInspectorVisible = true
+            inspectorTab = .terminal
+        }
         busyLabel = "Starting \(program) Live Terminal…"
         defer { busyLabel = nil }
 
         let targetProject = project ?? activeProject ?? selectedProject ?? allProjects.first
+        let resolvedPath = targetProject.flatMap { resolvedProjectPath(for: $0) } ?? targetProject
+        let projectLabel = targetProject.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "workspace"
         if activeProfile.isDemo {
-            terminalSession.attachDemo(taskId: "workspace", program: program, branch: targetProject ?? "workspace", controller: "alex", me: "alex")
+            let demoId = "demo-term-\(program)-\(UUID().uuidString.prefix(6))"
+            do {
+                _ = try terminalStore.attachDemo(
+                    terminalId: demoId,
+                    taskId: nil,
+                    project: projectLabel,
+                    program: program,
+                    branch: projectLabel,
+                    controller: "alex",
+                    me: "alex",
+                    makeActive: true
+                )
+                if let threadKey {
+                    terminalStore.bind(terminalId: demoId, toThreadKey: threadKey)
+                }
+                detachHiddenTerminals()
+            } catch {
+                notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+            }
             return
         }
         guard let client else { return }
         do {
-            let started = try await client.startOrReuseTerminal(
-                taskId: "",
-                project: targetProject,
-                runId: nil,
-                program: program
-            )
-            await terminalSession.attach(
+            if !reuseExisting {
+                try terminalStore.validateCanStartNewTerminal()
+            }
+            let started: StartRemoteTerminalResponse
+            if reuseExisting {
+                started = try await client.startOrReuseTerminal(
+                    taskId: "",
+                    project: resolvedPath,
+                    runId: nil,
+                    program: program,
+                    password: password
+                )
+            } else {
+                started = try await client.startNewTerminal(
+                    project: resolvedPath,
+                    taskId: nil,
+                    runId: nil,
+                    program: program,
+                    password: password
+                )
+            }
+            _ = try await terminalStore.attach(
                 client: client,
                 terminalId: started.id,
                 taskId: nil,
+                project: projectLabel,
                 program: started.program,
-                branch: started.branch
+                branch: started.branch,
+                makeActive: true
             )
+            if let threadKey {
+                terminalStore.bind(terminalId: started.id, toThreadKey: threadKey)
+            }
+            detachHiddenTerminals()
+            if let fresh = try? await client.fetchTerminals() {
+                terminalsResponse = fresh
+            }
             notice = WorkbenchNotice(
                 kind: .info,
-                message: started.reused ? "Attached to \(started.program) in \(targetProject ?? "workspace")." : "Started \(started.program) in \(targetProject ?? "workspace")."
+                message: started.reused ? "Attached to \(started.program) in \(projectLabel)." : "Started \(started.program) in \(projectLabel)."
             )
+        } catch ToolrollClientError.passwordRequired(let msg) {
+            pendingTerminalStart = PendingTerminalStart(
+                taskId: nil,
+                project: targetProject,
+                runId: nil,
+                program: program,
+                openDrawer: openDrawer,
+                reuseExisting: reuseExisting,
+                threadKey: threadKey,
+                message: msg
+            )
+        } catch ToolrollClientError.fullSignInNeeded {
+            isSignInSheetOpen = true
+        } catch ToolrollClientError.passwordNotSet {
+            isSetPasswordOpen = true
+        } catch {
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+        }
+    }
+
+    public func submitPendingTerminalStart(password: String) async -> String? {
+        guard let pending = pendingTerminalStart else { return nil }
+        guard let client else { return "Not connected to Toolroll." }
+        let resolvedPath = pending.project.flatMap { resolvedProjectPath(for: $0) } ?? pending.project
+        let projectLabel = pending.project.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "workspace"
+        do {
+            let started: StartRemoteTerminalResponse
+            if let taskId = pending.taskId, !taskId.isEmpty {
+                started = try await client.startOrReuseTerminal(
+                    taskId: taskId,
+                    project: resolvedPath,
+                    runId: pending.runId,
+                    program: pending.program,
+                    password: password
+                )
+            } else if pending.reuseExisting {
+                started = try await client.startOrReuseTerminal(
+                    taskId: "",
+                    project: resolvedPath,
+                    runId: nil,
+                    program: pending.program,
+                    password: password
+                )
+            } else {
+                try terminalStore.validateCanStartNewTerminal()
+                started = try await client.startNewTerminal(
+                    project: resolvedPath,
+                    taskId: nil,
+                    runId: nil,
+                    program: pending.program,
+                    password: password
+                )
+            }
+            pendingTerminalStart = nil
+            _ = try await terminalStore.attach(
+                client: client,
+                terminalId: started.id,
+                taskId: pending.taskId,
+                project: projectLabel,
+                program: started.program,
+                branch: started.branch,
+                makeActive: true
+            )
+            if let threadKey = pending.threadKey {
+                terminalStore.bind(terminalId: started.id, toThreadKey: threadKey)
+            }
+            detachHiddenTerminals()
+            if let fresh = try? await client.fetchTerminals() {
+                terminalsResponse = fresh
+            }
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    public func detachTerminal(id: String) {
+        terminalStore.detach(terminalId: id)
+    }
+
+    public func closeTerminal(id: String) async {
+        terminalStore.detach(terminalId: id)
+        if activeProfile.isDemo {
+            terminalStore.markExited(terminalId: id, code: 0, signal: nil)
+            return
+        }
+        guard let client else { return }
+        do {
+            try await client.closeTerminal(terminalId: id)
+            terminalStore.markExited(terminalId: id, code: 0, signal: nil)
+            if let fresh = try? await client.fetchTerminals() {
+                terminalsResponse = fresh
+            }
+        } catch {
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+        }
+    }
+
+    public func removeTerminal(id: String) async {
+        if activeProfile.isDemo {
+            terminalStore.remove(terminalId: id)
+            return
+        }
+        guard let client else { return }
+        do {
+            try await client.removeTerminal(terminalId: id)
+            terminalStore.remove(terminalId: id)
+            if let fresh = try? await client.fetchTerminals() {
+                terminalsResponse = fresh
+            }
         } catch {
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
@@ -4259,27 +4575,36 @@ public final class WorkbenchStore {
     public func toggleTaskTerminalMode() {
         if taskViewMode == .terminal {
             taskViewMode = .activity
+            detachHiddenTerminals()
         } else {
             taskViewMode = .terminal
-            if let taskId = selectedTaskId, terminalSession.taskId != taskId || terminalSession.connectionState != .connected {
-                Task { await attachOrStartTerminal(taskId: taskId, program: "shell", openDrawer: false) }
+            if let taskId = selectedTaskId {
+                let active = terminalStore.activeSession
+                if active?.taskId != taskId || active?.isAttached != true {
+                    Task { await attachOrStartTerminal(taskId: taskId, program: "shell", openDrawer: false) }
+                }
             }
         }
     }
 
     public func setTaskViewMode(_ mode: TaskViewMode) {
         taskViewMode = mode
-        if mode == .terminal, let taskId = selectedTaskId,
-           terminalSession.taskId != taskId || terminalSession.connectionState != .connected || terminalIsScratch {
-            Task { await attachOrStartTerminal(taskId: taskId, program: "shell", openDrawer: false) }
+        if mode == .terminal, let taskId = selectedTaskId {
+            let active = terminalStore.activeSession
+            if active?.taskId != taskId || active?.isAttached != true || terminalIsScratch {
+                Task { await attachOrStartTerminal(taskId: taskId, program: "shell", openDrawer: false) }
+            }
+        } else {
+            detachHiddenTerminals()
         }
     }
 
     public func activeWorktreeBranch(for row: WorkRow) -> String {
-        if terminalSession.taskId == row.id,
-           !terminalSession.branch.isEmpty,
+        if let id = terminalStore.terminalId(forTaskId: row.id),
+           let state = terminalStore.terminalState(forTerminalId: id),
+           !state.branch.isEmpty,
            (taskViewMode == .terminal || !terminalIsScratch) {
-            return terminalSession.branch
+            return state.branch
         }
         if let candBranch = candidatesResponse?.candidates.first(where: { $0.branch != nil })?.branch, !candBranch.isEmpty {
             return candBranch
@@ -5492,7 +5817,7 @@ public final class WorkbenchStore {
         case .openTerminal(let taskId, let program):
             await attachOrStartTerminal(taskId: taskId, program: program)
         case .releaseTerminalControl:
-            terminalSession.releaseControl()
+            terminalStore.activeSession?.releaseControl()
         case .openInBrowser(let taskId):
             openTaskInBrowser(taskId: taskId)
         case .pingApproval(let taskId):

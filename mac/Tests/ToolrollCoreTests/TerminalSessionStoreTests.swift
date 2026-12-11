@@ -1,0 +1,457 @@
+import Foundation
+import Testing
+@testable import ToolrollCore
+
+private final class FakeTerminalSocket: TerminalSocketConnection, @unchecked Sendable {
+    private let lock = NSLock()
+    private var sentTexts: [String] = []
+    private var incomingQueue: [Result<TerminalSocketMessage, Error>] = []
+    private var waitingContinuation: CheckedContinuation<TerminalSocketMessage, Error>?
+    private var closedFlag = false
+
+    var sent: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return sentTexts
+    }
+
+    var isClosed: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return closedFlag
+    }
+
+    func push(_ message: TerminalSocketMessage) {
+        lock.lock()
+        if closedFlag {
+            lock.unlock()
+            return
+        }
+        if let cont = waitingContinuation {
+            waitingContinuation = nil
+            lock.unlock()
+            cont.resume(returning: message)
+        } else {
+            incomingQueue.append(.success(message))
+            lock.unlock()
+        }
+    }
+
+    func sendText(_ text: String) async throws {
+        let closed: Bool = lock.withLock {
+            if !closedFlag { sentTexts.append(text) }
+            return closedFlag
+        }
+        if closed { throw CancellationError() }
+    }
+
+    func receive() async throws -> TerminalSocketMessage {
+        try await withCheckedThrowingContinuation { cont in
+            let immediate: Result<TerminalSocketMessage, Error>? = lock.withLock {
+                if closedFlag {
+                    return .failure(CancellationError())
+                }
+                if !incomingQueue.isEmpty {
+                    return incomingQueue.removeFirst()
+                }
+                waitingContinuation = cont
+                return nil
+            }
+            if let immediate {
+                cont.resume(with: immediate)
+            }
+        }
+    }
+
+    func close() {
+        lock.lock()
+        closedFlag = true
+        let cont = waitingContinuation
+        waitingContinuation = nil
+        lock.unlock()
+        cont?.resume(throwing: CancellationError())
+    }
+}
+
+private final class SocketRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var sockets: [FakeTerminalSocket] = []
+
+    var all: [FakeTerminalSocket] {
+        lock.lock(); defer { lock.unlock() }
+        return sockets
+    }
+
+    func makeFactory() -> TerminalSocketFactory {
+        { _ in
+            let socket = FakeTerminalSocket()
+            self.lock.lock()
+            self.sockets.append(socket)
+            self.lock.unlock()
+            return socket
+        }
+    }
+}
+
+private final class SpyTerminalSurface: TerminalSurfaceProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var inner: VT100Emulator
+    private var feedCountValue = 0
+    private var clearCountValue = 0
+    private var resizeCountValue = 0
+
+    init(cols: Int = 80, rows: Int = 24) {
+        self.inner = VT100Emulator(cols: cols, rows: rows)
+    }
+
+    var cols: Int {
+        lock.lock(); defer { lock.unlock() }
+        return inner.cols
+    }
+
+    var rows: Int {
+        lock.lock(); defer { lock.unlock() }
+        return inner.rows
+    }
+
+    var cursorRow: Int {
+        lock.lock(); defer { lock.unlock() }
+        return inner.cursorRow
+    }
+
+    var cursorCol: Int {
+        lock.lock(); defer { lock.unlock() }
+        return inner.cursorCol
+    }
+
+    var scrollbackCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return inner.scrollbackCount
+    }
+
+    var feedCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return feedCountValue
+    }
+
+    var clearCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return clearCountValue
+    }
+
+    var resizeCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return resizeCountValue
+    }
+
+    func feed(_ data: Data) {
+        lock.lock()
+        feedCountValue += 1
+        inner.feed(data)
+        lock.unlock()
+    }
+
+    func resize(cols: Int, rows: Int) {
+        lock.lock()
+        resizeCountValue += 1
+        inner.resize(cols: cols, rows: rows)
+        lock.unlock()
+    }
+
+    func clear() {
+        lock.lock()
+        clearCountValue += 1
+        inner.clear()
+        lock.unlock()
+    }
+
+    func snapshotLines(includeScrollback: Bool) -> [TerminalRenderLine] {
+        lock.lock(); defer { lock.unlock() }
+        return inner.snapshotLines(includeScrollback: includeScrollback)
+    }
+
+    func plainText() -> String {
+        lock.lock(); defer { lock.unlock() }
+        return inner.plainText()
+    }
+}
+
+private func fakeRequest(_ id: String) -> URLRequest {
+    URLRequest(url: URL(string: "ws://127.0.0.1:4180/term/\(id)/socket")!)
+}
+
+private func makeSummary(
+    id: String,
+    program: String = "shell",
+    project: String = "toolroll",
+    branch: String = "main",
+    endedAt: String? = nil,
+    exitCode: Int? = nil,
+    task: String? = nil
+) -> TerminalSummary {
+    TerminalSummary(
+        id: id,
+        repo: "/tmp/\(project)",
+        project: project,
+        program: program,
+        branch: branch,
+        startedAt: "2026-12-10T20:00:00Z",
+        endedAt: endedAt,
+        exit: exitCode.map { TermExit(code: $0, signal: nil) },
+        cleanup: endedAt == nil ? nil : "clean",
+        task: task,
+        run: task == nil ? nil : 1
+    )
+}
+
+@Suite("TerminalSessionStore")
+@MainActor
+struct TerminalSessionStoreTests {
+    @Test("Sessions are keyed by terminal id and attach, detach, and reattach on demand")
+    func attachDetachReattachLifecycle() throws {
+        let sockets = SocketRecorder()
+        var createdSurfaces: [SpyTerminalSurface] = []
+        let store = TerminalSessionStore(
+            surfaceFactory: {
+                let s = SpyTerminalSurface()
+                createdSurfaces.append(s)
+                return s
+            },
+            socketFactory: sockets.makeFactory()
+        )
+
+        let s1 = try store.attach(
+            request: fakeRequest("term-1"),
+            terminalId: "term-1",
+            taskId: "t-1",
+            project: "toolroll",
+            program: "claude",
+            branch: "tr/t-1"
+        )
+        let s2 = try store.attach(
+            request: fakeRequest("term-2"),
+            terminalId: "term-2",
+            taskId: nil,
+            project: "toolroll",
+            program: "codex",
+            branch: "tr/codex"
+        )
+
+        #expect(store.sessions.count == 2)
+        #expect(store.session(for: "term-1") === s1)
+        #expect(store.session(for: "term-2") === s2)
+        #expect(store.attachedTerminalIds == Set(["term-1", "term-2"]))
+        #expect(store.renderingTerminalIds == Set(["term-1", "term-2"]))
+        #expect(store.activeTerminalId == "term-2")
+
+        s1.feedBytes(Data("hello from claude\r\n".utf8))
+        #expect(s1.renderLines.map(\.plainText).joined(separator: "\n").contains("hello from claude"))
+        #expect(createdSurfaces[0].feedCount == 1)
+
+        store.detach(terminalId: "term-1")
+        #expect(s1.isAttached == false)
+        #expect(s1.isRendering == false)
+        #expect(s1.connectionState == .detached)
+        #expect(s1.renderLines.isEmpty)
+        #expect(s1.terminalId == "term-1")
+        #expect(s1.program == "claude")
+        #expect(s1.branch == "tr/t-1")
+        #expect(sockets.all[0].isClosed == true)
+        #expect(store.attachedTerminalIds == Set(["term-2"]))
+        #expect(store.renderingTerminalIds == Set(["term-2"]))
+        #expect(store.liveTerminalCount == 2)
+
+        let reattached = try store.reattach(terminalId: "term-1", request: fakeRequest("term-1"), makeActive: true)
+        #expect(reattached === s1)
+        #expect(reattached.isAttached == true)
+        #expect(reattached.isRendering == true)
+        #expect(reattached.connectionState == .connected)
+        #expect(store.activeTerminalId == "term-1")
+        #expect(sockets.all.count == 3)
+        #expect(sockets.all[2].isClosed == false)
+
+        reattached.feedBytes(Data("replayed screen snapshot\r\n".utf8))
+        let replayed = reattached.renderLines.map(\.plainText).joined(separator: "\n")
+        #expect(replayed.contains("replayed screen snapshot"))
+        #expect(!replayed.contains("hello from claude"))
+    }
+
+    @Test("Detached panes do not render when bytes arrive or resize is requested")
+    func detachedPaneDoesNotRender() throws {
+        let sockets = SocketRecorder()
+        var surfaces: [SpyTerminalSurface] = []
+        let store = TerminalSessionStore(
+            surfaceFactory: {
+                let s = SpyTerminalSurface()
+                surfaces.append(s)
+                return s
+            },
+            socketFactory: sockets.makeFactory()
+        )
+
+        let s1 = try store.attach(request: fakeRequest("t1"), terminalId: "t1", program: "claude", branch: "b1")
+        let s2 = try store.attach(request: fakeRequest("t2"), terminalId: "t2", program: "codex", branch: "b2")
+        let s3 = try store.attach(request: fakeRequest("t3"), terminalId: "t3", program: "shell", branch: "b3")
+
+        store.detachAll(except: Set(["t1", "t2"]))
+        #expect(store.attachedTerminalIds == Set(["t1", "t2"]))
+        #expect(store.renderingTerminalIds == Set(["t1", "t2"]))
+        #expect(s3.isAttached == false)
+        #expect(s3.isRendering == false)
+
+        let revBefore = s3.renderRevision
+        let feedsBefore = surfaces[2].feedCount
+        let resizesBefore = surfaces[2].resizeCount
+
+        s3.feedBytes(Data("background noise that must not render\r\n".utf8))
+        s3.resize(cols: 120, rows: 40)
+
+        #expect(s3.renderRevision == revBefore)
+        #expect(surfaces[2].feedCount == feedsBefore)
+        #expect(surfaces[2].resizeCount == resizesBefore)
+        #expect(s3.renderLines.isEmpty)
+
+        s1.feedBytes(Data("visible split left\r\n".utf8))
+        s2.feedBytes(Data("visible split right\r\n".utf8))
+        #expect(surfaces[0].feedCount == 1)
+        #expect(surfaces[1].feedCount == 1)
+    }
+
+    @Test("Enforces the 8 live terminal cap while allowing reattach and freeing slots on exit")
+    func enforcesLiveAndKeptTerminalCaps() throws {
+        let sockets = SocketRecorder()
+        let store = TerminalSessionStore(socketFactory: sockets.makeFactory())
+
+        for i in 1...8 {
+            _ = try store.attach(
+                request: fakeRequest("live-\(i)"),
+                terminalId: "live-\(i)",
+                program: i % 2 == 0 ? "claude" : "shell",
+                branch: "b-\(i)"
+            )
+        }
+
+        #expect(store.liveTerminalCount == 8)
+        #expect(store.canStartNewTerminal == false)
+
+        store.detach(terminalId: "live-1")
+        #expect(store.liveTerminalCount == 8)
+        #expect(store.canStartNewTerminal == false)
+
+        #expect(throws: TerminalSessionStoreError.liveLimitReached(limit: 8)) {
+            try store.validateCanStartNewTerminal()
+        }
+        #expect(throws: TerminalSessionStoreError.liveLimitReached(limit: 8)) {
+            _ = try store.attach(request: fakeRequest("live-9"), terminalId: "live-9", program: "codex", branch: "b-9")
+        }
+
+        let reattached = try store.reattach(terminalId: "live-1", request: fakeRequest("live-1"))
+        #expect(reattached.isAttached == true)
+        #expect(store.liveTerminalCount == 8)
+
+        store.markExited(terminalId: "live-8", code: 0, signal: nil)
+        #expect(store.liveTerminalCount == 7)
+        #expect(store.keptTerminalCount == 8)
+        #expect(store.canStartNewTerminal == true)
+
+        let ninth = try store.attach(request: fakeRequest("live-9"), terminalId: "live-9", program: "codex", branch: "b-9")
+        #expect(ninth.isAttached == true)
+        #expect(store.liveTerminalCount == 8)
+        #expect(store.keptTerminalCount == 9)
+    }
+
+    @Test("Ended terminals count toward the 16 kept cap but not the 8 live cap")
+    func keptTerminalCapCountsEndedSessions() throws {
+        let store = TerminalSessionStore(socketFactory: SocketRecorder().makeFactory())
+        let endedSummaries = (1...16).map { i in
+            makeSummary(id: "ended-\(i)", endedAt: "2026-12-10T20:10:00Z", exitCode: 0)
+        }
+        store.syncSummaries(endedSummaries)
+
+        #expect(store.liveTerminalCount == 0)
+        #expect(store.keptTerminalCount == 16)
+        #expect(store.canStartNewTerminal == false)
+        #expect(throws: TerminalSessionStoreError.keptLimitReached(limit: 16)) {
+            try store.validateCanStartNewTerminal()
+        }
+
+        store.remove(terminalId: "ended-1")
+        #expect(store.keptTerminalCount == 15)
+        #expect(store.canStartNewTerminal == true)
+    }
+
+    @Test("Syncing server summaries after relaunch keeps terminals detached until reattached and exposes live row state")
+    func syncSummariesAfterRelaunchAndRowState() throws {
+        let sockets = SocketRecorder()
+        let store = TerminalSessionStore(socketFactory: sockets.makeFactory())
+
+        let summaries = [
+            makeSummary(id: "term-claude", program: "claude", project: "demo", branch: "tr/claude"),
+            makeSummary(id: "term-codex", program: "codex", project: "demo", branch: "tr/codex", task: "t-42"),
+            makeSummary(id: "term-shell", program: "shell", project: "demo", branch: "tr/shell"),
+        ]
+        store.syncSummaries(summaries)
+
+        #expect(store.liveTerminalCount == 3)
+        #expect(store.attachedTerminalIds.isEmpty)
+        #expect(store.renderingTerminalIds.isEmpty)
+        #expect(sockets.all.isEmpty)
+
+        let detachedState = store.terminalState(forTaskId: "t-42")
+        #expect(detachedState?.terminalId == "term-codex")
+        #expect(detachedState?.program == "codex")
+        #expect(detachedState?.phase == .liveDetached)
+        #expect(detachedState?.isRunning == true)
+
+        let session = try store.reattach(terminalId: "term-codex", request: fakeRequest("term-codex"), makeActive: true)
+        session.applyControlFrame(text: #"{"t":"control","role":"controller","controller":"alex","viewers":["alex"],"epoch":1}"#)
+
+        let attachedState = store.terminalState(forTaskId: "t-42")
+        #expect(attachedState?.phase == .liveAttached)
+        #expect(attachedState?.isControlling == true)
+        #expect(attachedState?.shortLabel == "Live")
+
+        store.bind(terminalId: "term-claude", toThreadKey: TerminalSessionStore.chatThreadKey("chat-7"))
+        let chatState = store.terminalState(forChatThreadId: "chat-7")
+        #expect(chatState?.terminalId == "term-claude")
+        #expect(chatState?.phase == .liveDetached)
+    }
+
+    @Test("ToolrollClient enforces the server password gate on /term/start and forwards typed passwords")
+    func terminalStartPasswordGateContract() async throws {
+        let server = StubServer { req, _ in
+            if req.path == "/term/state" {
+                return .json(200, #"{"available":true,"problem":null,"programs":["claude","codex","shell"],"projects":[{"path":"/tmp/demo","name":"demo"}],"sessions":[]}"#)
+            }
+            if req.path == "/term/start" {
+                let pw = req.form["password"] ?? ""
+                if pw.isEmpty {
+                    return .json(403, #"{"ok":false,"error":"Enter your Toolroll password to start a terminal."}"#)
+                }
+                if pw == "wrong" {
+                    return .json(403, #"{"ok":false,"error":"Taking over works while you're the only person using this Toolroll. Set a password (run `toolroll password set`) and sign in with it."}"#)
+                }
+                return .json(200, #"{"ok":true,"id":"abcdef0123456789abcdef0123456789"}"#)
+            }
+            return .json(404, #"{"error":"not found"}"#)
+        }
+        let port = StubRegistry.register(server)
+        let client = ToolrollClient(localSession: .stub(port: port), session: StubURLProtocol.session())
+
+        await #expect(throws: ToolrollClientError.passwordRequired("Enter your Toolroll password to start a terminal.")) {
+            _ = try await client.startNewTerminal(project: "/tmp/demo", program: "shell", password: nil)
+        }
+
+        await #expect(throws: ToolrollClientError.fullSignInNeeded("Taking over works while you're the only person using this Toolroll. Set a password (run `toolroll password set`) and sign in with it.")) {
+            _ = try await client.startNewTerminal(project: "/tmp/demo", program: "shell", password: "wrong")
+        }
+
+        let started = try await client.startNewTerminal(project: "/tmp/demo", program: "claude", password: "correct-horse")
+        #expect(started.ok == true)
+        #expect(started.id == "abcdef0123456789abcdef0123456789")
+        #expect(started.program == "claude")
+
+        let startPosts = server.requests.filter { $0.path == "/term/start" }
+        #expect(startPosts.count == 3)
+        #expect(startPosts[2].form["password"] == "correct-horse")
+        #expect(startPosts[2].form["program"] == "claude")
+    }
+}
