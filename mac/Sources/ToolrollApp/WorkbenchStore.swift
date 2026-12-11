@@ -4660,6 +4660,7 @@ public final class WorkbenchStore {
 
     public func submitPendingTerminalStart(password: String) async -> String? {
         guard let pending = pendingTerminalStart else { return nil }
+        guard !password.isEmpty else { return "Enter your Toolroll password to start a terminal." }
         guard let client else { return "Not connected to Toolroll." }
         let resolvedPath = pending.project.flatMap { resolvedProjectPath(for: $0) } ?? pending.project
         let projectLabel = pending.project.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "workspace"

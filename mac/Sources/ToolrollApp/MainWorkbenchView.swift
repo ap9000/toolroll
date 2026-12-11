@@ -176,12 +176,7 @@ public struct MainWorkbenchView: View {
                 title: "Start \(pending.program) terminal",
                 message: pending.message,
                 confirmLabel: "Start terminal",
-                onTouchID: store.isTouchIDEnabled ? {
-                    guard let pw = await store.unlockPasswordWithTouchID(reason: "Start \(pending.program) terminal") else {
-                        return "Cancelled."
-                    }
-                    return await store.submitPendingTerminalStart(password: pw)
-                } : nil,
+                onTouchID: nil,
                 onSubmitPassword: { pw in
                     await store.submitPendingTerminalStart(password: pw)
                 }

@@ -491,4 +491,58 @@ struct TerminalSessionStoreTests {
         #expect(creds.cookieHeader == "standing-orders_session=abc123")
         #expect(creds.passwordSet == true)
     }
+
+    @Test("Starting a terminal never uses Keychain or Touch ID cached passwords")
+    func terminalStartNeverUsesCachedKeychainPassword() throws {
+        let macRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let mainViewPath = macRoot.appendingPathComponent("Sources/ToolrollApp/MainWorkbenchView.swift")
+        let storePath = macRoot.appendingPathComponent("Sources/ToolrollApp/WorkbenchStore.swift")
+
+        let mainViewSource = try String(contentsOf: mainViewPath, encoding: .utf8)
+        guard let sheetStart = mainViewSource.range(of: ".sheet(item: $store.pendingTerminalStart)") else {
+            Issue.record("Missing pendingTerminalStart sheet in MainWorkbenchView.swift")
+            return
+        }
+        let afterSheet = mainViewSource[sheetStart.lowerBound...]
+        let sheetEnd = afterSheet.range(of: ".dismissSheetOnOutsideClick()")?.upperBound ?? afterSheet.endIndex
+        let terminalSheet = String(afterSheet[..<sheetEnd])
+
+        #expect(terminalSheet.contains("StepUpConfirmationSheet"))
+        #expect(terminalSheet.contains("onTouchID: nil"))
+        #expect(!terminalSheet.contains("unlockPasswordWithTouchID"))
+        #expect(!terminalSheet.contains("TouchIDVault"))
+        #expect(!terminalSheet.contains("isTouchIDEnabled"))
+
+        let storeSource = try String(contentsOf: storePath, encoding: .utf8)
+        let terminalMethods = [
+            "public func attachOrStartTerminal(",
+            "public func startProjectTerminal(",
+            "public func submitPendingTerminalStart(",
+            "public func runAgentSetup(",
+        ]
+        for signature in terminalMethods {
+            guard let start = storeSource.range(of: signature) else {
+                Issue.record("Missing \(signature) in WorkbenchStore.swift")
+                continue
+            }
+            let tail = storeSource[start.upperBound...]
+            let nextFunc = tail.range(of: "\n    public func ")?.lowerBound
+                ?? tail.range(of: "\n    private func ")?.lowerBound
+                ?? tail.endIndex
+            let body = String(tail[..<nextFunc])
+            #expect(!body.contains("unlockPasswordWithTouchID"), "\(signature) must never unlock Keychain password")
+            #expect(!body.contains("TouchIDVault"), "\(signature) must never access Keychain vault")
+            #expect(!body.contains("isTouchIDEnabled"), "\(signature) must never branch on Touch ID")
+        }
+
+        if let submitStart = storeSource.range(of: "public func submitPendingTerminalStart(") {
+            let tail = storeSource[submitStart.upperBound...]
+            let nextFunc = tail.range(of: "\n    private func ")?.lowerBound ?? tail.endIndex
+            let body = String(tail[..<nextFunc])
+            #expect(body.contains("!password.isEmpty"))
+        }
+    }
 }
