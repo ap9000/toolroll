@@ -16369,10 +16369,11 @@ export async function evalsCommand(positional: readonly string[], flags: Map<str
   const { evalCliEntry, runEvalWorld } = await import("./eval-world.js");
   const action = positional[0];
   const command = `evals${action === undefined ? "" : ` ${action}`}`;
-  const usage = "Use: toolroll evals compare [--saved] [--real --as <you> --token <password> [--allow-paid]] [--case <ids>] [--arms lead,claude,codex,neon] [--k <n>] [--out <file>] [--json] | toolroll evals run [--diagnostic] [--case <ids>] [--k <n>] --as <you> --token <password> | toolroll evals cases | toolroll evals recover [--abandon <campaign> --as <you> --token <password>]";
+  const usage = "Use: toolroll evals compare [--saved] [--case <ids>] [--arms lead,claude,codex,neon] [--k <n>] [--out <file>] [--json] | toolroll evals run [--diagnostic] [--case <ids>] [--k <n>] --as <you> --token <password> | toolroll evals cases | toolroll evals recover [--abandon <campaign> --as <you> --token <password>]";
   if (action === "compare") {
     const {
       CompareEvalRefusedError,
+      REAL_COMPARE_DISABLED_MESSAGE,
       compareReportsPath,
       compareTasks,
       loadCompareReports,
@@ -16393,20 +16394,8 @@ export async function evalsCommand(positional: readonly string[], flags: Map<str
         () => latest === null ? ["No saved head-to-head eval reports yet. Run `toolroll evals compare`."] : renderCompareReportLines(latest),
       );
     }
-    const real = flags.has("real");
-    let realAuth: { as: string; token: string } | null = null;
-    if (real) {
-      if (inEvalWorld()) return fail(write, json, command, "refused", "An eval world doesn't run real comparisons.", EXIT.refused);
-      if (currentActor()?.grok === true) return fail(write, json, command, "grok-forbidden", "Grok Bot cannot run real evals; real mode spends model tokens and requires a person.", EXIT.refused);
-      if (machineActing() || process.env["TOOLROLL_LEAD_TOKEN"] !== undefined) {
-        return fail(write, json, command, "person-only", "Only a person starts a real head-to-head eval: it spends model tokens.", EXIT.refused);
-      }
-      const acting = await askCredentials(flags, context);
-      if (acting === null) {
-        return fail(write, json, command, "unauthenticated", "Real head-to-head evals require your approver password: add --as <you> --token <password>.", EXIT.refused);
-      }
-      realAuth = { as: acting.name, token: acting.token };
-      recoverEvalCampaigns(context.store, context.clock());
+    if (flags.has("real") || flags.has("allow-paid")) {
+      return fail(write, json, command, "disabled", REAL_COMPARE_DISABLED_MESSAGE, EXIT.refused);
     }
     const arms = parseCompareArms(text(flags, "arms"));
     if (arms === null) return fail(write, json, command, "usage", "Invalid --arms value. Use a comma list of: lead,claude,codex,neon.", EXIT.usage);
@@ -16420,21 +16409,15 @@ export async function evalsCommand(positional: readonly string[], flags: Map<str
     let report;
     try {
       report = await runLeadCompareEval({
-        mode: real ? "real" : "scripted",
+        mode: "scripted",
         arms,
         ...(caseIds === undefined ? {} : { cases: caseIds }),
         k: kVal,
         now: context.clock,
-        ...(realAuth === null ? {} : {
-          real: {
-            store: context.store,
-            as: realAuth.as,
-            token: realAuth.token,
-            paidApproved: flags.has("allow-paid"),
-            version: PACKAGE_VERSION,
-            buildDigest: installedBuildDigest(PACKAGE_VERSION),
-          },
-        }),
+        buildIdentity: {
+          version: PACKAGE_VERSION,
+          buildDigest: installedBuildDigest(PACKAGE_VERSION),
+        },
       });
     } catch (error) {
       if (error instanceof CompareEvalRefusedError) {

@@ -439,66 +439,6 @@ function subscriptionPlanLimitProblem(db: Database, provider: string, now: Date)
   return null;
 }
 
-/** API spend already accrued inside an in-flight eval world DB (before host `recordEvalAttempt` writes). */
-export function worldInTrialApiSpend(
-  worldDb: Database,
-  hostDb: Database,
-  from: string,
-  to: string,
-  liveBillingOf: (provider: string) => Billing,
-): { apiMicrousd: number; unpricedApi: number } {
-  let apiMicrousd = 0;
-  let unpricedApi = 0;
-  const has = worldDb.prepare(
-    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'run') AS runs, EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_turn') AS chats",
-  ).get() ?? {};
-  if (Number(has["runs"]) === 1) {
-    const rows = worldDb.prepare(`SELECT r.provider, r.model, r.cost_usd, r.tokens_in, r.tokens_out, r.auth_mode, r.outcome,
-        s.microusd, s.source, s.billing
-      FROM run r LEFT JOIN run_spend s ON s.run = r.id
-      WHERE r.provider_started_at IS NOT NULL AND r.started_at >= ? AND r.started_at < ?`).all(from, to);
-    for (const row of rows) {
-      const provider = String(row["provider"]);
-      const billing: Billing = row["billing"] === "api-key" || row["billing"] === "subscription"
-        ? row["billing"]
-        : row["auth_mode"] === "api-key" || row["auth_mode"] === "subscription"
-          ? row["auth_mode"]
-          : liveBillingOf(provider);
-      if (billing !== "api-key") continue;
-      if ((row["source"] === "reported" || row["source"] === "estimated") && row["microusd"] != null) {
-        apiMicrousd += Number(row["microusd"]);
-        continue;
-      }
-      const priced = priceWork(hostDb, {
-        provider,
-        model: row["model"] == null ? null : String(row["model"]),
-        costUsd: row["cost_usd"] == null ? null : Number(row["cost_usd"]),
-        tokensIn: row["tokens_in"] == null ? null : Number(row["tokens_in"]),
-        tokensOut: row["tokens_out"] == null ? null : Number(row["tokens_out"]),
-        billing: "api-key",
-      });
-      if (priced.microusd !== null) {
-        apiMicrousd += priced.microusd;
-      } else if (row["outcome"] != null) {
-        unpricedApi += 1;
-      }
-    }
-  }
-  if (Number(has["chats"]) === 1) {
-    const rows = worldDb.prepare(`SELECT provider, state, settled_microusd, reserved_microusd, billing_reported
-      FROM chat_turn WHERE state IN ('running','answered','failed') AND created_at >= ? AND created_at < ?`).all(from, to);
-    for (const row of rows) {
-      const provider = String(row["provider"]);
-      const sub = provider.endsWith("-subscription") && row["billing_reported"] !== "api-key" && liveBillingOf(provider) !== "api-key";
-      if (sub) continue;
-      if (row["settled_microusd"] != null) apiMicrousd += Number(row["settled_microusd"]);
-      else if (row["state"] === "running" && row["reserved_microusd"] != null) apiMicrousd += Number(row["reserved_microusd"]);
-      else unpricedApi += 1;
-    }
-  }
-  return { apiMicrousd, unpricedApi };
-}
-
 function checkHardStopBudgets(
   db: Database,
   input: {
@@ -507,8 +447,6 @@ function checkHardStopBudgets(
     subagent: number | null;
     agents: readonly BudgetAgent[];
     now: Date;
-    extraApiMicrousd?: number;
-    extraUnpricedApi?: number;
   },
 ): BudgetHold {
   const none: BudgetHold = { over: null, why: null, unpricedProvider: null, remainingMicrousd: null };
@@ -537,17 +475,10 @@ function checkHardStopBudgets(
   if (covering.length === 0) return none;
   const month = monthOf(input.now);
   const items = spendItems(db, month.from, month.to);
-  const extra = input.extraApiMicrousd ?? 0;
-  const states = budgetStates(covering, items).map(state => {
-    const spentMicrousd = state.spentMicrousd + extra;
-    return { ...state, spentMicrousd, percent: Math.floor((spentMicrousd / state.limitMicrousd) * 100) };
-  });
+  const states = budgetStates(covering, items);
   const remaining = Math.min(...states.map(state => state.limitMicrousd - state.spentMicrousd));
   const over = states.find(state => state.spentMicrousd >= state.limitMicrousd) ?? null;
   if (over !== null) return { over, why: "used-up", unpricedProvider: null, remainingMicrousd: remaining };
-  if ((input.extraUnpricedApi ?? 0) > 0) {
-    return { over: states[0]!, why: "unpriced", unpricedProvider: keyed[0]!.provider, remainingMicrousd: remaining };
-  }
   const blind = keyed.find(agent => !canPrice(db, agent.provider));
   if (blind !== undefined) return { over: states[0]!, why: "unpriced", unpricedProvider: blind.provider, remainingMicrousd: remaining };
   return { ...none, remainingMicrousd: remaining };
@@ -558,9 +489,8 @@ type ProviderSpendAuthResult =
   | { ok: false; reason: "auth-unreadable" | "paid-approval-required" | "budget" | "plan-limit"; message: string };
 
 /**
- * Shared live spend-authorization check (used by committee planning, compare-eval admission, and the per-invocation
- * eval dispatch gate): checks live billing, paid-model approval, uncached hard-stop host budgets (including any
- * in-trial world API spend), and (when enabled) subscription plan limits.
+ * Shared live spend-authorization check (used by committee planning): checks live billing, paid-model approval,
+ * uncached hard-stop host budgets, and (when enabled) subscription plan limits.
  */
 export function authorizeProviderSpend(
   db: Database,
@@ -571,10 +501,7 @@ export function authorizeProviderSpend(
     person: string | null;
     subagent: number | null;
     now: Date;
-    extraApiMicrousd?: number;
-    extraUnpricedApi?: number;
     checkPlanLimits?: boolean;
-    extraPlanLimitDb?: Database;
     authModeOf?: (provider: ProviderId) => AuthMode | null;
     billingOf?: (provider: string) => Billing;
     paidDeniedMessage?: (provider: string) => string;
@@ -593,7 +520,7 @@ export function authorizeProviderSpend(
       ok: false,
       reason: "paid-approval-required",
       message: input.paidDeniedMessage?.(input.provider)
-        ?? `Blocked by spend settings: ${input.provider} bills per use (API key) and paid eval spend is not approved. Pass --allow-paid to authorize paid models.`,
+        ?? `Blocked by spend settings: ${input.provider} bills per use (API key) and paid spend is not approved.`,
     };
   }
   if (live.billing === "api-key") {
@@ -603,8 +530,6 @@ export function authorizeProviderSpend(
       subagent: input.subagent,
       agents: [{ provider: input.provider, billing: live.billing }],
       now: input.now,
-      ...(input.extraApiMicrousd === undefined ? {} : { extraApiMicrousd: input.extraApiMicrousd }),
-      ...(input.extraUnpricedApi === undefined ? {} : { extraUnpricedApi: input.extraUnpricedApi }),
     });
     if (hold.over !== null) {
       const prefix = input.budgetDeniedPrefix ?? "Blocked by budget limit";
@@ -615,12 +540,6 @@ export function authorizeProviderSpend(
     const hostProblem = subscriptionPlanLimitProblem(db, input.provider, input.now);
     if (hostProblem !== null) {
       return { ok: false, reason: "plan-limit", message: `Blocked by plan limit: ${hostProblem}` };
-    }
-    if (input.extraPlanLimitDb !== undefined) {
-      const worldProblem = subscriptionPlanLimitProblem(input.extraPlanLimitDb, input.provider, input.now);
-      if (worldProblem !== null) {
-        return { ok: false, reason: "plan-limit", message: `Blocked by plan limit: ${worldProblem}` };
-      }
     }
   }
   return { ok: true, billing: live.billing };

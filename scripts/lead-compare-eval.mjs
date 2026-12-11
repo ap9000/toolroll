@@ -4,19 +4,13 @@
  *   npm run build && node scripts/lead-compare-eval.mjs              # scripted/offline CI mode
  *   npm run build && node scripts/lead-compare-eval.mjs --json       # JSON report
  *
- * Real provider runs (`--real`) MUST go through the authorized Toolroll CLI so person credentials,
- * eval campaign admission, spend settings, plan/budget limits, paid-model approval, and spend
- * recording are enforced:
- *   toolroll evals compare --real --as <you> --token <password> [--allow-paid]
+ * Real-mode comparisons are disabled until spend gating is redesigned.
  */
 import { writeFileSync } from "node:fs";
 
 const argv = process.argv.slice(2);
-if (argv.includes("--real")) {
-  process.stderr.write(
-    "Standalone --real execution is disabled. Real head-to-head evals must run through the authorized CLI so person credentials, campaign admission, spend settings, plan/budget limits, and spend recording are enforced:\n"
-    + "  toolroll evals compare --real --as <you> --token <password> [--allow-paid] [--arms lead,claude,codex,neon] [--case <ids>] [--k <n>] [--json]\n",
-  );
+if (argv.includes("--real") || argv.includes("--allow-paid")) {
+  process.stderr.write("real-mode comparisons are disabled until spend gating is redesigned\n");
   process.exit(2);
 }
 const { parseCompareArms, renderCompareReportLines, runLeadCompareEval } = await import("../dist/lead-compare-eval.js");
