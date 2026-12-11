@@ -52,6 +52,7 @@ import { protectTree } from "./trust-repair.js";
 import { readRuntimeUpdateJournal, RUNTIME_PHASES, RUNTIME_UPDATE_STEPS, stagedStartedAt, updaterStartingOf, type RuntimeUpdateJournalRecord } from "./contracts/update-journal.js";
 import { stageHasProtectedBackup } from "./staged-runtimes.js";
 import { sleep } from "./sleep.js";
+import { fetchStrictTarball, isAllowedGithubDownloadUrl, isAllowedNpmTarballUrl, isStrictSha512Integrity, resolveVerifiedTarball, sha512MatchesIntegrity, TarballUnavailableError } from "./release-tarball.js";
 
 /** Loaded on first use (as backup.ts and store.ts do), so modules that only import this one (the console,
  * and tests that load it in a browser-like environment) never need `node:sqlite` itself. */
@@ -92,11 +93,19 @@ export type UpdateSystem = {
   sleep: (ms: number) => Promise<void>;
   release: (version: string) => Promise<PackageRelease>;
   download: (url: string) => Promise<Uint8Array>;
+  /** Optional GitHub release mirror download, tried only when npm's packument already lists the target
+   * version and sha512 dist.integrity while npm's tarball CDN is not serving it yet. Never a trust anchor. */
+  downloadGithub?: (url: string) => Promise<Uint8Array>;
+  /** How long to fall back to polling npm when the npm tarball wasn't served yet and GitHub was refused/unavailable. */
+  npmTarballWaitMs?: number;
+  npmTarballPollMs?: number;
   attestations: (url: string) => Promise<unknown>;
   /** Installs `release` from the registry into `runtimeDir`, has npm verify its
    * registry signature and attestation there, checks the installed bytes are
-   * `release.integrity`, and returns the package's dist. */
-  install: (runtimeDir: string, release: PackageRelease) => Promise<string>;
+   * `release.integrity`, and returns the package's dist. When `verifiedTarball` is
+   * provided (verified GitHub mirror fallback), installs those exact integrity- and
+   * provenance-verified bytes while resolving dependencies from the npm registry. */
+  install: (runtimeDir: string, release: PackageRelease, verifiedTarball?: Uint8Array) => Promise<string>;
   /** Opens `copy` with the runtime at `dist`, which migrates it as that build would, run by `node` (the Node the
    * service will run it on; this process's own when no service names one). */
   rehearse: (dist: string, copy: string, node?: string) => Promise<void>;
@@ -1747,14 +1756,30 @@ async function verify(j: RuntimeUpdateJournal, system: UpdateSystem): Promise<vo
   if (release.version !== j.to.version) throw new Refusal(`The registry answered with ${release.version}, not ${j.to.version}. Nothing was changed.`);
   if (!release.attestations) throw new Refusal(`Toolroll ${j.to.version} has no npm provenance, so it cannot be verified. Nothing was changed.`);
   if (!onRegistry(release.attestations)) throw new Refusal(`Toolroll ${j.to.version}'s provenance is not served by the npm registry (${release.attestations.slice(0, 120)}). Nothing was changed.`);
-  const bytes = await system.download(release.tarball);
+  if (!isStrictSha512Integrity(release.integrity)) throw new Refusal(`Toolroll ${j.to.version} has no valid sha512 integrity in the npm registry metadata. Nothing was changed.`);
+  const resolved = await resolveVerifiedTarball(release, {
+    downloadNpm: system.download,
+    ...(system.downloadGithub === undefined ? {} : { downloadGithub: system.downloadGithub }),
+    now: system.now,
+    sleep: system.sleep,
+    waitMs: system.npmTarballWaitMs ?? 0,
+    pollMs: system.npmTarballPollMs ?? 5_000,
+    cancelled: () => cancelRequested(j),
+  });
+  if (!resolved.ok) {
+    if (resolved.cancelled === true) return;
+    throw new Refusal(resolved.reason);
+  }
+  const bytes = resolved.bytes;
   const sha512 = createHash("sha512").update(bytes).digest();
   if (release.integrity !== `sha512-${sha512.toString("base64")}`) throw new Refusal(`The downloaded package does not match the registry's checksum. Nothing was changed.`);
   const provenance = checkProvenance(await system.attestations(release.attestations), j.to.version, sha512.toString("hex"));
   await system.sigstore(provenance.bundle, { issuer: provenance.issuer, identity: provenance.identity });
   const runtime = join(j.stageDir, "runtime");
   mkdirSync(runtime, { recursive: true, mode: 0o700 });
-  j.to.dist = await system.install(runtime, release);
+  j.to.dist = resolved.source === "github"
+    ? await system.install(runtime, release, bytes)
+    : await system.install(runtime, release);
   if (!j.to.dist.startsWith(runtime + sep) || !existsSync(join(j.to.dist, "bin.js"))) throw new Refusal("The staged runtime has no Toolroll command. Nothing was changed.");
   j.package = { sha512: sha512.toString("hex"), repository: provenance.repository, workflow: provenance.workflow };
   try { j.notes = releaseNotes(readFileSync(join(dirname(j.to.dist), "CHANGELOG.md"), "utf8"), j.to.version); } catch { j.notes = []; }
@@ -2003,8 +2028,8 @@ export function driftWords(service: { version: string | null; dist: string }, cl
   return `${driftFact(service, cli)} Run \`toolroll update --yes\` to bring them together.`;
 }
 
-async function json(url: string): Promise<unknown> {
-  const response = await fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
+async function json(url: string, fetcher: typeof fetch = fetch): Promise<unknown> {
+  const response = await fetcher(url, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(30_000) });
   if (!response.ok) throw new Refusal(`${url} answered ${response.status}. Nothing was changed.`);
   return response.json();
 }
@@ -2017,7 +2042,8 @@ function processAlive(pid: number): boolean {
  * (`sleep`); for the laptop service on Linux, the platform, process identity (`probe`), the host name its process
  * record names, and the console proof (`consoleProof`: the database's console is live at that version). */
 export type MachineSeams = { exec?: Exec; run?: SupervisorRunner; alive?: (pid: number) => boolean; sleep?: (ms: number) => Promise<void>; execPath?: string;
-  platform?: NodeJS.Platform; probe?: ProcessProbe; host?: string; consoleProof?: (databaseFile: string, version: string) => Promise<boolean> };
+  platform?: NodeJS.Platform; probe?: ProcessProbe; host?: string; consoleProof?: (databaseFile: string, version: string) => Promise<boolean>;
+  fetch?: typeof fetch; now?: () => Date; npmTarballWaitMs?: number; npmTarballPollMs?: number };
 
 /** The Sigstore verifier npm itself ships (npm install and npm audit signatures use it): no dependency of Toolroll's.
  * It checks the certificate chain, the transparency log entry and that the certificate names this identity. */
@@ -2027,6 +2053,7 @@ require(input.verifier).verify(input.bundle, { certificateIssuer: input.issuer, 
 
 export function machineSystem(home = homedir(), env: Record<string, string | undefined> = process.env, seams: MachineSeams = {}): UpdateSystem {
   const sh = seams.exec ?? exec;
+  const fetcher = seams.fetch ?? fetch;
   const supervise = seams.run ?? (async (file, args, options) => (await import("./exec.js")).run(file, args, options));
   // Linux: the laptop service is a systemd user unit; nothing else here runs under systemd (watches use launchd's road).
   if ((seams.platform ?? process.platform) === "linux") return { ...machineSystem(home, env, { ...seams, platform: "darwin" }), ...systemdLaptopService(home, sh, supervise, seams) };
@@ -2043,24 +2070,70 @@ export function machineSystem(home = homedir(), env: Record<string, string | und
     return { platform: "darwin" as const, label: labelOf(unit), unitPath: unit, unitContent: content, logPath, bin: process.execPath, entry: null };
   };
   return {
-    now: () => new Date(),
-    sleep,
+    now: seams.now ?? (() => new Date()),
+    sleep: seams.sleep ?? sleep,
+    npmTarballWaitMs: seams.npmTarballWaitMs ?? 5 * 60_000,
+    npmTarballPollMs: seams.npmTarballPollMs ?? 5_000,
     release: async version => {
-      const body = await json(`${REGISTRY}/${NAME}/${version}`) as { version?: string; dist?: { tarball?: string; integrity?: string; attestations?: { url?: string } } };
+      const body = await json(`${REGISTRY}/${NAME}/${version}`, fetcher) as { version?: string; dist?: { tarball?: string; integrity?: string; attestations?: { url?: string } } };
       return { version: String(body.version ?? ""), tarball: String(body.dist?.tarball ?? ""), integrity: String(body.dist?.integrity ?? ""), attestations: body.dist?.attestations?.url ?? null };
     },
     download: async url => {
-      if (!url.startsWith(`${REGISTRY}/`)) throw new Refusal("The package is not hosted on the npm registry. Nothing was changed.");
-      const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
-      if (!response.ok) throw new Refusal(`The package download answered ${response.status}. Nothing was changed.`);
-      return new Uint8Array(await response.arrayBuffer());
+      if (!isAllowedNpmTarballUrl(url, REGISTRY)) throw new Refusal("The package is not hosted on the npm registry. Nothing was changed.");
+      const fetched = await fetchStrictTarball(url, { allowedUrl: candidate => isAllowedNpmTarballUrl(candidate, REGISTRY), allowRedirects: false, fetchImpl: fetcher });
+      if (!fetched.ok) {
+        if (fetched.kind === "unavailable") throw new TarballUnavailableError(fetched.status ?? 404, `The package download answered ${fetched.status ?? "unavailable"}. Nothing was changed.`);
+        throw new Refusal(`The package download failed (${fetched.reason}). Nothing was changed.`);
+      }
+      return fetched.bytes;
     },
-    attestations: url => json(url),
-    install: async (runtime, release) => {
+    downloadGithub: async url => {
+      if (!isAllowedGithubDownloadUrl(url)) throw new Refusal("The GitHub release asset URL is not hosted on GitHub. Nothing was changed.");
+      const fetched = await fetchStrictTarball(url, { allowedUrl: isAllowedGithubDownloadUrl, allowRedirects: true, fetchImpl: fetcher });
+      if (!fetched.ok) throw new Refusal(`The GitHub release download failed (${fetched.reason}). Nothing was changed.`);
+      return fetched.bytes;
+    },
+    attestations: url => json(url, fetcher),
+    install: async (runtime, release, verifiedTarball) => {
+      const registry = `--registry=${REGISTRY}/`;
+      if (verifiedTarball !== undefined) {
+        // Verified GitHub release fallback: re-verify against npm's dist.integrity right before staging on disk
+        // (and again before removing the temporary tarball) so only exact npm-registered bytes are ever installed.
+        if (!/^\d+\.\d+\.\d+$/.test(release.version) || !isStrictSha512Integrity(release.integrity) || !sha512MatchesIntegrity(verifiedTarball, release.integrity)) {
+          throw new Refusal(`The verified tarball does not match the registry's checksum for Toolroll ${release.version}. Nothing was changed.`);
+        }
+        const tarballName = `.verified-${NAME}-${release.version}.tgz`;
+        const tarballPath = join(runtime, tarballName);
+        writeFileSync(tarballPath, verifiedTarball, { mode: 0o600 });
+        writeFileSync(join(runtime, "package.json"), JSON.stringify({ name: `${NAME}-runtime`, private: true, dependencies: { [NAME]: `file:./${tarballName}` } }, null, 2));
+        try {
+          const installed = sh("npm", ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--no-color", registry], { cwd: runtime });
+          if (installed.status !== 0) throw new Refusal(`npm could not install Toolroll ${release.version}: ${(installed.stderr || installed.stdout).trim().slice(-400)} Nothing was changed.`);
+          if (!sha512MatchesIntegrity(readFileSync(tarballPath), release.integrity)) {
+            throw new Refusal(`The verified tarball changed while installing Toolroll ${release.version}. Nothing was changed.`);
+          }
+        } finally {
+          rmSync(tarballPath, { force: true });
+        }
+        protectTree(join(runtime, "node_modules"));
+        let lockPackages: Record<string, { integrity?: string; resolved?: string; version?: string }> | undefined;
+        try { lockPackages = (JSON.parse(readFileSync(join(runtime, "package-lock.json"), "utf8")) as { packages?: Record<string, { integrity?: string; resolved?: string; version?: string }> }).packages; } catch { lockPackages = undefined; }
+        const locked = lockPackages?.[`node_modules/${NAME}`];
+        const expectedResolved = locked?.resolved === `file:${tarballName}` || locked?.resolved === `file:./${tarballName}`;
+        if (locked?.version !== release.version || locked.integrity !== release.integrity || !expectedResolved) {
+          throw new Refusal(`npm installed different bytes than the verified Toolroll ${release.version}. Nothing was changed.`);
+        }
+        const hasRegistryDeps = Object.entries(lockPackages ?? {}).some(([key, pkg]) => key !== "" && key !== `node_modules/${NAME}` && typeof pkg?.resolved === "string" && pkg.resolved.startsWith(`${REGISTRY}/`));
+        if (hasRegistryDeps) {
+          const signatures = sh("npm", ["audit", "signatures", "--no-color", registry], { cwd: runtime });
+          const output = `${signatures.stdout}\n${signatures.stderr}`;
+          if (signatures.status !== 0) throw new Refusal(`npm could not verify the package signatures: ${output.trim().slice(-400)} Nothing was changed.`);
+        }
+        return join(runtime, "node_modules", NAME, "dist");
+      }
       // From the registry by name, so npm's signature and attestation check covers the package itself (a local
       // tarball is not checked), and the lockfile records exactly which bytes were installed.
       writeFileSync(join(runtime, "package.json"), JSON.stringify({ name: `${NAME}-runtime`, private: true, dependencies: { [NAME]: release.version } }, null, 2));
-      const registry = `--registry=${REGISTRY}/`;
       const installed = sh("npm", ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--no-color", registry], { cwd: runtime });
       if (installed.status !== 0) throw new Refusal(`npm could not install Toolroll ${release.version}: ${(installed.stderr || installed.stdout).trim().slice(-400)} Nothing was changed.`);
       // Writable by this user alone whatever the umask npm ran under: the sandbox won't run a helper others can change.
