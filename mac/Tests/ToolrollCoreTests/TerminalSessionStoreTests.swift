@@ -450,15 +450,19 @@ struct TerminalSessionStoreTests {
     @Test("ToolrollClient enforces the server password gate on /term/start and forwards typed passwords")
     func terminalStartPasswordGateContract() async throws {
         let server = StubServer { req, _ in
+            if req.path == "/login" {
+                let pw = req.form["token"] ?? ""
+                if pw == "correct-horse" {
+                    return .json(200, #"{"version":1,"account":"alice","cookie":{"name":"standing-orders_session","value":"sess-verified"},"csrf":"csrf-verified","key":"key-verified","epoch":"e1","passwordSet":true}"#)
+                }
+                return .json(403, #"{"error":"wrong username or password"}"#)
+            }
             if req.path == "/term/state" {
                 return .json(200, #"{"available":true,"problem":null,"programs":["claude","codex","shell"],"projects":[{"path":"/tmp/demo","name":"demo"}],"sessions":[]}"#)
             }
             if req.path == "/term/start" {
                 let pw = req.form["password"] ?? ""
                 if pw.isEmpty {
-                    return .json(403, #"{"ok":false,"error":"Enter your Toolroll password to start a terminal."}"#)
-                }
-                if pw == "wrong" {
                     return .json(403, #"{"ok":false,"error":"Taking over works while you're the only person using this Toolroll. Set a password (run `toolroll password set`) and sign in with it."}"#)
                 }
                 return .json(200, #"{"ok":true,"id":"abcdef0123456789abcdef0123456789"}"#)
@@ -466,25 +470,32 @@ struct TerminalSessionStoreTests {
             return .json(404, #"{"error":"not found"}"#)
         }
         let port = StubRegistry.register(server)
-        let client = ToolrollClient(localSession: .stub(port: port), session: StubURLProtocol.session())
+        let passwordClient = ToolrollClient(localSession: .stub(port: port, authMethod: .passwordSignIn), session: StubURLProtocol.session())
 
         await #expect(throws: ToolrollClientError.passwordRequired("Enter your Toolroll password to start a terminal.")) {
-            _ = try await client.startNewTerminal(project: "/tmp/demo", program: "shell", password: nil)
+            _ = try await passwordClient.startNewTerminal(project: "/tmp/demo", program: "shell", password: nil)
         }
 
-        await #expect(throws: ToolrollClientError.fullSignInNeeded("Taking over works while you're the only person using this Toolroll. Set a password (run `toolroll password set`) and sign in with it.")) {
-            _ = try await client.startNewTerminal(project: "/tmp/demo", program: "shell", password: "wrong")
+        await #expect(throws: ToolrollClientError.refused("wrong username or password")) {
+            _ = try await passwordClient.startNewTerminal(project: "/tmp/demo", program: "shell", password: "wrong")
         }
 
-        let started = try await client.startNewTerminal(project: "/tmp/demo", program: "claude", password: "correct-horse")
+        let started = try await passwordClient.startNewTerminal(project: "/tmp/demo", program: "claude", password: "correct-horse")
         #expect(started.ok == true)
         #expect(started.id == "abcdef0123456789abcdef0123456789")
         #expect(started.program == "claude")
 
+        let localOwnerClient = ToolrollClient(localSession: .stub(port: port, authMethod: .localOwnerProver), session: StubURLProtocol.session())
+        await #expect(throws: ToolrollClientError.fullSignInNeeded("Taking over works while you're the only person using this Toolroll. Set a password (run `toolroll password set`) and sign in with it.")) {
+            _ = try await localOwnerClient.startNewTerminal(project: "/tmp/demo", program: "shell", password: nil)
+        }
+
         let startPosts = server.requests.filter { $0.path == "/term/start" }
-        #expect(startPosts.count == 3)
-        #expect(startPosts[2].form["password"] == "correct-horse")
-        #expect(startPosts[2].form["program"] == "claude")
+        #expect(startPosts.count == 2)
+        #expect(startPosts[0].form["password"] == "correct-horse")
+        #expect(startPosts[0].form["program"] == "claude")
+        #expect(startPosts[0].form["csrf"] == "csrf-verified")
+        #expect(startPosts[1].form["password"] == "")
     }
 
     @Test("Thread live state tracks controlling, observing, detached, and exit phases without auto-sending PTY input")
@@ -617,6 +628,147 @@ struct TerminalSessionStoreTests {
             let nextFunc = tail.range(of: "\n    private func ")?.lowerBound ?? tail.endIndex
             let body = String(tail[..<nextFunc])
             #expect(body.contains("!password.isEmpty"))
+        }
+    }
+
+    @Test("Keychain or password sign-in on a fast-mode console still demands a freshly typed password to start a terminal")
+    func keychainSignedInSessionStillDemandsFreshTypedPasswordForTerminalStart() async throws {
+        let loginCounter = NSLock()
+        nonisolated(unsafe) var loginAttempt = 0
+        let fastModeServer = StubServer { req, _ in
+            if req.path == "/login" {
+                let name = req.form["name"] ?? ""
+                let token = req.form["token"] ?? ""
+                guard name == "alex", token == "fresh-secret-pw" else {
+                    return .json(403, #"{"error":"wrong username or password"}"#)
+                }
+                let seq: Int = loginCounter.withLock {
+                    loginAttempt += 1
+                    return loginAttempt
+                }
+                return .json(200, #"{"version":1,"account":"alex","cookie":{"name":"standing-orders_session","value":"sess-\#(seq)"},"csrf":"csrf-\#(seq)","key":"key-\#(seq)","epoch":"ep1","passwordSet":true}"#)
+            }
+            if req.path == "/term/state" {
+                return .json(200, #"{"available":true,"problem":null,"programs":["claude","codex","shell"],"projects":[{"path":"/tmp/demo","name":"demo"}],"sessions":[]}"#)
+            }
+            if req.path == "/term/start" {
+                return .json(200, #"{"ok":true,"id":"fast-mode-term-1"}"#)
+            }
+            if req.path == "/term/agent/sign-in" {
+                return .json(200, #"{"ok":true,"id":"fast-mode-agent-1"}"#)
+            }
+            if req.path.hasPrefix("/api/handoff/task/") && req.path.hasSuffix("/terminal") {
+                return .json(200, #"{"ok":true,"id":"remote-term-1","branch":"tr/t-1","program":"shell","reused":false,"scratch":false}"#)
+            }
+            return .json(404, #"{"error":"not found"}"#)
+        }
+        let port = StubRegistry.register(fastModeServer)
+        let urlSession = StubURLProtocol.session()
+
+        let keychainRestoredCreds = try await LocalConsoleConnector.signInWithPassword(
+            origin: "http://127.0.0.1:\(port)",
+            account: "alex",
+            password: "fresh-secret-pw",
+            databasePath: "/tmp/orders.db",
+            session: urlSession,
+            authMethod: .keychainSignIn
+        )
+        #expect(keychainRestoredCreds.authMethod == .keychainSignIn)
+        #expect(keychainRestoredCreds.canProveTerminalStartWithoutPassword == false)
+
+        let clampedCreds = try await LocalConsoleConnector.signInWithPassword(
+            origin: "http://127.0.0.1:\(port)",
+            account: "alex",
+            password: "fresh-secret-pw",
+            databasePath: "/tmp/orders.db",
+            session: urlSession,
+            authMethod: .localOwnerProver
+        )
+        #expect(clampedCreds.authMethod == .passwordSignIn)
+        #expect(clampedCreds.canProveTerminalStartWithoutPassword == false)
+
+        let client = ToolrollClient(localSession: keychainRestoredCreds, session: urlSession)
+
+        await #expect(throws: ToolrollClientError.passwordRequired("Enter your Toolroll password to start a terminal.")) {
+            _ = try await client.startNewTerminal(project: "/tmp/demo", program: "shell", password: nil)
+        }
+        await #expect(throws: ToolrollClientError.passwordRequired("Enter your Toolroll password to start a terminal.")) {
+            _ = try await client.startOrReuseTerminal(taskId: "t-1", project: "/tmp/demo", runId: 1, program: "shell", password: "")
+        }
+        await #expect(throws: ToolrollClientError.passwordRequired("Enter your Toolroll password to start a terminal.")) {
+            _ = try await client.startAgentTerminal(kind: "sign-in", agentId: "claude", password: nil)
+        }
+        #expect(fastModeServer.requests.filter { $0.path == "/term/start" || $0.path == "/term/agent/sign-in" }.isEmpty)
+
+        await #expect(throws: ToolrollClientError.refused("wrong username or password")) {
+            _ = try await client.startNewTerminal(project: "/tmp/demo", program: "shell", password: "wrong-password")
+        }
+        await #expect(throws: ToolrollClientError.refused("wrong username or password")) {
+            _ = try await client.startAgentTerminal(kind: "sign-in", agentId: "claude", password: "wrong-password")
+        }
+        #expect(fastModeServer.requests.filter { $0.path == "/term/start" || $0.path == "/term/agent/sign-in" }.isEmpty)
+
+        let started = try await client.startNewTerminal(project: "/tmp/demo", program: "shell", password: "fresh-secret-pw")
+        #expect(started.id == "fast-mode-term-1")
+        let termStarts = fastModeServer.requests.filter { $0.path == "/term/start" }
+        #expect(termStarts.count == 1)
+        #expect(termStarts[0].form["password"] == "fresh-secret-pw")
+        #expect(termStarts[0].form["csrf"] == "csrf-3")
+
+        let agentTermId = try await client.startAgentTerminal(kind: "sign-in", agentId: "claude", password: "fresh-secret-pw")
+        #expect(agentTermId == "fast-mode-agent-1")
+        let agentStarts = fastModeServer.requests.filter { $0.path == "/term/agent/sign-in" }
+        #expect(agentStarts.count == 1)
+        #expect(agentStarts[0].form["password"] == "fresh-secret-pw")
+        #expect(agentStarts[0].form["csrf"] == "csrf-4")
+
+        await #expect(throws: ToolrollClientError.passwordRequired("Enter your Toolroll password to start a terminal.")) {
+            _ = try await client.startNewTerminal(project: "/tmp/demo", program: "codex", password: nil)
+        }
+        #expect(fastModeServer.requests.filter { $0.path == "/term/start" }.count == 1)
+
+        let remoteProfile = ConnectionProfile(
+            name: "remote",
+            origin: "http://127.0.0.1:\(port)",
+            account: "alex",
+            token: "cached-bearer-token",
+            label: "Remote",
+            isDemo: false
+        )
+        let remoteClient = ToolrollClient(profile: remoteProfile, session: urlSession)
+        await #expect(throws: ToolrollClientError.passwordRequired("Enter your Toolroll password to start a terminal.")) {
+            _ = try await remoteClient.startOrReuseTerminal(taskId: "t-1", program: "shell", password: nil)
+        }
+        #expect(fastModeServer.requests.filter { $0.path.hasPrefix("/api/handoff/task/") }.isEmpty)
+
+        let localOwnerClient = ToolrollClient(localSession: .stub(port: port, authMethod: .localOwnerProver), session: urlSession)
+        let localOwnerStarted = try await localOwnerClient.startNewTerminal(project: "/tmp/demo", program: "shell", password: nil)
+        #expect(localOwnerStarted.id == "fast-mode-term-1")
+
+        let macRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let storeSource = try String(
+            contentsOf: macRoot.appendingPathComponent("Sources/ToolrollApp/WorkbenchStore.swift"),
+            encoding: .utf8
+        )
+        if let touchStart = storeSource.range(of: "public func signInWithTouchID()") {
+            let tail = storeSource[touchStart.upperBound...]
+            let end = tail.range(of: "\n    @discardableResult")?.lowerBound ?? tail.endIndex
+            let body = String(tail[..<end])
+            #expect(body.contains("authMethod: .keychainSignIn"))
+        } else {
+            Issue.record("Missing signInWithTouchID in WorkbenchStore.swift")
+        }
+        if let setupStart = storeSource.range(of: "public func runAgentSetup(") {
+            let tail = storeSource[setupStart.upperBound...]
+            let end = tail.range(of: "\n    public func ")?.lowerBound ?? tail.endIndex
+            let body = String(tail[..<end])
+            #expect(body.contains("ToolrollClientError.passwordRequired"))
+            #expect(body.contains("pendingTerminalStart = PendingTerminalStart("))
+        } else {
+            Issue.record("Missing runAgentSetup in WorkbenchStore.swift")
         }
     }
 

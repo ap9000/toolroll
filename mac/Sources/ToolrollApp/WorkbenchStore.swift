@@ -89,6 +89,48 @@ public struct PendingTerminalStart: Equatable, Sendable, Identifiable {
     public let connectionGeneration: UInt64
     public let origin: String
     public let account: String
+    public let agentSetupKind: String?
+    public let agentId: String?
+    public let agentName: String?
+    public let agentConfirmCommand: String?
+
+    public init(
+        taskId: String?,
+        project: String?,
+        runId: Int?,
+        program: String,
+        openDrawer: Bool,
+        reuseExisting: Bool,
+        threadKey: String?,
+        inSplitPane: Bool,
+        selectAsStandalone: Bool,
+        message: String,
+        connectionGeneration: UInt64,
+        origin: String,
+        account: String,
+        agentSetupKind: String? = nil,
+        agentId: String? = nil,
+        agentName: String? = nil,
+        agentConfirmCommand: String? = nil
+    ) {
+        self.taskId = taskId
+        self.project = project
+        self.runId = runId
+        self.program = program
+        self.openDrawer = openDrawer
+        self.reuseExisting = reuseExisting
+        self.threadKey = threadKey
+        self.inSplitPane = inSplitPane
+        self.selectAsStandalone = selectAsStandalone
+        self.message = message
+        self.connectionGeneration = connectionGeneration
+        self.origin = origin
+        self.account = account
+        self.agentSetupKind = agentSetupKind
+        self.agentId = agentId
+        self.agentName = agentName
+        self.agentConfirmCommand = agentConfirmCommand
+    }
 }
 
 public struct PendingCancel: Equatable, Sendable, Identifiable {
@@ -707,11 +749,12 @@ public final class WorkbenchStore {
             return
         }
         let generation = terminalStore.sessionGeneration
+        let bound = connectionBinding
         busyLabel = kind == "install" ? "Installing \(agent.name)…" : "Signing in to \(agent.name)…"
         defer { busyLabel = nil }
 
+        let confirm = (kind == "install") ? agent.setup.install : nil
         do {
-            let confirm = (kind == "install") ? agent.setup.install : nil
             let termId = try await boundClient.startAgentTerminal(
                 kind: kind,
                 agentId: agent.id,
@@ -735,6 +778,27 @@ public final class WorkbenchStore {
             _ = session.requestTakeControl()
         } catch TerminalSessionStoreError.staleSession {
             return
+        } catch ToolrollClientError.passwordRequired(let msg) {
+            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
+            pendingTerminalStart = PendingTerminalStart(
+                taskId: nil,
+                project: nil,
+                runId: nil,
+                program: agent.id,
+                openDrawer: false,
+                reuseExisting: false,
+                threadKey: nil,
+                inSplitPane: false,
+                selectAsStandalone: false,
+                message: msg,
+                connectionGeneration: generation,
+                origin: bound.origin,
+                account: bound.account,
+                agentSetupKind: kind,
+                agentId: agent.id,
+                agentName: agent.name,
+                agentConfirmCommand: confirm
+            )
         } catch ToolrollClientError.fullSignInNeeded {
             guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             isSignInSheetOpen = true
@@ -3170,12 +3234,17 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    public func signInWithPassword(_ password: String, saveToTouchID: Bool = false) async -> Bool {
+    public func signInWithPassword(
+        _ password: String,
+        saveToTouchID: Bool = false,
+        authMethod: LocalSessionAuthMethod = .passwordSignIn
+    ) async -> Bool {
         signInProblem = nil
         guard !password.isEmpty else {
             signInProblem = "Enter your password."
             return false
         }
+        let effectiveAuth: LocalSessionAuthMethod = authMethod == .keychainSignIn ? .keychainSignIn : .passwordSignIn
         if let pending = pendingLocalConsole {
             guard pending.origin == activeProfile.origin,
                   pending.account == activeProfile.account
@@ -3192,7 +3261,8 @@ public final class WorkbenchStore {
                     origin: pending.origin,
                     account: pending.account,
                     password: password,
-                    databasePath: pending.databasePath
+                    databasePath: pending.databasePath,
+                    authMethod: effectiveAuth
                 )
                 guard pendingLocalConsole == pending,
                       terminalStore.sessionGeneration == expectedGen,
@@ -3233,7 +3303,8 @@ public final class WorkbenchStore {
             let upgraded = try await boundClient.signInWithPassword(
                 account: expectedAccount,
                 password: password,
-                expectedOrigin: expectedOrigin
+                expectedOrigin: expectedOrigin,
+                authMethod: effectiveAuth
             )
             guard terminalStore.isCurrent(generation: expectedGen, client: boundClient),
                   activeProfile.origin == expectedOrigin,
@@ -3266,7 +3337,7 @@ public final class WorkbenchStore {
     @discardableResult
     public func signInWithTouchID() async -> Bool {
         guard let pw = await unlockPasswordWithTouchID(reason: "Sign in to Toolroll") else { return false }
-        return await signInWithPassword(pw, saveToTouchID: false)
+        return await signInWithPassword(pw, saveToTouchID: false, authMethod: .keychainSignIn)
     }
 
     @discardableResult
@@ -4829,6 +4900,49 @@ public final class WorkbenchStore {
         else {
             pendingTerminalStart = nil
             return Self.reconnectedWords
+        }
+        if let setupKind = pending.agentSetupKind, let agentId = pending.agentId {
+            let agentName = pending.agentName ?? agentId
+            do {
+                let termId = try await boundClient.startAgentTerminal(
+                    kind: setupKind,
+                    agentId: agentId,
+                    confirmCommand: pending.agentConfirmCommand,
+                    password: password
+                )
+                guard terminalStore.isCurrent(generation: generation, client: boundClient) else {
+                    pendingTerminalStart = nil
+                    return nil
+                }
+                let session = try await terminalStore.attach(
+                    client: boundClient,
+                    terminalId: termId,
+                    taskId: nil,
+                    project: "",
+                    program: agentId,
+                    branch: "setup",
+                    makeActive: false,
+                    expectedGeneration: generation
+                )
+                guard terminalStore.isCurrent(generation: generation, client: boundClient) else {
+                    pendingTerminalStart = nil
+                    return nil
+                }
+                pendingTerminalStart = nil
+                activeAgentSetupTitle = "\(setupKind == "install" ? "Installing" : "Signing in to") \(agentName)"
+                activeAgentSetupTerminalId = termId
+                _ = session.requestTakeControl()
+                return nil
+            } catch TerminalSessionStoreError.staleSession {
+                pendingTerminalStart = nil
+                return nil
+            } catch {
+                guard terminalStore.isCurrent(generation: generation, client: boundClient) else {
+                    pendingTerminalStart = nil
+                    return nil
+                }
+                return error.localizedDescription
+            }
         }
         let resolvedPath = pending.project.flatMap { resolvedProjectPath(for: $0) } ?? pending.project
         let projectLabel = pending.project.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "workspace"

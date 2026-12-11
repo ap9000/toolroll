@@ -4,6 +4,12 @@ import Foundation
 import Security
 import SQLite3
 
+public enum LocalSessionAuthMethod: String, Sendable, Equatable {
+    case localOwnerProver
+    case passwordSignIn
+    case keychainSignIn
+}
+
 public struct LocalSessionCredentials: Sendable, Equatable {
     public let origin: String
     public let account: String
@@ -13,6 +19,11 @@ public struct LocalSessionCredentials: Sendable, Equatable {
     public let epoch: String
     public let databasePath: String
     public let passwordSet: Bool?
+    public let authMethod: LocalSessionAuthMethod
+
+    public var canProveTerminalStartWithoutPassword: Bool {
+        authMethod == .localOwnerProver
+    }
 
     public init(
         origin: String,
@@ -22,7 +33,8 @@ public struct LocalSessionCredentials: Sendable, Equatable {
         key: String,
         epoch: String,
         databasePath: String,
-        passwordSet: Bool? = nil
+        passwordSet: Bool? = nil,
+        authMethod: LocalSessionAuthMethod = .passwordSignIn
     ) {
         self.origin = origin
         self.account = account
@@ -32,6 +44,7 @@ public struct LocalSessionCredentials: Sendable, Equatable {
         self.epoch = epoch
         self.databasePath = databasePath
         self.passwordSet = passwordSet
+        self.authMethod = authMethod
     }
 }
 
@@ -219,7 +232,8 @@ public enum LocalConsoleConnector {
         account: String,
         password: String,
         databasePath: String,
-        session: URLSession = .shared
+        session: URLSession = .shared,
+        authMethod: LocalSessionAuthMethod = .passwordSignIn
     ) async throws -> LocalSessionCredentials {
         let base = try validatedLoopbackOrigin(origin)
         var comps = URLComponents(url: base, resolvingAgainstBaseURL: false)
@@ -254,6 +268,7 @@ public enum LocalConsoleConnector {
             throw ToolrollClientError.httpStatus(http.statusCode, String(data: data, encoding: .utf8) ?? "")
         }
         let redeemed = try JSONDecoder().decode(RedeemPayload.self, from: data)
+        let effectiveAuth: LocalSessionAuthMethod = authMethod == .keychainSignIn ? .keychainSignIn : .passwordSignIn
         return LocalSessionCredentials(
             origin: base.absoluteString,
             account: redeemed.account,
@@ -262,7 +277,8 @@ public enum LocalConsoleConnector {
             key: redeemed.key,
             epoch: redeemed.epoch,
             databasePath: databasePath,
-            passwordSet: redeemed.passwordSet
+            passwordSet: redeemed.passwordSet,
+            authMethod: effectiveAuth
         )
     }
 
@@ -512,7 +528,8 @@ public enum LocalConsoleConnector {
             key: redeemed.key,
             epoch: redeemed.epoch,
             databasePath: databasePath,
-            passwordSet: redeemed.passwordSet
+            passwordSet: redeemed.passwordSet,
+            authMethod: .localOwnerProver
         )
     }
 }

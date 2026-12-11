@@ -236,7 +236,12 @@ public actor ToolrollClient {
         let passwordSet: Bool?
     }
 
-    public func signInWithPassword(account: String, password: String, expectedOrigin: String? = nil) async throws -> LocalSessionCredentials {
+    public func signInWithPassword(
+        account: String,
+        password: String,
+        expectedOrigin: String? = nil,
+        authMethod: LocalSessionAuthMethod = .passwordSignIn
+    ) async throws -> LocalSessionCredentials {
         guard case .localSession(let current) = transport else {
             throw ToolrollClientError.refused("Sign in with your password on a local workspace.")
         }
@@ -288,6 +293,7 @@ public actor ToolrollClient {
         } catch {
             throw ToolrollClientError.decoding(error.localizedDescription)
         }
+        let effectiveAuth: LocalSessionAuthMethod = authMethod == .keychainSignIn ? .keychainSignIn : .passwordSignIn
         let upgraded = LocalSessionCredentials(
             origin: current.origin,
             account: parsed.account,
@@ -296,7 +302,8 @@ public actor ToolrollClient {
             key: parsed.key,
             epoch: parsed.epoch,
             databasePath: current.databasePath,
-            passwordSet: parsed.passwordSet ?? true
+            passwordSet: parsed.passwordSet ?? true,
+            authMethod: effectiveAuth
         )
         transport = .localSession(upgraded)
         sessionRenewed?(upgraded)
@@ -876,19 +883,39 @@ public actor ToolrollClient {
         }
     }
 
+    private func requireFreshPasswordForLocalTerminalStart(password: String?) async throws -> (LocalSessionCredentials, String) {
+        guard case .localSession(let current) = transport else {
+            throw ToolrollClientError.refused("Starting terminals requires a local Toolroll session on this Mac.")
+        }
+        if current.canProveTerminalStartWithoutPassword {
+            return (current, password ?? "")
+        }
+        guard let typed = password, !typed.isEmpty else {
+            throw ToolrollClientError.passwordRequired("Enter your Toolroll password to start a terminal.")
+        }
+        let verified = try await signInWithPassword(
+            account: current.account,
+            password: typed,
+            expectedOrigin: current.origin,
+            authMethod: .passwordSignIn
+        )
+        return (verified, typed)
+    }
+
     private func startAgentTerminalOnce(kind: String, agentId: String, confirmCommand: String?, password: String?) async throws -> String {
         struct TermStartReply: Decodable {
             let ok: Bool?
             let id: String?
             let error: String?
         }
-        guard case .localSession(let s) = transport else {
+        guard case .localSession = transport else {
             throw ToolrollClientError.refused("Agent setup requires a local Toolroll session on this Mac.")
         }
+        let (verifiedSession, verifiedPassword) = try await requireFreshPasswordForLocalTerminalStart(password: password)
         var items = [
-            URLQueryItem(name: "csrf", value: s.csrf),
+            URLQueryItem(name: "csrf", value: verifiedSession.csrf),
             URLQueryItem(name: "agent", value: agentId),
-            URLQueryItem(name: "password", value: password ?? ""),
+            URLQueryItem(name: "password", value: verifiedPassword),
         ]
         if let confirmCommand {
             items.append(URLQueryItem(name: "confirm", value: confirmCommand))
@@ -904,7 +931,7 @@ public actor ToolrollClient {
             accept: "application/json",
             includeMutationKey: true
         )
-        let base = try LocalConsoleConnector.validatedLoopbackOrigin(s.origin)
+        let base = try LocalConsoleConnector.validatedLoopbackOrigin(verifiedSession.origin)
         let (data, response) = try await session.data(for: req, delegate: NoRedirectSessionDelegate.shared)
         if let http = response as? HTTPURLResponse {
             if (300...399).contains(http.statusCode) {
@@ -2158,7 +2185,7 @@ public actor ToolrollClient {
         reuseExisting: Bool
     ) async throws -> StartRemoteTerminalResponse {
         switch transport {
-        case .localSession(let s):
+        case .localSession:
             let state = try? await fetchTerminals()
             if reuseExisting, !taskId.isEmpty, let existingForTask = state?.sessions.first(where: {
                 $0.endedAt == nil && $0.program == program && $0.task == taskId
@@ -2196,18 +2223,21 @@ public actor ToolrollClient {
             }()
 
             var takeOverRefusal: String?
+            var verifiedStartAuth: (LocalSessionCredentials, String)?
             if !taskId.isEmpty, let runId {
                 if let sessions = state?.sessions {
                     try TerminalSessionStore.validateTerminalCap(summaries: sessions)
                 }
+                let auth = try await requireFreshPasswordForLocalTerminalStart(password: password)
+                verifiedStartAuth = auth
                 do {
                     let started = try await postLocalTermStart(
-                        csrf: s.csrf,
+                        csrf: auth.0.csrf,
                         program: program,
                         taskId: taskId,
                         runId: runId,
                         repo: nil,
-                        password: password
+                        password: auth.1
                     )
                     let branch = (try? await fetchTerminals().sessions.first(where: { $0.id == started })?.branch) ?? "tr/\(taskId)"
                     return StartRemoteTerminalResponse(ok: true, id: started, branch: branch, program: program, reused: false, scratch: false)
@@ -2248,23 +2278,29 @@ public actor ToolrollClient {
             if let sessions = state?.sessions {
                 try TerminalSessionStore.validateTerminalCap(summaries: sessions)
             }
+            let auth: (LocalSessionCredentials, String)
+            if let alreadyVerified = verifiedStartAuth {
+                auth = alreadyVerified
+            } else {
+                auth = try await requireFreshPasswordForLocalTerminalStart(password: password)
+            }
             let startedId = try await postLocalTermStart(
-                csrf: s.csrf,
+                csrf: auth.0.csrf,
                 program: program,
                 taskId: nil,
                 runId: nil,
                 repo: repo,
-                password: password
+                password: auth.1
             )
             let branch = (try? await fetchTerminals().sessions.first(where: { $0.id == startedId })?.branch) ?? "main"
             return StartRemoteTerminalResponse(ok: true, id: startedId, branch: branch, program: program, reused: false, scratch: true, note: takeOverRefusal)
 
         case .remoteBearer:
-            let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
-            var bodyObj: [String: Any] = ["program": program]
-            if let password, !password.isEmpty {
-                bodyObj["password"] = password
+            guard let typedPassword = password, !typedPassword.isEmpty else {
+                throw ToolrollClientError.passwordRequired("Enter your Toolroll password to start a terminal.")
             }
+            let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
+            let bodyObj: [String: Any] = ["program": program, "password": typedPassword]
             let payload = try JSONSerialization.data(withJSONObject: bodyObj)
             return try await send(
                 try makeRequest(path: "/api/handoff/task/\(enc)/terminal", method: "POST", body: payload),
@@ -2281,10 +2317,17 @@ public actor ToolrollClient {
         repo: String?,
         password: String?
     ) async throws -> String {
+        guard case .localSession(let current) = transport else {
+            throw ToolrollClientError.refused("Starting terminals requires a local Toolroll session on this Mac.")
+        }
+        let submittedPassword = password ?? ""
+        if !current.canProveTerminalStartWithoutPassword && submittedPassword.isEmpty {
+            throw ToolrollClientError.passwordRequired("Enter your Toolroll password to start a terminal.")
+        }
         var items: [URLQueryItem] = [
             URLQueryItem(name: "csrf", value: csrf),
             URLQueryItem(name: "program", value: program),
-            URLQueryItem(name: "password", value: password ?? ""),
+            URLQueryItem(name: "password", value: submittedPassword),
         ]
         if let taskId, let runId {
             items.append(URLQueryItem(name: "task", value: taskId))

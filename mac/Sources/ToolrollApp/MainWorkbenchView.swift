@@ -173,7 +173,11 @@ public struct MainWorkbenchView: View {
         .sheet(item: $store.pendingTerminalStart) { pending in
             StepUpConfirmationSheet(
                 store: store,
-                title: "Start \(pending.program) terminal",
+                title: pending.agentSetupKind == nil
+                    ? "Start \(pending.program) terminal"
+                    : (pending.agentSetupKind == "install"
+                        ? "Install \(pending.agentName ?? pending.program)"
+                        : "Sign in to \(pending.agentName ?? pending.program)"),
                 message: pending.message,
                 confirmLabel: "Start terminal",
                 onTouchID: nil,
