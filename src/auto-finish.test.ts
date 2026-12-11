@@ -1,7 +1,10 @@
 /** Finish green results automatically (auto-finish.ts): in Fast mode, a Ready result with passing checks, an automatic
  * review that finished with no HIGH, and nothing only a person checks is finished as `task accept --finish` would, recorded as finished automatically,
  * and dispatch wakes. Everything a person's yes is needed for still waits for one. A throwaway store. */
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { assignmentOf, finishAutomatically } from "./assignment.js";
 import { AUTO_FINISH_ACTION, autoFinishApplies, autoFinishSetting, finishGreenResults, setAutoFinish } from "./auto-finish.js";
 import { setOwnerMode } from "./owner-mode.js";
@@ -10,6 +13,8 @@ import { assignmentStatusFacts, taskStatusOf } from "./task-status.js";
 import { storeEvidence } from "./evidence.js";
 import { CHECKS_FINISHED, CHECKS_REQUESTED, FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT } from "./result-follow-ups.js";
 import { greenBuild, greenWorld, NOW, REPO, type GreenWorld } from "../test/green-result-world.js";
+import { SWEEP_FALLBACK_MS } from "./sweep-gate.js";
+import { isVerificationReceipt } from "./verification-evidence.js";
 
 let world: GreenWorld;
 beforeEach(() => { world = greenWorld("so-auto-finish-"); });
@@ -20,6 +25,14 @@ const snapshot = (id: string) => assignmentOf(world.store, id, NOW, access(), wo
 const completions = () => world.store.handle.prepare("SELECT task_id, actor, detail FROM action_ledger WHERE action = ? ORDER BY id").all(COMPLETION_ACTION)
   .map(row => ({ task: String(row["task_id"]), actor: String(row["actor"]), detail: row["detail"] }));
 const pass = () => finishGreenResults(world.store, NOW, [REPO], world.root);
+
+function removeReceipt(run: number): () => void {
+  const { store, root } = world;
+  const file = join(root, store.artifactsFor(run).find(isVerificationReceipt)!.key);
+  const bytes = readFileSync(file);
+  unlinkSync(file);
+  return () => writeFileSync(file, bytes);
+}
 
 describe("the setting", () => {
   test("no row is on, only in Fast mode; off is recorded; an unreadable row is off", () => {
@@ -62,6 +75,79 @@ test("two green results finish automatically, recorded as such, and dispatch wak
   // A second pass finishes nothing twice.
   expect(pass().finished).toEqual([]);
   expect(completions()).toHaveLength(2);
+});
+
+test("a malformed later review leaves the earlier finish committed and the page retryable", () => {
+  greenBuild(world, "t1");
+  const run = greenBuild(world, "t2");
+  const review = world.store.handle.prepare("UPDATE build_review SET findings_json = ? WHERE run = ?");
+  review.run(JSON.stringify({ version: 1, findings: [null] }), run);
+  expect(pass).toThrow(TypeError);
+  expect(completions().map(one => one.task)).toEqual(["t1"]);
+
+  review.run(JSON.stringify({ version: 1, findings: [] }), run);
+  expect(pass().finished).toEqual(["t2"]);
+  expect(completions().map(one => one.task)).toEqual(["t1", "t2"]);
+});
+
+test("a receipt restored when the first result finishes is read in the same pass before it expires", () => {
+  greenBuild(world, "t1");
+  const run = greenBuild(world, "t2");
+  const { store, root } = world;
+  const restore = removeReceipt(run);
+  const stop = store.onCommit(() => {
+    if (completions()[0]?.task !== "t1") return;
+    stop();
+    restore();
+  });
+  const lastChance = new Date(NOW.getTime() + 7 * 86_400_000 - 1);
+  expect(finishGreenResults(store, lastChance, [REPO], root)).toEqual({ finished: ["t1", "t2"], kept: [] });
+});
+
+test("an older build with a queued revision never projects the whole assignment", () => {
+  const run = greenBuild(world, "parent");
+  const { store, root } = world;
+  const brief = storeEvidence(store, root, run, "revision-brief", "brief.txt", Buffer.from("Revise"), "revision", NOW);
+  store.createTask({ id: "child", title: "Revise" }, NOW);
+  const child = store.refFor("built-in", "child").id;
+  store.placeTask(child, REPO, {}, NOW);
+  store.handle.prepare("UPDATE task_ref SET revision_of = 'parent', revision_brief_artifact = ? WHERE id = ?").run(brief, child);
+  expect(store.taskFamilyOf("parent", [REPO], false)?.current.id).toBe("child");
+  const artifacts = vi.spyOn(store, "artifactsFor");
+  expect(pass()).toEqual({ finished: [], kept: [] });
+  expect(artifacts).not.toHaveBeenCalled();
+});
+
+test("a missing check needs no writer lock, and restoring it is seen on the fallback pass", () => {
+  const run = greenBuild(world, "t1");
+  const { store, root } = world;
+  const restore = removeReceipt(run);
+  const writes = vi.spyOn(store, "transact");
+  expect(pass().kept.map(one => one.taskId)).toEqual(["t1"]);
+  expect(writes).not.toHaveBeenCalled();
+  restore();
+  expect(pass().finished).toEqual([]);
+  expect(finishGreenResults(store, new Date(NOW.getTime() + SWEEP_FALLBACK_MS), [REPO], root).finished).toEqual(["t1"]);
+});
+
+test("a review changed after the page read blocks the finish until a fresh wake", () => {
+  const run = greenBuild(world, "t1");
+  const { store } = world;
+  const transact = store.transact.bind(store);
+  vi.spyOn(store, "transact").mockImplementationOnce(work => {
+    // Another connection can commit within this turn without invalidating the page's in-process read cache.
+    const other = new DatabaseSync(world.db);
+    try {
+      other.prepare("UPDATE build_review SET state = 'pending', findings_json = NULL, finished_at = NULL WHERE run = ?").run(run);
+    } finally { other.close(); }
+    return transact(work);
+  });
+  expect(pass().finished).toEqual([]);
+  expect(completions()).toEqual([]);
+  store.handle.prepare("UPDATE build_review SET state = 'reviewed', findings_json = ?, finished_at = ? WHERE run = ?")
+    .run(JSON.stringify({ version: 1, findings: [] }), NOW.toISOString(), run);
+  store.bumpWake();
+  expect(pass().finished).toEqual(["t1"]);
 });
 
 describe("what stays for a person", () => {

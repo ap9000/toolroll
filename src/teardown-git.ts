@@ -581,7 +581,7 @@ export function recordedCommonDir(repo: string): string {
  * in a folder every fence denies to builds (git-views.ts), given to git as GIT_COMMON_DIR: a copy of the config as it
  * was read once (with a linked worktree's config.worktree folded in), an `info` holding only copies (`exclude` and
  * `sparse-checkout`; a write also `attributes`, frozen, so staging and checkout keep the operator's line-ending and
- * git-lfs rules), and links to the real paths of everything else. GIT_DIR is the worktree's own folder as a real path
+ * git-lfs rules), and links to the real paths of Git's shared files. GIT_DIR is the worktree's own folder as a real path
  * (git won't take HEAD as a link, so it can't be a view); git's ref store reads its `commondir`, so the binding
  * (boundDirs) is proven just before git runs and again after (`intact`), and a command whose repository changed under
  * it counts as refused. Its config is inspected, never the checkout's again. Throws when it can't be made.
@@ -670,7 +670,10 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
         }
       } catch { /* none yet */ }
     }
-    for (const name of new Set([...readdirSync(dirs.common), ...COMMON_NAMES])) {
+    // Watchman's synchronization markers aren't Git state. A checkout can have tens of thousands of stale cookies.
+    // Leave them in place and out of the temporary view. The repository pin checks still walk the real paths.
+    const shared = readdirSync(dirs.common).filter(name => !name.startsWith(".watchman-cookie-"));
+    for (const name of new Set([...shared, ...COMMON_NAMES])) {
       if (name === "config" || name === "info" || name === "hooks" || name === "commondir") continue;
       symlinkSync(join(dirs.common, name), join(view, name));
     }
