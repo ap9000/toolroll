@@ -20,6 +20,7 @@ import { V217_ALL_ADDED_DDL } from "../src/dispatch-skip-schema.js";
 import { V218_ALL_ADDED_DDL } from "../src/review-check-schema.js";
 import { V219_WIDENED } from "../src/grok-credential-schema.js";
 import { V217_TASK_ARCHIVE_DDL, V220_TASK_ARCHIVE_DDL, V220_WIDENED } from "../src/move-to-roadmap-schema.js";
+import { V221_ALL_ADDED_DDL } from "../src/plan-committee-schema.js";
 import { BASELINE_SCHEMA } from "../src/store-baseline.js";
 import { V203_CRASH_RECOVERIES_COLUMN } from "../src/run-host-schema.js";
 import { V195_WIDENED } from "../src/acp-providers-schema.js";
@@ -48,9 +49,16 @@ function withoutAdded(schema: string, added: string): string {
   return schema.replace(statement, "");
 }
 
+/** The v220 baseline, before v221 added task_plan_mode. */
+export const v220Schema = (): string => {
+  let out = BASELINE_SCHEMA;
+  for (const added of V221_ALL_ADDED_DDL) out = withoutAdded(out, added);
+  return out;
+};
+
 /** The v219 baseline, before v220 widened roadmap_item_task.relation and added task_archive.roadmap_item_id. */
 export const v219Schema = (): string => {
-  const out = narrowSchema(BASELINE_SCHEMA, V220_WIDENED);
+  const out = narrowSchema(v220Schema(), V220_WIDENED);
   if (out.split(V220_TASK_ARCHIVE_DDL).length !== 2) throw new Error("the schema does not hold v220's task_archive once");
   return out.replace(V220_TASK_ARCHIVE_DDL, V217_TASK_ARCHIVE_DDL);
 };

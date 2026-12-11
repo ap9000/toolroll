@@ -74,6 +74,7 @@ import {
 import { canonicalJsonUndefinedAsNull } from "./canonical-json.js";
 import { agentSaidTail } from "./agent-said.js";
 import { stopRequestedFor, stopWords } from "./task-control.js";
+import { runCommitteePlan } from "./plan-committee.js";
 
 const GIT = "git";
 const AGENT_ENV_DENYLIST: readonly string[] = [...TELEGRAM_TOKEN_ENVS, ...LEAD_TOKEN_ENVS];
@@ -1064,6 +1065,138 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         reason: "stopped",
         message: stopWords(store, request.runId, worktree, "Toolroll stopped while this task was planning — the task is back in the queue and will continue on the next pass."),
       };
+    }
+    if (store.isCommitteePlanTask(taskId)) {
+      const planRepo = store.refForId(request.taskRef)?.repo ?? store.getWorktree(worktree)?.repo ?? "";
+      const parentRoute = store.runRoute(request.runId);
+      let stoppedResult: PlanOutcome | null = null;
+      let dirtyProofResult: PlanOutcome | null = null;
+      const committee = await runCommitteePlan(store, {
+        taskId,
+        repo: planRepo,
+        runId: request.runId,
+        evidenceRoot: root,
+        now: clock(),
+        invoker: async ({ role, member, prompt }) => {
+          if (stopRequestedFor(store, request.runId, request.shouldStop)) {
+            stoppedResult = {
+              ok: false,
+              kind: "failure",
+              reason: "stopped",
+              message: stopWords(store, request.runId, worktree, "Toolroll stopped while committee planning was running — the task is back in the queue and will continue on the next pass."),
+            };
+            return { ok: false, problem: "stopped" };
+          }
+          const beat = heartbeat(store, request.leaseId, clock());
+          if (!beat.ok) return { ok: false, problem: "the lease was superseded during committee planning" };
+          const memberStamp = parentRoute === null
+            ? null
+            : {
+                routeDigest: parentRoute.routeDigest,
+                phase: parentRoute.phase,
+                provider: member.provider,
+                model: member.model,
+                chosen: parentRoute.chosen,
+              };
+          let memberRun: number;
+          try {
+            memberRun = store.startRun({
+              taskRef,
+              leaseId: request.leaseId,
+              runner,
+              branch,
+              worktree,
+              role: "planner",
+              provider: member.provider,
+              model: member.model,
+              parentRun: request.runId,
+              now: clock(),
+              ...(memberStamp === null ? {} : { route: memberStamp }),
+            });
+            store.stampRun(memberRun, { baseRevision });
+          } catch (error) {
+            return { ok: false, problem: `committee ${role} run refused: ${error instanceof Error ? error.message : String(error)}` };
+          }
+          let memberInvoked;
+          try {
+            memberInvoked = await invokeAgent(
+              store,
+              memberRun,
+              { provider: member.provider, model: member.model },
+              {
+                phase: "plan",
+                brief: prompt,
+                maxTurns,
+                permissionMode: request.permissionMode ?? "acceptEdits",
+                skipPermissions: false,
+                resumeSession: null,
+                effort: request.effort ?? defaultEffortFor("plan", "routine"),
+                ...(auditOf(member.provider).sessionIdentity === "minted" ? { startSessionId: randomUUID() } : {}),
+                ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
+              },
+              {
+                cwd: worktree,
+                idleTimeoutMs: timeoutMs,
+                omitEnv: AGENT_ENV_DENYLIST,
+                skills: projectSkills,
+                evidenceRoot: root,
+                ...(agent === undefined ? {} : { runner: agent }),
+                ...(request.onProviderSpawn === undefined ? {} : { onSpawn: request.onProviderSpawn }),
+                ...(request.shouldStop === undefined ? {} : { shouldStop: request.shouldStop }),
+                clock,
+                onStreamEvent: (event: Record<string, unknown>) => liveLog.observe(event),
+              },
+            );
+          } catch (error) {
+            store.finishRun(memberRun, { outcome: "failed", reason: "agent", now: clock() });
+            return { ok: false, problem: error instanceof Error ? error.message : String(error) };
+          }
+          if (stopRequestedFor(store, request.runId, request.shouldStop)) {
+            store.finishRun(memberRun, { outcome: "failed", reason: "interrupted", now: clock() });
+            stoppedResult = {
+              ok: false,
+              kind: "failure",
+              reason: "stopped",
+              message: stopWords(store, request.runId, worktree, "Toolroll stopped while committee planning was running — the task is back in the queue and will continue on the next pass."),
+            };
+            return { ok: false, problem: "stopped" };
+          }
+          const proof = await proveAfterInvocation();
+          if (proof !== null) {
+            store.finishRun(memberRun, { outcome: "failed", reason: "dirty-tree", now: clock() });
+            dirtyProofResult = proof;
+            return { ok: false, problem: "workspace changed during committee planning" };
+          }
+          if (memberInvoked.kind === "refused") {
+            store.finishRun(memberRun, { outcome: "refused", reason: memberInvoked.reason, now: clock() });
+            return { ok: false, problem: memberInvoked.diagnostic ?? memberInvoked.reason };
+          }
+          const outcome = memberInvoked.outcome;
+          if (outcome.timedOut || outcome.initFailed || outcome.code !== 0) {
+            const reason = outcome.timedOut ? "timeout" : outcome.initFailed ? "provider-init" : "agent";
+            store.finishRun(memberRun, { outcome: "failed", reason, now: clock() });
+            return { ok: false, problem: outcome.timedOut ? "timed out" : outcome.initFailed ? "provider init failed" : `exit ${outcome.code}` };
+          }
+          store.finishRun(memberRun, { outcome: "no-change", reason: `committee:${role}`, now: clock() });
+          const raw = outcome.structuredOutput ?? outcome.finalMessage ?? "";
+          if (raw.trim() === "") return { ok: false, problem: "returned empty output" };
+          return { ok: true, raw };
+        },
+      });
+      cleanup(worktree, [mailbox, planFile]);
+      if (stoppedResult !== null) return stoppedResult;
+      if (dirtyProofResult !== null) return dirtyProofResult;
+      if (!committee.ok) {
+        return {
+          ok: false,
+          kind: committee.reason.endsWith("malformed") ? "malformed" : "failure",
+          reason: committee.reason,
+          message: committee.message,
+        };
+      }
+      const waitingParents = unlandedWaitsOn(store, committee.plan.waitsOn);
+      if (waitingParents.length > 0) return { ok: true, waiting: { parents: waitingParents } };
+      return draftedOutcome(root, request.runId, committee.plan);
     }
     const invoked = await invokeAgent(
       store,

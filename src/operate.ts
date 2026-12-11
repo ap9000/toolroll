@@ -1172,7 +1172,7 @@ export const OPERATE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "board", "column", "priority", "due", "parent", "schema", "where", "q", "before", "add", "blocks", "relates", "relation", "planning", "deliverable", "inbox", "status-sync", "field", "fields-json",
 ]);
 export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
-  "plan", "just-code",
+  "plan", "just-code", "committee", "allow-paid-committee",
   // task accept --finish: the person's Accept, exactly task complete's exact-receipt completion.
   "finish",
   // task new --preview: the terminal UI's own, the exact terms with nothing started.
@@ -5147,12 +5147,30 @@ async function planTaskCommand(
   } else if (pinModel !== undefined) {
     return fail(write, json, "task plan", "usage", "--model rides --provider for a plan pin", EXIT.usage);
   }
+  const wantsCommittee = flags.has("committee");
+  const allowPaidCommittee = flags.has("allow-paid-committee");
+  if (allowPaidCommittee && !wantsCommittee && store.taskPlanModeOf(ref.id).mode !== "committee") {
+    return fail(write, json, "task plan", "usage", "--allow-paid-committee requires --committee (or a task already in committee plan mode).", EXIT.usage);
+  }
+  if (wantsCommittee || allowPaidCommittee) {
+    if (ref.deliverable === "report") {
+      return fail(write, json, "task plan", "refused", "Committee planning applies to build tasks, not scout reports.", EXIT.refused);
+    }
+    const existing = store.taskPlanModeOf(ref.id);
+    store.setTaskPlanMode(ref.id, "committee", clock(), {
+      paidApproved: allowPaidCommittee || existing.paidApproved,
+      approvedBy: allowPaidCommittee ? acting.name : existing.approvedBy,
+    });
+  }
   const result = store.requestPlan(ref.id, clock());
   if (!result.ok) return fail(write, json, "task plan", "refused", result.reason, EXIT.refused);
+  const planMode = store.taskPlanModeOf(ref.id).mode;
   const autoPlan = authorizePlanUnderMode(store, id, acting.name, clock());
-  return succeed(write, json, "task plan", { id, autoPlan, ...(pinProvider === undefined ? {} : { planProvider: pinProvider, planModel: pinModel ?? null }) }, () => [
-    `${id} will be planned before it is built: the next pass dispatches a planner${pinProvider === undefined ? "" : ` on ${pinProvider}${pinModel === undefined ? "" : ` \u00b7 ${pinModel}`}`}.`,
-    autoPlan ? "An unchanged, verified plan can auto-approve under your signed mode. Amendments and questions still wait for you." : "Its questions reach you like any decision; its plan lands as a scope for you to edit and approve.",
+  return succeed(write, json, "task plan", { id, autoPlan, planMode, ...(pinProvider === undefined ? {} : { planProvider: pinProvider, planModel: pinModel ?? null }) }, () => [
+    `${id} will be planned${planMode === "committee" ? " by committee (two independent drafters and a third synthesizer)" : ""} before it is built: the next pass dispatches a planner${pinProvider === undefined ? "" : ` on ${pinProvider}${pinModel === undefined ? "" : ` \u00b7 ${pinModel}`}`}.`,
+    planMode === "committee"
+      ? "Committee plans always wait for your review and approval; disagreements will be shown on the plan."
+      : autoPlan ? "An unchanged, verified plan can auto-approve under your signed mode. Amendments and questions still wait for you." : "Its questions reach you like any decision; its plan lands as a scope for you to edit and approve.",
   ]);
 }
 
@@ -11273,16 +11291,37 @@ async function addTask(
 ): Promise<number> {
   const { store, write, json, now } = context;
   if (!fromNew) {
-    const allowed = new Set(["goal", "body", "plan", "just-code", "repo", "id", "replaces", "checks", "report", "backend", "builder", "reviewer", "json", "db", "key", "as", "token"]);
+    const allowed = new Set(["goal", "body", "plan", "just-code", "committee", "allow-paid-committee", "repo", "id", "replaces", "checks", "report", "backend", "builder", "reviewer", "json", "db", "key", "as", "token"]);
     for (const name of flags.keys()) if (!allowed.has(name)) return fail(write, json, "task add", "usage", `--${name} is not a task add option.`, EXIT.usage);
   }
   const title = positional.join(" ").trim();
   if (title === "") return fail(write, json, "task add", "usage", "a task needs a title", EXIT.usage);
+  const wantsCommittee = flags.has("committee");
+  const allowPaidCommittee = flags.has("allow-paid-committee");
+  if (allowPaidCommittee && !wantsCommittee) return fail(write, json, "task add", "usage", "--allow-paid-committee requires --committee", EXIT.usage);
+  if (wantsCommittee && flags.has("just-code")) return fail(write, json, "task add", "usage", "choose --committee or --just-code", EXIT.usage);
+  if (wantsCommittee && flags.has("report")) return fail(write, json, "task add", "usage", "committee planning applies to build tasks, not --report scout tasks", EXIT.usage);
   if (flags.has("plan") && flags.has("just-code")) return fail(write, json, "task add", "usage", "choose --plan or --just-code", EXIT.usage);
   if (flags.has("goal") && flags.has("body")) return fail(write, json, "task add", "usage", "--body is an alias for --goal; use one", EXIT.usage);
   const goal = text(flags, "goal") ?? text(flags, "body");
-  const proposal: Pick<TaskProposalInput, "goal" | "acceptance" | "planning"> | undefined = goal !== undefined || flags.has("plan") || flags.has("just-code")
-    ? { ...(goal === undefined ? {} : { goal, acceptance: fastAcceptance(goal) }), planning: flags.has("plan") ? "required" : flags.has("just-code") ? "skip" : "auto" }
+  let paidCommitteeApprovedBy: string | null = null;
+  if (allowPaidCommittee) {
+    if (currentActor()?.grok === true) {
+      return fail(write, json, "task add", "grok-forbidden", "Grok Bot cannot approve paid models for committee planning.", EXIT.refused);
+    }
+    const acting = await askCredentials(flags, context);
+    const verified = acting === null ? null : authenticateApprover(store, acting.name, acting.token);
+    if (acting === null || !verified?.ok) {
+      return refuseApprover(context, "task add", verified, "--allow-paid-committee takes `--as <you> --token <t>` — paid models require explicit person approval", undefined);
+    }
+    paidCommitteeApprovedBy = acting.name;
+  }
+  const proposal: Pick<TaskProposalInput, "goal" | "acceptance" | "planning" | "planMode" | "paidCommitteeApprovedBy"> | undefined = goal !== undefined || flags.has("plan") || flags.has("just-code") || wantsCommittee
+    ? {
+        ...(goal === undefined ? {} : { goal, acceptance: fastAcceptance(goal) }),
+        planning: wantsCommittee || flags.has("plan") ? "required" : flags.has("just-code") ? "skip" : "auto",
+        ...(wantsCommittee ? { planMode: "committee" as const, paidCommitteeApprovedBy } : {}),
+      }
     : undefined;
   // --checks quick|full|off: this task's checks, overriding the project's level.
   const checks = text(flags, "checks");
@@ -11493,6 +11532,7 @@ async function addTask(
     "task add",
     {
       task: outcome.task,
+      ...(wantsCommittee ? { planMode: "committee" as const } : {}),
       ...(replaces === undefined ? {} : { replaces }),
       repo: placedIn === undefined ? null : resolve(placedIn),
       ...(checks === undefined ? {} : { checks }),

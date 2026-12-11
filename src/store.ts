@@ -33,6 +33,7 @@ import { adoptDispatchSkip, dispatchSkipShapeProblem, V217_STEPS } from "./dispa
 import { adoptProjectReviewCheck, projectReviewCheckShapeProblem, V218_STEPS } from "./review-check-schema.js";
 import { adoptGrokCredential, grokCredentialShapeProblem, V219_STEPS } from "./grok-credential-schema.js";
 import { adoptMoveToRoadmap, moveToRoadmapShapeProblem, V220_STEPS } from "./move-to-roadmap-schema.js";
+import { adoptPlanCommittee, planCommitteeShapeProblem, V221_STEPS } from "./plan-committee-schema.js";
 import { runHostPointerPath, runHostsRoot } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
 import { adoptLimitSamples, limitSampleShapeProblem, V200_STEPS } from "./limit-sample-schema.js";
@@ -306,17 +307,17 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 220;
+export const SCHEMA_VERSION = 221;
 /** The ledger action recorded when a person explicitly releases a follow-up parent wait (Start now / store.unhold). */
 export const PARENT_WAIT_OVERRIDDEN_ACTION = "follow-up parent wait overridden";
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
 /** v200: an unchanged usage-window reading this soon after the last is not sampled again; samples are kept 90 days. */
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220]);
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221]);
 /** v201, v202, v204, v207, v208 and v211 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number];
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -1659,7 +1660,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1720,6 +1721,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("project-review-check", adoptProjectReviewCheck, projectReviewCheckShapeProblem);
   runStep("grok-credential", adoptGrokCredential, grokCredentialShapeProblem, true);
   runStep("move-to-roadmap", adoptMoveToRoadmap, moveToRoadmapShapeProblem, true);
+  runStep("plan-committee", adoptPlanCommittee, planCommitteeShapeProblem);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -3535,6 +3537,10 @@ export class Store {
           personReadTerms = liveScope !== null && typeof basis.shownTerms === "string" && basis.cardDigest === cardTermsDigest(basis.shownTerms) && cardShowsScope(liveScope, basis.shownTerms);
           const filedByCoordinator = this.getOne("SELECT 1 AS hit FROM task_ref WHERE backend = ? AND external_id = ? AND coordinator_cid IS NOT NULL", BUILT_IN, taskId);
           if (filedByCoordinator !== undefined && !personReadTerms) return false;
+          // COMMITTEE MODE QUARANTINE (rm-88): a committee plan NEVER auto-approves under any automatic basis
+          // (`mode`, `grant`, `schedule`, `auto-check`, `auto-green`, `lead-for-owner`). Only a person's explicit yes
+          // (or chat seal where the person read the terms) may seal it.
+          if (this.isCommitteePlanTask(taskId) && !personReadTerms) return false;
           // THE MATE QUARANTINE (mate arc, ruling 2): a scope a confirmed
           // lead proposal wrote is model-authored text; mode coverage never
           // seals it. Only the password ceremony — which shows the operator
@@ -7454,6 +7460,48 @@ export class Store {
    * generation, so a restarted plan's revisions never collide with the history they follow. */
   nextPlanRevisionNumber(taskRef: number): number { const row = this.getOne("SELECT coalesce(max(revision), 0) AS n FROM plan_revision WHERE task_ref = ?", taskRef); return Number(row?.["n"] ?? 0) + 1; }
 
+  /** Read a task's opt-in planning mode (`single` default, or `committee` with optional explicit paid-model approval). */
+  taskPlanModeOf(taskRef: number): { mode: "single" | "committee"; paidApproved: boolean; approvedBy: string | null } {
+    try {
+      const row = this.getOne("SELECT mode, paid_approved, approved_by FROM task_plan_mode WHERE task_ref = ?", taskRef);
+      if (row === undefined) return { mode: "single", paidApproved: false, approvedBy: null };
+      return {
+        mode: row["mode"] === "committee" ? "committee" : "single",
+        paidApproved: Number(row["paid_approved"]) === 1,
+        approvedBy: optStr(row["approved_by"]),
+      };
+    } catch {
+      return { mode: "single", paidApproved: false, approvedBy: null };
+    }
+  }
+
+  /** Whether `taskId` opted into committee planning mode (v221, rm-88). */
+  isCommitteePlanTask(taskId: string): boolean {
+    const ref = this.lookupRef(taskId);
+    return ref !== null && this.taskPlanModeOf(ref.id).mode === "committee";
+  }
+
+  /** Record a task's planning mode (`single` | `committee`) and optional explicit person paid-model approval. */
+  setTaskPlanMode(
+    taskRef: number,
+    mode: "single" | "committee",
+    now: Date,
+    options: { paidApproved?: boolean; approvedBy?: string | null } = {},
+  ): void {
+    const paid = options.paidApproved === true ? 1 : 0;
+    const by = paid === 1 ? (options.approvedBy ?? null) : null;
+    this.runSql(
+      `INSERT INTO task_plan_mode (task_ref, mode, paid_approved, approved_by, updated_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(task_ref) DO UPDATE SET mode = excluded.mode, paid_approved = excluded.paid_approved, approved_by = excluded.approved_by, updated_at = excluded.updated_at`,
+      taskRef,
+      mode,
+      paid,
+      by,
+      now.toISOString(),
+    );
+    this.bumpWake();
+  }
+
   /** Move the planning state; null clears it. Caller owns the transaction story. */
   setPlanState(taskRef: number, state: "requested" | "drafted" | null): void { this.runSql("UPDATE task_ref SET plan = ? WHERE id = ?", state, taskRef); }
 
@@ -7928,6 +7976,18 @@ export class Store {
           return `the independent final review pass cannot run ${leg.provider} · ${leg.model ?? "(none)"}`;
         }
         return null;
+      }
+      if (run.role === "planner" && this.isCommitteePlanTask(taskId)) {
+        const cand = resolveRouteCandidates(this, ref.repo);
+        if (!cand.ok) return cand.problem;
+        const allowed = [
+          cand.candidates.plan.routine,
+          ...(cand.candidates.plan.strong === null ? [] : [cand.candidates.plan.strong]),
+          ...(cand.candidates.plan.alternates?.routine ?? []),
+          ...(cand.candidates.plan.alternates?.strong ?? []),
+        ];
+        if (allowed.some(one => one.provider === leg.provider && one.model === leg.model)) return null;
+        return `committee planning cannot run unconfigured planner ${leg.provider} · ${leg.model ?? "(none)"}`;
       }
       if (expected.provider !== leg.provider || expected.model !== leg.model || expected.chosen !== leg.chosen) {
         return `the governing route's ${phase} leg is ${expected.provider} · ${expected.model} [${expected.chosen}], not ${leg.provider} · ${leg.model ?? "(none)"} [${leg.chosen}]`;

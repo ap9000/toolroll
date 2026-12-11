@@ -614,6 +614,10 @@ function buildPlanCard(input: {
     blockCode = "unanswered-question";
     reason = "Answer the open question before approving this plan.";
     opensPrompt = "card";
+  } else if (store.isCommitteePlanTask(taskId)) {
+    blockCode = "needs-review";
+    reason = "Committee plans must be reviewed on the card before approving.";
+    opensPrompt = "card";
   } else if (paid) {
     blockCode = "paid";
     reason = "Paid work (API key or metered billing) can't be approved by swipe alone. Open the card to review cost.";

@@ -40,10 +40,11 @@ export function PlanSheet({ sheet, className, omitConsentTerms = false }: { shee
   );
   const { before, mayDo } = sheet;
   const hasBefore = omitConsentTerms
-    ? (before.risks.length > 0 || before.dependencies.length > 0)
+    ? (before.risks.length > 0 || before.dependencies.length > 0 || (before.committee?.drafts.length ?? 0) > 0)
     : (before.amendment !== null || before.summaryWarnings.length > 0 || before.revisionNotes.length > 0
       || before.revisionChanges.length > 0 || before.warnings.length > 0 || before.riskyRows.length > 0
-      || before.risks.length > 0 || before.dependencies.length > 0 || before.contractNote !== null);
+      || before.risks.length > 0 || before.dependencies.length > 0 || before.contractNote !== null
+      || before.committee != null);
   const hasRoutineDetails = mayDo.usual.length > 0 || mayDo.whyModel !== null || (mayDo.routingReason ?? null) !== null || mayDo.versionShort !== "" || mayDo.record !== null;
 
   return <article className={className ? `plan-sheet ${className}` : "plan-sheet"} data-plan-sheet="" aria-label={sheet.deliverable === "report" ? "The investigation" : "The plan"}>
@@ -121,6 +122,23 @@ export function PlanSheet({ sheet, className, omitConsentTerms = false }: { shee
           <p className="plan-sheet-sub">Depends on</p>
           <ul className="plan-sheet-list">{before.dependencies.map((one, index) => <li key={index}>{one}</li>)}</ul>
         </>}
+        {!omitConsentTerms && before.committee != null && <div className="approval-amendment" data-plan-committee="">
+          <p><strong>{before.committee.disagreements.length > 0 ? "Committee disagreement" : "Committee plan"}</strong> — {before.committee.agreementSummary}</p>
+          {before.committee.disagreements.length > 0 && <ul>
+            {before.committee.disagreements.map((one, index) => <li key={index}>
+              <strong>{one.topic}:</strong> Drafter A proposed {one.drafterA} · Drafter B proposed {one.drafterB} · Resolution: {one.resolution}
+            </li>)}
+          </ul>}
+        </div>}
+        {before.committee != null && before.committee.drafts.length > 0 && <details className="plan-sheet-full" data-committee-drafts="">
+          <summary>See both drafts</summary>
+          <dl className="approval-rows">
+            {before.committee.drafts.map((draft, index) => <div key={index} className="approval-row">
+              <dt>{draft.label} ({draft.agent})</dt>
+              <dd><p>{draft.approach}</p></dd>
+            </div>)}
+          </dl>
+        </details>}
         {!omitConsentTerms && before.contractNote !== null && <p className="meta">{before.contractNote.text}{before.contractNote.run !== null && <> · <a href={`/r/${before.contractNote.run}`}>Planner&apos;s record</a></>}</p>}
       </div>
     </section>}

@@ -83,9 +83,10 @@ describe("update-safe migrations", () => {
     // v218 adds project_review_check for approver-signed read-only review checks (Slice 4), strictly additive.
     // v219 widens credential.kind CHECK to include 'grok' for scoped, revocable Grok Bot credentials while keeping every row.
     // v220 widens roadmap_item_task.relation to include 'moved-from' and adds nullable task_archive.roadmap_item_id.
+    // v221 adds task_plan_mode for opt-in committee planning mode and explicit paid-model approval, strictly additive.
     expect(MIN_COMPAT_SCHEMA_VERSION).toBe(190);
-    expect(SCHEMA_VERSION).toBe(220);
-    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220]);
+    expect(SCHEMA_VERSION).toBe(221);
+    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221]);
   });
 
   test("a settled database reaches this build through update-safe migrations alone, or is refused", () => {

@@ -669,6 +669,12 @@ export type BrowserPlanSheet = {
     risks: string[];
     dependencies: string[];
     contractNote: { text: string; run: number | null } | null;
+    committee?: {
+      members: string[];
+      agreementSummary: string;
+      disagreements: { topic: string; drafterA: string; drafterB: string; resolution: string }[];
+      drafts: { label: string; agent: string; approach: string }[];
+    } | null;
   };
   mayDo: {
     decisions: BrowserPlanTermRow[];

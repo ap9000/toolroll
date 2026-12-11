@@ -1578,7 +1578,8 @@ function sealPlan(store: Store, leaseId: string, args: PlanSeal): PlanFinalize {
     }
   }
   store.setPlanState(run.taskRef, "drafted");
-  const planEligible = args.source !== undefined && filed !== null && contractChanges.length === 0 && amendment === null && verifiedPlan;
+  const isCommittee = store.isCommitteePlanTask(taskId);
+  const planEligible = !isCommittee && args.source !== undefined && filed !== null && contractChanges.length === 0 && amendment === null && verifiedPlan;
   const autoApproved = sealUnchangedPlanUnderMode(store, taskId, args.source?.sourceDigest ?? "", runId, planEligible, now)
     || approvePlanForOwner(store, taskId, runId, planEligible, now);
   const approvedBasis = autoApproved ? store.getScope(taskId)?.approvalBasis ?? null : null;

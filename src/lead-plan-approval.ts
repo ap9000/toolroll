@@ -377,7 +377,7 @@ export function returnLeadPlanToOwner(store: Store, taskRef: number, now: Date):
 
 function plainPlan(store: Store, taskId: string): boolean {
   const ref = store.lookupRef(taskId);
-  return ref !== null && ref.deliverable === "branch" && ref.coordinatorCid === null && store.mirrorByTask(taskId) === null;
+  return ref !== null && ref.deliverable === "branch" && ref.coordinatorCid === null && store.mirrorByTask(taskId) === null && !store.isCommitteePlanTask(taskId);
 }
 
 function sealRefusalReason(store: Store, taskId: string, owner: string): string {

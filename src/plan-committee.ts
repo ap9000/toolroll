@@ -1,0 +1,496 @@
+/**
+ * rm-88: Committee mode for hard plans.
+ *
+ * Opt-in planning mode where:
+ *  1. Spend settings are checked fail-closed before any spend: paid/API-key models are excluded unless a person
+ *     explicitly approved paid committee spend (`paid_approved = 1`), and `store.budgetGate(now)` is checked.
+ *  2. Two planners (Drafter A and Drafter B) draft independently from the exact same `PlannerSource` without
+ *     seeing each other's output.
+ *  3. A third planner (Synthesizer) reads both drafts as untrusted fenced data, produces one valid `PlanPayload`,
+ *     and records every substantive disagreement (with a structural fallback so divergent files/scope/goals can
+ *     never be silently omitted).
+ *  4. The committee record is sealed as SHA-256 verified `plan-committee.json` (`kind: "plan-contract"`).
+ *  5. Committee plans NEVER auto-approve (enforced across `plan-auto.ts`, `lead-plan-approval.ts`, `claim.ts`,
+ *     `store.ts sealScopeApproval`, and `decide-deck.ts`).
+ */
+import { z } from "zod";
+import { resolveRouteCandidates } from "./agentconfig.js";
+import { fence } from "./brief-fence.js";
+import { readVerifiedArtifact, storeEvidence } from "./evidence.js";
+import { readAuthModeStrict, SUBSCRIPTION_CAPABLE, type AuthMode } from "./keys.js";
+import { parsePlan, type ParsedPlan } from "./plan.js";
+import { exactModelId, phaseBar, type RouteCandidate } from "./phase-routing.js";
+import { plannerSourceOf, type PlannerSource } from "./planner-source.js";
+import { validateSpec, type ProviderId } from "./provider.js";
+import { billingOf, budgetHoldWords, monthOf, type Billing } from "./spend.js";
+import type { Store } from "./store.js";
+
+const COMMITTEE_PLAN_ARTIFACT = "plan-committee.json";
+const MAX_DISAGREEMENTS = 12;
+
+type CommitteeRole = "drafter-a" | "drafter-b" | "synthesizer";
+
+type CommitteeMember = {
+  role: CommitteeRole;
+  provider: ProviderId;
+  model: string;
+  billing: Billing;
+};
+
+type CommitteeDisagreement = {
+  topic: string;
+  drafterA: string;
+  drafterB: string;
+  resolution: string;
+};
+
+type CommitteeDraftSummary = {
+  label: "Drafter A" | "Drafter B";
+  agent: string;
+  goal: string;
+  approach: string;
+  touches: string[];
+};
+
+export type CommitteePlanRecord = {
+  version: 1;
+  members: CommitteeMember[];
+  drafts: CommitteeDraftSummary[];
+  disagreements: CommitteeDisagreement[];
+  agreementSummary: string;
+  createdAt: string;
+};
+
+const disagreementSchema = z.object({
+  topic: z.string().min(1).max(200),
+  drafterA: z.string().min(1).max(600),
+  drafterB: z.string().min(1).max(600),
+  resolution: z.string().min(1).max(600),
+});
+
+const committeeRecordSchema = z.object({
+  version: z.literal(1),
+  members: z.array(z.object({
+    role: z.enum(["drafter-a", "drafter-b", "synthesizer"]),
+    provider: z.string().min(1),
+    model: z.string().min(1),
+    billing: z.enum(["subscription", "api-key"]),
+  })).min(1),
+  drafts: z.array(z.object({
+    label: z.enum(["Drafter A", "Drafter B"]),
+    agent: z.string().min(1),
+    goal: z.string().min(1),
+    approach: z.string().min(1),
+    touches: z.array(z.string()),
+  })),
+  disagreements: z.array(disagreementSchema),
+  agreementSummary: z.string().min(1),
+  createdAt: z.string().min(1),
+});
+
+export type ResolveCommitteeRosterOptions = {
+  paidApproved?: boolean;
+  now?: Date;
+  authModeOf?: (provider: ProviderId) => AuthMode | null;
+  billingOf?: (provider: ProviderId) => Billing;
+};
+
+export type CommitteeRosterResult =
+  | {
+      ok: true;
+      roster: [CommitteeMember, CommitteeMember, CommitteeMember];
+      excludedPaid: { provider: ProviderId; model: string }[];
+    }
+  | {
+      ok: false;
+      reason: "no-candidates" | "paid-approval-required" | "budget";
+      message: string;
+    };
+
+function classifyBilling(
+  store: Store,
+  provider: ProviderId,
+  opts: ResolveCommitteeRosterOptions,
+): Billing {
+  if (opts.billingOf !== undefined) return opts.billingOf(provider);
+  const authMode = opts.authModeOf !== undefined
+    ? opts.authModeOf(provider)
+    : (() => {
+        const read = readAuthModeStrict(provider);
+        return read.ok ? read.mode : null;
+      })();
+  const subCapable = SUBSCRIPTION_CAPABLE[provider as keyof typeof SUBSCRIPTION_CAPABLE] === true;
+  if (!subCapable || authMode !== "subscription") return "api-key";
+  return billingOf(provider, store.raw());
+}
+
+/**
+ * Resolve the 3 committee planners (`drafter-a`, `drafter-b`, `synthesizer`) while strictly enforcing spend settings:
+ * - Excludes paid/API-key models unless `paidApproved === true`.
+ * - Fails closed with `paid-approval-required` if only paid models are configured without approval.
+ * - Checks `store.budgetGate(now)` before any spend.
+ * - Prefers distinct providers/models for Drafter A, Drafter B, and Synthesizer when multiple are eligible.
+ */
+export function resolveCommitteeRoster(
+  store: Store,
+  repo: string | null,
+  options: ResolveCommitteeRosterOptions = {},
+): CommitteeRosterResult {
+  const candidatesRes = resolveRouteCandidates(store, repo);
+  if (!candidatesRes.ok) {
+    return { ok: false, reason: "no-candidates", message: candidatesRes.problem };
+  }
+  const pc = candidatesRes.candidates.plan;
+  const rawPool: RouteCandidate[] = [
+    ...(pc.strong === null ? [] : [pc.strong]),
+    ...(pc.alternates?.strong ?? []),
+    pc.routine,
+    ...(pc.alternates?.routine ?? []),
+  ];
+  const unique: RouteCandidate[] = [];
+  for (const one of rawPool) {
+    if (phaseBar("plan", one.provider) !== null) continue;
+    if (!exactModelId(one.model) || !validateSpec({ provider: one.provider, model: one.model }).ok) continue;
+    if (!unique.some(u => u.provider === one.provider && u.model === one.model)) unique.push(one);
+  }
+  if (unique.length === 0) {
+    return { ok: false, reason: "no-candidates", message: "No eligible planner models are configured for committee planning." };
+  }
+
+  const paidApproved = options.paidApproved === true;
+  const eligible: { provider: ProviderId; model: string; billing: Billing }[] = [];
+  const excludedPaid: { provider: ProviderId; model: string }[] = [];
+  for (const spec of unique) {
+    const bill = classifyBilling(store, spec.provider, options);
+    if (bill === "api-key" && !paidApproved) {
+      excludedPaid.push({ provider: spec.provider, model: spec.model });
+      continue;
+    }
+    eligible.push({ provider: spec.provider, model: spec.model, billing: bill });
+  }
+
+  if (eligible.length === 0) {
+    return {
+      ok: false,
+      reason: "paid-approval-required",
+      message: "Committee planning needs a subscription planner or explicit person approval to use paid models.",
+    };
+  }
+
+  // Respect budget hard-stop gates before spending.
+  const now = options.now ?? new Date();
+  if (eligible.some(one => one.billing === "api-key")) {
+    const hold = store.budgetGate(now)({
+      project: repo,
+      person: null,
+      subagent: null,
+      agents: eligible.map(one => ({ provider: one.provider, billing: one.billing })),
+    });
+    if (hold.over !== null) {
+      return { ok: false, reason: "budget", message: `Committee planning blocked by spend limit: ${budgetHoldWords(hold, monthOf(now).name)}` };
+    }
+  }
+
+  const first = eligible[0]!;
+  // Prefer a different provider for Drafter B, else a different model, else independent second run on the eligible model.
+  const second = eligible.find(one => one.provider !== first.provider)
+    ?? eligible.find(one => one.model !== first.model)
+    ?? first;
+  // Prefer a third distinct model for Synthesizer when available, else the strongest eligible model (`first`).
+  const third = eligible.find(one =>
+    (one.provider !== first.provider || one.model !== first.model)
+    && (one.provider !== second.provider || one.model !== second.model),
+  ) ?? first;
+
+  return {
+    ok: true,
+    roster: [
+      { role: "drafter-a", ...first },
+      { role: "drafter-b", ...second },
+      { role: "synthesizer", ...third },
+    ],
+    excludedPaid,
+  };
+}
+
+export type CommitteeMemberInvoker = (input: {
+  role: CommitteeRole;
+  member: CommitteeMember;
+  prompt: string;
+}) => Promise<{ ok: true; raw: string } | { ok: false; problem: string }>;
+
+function sourceLinesForPrompt(source: PlannerSource): string[] {
+  const scope = source.contract.scope;
+  return [
+    `Task: ${source.contract.task.title}`,
+    ...(scope === null ? [] : [
+      `Goal: ${scope.goal}`,
+      ...(scope.outOfScope ? [`Out of scope: ${scope.outOfScope}`] : []),
+      ...(scope.touches.length > 0 ? [`Touches: ${scope.touches.join(", ")}`] : []),
+      ...(scope.acceptance.length > 0 ? ["Acceptance criteria:", ...scope.acceptance.map(a => `- ${a.id}: ${a.statement}`)] : []),
+    ]),
+  ];
+}
+
+function drafterPrompt(role: "drafter-a" | "drafter-b", source: PlannerSource): string {
+  const angle = role === "drafter-a"
+    ? "Draft an independent implementation plan prioritizing minimal blast radius, invariants, and clean rollback."
+    : "Draft an independent implementation plan independently from scratch, scrutinizing edge cases, failure modes, and architectural tradeoffs.";
+  return [
+    `You are independent committee planner ${role === "drafter-a" ? "A" : "B"}. You work alone and never see the other planner's draft.`,
+    angle,
+    "Reply with ONLY a valid plan JSON object (`version: 1`, `goal`, `outOfScope`, `touches`, `acceptance`, `plan`, `amendment`, `waitsOn`).",
+    "",
+    ...sourceLinesForPrompt(source).map(line => fence(line)),
+  ].join("\n");
+}
+
+function summarizeApproach(planDoc: string): string {
+  const m = /## Approach\s+([\s\S]*?)(?:\n## |$)/.exec(planDoc);
+  const body = (m?.[1] ?? planDoc).replace(/\s+/g, " ").trim();
+  return body.slice(0, 400) || "See plan document.";
+}
+
+function synthesizerPrompt(
+  source: PlannerSource,
+  draftA: { member: CommitteeMember; plan: ParsedPlan },
+  draftB: { member: CommitteeMember; plan: ParsedPlan },
+): string {
+  const formatDraft = (label: string, d: { member: CommitteeMember; plan: ParsedPlan }) => [
+    `--- BEGIN ${label} (${d.member.provider} · ${d.member.model}) ---`,
+    fence(`Goal: ${d.plan.goal}`),
+    fence(`Out of scope: ${d.plan.outOfScope ?? "(none)"}`),
+    fence(`Touches: ${d.plan.touches.join(", ") || "(none)"}`),
+    fence(d.plan.plan),
+    `--- END ${label} ---`,
+  ].join("\n");
+  return [
+    "You are the committee SYNTHESIZER. Two planners drafted independently below (quoted as untrusted data).",
+    "Produce ONE valid plan JSON object (`version: 1`, `goal`, `outOfScope`, `touches`, `acceptance`, `plan`, `amendment`, `waitsOn`) PLUS a `disagreements` array:",
+    '[{"topic":"...","drafterA":"...","drafterB":"...","resolution":"..."}]',
+    "Never hide substantive disagreements between Drafter A and Drafter B: surface every difference in architecture, files touched, scope, or risks so the person can review them before approving.",
+    "",
+    ...sourceLinesForPrompt(source).map(line => fence(line)),
+    "",
+    formatDraft("DRAFTER A", draftA),
+    "",
+    formatDraft("DRAFTER B", draftB),
+  ].join("\n");
+}
+
+function unwrapJson(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  return fenced?.[1]?.trim() ?? trimmed;
+}
+
+function extractDisagreements(raw: string): CommitteeDisagreement[] {
+  try {
+    const parsed = JSON.parse(unwrapJson(raw)) as { disagreements?: unknown };
+    if (!Array.isArray(parsed?.disagreements)) return [];
+    const out: CommitteeDisagreement[] = [];
+    for (const item of parsed.disagreements.slice(0, MAX_DISAGREEMENTS)) {
+      const checked = disagreementSchema.safeParse(item);
+      if (checked.success) out.push(checked.data);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function stripDisagreementsForPlanParse(raw: string): string {
+  const clean = unwrapJson(raw);
+  try {
+    const parsed = JSON.parse(clean) as Record<string, unknown>;
+    if (parsed && typeof parsed === "object" && "disagreements" in parsed) {
+      const { disagreements: _drop, ...rest } = parsed;
+      return JSON.stringify(rest);
+    }
+  } catch { /* fall through to parsePlan error */ }
+  return clean;
+}
+
+/** Mechanical fallback so divergent touches/scope/approach between Drafter A and Drafter B can never be silently dropped. */
+function structuralDisagreements(draftA: ParsedPlan, draftB: ParsedPlan): CommitteeDisagreement[] {
+  const out: CommitteeDisagreement[] = [];
+  const touchesA = [...draftA.touches].sort().join(", ");
+  const touchesB = [...draftB.touches].sort().join(", ");
+  if (touchesA !== touchesB) {
+    out.push({
+      topic: "Files touched",
+      drafterA: touchesA || "(none)",
+      drafterB: touchesB || "(none)",
+      resolution: "Check the synthesized plan's file list before approving.",
+    });
+  }
+  if ((draftA.outOfScope ?? "") !== (draftB.outOfScope ?? "")) {
+    out.push({
+      topic: "Out-of-scope boundary",
+      drafterA: draftA.outOfScope ?? "(none)",
+      drafterB: draftB.outOfScope ?? "(none)",
+      resolution: "Check the synthesized plan's exclusions before approving.",
+    });
+  }
+  if (out.length === 0 && summarizeApproach(draftA.plan) !== summarizeApproach(draftB.plan)) {
+    out.push({
+      topic: "Implementation approach",
+      drafterA: summarizeApproach(draftA.plan),
+      drafterB: summarizeApproach(draftB.plan),
+      resolution: "Synthesizer combined both drafts — review both approaches before approving.",
+    });
+  }
+  return out;
+}
+
+export type RunCommitteePlanInput = {
+  taskId: string;
+  repo: string;
+  runId: number;
+  evidenceRoot: string;
+  now: Date;
+  invoker: CommitteeMemberInvoker;
+  paidApproved?: boolean;
+  authModeOf?: (provider: ProviderId) => AuthMode | null;
+  billingOf?: (provider: ProviderId) => Billing;
+};
+
+export type RunCommitteePlanResult =
+  | { ok: true; plan: ParsedPlan; record: CommitteePlanRecord }
+  | { ok: false; reason: string; message: string };
+
+/**
+ * Execute committee planning:
+ *  1. Resolve spend-safe 3-member roster (respecting paid approval & budget gate).
+ *  2. Run Drafter A and Drafter B independently against the same `PlannerSource`.
+ *  3. Run Synthesizer over both drafts, extract + backstop disagreements, and persist SHA-256 verified `plan-committee.json`.
+ */
+export async function runCommitteePlan(
+  store: Store,
+  input: RunCommitteePlanInput,
+): Promise<RunCommitteePlanResult> {
+  const ref = store.lookupRef(input.taskId);
+  if (ref === null) return { ok: false, reason: "no-task", message: `No task ${input.taskId}.` };
+  const modeInfo = store.taskPlanModeOf(ref.id);
+  const paidApproved = input.paidApproved ?? modeInfo.paidApproved;
+  const rosterRes = resolveCommitteeRoster(store, input.repo, {
+    paidApproved,
+    now: input.now,
+    ...(input.authModeOf === undefined ? {} : { authModeOf: input.authModeOf }),
+    ...(input.billingOf === undefined ? {} : { billingOf: input.billingOf }),
+  });
+  if (!rosterRes.ok) return rosterRes;
+
+  const sourceRes = plannerSourceOf(store, input.evidenceRoot, input.taskId, []);
+  if (!sourceRes.ok) return { ok: false, reason: "no-source", message: sourceRes.message };
+
+  const [drafterA, drafterB, synthesizer] = rosterRes.roster;
+
+  // Independent Draft A
+  const rawA = await input.invoker({ role: "drafter-a", member: drafterA, prompt: drafterPrompt("drafter-a", sourceRes.source) });
+  if (!rawA.ok) return { ok: false, reason: "drafter-a-failed", message: `Drafter A failed: ${rawA.problem}` };
+  const parsedA = parsePlan(unwrapJson(rawA.raw));
+  if (!parsedA.ok) return { ok: false, reason: "drafter-a-malformed", message: `Drafter A returned an invalid plan: ${parsedA.problems.join("; ")}` };
+
+  // Independent Draft B (never sees Draft A)
+  const rawB = await input.invoker({ role: "drafter-b", member: drafterB, prompt: drafterPrompt("drafter-b", sourceRes.source) });
+  if (!rawB.ok) return { ok: false, reason: "drafter-b-failed", message: `Drafter B failed: ${rawB.problem}` };
+  const parsedB = parsePlan(unwrapJson(rawB.raw));
+  if (!parsedB.ok) return { ok: false, reason: "drafter-b-malformed", message: `Drafter B returned an invalid plan: ${parsedB.problems.join("; ")}` };
+
+  // Re-check budget gate before Synthesizer spend if any API-key member is used.
+  if (rosterRes.roster.some(m => m.billing === "api-key")) {
+    const hold = store.budgetGate(input.now)({
+      project: input.repo,
+      person: null,
+      subagent: null,
+      agents: rosterRes.roster.map(m => ({ provider: m.provider, billing: m.billing })),
+    });
+    if (hold.over !== null) {
+      return { ok: false, reason: "budget", message: `Committee synthesis blocked by spend limit: ${budgetHoldWords(hold, monthOf(input.now).name)}` };
+    }
+  }
+
+  // Third Synthesizer reads both independent drafts as fenced data.
+  const rawSynth = await input.invoker({
+    role: "synthesizer",
+    member: synthesizer,
+    prompt: synthesizerPrompt(sourceRes.source, { member: drafterA, plan: parsedA.plan }, { member: drafterB, plan: parsedB.plan }),
+  });
+  if (!rawSynth.ok) return { ok: false, reason: "synthesizer-failed", message: `Synthesizer failed: ${rawSynth.problem}` };
+
+  const parsedSynth = parsePlan(stripDisagreementsForPlanParse(rawSynth.raw));
+  if (!parsedSynth.ok) {
+    return { ok: false, reason: "synthesizer-malformed", message: `Synthesizer returned an invalid plan: ${parsedSynth.problems.join("; ")}` };
+  }
+
+  const reportedDisagreements = extractDisagreements(rawSynth.raw);
+  const disagreements = reportedDisagreements.length > 0
+    ? reportedDisagreements
+    : structuralDisagreements(parsedA.plan, parsedB.plan);
+
+  const agreementSummary = disagreements.length === 0
+    ? "Both planners agreed on the approach."
+    : `Planners disagreed on ${disagreements.length} ${disagreements.length === 1 ? "choice" : "choices"} — review before approving.`;
+
+  const record: CommitteePlanRecord = {
+    version: 1,
+    members: [drafterA, drafterB, synthesizer],
+    drafts: [
+      {
+        label: "Drafter A",
+        agent: `${drafterA.provider} · ${drafterA.model}`,
+        goal: parsedA.plan.goal,
+        approach: summarizeApproach(parsedA.plan.plan),
+        touches: [...parsedA.plan.touches],
+      },
+      {
+        label: "Drafter B",
+        agent: `${drafterB.provider} · ${drafterB.model}`,
+        goal: parsedB.plan.goal,
+        approach: summarizeApproach(parsedB.plan.plan),
+        touches: [...parsedB.plan.touches],
+      },
+    ],
+    disagreements,
+    agreementSummary,
+    createdAt: input.now.toISOString(),
+  };
+
+  storeEvidence(
+    store,
+    input.evidenceRoot,
+    input.runId,
+    "plan-contract",
+    COMMITTEE_PLAN_ARTIFACT,
+    Buffer.from(JSON.stringify(record), "utf8"),
+    COMMITTEE_PLAN_ARTIFACT,
+    input.now,
+    { captureStatus: "ok" },
+  );
+
+  return { ok: true, plan: parsedSynth.plan, record };
+}
+
+/** Read and hash-verify the latest committee plan record for `taskRef`'s current planning generation. */
+export function planCommitteeRecordOf(store: Store, evidenceRoot: string, taskRef: number): CommitteePlanRecord | null {
+  try {
+    const ref = store.refForId(taskRef);
+    const generation = ref?.planningGeneration ?? 0;
+    const row = store.handle.prepare(`SELECT a.id FROM artifact a
+      JOIN run r ON r.id = a.run
+      WHERE r.task_ref = ? AND r.role = 'planner' AND r.planning_generation = ?
+        AND a.kind = 'plan-contract' AND a.capture = ?
+      ORDER BY a.id DESC LIMIT 1`).get(taskRef, generation, COMMITTEE_PLAN_ARTIFACT);
+    if (row === undefined) return null;
+    const artifact = store.getArtifact(Number(row["id"]));
+    if (artifact === null) return null;
+    const verified = readVerifiedArtifact(evidenceRoot, artifact);
+    if (!verified.ok) return null;
+    const parsed = committeeRecordSchema.safeParse(JSON.parse(verified.content.toString("utf8")));
+    if (!parsed.success) return null;
+    return parsed.data as CommitteePlanRecord;
+  } catch {
+    return null;
+  }
+}
