@@ -2932,9 +2932,9 @@ async function tickCommand(
   const newSkips: NewDispatchSkip[] = [];
   let skipsFlushed = 0;
   const flushSkips = (): void => {
-    const fresh = dispatched.slice(skipsFlushed);
+    const pending = dispatched.slice(skipsFlushed);
     skipsFlushed = dispatched.length;
-    const entries = fresh
+    const entries = pending
       .filter((one): one is TickOutcome & { reason: string } => one.outcome === "skipped" && typeof one.reason === "string" && one.reason !== "")
       .flatMap(one => {
         const taskRef = refById.get(one.id) ?? store.lookupRef(one.id)?.id;

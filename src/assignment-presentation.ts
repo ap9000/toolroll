@@ -62,9 +62,9 @@ export function assignmentPresentationOf(assignment: AssignmentSnapshot, options
     ? { ...shared, token: `assignment-${state}`,
       views: [...new Set([...(work?.views?.filter(view => view !== 'completed' && !(waiting && view === 'needs-you')) ?? ['all' as const]), ...(needsYou ? ['needs-you' as const] : [])])], rank: needsYou ? 0 : waiting ? 2 : work?.rank ?? 2 }
     : { ...shared, token: `assignment-${state}`,
-      views: state === 'ready-to-check' || state === 'needs-decision' ? ['all', 'needs-you'] : state === 'complete' ? ['all', 'completed']
+      views: state === 'ready-to-check' || state === 'needs-decision' || state === 'stalled' ? ['all', 'needs-you'] : state === 'complete' ? ['all', 'completed']
         : state === 'checking' && !waiting && work?.views?.includes('running') ? ['all', 'running'] : ['all'],
-      rank: state === 'needs-decision' || state === 'ready-to-check' ? 0 : state === 'checking' ? (waiting ? 2 : 1) : state === 'complete' ? 3 : 4 };
+      rank: state === 'needs-decision' || state === 'ready-to-check' || state === 'stalled' ? 0 : state === 'checking' ? (waiting ? 2 : 1) : state === 'complete' ? 3 : 4 };
   const ready = state === 'ready-to-check' || state === 'complete';
   const checks = assignment.receipt?.checks;
   const checkReason = (detail: string) => detail === checks?.detail || /^Checks (?:failed|passed|did not finish)/.test(detail) ||

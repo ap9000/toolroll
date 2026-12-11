@@ -10,6 +10,7 @@
  * bumps wake so leads observe `"stalled"`.
  */
 import { authorityStandsSql } from "./approval-authority.js";
+import { taskReadinessBlocker } from "./dispatch.js";
 import type { Store } from "./store.js";
 
 /** How long an approved, queued, unclaimed task may stay skipped before stalling. */
@@ -239,6 +240,7 @@ function currentStallKey(store: Store, taskRef: number, now: Date, fallbackRepo:
     .get(taskRef);
   if (row === undefined || String(row["state"]) !== "queued") return null;
   if (store.currentLiveLease(taskRef, now) !== null) return null;
+  if (taskReadinessBlocker(store, taskRef, now) !== null) return null;
   const effectiveRepo = row["repo"] == null ? fallbackRepo : String(row["repo"]);
   if (effectiveRepo === null) return null;
   const approvedAt = approvedAtForDispatch(store, taskRef, effectiveRepo, now);
@@ -337,6 +339,7 @@ function evaluateStalledTask(
   const assignedRunner = row["assigned_runner"] == null ? null : String(row["assigned_runner"]);
   if (scope.runner !== undefined && assignedRunner !== null && assignedRunner !== scope.runner) return null;
   if (store.currentLiveLease(taskRef, now) !== null) return null;
+  if (taskReadinessBlocker(store, taskRef, now) !== null) return null;
   const approvedAt = approvedAtForDispatch(store, taskRef, effectiveRepo, now);
   if (approvedAt === null) return null;
   const firstSeen = String(row["first_seen"]);
@@ -410,9 +413,9 @@ export function noteStalledDispatch(
     options.beforeEnqueue?.(candidates);
     const notified: StalledDispatchTask[] = [];
     for (const task of candidates) {
-      const freshScope = resolveStallScope(store, now, { runner, ...options });
-      if (freshScope === null) break;
-      const current = evaluateStalledTask(store, task.taskRef, now, freshScope);
+      const currentScope = resolveStallScope(store, now, { runner, ...options });
+      if (currentScope === null) break;
+      const current = evaluateStalledTask(store, task.taskRef, now, currentScope);
       if (current === null || current.episodeStart !== task.episodeStart) continue;
       const minutes = Math.max(1, Math.floor((now.getTime() - Date.parse(current.episodeStart)) / 60_000));
       const title = clip(current.title, 120) ?? current.taskId;

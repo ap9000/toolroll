@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { acquire, release } from "./claim.js";
 import { assignmentOf } from "./assignment.js";
+import { assignmentPresentationOf } from "./assignment-presentation.js";
 import { ASSIGNMENT_STATUS_ACTION, parseAssignmentStatusEvent } from "./assignment-status.js";
 import {
   DISPATCH_STALLED_KIND,
@@ -288,6 +289,42 @@ describe("dispatch_skip recording and stalled-task alerting", () => {
 
     expect(noteStalledDispatch(store, "builder-1", at(11), { repos: [repo] })).toEqual([]);
     expect(stallNotifications(taskRef)).toHaveLength(0);
+  });
+
+  test("paused or dependency-blocked tasks never generate false stall alerts, and pausing resolves an open alert", () => {
+    // 1. Previously skipped task paused by its owner before 10 min must not alert at 11 min.
+    const pausedRef = fileApproved("t-paused-after-skip", t0);
+    recordDispatchSkips(store, [{ taskRef: pausedRef, taskId: "t-paused-after-skip", reason: "provider-unavailable", detail: "signed out" }], t0);
+    store.hold(pausedRef, "Waiting on owner", null, at(5));
+    expect(stalledDispatchTasks(store, at(11), { runner: "builder-1", repos: [repo] })).toEqual([]);
+    expect(noteStalledDispatch(store, "builder-1", at(11), { repos: [repo] })).toEqual([]);
+    expect(stallNotifications(pausedRef)).toHaveLength(0);
+
+    // 2. Previously skipped task blocked by an unmet dependency must not alert at 11 min.
+    fileApproved("t-blocker", t0);
+    const blockedRef = fileApproved("t-blocked-after-skip", t0);
+    recordDispatchSkips(store, [{ taskRef: blockedRef, taskId: "t-blocked-after-skip", reason: "provider-unavailable", detail: "signed out" }], t0);
+    expect(store.addEdge("t-blocked-after-skip", "t-blocker").ok).toBe(true);
+    expect(stalledDispatchTasks(store, at(11), { runner: "builder-1", repos: [repo] })).toEqual([]);
+    expect(noteStalledDispatch(store, "builder-1", at(11), { repos: [repo] })).toEqual([]);
+    expect(stallNotifications(blockedRef)).toHaveLength(0);
+
+    // 3. Pausing an already-alerted task clears stalled state and resolves its open stall alert.
+    const activeRef = fileApproved("t-alerted-then-paused", t0);
+    recordDispatchSkips(store, [{ taskRef: activeRef, taskId: "t-alerted-then-paused", reason: "provider-unavailable", detail: "signed out" }], t0);
+    expect(noteStalledDispatch(store, "builder-1", at(11), { repos: [repo] })).toHaveLength(1);
+    const stalledSnap = assignmentOf(store, "t-alerted-then-paused", at(11), { principal: "operator", repos: [repo] }, evidence)!;
+    expect(stalledSnap.state).toBe("stalled");
+    // Presentation must place a stalled assignment in Needs you with rank 0.
+    const presentation = assignmentPresentationOf(stalledSnap);
+    expect(presentation.status.label).toBe("Needs you");
+    expect(presentation.status.views).toEqual(["all", "needs-you"]);
+    expect(presentation.status.rank).toBe(0);
+
+    store.hold(activeRef, "Owner paused", null, at(12));
+    expect(assignmentOf(store, "t-alerted-then-paused", at(12), { principal: "operator", repos: [repo] }, evidence)?.state).not.toBe("stalled");
+    expect(noteStalledDispatch(store, "builder-1", at(13), { repos: [repo] })).toEqual([]);
+    expect(stallNotifications(activeRef)).toEqual([expect.objectContaining({ resolvedAt: at(13).toISOString() })]);
   });
 
   test("stall clock starts no earlier than approval and re-approval opens a fresh episode", async () => {
