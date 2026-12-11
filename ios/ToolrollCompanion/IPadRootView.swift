@@ -621,12 +621,12 @@ private struct IPadSidebar: View {
                     ForEach(NeedsEntry.sorted(tasks: shown, asks: value.otherNeeds, order: appState.needsOrder)) { entry in
                         switch entry {
                         case .task(let row): taskRow(row, diff: appState.diff(row.id).value)
-                        case .ask(let need): NeedOnlyRow(need: need)
+                        case .ask(let need): NeedOnlyRow(need: need, onDismiss: need.id.hasPrefix("harness-problem:") ? { Task { _ = await appState.dismissHarnessProblem(needId: need.id) } } : nil)
                         }
                     }
                 } else {
                     ForEach(shown) { row in taskRow(row, diff: appState.diff(row.id).value) }
-                    ForEach(value.otherNeeds) { need in NeedOnlyRow(need: need) }
+                    ForEach(value.otherNeeds) { need in NeedOnlyRow(need: need, onDismiss: need.id.hasPrefix("harness-problem:") ? { Task { _ = await appState.dismissHarnessProblem(needId: need.id) } } : nil) }
                 }
                 if !running.isEmpty {
                     SectionLabel("Running").padding(.horizontal, 4).padding(.top, 10)

@@ -576,6 +576,17 @@ extension ToolrollClient {
             }
             return DecideExecutionResult(ok: false, message: promoted.message ?? promoted.error ?? "Could not promote item.")
 
+        case "dismiss-harness-problem":
+            let problemId: Int? = choice.incidentId ?? {
+                guard card.id.hasPrefix("harness-problem:") else { return nil }
+                return Int(card.id.dropFirst("harness-problem:".count))
+            }()
+            guard let problemId, problemId > 0 else {
+                return DecideExecutionResult(ok: false, message: "Missing harness problem id.")
+            }
+            let words = try await dismissHarnessProblem(id: problemId)
+            return DecideExecutionResult(ok: true, message: words)
+
         default:
             return DecideExecutionResult(ok: false, message: "Open the card to complete this action.", needsCardOpen: true)
         }

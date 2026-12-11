@@ -26,6 +26,7 @@ import { TEXT_LIMITS, type TextLimitKey } from "../text-limits.js";
 import { parseContract, type ContractOptions } from "./contract.js";
 import { FLOW_ALIASES } from "./flow.js";
 import { proposeFlowInputSchema } from "./flow-propose.js";
+import { HARNESS_PROBLEM_KINDS } from "./harness-problem.js";
 import { acceptanceCriterionSchema } from "./plan.js";
 
 const enumOf = (values: readonly string[]) => z.enum(values as [string, ...string[]]);
@@ -360,6 +361,14 @@ export const LEAD_TOOL_INPUTS = {
     checks: z.enum(["full", "quick", "off"]).optional(), builder: z.string().max(120).optional(),
     reviewer: z.string().max(120).optional(), allow_additional: z.boolean().optional(),
   }),
+  report_harness_problem: z.strictObject({
+    kind: z.enum(HARNESS_PROBLEM_KINDS),
+    summary: z.string().min(1).max(240),
+    target: z.string().max(200).optional(),
+    detail: z.string().max(500).optional(),
+    task: z.string().max(64).optional(),
+    repo: repoId.optional(),
+  }),
 } as const;
 
 export type LeadToolName = keyof typeof LEAD_TOOL_INPUTS;
@@ -525,6 +534,7 @@ export const LEAD_TOOL_OUTPUTS = {
     cardDrafted,
   ]),
   propose_roadmap_task: cardDrafted,
+  report_harness_problem: z.looseObject({ recorded: z.boolean(), deduplicated: z.boolean(), hint: str, key: str }),
 } as const satisfies Record<LeadToolName, z.ZodType>;
 
 /**

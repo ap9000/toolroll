@@ -251,6 +251,7 @@ export function parseBuildFindings(
   findings: BuildFinding[];
   invariants?: ReviewInvariantJudgement[];
   resolutions?: ReviewFindingResolution[];
+  harnessProblems?: import("./contracts/harness-problem.js").HarnessProblem[];
 } | { ok: false; problem: string } {
   let parsed: unknown;
   try {
@@ -289,5 +290,8 @@ export function parseBuildFindings(
     findings: read.value.findings,
     ...(invariants === undefined ? {} : { invariants }),
     ...(resolutions === undefined ? {} : { resolutions }),
+    ...(read.value.harnessProblems === undefined || read.value.harnessProblems.length === 0
+      ? {}
+      : { harnessProblems: read.value.harnessProblems }),
   };
 }

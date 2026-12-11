@@ -1,29 +1,52 @@
 #!/usr/bin/env node
 /**
  * Poll the public npm registry after `npm publish` until the exact published tarball is verified
- * and installable:
- *   1. The abbreviated install packument (`Accept: application/vnd.npm.install-v1+json`) lists
- *      `versions[<version>].dist.tarball` on the same HTTPS registry origin (and `dist-tags.latest === <version>`
- *      unless `--any-version` is set);
- *   2. Fetching that tarball URL returns HTTP 200 (complete body matching Content-Length) whose digest matches
- *      the expected SHA-256 and/or npm's packument `dist.integrity` (strict `sha512-...`);
+ * and installable (rm-142, rm-163):
+ *   1. Try reading exact-version metadata with CDN bypass first:
+ *      `https://registry.npmjs.org/<pkg>/<version>?_=<bust>` with `Cache-Control: no-cache` and
+ *      `Pragma: no-cache`, falling back to the normal abbreviated install packument
+ *      (`Accept: application/vnd.npm.install-v1+json`, requiring `dist-tags.latest === <version>`
+ *      unless `--any-version` is set) when the fresh endpoint is unavailable. Every metadata
+ *      request/response URL and `dist.tarball` must stay on an exact allowlisted npm-owned HTTPS
+ *      host (`registry.npmjs.org`, no credentials, default port, no untrusted redirects).
+ *   2. Both fresh and normal metadata MUST carry a strict `sha512-...` `dist.integrity` (identical to the
+ *      updater, even when Publish's `--sha256` is supplied); missing/empty/non-sha512 integrity in fresh
+ *      metadata falls back to the normal registry read and stays not ready until strict `sha512` appears.
+ *      Fetching the tarball URL must return HTTP 200 (complete body matching Content-Length) whose bytes
+ *      ALWAYS match npm's `dist.integrity` (strict `sha512-...`) and `--sha256` when supplied;
  *   3. With `--allow-github-mirror`, when npm metadata already lists `<version>` with a valid `sha512` `dist.integrity`
  *      but npm's CDN tarball is not served yet (404/410/502/503/504 or request failure), downloads the exact release
  *      tarball from `https://github.com/<repo>/releases/download/v<version>/<pkg>-<version>.tgz` and accepts it ONLY
- *      when its SHA-512 matches npm's `versions[<version>].dist.integrity` (and `--sha256` when supplied). Any mismatch,
+ *      when its SHA-512 matches npm's `dist.integrity` (and `--sha256` when supplied). Any mismatch,
  *      partial download, untrusted redirect, or error refuses the GitHub mirror and falls back to waiting for npm.
  *      Never installs or accepts a version npm does not list, and never treats a GitHub manifest as a trust anchor.
+ *   4. With `--measure`, polls both the fresh exact-version metadata endpoint and the normal CDN
+ *      packument and prints when each first lists `<version>` (plus the fresh lead time in seconds).
  *
- * Exits 0 only when the exact tarball is verified; exits 1 on timeout, digest mismatch,
- * or untrusted registry responses (emitting a GitHub error and recording the failure in `$GITHUB_STEP_SUMMARY`).
- * Never fails open: recovery resumes the verification job without republishing.
+ * Exits 0 only when the exact tarball is verified (or both endpoints listed matching metadata in `--measure` mode);
+ * exits 1 on timeout, digest mismatch, or untrusted registry responses (emitting a GitHub error and recording the
+ * failure in `$GITHUB_STEP_SUMMARY`). Never fails open: recovery resumes the verification job without republishing.
  */
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  ALLOWED_NPM_METADATA_HOSTS,
+  DEFAULT_NPM_REGISTRY,
+  directFetch,
+  isAllowedGithubDownloadUrl,
+  isAllowedNpmMetadataUrl,
+  isAllowedNpmTarballUrl,
+  isStrictSha512Integrity,
+  probeFreshVersionMetadata,
+  sha512MatchesIntegrity,
+} from "../src/npm-release-shared.mjs";
 
-const DEFAULT_REGISTRY = "https://registry.npmjs.org";
+export { ALLOWED_NPM_METADATA_HOSTS, isAllowedGithubDownloadUrl, isAllowedNpmMetadataUrl };
+export const isAllowedTarballUrl = isAllowedNpmTarballUrl;
+
+const DEFAULT_REGISTRY = DEFAULT_NPM_REGISTRY;
 const DEFAULT_GITHUB_REPO = "ap9000/toolroll";
 const DEFAULT_TIMEOUT_SECONDS = 720;
 const DEFAULT_INTERVAL_SECONDS = 10;
@@ -33,32 +56,11 @@ const MAX_REDIRECTS = 5;
 const SHA256 = /^[0-9a-f]{64}$/;
 const RELEASE_VERSION = /^\d+\.\d+\.\d+$/;
 const GITHUB_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const STRICT_SHA512_SRI = /^sha512-[A-Za-z0-9+/]{86}==$/;
 const UNAVAILABLE_STATUSES = new Set([404, 410, 502, 503, 504]);
-const GITHUB_ASSET_HOSTS = new Set([
-  "github.com",
-  "objects.githubusercontent.com",
-  "release-assets.githubusercontent.com",
-  "github-releases.githubusercontent.com",
-]);
 
 /** Strip newlines and GitHub workflow-command markers from diagnostic strings. */
 function cleanMessage(text) {
   return String(text ?? "").replace(/[\r\n]+/g, " ").replace(/::/g, ": :").trim().slice(0, 240);
-}
-
-/** Strict single-algorithm SHA-512 SRI integrity (`sha512-<86 base64 chars>==`). */
-function isStrictSha512Integrity(integrity) {
-  return typeof integrity === "string" && STRICT_SHA512_SRI.test(integrity);
-}
-
-/** Constant-time SHA-512 comparison against an npm `dist.integrity` string. */
-function sha512MatchesIntegrity(bytes, expectedIntegrity) {
-  if (!isStrictSha512Integrity(expectedIntegrity)) return false;
-  const expected = Buffer.from(expectedIntegrity.slice("sha512-".length), "base64");
-  if (expected.length !== 64) return false;
-  const actual = createHash("sha512").update(bytes).digest();
-  return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
 /** Constant-time SHA-256 comparison against a 64-char hex digest. */
@@ -67,35 +69,6 @@ function sha256MatchesHex(bytes, expectedHex) {
   const expected = Buffer.from(expectedHex, "hex");
   const actual = createHash("sha256").update(bytes).digest();
   return actual.length === expected.length && timingSafeEqual(actual, expected);
-}
-
-/** Verify a tarball URL is HTTPS with no embedded credentials on the exact registry origin. */
-export function isAllowedTarballUrl(tarballUrl, registryUrl = DEFAULT_REGISTRY) {
-  if (typeof tarballUrl !== "string" || tarballUrl === "") return false;
-  let target, base;
-  try {
-    target = new URL(tarballUrl);
-    base = new URL(registryUrl);
-  } catch {
-    return false;
-  }
-  return target.protocol === "https:" && base.protocol === "https:"
-    && target.origin === base.origin
-    && target.username === "" && target.password === "";
-}
-
-/** Verify a GitHub release download or redirect target is HTTPS with no credentials on an allowlisted host. */
-export function isAllowedGithubDownloadUrl(tarballUrl) {
-  if (typeof tarballUrl !== "string" || tarballUrl === "") return false;
-  let target;
-  try {
-    target = new URL(tarballUrl);
-  } catch {
-    return false;
-  }
-  return target.protocol === "https:"
-    && target.username === "" && target.password === ""
-    && GITHUB_ASSET_HOSTS.has(target.hostname);
 }
 
 function githubReleaseTarballUrl(version, pkg, repo) {
@@ -138,12 +111,12 @@ async function downloadTarballStrict(initialUrl, { fetchImpl, allowRedirects, is
       return { ok: false, unavailable: false, why: `${label} URL rejected (${cleanMessage(current)})` };
     }
     try {
-      res = await fetchImpl(current, {
+      res = await directFetch(current, {
         redirect: "manual",
         credentials: "omit",
         referrerPolicy: "no-referrer",
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
+      }, fetchImpl);
     } catch (error) {
       return { ok: false, unavailable: true, why: `${label} request failed (${cleanMessage(error?.message ?? error)})` };
     }
@@ -234,10 +207,133 @@ async function downloadTarballStrict(initialUrl, { fetchImpl, allowRedirects, is
   return { ok: true, bytes: Buffer.concat(chunks, total) };
 }
 
+function defaultCacheBust(now) {
+  return `${now()}-${randomBytes(4).toString("hex")}`;
+}
+
+function untrustedRedirectTarget(res, currentUrl) {
+  const location = res.headers?.get?.("location");
+  if (typeof location !== "string" || location.trim() === "") return null;
+  try {
+    const next = new URL(location, currentUrl).toString();
+    return isAllowedNpmMetadataUrl(next) ? null : next;
+  } catch {
+    return location;
+  }
+}
+
 /**
- * Single probe of npm's abbreviated install packument + tarball bytes (and optionally verified GitHub release mirror).
- * Returns `{ ready: true, tarballUrl, bytes }` (plus `source` and `integrity` when `allowGithubMirror` is true)
- * or `{ ready: false, why }`.
+ * Probe npm's exact-version metadata endpoint with CDN bypass headers + cache-busting query via the
+ * shared `probeFreshVersionMetadata` helper so updater and gate share the exact same trust and
+ * disagreement-fallback rules.
+ */
+async function probeFreshMetadata({
+  pkg,
+  version,
+  registry = DEFAULT_REGISTRY,
+  fetchImpl = fetch,
+  now = () => Date.now(),
+  cacheBust = () => defaultCacheBust(now),
+}) {
+  const probed = await probeFreshVersionMetadata({
+    pkg,
+    version,
+    registry,
+    fetchImpl,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    now,
+    cacheBust,
+  });
+  if (!probed.ok) {
+    return { ok: false, kind: probed.kind, fallback: probed.fallback, why: probed.reason };
+  }
+  return {
+    ok: true,
+    source: "fresh",
+    url: probed.url,
+    tarballUrl: probed.release.tarball,
+    integrity: probed.release.integrity,
+  };
+}
+
+/**
+ * Probe npm's normal abbreviated install packument (`https://registry.npmjs.org/<pkg>`).
+ * Returns `{ ok: true, source: "cdn", url, tarballUrl, integrity }` or
+ * `{ ok: false, kind: "untrusted-host" | "not-ready" | "http" | "network" | "parse", why }`.
+ */
+async function probeCdnMetadata({
+  pkg,
+  version,
+  registry = DEFAULT_REGISTRY,
+  requireLatest = true,
+  fetchImpl = fetch,
+}) {
+  const base = registry.replace(/\/+$/, "");
+  const packumentUrl = `${base}/${encodeURIComponent(pkg)}`;
+  if (!isAllowedNpmMetadataUrl(base) || !isAllowedNpmMetadataUrl(packumentUrl)) {
+    return { ok: false, kind: "untrusted-host", why: `metadata URL rejected (${cleanMessage(packumentUrl)})` };
+  }
+  let packRes;
+  try {
+    packRes = await directFetch(packumentUrl, {
+      headers: { accept: "application/vnd.npm.install-v1+json" },
+      redirect: "error",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    }, fetchImpl);
+  } catch (error) {
+    return { ok: false, kind: "network", why: `packument request failed (${cleanMessage(error?.message ?? error)})` };
+  }
+  if (typeof packRes.url === "string" && packRes.url !== "" && !isAllowedNpmMetadataUrl(packRes.url)) {
+    try { await packRes.body?.cancel?.(); } catch { /* ignore */ }
+    return { ok: false, kind: "untrusted-host", why: `packument response host rejected (${cleanMessage(packRes.url)})` };
+  }
+  if (packRes.status >= 300 && packRes.status < 400) {
+    try { await packRes.body?.cancel?.(); } catch { /* ignore */ }
+    const bad = untrustedRedirectTarget(packRes, packumentUrl);
+    if (bad !== null) {
+      return { ok: false, kind: "untrusted-host", why: `packument redirected to untrusted host (${cleanMessage(bad)})` };
+    }
+    return { ok: false, kind: "http", why: `packument redirected unexpectedly (HTTP ${packRes.status})` };
+  }
+  if (!packRes.ok) {
+    try { await packRes.body?.cancel?.(); } catch { /* ignore */ }
+    return { ok: false, kind: "http", why: `packument answered HTTP ${packRes.status}` };
+  }
+  let doc;
+  try { doc = await packRes.json(); } catch { return { ok: false, kind: "parse", why: "packument JSON unreadable" }; }
+  if (requireLatest) {
+    const latest = doc?.["dist-tags"]?.latest;
+    if (latest !== version) {
+      return { ok: false, kind: "not-ready", why: `dist-tags.latest is ${JSON.stringify(latest ?? null)}, waiting for ${version}` };
+    }
+  }
+  const versionEntry = doc?.versions?.[version];
+  if (versionEntry === undefined || versionEntry === null || typeof versionEntry !== "object") {
+    return { ok: false, kind: "not-ready", why: `versions[${version}] missing in packument` };
+  }
+  const tarballUrl = versionEntry?.dist?.tarball;
+  if (typeof tarballUrl !== "string" || tarballUrl === "") {
+    return { ok: false, kind: "not-ready", why: `versions[${version}] missing tarball URL in packument` };
+  }
+  if (!isAllowedTarballUrl(tarballUrl, base)) {
+    return { ok: false, kind: "untrusted-host", why: `tarball URL rejected (${cleanMessage(tarballUrl)})` };
+  }
+  return {
+    ok: true,
+    source: "cdn",
+    url: packumentUrl,
+    tarballUrl,
+    integrity: versionEntry?.dist?.integrity,
+  };
+}
+
+/**
+ * Single probe of npm version metadata (fresh CDN-bypass first, falling back to the normal abbreviated
+ * install packument) + tarball bytes (and optionally verified GitHub release mirror).
+ * Returns `{ ready: true, tarballUrl, bytes }` (plus `source`, `integrity`, and `metadataSource: "fresh"`
+ * when applicable) or `{ ready: false, why }`.
  */
 export async function probeNpmCdn({
   pkg,
@@ -249,49 +345,31 @@ export async function probeNpmCdn({
   githubRepo = DEFAULT_GITHUB_REPO,
   requireLatest = true,
   downloadPath = "",
+  now = () => Date.now(),
+  cacheBust = () => defaultCacheBust(now),
 }) {
   const base = registry.replace(/\/+$/, "");
-  const packumentUrl = `${base}/${encodeURIComponent(pkg)}`;
-  let packRes;
-  try {
-    packRes = await fetchImpl(packumentUrl, {
-      headers: { accept: "application/vnd.npm.install-v1+json" },
-      redirect: "error",
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-  } catch (error) {
-    return { ready: false, why: `packument request failed (${cleanMessage(error?.message ?? error)})` };
-  }
-  if (!packRes.ok) return { ready: false, why: `packument answered HTTP ${packRes.status}` };
-  let doc;
-  try { doc = await packRes.json(); } catch { return { ready: false, why: "packument JSON unreadable" }; }
-  if (requireLatest) {
-    const latest = doc?.["dist-tags"]?.latest;
-    if (latest !== version) {
-      return { ready: false, why: `dist-tags.latest is ${JSON.stringify(latest ?? null)}, waiting for ${version}` };
-    }
-  }
-  const versionEntry = doc?.versions?.[version];
-  if (versionEntry === undefined || versionEntry === null || typeof versionEntry !== "object") {
-    return { ready: false, why: `versions[${version}] missing in packument` };
-  }
-  const tarballUrl = versionEntry?.dist?.tarball;
-  if (typeof tarballUrl !== "string" || tarballUrl === "") {
-    return { ready: false, why: `versions[${version}] missing tarball URL in packument` };
-  }
-  if (!isAllowedTarballUrl(tarballUrl, base)) {
-    return { ready: false, why: `tarball URL rejected (${cleanMessage(tarballUrl)})` };
+  if (!isAllowedNpmMetadataUrl(base)) {
+    return { ready: false, why: `metadata URL rejected (${cleanMessage(registry)})` };
   }
 
-  const npmIntegrity = versionEntry?.dist?.integrity;
-  const hasSha256 = typeof sha256 === "string" && sha256 !== "";
-  const hasStrictSha512 = isStrictSha512Integrity(npmIntegrity);
-  if (npmIntegrity !== undefined && npmIntegrity !== null && npmIntegrity !== "" && !hasStrictSha512) {
-    // Non-empty non-sha512 / malformed integrity in npm metadata: never use the mirror; keep retrying npm.
-    return { ready: false, why: `versions[${version}] missing valid sha512 dist.integrity in packument` };
+  let metadata = await probeFreshMetadata({ pkg, version, registry: base, fetchImpl, now, cacheBust });
+  if (!metadata.ok) {
+    if (!metadata.fallback) {
+      return { ready: false, why: metadata.why };
+    }
+    metadata = await probeCdnMetadata({ pkg, version, registry: base, requireLatest, fetchImpl });
+    if (!metadata.ok) {
+      return { ready: false, why: metadata.why };
+    }
   }
-  if (!hasSha256 && !hasStrictSha512) {
-    // Without --sha256, dist.integrity is also the only npm digest anchor: never use the mirror; keep retrying npm.
+
+  const { tarballUrl, integrity: npmIntegrity, source: metadataSource } = metadata;
+  const freshField = metadataSource === "fresh" ? { metadataSource: "fresh" } : {};
+  const hasSha256 = typeof sha256 === "string" && sha256 !== "";
+  if (!isStrictSha512Integrity(npmIntegrity)) {
+    // Non-negotiable trust rule (identical to updater): npm metadata MUST carry a strict sha512
+    // dist.integrity before accepting either npm or GitHub bytes, even when --sha256 is supplied.
     return { ready: false, why: `versions[${version}] missing valid sha512 dist.integrity in packument` };
   }
 
@@ -308,28 +386,19 @@ export async function probeNpmCdn({
       const actualSha = createHash("sha256").update(bytes).digest("hex");
       return { ready: false, why: `tarball sha256 ${actualSha.slice(0, 12)}… != expected ${sha256.slice(0, 12)}…` };
     }
-    if (hasStrictSha512 && !sha512MatchesIntegrity(bytes, npmIntegrity)) {
+    if (!sha512MatchesIntegrity(bytes, npmIntegrity)) {
       return { ready: false, why: "tarball sha512 integrity does not match npm dist.integrity" };
     }
     if (downloadPath !== undefined && downloadPath !== "") {
       writeVerifiedFile(downloadPath, bytes);
     }
     return allowGithubMirror
-      ? { ready: true, tarballUrl, bytes: bytes.length, source: "npm", ...(hasStrictSha512 ? { integrity: npmIntegrity } : {}) }
-      : { ready: true, tarballUrl, bytes: bytes.length };
+      ? { ready: true, tarballUrl, bytes: bytes.length, source: "npm", integrity: npmIntegrity, ...freshField }
+      : { ready: true, tarballUrl, bytes: bytes.length, integrity: npmIntegrity, ...freshField };
   }
 
   if (!allowGithubMirror || !npmDownload.unavailable) {
     return { ready: false, why: npmDownload.why };
-  }
-
-  // Non-negotiable trust rule: when npm metadata lacks strict sha512 dist.integrity for the version,
-  // never use the GitHub mirror; keep retrying npm on the existing schedule.
-  if (!hasStrictSha512) {
-    return {
-      ready: false,
-      why: `${npmDownload.why}; versions[${version}] missing valid sha512 dist.integrity in packument (GitHub mirror refused; waiting for npm)`,
-    };
   }
 
   const githubUrl = githubReleaseTarballUrl(version, pkg, githubRepo);
@@ -358,12 +427,12 @@ export async function probeNpmCdn({
   if (downloadPath !== undefined && downloadPath !== "") {
     writeVerifiedFile(downloadPath, ghDownload.bytes);
   }
-  return { ready: true, tarballUrl: githubUrl, bytes: ghDownload.bytes.length, source: "github", integrity: npmIntegrity };
+  return { ready: true, tarballUrl: githubUrl, bytes: ghDownload.bytes.length, source: "github", integrity: npmIntegrity, ...freshField };
 }
 
 /**
  * Poll until `probeNpmCdn` reports `ready: true` or `timeoutMs` elapses.
- * Never throws; returns `{ ready, elapsedSeconds, attempts, why?, bytes?, tarballUrl?, source?, integrity? }`.
+ * Never throws; returns `{ ready, elapsedSeconds, attempts, why?, bytes?, tarballUrl?, source?, integrity?, metadataSource? }`.
  */
 export async function waitForNpmCdn({
   pkg,
@@ -380,6 +449,7 @@ export async function waitForNpmCdn({
   now = () => Date.now(),
   sleep = ms => new Promise(done => setTimeout(done, ms)),
   log = line => console.log(line),
+  cacheBust = () => defaultCacheBust(now),
 }) {
   const started = now();
   const deadline = started + Math.max(0, timeoutMs);
@@ -397,18 +467,133 @@ export async function waitForNpmCdn({
       githubRepo,
       requireLatest,
       downloadPath,
+      now,
+      cacheBust,
     });
     const elapsedSeconds = Math.max(0, Math.round((now() - started) / 1000));
     if (probe.ready) {
+      const freshField = probe.metadataSource === "fresh" ? { metadataSource: "fresh" } : {};
       return allowGithubMirror
-        ? { ready: true, elapsedSeconds, attempts, bytes: probe.bytes, tarballUrl: probe.tarballUrl, source: probe.source, ...(probe.integrity ? { integrity: probe.integrity } : {}) }
-        : { ready: true, elapsedSeconds, attempts, bytes: probe.bytes, tarballUrl: probe.tarballUrl };
+        ? { ready: true, elapsedSeconds, attempts, bytes: probe.bytes, tarballUrl: probe.tarballUrl, source: probe.source, integrity: probe.integrity, ...freshField }
+        : { ready: true, elapsedSeconds, attempts, bytes: probe.bytes, tarballUrl: probe.tarballUrl, integrity: probe.integrity, ...freshField };
     }
     lastWhy = probe.why;
     log(`npm-cdn-wait [${elapsedSeconds}s, attempt ${attempts}]: ${lastWhy}`);
     const remaining = deadline - now();
     if (remaining <= 0) {
       return { ready: false, elapsedSeconds, attempts, why: lastWhy };
+    }
+    await sleep(Math.min(intervalMs, remaining));
+  }
+}
+
+/**
+ * Measure when fresh exact-version npm metadata first lists `<pkg>@<version>` (with strict sha512
+ * `dist.integrity` and allowlisted tarball host) compared with the normal CDN-cached packument read.
+ * Fails closed immediately on any untrusted host or integrity disagreement between the two views.
+ */
+export async function measureMetadataLag({
+  pkg,
+  version,
+  registry = DEFAULT_REGISTRY,
+  timeoutMs = DEFAULT_TIMEOUT_SECONDS * 1000,
+  intervalMs = DEFAULT_INTERVAL_SECONDS * 1000,
+  requireLatest = true,
+  fetchImpl = fetch,
+  now = () => Date.now(),
+  sleep = ms => new Promise(done => setTimeout(done, ms)),
+  log = line => console.log(line),
+  cacheBust = () => defaultCacheBust(now),
+}) {
+  const base = registry.replace(/\/+$/, "");
+  const fresh = { listed: false, elapsedSeconds: null, firstSeenAtMs: null, attempts: 0, url: null, tarballUrl: null, integrity: null, why: null };
+  const cdn = { listed: false, elapsedSeconds: null, firstSeenAtMs: null, attempts: 0, url: null, tarballUrl: null, integrity: null, why: null };
+
+  if (!isAllowedNpmMetadataUrl(base)) {
+    const why = `metadata URL rejected (${cleanMessage(registry)})`;
+    fresh.why = why;
+    cdn.why = why;
+    return { ok: false, pkg, version, fresh, cdn, leadSeconds: null, why };
+  }
+
+  const started = now();
+  const deadline = started + Math.max(0, timeoutMs);
+
+  for (;;) {
+    if (!fresh.listed) {
+      fresh.attempts += 1;
+      const res = await probeFreshMetadata({ pkg, version, registry: base, fetchImpl, now, cacheBust });
+      if (!res.ok) {
+        fresh.why = res.why;
+        if (res.kind === "untrusted-host") {
+          return { ok: false, pkg, version, fresh, cdn, leadSeconds: null, why: res.why };
+        }
+      } else if (!isStrictSha512Integrity(res.integrity)) {
+        fresh.why = `versions[${version}] missing valid sha512 dist.integrity in fresh metadata`;
+      } else {
+        fresh.listed = true;
+        fresh.firstSeenAtMs = now();
+        fresh.elapsedSeconds = Math.max(0, Math.round((fresh.firstSeenAtMs - started) / 1000));
+        fresh.url = res.url;
+        fresh.tarballUrl = res.tarballUrl;
+        fresh.integrity = res.integrity;
+        fresh.why = null;
+        log(`npm-metadata-measure [${fresh.elapsedSeconds}s, attempt ${fresh.attempts}]: fresh listed ${pkg}@${version} (integrity ${res.integrity.slice(0, 19)}…)`);
+      }
+    }
+
+    if (!cdn.listed) {
+      cdn.attempts += 1;
+      const res = await probeCdnMetadata({ pkg, version, registry: base, requireLatest, fetchImpl });
+      if (!res.ok) {
+        cdn.why = res.why;
+        if (res.kind === "untrusted-host") {
+          return { ok: false, pkg, version, fresh, cdn, leadSeconds: null, why: res.why };
+        }
+      } else if (!isStrictSha512Integrity(res.integrity)) {
+        cdn.why = `versions[${version}] missing valid sha512 dist.integrity in packument`;
+      } else {
+        cdn.listed = true;
+        cdn.firstSeenAtMs = now();
+        cdn.elapsedSeconds = Math.max(0, Math.round((cdn.firstSeenAtMs - started) / 1000));
+        cdn.url = res.url;
+        cdn.tarballUrl = res.tarballUrl;
+        cdn.integrity = res.integrity;
+        cdn.why = null;
+        log(`npm-metadata-measure [${cdn.elapsedSeconds}s, attempt ${cdn.attempts}]: CDN packument listed ${pkg}@${version} (integrity ${res.integrity.slice(0, 19)}…)`);
+      }
+    }
+
+    if (fresh.listed && cdn.listed) {
+      if (fresh.integrity !== cdn.integrity) {
+        return {
+          ok: false,
+          pkg,
+          version,
+          fresh,
+          cdn,
+          leadSeconds: null,
+          why: `fresh and CDN metadata disagree on dist.integrity for ${pkg}@${version}`,
+        };
+      }
+      const leadSeconds = Math.round((cdn.firstSeenAtMs - fresh.firstSeenAtMs) / 1000);
+      return { ok: true, pkg, version, fresh, cdn, leadSeconds };
+    }
+
+    const remaining = deadline - now();
+    if (remaining <= 0) {
+      const missing = [];
+      if (!fresh.listed) missing.push(`fresh: ${fresh.why ?? "not listed"}`);
+      if (!cdn.listed) missing.push(`CDN: ${cdn.why ?? "not listed"}`);
+      return {
+        ok: false,
+        pkg,
+        version,
+        fresh,
+        cdn,
+        leadSeconds: null,
+        why: missing.join("; "),
+      };
     }
     await sleep(Math.min(intervalMs, remaining));
   }
@@ -422,6 +607,8 @@ const flag = (args, name) => {
 const hasFlag = (args, name) => args.includes(`--${name}`);
 
 export async function runCli(args, deps = {}) {
+  const measure = hasFlag(args, "measure");
+  const jsonOutput = hasFlag(args, "json");
   const pkg = flag(args, "package") ?? "";
   const version = flag(args, "version") ?? "";
   const sha256 = (flag(args, "sha256") ?? "").toLowerCase();
@@ -435,6 +622,42 @@ export async function runCli(args, deps = {}) {
   const intervalSeconds = Number(flag(args, "interval-seconds") ?? DEFAULT_INTERVAL_SECONDS);
   const summary = flag(args, "summary");
   const log = deps.log ?? (line => console.log(line));
+  if (measure) {
+    if (
+      pkg === "" || version === ""
+      || !Number.isFinite(timeoutSeconds) || timeoutSeconds < 0
+      || !Number.isFinite(intervalSeconds) || intervalSeconds <= 0
+    ) {
+      console.error("usage: npm-cdn-wait.mjs --measure --package <name> --version <ver> [--any-version] [--timeout-seconds 720] [--interval-seconds 10] [--registry <https-url>] [--summary <file>] [--json]");
+      return 2;
+    }
+    const result = await measureMetadataLag({
+      pkg,
+      version,
+      registry,
+      requireLatest,
+      timeoutMs: timeoutSeconds * 1000,
+      intervalMs: intervalSeconds * 1000,
+      ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+      ...(deps.now ? { now: deps.now } : {}),
+      ...(deps.sleep ? { sleep: deps.sleep } : {}),
+      ...(deps.cacheBust ? { cacheBust: deps.cacheBust } : {}),
+      log: jsonOutput ? () => {} : log,
+    });
+    if (result.ok) {
+      const line = `npm metadata measure: ${pkg}@${version} — fresh listed at ${result.fresh.elapsedSeconds}s (attempt ${result.fresh.attempts}), CDN listed at ${result.cdn.elapsedSeconds}s (attempt ${result.cdn.attempts}), fresh lead ${result.leadSeconds}s (integrity ${String(result.fresh.integrity ?? "").slice(0, 19)}…)`;
+      log(jsonOutput ? JSON.stringify(result) : line);
+      if (summary !== undefined && summary !== "") appendFileSync(summary, `${line}\n`);
+      return 0;
+    }
+    const freshPart = result.fresh.listed ? `${result.fresh.elapsedSeconds}s (attempt ${result.fresh.attempts})` : `not listed (${cleanMessage(result.fresh.why)})`;
+    const cdnPart = result.cdn.listed ? `${result.cdn.elapsedSeconds}s (attempt ${result.cdn.attempts})` : `not listed (${cleanMessage(result.cdn.why)})`;
+    const err = `npm metadata measure failed for ${pkg}@${version} — fresh: ${freshPart}; CDN: ${cdnPart} (${cleanMessage(result.why)})`;
+    log(jsonOutput ? JSON.stringify(result) : `::error::${err}`);
+    if (summary !== undefined && summary !== "") appendFileSync(summary, `Error: ${err}\n`);
+    return 1;
+  }
+
   const shaInvalid = allowGithubMirror ? (sha256 !== "" && !SHA256.test(sha256)) : !SHA256.test(sha256);
   if (
     pkg === "" || version === "" || shaInvalid
@@ -442,7 +665,7 @@ export async function runCli(args, deps = {}) {
     || !Number.isFinite(timeoutSeconds) || timeoutSeconds < 0
     || !Number.isFinite(intervalSeconds) || intervalSeconds <= 0
   ) {
-    console.error("usage: npm-cdn-wait.mjs --package <name> --version <ver> [--sha256 <64-hex>] [--allow-github-mirror] [--any-version] [--github-repo <owner/name>] [--download <file>] [--output <file>] [--timeout-seconds 720] [--interval-seconds 10] [--registry <https-url>] [--summary <file>]");
+    console.error("usage: npm-cdn-wait.mjs [--measure] --package <name> --version <ver> [--sha256 <64-hex>] [--allow-github-mirror] [--any-version] [--github-repo <owner/name>] [--download <file>] [--output <file>] [--timeout-seconds 720] [--interval-seconds 10] [--registry <https-url>] [--summary <file>] [--json]");
     return 2;
   }
   const result = await waitForNpmCdn({
@@ -459,15 +682,32 @@ export async function runCli(args, deps = {}) {
     ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
     ...(deps.now ? { now: deps.now } : {}),
     ...(deps.sleep ? { sleep: deps.sleep } : {}),
+    ...(deps.cacheBust ? { cacheBust: deps.cacheBust } : {}),
     log,
   });
   if (result.ready) {
-    const source = result.source === "github" ? "github" : "npm";
+    if (!isStrictSha512Integrity(result.integrity)) {
+      const err = `npm CDN probe succeeded without strict sha512 dist.integrity for ${pkg}@${version}`;
+      log(`::error::${err}`);
+      if (summary !== undefined && summary !== "") appendFileSync(summary, `Error: ${err}\n`);
+      return 1;
+    }
+    const source = result.source === "github"
+      ? "github"
+      : (allowGithubMirror && downloadPath !== undefined && downloadPath !== "" && result.metadataSource === "fresh"
+        ? "npm-fresh"
+        : "npm");
     if (outputPath !== undefined && outputPath !== "") {
-      appendFileSync(outputPath, `source=${source}\n`);
+      appendFileSync(outputPath, `source=${source}\nintegrity=${result.integrity}\n`);
     }
     const digestNote = sha256 !== "" ? `sha256 ${sha256.slice(0, 12)}…` : `integrity ${String(result.integrity ?? "").slice(0, 19)}…`;
-    const via = source === "github" ? " (via GitHub release mirror verified against npm integrity)" : "";
+    const via = source === "github"
+      ? ` (via GitHub release mirror verified against npm integrity${result.metadataSource === "fresh" ? "; fresh metadata" : ""})`
+      : source === "npm-fresh"
+        ? " (via npm tarball verified against fresh npm metadata)"
+        : result.metadataSource === "fresh"
+          ? " (fresh npm metadata)"
+          : "";
     const line = `npm CDN installable: ${pkg}@${version} verified in ${result.elapsedSeconds}s (${result.attempts} probe${result.attempts === 1 ? "" : "s"}, ${result.bytes} bytes, ${digestNote})${via}`;
     log(line);
     if (summary !== undefined && summary !== "") appendFileSync(summary, `${line}\n`);

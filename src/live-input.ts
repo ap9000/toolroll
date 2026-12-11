@@ -27,7 +27,7 @@
  * touches the store; the builder's dispatcher records what happened.
  */
 import { randomUUID } from "node:crypto";
-import { formatDurationCompact } from "./agent-limits.js";
+import { formatDurationCompact, formatLiveBudgetStatus } from "./agent-limits.js";
 import { primaryResultEvent, topLevelEvent } from "./stream-scope.js";
 
 /** The child's stdin, as the transport hands it over. */
@@ -63,6 +63,16 @@ export type LiveInputOptions = {
   onPaused?: () => void;
   /** A wrap-up warning frame was delivered before a hard cutoff. */
   onWrapUp?: (reason: LiveWrapUpReason) => void;
+  /** Optional live elapsed/budget clock (rm-158): when set, appends a `[Run status: ...]` line onto
+   * every newly sent follow-up frame (`send`/`resume`) and wrap-up warning without mutating earlier frames. */
+  liveBudget?: {
+    startedAtMs: number;
+    idleTimeoutMs?: number | undefined;
+    maxBudgetUsd?: number | undefined;
+    /** Optional live settled remaining budget resolver (in USD), called with this session's observed settled spend. */
+    remainingBudgetUsd?: (observedRunSpendUsd: number) => number | undefined;
+    now?: () => number;
+  };
 };
 
 /** A stdin user frame, in the shape the harness reads. */
@@ -93,6 +103,8 @@ export class LiveInput {
   #turnWrapUpSent = false;
   #timeWrapUpSent = false;
   #deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+  #settledCostUsd = 0;
+  #observedSettledCost = false;
   /** The brief's frame uuid, once begun. */
   briefUuid: string | null = null;
 
@@ -136,7 +148,9 @@ export class LiveInput {
         this.#deadlineTimer = null;
         if (!this.#timeWrapUpSent && this.open && !this.#paused && !this.#isFinished()) {
           this.#timeWrapUpSent = true;
-          const text = `Time limit warning: roughly ${formatDurationCompact(remainingMs)} left before the hard cutoff. Stop starting new work and wrap up now — finish what is in progress and write your handoff or park file.`;
+          const baseText = `Time limit warning: roughly ${formatDurationCompact(remainingMs)} left before the hard cutoff. Stop starting new work and wrap up now — finish what is in progress and write your handoff or park file.`;
+          const status = this.#liveStatus();
+          const text = status === null ? baseText : `${baseText}\n\n${status}`;
           if (this.#write(userFrame(text, `wrapup-time-${randomUUID()}`))) {
             try { this.#options.onWrapUp?.("time-limit"); } catch { /* observer never breaks session */ }
           }
@@ -173,7 +187,9 @@ export class LiveInput {
    */
   send(text: string, uuid: string): boolean {
     if (!this.open) return false;
-    if (!this.#write(userFrame(text, uuid))) return false;
+    const status = this.#liveStatus();
+    const payload = status === null ? text : `${text}\n\n${status}`;
+    if (!this.#write(userFrame(payload, uuid))) return false;
     if (this.#turnActive && this.#interrupts.size > 0) this.#owed = true;
     this.#paused = false;
     this.#turnActive = true;
@@ -239,7 +255,9 @@ export class LiveInput {
       ) {
         this.#turnWrapUpSent = true;
         const left = this.maxTurns - this.#turns.size;
-        const text = `Turn budget warning: used ${this.#turns.size} of ${this.maxTurns} turns (${left} left before the hard cutoff). Stop starting new work and wrap up now — finish what is in progress and write your handoff or park file.`;
+        const baseText = `Turn budget warning: used ${this.#turns.size} of ${this.maxTurns} turns (${left} left before the hard cutoff). Stop starting new work and wrap up now — finish what is in progress and write your handoff or park file.`;
+        const status = this.#liveStatus();
+        const text = status === null ? baseText : `${baseText}\n\n${status}`;
         if (this.#write(userFrame(text, `wrapup-turns-${randomUUID()}`))) {
           try { this.#options.onWrapUp?.("turn-budget"); } catch { /* observer never breaks session */ }
         }
@@ -249,6 +267,11 @@ export class LiveInput {
       const requestId = typeof response?.["request_id"] === "string" ? response["request_id"] : null;
       if (requestId !== null && this.#interrupts.has(requestId) && response?.["subtype"] === "success" && this.#paused) this.#notifyPaused();
     } else if (type === "result" && primaryResultEvent(event)) {
+      const cost = event["total_cost_usd"];
+      if (typeof cost === "number" && Number.isFinite(cost) && cost >= 0) {
+        this.#settledCostUsd = Math.max(this.#settledCostUsd, cost);
+        this.#observedSettledCost = true;
+      }
       this.#turnActive = false;
       this.#interrupts.clear();
       if (this.#paused) {
@@ -291,6 +314,34 @@ export class LiveInput {
     if (!closedAlready) {
       try { this.#options.onClose?.(why); } catch { /* display state never touches the session */ }
     }
+  }
+
+  #liveStatus(): string | null {
+    const budget = this.#options.liveBudget;
+    if (budget === undefined) return null;
+    const nowMs = (budget.now ?? Date.now)();
+    const elapsedMs = Math.max(0, nowMs - budget.startedAtMs);
+    let remainingBudgetUsd: number | undefined;
+    try {
+      const liveRemaining = budget.remainingBudgetUsd?.(this.#settledCostUsd);
+      if (liveRemaining !== undefined && Number.isFinite(liveRemaining)) {
+        remainingBudgetUsd = Math.max(0, liveRemaining);
+      }
+    } catch {
+      // Advisory spend read never blocks live steering.
+    }
+    if (remainingBudgetUsd === undefined && this.#observedSettledCost && budget.maxBudgetUsd !== undefined && Number.isFinite(budget.maxBudgetUsd)) {
+      remainingBudgetUsd = Math.max(0, budget.maxBudgetUsd - this.#settledCostUsd);
+    }
+    return formatLiveBudgetStatus({
+      elapsedMs,
+      ...(this.#hardDeadlineMs === null ? {} : { remainingMs: Math.max(0, this.#hardDeadlineMs - elapsedMs) }),
+      ...(budget.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: budget.idleTimeoutMs }),
+      ...(Number.isFinite(this.maxTurns) ? { step: this.#turns.size, maxSteps: this.maxTurns, stepLabel: "Turn" as const } : {}),
+      ...(remainingBudgetUsd !== undefined
+        ? { remainingBudgetUsd }
+        : budget.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: budget.maxBudgetUsd }),
+    });
   }
 
   #isFinished(): boolean {

@@ -18,7 +18,7 @@ import type { Store } from "./store.js";
 import { fetchOpenRouterModels, type OpenRouterModel } from "./openrouter-models.js";
 import { codexModelSchema, codexModelsCacheSchema, npmLatestSchema } from "./contracts/model-catalog.js";
 import { MODEL_ID } from "./contracts/provider.js";
-import { readCappedBody } from "./converse.js";
+import { isDirectChatProvider, isSupersededFallbackPrice, priceOf, readCappedBody } from "./converse.js";
 import { withoutLeadTokenEnv } from "./names.js";
 import { type ProviderId } from "./provider.js";
 import { activeUpdateWork } from "./update-gate.js";
@@ -132,6 +132,7 @@ export function recordCatalog(store: Store, rows: Row[], now: Date): SeenModel[]
     }
     // A model the source no longer lists stops being offered; its row stays
     // so a saved choice can still be named.
+    reconcileStaleChatPricePin(store, now);
     return added;
   });
 }
@@ -223,14 +224,65 @@ export function modelOptions(store: Store, provider: ProviderId, now: Date, home
   return seenModels(store, "openrouter").filter(model => model.tools).sort((a, b) => a.name.localeCompare(b.name)).map(option);
 }
 
-/** Chat reserves worst-case spend: price per token in whole micro-dollars,
- * rounded UP from the live list price. null = no live price. */
+/** Exact live list price per token in micro-dollars (= USD per 1M tokens, no per-token rounding).
+ * Reservation and settlement round up once at the end of the calculation.
+ * Returns null when uncached, invalid, or matching a known-superseded stale rate. */
 export function livePin(store: Store, chatProvider: string, model: string): { inMicrousd: number; outMicrousd: number } | null {
   const seen = chatProvider === "anthropic-api" ? seenModel(store, "claude", model) : chatProvider === "openrouter-api" ? seenModel(store, "openrouter", model) : null;
   if (seen === null || seen.inputUsd === null || seen.outputUsd === null) return null;
-  // USD per million tokens is micro-dollars per token.
-  const pin = (usd: number) => usd === 0 ? 0 : Math.ceil(usd - 1e-9);
-  return { inMicrousd: pin(seen.inputUsd), outMicrousd: pin(seen.outputUsd) };
+  if (!Number.isFinite(seen.inputUsd) || seen.inputUsd < 0 || !Number.isFinite(seen.outputUsd) || seen.outputUsd < 0) return null;
+  // USD per million tokens is micro-dollars per token. Keep exact catalog prices ($1.75 stays 1.75).
+  const exact = (usd: number) => (usd === 0 ? 0 : Number(usd.toPrecision(12)));
+  const inMicrousd = exact(seen.inputUsd);
+  const outMicrousd = exact(seen.outputUsd);
+  // A cached catalog entry repeating a known-superseded price is treated as stale so it cannot defeat correction.
+  if (isSupersededFallbackPrice(model, inMicrousd, outMicrousd)) return null;
+  return { inMicrousd, outMicrousd };
+}
+
+/**
+ * Reconcile a saved `chat_config` pin matching a known-superseded wrong fallback value
+ * (e.g. `claude-opus-5` $15/$75 or `claude-sonnet-5` $3/$15) to the cached live catalog
+ * price when present and non-superseded, else the corrected compiled fallback (or NULL
+ * when no verified fallback exists). Writes at most once per stale pin (idempotent) and
+ * records one policy ledger entry.
+ */
+export function reconcileStaleChatPricePin(store: Store, now: Date): boolean {
+  return store.transact(() => {
+    const cur = store.getChatConfig();
+    if (cur === null || !isDirectChatProvider(cur.provider)) return false;
+    if (!isSupersededFallbackPrice(cur.model, cur.priceInMicrousd, cur.priceOutMicrousd)) return false;
+    const live = livePin(store, cur.provider, cur.model);
+    const usableLive =
+      live !== null && !isSupersededFallbackPrice(cur.model, live.inMicrousd, live.outMicrousd)
+        ? live
+        : null;
+    const replacement = usableLive ?? priceOf(cur.model);
+    const nextIn = replacement?.inMicrousd ?? null;
+    const nextOut = replacement?.outMicrousd ?? null;
+    if (nextIn === cur.priceInMicrousd && nextOut === cur.priceOutMicrousd) return false;
+    const changed = store.handle.prepare(
+      `UPDATE chat_config
+          SET price_in_microusd = ?, price_out_microusd = ?, updated_at = ?, updated_by = 'system'
+        WHERE id = 1 AND provider = ? AND model = ? AND price_in_microusd = ? AND price_out_microusd = ?`,
+    ).run(nextIn, nextOut, now.toISOString(), cur.provider, cur.model, cur.priceInMicrousd, cur.priceOutMicrousd);
+    if (Number(changed.changes) !== 1) return false;
+    const detail = replacement === null
+      ? `${cur.model}: cleared stale $${cur.priceInMicrousd}/$${cur.priceOutMicrousd} pin (no verified fallback)`
+      : `${cur.model}: $${cur.priceInMicrousd}/$${cur.priceOutMicrousd} -> $${replacement.inMicrousd}/$${replacement.outMicrousd}`;
+    store.recordAction({
+      at: now.toISOString(),
+      actor: "system",
+      repo: null,
+      taskId: null,
+      runId: null,
+      action: "lead price pin corrected",
+      outcome: "changed",
+      source: "policy",
+      detail,
+    });
+    return true;
+  });
 }
 
 // ---------------------------------------------------------------- runtimes

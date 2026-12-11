@@ -736,5 +736,48 @@ describe("session/load resume (ACP repair continuation)", () => {
       terminal: { failed: true, code: "session-load-failed" },
     });
   });
+
+  test("rm-158: liveStatus appends a fresh status block to each new ACP session/prompt without mutating earlier prompts", () => {
+    let elapsedSec = 0;
+    const conversation = createAcpConversation({
+      cwd: "<work>",
+      prompt: "Implement the fix.",
+      model: "google/gemini-2.5-flash",
+      expect: OPENCODE,
+      liveStatus: () => `[Run status: ${elapsedSec}s elapsed · ${600 - elapsedSec}s left]`,
+    });
+    const [init] = sent(conversation.start());
+    const [created] = sent(conversation.receive(answer(init!.id, opencode["initialize"])).send);
+    const [setModel] = sent(conversation.receive(answer(created!.id, opencode["session/new"])).send);
+    const turn1RawLines = conversation.receive(answer(setModel!.id, opencode["set_config_option"])).send;
+    expect(turn1RawLines).toHaveLength(1);
+    const turn1Snapshot = turn1RawLines[0]!;
+    const turn1Msg = JSON.parse(turn1Snapshot) as { id: number; method: string; params: { prompt: { type: string; text: string }[] } };
+    expect(turn1Msg.method).toBe("session/prompt");
+    expect(turn1Msg.params.prompt).toEqual([
+      { type: "text", text: "Implement the fix." },
+      { type: "text", text: "[Run status: 0s elapsed · 600s left]" },
+    ]);
+
+    // Turn 1 finishes cleanly.
+    conversation.receive(answer(turn1Msg.id, { stopReason: "end_turn" }));
+    expect(conversation.phase()).toBe("ended");
+
+    // Turn 2 advances clock and sends a follow-up prompt; Turn 1 payload stays untouched and Turn 2 gets live status.
+    elapsedSec = 95;
+    const turn2RawLines = conversation.sendPrompt("Also cover the edge case.");
+    expect(turn2RawLines).toHaveLength(1);
+    const turn2Msg = JSON.parse(turn2RawLines[0]!) as { id: number; method: string; params: { prompt: { type: string; text: string }[] } };
+    expect(turn2Msg.id).toBeGreaterThan(turn1Msg.id);
+    expect(turn2Msg.method).toBe("session/prompt");
+    expect(turn2Msg.params.prompt).toEqual([
+      { type: "text", text: "Also cover the edge case." },
+      { type: "text", text: "[Run status: 95s elapsed · 505s left]" },
+    ]);
+    // Earlier serialized turn stays byte-identical.
+    expect(turn1RawLines[0]).toBe(turn1Snapshot);
+    conversation.receive(answer(turn2Msg.id, { stopReason: "end_turn" }));
+    expect(conversation.terminal()).toEqual({ stopReason: "end_turn" });
+  });
 });
 

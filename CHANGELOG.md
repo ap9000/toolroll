@@ -4,6 +4,26 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.168 — 2026-12-11
+
+The Lead stops failing on its second step, agents can tell you when their tools break, and updates land faster.
+
+### New
+- **Agents report broken tools to you:** when a builder, reviewer or the Lead hits a broken tool, missing credential or
+  sandbox refusal, it shows up in Needs you as a quoted report. Dismiss it, or it clears once a later run succeeds.
+- **Agents see their time and budget:** each step tells builders and the Lead how long they've run and what budget is left.
+
+### Changed
+- **Faster updates:** `toolroll update` and the release check read npm's newest version directly, so a fresh release is
+  picked up minutes sooner. Downloads still have to match npm's recorded checksum.
+- **Lead effort is sent:** the effort you pick for the Lead now reaches the Anthropic API.
+
+### Fixed
+- **Lead tool steps:** the Lead no longer fails with an API error on its second tool step.
+- **Long replies:** a Lead reply cut off at the length limit, or refused, now says so instead of looking finished.
+- **Spend:** prices follow the live model catalog; old saved prices for Claude Opus 5, Sonnet 5 and GPT-5.2 are corrected,
+  and cache writes are charged at the right rate.
+
 ## 0.9.167 — 2026-12-11
 
 Builders check their own work on current main, bug fixes name their root cause, and you can measure the Lead.

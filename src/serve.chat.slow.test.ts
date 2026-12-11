@@ -80,7 +80,7 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     clockNow = T0;
     fetcherResult = async () => anthropicWrapper(envelope("all quiet"));
     store.setChatConfig(
-      { provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 },
+      { provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 2, priceOutMicrousd: 10 },
       "alex",
       T0,
     );
@@ -116,7 +116,7 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     await settle();
     const turn = store.recentChatTurns("alex", 1)[0];
     expect(turn?.state).toBe("answered");
-    expect(turn?.settledMicrousd).toBe(500 * 3 + 100 * 15);
+    expect(turn?.settledMicrousd).toBe(500 * 2 + 100 * 10);
 
     const html = await (await fetch(url("/chat"), { headers: { cookie } })).text();
     expect(html).toContain("One draft ready.");
@@ -170,6 +170,48 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     html = await (await fetch(url("/chat"), { headers: { cookie } })).text();
     expect(html).toContain("&lt;script&gt;");
     expect(html).not.toContain("<script>alert");
+  });
+
+  test("fleet chat handles stop_reason max_tokens and refusal explicitly without showing partial text or latching", async () => {
+    fetcherResult = async () =>
+      new Response(
+        JSON.stringify({
+          type: "message",
+          content: [{ type: "text", text: envelope("truncated reply that looks valid") }],
+          stop_reason: "max_tokens",
+          usage: { input_tokens: 200, output_tokens: 1_000 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    await boot();
+    const cookie = await login();
+    const csrf = await csrfFrom(cookie);
+    await w.post("/chat", cookie, { csrf, message: "give a long report", token: approverToken });
+    await settle();
+    const cutTurn = store.recentChatTurns("alex", 1)[0];
+    expect(cutTurn).toMatchObject({ state: "failed", failureReason: "over-cap", unknownSpend: false });
+    let html = await (await fetch(url("/chat"), { headers: { cookie } })).text();
+    expect(html).toMatch(/cut off/i);
+    expect(html).not.toContain("truncated reply that looks valid");
+
+    fetcherResult = async () =>
+      new Response(
+        JSON.stringify({
+          type: "message",
+          content: [{ type: "text", text: envelope("refused partial text") }],
+          stop_reason: "refusal",
+          usage: { input_tokens: 120, output_tokens: 20 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    const csrf2 = await csrfFrom(cookie);
+    await w.post("/chat", cookie, { csrf: csrf2, message: "declined ask", token: approverToken });
+    await settle();
+    const refTurn = store.recentChatTurns("alex", 1)[0];
+    expect(refTurn).toMatchObject({ state: "failed", failureReason: "provider-error", unknownSpend: false });
+    html = await (await fetch(url("/chat"), { headers: { cookie } })).text();
+    expect(html).toMatch(/declined/i);
+    expect(html).not.toContain("refused partial text");
   });
 
   test("a network failure after dispatch LATCHES the credential; the nonce ceremony lifts it", async () => {
@@ -398,7 +440,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     subscriptionRequests = [];
     sentBodies = [];
     viewCalls = [];
-    store.setChatConfig({ provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 100_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 }, "alex", T0);
+    store.setChatConfig({ provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 100_000_000, priceInMicrousd: 2, priceOutMicrousd: 10 }, "alex", T0);
     for (const id of ["a", "b"]) {
       const made = store.createConsoleTask({ id, title: `task ${id}`, repo: repoDir, goal: `do ${id}`, acceptance: [{ id: "c1", statement: `${id} is done.`, evidence: ["manual-review"] }], filedVia: "cli" }, T0);
       if (!made.ok) throw new Error(made.reason);
@@ -1689,6 +1731,35 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     } finally { fresh.close(); }
   });
 
+  test("server startup reconciles a pre-existing stale superseded price pin once (idempotent)", () => {
+    const stale = openStore(":memory:");
+    try {
+      stale.setChatConfig({ provider: "anthropic-api", model: "claude-opus-5", dailyTurns: 50, weeklyCeilingMicrousd: 200_000_000, priceInMicrousd: 15, priceOutMicrousd: 75 }, "alex", T0);
+      const s1 = createDecisionServer({
+        store: stale,
+        evidenceRoot,
+        clock: () => clockNow,
+        repo: repoDir,
+        chatEnv: {},
+        chatFetcher: (async () => { throw new Error("no provider call expected"); }) as typeof fetch,
+      });
+      s1.close();
+      expect(stale.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-opus-5", priceInMicrousd: 5, priceOutMicrousd: 25 });
+      expect(stale.actionLedger({ repos: null, instance: true, source: "policy" }).filter((e) => e.action === "lead price pin corrected")).toHaveLength(1);
+
+      const s2 = createDecisionServer({
+        store: stale,
+        evidenceRoot,
+        clock: () => clockNow,
+        repo: repoDir,
+        chatEnv: {},
+        chatFetcher: (async () => { throw new Error("no provider call expected"); }) as typeof fetch,
+      });
+      s2.close();
+      expect(stale.actionLedger({ repos: null, instance: true, source: "policy" }).filter((e) => e.action === "lead price pin corrected")).toHaveLength(1);
+    } finally { stale.close(); }
+  });
+
   test("lead chat: a direct confirm POST is refused mid-turn and without chat enabled, with the card's words, then confirms", async () => {
     const cookie = await login();
     const csrf = await mint(cookie);
@@ -1779,7 +1850,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(html).toContain("the queue moved since this was proposed");
     // Session spend is the two turns' settled cost, shown on the page.
     const session = store.activeLeadSession("alex");
-    expect(session?.spentMicrousd).toBe(4 * (100 * 3 + 20 * 15));
+    expect(session?.spentMicrousd).toBe(4 * (100 * 2 + 20 * 10));
     expect(workspaceOf(html).controls).toMatchObject({ spentWords: "$0.00", ceilingWords: "$50.00" });
   });
 

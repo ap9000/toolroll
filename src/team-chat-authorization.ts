@@ -4,6 +4,7 @@ import type { Store, ChatConfig, SubscriptionChatProviderId } from './store.js';
 import type { TeamActor, TeamChatAuthorization, TeamSnapshot } from './team-contract.js';
 import { ceilingDigestOf } from './principal.js';
 import { credentialKeyOf, isDirectChatProvider, priceForConfig, subscriptionCredentialKey } from './converse.js';
+import { livePin } from './model-catalog.js';
 
 export type TeamChatProvider = { config: ChatConfig; key: string | null };
 export type TeamChatProviderResolver = () => TeamChatProvider | null;
@@ -23,7 +24,7 @@ export function teamChatAuthorization(store: Store, actor: TeamActor, conversati
   if (!conversation) return empty;
   if (!live || !config) return { ...empty, waitingReason: 'Choose a chat provider in Settings.' };
   const direct = isDirectChatProvider(config.provider);
-  if (direct && (live.key === null || priceForConfig(config) === null)) return { ...empty, waitingReason: 'The configured chat connection is unavailable. Open Settings.' };
+  if (direct && (live.key === null || priceForConfig(config, livePin(store, config.provider, config.model)) === null)) return { ...empty, waitingReason: 'The configured chat connection is unavailable. Open Settings.' };
   const credential = direct ? credentialKeyOf(config.provider as Parameters<typeof credentialKeyOf>[0], live.key!) : subscriptionCredentialKey(config.provider as SubscriptionChatProviderId);
   const session = store.teamMateSession(actor.name, conversation.threadId);
   const ceiling = direct ? (session ? session.ceilingMicrousd / 1_000_000 : Math.min(5, config.weeklyCeilingMicrousd / 1_000_000)) : null;

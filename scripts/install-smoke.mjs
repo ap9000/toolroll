@@ -33,16 +33,18 @@ import { fileURLToPath } from "node:url";
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FORBIDDEN_PORT = 4180;
 
+const STRICT_SHA512_SRI = /^sha512-[A-Za-z0-9+/]{86}==$/;
+
 class UsageError extends Error {}
 
 function usage(message) {
-  process.stderr.write(`${message}\nusage: node scripts/install-smoke.mjs [--port <n>] [--skip-build] [--tarball <file.tgz>] [--published <pkg@ver> | --verified-tarball <file.tgz>] [--work <empty dir>] [--keep]\n`);
+  process.stderr.write(`${message}\nusage: node scripts/install-smoke.mjs [--port <n>] [--skip-build] [--tarball <file.tgz>] [--published <pkg@ver> | --verified-tarball <file.tgz> [--integrity <sha512-...>]] [--work <empty dir>] [--keep]\n`);
   process.exit(2);
 }
 
 export function parseArgs(argv) {
   const fail = message => { throw new UsageError(message); };
-  const options = { port: null, skipBuild: false, tarball: null, published: null, verifiedTarball: null, work: null, keep: false };
+  const options = { port: null, skipBuild: false, tarball: null, published: null, verifiedTarball: null, integrity: null, work: null, keep: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const value = () => { const next = argv[++i]; if (next === undefined || next.startsWith("--")) fail(`${arg} needs a value`); return next; };
@@ -55,6 +57,11 @@ export function parseArgs(argv) {
     else if (arg === "--tarball") options.tarball = resolve(value());
     else if (arg === "--published") options.published = value();
     else if (arg === "--verified-tarball") options.verifiedTarball = resolve(value());
+    else if (arg === "--integrity") {
+      const integrity = value();
+      if (!STRICT_SHA512_SRI.test(integrity)) fail("--integrity must be a strict sha512-... SRI string");
+      options.integrity = integrity;
+    }
     else if (arg === "--work") options.work = resolve(value());
     else if (arg === "--keep") options.keep = true;
     else fail(`unknown argument: ${arg}`);
@@ -62,14 +69,17 @@ export function parseArgs(argv) {
   if (options.published !== null && options.verifiedTarball !== null) fail("--published and --verified-tarball cannot be used together");
   if (options.published !== null && options.tarball === null) fail("--published requires --tarball to verify installed bytes against the assembled package");
   if (options.verifiedTarball !== null && options.tarball === null) fail("--verified-tarball requires --tarball to verify installed bytes against the assembled package");
+  if (options.integrity !== null && options.verifiedTarball === null) fail("--integrity requires --verified-tarball");
   return options;
 }
 
 /**
  * Verify a separately downloaded published tarball (e.g. from npm-cdn-wait.mjs --allow-github-mirror --download)
- * before installing: it must exist, must not resolve to the local --tarball artifact, and must match its SHA-256.
+ * before installing: it must exist, must not resolve to the local --tarball artifact, must match its SHA-256,
+ * and (when `integrity` is supplied) must match npm's strict SHA-512 `dist.integrity`.
+ * @param {{ tarball: string; verifiedTarball: string; integrity?: string | null }} options
  */
-export function verifyDownloadedTarball({ tarball, verifiedTarball }) {
+export function verifyDownloadedTarball({ tarball, verifiedTarball, integrity = null }) {
   if (!existsSync(verifiedTarball)) {
     return { ok: false, check: "verified tarball exists", detail: verifiedTarball };
   }
@@ -89,6 +99,24 @@ export function verifyDownloadedTarball({ tarball, verifiedTarball }) {
       check: "verified tarball matches the assembled package digest",
       detail: `sha256 ${actual.toString("hex").slice(0, 12)}… != expected ${expected.toString("hex").slice(0, 12)}…`,
     };
+  }
+  if (integrity !== null) {
+    if (typeof integrity !== "string" || !STRICT_SHA512_SRI.test(integrity)) {
+      return {
+        ok: false,
+        check: "verified tarball matches npm sha512 dist.integrity",
+        detail: "missing or invalid strict sha512 SRI integrity",
+      };
+    }
+    const expectedSha512 = Buffer.from(integrity.slice("sha512-".length), "base64");
+    const actualSha512 = createHash("sha512").update(bytes).digest();
+    if (expectedSha512.length !== 64 || actualSha512.length !== expectedSha512.length || !timingSafeEqual(actualSha512, expectedSha512)) {
+      return {
+        ok: false,
+        check: "verified tarball matches npm sha512 dist.integrity",
+        detail: `sha512 mismatch against ${integrity.slice(0, 19)}…`,
+      };
+    }
   }
   return { ok: true, sha256: expected.toString("hex"), bytes };
 }
@@ -241,7 +269,7 @@ async function main() {
   }
   let verifiedCopy = null;
   if (options.verifiedTarball !== null) {
-    const verified = verifyDownloadedTarball({ tarball, verifiedTarball: options.verifiedTarball });
+    const verified = verifyDownloadedTarball({ tarball, verifiedTarball: options.verifiedTarball, integrity: options.integrity });
     check(verified.ok ? "verified tarball matches the assembled package digest" : verified.check, verified.ok, verified.ok ? `sha256 ${verified.sha256.slice(0, 12)}` : verified.detail);
     // Stage the exact verified bytes in our private work folder so npm install and install.sh cannot observe a post-check swap.
     verifiedCopy = join(dirs.pack, `verified-toolroll-${version}.tgz`);
@@ -250,8 +278,13 @@ async function main() {
   const installSpec = options.published ?? verifiedCopy ?? tarball;
   const installLabel = options.published ?? (options.verifiedTarball !== null ? "<verified-tarball>" : "<tarball>");
   const npmEnv = envFor(dirs.prefixNpm);
+  // A by-name install of the published version must come from npm's public registry, never one the environment picked.
+  const registryArgs = options.published !== null ? ["--registry", "https://registry.npmjs.org/"] : [];
+  if (options.published !== null) {
+    for (const key of Object.keys(npmEnv)) if (/^npm_config_(registry|@[^:]+:registry)$/i.test(key)) delete npmEnv[key];
+  }
   let at = Date.now();
-  const installed = run("npm", ["install", "--global", installSpec, "--no-audit", "--no-fund"], { env: npmEnv, timeout: 300_000 });
+  const installed = run("npm", ["install", "--global", installSpec, ...registryArgs, "--no-audit", "--no-fund"], { env: npmEnv, timeout: 300_000 });
   check(`npm i -g ${installLabel}`, installed.code === 0, installed.code === 0 ? "" : tail(installed.stderr || installed.stdout), at);
   const bin = join(dirs.prefixNpm, "bin", "toolroll");
   const packedCli = sha256(spawnSync("tar", ["-xzOf", tarball, "package/dist/cli.js"], { maxBuffer: 256 * 1024 * 1024 }).stdout ?? "");

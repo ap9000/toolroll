@@ -43,7 +43,7 @@ import { canvasIdKey } from "./canvas.js";
 import { releaseApprovalCard, releaseCardView } from "../release-approval.js";
 import { buildDecideDeck } from "../decide-deck.js";
 import { projectName } from "../project.js";
-import { NO_HOME_ASKS, releaseAsks } from "../server/home-asks.js";
+import { harnessProblemAsks, NO_HOME_ASKS, releaseAsks } from "../server/home-asks.js";
 import { activePasskeyLease } from "./passkey-gate.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 import type { LiveDevice, LiveDeviceRecord } from "../live-device.js";
@@ -316,7 +316,11 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       const managed = runtime.managedRepos().filter(repo => runtime.visible(repo));
       const projects = managed.map(path => ({ path, name: projectName(path) }));
       const asks = approver
-        ? { ...NO_HOME_ASKS, ...releaseAsks(store, now, access, project, true) }
+        ? {
+            ...NO_HOME_ASKS,
+            ...releaseAsks(store, now, access, project, true),
+            harnessProblems: harnessProblemAsks(store, project, true, repo => store.accountCanAccess(principal.accountName, repo), account.projects === null, now),
+          }
         : NO_HOME_ASKS;
       const deck = buildDecideDeck({
         store,

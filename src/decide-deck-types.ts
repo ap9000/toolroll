@@ -57,6 +57,7 @@ export const DECIDE_ACT_KINDS = [
   "roadmap-move",
   "roadmap-archive",
   "roadmap-promote",
+  "dismiss-harness-problem",
   "open",
 ] as const;
 type DecideActKind = (typeof DECIDE_ACT_KINDS)[number];
@@ -122,6 +123,8 @@ export type DecideCard = {
   hasSecurityFinding: boolean;
   alreadyAnswered: boolean;
   hasUnansweredRequiredQuestion: boolean;
+  /** Untrusted agent-reported text isolated in an attributed quote block (never title or summary). */
+  agentQuote?: { attribution: string; text: string; count?: number } | null;
 };
 
 export type DecideDeckRead = {

@@ -19,6 +19,7 @@ import { normalizeStructuredJson } from "./structured-json.js";
 import type { ContractIssue } from "./contracts/contract.js";
 import { readDecisionPayload, type DecisionPayload } from "./contracts/decision.js";
 import { HANDOFF_RESULT_CONCLUSION_MAX_CHARS, HANDOFF_RESULT_MAX_TOKENS, type HandoffChange, type HandoffFindingReply, type HandoffVerification } from "./contracts/handoff.js";
+import { sanitizeHarnessProblems, type HarnessProblem } from "./contracts/harness-problem.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 
 /** A decision as read: the payload's fields, its text trimmed, and the optional ones present or null. */
@@ -261,6 +262,8 @@ export type ParsedHandoff = {
   artifacts: string[];
   /** Structured replies to open findings for the review loop; untrusted for the gate, never closes a finding. */
   findingReplies: HandoffFindingReply[];
+  /** Optional harness-level problems reported by the agent (rm-157); advisory only, never blocks or fails a run. */
+  harnessProblems: HarnessProblem[];
   /** The agent's own account of its judgement calls (one-workspace S5): what it decided, what it assumed, what it left
    * undone and the risks it sees. Optional: an agent that reports none (and every handoff before these existed) has
    * empty lists, which a page says as "didn't report", never as "none". Display text, never a check. */
@@ -624,6 +627,7 @@ export function parseHandoff(
       typedVerification: parsedVerification.typed,
       artifacts: parseHandoffArtifacts(body["artifacts"]),
       findingReplies,
+      harnessProblems: sanitizeHarnessProblems(body["harnessProblems"]),
       decisions: handoffReportList(body["decisions"]),
       assumptions: handoffReportList(body["assumptions"]),
       notDone: handoffReportList(body["notDone"]),

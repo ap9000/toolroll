@@ -52,7 +52,8 @@ import { protectTree } from "./trust-repair.js";
 import { readRuntimeUpdateJournal, RUNTIME_PHASES, RUNTIME_UPDATE_STEPS, stagedStartedAt, updaterStartingOf, type RuntimeUpdateJournalRecord } from "./contracts/update-journal.js";
 import { stageHasProtectedBackup } from "./staged-runtimes.js";
 import { sleep } from "./sleep.js";
-import { fetchStrictTarball, isAllowedGithubDownloadUrl, isAllowedNpmTarballUrl, isStrictSha512Integrity, resolveReleaseWithIntegrity, resolveVerifiedTarball, sha512MatchesIntegrity, TarballUnavailableError } from "./release-tarball.js";
+import { fetchNpmReleaseMetadata, fetchStrictTarball, isAllowedGithubDownloadUrl, isAllowedNpmTarballUrl, isStrictSha512Integrity, resolveReleaseWithIntegrity, resolveVerifiedTarball, sha512MatchesIntegrity, TarballUnavailableError } from "./release-tarball.js";
+import { directFetch } from "./npm-release-shared.mjs";
 
 /** Loaded on first use (as backup.ts and store.ts do), so modules that only import this one (the console,
  * and tests that load it in a browser-like environment) never need `node:sqlite` itself. */
@@ -1781,9 +1782,23 @@ async function verify(j: RuntimeUpdateJournal, system: UpdateSystem): Promise<vo
   await system.sigstore(provenance.bundle, { issuer: provenance.issuer, identity: provenance.identity });
   const runtime = join(j.stageDir, "runtime");
   mkdirSync(runtime, { recursive: true, mode: 0o700 });
+  const installFromRegistry = async (): Promise<string> => {
+    try {
+      return await system.install(runtime, release);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      if (!/\bETARGET\b|No matching version found/i.test(detail)) throw error;
+      // Fresh metadata + npm tarball + Sigstore provenance already verified these exact bytes,
+      // while npm's CDN-cached package packument has not listed the version yet: install the
+      // exact verified bytes locally (machineSystem.install re-verifies sha512 and audits deps).
+      rmSync(runtime, { recursive: true, force: true });
+      mkdirSync(runtime, { recursive: true, mode: 0o700 });
+      return await system.install(runtime, release, bytes);
+    }
+  };
   j.to.dist = resolved.source === "github"
     ? await system.install(runtime, release, bytes)
-    : await system.install(runtime, release);
+    : await installFromRegistry();
   if (!j.to.dist.startsWith(runtime + sep) || !existsSync(join(j.to.dist, "bin.js"))) throw new Refusal("The staged runtime has no Toolroll command. Nothing was changed.");
   j.package = { sha512: sha512.toString("hex"), repository: provenance.repository, workflow: provenance.workflow };
   try { j.notes = releaseNotes(readFileSync(join(dirname(j.to.dist), "CHANGELOG.md"), "utf8"), j.to.version); } catch { j.notes = []; }
@@ -2033,7 +2048,7 @@ export function driftWords(service: { version: string | null; dist: string }, cl
 }
 
 async function json(url: string, fetcher: typeof fetch = fetch): Promise<unknown> {
-  const response = await fetcher(url, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(30_000) });
+  const response = await directFetch(url, { headers: { accept: "application/json" }, redirect: "error", credentials: "omit", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(30_000) }, fetcher);
   if (!response.ok) throw new Refusal(`${url} answered ${response.status}. Nothing was changed.`);
   return response.json();
 }
@@ -2047,7 +2062,7 @@ function processAlive(pid: number): boolean {
  * record names, and the console proof (`consoleProof`: the database's console is live at that version). */
 export type MachineSeams = { exec?: Exec; run?: SupervisorRunner; alive?: (pid: number) => boolean; sleep?: (ms: number) => Promise<void>; execPath?: string;
   platform?: NodeJS.Platform; probe?: ProcessProbe; host?: string; consoleProof?: (databaseFile: string, version: string) => Promise<boolean>;
-  fetch?: typeof fetch; now?: () => Date; npmTarballWaitMs?: number; npmTarballPollMs?: number };
+  fetch?: typeof fetch; now?: () => Date; npmTarballWaitMs?: number; npmTarballPollMs?: number; cacheBust?: () => string };
 
 /** The Sigstore verifier npm itself ships (npm install and npm audit signatures use it): no dependency of Toolroll's.
  * It checks the certificate chain, the transparency log entry and that the certificate names this identity. */
@@ -2079,8 +2094,14 @@ export function machineSystem(home = homedir(), env: Record<string, string | und
     npmTarballWaitMs: seams.npmTarballWaitMs ?? 5 * 60_000,
     npmTarballPollMs: seams.npmTarballPollMs ?? 5_000,
     release: async version => {
-      const body = await json(`${REGISTRY}/${NAME}/${version}`, fetcher) as { version?: string; dist?: { tarball?: string; integrity?: string; attestations?: { url?: string } } };
-      return { version: String(body.version ?? ""), tarball: String(body.dist?.tarball ?? ""), integrity: String(body.dist?.integrity ?? ""), attestations: body.dist?.attestations?.url ?? null };
+      const fetched = await fetchNpmReleaseMetadata(version, {
+        pkg: NAME,
+        registry: REGISTRY,
+        fetchImpl: fetcher,
+        ...(seams.cacheBust === undefined ? {} : { cacheBust: seams.cacheBust }),
+      });
+      if (!fetched.ok) throw new Refusal(fetched.reason);
+      return fetched.release;
     },
     download: async url => {
       if (!isAllowedNpmTarballUrl(url, REGISTRY)) throw new Refusal("The package is not hosted on the npm registry. Nothing was changed.");

@@ -430,16 +430,40 @@ struct DecideDeckView: View {
                 }
             }
 
-            Text(card.title)
+            Text(verbatim: card.title)
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(ToolrollTheme.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
             if let summary = card.summary, !summary.isEmpty {
-                Text(summary)
+                Text(verbatim: summary)
                     .font(.subheadline)
                     .foregroundStyle(ToolrollTheme.body)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let quote = card.agentQuote {
+                let byLine = (quote.count ?? 1) > 1
+                    ? "\(quote.attribution) (\(quote.count ?? 1) reports)"
+                    : quote.attribution
+                HStack(alignment: .top, spacing: 8) {
+                    Rectangle()
+                        .fill(ToolrollTheme.hairline)
+                        .frame(width: 2)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: byLine)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(ToolrollTheme.muted)
+                        Text(verbatim: quote.text)
+                            .font(.footnote)
+                            .foregroundStyle(ToolrollTheme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
             if !card.facts.isEmpty {

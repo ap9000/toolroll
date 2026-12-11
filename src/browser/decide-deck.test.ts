@@ -82,6 +82,7 @@ function makeCard(over: Partial<DecideCard> & Pick<DecideCard, "id" | "kind" | "
     hasSecurityFinding: over.hasSecurityFinding ?? false,
     alreadyAnswered: over.alreadyAnswered ?? false,
     hasUnansweredRequiredQuestion: over.hasUnansweredRequiredQuestion ?? false,
+    ...(over.agentQuote === undefined ? {} : { agentQuote: over.agentQuote }),
   };
 }
 
@@ -586,5 +587,62 @@ describe("DecideDeckView component", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(host.querySelector("[data-deck-count]")?.textContent).toBe("1 / 3");
     expect(host.querySelector("[data-deck-truncated]")).toBeNull();
+  });
+
+  test("B1: harness problem card renders agent text only inside an attributed quote block, never as title or summary", async () => {
+    const hpCard = makeCard({
+      id: "harness-problem:9",
+      kind: "unblock",
+      source: "needs-you",
+      title: "An agent reported a problem with a credential",
+      summary: "Check the credential or sign-in in Settings -> Integrations or Tools, refresh it if expired, then retry.",
+      chip: "Harness problem",
+      chipTone: "failed",
+      swipeAllowed: false,
+      blockCode: "needs-review",
+      agentQuote: {
+        attribution: "Reported by builder in run #42 (task t-1):",
+        text: "GitHub token returned 401 on gh api",
+      },
+    });
+    await act(async () => {
+      root.render(createElement(FormToken.Provider, { value: "csrf-q" },
+        createElement(DecideDeckView, { project: null, projectName: "All projects", listHref: "/", initialDeck: makeDeck([hpCard]), act: TEST_ACT }),
+      ));
+    });
+
+    expect(host.querySelector(".dd-title")?.textContent).toBe("An agent reported a problem with a credential");
+    expect(host.querySelector(".dd-summary")?.textContent).not.toContain("GitHub token returned 401");
+    const quoteFigure = host.querySelector("[data-agent-quote]");
+    expect(quoteFigure).not.toBeNull();
+    expect(quoteFigure!.querySelector("figcaption")?.textContent).toContain("Reported by builder in run #42 (task t-1):");
+    expect(quoteFigure!.querySelector("blockquote")?.textContent).toBe("GitHub token returned 401 on gh api");
+  });
+
+  test("B3: executeDecideChoice dismisses a harness-problem card through POST /harness-problems/:id/dismiss", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ outcome: "done", words: "Dismissed." }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }));
+    const choice = makeChoice({
+      id: "dismiss",
+      label: "Dismiss",
+      actKind: "dismiss-harness-problem" as DecideChoice["actKind"],
+      endpoint: "/harness-problems/9/dismiss",
+      incidentId: 9,
+      swipeAllowed: true,
+    });
+    const res = await executeDecideChoice({
+      card: makeCard({ id: "harness-problem:9", kind: "unblock", title: "An agent reported a problem with a credential" }),
+      choice,
+      csrf: "csrf-d",
+      fetcher,
+      act: TEST_ACT,
+    });
+    expect(res).toEqual({ ok: true, words: "Dismissed." });
+    expect(fetcher).toHaveBeenCalledWith(
+      "/harness-problems/9/dismiss",
+      expect.objectContaining({ method: "POST" }),
+    );
   });
 });

@@ -11,6 +11,7 @@
  * ever switches model or effort mid-flight.
  */
 import { aliasTarget } from "./model-catalog.js";
+import { supportsAnthropicEffort } from "./converse.js";
 import { exactModelId } from "./phase-routing.js";
 import { SONNET } from "./model-choices.js";
 import type { LeadRoute } from "./lead-latency-schema.js";
@@ -127,11 +128,14 @@ export function leadReplyPlan(
     handoffToMain?: boolean;
   },
 ): LeadReplyPlan {
+  const directEffort = input.provider === "anthropic-api" && supportsAnthropicEffort("anthropic-api", input.mainModel)
+    ? input.explicitEffort ?? "medium"
+    : null;
   if (input.handoffToMain === true) {
     return {
       route: "escalated",
       model: input.mainModel,
-      effort: input.direct ? null : input.explicitEffort ?? "medium",
+      effort: input.direct ? directEffort : input.explicitEffort ?? "medium",
       path: input.direct ? "direct" : "subscription",
     };
   }
@@ -147,7 +151,7 @@ export function leadReplyPlan(
   return {
     route: "default",
     model: input.mainModel,
-    effort: input.direct ? null : input.explicitEffort ?? "medium",
+    effort: input.direct ? directEffort : input.explicitEffort ?? "medium",
     path: input.direct ? "direct" : "subscription",
   };
 }

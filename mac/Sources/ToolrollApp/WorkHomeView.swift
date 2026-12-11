@@ -1310,16 +1310,60 @@ struct WorkHomeView: View {
     }
 
     private func askRow(_ need: NeedRow) -> some View {
-        HStack(spacing: 10) {
-            Circle().fill(ToolrollPalette.warning).frame(width: 6, height: 6)
-            Text(need.line ?? need.ask ?? need.reason ?? "Waiting on you")
-                .font(.system(size: 13))
-                .foregroundStyle(ToolrollPalette.ink)
-                .lineLimit(1)
-            Spacer()
+        let heading = need.title?.isEmpty == false
+            ? need.title!
+            : (need.line ?? need.ask ?? need.reason ?? "Waiting on you")
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Circle().fill(ToolrollPalette.warning).frame(width: 6, height: 6)
+                Text(verbatim: heading)
+                    .font(.system(size: 13, weight: need.agentQuote != nil ? .medium : .regular))
+                    .foregroundStyle(ToolrollPalette.ink)
+                    .lineLimit(2)
+                Spacer()
+                if need.id.hasPrefix("harness-problem:") {
+                    Button("Dismiss") {
+                        Task { await store.dismissHarnessProblem(needId: need.id) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+            if let quote = need.agentQuote {
+                let byLine = (quote.count ?? 1) > 1
+                    ? "\(quote.attribution) (\(quote.count ?? 1) reports)"
+                    : quote.attribution
+                HStack(alignment: .top, spacing: 8) {
+                    Rectangle()
+                        .fill(ToolrollPalette.line)
+                        .frame(width: 2)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: byLine)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(ToolrollPalette.muted)
+                        Text(verbatim: quote.text)
+                            .font(.system(size: 12))
+                            .foregroundStyle(ToolrollPalette.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.vertical, 6)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .padding(.leading, 16)
+            }
+            if need.agentQuote != nil, let line = need.line, !line.isEmpty {
+                Text(verbatim: line)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 16)
+            }
         }
         .padding(.horizontal, 12)
-        .frame(height: 42)
+        .padding(.vertical, need.agentQuote != nil ? 10 : 8)
+        .frame(minHeight: 42)
     }
 
     private func subtitle(_ row: WorkRow) -> String {

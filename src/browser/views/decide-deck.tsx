@@ -639,6 +639,33 @@ export async function executeDecideChoice(input: {
       }
     }
 
+    case "dismiss-harness-problem": {
+      const endpoint = choice.endpoint ?? (choice.incidentId !== null ? `/harness-problems/${choice.incidentId}/dismiss` : null);
+      if (endpoint === null) {
+        return { ok: false, words: "Missing harness problem details. Nothing changed." };
+      }
+      try {
+        const res = await fetcher(endpoint, {
+          method: "POST",
+          credentials: "same-origin",
+          redirect: "manual",
+          headers: keyed({ "x-toolroll-act": "in-place", accept: "application/json" }),
+          body: new URLSearchParams({ csrf }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        const data = (await res.json().catch(() => null)) as { outcome?: unknown; words?: unknown } | null;
+        if (res.ok && data?.outcome === "done") {
+          return { ok: true, words: typeof data.words === "string" ? data.words : "Dismissed." };
+        }
+        return {
+          ok: false,
+          words: typeof data?.words === "string" ? data.words : "Couldn't dismiss this report. Nothing changed.",
+        };
+      } catch {
+        return { ok: false, words: "Couldn't reach Toolroll. Nothing changed." };
+      }
+    }
+
     case "plan-again":
     case "open":
       return { ok: false, words: "Open the card to finish this action.", openHref: card.href };
@@ -1387,6 +1414,19 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
 
             <h2 className="dd-title">{currentCard.title}</h2>
             {currentCard.summary && <p className="dd-summary">{currentCard.summary}</p>}
+            {currentCard.agentQuote != null && (
+              <figure className="dd-agent-quote" data-agent-quote="">
+                <figcaption className="dd-agent-quote-by">
+                  {currentCard.agentQuote.attribution}
+                  {currentCard.agentQuote.count != null && currentCard.agentQuote.count > 1
+                    ? ` (${currentCard.agentQuote.count} reports)`
+                    : null}
+                </figcaption>
+                <blockquote className="dd-agent-quote-body">
+                  <bdi>{currentCard.agentQuote.text}</bdi>
+                </blockquote>
+              </figure>
+            )}
 
             {currentCard.facts.length > 0 && (
               <ul className="dd-facts" aria-label="Details">

@@ -94,6 +94,9 @@ export type AcpConversationOptions = {
   mcpOffer?: AcpMcpOffer;
   /** When non-null, continue this prior session through `session/load` (only when `initialize` advertises `loadSession`). */
   resumeSession?: string | null;
+  /** Optional live status line supplier (rm-158): called when composing each new `session/prompt` turn
+   * so an appended text block reports live elapsed/remaining budget without mutating earlier prompts. */
+  liveStatus?: () => string | null;
 };
 
 /** One launch's project tools as an ACP agent is offered them (project-tools.ts acpToolArgs). */
@@ -117,6 +120,9 @@ export type AcpConversation = {
   receive(line: string): AcpReaction;
   /** Ask the agent to stop the prompt in flight (a notification; the prompt still answers, with `cancelled`). */
   cancel(): string[];
+  /** Send a follow-up `session/prompt` turn on the open session after the previous prompt ended, appending
+   * any live status block to the new turn without modifying earlier prompt messages. */
+  sendPrompt(text: string): string[];
   /** The transport saw something the conversation can't read (an oversized line): a protocol failure. */
   refuse(text: string): void;
   /** The `session/close` request to send after the terminal, when the agent offers it; else nothing. */
@@ -505,11 +511,22 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
     return `{"jsonrpc":"2.0","id":${idToken},${body.slice('{"jsonrpc":"2.0",'.length)}`;
   };
 
-  const promptLine = (): string => {
+  const buildPromptBlocks = (text: string): { type: "text"; text: string }[] => {
+    const blocks: { type: "text"; text: string }[] = [{ type: "text", text }];
+    const status = options.liveStatus?.();
+    if (typeof status === "string" && status.trim() !== "") {
+      blocks.push({ type: "text", text: status.trim() });
+    }
+    return blocks;
+  };
+
+  const promptLine = (text: string = options.prompt): string => {
     phase = "prompt";
+    terminal = null;
+    cancelled = false;
     message = "";
     keep({ type: "acp.prompt_sent" });
-    return request("session/prompt", { sessionId, prompt: [{ type: "text", text: options.prompt }] }, "prompt");
+    return request("session/prompt", { sessionId, prompt: buildPromptBlocks(text) }, "prompt");
   };
 
   const openSession = (): AcpReaction => {
@@ -814,6 +831,10 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
       if (phase !== "prompt" || sessionId === null) return [];
       cancelled = true;
       return [line({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } })];
+    },
+    sendPrompt(text) {
+      if (phase !== "ended" || sessionId === null || failure !== null) return [];
+      return [promptLine(text)];
     },
     refuse(text) {
       fail("protocol", text);

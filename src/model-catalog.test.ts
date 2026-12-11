@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { configHelp } from "./cli-help.js";
-import { checkModels, modelOptions, parseAgyCatalog } from "./model-catalog.js";
+import { checkModels, livePin, modelOptions, parseAgyCatalog, reconcileStaleChatPricePin, recordCatalog } from "./model-catalog.js";
 import { PROVIDER_IDS } from "./provider.js";
 import { register } from "./runner.js";
 import { openStore } from "./store.js";
@@ -151,6 +151,84 @@ describe("ACP and Antigravity model catalog options", () => {
     for (const provider of ["antigravity", "pi", "opencode", "cursor", "grok"]) {
       expect(help).toContain(provider);
     }
+  });
+
+  test("reconcileStaleChatPricePin replaces superseded fallback pins once (live cache first, else corrected fallback) and leaves non-stale pins alone", () => {
+    // 1. Without cached live price: claude-opus-5 $15/$75 -> $5/$25 once with one policy ledger entry.
+    const s1 = openStore(":memory:");
+    try {
+      s1.setChatConfig({ provider: "anthropic-api", model: "claude-opus-5", dailyTurns: 50, weeklyCeilingMicrousd: 100_000_000, priceInMicrousd: 15, priceOutMicrousd: 75 }, "alex", T0);
+      expect(reconcileStaleChatPricePin(s1, T0)).toBe(true);
+      expect(s1.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-opus-5", priceInMicrousd: 5, priceOutMicrousd: 25, updatedBy: "system" });
+      expect(reconcileStaleChatPricePin(s1, T0)).toBe(false);
+      const entries = s1.actionLedger({ repos: null, instance: true, source: "policy" }).filter(e => e.action === "lead price pin corrected");
+      expect(entries).toHaveLength(1);
+    } finally { s1.close(); }
+
+    // 2. With cached live price: claude-sonnet-5 $3/$15 -> cached live exact $1.5/$8 once.
+    const s2 = openStore(":memory:");
+    try {
+      s2.setChatConfig({ provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 }, "alex", T0);
+      recordCatalog(s2, [{ source: "claude", id: "claude-sonnet-5", name: "Claude Sonnet 5", inputUsd: 1.5, outputUsd: 8, context: 200_000, tools: true, releasedAt: T0.toISOString() }], T0);
+      expect(s2.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-sonnet-5", priceInMicrousd: 1.5, priceOutMicrousd: 8 });
+      expect(reconcileStaleChatPricePin(s2, T0)).toBe(false);
+      expect(s2.actionLedger({ repos: null, instance: true, source: "policy" }).filter(e => e.action === "lead price pin corrected")).toHaveLength(1);
+    } finally { s2.close(); }
+
+    // 3. Non-stale custom/live pins and subscription rows are untouched.
+    const s3 = openStore(":memory:");
+    try {
+      s3.setChatConfig({ provider: "anthropic-api", model: "claude-opus-5", dailyTurns: 50, weeklyCeilingMicrousd: 100_000_000, priceInMicrousd: 4, priceOutMicrousd: 20 }, "alex", T0);
+      expect(reconcileStaleChatPricePin(s3, T0)).toBe(false);
+      expect(s3.getChatConfig()).toMatchObject({ priceInMicrousd: 4, priceOutMicrousd: 20, updatedBy: "alex" });
+      s3.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 0, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+      expect(reconcileStaleChatPricePin(s3, T0)).toBe(false);
+      expect(s3.actionLedger({ repos: null, instance: true, source: "policy" }).filter(e => e.action === "lead price pin corrected")).toHaveLength(0);
+    } finally { s3.close(); }
+
+    // 4. Stale removed fallback (openai/gpt-5.2 $2/$8): uses live price when cached, else clears to NULL (fail closed) once.
+    const s4 = openStore(":memory:");
+    try {
+      s4.setChatConfig({ provider: "openrouter-api", model: "openai/gpt-5.2", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 2, priceOutMicrousd: 8 }, "alex", T0);
+      expect(reconcileStaleChatPricePin(s4, T0)).toBe(true);
+      expect(s4.getChatConfig()).toMatchObject({ provider: "openrouter-api", model: "openai/gpt-5.2", priceInMicrousd: null, priceOutMicrousd: null });
+      expect(reconcileStaleChatPricePin(s4, T0)).toBe(false);
+      // With live OpenRouter price cached, stale $2/$8 updates to exact $1.75/$14 (no rounding of catalog prices).
+      s4.setChatConfig({ provider: "openrouter-api", model: "openai/gpt-5.2", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 2, priceOutMicrousd: 8 }, "alex", T0);
+      recordCatalog(s4, [{ source: "openrouter", id: "openai/gpt-5.2", name: "OpenAI: GPT-5.2", inputUsd: 1.75, outputUsd: 14, context: 400_000, tools: true, releasedAt: T0.toISOString() }], T0);
+      expect(livePin(s4, "openrouter-api", "openai/gpt-5.2")).toEqual({ inMicrousd: 1.75, outMicrousd: 14 });
+      expect(s4.getChatConfig()).toMatchObject({ provider: "openrouter-api", model: "openai/gpt-5.2", priceInMicrousd: 1.75, priceOutMicrousd: 14 });
+    } finally { s4.close(); }
+
+    // 5. A cached catalog entry that repeats a known-superseded price is treated as stale and must not defeat correction.
+    const s5 = openStore(":memory:");
+    try {
+      const stamp = T0.toISOString();
+      s5.handle.prepare(
+        `INSERT INTO model_seen (source, id, name, input_usd, output_usd, context, tools, released_at, first_seen_at, last_seen_at)
+         VALUES ('claude', 'claude-opus-5', 'Claude Opus 5', 15, 75, 200000, 1, ?, ?, ?)`,
+      ).run(stamp, stamp, stamp);
+      s5.setChatConfig({ provider: "anthropic-api", model: "claude-opus-5", dailyTurns: 50, weeklyCeilingMicrousd: 100_000_000, priceInMicrousd: 15, priceOutMicrousd: 75 }, "alex", T0);
+      expect(livePin(s5, "anthropic-api", "claude-opus-5")).toBeNull();
+      expect(reconcileStaleChatPricePin(s5, T0)).toBe(true);
+      expect(s5.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-opus-5", priceInMicrousd: 5, priceOutMicrousd: 25, updatedBy: "system" });
+      expect(reconcileStaleChatPricePin(s5, T0)).toBe(false);
+      // Repeating a stale catalog write keeps the corrected pin and records no duplicate ledger entry.
+      recordCatalog(s5, [{ source: "claude", id: "claude-opus-5", name: "Claude Opus 5", inputUsd: 15, outputUsd: 75, context: 200_000, tools: true, releasedAt: stamp }], T0);
+      expect(s5.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-opus-5", priceInMicrousd: 5, priceOutMicrousd: 25 });
+      expect(s5.actionLedger({ repos: null, instance: true, source: "policy" }).filter(e => e.action === "lead price pin corrected")).toHaveLength(1);
+
+      // Same for removed fallback openai/gpt-5.2 ($2/$8): stale catalog repeating $2/$8 clears pin (fail closed) once.
+      s5.handle.prepare(
+        `INSERT INTO model_seen (source, id, name, input_usd, output_usd, context, tools, released_at, first_seen_at, last_seen_at)
+         VALUES ('openrouter', 'openai/gpt-5.2', 'OpenAI: GPT-5.2', 2, 8, 400000, 1, ?, ?, ?)`,
+      ).run(stamp, stamp, stamp);
+      s5.setChatConfig({ provider: "openrouter-api", model: "openai/gpt-5.2", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 2, priceOutMicrousd: 8 }, "alex", T0);
+      expect(livePin(s5, "openrouter-api", "openai/gpt-5.2")).toBeNull();
+      expect(reconcileStaleChatPricePin(s5, T0)).toBe(true);
+      expect(s5.getChatConfig()).toMatchObject({ provider: "openrouter-api", model: "openai/gpt-5.2", priceInMicrousd: null, priceOutMicrousd: null });
+      expect(reconcileStaleChatPricePin(s5, T0)).toBe(false);
+    } finally { s5.close(); }
   });
 });
 

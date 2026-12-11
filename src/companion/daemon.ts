@@ -283,6 +283,7 @@ export const PAIRED_DEVICE_WORK_ROUTES = new Set<string>([
   "roadmap.archive",
   "roadmap.promote.preview",
   "roadmap.promote",
+  "harness_problem.dismiss",
 ]);
 
 export interface CompanionReadHandlers {

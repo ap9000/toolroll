@@ -580,13 +580,13 @@ struct WorkInboxView: View {
                         ForEach(NeedsEntry.sorted(tasks: rows, asks: value.otherNeeds, order: appState.needsOrder)) { entry in
                             switch entry {
                             case .task(let row): rowLink(row)
-                            case .ask(let need): NeedOnlyRow(need: need)
+                            case .ask(let need): NeedOnlyRow(need: need, onDismiss: need.id.hasPrefix("harness-problem:") ? { Task { _ = await appState.dismissHarnessProblem(needId: need.id) } } : nil)
                             }
                         }
                     } else {
                         ForEach(rows) { row in rowLink(row) }
                         ForEach(value.otherNeeds) { need in
-                            NeedOnlyRow(need: need)
+                            NeedOnlyRow(need: need, onDismiss: need.id.hasPrefix("harness-problem:") ? { Task { _ = await appState.dismissHarnessProblem(needId: need.id) } } : nil)
                         }
                     }
                 }
@@ -1220,6 +1220,7 @@ struct WorkProjectMenu: View {
 /// A waiting ask inside the grouped Needs you card that isn't a task.
 struct NeedOnlyRow: View {
     let need: NeedRow
+    var onDismiss: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1238,18 +1239,56 @@ struct NeedOnlyRow: View {
                         .foregroundStyle(ToolrollTheme.subtle)
                 }
             }
-            Text(need.title)
+            Text(verbatim: need.title)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(ToolrollTheme.ink)
+            if let quote = need.agentQuote {
+                let byLine = (quote.count ?? 1) > 1
+                    ? "\(quote.attribution) (\(quote.count ?? 1) reports)"
+                    : quote.attribution
+                HStack(alignment: .top, spacing: 8) {
+                    Rectangle()
+                        .fill(ToolrollTheme.hairline)
+                        .frame(width: 2)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: byLine)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(ToolrollTheme.muted)
+                        Text(verbatim: quote.text)
+                            .font(.footnote)
+                            .foregroundStyle(ToolrollTheme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
             if let line = (need.line ?? need.reason)?.trimmingTrailingPeriod {
-                Text(line)
+                Text(verbatim: line)
                     .font(.footnote)
                     .foregroundStyle(ToolrollTheme.muted)
                     .lineLimit(2)
             }
-            Label("Open Toolroll on your Mac to answer", systemImage: "lock")
-                .font(.caption)
-                .foregroundStyle(ToolrollTheme.subtle)
+            if let onDismiss, need.id.hasPrefix("harness-problem:") {
+                Button("Dismiss") {
+                    onDismiss()
+                }
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(ToolrollTheme.ink)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 36)
+                .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(ToolrollTheme.controlLine, lineWidth: 1)
+                }
+            } else {
+                Label("Open Toolroll on your Mac to answer", systemImage: "lock")
+                    .font(.caption)
+                    .foregroundStyle(ToolrollTheme.subtle)
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)

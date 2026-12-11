@@ -2421,7 +2421,7 @@ describe("the pulse", () => {
     expect(await build(store, req)).toMatchObject({ ok: true, committed: true });
     const written = framesOf(frames);
     expect(written.map(one => one["type"])).toEqual(["user", "control_request", "user"]);
-    expect(written[2]).toMatchObject({ message: { content: "continue" } });
+    expect(written[2]).toMatchObject({ message: { content: expect.stringMatching(/^continue\n\n\[Run status: Turn 1\/1000 · [0-9ms ]+ elapsed · idle limit 20m\]$/) } });
     expect(store.listSteerNotes(taskRef)).toEqual([]);
     expect(store.resumesForTask(taskRef)).toMatchObject([{ sentAt: expect.any(String), endedAt: null }]);
     expect(store.pausesForTask(taskRef)).toMatchObject([{ resumedAt: expect.any(String), endedAt: null }]);

@@ -157,7 +157,11 @@
     "list_roadmap": [{}, { "repo": "r1", "column": "inbox", "priority": 3, "limit": 10 }],
     "roadmap_add": [{ "title": "Tighten webhook TTL", "repo": "r1", "schema": "security-finding@1", "fields": { "severity": "high", "surface": "webhooks" }, "labels": ["area=security"] }],
     "roadmap_update": [{ "item": "rm-1", "title": "Tighten webhook TTL to 5m", "priority": 3 }],
-    "propose_roadmap_task": [{ "item": "rm-1", "repo": "r1", "planning": "auto" }]
+    "propose_roadmap_task": [{ "item": "rm-1", "repo": "r1", "planning": "auto" }],
+    "report_harness_problem": [
+      { "kind": "credential", "summary": "GitHub token expired during check", "target": "GITHUB_TOKEN", "repo": "r1" },
+      { "kind": "missing-file", "summary": "Brief cited scripts/check.sh which does not exist", "target": "scripts/check.sh", "task": "t-42" }
+    ]
   },
   "gateway": {
     "get_project_context": [{ "repo": "/repo/demo", "query": "footer" }, { "repo": "/repo/demo", "query": "src/serve.ts", "mode": "impact" }],

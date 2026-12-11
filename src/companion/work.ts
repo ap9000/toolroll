@@ -41,6 +41,7 @@ import { fileTaskProposal } from "../proposal.js";
 import { createResultRevision } from "../result-actions.js";
 import { approvalOf } from "../scope.js";
 import { commentSourceKey } from "../result-review.js";
+import { dismissHarnessProblem } from "../harness-problems.js";
 import { moveRoadmapItem, previewRoadmapPromote, promoteRoadmapItem, updateRoadmapItem, type RoadmapWriteContext } from "../roadmap.js";
 import { repoVisibleTo, type RoadmapViewerAccess } from "../roadmap-reads.js";
 import type { ServerRuntime } from "../server/runtime.js";
@@ -753,6 +754,32 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         const updated = updateRoadmapItem(store, writeCtx, itemId, { archived: true, ...(version === undefined ? {} : { version }) });
         if (!updated.ok) refuse(updated.status === 404 ? "not_found" : updated.status === 409 ? "stale_task" : "refused", updated.message);
         return { ok: true, itemId: updated.itemId, itemVersion: updated.itemVersion, seq: updated.seq };
+      });
+    },
+    "harness_problem.dismiss": (principal, params) => {
+      onlyKeys(params, ["id", "idempotencyKey"]);
+      const key = keyOf(params);
+      const id = idOf(params, "id", "id must be a positive harness problem id");
+      admit(principal);
+      const who = approverOf(principal);
+      if (store.isDemo()) refuse("refused", "The demo authorizes nothing.");
+      const hash = sha256(JSON.stringify({ v: 1, method: "harness_problem.dismiss", id }));
+      const replay = receiptOf(principal, key, "harness_problem.dismiss", hash);
+      if (replay !== null) return replay;
+      take(writeLimits, principal);
+      return claimAndFile(principal, key, "harness_problem.dismiss", hash, () => {
+        sameApprover(principal, who);
+        const account = store.accountOf(who.name);
+        const res = dismissHarnessProblem(store, {
+          id,
+          actor: who.name,
+          approver: true,
+          canAccessProject: repo => store.accountCanAccess(who.name, repo) && asAccount(principal, () => runtime.visible(repo)),
+          allowUnscoped: account?.projects === null && asAccount(principal, () => runtime.visible(null)),
+          now: runtime.clock(),
+        });
+        if (!res.ok) refuse(res.status === 404 ? "not_found" : res.status === 403 ? "forbidden" : "invalid_params", res.message);
+        return { ok: true, id: res.id, resolved: res.resolved };
       });
     },
     "roadmap.promote.preview": (principal, params) => {

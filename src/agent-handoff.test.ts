@@ -425,8 +425,8 @@ describe("HTTP/Engine handoff & universal coordinator endpoints", () => {
       store,
       evidenceRoot: join(stateRoot, "evidence"),
       ...(opts.alsoRepos === undefined ? { repo } : { repos: [repo, ...opts.alsoRepos] }),
-      // A placeholder OpenRouter key, so a paid lead is a choice here (nothing is ever called).
-      chatEnv: { OPENROUTER_API_KEY: "test-openrouter-placeholder" },
+      // Placeholder API keys, so paid leads are choices here (nothing is ever called).
+      chatEnv: { OPENROUTER_API_KEY: "test-openrouter-placeholder", ANTHROPIC_API_KEY: "test-anthropic-placeholder" },
       directChatSeams: {
         stateRoot,
         locateBinary: () => "/usr/bin/true",
@@ -554,6 +554,42 @@ describe("HTTP/Engine handoff & universal coordinator endpoints", () => {
     expect(viaEngine.status).toBe(200);
     expect(JSON.parse(viaEngine.body).message).toContain("up to $1 a week");
     expect(store.getChatConfig()?.weeklyCeilingMicrousd).toBe(1_000_000);
+  });
+
+  test("switching lead provider in Settings uses live catalog prices from model_seen rather than the compiled fallback table", async () => {
+    await bootServer(makeTempDir("toolroll-http-live-price-"));
+    const now = new Date().toISOString();
+    // Seed live catalog prices that differ from the compiled fallback table (and include a live-only model with no fallback row).
+    const insert = store.handle.prepare(
+      `INSERT INTO model_seen (source, id, name, input_usd, output_usd, context, tools, released_at, first_seen_at, last_seen_at)
+       VALUES (?, ?, ?, ?, ?, 200000, 1, ?, ?, ?)`,
+    );
+    insert.run("claude", "claude-sonnet-5", "Claude Sonnet 5", 1.5, 8, now, now, now);
+    insert.run("openrouter", "anthropic/claude-sonnet-5", "Anthropic: Claude Sonnet 5", 1.8, 9, now, now, now);
+    insert.run("claude", "claude-opus-5-5", "Claude Opus 5.5", 4, 20, now, now, now);
+
+    // 1. /settings/lead/on to Anthropic API must pin exact live price (1.5 in / 8 out), NOT rounded (2/8) or fallback (2/10).
+    const toAnthropic = await sendHttp(port, "/settings/lead/on", "POST", { cookie, form: new URLSearchParams({ csrf, agent: "anthropic", return: "/chat" }) });
+    expect(toAnthropic.status).toBe(303);
+    expect(store.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-sonnet-5", priceInMicrousd: 1.5, priceOutMicrousd: 8 });
+    expect(decodeURIComponent(String(toAnthropic.headers.location))).toContain("$1.5 in / $8 out");
+
+    // 2. /settings/lead/on to OpenRouter must pin exact live price (1.8 in / 9 out), NOT rounded (2/9) or fallback (2/10).
+    const toOpenRouter = await sendHttp(port, "/settings/lead/on", "POST", { cookie, form: new URLSearchParams({ csrf, agent: "openrouter", return: "/chat" }) });
+    expect(toOpenRouter.status).toBe(303);
+    expect(store.getChatConfig()).toMatchObject({ provider: "openrouter-api", model: "anthropic/claude-sonnet-5", priceInMicrousd: 1.8, priceOutMicrousd: 9 });
+    expect(decodeURIComponent(String(toOpenRouter.headers.location))).toContain("$1.8 in / $9 out");
+
+    // 3. /engine/lead/provider accepts a live-priced model with no compiled fallback row (claude-opus-5-5).
+    const viaEngine = await sendHttp(port, "/engine/lead/provider", "POST", { token: actToken, body: { provider: "anthropic", model: "claude-opus-5-5" } });
+    expect(viaEngine.status).toBe(200);
+    expect(store.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-opus-5-5", priceInMicrousd: 4, priceOutMicrousd: 20 });
+
+    // 4. Same-provider /settings/lead/on still reconciles a stale superseded pin to the exact cached live price.
+    store.setChatConfig({ provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 }, "operator", new Date(now));
+    const sameProvider = await sendHttp(port, "/settings/lead/on", "POST", { cookie, form: new URLSearchParams({ csrf, agent: "anthropic", return: "/chat" }) });
+    expect(sameProvider.status).toBe(303);
+    expect(store.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-sonnet-5", priceInMicrousd: 1.5, priceOutMicrousd: 8 });
   });
 
   test("hands off a Direct Chat thread in-place on the exact same clone/branch and injects Handoff Packet on next turn", async () => {
