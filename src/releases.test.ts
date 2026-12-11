@@ -170,6 +170,21 @@ describe("c1: latestRelease", () => {
       }) as typeof fetch,
     })).rejects.toThrow(/untrusted host/);
     expect(redirectUrls).toEqual(["https://registry.npmjs.org/toolroll/latest?_=now-3"]);
+
+    // 4. Fresh response naming the wrong package falls back to the normal registry read.
+    const wrongPkgUrls: string[] = [];
+    const recovered = await latestVersionNow({
+      cacheBust: () => "now-4",
+      fetch: (async (input: string | URL | Request) => {
+        const url = String(input);
+        wrongPkgUrls.push(url);
+        if (url === "https://registry.npmjs.org/toolroll/latest?_=now-4") return Response.json({ name: "other-pkg", version: "9.9.9" });
+        if (url === "https://registry.npmjs.org/toolroll/latest") return Response.json({ name: "toolroll", version: "0.9.167" });
+        throw new Error(`unexpected URL: ${url}`);
+      }) as typeof fetch,
+    });
+    expect(recovered).toEqual({ version: "0.9.167" });
+    expect(wrongPkgUrls).toEqual(["https://registry.npmjs.org/toolroll/latest?_=now-4", "https://registry.npmjs.org/toolroll/latest"]);
   });
 });
 

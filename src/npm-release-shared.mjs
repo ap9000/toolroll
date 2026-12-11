@@ -7,13 +7,33 @@
  * (`verify-install.yml`) with no `node_modules` installed, while using `undici`'s direct `Agent`
  * dispatcher whenever `undici` is available (and `node:https` with `proxyEnv: {}` otherwise).
  */
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import { Readable } from "node:stream";
 
 export const DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org";
 const STRICT_SHA512_SRI = /^sha512-[A-Za-z0-9+/]{86}==$/;
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+const DEFAULT_METADATA_TIMEOUT_MS = 30_000;
+
+function cleanDiag(text) {
+  return String(text ?? "").replace(/[\r\n]+/g, " ").replace(/::/g, ": :").trim().slice(0, 120);
+}
+
+function defaultCacheBust(now = () => Date.now()) {
+  return `${now()}-${randomBytes(4).toString("hex")}`;
+}
+
+function untrustedRedirectTarget(response, currentUrl) {
+  const location = response.headers?.get?.("location");
+  if (typeof location !== "string" || location.trim() === "") return null;
+  try {
+    const next = new URL(location, currentUrl).href;
+    return isAllowedNpmMetadataUrl(next) ? null : next;
+  } catch {
+    return location;
+  }
+}
 
 /**
  * Exact allowlist of npm-owned HTTPS hosts trusted as metadata anchors.
@@ -197,4 +217,194 @@ export async function directFetch(url, init = {}, fetchImpl) {
     return await fetch(url, directInit);
   }
   return await directNodeHttpsFetch(url, init);
+}
+
+/**
+ * Shared fresh exact-version npm metadata probe used by BOTH the updater (`src/release-tarball.ts`)
+ * and the release gate (`scripts/npm-cdn-wait.mjs`) so their trust and fallback rules stay identical:
+ *   - Enforces exact allowlisted HTTPS hosts (`ALLOWED_NPM_METADATA_HOSTS`), direct non-proxied HTTPS
+ *     (`directFetch`), `redirect: "error"`, `credentials: "omit"`, `referrerPolicy: "no-referrer"`,
+ *     and bounded timeout.
+ *   - Fails closed immediately (`fallback: false`, `kind: "untrusted-host"`) on any untrusted registry
+ *     host, untrusted `response.url`, redirect to an untrusted host, or untrusted `dist.tarball` host.
+ *   - Falls back to the normal registry read (`fallback: true`) when fresh metadata is unavailable,
+ *     names the wrong package/version, lacks a tarball URL, or lacks strict `sha512-...` `dist.integrity`.
+ */
+export async function probeFreshVersionMetadata({
+  pkg,
+  version,
+  registry = DEFAULT_NPM_REGISTRY,
+  fetchImpl,
+  timeoutMs = DEFAULT_METADATA_TIMEOUT_MS,
+  now = () => Date.now(),
+  cacheBust = () => defaultCacheBust(now),
+}) {
+  const base = registry.replace(/\/+$/, "");
+  const bust = cacheBust();
+  const freshUrl = `${base}/${encodeURIComponent(pkg)}/${encodeURIComponent(version)}?_=${encodeURIComponent(bust)}`;
+  if (!isAllowedNpmMetadataUrl(base) || !isAllowedNpmMetadataUrl(freshUrl)) {
+    return {
+      ok: false,
+      kind: "untrusted-host",
+      fallback: false,
+      url: freshUrl,
+      reason: `metadata URL rejected (${cleanDiag(freshUrl)}). Nothing was changed.`,
+    };
+  }
+
+  let response;
+  try {
+    response = await directFetch(freshUrl, {
+      headers: {
+        accept: "application/json",
+        "cache-control": "no-cache",
+        pragma: "no-cache",
+      },
+      redirect: "error",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      signal: AbortSignal.timeout(timeoutMs),
+    }, fetchImpl);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      kind: "unavailable",
+      fallback: true,
+      url: freshUrl,
+      reason: `fresh metadata request failed (${cleanDiag(detail)})`,
+    };
+  }
+
+  if (typeof response.url === "string" && response.url !== "" && !isAllowedNpmMetadataUrl(response.url)) {
+    try { await response.body?.cancel?.(); } catch { /* ignore */ }
+    return {
+      ok: false,
+      kind: "untrusted-host",
+      fallback: false,
+      url: response.url,
+      reason: `fresh metadata response came from an untrusted host (${cleanDiag(response.url)}). Nothing was changed.`,
+    };
+  }
+
+  if (response.status >= 300 && response.status < 400) {
+    try { await response.body?.cancel?.(); } catch { /* ignore */ }
+    const untrusted = untrustedRedirectTarget(response, freshUrl);
+    if (untrusted !== null) {
+      return {
+        ok: false,
+        kind: "untrusted-host",
+        fallback: false,
+        status: response.status,
+        url: untrusted,
+        reason: `fresh metadata redirected to an untrusted host (${cleanDiag(untrusted)}). Nothing was changed.`,
+      };
+    }
+    return {
+      ok: false,
+      kind: "unavailable",
+      fallback: true,
+      status: response.status,
+      url: freshUrl,
+      reason: `fresh metadata redirected unexpectedly (HTTP ${response.status})`,
+    };
+  }
+
+  if (response.status !== 200) {
+    try { await response.body?.cancel?.(); } catch { /* ignore */ }
+    return {
+      ok: false,
+      kind: "unavailable",
+      fallback: true,
+      status: response.status,
+      url: freshUrl,
+      reason: `fresh metadata answered HTTP ${response.status}`,
+    };
+  }
+
+  let raw;
+  try {
+    raw = await response.json();
+  } catch {
+    return {
+      ok: false,
+      kind: "unavailable",
+      fallback: true,
+      url: freshUrl,
+      reason: "fresh metadata JSON unreadable",
+    };
+  }
+
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return {
+      ok: false,
+      kind: "unavailable",
+      fallback: true,
+      url: freshUrl,
+      reason: "fresh metadata response is not a version manifest",
+    };
+  }
+
+  const dist = raw.dist !== null && typeof raw.dist === "object" && !Array.isArray(raw.dist) ? raw.dist : undefined;
+  const tarball = typeof dist?.tarball === "string" ? dist.tarball : "";
+  // Untrusted dist.tarball host always fails closed without falling back.
+  if (tarball !== "" && !isAllowedNpmTarballUrl(tarball, base)) {
+    return {
+      ok: false,
+      kind: "untrusted-host",
+      fallback: false,
+      url: tarball,
+      reason: `tarball URL rejected (${cleanDiag(tarball)}). Nothing was changed.`,
+    };
+  }
+
+  if (raw.name !== undefined && raw.name !== pkg) {
+    return {
+      ok: false,
+      kind: "disagreement",
+      fallback: true,
+      url: freshUrl,
+      reason: `fresh metadata named package ${JSON.stringify(raw.name)}, expected ${pkg}`,
+    };
+  }
+  if (typeof raw.version !== "string" || raw.version !== version) {
+    return {
+      ok: false,
+      kind: "disagreement",
+      fallback: true,
+      url: freshUrl,
+      reason: `fresh metadata answered version ${JSON.stringify(raw.version ?? null)}, expected ${version}`,
+    };
+  }
+  if (tarball === "") {
+    return {
+      ok: false,
+      kind: "disagreement",
+      fallback: true,
+      url: freshUrl,
+      reason: `versions[${version}] missing tarball URL in fresh metadata`,
+    };
+  }
+
+  const attestations = dist?.attestations !== null && typeof dist?.attestations === "object" && typeof dist.attestations.url === "string"
+    ? dist.attestations.url
+    : null;
+  const integrity = typeof dist?.integrity === "string" ? dist.integrity : "";
+  if (!isStrictSha512Integrity(integrity)) {
+    return {
+      ok: false,
+      kind: "missing-integrity",
+      fallback: true,
+      url: freshUrl,
+      reason: `versions[${version}] missing valid sha512 dist.integrity in fresh metadata`,
+      incompleteRelease: { version, tarball, integrity, attestations },
+    };
+  }
+
+  return {
+    ok: true,
+    source: "fresh",
+    url: freshUrl,
+    release: { version, tarball, integrity, attestations },
+  };
 }

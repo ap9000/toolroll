@@ -13,7 +13,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { envValue } from "./names.js";
+import { envValue, NAME } from "./names.js";
 import { directFetch, isAllowedNpmMetadataUrl } from "./npm-release-shared.mjs";
 import type { Store } from "./store.js";
 
@@ -274,14 +274,21 @@ export async function latestVersionNow(io: { fetch?: typeof fetch; cacheBust?: (
       await answer.body?.cancel().catch(() => {});
       return { ok: false, error: new Error(`npm answered ${answer.status}`) };
     }
-    let version: unknown;
+    let body: { name?: unknown; version?: unknown };
     try {
-      version = ((await answer.json()) as { version?: unknown }).version;
+      const parsed = await answer.json() as unknown;
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return { ok: false, error: new Error("npm returned invalid metadata JSON") };
+      }
+      body = parsed as { name?: unknown; version?: unknown };
     } catch {
       return { ok: false, error: new Error("npm returned unreadable JSON") };
     }
-    if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version)) return { ok: false, error: new Error("npm did not name a version") };
-    return { ok: true, version };
+    if (body.name !== undefined && body.name !== NAME) {
+      return { ok: false, error: new Error(`npm answered with package ${String(body.name)}, not ${NAME}`) };
+    }
+    if (typeof body.version !== "string" || !/^\d+\.\d+\.\d+$/.test(body.version)) return { ok: false, error: new Error("npm did not name a version") };
+    return { ok: true, version: body.version };
   };
 
   const bypassed = await read(`${REGISTRY_URL}?_=${encodeURIComponent(bust)}`, true);

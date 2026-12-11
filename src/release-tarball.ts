@@ -21,7 +21,6 @@
  *   GitHub failure refuses the GitHub source, discards the bytes, and falls back to waiting
  *   for npm.
  */
-import { randomBytes } from "node:crypto";
 import { NAME } from "./names.js";
 import {
   ALLOWED_NPM_METADATA_HOSTS,
@@ -30,6 +29,7 @@ import {
   isAllowedNpmMetadataUrl,
   isAllowedNpmTarballUrl,
   isStrictSha512Integrity,
+  probeFreshVersionMetadata,
   sha512MatchesIntegrity,
 } from "./npm-release-shared.mjs";
 import { REGISTRY } from "./releases.js";
@@ -146,10 +146,6 @@ type RawVersionManifest = {
   };
 };
 
-function defaultCacheBust(): string {
-  return `${Date.now()}-${randomBytes(4).toString("hex")}`;
-}
-
 function redirectTargetUntrusted(response: Response, currentUrl: string): string | null {
   const location = response.headers.get("location");
   if (location === null || location.trim() === "") return null;
@@ -163,9 +159,10 @@ function redirectTargetUntrusted(response: Response, currentUrl: string): string
 
 /**
  * Fetch exact-version release metadata from npm with CDN bypass first, falling back to the normal
- * registry read when the bypass request is unavailable:
+ * registry read when the bypass request is unavailable, disagrees on package/version, or lacks
+ * strict `sha512-...` `dist.integrity`:
  *   1. `https://registry.npmjs.org/<pkg>/<version>?_=<bust>` with `Cache-Control: no-cache` and
- *      `Pragma: no-cache`;
+ *      `Pragma: no-cache` (via shared `probeFreshVersionMetadata`);
  *   2. Normal `https://registry.npmjs.org/<pkg>/<version>` read.
  *
  * Trust rule (non-negotiable):
@@ -187,15 +184,13 @@ export async function fetchNpmReleaseMetadata(
   const registry = (options.registry ?? REGISTRY).replace(/\/+$/, "");
   const fetcher = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? METADATA_TIMEOUT_MS;
-  const bust = (options.cacheBust ?? defaultCacheBust)();
 
   if (!STRICT_VERSION.test(version)) {
     return { ok: false, kind: "parse", url: "", reason: `${version} is not a release version (x.y.z). Nothing was changed.` };
   }
 
   const normalUrl = `${registry}/${encodeURIComponent(pkg)}/${encodeURIComponent(version)}`;
-  const bypassUrl = `${normalUrl}?_=${encodeURIComponent(bust)}`;
-  if (!isAllowedNpmMetadataUrl(normalUrl) || !isAllowedNpmMetadataUrl(bypassUrl)) {
+  if (!isAllowedNpmMetadataUrl(normalUrl)) {
     return {
       ok: false,
       kind: "untrusted-host",
@@ -204,25 +199,42 @@ export async function fetchNpmReleaseMetadata(
     };
   }
 
-  const readEndpoint = async (
-    url: string,
-    source: "bypass" | "registry",
-  ): Promise<NpmMetadataFetchResult | { fallback: true }> => {
+  const fresh = await probeFreshVersionMetadata({
+    pkg,
+    version,
+    registry,
+    fetchImpl: fetcher,
+    timeoutMs,
+    ...(options.cacheBust === undefined ? {} : { cacheBust: options.cacheBust }),
+  });
+  if (fresh.ok) {
+    return { ok: true, source: "bypass", url: fresh.url, release: fresh.release };
+  }
+  if (!fresh.fallback) {
+    return {
+      ok: false,
+      kind: "untrusted-host",
+      ...(fresh.status === undefined ? {} : { status: fresh.status }),
+      url: fresh.url,
+      reason: fresh.reason,
+    };
+  }
+
+  // Fresh endpoint was unavailable, disagreed on package/version, or lacked strict sha512 integrity:
+  // fall back to the normal registry read.
+  const readNormal = async (): Promise<NpmMetadataFetchResult> => {
     let response: Response;
     try {
-      response = await directFetch(url, {
-        headers: source === "bypass"
-          ? { accept: "application/json", "cache-control": "no-cache", pragma: "no-cache" }
-          : { accept: "application/json" },
+      response = await directFetch(normalUrl, {
+        headers: { accept: "application/json" },
         redirect: "error",
         credentials: "omit",
         referrerPolicy: "no-referrer",
         signal: AbortSignal.timeout(timeoutMs),
       }, fetcher);
     } catch (error) {
-      if (source === "bypass") return { fallback: true };
       const detail = error instanceof Error ? error.message : String(error);
-      return { ok: false, kind: "network", url, reason: `${url} could not be reached (${detail}). Nothing was changed.` };
+      return { ok: false, kind: "network", url: normalUrl, reason: `${normalUrl} could not be reached (${detail}). Nothing was changed.` };
     }
 
     if (typeof response.url === "string" && response.url !== "" && !isAllowedNpmMetadataUrl(response.url)) {
@@ -237,7 +249,7 @@ export async function fetchNpmReleaseMetadata(
 
     if (REDIRECT_STATUSES.has(response.status)) {
       await response.body?.cancel().catch(() => {});
-      const untrusted = redirectTargetUntrusted(response, url);
+      const untrusted = redirectTargetUntrusted(response, normalUrl);
       if (untrusted !== null) {
         return {
           ok: false,
@@ -247,39 +259,40 @@ export async function fetchNpmReleaseMetadata(
           reason: `The npm metadata request redirected to an untrusted host (${untrusted.slice(0, 120)}). Nothing was changed.`,
         };
       }
-      if (source === "bypass") return { fallback: true };
-      return { ok: false, kind: "http", status: response.status, url, reason: `${url} redirected unexpectedly (${response.status}). Nothing was changed.` };
+      return { ok: false, kind: "http", status: response.status, url: normalUrl, reason: `${normalUrl} redirected unexpectedly (${response.status}). Nothing was changed.` };
     }
 
     if (response.status !== 200) {
       await response.body?.cancel().catch(() => {});
-      if (source === "bypass") return { fallback: true };
-      return { ok: false, kind: "http", status: response.status, url, reason: `${url} answered ${response.status}. Nothing was changed.` };
+      return { ok: false, kind: "http", status: response.status, url: normalUrl, reason: `${normalUrl} answered ${response.status}. Nothing was changed.` };
     }
 
     let raw: unknown;
     try {
       raw = await response.json();
     } catch {
-      if (source === "bypass") return { fallback: true };
-      return { ok: false, kind: "parse", url, reason: `${url} returned unreadable metadata JSON. Nothing was changed.` };
+      return { ok: false, kind: "parse", url: normalUrl, reason: `${normalUrl} returned unreadable metadata JSON. Nothing was changed.` };
     }
 
     if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-      if (source === "bypass") return { fallback: true };
-      return { ok: false, kind: "parse", url, reason: `${url} returned invalid metadata JSON. Nothing was changed.` };
+      return { ok: false, kind: "parse", url: normalUrl, reason: `${normalUrl} returned invalid metadata JSON. Nothing was changed.` };
     }
 
     const body = raw as RawVersionManifest;
-    if (source === "bypass" && typeof body.version !== "string") {
-      return { fallback: true };
-    }
     if (body.name !== undefined && body.name !== pkg) {
       return {
         ok: false,
         kind: "parse",
-        url,
+        url: normalUrl,
         reason: `The registry answered with package ${String(body.name)}, not ${pkg}. Nothing was changed.`,
+      };
+    }
+    if (typeof body.version !== "string" || body.version !== version) {
+      return {
+        ok: false,
+        kind: "parse",
+        url: normalUrl,
+        reason: `The registry answered with ${String(body.version ?? "")}, not ${version}. Nothing was changed.`,
       };
     }
 
@@ -300,8 +313,8 @@ export async function fetchNpmReleaseMetadata(
 
     return {
       ok: true,
-      source,
-      url,
+      source: "registry",
+      url: normalUrl,
       release: {
         version: typeof body.version === "string" ? body.version : "",
         tarball,
@@ -311,11 +324,13 @@ export async function fetchNpmReleaseMetadata(
     };
   };
 
-  const bypassed = await readEndpoint(bypassUrl, "bypass");
-  if (!("fallback" in bypassed)) return bypassed;
-  const fallback = await readEndpoint(normalUrl, "registry");
-  if ("fallback" in fallback) {
-    return { ok: false, kind: "network", url: normalUrl, reason: `${normalUrl} could not be read. Nothing was changed.` };
+  const fallback = await readNormal();
+  if (!fallback.ok && fallback.kind !== "untrusted-host" && fresh.kind === "missing-integrity" && fresh.incompleteRelease !== undefined) {
+    // Fresh metadata had valid host/pkg/version but lacked strict sha512 integrity, while the normal
+    // registry endpoint is still catching up (e.g. 404). Return the incomplete release so
+    // `resolveReleaseWithIntegrity` keeps polling on schedule instead of aborting early — never
+    // accepting or contacting GitHub until strict sha512 integrity appears.
+    return { ok: true, source: "bypass", url: fresh.url, release: fresh.incompleteRelease };
   }
   return fallback;
 }

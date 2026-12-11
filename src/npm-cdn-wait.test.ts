@@ -1236,4 +1236,62 @@ describe("scripts/npm-cdn-wait.mjs", () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  test("P2 disagreement fallback: fresh metadata naming wrong package/version or lacking integrity falls back to normal registry packument in release gate", async () => {
+    const version = "0.9.167";
+    const goodBytes = Buffer.from("verified-release-tarball-p2-disagree");
+    const goodSha256 = sha256(goodBytes);
+    const goodIntegrity = sha512Sri(goodBytes);
+    const npmTarballUrl = `https://registry.npmjs.org/toolroll/-/toolroll-${version}.tgz`;
+
+    const freshCases: { label: string; body: Record<string, unknown> }[] = [
+      { label: "wrong package name", body: { name: "other-pkg", version, dist: { tarball: npmTarballUrl, integrity: goodIntegrity } } },
+      { label: "wrong version", body: { name: "toolroll", version: "0.9.166", dist: { tarball: npmTarballUrl, integrity: goodIntegrity } } },
+      { label: "missing tarball", body: { name: "toolroll", version, dist: { integrity: goodIntegrity } } },
+      { label: "missing integrity", body: { name: "toolroll", version, dist: { tarball: npmTarballUrl } } },
+      { label: "empty integrity", body: { name: "toolroll", version, dist: { tarball: npmTarballUrl, integrity: "" } } },
+      { label: "downgraded sha256 integrity", body: { name: "toolroll", version, dist: { tarball: npmTarballUrl, integrity: "sha256-downgraded" } } },
+    ];
+
+    for (const one of freshCases) {
+      const seen: string[] = [];
+      const probe = await probeNpmCdn({
+        pkg: "toolroll",
+        version,
+        sha256: goodSha256,
+        allowGithubMirror: true,
+        cacheBust: () => "gate-disagree",
+        fetchImpl: (async (input: string | URL | Request) => {
+          const target = String(input);
+          seen.push(target);
+          if (target === `https://registry.npmjs.org/toolroll/${version}?_=gate-disagree`) {
+            return new Response(JSON.stringify(one.body), { status: 200 });
+          }
+          if (target === "https://registry.npmjs.org/toolroll") {
+            return new Response(JSON.stringify({
+              "dist-tags": { latest: version },
+              versions: { [version]: { dist: { tarball: npmTarballUrl, integrity: goodIntegrity } } },
+            }), { status: 200 });
+          }
+          if (target === npmTarballUrl) {
+            return new Response(goodBytes, { status: 200, headers: { "content-length": String(goodBytes.length) } });
+          }
+          throw new Error(`unexpected URL (${one.label}): ${target}`);
+        }) as typeof fetch,
+      });
+
+      expect(probe, one.label).toEqual({
+        ready: true,
+        tarballUrl: npmTarballUrl,
+        bytes: goodBytes.length,
+        source: "npm",
+        integrity: goodIntegrity,
+      });
+      expect(seen, one.label).toEqual([
+        `https://registry.npmjs.org/toolroll/${version}?_=gate-disagree`,
+        "https://registry.npmjs.org/toolroll",
+        npmTarballUrl,
+      ]);
+    }
+  });
 });

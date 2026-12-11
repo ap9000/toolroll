@@ -1085,4 +1085,169 @@ describe("rm-163: fresh npm version metadata read with CDN bypass and strict hos
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  test("P2 disagreement fallback: fresh metadata naming wrong package/version or lacking strict sha512 integrity falls back to normal registry read in updater", async () => {
+    const version = "0.9.167";
+    const tarball = `${REGISTRY}/toolroll/-/toolroll-${version}.tgz`;
+    const attestUrl = `${REGISTRY}/-/npm/v1/attestations/toolroll@${version}`;
+    const integrity = sriOf(TARBALL);
+
+    // 1. Direct fetchNpmReleaseMetadata fallback cases: wrong package name, wrong version, missing tarball, missing/empty/non-sha512 integrity.
+    const freshDisagreements: { label: string; body: Record<string, unknown> }[] = [
+      { label: "wrong package name", body: { name: "other-pkg", version, dist: { tarball, integrity, attestations: { url: attestUrl } } } },
+      { label: "wrong version", body: { name: "toolroll", version: "0.9.166", dist: { tarball, integrity, attestations: { url: attestUrl } } } },
+      { label: "missing tarball", body: { name: "toolroll", version, dist: { integrity, attestations: { url: attestUrl } } } },
+      { label: "missing integrity", body: { name: "toolroll", version, dist: { tarball, attestations: { url: attestUrl } } } },
+      { label: "empty integrity", body: { name: "toolroll", version, dist: { tarball, integrity: "", attestations: { url: attestUrl } } } },
+      { label: "downgraded sha256 integrity", body: { name: "toolroll", version, dist: { tarball, integrity: `sha256-${createHash("sha256").update(TARBALL).digest("base64")}`, attestations: { url: attestUrl } } } },
+    ];
+
+    for (const one of freshDisagreements) {
+      const seen: string[] = [];
+      const res = await fetchNpmReleaseMetadata(version, {
+        cacheBust: () => "disagree-1",
+        fetchImpl: (async (input: string | URL | Request) => {
+          const url = String(input);
+          seen.push(url);
+          if (url === `${REGISTRY}/toolroll/${version}?_=disagree-1`) {
+            return new Response(JSON.stringify(one.body), { status: 200 });
+          }
+          if (url === `${REGISTRY}/toolroll/${version}`) {
+            return new Response(JSON.stringify({
+              name: "toolroll",
+              version,
+              dist: { tarball, integrity, attestations: { url: attestUrl } },
+            }), { status: 200 });
+          }
+          throw new Error(`unexpected URL (${one.label}): ${url}`);
+        }) as typeof fetch,
+      });
+
+      expect(res, one.label).toEqual({
+        ok: true,
+        source: "registry",
+        url: `${REGISTRY}/toolroll/${version}`,
+        release: { version, tarball, integrity, attestations: attestUrl },
+      });
+      expect(seen, one.label).toEqual([
+        `${REGISTRY}/toolroll/${version}?_=disagree-1`,
+        `${REGISTRY}/toolroll/${version}`,
+      ]);
+    }
+
+    // 2. End-to-end updater (machineSystem): when fresh metadata lacks dist.integrity, updater immediately tries normal registry read
+    //    instead of retrying fresh only, and completes the update on attempt 1.
+    const updVer = "0.7.0";
+    const updTarball = `${REGISTRY}/toolroll/-/toolroll-${updVer}.tgz`;
+    const updAttest = `${REGISTRY}/-/npm/v1/attestations/toolroll@${updVer}`;
+    const f = fixture();
+    try {
+      const npm = scriptedDualNpm();
+      const seen: string[] = [];
+      const sleeps: number[] = [];
+      let clock = Date.parse("2026-12-11T00:00:00Z");
+      const sleepSpy = async (ms: number) => { sleeps.push(ms); clock += ms; };
+      const fakeFetch = (async (input: string | URL | Request) => {
+        const url = String(input);
+        seen.push(url);
+        if (url === `${REGISTRY}/toolroll/${updVer}?_=fresh-no-int`) {
+          return new Response(JSON.stringify({
+            name: "toolroll",
+            version: updVer,
+            dist: { tarball: updTarball, integrity: "", attestations: { url: updAttest } },
+          }), { status: 200 });
+        }
+        if (url === `${REGISTRY}/toolroll/${updVer}`) {
+          return new Response(JSON.stringify({
+            name: "toolroll",
+            version: updVer,
+            dist: { tarball: updTarball, integrity, attestations: { url: updAttest } },
+          }), { status: 200 });
+        }
+        if (url === updTarball) {
+          return new Response(Buffer.from(TARBALL), { status: 200, headers: { "content-length": String(TARBALL.byteLength) } });
+        }
+        if (url === updAttest) return new Response(JSON.stringify(provenance()), { status: 200 });
+        throw new Error(`unexpected URL: ${url}`);
+      }) as typeof fetch;
+
+      const machine = machineSystem(join(f.root, "home"), {}, {
+        exec: npm.exec,
+        fetch: fakeFetch,
+        cacheBust: () => "fresh-no-int",
+        now: () => new Date(clock),
+        sleep: sleepSpy,
+        npmTarballWaitMs: 500,
+        npmTarballPollMs: 100,
+      });
+      const outcome = await f.start({
+        now: () => new Date(clock),
+        sleep: sleepSpy,
+        ...machineOverrides(machine),
+      });
+      expect(outcome.ok).toBe(true);
+      expect(outcome.phase).toBe("complete");
+      expect(sleeps).toEqual([]);
+      expect(seen.slice(0, 2)).toEqual([
+        `${REGISTRY}/toolroll/${updVer}?_=fresh-no-int`,
+        `${REGISTRY}/toolroll/${updVer}`,
+      ]);
+    } finally { f.close(); }
+
+    // 3. When fresh lacks integrity AND normal CDN still returns 404 on attempt 1, updater retries on schedule until
+    //    strict sha512 integrity appears on attempt 2 (never calling GitHub on attempt 1).
+    const fRetry = fixture();
+    try {
+      const npm = scriptedDualNpm();
+      const seen: string[] = [];
+      const sleeps: number[] = [];
+      let attempt = 0;
+      let clock = Date.parse("2026-12-11T00:00:00Z");
+      const sleepSpy = async (ms: number) => { sleeps.push(ms); clock += ms; };
+      const fakeFetch = (async (input: string | URL | Request) => {
+        const url = String(input);
+        seen.push(url);
+        if (url.startsWith(`${REGISTRY}/toolroll/${updVer}?_=`)) {
+          attempt += 1;
+          return new Response(JSON.stringify({
+            name: "toolroll",
+            version: updVer,
+            dist: {
+              tarball: updTarball,
+              ...(attempt >= 2 ? { integrity } : {}),
+              attestations: { url: updAttest },
+            },
+          }), { status: 200 });
+        }
+        if (url === `${REGISTRY}/toolroll/${updVer}`) {
+          return new Response("stale CDN 404", { status: 404 });
+        }
+        if (url === updTarball) {
+          return new Response(Buffer.from(TARBALL), { status: 200, headers: { "content-length": String(TARBALL.byteLength) } });
+        }
+        if (url === updAttest) return new Response(JSON.stringify(provenance()), { status: 200 });
+        throw new Error(`unexpected URL: ${url}`);
+      }) as typeof fetch;
+
+      const machine = machineSystem(join(fRetry.root, "home"), {}, {
+        exec: npm.exec,
+        fetch: fakeFetch,
+        cacheBust: () => `retry-${attempt + 1}`,
+        now: () => new Date(clock),
+        sleep: sleepSpy,
+        npmTarballWaitMs: 500,
+        npmTarballPollMs: 100,
+      });
+      const outcome = await fRetry.start({
+        now: () => new Date(clock),
+        sleep: sleepSpy,
+        ...machineOverrides(machine),
+      });
+      expect(outcome.ok).toBe(true);
+      expect(outcome.phase).toBe("complete");
+      expect(attempt).toBe(2);
+      expect(sleeps).toEqual([100]);
+      expect(seen.some(u => u.includes("github.com"))).toBe(false);
+    } finally { fRetry.close(); }
+  });
 });

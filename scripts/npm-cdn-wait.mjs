@@ -39,6 +39,7 @@ import {
   isAllowedNpmMetadataUrl,
   isAllowedNpmTarballUrl,
   isStrictSha512Integrity,
+  probeFreshVersionMetadata,
   sha512MatchesIntegrity,
 } from "../src/npm-release-shared.mjs";
 
@@ -222,10 +223,9 @@ function untrustedRedirectTarget(res, currentUrl) {
 }
 
 /**
- * Probe npm's exact-version metadata endpoint with CDN bypass headers + cache-busting query:
- * `https://registry.npmjs.org/<pkg>/<version>?_=<bust>`.
- * Returns `{ ok: true, source: "fresh", url, tarballUrl, integrity }` or
- * `{ ok: false, kind: "untrusted-host" | "invalid" | "unavailable", why }`.
+ * Probe npm's exact-version metadata endpoint with CDN bypass headers + cache-busting query via the
+ * shared `probeFreshVersionMetadata` helper so updater and gate share the exact same trust and
+ * disagreement-fallback rules.
  */
 async function probeFreshMetadata({
   pkg,
@@ -235,74 +235,24 @@ async function probeFreshMetadata({
   now = () => Date.now(),
   cacheBust = () => defaultCacheBust(now),
 }) {
-  const base = registry.replace(/\/+$/, "");
-  const bust = cacheBust();
-  const freshUrl = `${base}/${encodeURIComponent(pkg)}/${encodeURIComponent(version)}?_=${encodeURIComponent(bust)}`;
-  if (!isAllowedNpmMetadataUrl(base) || !isAllowedNpmMetadataUrl(freshUrl)) {
-    return { ok: false, kind: "untrusted-host", why: `metadata URL rejected (${cleanMessage(freshUrl)})` };
-  }
-  let res;
-  try {
-    res = await directFetch(freshUrl, {
-      headers: {
-        accept: "application/json",
-        "cache-control": "no-cache",
-        pragma: "no-cache",
-      },
-      redirect: "error",
-      credentials: "omit",
-      referrerPolicy: "no-referrer",
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    }, fetchImpl);
-  } catch (error) {
-    return { ok: false, kind: "unavailable", why: `fresh metadata request failed (${cleanMessage(error?.message ?? error)})` };
-  }
-  if (typeof res.url === "string" && res.url !== "" && !isAllowedNpmMetadataUrl(res.url)) {
-    try { await res.body?.cancel?.(); } catch { /* ignore */ }
-    return { ok: false, kind: "untrusted-host", why: `fresh metadata response host rejected (${cleanMessage(res.url)})` };
-  }
-  if (res.status >= 300 && res.status < 400) {
-    try { await res.body?.cancel?.(); } catch { /* ignore */ }
-    const bad = untrustedRedirectTarget(res, freshUrl);
-    if (bad !== null) {
-      return { ok: false, kind: "untrusted-host", why: `fresh metadata redirected to untrusted host (${cleanMessage(bad)})` };
-    }
-    return { ok: false, kind: "unavailable", why: `fresh metadata redirected unexpectedly (HTTP ${res.status})` };
-  }
-  if (res.status !== 200) {
-    try { await res.body?.cancel?.(); } catch { /* ignore */ }
-    return { ok: false, kind: "unavailable", why: `fresh metadata answered HTTP ${res.status}` };
-  }
-  let doc;
-  try { doc = await res.json(); } catch {
-    return { ok: false, kind: "unavailable", why: "fresh metadata JSON unreadable" };
-  }
-  if (doc === null || typeof doc !== "object" || Array.isArray(doc) || typeof doc.version !== "string") {
-    return { ok: false, kind: "unavailable", why: "fresh metadata response is not a version manifest" };
-  }
-  if (doc.name !== undefined && doc.name !== pkg) {
-    return { ok: false, kind: "invalid", why: `fresh metadata named package ${JSON.stringify(doc.name)}, expected ${pkg}` };
-  }
-  if (doc.version !== version) {
-    return { ok: false, kind: "invalid", why: `fresh metadata answered version ${JSON.stringify(doc.version)}, expected ${version}` };
-  }
-  const tarballUrl = doc?.dist?.tarball;
-  if (typeof tarballUrl !== "string" || tarballUrl === "") {
-    return { ok: false, kind: "invalid", why: `versions[${version}] missing tarball URL in fresh metadata` };
-  }
-  if (!isAllowedTarballUrl(tarballUrl, base)) {
-    return { ok: false, kind: "untrusted-host", why: `tarball URL rejected (${cleanMessage(tarballUrl)})` };
-  }
-  const integrity = doc?.dist?.integrity;
-  if (!isStrictSha512Integrity(integrity)) {
-    return { ok: false, kind: "missing-integrity", why: `versions[${version}] missing valid sha512 dist.integrity in fresh metadata` };
+  const probed = await probeFreshVersionMetadata({
+    pkg,
+    version,
+    registry,
+    fetchImpl,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    now,
+    cacheBust,
+  });
+  if (!probed.ok) {
+    return { ok: false, kind: probed.kind, fallback: probed.fallback, why: probed.reason };
   }
   return {
     ok: true,
     source: "fresh",
-    url: freshUrl,
-    tarballUrl,
-    integrity,
+    url: probed.url,
+    tarballUrl: probed.release.tarball,
+    integrity: probed.release.integrity,
   };
 }
 
@@ -405,7 +355,7 @@ export async function probeNpmCdn({
 
   let metadata = await probeFreshMetadata({ pkg, version, registry: base, fetchImpl, now, cacheBust });
   if (!metadata.ok) {
-    if (metadata.kind === "untrusted-host" || metadata.kind === "invalid") {
+    if (!metadata.fallback) {
       return { ready: false, why: metadata.why };
     }
     metadata = await probeCdnMetadata({ pkg, version, registry: base, requireLatest, fetchImpl });
