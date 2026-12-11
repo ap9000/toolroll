@@ -11,40 +11,6 @@ import { parseReviewContext, reviewContextCustodyProblem } from "./review-contex
 import { canonicalProject } from './project.js';
 import { memoryUseOf, recordLessonUse } from './memory-use.js';
 
-export const LEARNING_SCHEMA = `
-CREATE TABLE IF NOT EXISTS learning_capture (
- source INTEGER PRIMARY KEY REFERENCES run(id), reviewer INTEGER NOT NULL REFERENCES run(id),
- repo TEXT NOT NULL, identity TEXT NOT NULL, environment TEXT NOT NULL, payload TEXT NOT NULL, catalog TEXT NOT NULL, created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS learning_policy (
- repo TEXT PRIMARY KEY, identity TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),
- revision INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE IF NOT EXISTS project_lesson (
- id INTEGER PRIMARY KEY, repo TEXT NOT NULL, identity TEXT NOT NULL, source INTEGER NOT NULL REFERENCES run(id),
- reviewer INTEGER NOT NULL REFERENCES run(id), finding TEXT NOT NULL, payload TEXT NOT NULL, sha TEXT NOT NULL,
- status TEXT NOT NULL CHECK(status IN ('proposed','adopted','disabled')), version INTEGER NOT NULL DEFAULT 1,
- adopted_by TEXT, UNIQUE(source, finding)
-);
-CREATE TABLE IF NOT EXISTS learning_event (
- id INTEGER PRIMARY KEY, repo TEXT NOT NULL, actor TEXT NOT NULL, at TEXT NOT NULL,
- action TEXT NOT NULL, before_state TEXT NOT NULL, after_state TEXT NOT NULL, reason TEXT NOT NULL,
- lesson INTEGER REFERENCES project_lesson(id), run INTEGER REFERENCES run(id), evidence TEXT NOT NULL,
- dedupe TEXT UNIQUE
-);
-CREATE INDEX IF NOT EXISTS learning_event_project ON learning_event(repo,id);
-CREATE TABLE IF NOT EXISTS learning_snapshot (
- run INTEGER PRIMARY KEY REFERENCES run(id), repo TEXT NOT NULL, identity TEXT NOT NULL,
- payload TEXT NOT NULL, sha TEXT NOT NULL, created_at TEXT NOT NULL
-);
-CREATE TRIGGER IF NOT EXISTS learning_event_no_update BEFORE UPDATE ON learning_event BEGIN SELECT RAISE(ABORT,'learning history is append-only'); END;
-CREATE TRIGGER IF NOT EXISTS learning_event_no_delete BEFORE DELETE ON learning_event BEGIN SELECT RAISE(ABORT,'learning history is append-only'); END;
-CREATE TRIGGER IF NOT EXISTS learning_snapshot_no_update BEFORE UPDATE ON learning_snapshot BEGIN SELECT RAISE(ABORT,'learning snapshots are immutable'); END;
-CREATE TRIGGER IF NOT EXISTS learning_snapshot_no_delete BEFORE DELETE ON learning_snapshot BEGIN SELECT RAISE(ABORT,'learning snapshots are immutable'); END;
-CREATE TRIGGER IF NOT EXISTS project_lesson_content_immutable BEFORE UPDATE OF repo,identity,source,reviewer,finding,payload,sha ON project_lesson BEGIN SELECT RAISE(ABORT,'learning sources are immutable'); END;
-CREATE TRIGGER IF NOT EXISTS learning_capture_no_update BEFORE UPDATE ON learning_capture BEGIN SELECT RAISE(ABORT,'learning sources are immutable'); END;
-CREATE TRIGGER IF NOT EXISTS learning_capture_no_delete BEFORE DELETE ON learning_capture BEGIN SELECT RAISE(ABORT,'learning sources are immutable'); END;
-`;
 export type LearningEvidence = { runId?: number; artifactId: number; sha256: string; excerpt: string };
 export type LearningCandidate = { kind: 'project' | 'system'; observation: string; action: string; paths: string[]; phases: ('plan' | 'build' | 'review')[]; evidence: LearningEvidence[] };
 type Payload = LearningCandidate & { environment: string; fingerprint: string; platform: string; head: string };
