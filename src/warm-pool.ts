@@ -68,11 +68,11 @@ import {
 const DAY_MS = 86_400_000;
 const READ_ONLY = ["--no-optional-locks"] as const;
 
-export const WARM_DIR = ".warm";
-export const WARM_POOL_TARGET_PER_REPO = 2;
-export const WARM_POOL_MAX_PER_REPO = 4;
-export const WARM_POOL_MAX_TOTAL = 8;
-export const WARM_POOL_MAX_BYTES = 2 * GIB;
+const WARM_DIR = ".warm";
+const WARM_POOL_TARGET_PER_REPO = 2;
+const WARM_POOL_MAX_PER_REPO = 4;
+const WARM_POOL_MAX_TOTAL = 8;
+const WARM_POOL_MAX_BYTES = 2 * GIB;
 export const WARM_POOL_DISK_HEADROOM = 2 * GIB;
 /** Warm standby slots never sit around past 2 days idle (or the configured idle limit when shorter). */
 export const WARM_SLOT_MAX_IDLE_MS = 2 * DAY_MS;
@@ -80,13 +80,13 @@ export const WARM_SLOT_MAX_IDLE_MS = 2 * DAY_MS;
 export const WARM_POOL_PASS_MS = 20_000;
 
 export const WORKTREE_INCLUDE_FILE = ".worktreeinclude";
-export const WORKTREE_INCLUDE_MAX_FILES = 100;
-export const WORKTREE_INCLUDE_MAX_BYTES = 10 * 1024 * 1024;
+const WORKTREE_INCLUDE_MAX_FILES = 100;
+const WORKTREE_INCLUDE_MAX_BYTES = 10 * 1024 * 1024;
 const WORKTREE_INCLUDE_FILE_MAX_BYTES = 64 * 1024;
 const WARM_META_SUFFIX = ".warm.json";
 const INCLUDED_RECORD_SUFFIX = ".included.json";
 
-export type WarmSlotMeta = {
+type WarmSlotMeta = {
   version: 1;
   repo: string;
   baseCommit: string;
@@ -133,12 +133,12 @@ export type WarmClaimResult =
     }
   | { ok: false; reason: string };
 
-export type IncludedRecord = {
+type IncludedRecord = {
   version: 1;
   files: Record<string, string>;
 };
 
-export type WorktreeIncludeRule = {
+type WorktreeIncludeRule = {
   negate: boolean;
   anchored: boolean;
   dirOnly: boolean;
@@ -169,7 +169,7 @@ export function warmRoot(poolRoot: string): string {
 }
 
 /** Per-project warm standby folder, collision-free across repos sharing a basename. */
-export function warmRepoDir(poolRoot: string, repo: string): string {
+function warmRepoDir(poolRoot: string, repo: string): string {
   const norm = normalisePath(canonical(repo));
   const digest = createHash("sha256").update(norm, "utf8").digest("hex").slice(0, 8);
   return join(warmRoot(poolRoot), `${safeSegment(basenameOf(repo))}-${digest}`);
@@ -186,7 +186,7 @@ export function isWarmPath(poolRoot: string, target: string): boolean {
 }
 
 /** Target warm slot count per repo (clamped 0..4, honoring `TOOLROLL_WARM_POOL_SIZE`). */
-export function warmTargetCount(env: NodeJS.ProcessEnv = process.env, override?: number): number {
+function warmTargetCount(env: NodeJS.ProcessEnv = process.env, override?: number): number {
   const raw = override !== undefined ? override : env["TOOLROLL_WARM_POOL_SIZE"] !== undefined ? Number(env["TOOLROLL_WARM_POOL_SIZE"]) : WARM_POOL_TARGET_PER_REPO;
   if (!Number.isFinite(raw)) return WARM_POOL_TARGET_PER_REPO;
   return Math.max(0, Math.min(WARM_POOL_MAX_PER_REPO, Math.floor(raw)));
@@ -785,11 +785,11 @@ export async function claimWarmSlot(args: {
 // ---------------------------------------------------------------------------
 
 /** Sidecar digest record placed BESIDE the checkout (outside build write allowlist, invisible to `git status`). */
-export function includedRecordPath(checkoutPath: string): string {
+function includedRecordPath(checkoutPath: string): string {
   return `${checkoutPath}${INCLUDED_RECORD_SUFFIX}`;
 }
 
-export function readIncludedRecord(checkoutPath: string): IncludedRecord | null {
+function readIncludedRecord(checkoutPath: string): IncludedRecord | null {
   try {
     const file = includedRecordPath(checkoutPath);
     const stat = lstatSync(file);
@@ -823,7 +823,7 @@ function readRegularBounded(filePath: string, maxBytes: number): Buffer | null {
 }
 
 /** Parse `.worktreeinclude` rules (gitignore-style lines; refuses traversal, `.git`, and `node_modules`). */
-export function parseWorktreeInclude(text: string): WorktreeIncludeRule[] {
+function parseWorktreeInclude(text: string): WorktreeIncludeRule[] {
   const rules: WorktreeIncludeRule[] = [];
   for (const rawLine of text.split(/\r?\n/)) {
     const trimmed = rawLine.trim();

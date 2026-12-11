@@ -320,7 +320,7 @@ describe("per-checkout port and database isolation", () => {
         host: hostname(),
         repos: [repo],
         capacity: 2,
-        agents: [{ provider: "claude", billing: "subscription", models: ["claude-sonnet-4-6"] }],
+        agents: ["claude"],
         now: T0,
       });
       store.createTask({ id: "iso-build", title: "Isolated build env" }, T0);
@@ -447,7 +447,6 @@ describe("per-checkout port and database isolation", () => {
         timeoutSeconds: 300,
         repairTimeoutSeconds: 300,
         repairModel: "inherit",
-        checkAccess: "sandboxed",
         writes: "workspace",
       };
       await launchInlineCheck({
