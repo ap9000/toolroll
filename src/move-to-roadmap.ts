@@ -91,7 +91,7 @@ export type MoveToRoadmapResult =
   | { ok: true; status: number; moved: MoveToRoadmapMoved[]; skipped: MoveToRoadmapSkipped[]; digest: string }
   | { ok: false; status: number; error: string; message: string; preview?: MoveToRoadmapPreview };
 
-export type PromotedFromRoadmapInfo = {
+type PromotedFromRoadmapInfo = {
   itemId: string;
   itemTitle: string | null;
   earlierTasks: { taskId: string; title: string }[];
