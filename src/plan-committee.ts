@@ -485,7 +485,27 @@ function mergeCommitteeDisagreements(
   }
 
   const remainingSlots = Math.max(0, MAX_DISAGREEMENTS - required.length);
-  const keptPass1 = pass1.slice(0, remainingSlots);
+  if (pass1.length > remainingSlots) {
+    // Over capacity across distinct topics: keep all required mechanical findings plus distinct optional topics
+    // (one entry per topic, zero duplicates) and reserve the final slot for a "+N more topics: …" summary so
+    // no topic is ever silently dropped.
+    const directSlots = Math.max(0, remainingSlots - 1);
+    const keptPass1 = pass1.slice(0, directSlots);
+    const overflow = pass1.slice(directSlots);
+    const overflowNames = overflow.map(item => normalizeComparableText(item.topic));
+    const topicPrefix = `+${overflow.length} more ${overflow.length === 1 ? "topic" : "topics"}: `;
+    return [
+      ...keptPass1,
+      ...required.slice(0, MAX_DISAGREEMENTS),
+      {
+        topic: clipDisagreementText(`${topicPrefix}${overflowNames.join(", ")}`, 200),
+        drafterA: clipDisagreementText(overflow.map(item => `${item.topic}: ${item.drafterA}`).join("; "), 560),
+        drafterB: clipDisagreementText(overflow.map(item => `${item.topic}: ${item.drafterB}`).join("; "), 560),
+        resolution: clipDisagreementText(overflow.map(item => `${item.topic}: ${item.resolution}`).join("; "), 560),
+      },
+    ];
+  }
+  const keptPass1 = pass1;
   const extraSlots = Math.max(0, remainingSlots - keptPass1.length);
   const keptPass2 = pass2.slice(0, extraSlots);
 

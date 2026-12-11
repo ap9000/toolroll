@@ -974,6 +974,7 @@ describe("rm-88: two independent drafters + third synthesizer + disagreement + n
     expect(goalEntries4).toHaveLength(1);
     expect(goalEntries4[0]!.resolution).toContain("hardware support");
     expect(saved4!.disagreements.map(d => d.topic)).toContain("Acceptance criteria");
+    expect(saved4!.disagreements.at(-1)?.topic).toBe("+2 more topics: Note 10, Note 11");
 
     // Case 5: Truncation must never drop a whole topic (keep at least one entry per topic before taking
     // duplicate entries of another topic, even when >12 raw entries arrive).
@@ -1051,6 +1052,96 @@ describe("rm-88: two independent drafters + third synthesizer + disagreement + n
     const topics5 = new Set(saved5!.disagreements.map(d => d.topic));
     for (const expectedTopic of ["Naming", "Security", "Rollback", "Telemetry", "Goal", "Files touched"]) {
       expect(topics5.has(expectedTopic)).toBe(true);
+    }
+
+    // Case 6: Over capacity across distinct topics (>12 unique topics + duplicates) never drops a whole topic:
+    // keeps at least one entry per kept topic (zero duplicates) and appends a final "+N more topics: …" line.
+    const t6 = setupTask("f3-overflow-topics", "Topic overflow summary test");
+    const res6 = await runCommitteePlan(store, {
+      taskId: "f3-overflow-topics",
+      repo: REPO,
+      runId: t6.runId,
+      evidenceRoot: root,
+      now: now(),
+      authModeOf: () => "subscription",
+      billingOf: () => "subscription",
+      invoker: async ({ role }) => {
+        if (role === "drafter-a") {
+          return {
+            ok: true,
+            raw: JSON.stringify({
+              version: 1,
+              goal: "Use SQLite queue",
+              outOfScope: "Same",
+              touches: ["src/queue.ts"],
+              acceptance: [{ id: "c1", statement: "Same", evidence: ["check"], how: null }],
+              plan: validPlanDoc("Same approach"),
+              amendment: null,
+              waitsOn: [],
+            }),
+          };
+        }
+        if (role === "drafter-b") {
+          return {
+            ok: true,
+            raw: JSON.stringify({
+              version: 1,
+              goal: "Use SQLite queue with worker leases",
+              outOfScope: "Same",
+              touches: ["src/queue.ts", "src/lease.ts"],
+              acceptance: [{ id: "c1", statement: "Same", evidence: ["check"], how: null }],
+              plan: validPlanDoc("Same approach"),
+              amendment: null,
+              waitsOn: [],
+            }),
+          };
+        }
+        const distinctTopics = [
+          "Auth", "Caching", "Retries", "Backoff", "Logging",
+          "Metrics", "Timeouts", "Pagination", "Schemas",
+          "Migration", "Rollback", "RateLimits", "Webhooks", "Audit",
+        ];
+        return {
+          ok: true,
+          raw: JSON.stringify({
+            version: 1,
+            goal: "Use SQLite queue with worker leases",
+            outOfScope: "Same",
+            touches: ["src/queue.ts", "src/lease.ts"],
+            acceptance: [{ id: "c1", statement: "Same", evidence: ["check"], how: null }],
+            plan: validPlanDoc("Same approach"),
+            amendment: null,
+            waitsOn: [],
+            disagreements: [
+              // Duplicate Auth entries should never take slots away from distinct topics.
+              { topic: "Auth", drafterA: "Cookie A1", drafterB: "Token B1", resolution: "Picked Cookie." },
+              { topic: "Auth", drafterA: "Cookie A2", drafterB: "Token B2", resolution: "Picked Cookie 2." },
+              ...distinctTopics.slice(1).map(topic => ({
+                topic,
+                drafterA: `${topic} A`,
+                drafterB: `${topic} B`,
+                resolution: `${topic} resolved`,
+              })),
+            ],
+          }),
+        };
+      },
+    });
+    expect(res6.ok).toBe(true);
+    if (!res6.ok) return;
+    const saved6 = planCommitteeRecordOf(store, root, t6.ref.id);
+    expect(saved6).not.toBeNull();
+    expect(saved6!.disagreements).toHaveLength(12);
+    // Required mechanical topics stay present; duplicates of Auth never take slots.
+    expect(saved6!.disagreements.filter(d => d.topic === "Auth")).toHaveLength(1);
+    expect(saved6!.disagreements.map(d => d.topic)).toContain("Goal");
+    expect(saved6!.disagreements.map(d => d.topic)).toContain("Files touched");
+    // Final entry summarizes the 5 overflow topics without dropping any of them.
+    const last6 = saved6!.disagreements.at(-1)!;
+    expect(last6.topic).toBe("+5 more topics: Migration, Rollback, RateLimits, Webhooks, Audit");
+    for (const missing of ["Migration", "Rollback", "RateLimits", "Webhooks", "Audit"]) {
+      expect(last6.drafterA).toContain(missing);
+      expect(last6.drafterB).toContain(missing);
     }
     expect(token).toBeTruthy();
   });
