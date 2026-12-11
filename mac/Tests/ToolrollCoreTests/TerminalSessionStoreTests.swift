@@ -457,4 +457,38 @@ struct TerminalSessionStoreTests {
         }
         _ = sB
     }
+
+    @Test("LocalConsoleConnector.signInWithPassword refuses non-loopback origins and encodes password characters safely")
+    func localConsolePasswordSignInContract() async throws {
+        await #expect(throws: ToolrollClientError.invalidOrigin("https://example.com")) {
+            _ = try await LocalConsoleConnector.signInWithPassword(
+                origin: "https://example.com",
+                account: "alex",
+                password: "secret+value&more=1",
+                databasePath: "/tmp/orders.db",
+                session: StubURLProtocol.session()
+            )
+        }
+
+        let server = StubServer { req, _ in
+            if req.path == "/login" {
+                #expect(req.headers["X-Toolroll-Client"] == "terminal")
+                #expect(req.form["name"] == "alex")
+                #expect(req.form["token"] == "secret+value&more=1")
+                return .json(200, #"{"version":1,"account":"alex","cookie":{"name":"standing-orders_session","value":"abc123"},"csrf":"csrf1","key":"key1","epoch":"ep1","passwordSet":true}"#)
+            }
+            return .json(404, #"{"error":"not found"}"#)
+        }
+        let port = StubRegistry.register(server)
+        let creds = try await LocalConsoleConnector.signInWithPassword(
+            origin: "http://127.0.0.1:\(port)",
+            account: "alex",
+            password: "secret+value&more=1",
+            databasePath: "/tmp/orders.db",
+            session: StubURLProtocol.session()
+        )
+        #expect(creds.account == "alex")
+        #expect(creds.cookieHeader == "standing-orders_session=abc123")
+        #expect(creds.passwordSet == true)
+    }
 }

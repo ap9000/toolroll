@@ -212,6 +212,7 @@ public final class WorkbenchStore {
     public var isSignInSheetOpen: Bool = false
     public var signInProblem: String? = nil
     public var signInBusy: Bool = false
+    public private(set) var pendingLocalConsole: LocalConsoleDescriptor? = nil
     public var isProjectSettingsOpen: Bool = false
     public var projectSettingsTargetName: String? = nil
     public private(set) var projectSettingsSnapshot: ToolrollClient.ProjectSettingsSnapshot? = nil
@@ -3162,6 +3163,28 @@ public final class WorkbenchStore {
             signInProblem = "Enter your password."
             return false
         }
+        if client == nil, let pending = pendingLocalConsole {
+            signInBusy = true
+            defer { signInBusy = false }
+            do {
+                let creds = try await LocalConsoleConnector.signInWithPassword(
+                    origin: pending.origin,
+                    account: pending.account,
+                    password: password,
+                    databasePath: pending.databasePath
+                )
+                pendingLocalConsole = nil
+                isSignInSheetOpen = false
+                await adoptConnectedLocalSession(creds, silent: false)
+                if saveToTouchID && isTouchIDAvailable {
+                    _ = enableTouchID(password: password)
+                }
+                return true
+            } catch {
+                signInProblem = error.localizedDescription
+                return false
+            }
+        }
         guard let client, isLocalSession else {
             signInProblem = "Toolroll isn't connected locally. Run `toolroll up`, then try again."
             return false
@@ -3258,6 +3281,7 @@ public final class WorkbenchStore {
         localReconnectTask?.cancel()
         localReconnectTask = nil
         isAutoConnectingLocal = false
+        self.pendingLocalConsole = nil
         self.isLocalSession = true
         self.localDatabasePath = creds.databasePath
         self.missingRuntimeInstallCommand = nil
@@ -3309,6 +3333,25 @@ public final class WorkbenchStore {
     public func connectToLocalConsoleIfAvailable(silent: Bool = false) async -> Bool {
         if let creds = await LocalConsoleConnector.discoverAndConnect() {
             await adoptConnectedLocalSession(creds, silent: silent)
+            return true
+        }
+        if let descriptor = LocalConsoleConnector.discoverPasswordProtectedConsole() {
+            pendingLocalConsole = descriptor
+            let localProf = ConnectionProfile(
+                name: "local",
+                origin: descriptor.origin,
+                account: descriptor.account,
+                token: "",
+                label: "Local Toolroll (\(descriptor.origin.replacingOccurrences(of: "http://", with: "")))",
+                isDemo: false
+            )
+            let loaded = profileStore.load()
+            profiles = [localProf] + loaded.profiles.filter { $0.name != "local" }
+            activeProfile = localProf
+            isLocalSession = true
+            localDatabasePath = descriptor.databasePath
+            passwordSet = true
+            isSignInSheetOpen = true
             return true
         }
         if !silent {

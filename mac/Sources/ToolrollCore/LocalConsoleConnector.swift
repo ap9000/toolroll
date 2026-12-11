@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import Security
 import SQLite3
 
 public struct LocalSessionCredentials: Sendable, Equatable {
@@ -31,6 +32,18 @@ public struct LocalSessionCredentials: Sendable, Equatable {
         self.epoch = epoch
         self.databasePath = databasePath
         self.passwordSet = passwordSet
+    }
+}
+
+public struct LocalConsoleDescriptor: Sendable, Equatable {
+    public let origin: String
+    public let databasePath: String
+    public let account: String
+
+    public init(origin: String, databasePath: String, account: String) {
+        self.origin = origin
+        self.databasePath = databasePath
+        self.account = account
     }
 }
 
@@ -86,6 +99,74 @@ public enum LocalConsoleConnector {
         return nil
     }
 
+    public static func discoverPasswordProtectedConsole() -> LocalConsoleDescriptor? {
+        for dbPath in candidateDatabasePaths() {
+            guard FileManager.default.fileExists(atPath: dbPath),
+                  let row = readConsoleInstance(databasePath: dbPath)
+            else { continue }
+
+            let dir = (dbPath as NSString).deletingLastPathComponent
+            let socketPath = ((dir as NSString).appendingPathComponent(".toolroll-run") as NSString)
+                .appendingPathComponent(row.socket)
+            guard FileManager.default.fileExists(atPath: socketPath),
+                  verifyConsoleHello(socketPath: socketPath, secret: row.secret, expectedPort: row.port),
+                  let account = readPrimaryApproverAccount(databasePath: dbPath)
+            else { continue }
+
+            return LocalConsoleDescriptor(
+                origin: "http://127.0.0.1:\(row.port)",
+                databasePath: dbPath,
+                account: account
+            )
+        }
+        return nil
+    }
+
+    public static func signInWithPassword(
+        origin: String,
+        account: String,
+        password: String,
+        databasePath: String,
+        session: URLSession = .shared
+    ) async throws -> LocalSessionCredentials {
+        guard let url = URL(string: "\(origin)/login"),
+              let host = url.host?.lowercased(),
+              host == "127.0.0.1" || host == "localhost" || host == "::1"
+        else {
+            throw ToolrollClientError.invalidOrigin(origin)
+        }
+        let encoded = formEncode([("name", account), ("token", password)])
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.httpMethod = "POST"
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("terminal", forHTTPHeaderField: "X-Toolroll-Client")
+        req.httpBody = Data(encoded.utf8)
+
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else {
+            throw ToolrollClientError.unreachable("Non-HTTP response")
+        }
+        if http.statusCode != 200 {
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let msg = obj["error"] as? String, !msg.isEmpty {
+                throw ToolrollClientError.refused(msg)
+            }
+            throw ToolrollClientError.httpStatus(http.statusCode, String(data: data, encoding: .utf8) ?? "")
+        }
+        let redeemed = try JSONDecoder().decode(RedeemPayload.self, from: data)
+        return LocalSessionCredentials(
+            origin: origin,
+            account: redeemed.account,
+            cookieHeader: "\(redeemed.cookie.name)=\(redeemed.cookie.value)",
+            csrf: redeemed.csrf,
+            key: redeemed.key,
+            epoch: redeemed.epoch,
+            databasePath: databasePath,
+            passwordSet: redeemed.passwordSet
+        )
+    }
+
     public static func candidateDatabasePaths() -> [String] {
         var paths: [String] = []
         if let envDb = ProcessInfo.processInfo.environment["TOOLROLL_DB"], !envDb.isEmpty {
@@ -126,6 +207,98 @@ public enum LocalConsoleConnector {
         let socket = String(cString: cSocket)
         guard port > 0 && port <= 65535 && !secret.isEmpty && !socket.isEmpty else { return nil }
         return InstanceRow(secret: secret, pid: pid, port: port, socket: socket, databasePath: databasePath)
+    }
+
+    private static func readPrimaryApproverAccount(databasePath: String) -> String? {
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(databasePath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            if let db { sqlite3_close(db) }
+            return nil
+        }
+        defer { sqlite3_close(db) }
+
+        var stmt: OpaquePointer?
+        let sql = "SELECT name FROM approver WHERE revoked_at IS NULL AND role = 'approver' ORDER BY added_at ASC LIMIT 1"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            return nil
+        }
+        defer { sqlite3_finalize(stmt) }
+
+        guard sqlite3_step(stmt) == SQLITE_ROW, let cName = sqlite3_column_text(stmt, 0) else {
+            return nil
+        }
+        let name = String(cString: cName)
+        return name.isEmpty ? nil : name
+    }
+
+    private static func verifyConsoleHello(socketPath: String, secret: String, expectedPort: Int) -> Bool {
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+
+        var timeout = timeval(tv_sec: 3, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let pathBytes = Array(socketPath.utf8)
+        let maxLen = MemoryLayout.size(ofValue: addr.sun_path) - 1
+        guard pathBytes.count <= maxLen else { return false }
+        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            ptr.withMemoryRebound(to: UInt8.self, capacity: maxLen + 1) { dst in
+                for i in 0..<pathBytes.count { dst[i] = pathBytes[i] }
+                dst[pathBytes.count] = 0
+            }
+        }
+
+        let connectResult = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.connect(fd, sa, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard connectResult == 0 else { return false }
+
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            return false
+        }
+        let challenge = bytes.map { String(format: "%02x", $0) }.joined()
+        guard writeLine(fd: fd, line: #"{"verb":"hello","challenge":"\#(challenge)"}"#),
+              let line = readLine(fd: fd),
+              let data = line.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let proof = obj["proof"] as? String,
+              let proofData = decodeHex(proof),
+              let port = obj["port"] as? Int,
+              port == expectedPort
+        else { return false }
+
+        let key = SymmetricKey(data: Data(secret.utf8))
+        return HMAC<SHA256>.isValidAuthenticationCode(proofData, authenticating: Data("socket:\(challenge)".utf8), using: key)
+    }
+
+    private static func decodeHex(_ hex: String) -> Data? {
+        guard hex.count == 64 else { return nil }
+        var out = Data(capacity: 32)
+        var idx = hex.startIndex
+        while idx < hex.endIndex {
+            let next = hex.index(idx, offsetBy: 2)
+            guard let byte = UInt8(hex[idx..<next], radix: 16) else { return nil }
+            out.append(byte)
+            idx = next
+        }
+        return out
+    }
+
+    private static func formEncode(_ pairs: [(String, String)]) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return pairs.map { key, value in
+            let k = key.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+            let v = value.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+            return "\(k)=\(v)"
+        }.joined(separator: "&")
     }
 
     private static func requestOneTimeLink(socketPath: String, secret: String) -> String? {
