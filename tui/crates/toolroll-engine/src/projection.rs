@@ -1179,11 +1179,12 @@ pub async fn drain_engine_dirty(
                 );
                 let mut stmt = match prepared {
                     Ok(st) => st,
-                    Err(_) => match conn.prepare("SELECT blocked FROM task_edge WHERE blocker = ?1")
-                    {
-                        Ok(st) => st,
-                        Err(_) => continue,
-                    },
+                    Err(_) => {
+                        match conn.prepare("SELECT blocked FROM task_edge WHERE blocker = ?1") {
+                            Ok(st) => st,
+                            Err(_) => continue,
+                        }
+                    }
                 };
                 if let Ok(iter) = stmt.query_map([blocker_id], |r| r.get::<_, String>(0)) {
                     for blocked in iter.flatten() {
@@ -1954,7 +1955,10 @@ mod tests {
         // Parent is 'done' with only an untrusted cleanup: child MUST remain blocked on waiting-dependency.
         assert_eq!(
             read_child().await,
-            ("blocked".to_string(), Some("waiting-dependency".to_string())),
+            (
+                "blocked".to_string(),
+                Some("waiting-dependency".to_string())
+            ),
             "done parent with trusted = 0 must not unblock until_landed waiter"
         );
 
