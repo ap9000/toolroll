@@ -1,8 +1,10 @@
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { parseArgs as parseInstallSmokeArgs, verifyDownloadedTarball } from "../scripts/install-smoke.mjs";
 import { isAllowedGithubDownloadUrl, isAllowedTarballUrl, probeNpmCdn, runCli, waitForNpmCdn } from "../scripts/npm-cdn-wait.mjs";
 
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -468,5 +470,162 @@ describe("scripts/npm-cdn-wait.mjs", () => {
       });
       expect(seenUrls.some(u => u.includes("github.com"))).toBe(false);
     }
+  });
+
+  test("verify-install.yml gate entry point: npm-cdn-wait --output + --download hands off verified mirror bytes to install-smoke --verified-tarball and refuses tampered or local-artifact copies", async () => {
+    const root = mkdtempSync(join(tmpdir(), "so-verify-install-gate-"));
+    try {
+      const version = "0.9.166";
+      // Create a minimal real gzipped tarball holding the three paths install-smoke.mjs checks.
+      const stagePkg = join(root, "pkg-src", "package");
+      mkdirSync(join(stagePkg, "dist"), { recursive: true });
+      writeFileSync(join(stagePkg, "package.json"), JSON.stringify({ name: "toolroll", version }));
+      writeFileSync(join(stagePkg, "dist", "bin.js"), "#!/usr/bin/env node\n");
+      writeFileSync(join(stagePkg, "dist", "cli.js"), "console.log('ok');\n");
+      const artifactPath = join(root, "package", `toolroll-${version}.tgz`);
+      mkdirSync(join(root, "package"), { recursive: true });
+      execFileSync("tar", ["-czf", artifactPath, "-C", join(root, "pkg-src"), "package"]);
+      const artifactBytes = readFileSync(artifactPath);
+      const artifactSha256 = sha256(artifactBytes);
+      const integrity = sha512Sri(artifactBytes);
+
+      const npmTarballUrl = `https://registry.npmjs.org/toolroll/-/toolroll-${version}.tgz`;
+      const ghUrl = `https://github.com/ap9000/toolroll/releases/download/v${version}/toolroll-${version}.tgz`;
+      const ghAssetUrl = `https://objects.githubusercontent.com/asset/toolroll-${version}.tgz`;
+
+      // 1. npm CDN returns 404 while packument has strict sha512 dist.integrity -> GitHub mirror verifies against BOTH
+      //    npm dist.integrity and Publish artifact SHA-256, writes verified tarball + `source=github` to --output.
+      const verifiedPath = join(root, "verified", `toolroll-${version}.tgz`);
+      const ghOutput = join(root, "github-output-gh.txt");
+      const ghCode = await runCli(
+        [
+          "--package", "toolroll",
+          "--version", version,
+          "--sha256", artifactSha256,
+          "--allow-github-mirror",
+          "--download", verifiedPath,
+          "--output", ghOutput,
+          "--timeout-seconds", "10",
+          "--interval-seconds", "5",
+        ],
+        {
+          fetchImpl: (async (url: string | URL) => {
+            const target = String(url);
+            if (target === "https://registry.npmjs.org/toolroll") {
+              return new Response(JSON.stringify({
+                "dist-tags": { latest: version },
+                versions: { [version]: { dist: { tarball: npmTarballUrl, integrity } } },
+              }), { status: 200 });
+            }
+            if (target === npmTarballUrl) return new Response("CDN lag", { status: 404 });
+            if (target === ghUrl) return new Response(null, { status: 302, headers: { location: ghAssetUrl } });
+            if (target === ghAssetUrl) {
+              return new Response(artifactBytes, { status: 200, headers: { "content-length": String(artifactBytes.length) } });
+            }
+            throw new Error(`unexpected URL: ${target}`);
+          }) as typeof fetch,
+          now: () => 0,
+          sleep: async () => {},
+          log: () => {},
+        },
+      );
+      expect(ghCode).toBe(0);
+      expect(readFileSync(ghOutput, "utf8")).toBe("source=github\n");
+      expect(readFileSync(verifiedPath)).toEqual(artifactBytes);
+
+      // The next step (scripts/install-smoke.mjs) parses --verified-tarball and verifies it is a distinct file with matching SHA-256.
+      const parsed = parseInstallSmokeArgs(["--tarball", artifactPath, "--verified-tarball", verifiedPath]);
+      expect(parsed.tarball).toBe(artifactPath);
+      expect(parsed.verifiedTarball).toBe(verifiedPath);
+      expect(parsed.published).toBeNull();
+      expect(verifyDownloadedTarball({ tarball: artifactPath, verifiedTarball: verifiedPath })).toMatchObject({
+        ok: true,
+        sha256: artifactSha256,
+      });
+
+      // 2. When GitHub mirror bytes mismatch npm dist.integrity, npm-cdn-wait refuses GitHub, writes nothing,
+      //    keeps polling npm, and once npm serves the tarball writes `source=npm`.
+      const npmVerifiedPath = join(root, "verified-npm", `toolroll-${version}.tgz`);
+      const npmOutput = join(root, "github-output-npm.txt");
+      let attempt = 0;
+      let clock = 0;
+      const npmCode = await runCli(
+        [
+          "--package", "toolroll",
+          "--version", version,
+          "--sha256", artifactSha256,
+          "--allow-github-mirror",
+          "--download", npmVerifiedPath,
+          "--output", npmOutput,
+          "--timeout-seconds", "15",
+          "--interval-seconds", "5",
+        ],
+        {
+          fetchImpl: (async (url: string | URL) => {
+            const target = String(url);
+            if (target === "https://registry.npmjs.org/toolroll") {
+              attempt += 1;
+              return new Response(JSON.stringify({
+                "dist-tags": { latest: version },
+                versions: { [version]: { dist: { tarball: npmTarballUrl, integrity } } },
+              }), { status: 200 });
+            }
+            if (target === npmTarballUrl) {
+              if (attempt === 1) return new Response("CDN lag", { status: 404 });
+              return new Response(artifactBytes, { status: 200, headers: { "content-length": String(artifactBytes.length) } });
+            }
+            if (target === ghUrl) {
+              return new Response(Buffer.from("tampered-github-mirror-bytes"), { status: 200 });
+            }
+            throw new Error(`unexpected URL: ${target}`);
+          }) as typeof fetch,
+          now: () => clock,
+          sleep: async (ms: number) => {
+            expect(existsSync(npmVerifiedPath)).toBe(false);
+            expect(existsSync(npmOutput)).toBe(false);
+            clock += ms;
+          },
+          log: () => {},
+        },
+      );
+      expect(npmCode).toBe(0);
+      expect(attempt).toBe(2);
+      expect(readFileSync(npmOutput, "utf8")).toBe("source=npm\n");
+      expect(readFileSync(npmVerifiedPath)).toEqual(artifactBytes);
+
+      // 3. Real scripts/install-smoke.mjs CLI refuses invalid flag combos (exit 2), same-file local artifact (exit 1),
+      //    and tampered --verified-tarball bytes (exit 1) BEFORE npm install ever runs.
+      const missingTarball = spawnSync(process.execPath, ["scripts/install-smoke.mjs", "--verified-tarball", verifiedPath], { encoding: "utf8" });
+      expect(missingTarball.status).toBe(2);
+      expect(missingTarball.stderr).toContain("--verified-tarball requires --tarball");
+
+      const bothFlags = spawnSync(
+        process.execPath,
+        ["scripts/install-smoke.mjs", "--tarball", artifactPath, "--published", `toolroll@${version}`, "--verified-tarball", verifiedPath],
+        { encoding: "utf8" },
+      );
+      expect(bothFlags.status).toBe(2);
+      expect(bothFlags.stderr).toContain("cannot be used together");
+
+      const sameFile = spawnSync(
+        process.execPath,
+        ["scripts/install-smoke.mjs", "--tarball", artifactPath, "--verified-tarball", artifactPath],
+        { encoding: "utf8" },
+      );
+      expect(sameFile.status).toBe(1);
+      expect(sameFile.stdout).toContain("FAIL  verified tarball is a separate downloaded file");
+      expect(sameFile.stdout).not.toContain("npm i -g");
+
+      const tamperedPath = join(root, "verified", "tampered.tgz");
+      writeFileSync(tamperedPath, Buffer.concat([artifactBytes, Buffer.from("tamper")]));
+      const tamperedRun = spawnSync(
+        process.execPath,
+        ["scripts/install-smoke.mjs", "--tarball", artifactPath, "--verified-tarball", tamperedPath],
+        { encoding: "utf8" },
+      );
+      expect(tamperedRun.status).toBe(1);
+      expect(tamperedRun.stdout).toContain("FAIL  verified tarball matches the assembled package digest");
+      expect(tamperedRun.stdout).not.toContain("npm i -g");
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

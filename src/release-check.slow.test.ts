@@ -582,15 +582,18 @@ describe("the upgrade path step", () => {
 
       // 3. Missing or non-sha512 registry integrity never calls fetchGithub.
       const beforeCalls = ghCalls;
-      expect(() => installPublished("0.9.9", join(root, "no-integrity"), {}, {
-        cache,
-        ...npm.seams,
-        integrity: () => "sha256-not-sha512",
-        fetch: () => { throw new Error("npm pack E404"); },
-        fetchGithub: () => { ghCalls += 1; throw new Error("should never run"); },
-      })).toThrow(/npm pack E404/);
+      for (const badIntegrity of ["", "sha256-not-sha512"]) {
+        const dest = join(root, `no-integrity-${badIntegrity === "" ? "empty" : "sha256"}`);
+        expect(() => installPublished("0.9.9", dest, {}, {
+          cache,
+          ...npm.seams,
+          integrity: () => badIntegrity,
+          fetch: () => { throw new Error("npm pack E404"); },
+          fetchGithub: () => { ghCalls += 1; throw new Error("should never run"); },
+        })).toThrow(/npm pack E404/);
+        expect(existsSync(dest)).toBe(false);
+      }
       expect(ghCalls).toBe(beforeCalls);
-      expect(existsSync(join(root, "no-integrity"))).toBe(false);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

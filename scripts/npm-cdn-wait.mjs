@@ -430,6 +430,7 @@ export async function runCli(args, deps = {}) {
   const requireLatest = !hasFlag(args, "any-version");
   const githubRepo = flag(args, "github-repo") ?? DEFAULT_GITHUB_REPO;
   const downloadPath = flag(args, "download");
+  const outputPath = flag(args, "output");
   const timeoutSeconds = Number(flag(args, "timeout-seconds") ?? DEFAULT_TIMEOUT_SECONDS);
   const intervalSeconds = Number(flag(args, "interval-seconds") ?? DEFAULT_INTERVAL_SECONDS);
   const summary = flag(args, "summary");
@@ -441,7 +442,7 @@ export async function runCli(args, deps = {}) {
     || !Number.isFinite(timeoutSeconds) || timeoutSeconds < 0
     || !Number.isFinite(intervalSeconds) || intervalSeconds <= 0
   ) {
-    console.error("usage: npm-cdn-wait.mjs --package <name> --version <ver> [--sha256 <64-hex>] [--allow-github-mirror] [--any-version] [--github-repo <owner/name>] [--download <file>] [--timeout-seconds 720] [--interval-seconds 10] [--registry <https-url>] [--summary <file>]");
+    console.error("usage: npm-cdn-wait.mjs --package <name> --version <ver> [--sha256 <64-hex>] [--allow-github-mirror] [--any-version] [--github-repo <owner/name>] [--download <file>] [--output <file>] [--timeout-seconds 720] [--interval-seconds 10] [--registry <https-url>] [--summary <file>]");
     return 2;
   }
   const result = await waitForNpmCdn({
@@ -461,8 +462,12 @@ export async function runCli(args, deps = {}) {
     log,
   });
   if (result.ready) {
+    const source = result.source === "github" ? "github" : "npm";
+    if (outputPath !== undefined && outputPath !== "") {
+      appendFileSync(outputPath, `source=${source}\n`);
+    }
     const digestNote = sha256 !== "" ? `sha256 ${sha256.slice(0, 12)}…` : `integrity ${String(result.integrity ?? "").slice(0, 19)}…`;
-    const via = result.source === "github" ? " (via GitHub release mirror verified against npm integrity)" : "";
+    const via = source === "github" ? " (via GitHub release mirror verified against npm integrity)" : "";
     const line = `npm CDN installable: ${pkg}@${version} verified in ${result.elapsedSeconds}s (${result.attempts} probe${result.attempts === 1 ? "" : "s"}, ${result.bytes} bytes, ${digestNote})${via}`;
     log(line);
     if (summary !== undefined && summary !== "") appendFileSync(summary, `${line}\n`);

@@ -1,12 +1,13 @@
 name: Verify install
 
-# Post-publish npm CDN readiness and fresh install smoke (fail-closed, zero write permissions, never mints OIDC or
-# publishes). Triggered automatically when Publish completes successfully, so npm CDN propagation waits (up to 30 min)
-# never hold Publish's critical path. Downloads the exact `package` artifact from the triggering Publish run, verifies
-# the tag sits on origin/main and matches package.json's version, polls npm's CDN up to 30 minutes for the exact
-# published tarball SHA-256, and runs a fresh global install smoke of `toolroll@<version>`. Any mismatch, timeout, or
-# smoke failure fails this workflow loudly (non-zero exit, ::error:: annotation, step summary). Re-running resumes
-# verification without republishing.
+# Post-publish readiness and fresh install smoke (fail-closed, zero write permissions, never mints OIDC or publishes).
+# Triggered automatically when Publish completes successfully, so npm CDN propagation waits (up to 30 min) never hold
+# Publish's critical path. Downloads the exact `package` artifact from the triggering Publish run, verifies the tag sits
+# on origin/main and matches package.json's version, polls npm's packument + tarball up to 30 minutes (falling back to
+# the GitHub release asset ONLY when npm metadata already carries strict sha512 dist.integrity and the downloaded bytes
+# match BOTH npm's dist.integrity and the exact Publish tarball SHA-256), and runs a fresh global install smoke of the
+# verified published release. Any mismatch, timeout, or smoke failure fails this workflow loudly (non-zero exit,
+# ::error:: annotation, step summary). Re-running resumes verification without republishing.
 
 on:
   workflow_run:
@@ -87,18 +88,28 @@ jobs:
           echo "Verifying $expected (sha256 $sha256) from Publish run $PUBLISH_RUN_ID" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Wait for npm CDN installability (up to 30 min)
+        id: wait
         env:
           VERSION: ${{ steps.tarball.outputs.version }}
+          TARBALL: ${{ steps.tarball.outputs.tarball }}
           TARBALL_SHA256: ${{ steps.tarball.outputs.sha256 }}
         run: |
-          node scripts/npm-cdn-wait.mjs --package toolroll --version "$VERSION" --sha256 "$TARBALL_SHA256" --timeout-seconds 1800 --interval-seconds 15 --summary "$GITHUB_STEP_SUMMARY"
+          node scripts/npm-cdn-wait.mjs --package toolroll --version "$VERSION" --sha256 "$TARBALL_SHA256" --allow-github-mirror --download "$RUNNER_TEMP/verified/$TARBALL" --output "$GITHUB_OUTPUT" --timeout-seconds 1800 --interval-seconds 15 --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Install smoke of the published version
         env:
           VERSION: ${{ steps.tarball.outputs.version }}
           TARBALL: ${{ steps.tarball.outputs.tarball }}
+          VERIFIED_SOURCE: ${{ steps.wait.outputs.source }}
         run: |
-          node scripts/install-smoke.mjs --tarball "$RUNNER_TEMP/package/$TARBALL" --published "toolroll@$VERSION"
+          if [ "$VERIFIED_SOURCE" = "github" ]; then
+            node scripts/install-smoke.mjs --tarball "$RUNNER_TEMP/package/$TARBALL" --verified-tarball "$RUNNER_TEMP/verified/$TARBALL"
+          elif [ "$VERIFIED_SOURCE" = "npm" ]; then
+            node scripts/install-smoke.mjs --tarball "$RUNNER_TEMP/package/$TARBALL" --published "toolroll@$VERSION"
+          else
+            echo "::error::Unexpected verified tarball source: ${VERIFIED_SOURCE:-empty}"
+            exit 1
+          fi
 
       - name: Flag install verification failure loudly
         if: ${{ failure() }}
