@@ -4,6 +4,22 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.166 — 2026-12-11
+
+Reviews that can't touch your work, Move to Roadmap with a real Archive, Grok Bot control, and updates minutes after release.
+
+### New
+- **Move to Roadmap**: send a task that isn't running to the Roadmap — a new Inbox item or one you pick — with its history
+  linked; it leaves Needs you. **Archive** is now its own place next to Work and Roadmap, with search and Restore.
+- **Control Toolroll from Grok Bot**: `toolroll grok connect` gives a Grok Bot read, file, steer and send-back access as
+  "Grok Bot via you"; it can never approve, accept, release, change settings or spend. Setup in docs/grok-bot.
+
+### Changed
+- Automatic reviews run in their own read-only checkout under the OS sandbox on Mac and Linux, and can only run your
+  approved checks; a violated required invariant or a missing close proposal keeps a finding open.
+- `toolroll update` installs a new release as soon as it is published, using the GitHub copy only when it matches the
+  file npm recorded byte for byte.
+
 ## 0.9.165 — 2026-12-11
 
 A leaner Toolroll: about 2,400 lines of unused and duplicated code removed, with no change in behaviour.
