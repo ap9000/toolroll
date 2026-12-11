@@ -117,7 +117,7 @@ export type Budget = { id: number; scope: BudgetScope; key: string; limitMicrous
 
 /** One piece of spend, whatever made it, with what it counts toward. */
 export type SpendItem = {
-  at: string; kind: "run" | "subagent" | "chat" | "sort" | "draft" | "flexible"; microusd: number | null; source: PriceSource;
+  at: string; kind: "run" | "subagent" | "chat" | "sort" | "draft" | "flexible" | "eval"; microusd: number | null; source: PriceSource;
   project: string | null; person: string | null; subagent: number | null; provider: string; model: string | null;
   tokensIn: number | null; tokensOut: number | null; taskId: string | null; runId: number | null; authMode: string | null;
 };
@@ -201,7 +201,8 @@ export function spendItems(db: Database, from: string, to: string, readMode: (pr
       EXISTS(SELECT 1 FROM flow_step_run WHERE kind = 'sort' AND started_at >= ?1 AND started_at < ?2) AS sort,
       EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'thread_turn') AS threads,
       EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'thread_relay_pending') AS reservations,
-      EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'direct_chat_spend') AS direct`).get(from, to) ?? {};
+      EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'direct_chat_spend') AS direct,
+      EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'eval_invocation') AS evals`).get(from, to) ?? {};
   const any = (key: string) => Number(has[key]) === 1;
   let filers: ReturnType<typeof subagentFilers> | null = null;
   const subagentOf: ReturnType<typeof subagentFilers> = (repo, filedBy, kind) => (filers ??= subagentFilers(db))(repo, filedBy, kind);
@@ -304,6 +305,24 @@ export function spendItems(db: Database, from: string, to: string, readMode: (pr
       items.push({ at: String(row["admitted_at"]), kind: "chat", microusd, source, project: String(row["repo"]), person: String(row["person"]), subagent: null,
         provider: String(row["ledger_provider"]), model: text(row["model"]), tokensIn: count(row["tokens_in"]), tokensOut: count(row["tokens_out"]), taskId: null, runId: null,
         authMode: untrusted ? "agent-login" : "api-key" });
+    }
+  }
+  if (any("evals")) {
+    for (const row of db.prepare(`SELECT a.started_at AS at, c.started_by AS person, i.kind, i.amount, i.api_microusd, i.model_reported, a.model_pinned
+        FROM eval_invocation i JOIN eval_attempt a ON a.id = i.attempt JOIN eval_campaign c ON c.id = a.campaign
+        WHERE a.started_at >= ? AND a.started_at < ? ORDER BY i.id`).all(from, to)) {
+      const amount = String(row["amount"]);
+      const billing: Billing = amount === "subscription" ? "subscription" : "api-key";
+      const microusd = billing === "subscription" ? 0 : amount === "api" ? count(row["api_microusd"]) : null;
+      const source: PriceSource = billing === "subscription" ? "subscription" : microusd === null ? "unpriced" : "reported";
+      const rawKind = String(row["kind"]);
+      const provider = rawKind.includes(":")
+        ? rawKind.split(":")[0]!
+        : (rawKind === "codex" || rawKind === "gemini" || rawKind === "openrouter" || rawKind === "antigravity" ? rawKind : "claude");
+      items.push({
+        at: String(row["at"]), kind: "eval", microusd, source, project: null, person: text(row["person"]), subagent: null,
+        provider, model: text(row["model_reported"]) ?? text(row["model_pinned"]), tokensIn: null, tokensOut: null, taskId: null, runId: null, authMode: billing,
+      });
     }
   }
   return items;

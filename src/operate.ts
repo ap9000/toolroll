@@ -16366,9 +16366,10 @@ export async function evalsCommand(positional: readonly string[], flags: Map<str
   const { evalCliEntry, runEvalWorld } = await import("./eval-world.js");
   const action = positional[0];
   const command = `evals${action === undefined ? "" : ` ${action}`}`;
-  const usage = "Use: toolroll evals compare [--saved] [--real --as <you> --token <password>] [--case <ids>] [--arms lead,claude,codex,neon] [--k <n>] [--out <file>] [--json] | toolroll evals run [--diagnostic] [--case <ids>] [--k <n>] --as <you> --token <password> | toolroll evals cases | toolroll evals recover [--abandon <campaign> --as <you> --token <password>]";
+  const usage = "Use: toolroll evals compare [--saved] [--real --as <you> --token <password> [--allow-paid]] [--case <ids>] [--arms lead,claude,codex,neon] [--k <n>] [--out <file>] [--json] | toolroll evals run [--diagnostic] [--case <ids>] [--k <n>] --as <you> --token <password> | toolroll evals cases | toolroll evals recover [--abandon <campaign> --as <you> --token <password>]";
   if (action === "compare") {
     const {
+      CompareEvalRefusedError,
       compareReportsPath,
       compareTasks,
       loadCompareReports,
@@ -16390,6 +16391,7 @@ export async function evalsCommand(positional: readonly string[], flags: Map<str
       );
     }
     const real = flags.has("real");
+    let realAuth: { as: string; token: string } | null = null;
     if (real) {
       if (inEvalWorld()) return fail(write, json, command, "refused", "An eval world doesn't run real comparisons.", EXIT.refused);
       if (currentActor()?.grok === true) return fail(write, json, command, "grok-forbidden", "Grok Bot cannot run real evals; real mode spends model tokens and requires a person.", EXIT.refused);
@@ -16397,9 +16399,11 @@ export async function evalsCommand(positional: readonly string[], flags: Map<str
         return fail(write, json, command, "person-only", "Only a person starts a real head-to-head eval: it spends model tokens.", EXIT.refused);
       }
       const acting = await askCredentials(flags, context);
-      if (acting === null || !authenticateApprover(context.store, acting.name, acting.token).ok) {
+      if (acting === null) {
         return fail(write, json, command, "unauthenticated", "Real head-to-head evals require your approver password: add --as <you> --token <password>.", EXIT.refused);
       }
+      realAuth = { as: acting.name, token: acting.token };
+      recoverEvalCampaigns(context.store, context.clock());
     }
     const arms = parseCompareArms(text(flags, "arms"));
     if (arms === null) return fail(write, json, command, "usage", "Invalid --arms value. Use a comma list of: lead,claude,codex,neon.", EXIT.usage);
@@ -16410,13 +16414,31 @@ export async function evalsCommand(positional: readonly string[], flags: Map<str
     if (caseIds !== undefined && compareTasks(caseIds).length === 0) {
       return fail(write, json, command, "usage", `No compare eval task matches --case ${text(flags, "case")}.`, EXIT.usage);
     }
-    const report = await runLeadCompareEval({
-      mode: real ? "real" : "scripted",
-      arms,
-      ...(caseIds === undefined ? {} : { cases: caseIds }),
-      k: kVal,
-      now: context.clock,
-    });
+    let report;
+    try {
+      report = await runLeadCompareEval({
+        mode: real ? "real" : "scripted",
+        arms,
+        ...(caseIds === undefined ? {} : { cases: caseIds }),
+        k: kVal,
+        now: context.clock,
+        ...(realAuth === null ? {} : {
+          real: {
+            store: context.store,
+            as: realAuth.as,
+            token: realAuth.token,
+            paidApproved: flags.has("allow-paid"),
+            version: PACKAGE_VERSION,
+            buildDigest: installedBuildDigest(PACKAGE_VERSION),
+          },
+        }),
+      });
+    } catch (error) {
+      if (error instanceof CompareEvalRefusedError) {
+        return fail(write, json, command, error.reason, error.message, EXIT.refused);
+      }
+      throw error;
+    }
     if (savedPath !== null) saveCompareReport(savedPath, report);
     const out = text(flags, "out");
     if (out !== undefined) writeFileSync(out, JSON.stringify(report, null, 2), { mode: 0o600 });

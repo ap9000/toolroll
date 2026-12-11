@@ -12,14 +12,20 @@
  *  - `real` (explicit opt-in): runs each arm in a throwaway git repo with isolated environment and approved
  *    checks; guarded to person-only execution from the CLI.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { resolveRouteCandidates } from "./agentconfig.js";
 import type { LeadCompareViewData } from "./browser/views/settings-types.js";
+import { EVAL_GATE_ENV, openEvalGate, takeEvalDispatch } from "./eval-gate.js";
+import { admitEvalCampaign, finishEvalCampaign, installedBuildDigest, recordEvalAttempt, startEvalAttempt, type EvalDispatchRecord } from "./evals.js";
 import { run as execRun } from "./exec.js";
-import { ALL_CREDENTIAL_ENV } from "./provider.js";
+import { readAuthModeStrict, SUBSCRIPTION_CAPABLE, type AuthMode } from "./keys.js";
+import { ALL_CREDENTIAL_ENV, type ProviderId } from "./provider.js";
+import { billingOf, budgetHoldWords, monthOf, priceWork, type Billing } from "./spend.js";
+import { forgetSpendCache, type Store } from "./store.js";
 
 export const COMPARE_ARMS = ["lead", "claude", "codex", "neon"] as const;
 export type CompareArm = (typeof COMPARE_ARMS)[number];
@@ -88,6 +94,7 @@ type CompareArmSummary = {
 export type LeadCompareReport = {
   version: 1;
   id: string;
+  campaignId?: string;
   createdAt: string;
   mode: CompareMode;
   k: number;
@@ -102,7 +109,31 @@ export type CompareArmRunner = (input: {
   task: CompareTask;
   n: number;
   mode: CompareMode;
+  store?: Store;
+  gateDir?: string;
+  billingByProvider?: ReadonlyMap<string, Billing>;
 }) => Promise<Omit<CompareTrialResult, "arm" | "taskId" | "n" | "outcome"> & { outcome?: CompareTrialResult["outcome"] }>;
+
+export type RealCompareAuth = {
+  store: Store;
+  as: string;
+  token: string;
+  paidApproved?: boolean;
+  version?: string;
+  buildDigest?: string;
+  /** Injectable test seams for deterministic offline billing tests (never widen production spend rules). */
+  authModeOf?: (provider: string) => AuthMode | null;
+  billingOf?: (provider: string) => Billing;
+};
+
+export class CompareEvalRefusedError extends Error {
+  readonly reason: string;
+  constructor(reason: string, message: string) {
+    super(message);
+    this.name = "CompareEvalRefusedError";
+    this.reason = reason;
+  }
+}
 
 const COMPARE_TASKS: readonly CompareTask[] = Object.freeze([
   {
@@ -241,8 +272,108 @@ const scriptedCompareRunner: CompareArmRunner = async ({ arm, task, n }) => {
   };
 };
 
-/** Opt-in real runner: runs a single isolated throwaway repo trial against the arm's CLI binary and check command. */
-const realCompareRunner: CompareArmRunner = async ({ arm, task }) => {
+function compareTaskFingerprint(task: CompareTask): string {
+  const sortedFixture = Object.entries(task.fixture).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  return createHash("sha256")
+    .update(JSON.stringify({ id: task.id, title: task.title, goal: task.goal, verifyCmd: task.verifyCmd, fixture: sortedFixture }))
+    .digest("hex");
+}
+
+function compareManifestDigest(tasks: readonly CompareTask[]): string {
+  return createHash("sha256")
+    .update(JSON.stringify(tasks.map(t => [t.id, compareTaskFingerprint(t)])))
+    .digest("hex");
+}
+
+function armProvidersFor(store: Store, arm: CompareArm): { provider: string; model: string }[] {
+  if (arm !== "lead") {
+    const meta = COMPARE_ARM_META[arm];
+    return [{ provider: meta.provider, model: meta.defaultModel }];
+  }
+  const cand = resolveRouteCandidates(store, null);
+  if (cand.ok) {
+    const out: { provider: string; model: string }[] = [];
+    for (const one of [cand.candidates.plan.routine, cand.candidates.build.routine, cand.candidates.review.routine]) {
+      if (!out.some(existing => existing.provider === one.provider)) {
+        out.push({ provider: one.provider, model: one.model });
+      }
+    }
+    if (out.length > 0) return out;
+  }
+  return [{ provider: "claude", model: COMPARE_ARM_META.claude.defaultModel }];
+}
+
+function liveTrialBilling(store: Store, provider: string, auth: RealCompareAuth): { ok: true; billing: Billing } | { ok: false; problem: string } {
+  if (auth.billingOf !== undefined) return { ok: true, billing: auth.billingOf(provider) };
+  if (Object.hasOwn(SUBSCRIPTION_CAPABLE, provider)) {
+    const mode = auth.authModeOf !== undefined
+      ? auth.authModeOf(provider)
+      : (() => {
+          const read = readAuthModeStrict(provider as ProviderId);
+          return read.ok ? read.mode : null;
+        })();
+    if (mode === null) {
+      return { ok: false, problem: `${provider} authentication settings cannot be read cleanly` };
+    }
+    const subCapable = SUBSCRIPTION_CAPABLE[provider as keyof typeof SUBSCRIPTION_CAPABLE] === true;
+    if (!subCapable || mode !== "subscription") return { ok: true, billing: "api-key" };
+    return { ok: true, billing: billingOf(provider, store.raw()) };
+  }
+  return { ok: true, billing: billingOf(provider, store.raw()) };
+}
+
+function subscriptionPlanLimitProblem(store: Store, provider: string, now: Date): string | null {
+  const limits = store.providerLimits().filter(one => one.provider === provider);
+  for (const one of limits) {
+    if (one.resetsAt !== null && Date.parse(one.resetsAt) <= now.getTime()) continue;
+    const age = now.getTime() - Date.parse(one.observedAt);
+    if (!Number.isFinite(age)) continue;
+    if (one.windowMinutes !== null && age > one.windowMinutes * 60_000) continue;
+    if (one.reached || one.usedPercent >= 100) {
+      const resetNote = one.resetsAt === null ? "" : ` (resets ${one.resetsAt})`;
+      return `${provider} ${one.window} plan limit is reached (${one.usedPercent}%)${resetNote}`;
+    }
+  }
+  const quotaRow = store.handle.prepare(
+    "SELECT reason, reset_at FROM quota WHERE provider = ? AND auth_mode = 'subscription' AND state = 'exhausted' AND (reset_at IS NULL OR reset_at > ?) LIMIT 1",
+  ).get(provider, now.toISOString()) as { reason?: string; reset_at?: string | null } | undefined;
+  if (quotaRow !== undefined) {
+    return `${provider} subscription quota is exhausted (${quotaRow.reason ?? "limit reached"})`;
+  }
+  return null;
+}
+
+function parseProviderUsage(arm: CompareArm, stdout: string): { costUsd: number | null; tokensIn: number | null; tokensOut: number | null } {
+  const trimmed = stdout.trim();
+  if (trimmed === "") return { costUsd: null, tokensIn: null, tokensOut: null };
+  if (arm === "codex") {
+    let tokensIn = 0;
+    let tokensOut = 0;
+    let sawTokens = false;
+    for (const line of trimmed.split("\n")) {
+      try {
+        const event = JSON.parse(line) as { usage?: { input_tokens?: unknown; output_tokens?: unknown } };
+        if (event?.usage) {
+          if (typeof event.usage.input_tokens === "number") { tokensIn += event.usage.input_tokens; sawTokens = true; }
+          if (typeof event.usage.output_tokens === "number") { tokensOut += event.usage.output_tokens; sawTokens = true; }
+        }
+      } catch { /* ignore non-json line */ }
+    }
+    return { costUsd: null, tokensIn: sawTokens ? tokensIn : null, tokensOut: sawTokens ? tokensOut : null };
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as { total_cost_usd?: unknown; usage?: { input_tokens?: unknown; output_tokens?: unknown } };
+    const costUsd = typeof parsed?.total_cost_usd === "number" && Number.isFinite(parsed.total_cost_usd) ? parsed.total_cost_usd : null;
+    const tokensIn = typeof parsed?.usage?.input_tokens === "number" ? parsed.usage.input_tokens : null;
+    const tokensOut = typeof parsed?.usage?.output_tokens === "number" ? parsed.usage.output_tokens : null;
+    return { costUsd, tokensIn, tokensOut };
+  } catch {
+    return { costUsd: null, tokensIn: null, tokensOut: null };
+  }
+}
+
+/** Opt-in real runner: runs a single isolated throwaway repo trial under the authorized eval dispatch gate and prices actual spend. */
+const realCompareRunner: CompareArmRunner = async ({ arm, task, store, gateDir, billingByProvider }) => {
   const meta = COMPARE_ARM_META[arm];
   const started = Date.now();
   const work = join(tmpdir(), `toolroll-compare-${arm}-${task.id}-${randomUUID().slice(0, 8)}`);
@@ -267,22 +398,66 @@ const realCompareRunner: CompareArmRunner = async ({ arm, task }) => {
     });
     const prompt = `Task: ${task.title}\nGoal: ${task.goal}\nRun ${task.verifyCmd} after editing.`;
     const binary = arm === "codex" ? "codex" : arm === "neon" ? "agy" : "claude";
+    const provider = arm === "lead" ? "claude" : meta.provider;
+    if (gateDir !== undefined) {
+      const slot = takeEvalDispatch(`${provider}:compare`, { [EVAL_GATE_ENV]: gateDir });
+      if (slot.active && !slot.ok) {
+        return {
+          provider: meta.provider,
+          model: meta.defaultModel,
+          checksPassed: false,
+          reviewFindings: { high: 0, medium: 0, low: 0, total: 0 },
+          cost: { apiMicrousd: 0, subscriptionMicrousd: 0, unknown: false },
+          wallMs: Math.max(1, Date.now() - started),
+          dispatches: 0,
+          outcome: "error",
+          why: slot.why,
+        };
+      }
+    }
     const argv = arm === "codex"
       ? ["exec", "--json", "--model", meta.defaultModel, prompt]
       : arm === "neon"
         ? ["chat", "--model", meta.defaultModel, prompt]
         : ["-p", prompt, "--model", meta.defaultModel, "--output-format", "json"];
-    const invoked = await execRun(binary, argv, { cwd: work, timeoutMs: 5 * 60_000, omitEnv: [...ALL_CREDENTIAL_ENV] });
+    const invoked = await execRun(binary, argv, {
+      cwd: work,
+      timeoutMs: 5 * 60_000,
+      omitEnv: [...ALL_CREDENTIAL_ENV],
+      ...(gateDir === undefined ? {} : { env: { [EVAL_GATE_ENV]: gateDir } }),
+    });
     const check = await execRun("node", ["--test"], { cwd: work, timeoutMs: 60_000, omitEnv: [...ALL_CREDENTIAL_ENV] });
     const checksPassed = invoked.code === 0 && !invoked.timedOut && check.code === 0 && !check.timedOut;
+    const billing: Billing = billingByProvider?.get(provider) ?? (store === undefined ? "api-key" : billingOf(provider, store.raw()));
+    const usage = parseProviderUsage(arm, invoked.stdout);
+    let cost: CompareTrialCost;
+    if (invoked.notFound) {
+      cost = { apiMicrousd: 0, subscriptionMicrousd: 0, unknown: false };
+    } else if (billing === "subscription") {
+      const subMicro = usage.costUsd === null ? null : Math.round(usage.costUsd * 1_000_000);
+      cost = { apiMicrousd: 0, subscriptionMicrousd: subMicro, unknown: subMicro === null };
+    } else if (store !== undefined) {
+      const priced = priceWork(store.raw(), {
+        provider,
+        model: meta.defaultModel,
+        costUsd: usage.costUsd,
+        tokensIn: usage.tokensIn,
+        tokensOut: usage.tokensOut,
+        billing: "api-key",
+      });
+      cost = { apiMicrousd: priced.microusd, subscriptionMicrousd: 0, unknown: priced.microusd === null };
+    } else {
+      const apiMicro = usage.costUsd === null ? null : Math.round(usage.costUsd * 1_000_000);
+      cost = { apiMicrousd: apiMicro, subscriptionMicrousd: 0, unknown: apiMicro === null };
+    }
     return {
       provider: meta.provider,
       model: meta.defaultModel,
       checksPassed,
       reviewFindings: { high: 0, medium: 0, low: 0, total: 0 },
-      cost: { apiMicrousd: null, subscriptionMicrousd: null, unknown: true },
+      cost,
       wallMs: Math.max(1, Date.now() - started),
-      dispatches: arm === "lead" ? 3 : 1,
+      dispatches: invoked.notFound ? 0 : 1,
       outcome: invoked.notFound ? "error" : checksPassed ? "pass" : "fail",
       why: invoked.notFound ? `${binary} is not installed` : checksPassed ? null : `exit ${invoked.code} / check exit ${check.code}`,
     };
@@ -326,6 +501,30 @@ function summarizeArm(arm: CompareArm, trials: readonly CompareTrialResult[]): C
   };
 }
 
+function invocationsForTrial(
+  arm: CompareArm,
+  trial: CompareTrialResult,
+  billingByProvider: ReadonlyMap<string, Billing>,
+): EvalDispatchRecord[] {
+  if (trial.dispatches <= 0) return [];
+  const primaryProvider = arm === "lead" ? ([...billingByProvider.keys()][0] ?? "claude") : COMPARE_ARM_META[arm].provider;
+  const billing = billingByProvider.get(primaryProvider) ?? "api-key";
+  const amount = trial.cost.apiMicrousd !== null && trial.cost.apiMicrousd > 0
+    ? { kind: "api" as const, microusd: trial.cost.apiMicrousd }
+    : billing === "subscription"
+      ? { kind: "subscription" as const, reportedUsd: trial.cost.subscriptionMicrousd === null ? null : trial.cost.subscriptionMicrousd / 1_000_000 }
+      : trial.cost.unknown || trial.cost.apiMicrousd === null
+        ? { kind: "unknown" as const }
+        : { kind: "api" as const, microusd: trial.cost.apiMicrousd };
+  return [{
+    kind: `${primaryProvider}:compare`,
+    worldRef: `compare:${arm}:${trial.taskId}:${trial.n}`,
+    recorded: true,
+    amount,
+    modelReported: trial.model,
+  }];
+}
+
 export async function runLeadCompareEval(options: {
   mode?: CompareMode;
   arms?: readonly CompareArm[];
@@ -333,6 +532,7 @@ export async function runLeadCompareEval(options: {
   k?: number;
   now?: () => Date;
   runner?: CompareArmRunner;
+  real?: RealCompareAuth;
 } = {}): Promise<LeadCompareReport> {
   const mode: CompareMode = options.mode ?? "scripted";
   const arms: CompareArm[] = options.arms && options.arms.length > 0 ? [...options.arms] : [...COMPARE_ARMS];
@@ -341,27 +541,219 @@ export async function runLeadCompareEval(options: {
   const clock = options.now ?? (() => new Date());
   const exec = options.runner ?? (mode === "real" ? realCompareRunner : scriptedCompareRunner);
 
+  let campaignId: string | undefined;
+  const realAuth = options.real;
+  if (mode === "real") {
+    if (realAuth === undefined) {
+      throw new CompareEvalRefusedError(
+        "person-only",
+        "Real head-to-head evals require an authorized person session (store, approver name, and password) via `toolroll evals compare --real --as <you> --token <password>`.",
+      );
+    }
+    const version = realAuth.version ?? "0.0.0";
+    const admitted = admitEvalCampaign(realAuth.store, {
+      kind: "eval",
+      canonical: false,
+      manifestDigest: compareManifestDigest(tasks),
+      buildDigest: realAuth.buildDigest ?? installedBuildDigest(version),
+      version,
+      k,
+      sealed: {
+        kind: "lead-compare",
+        arms,
+        tasks: tasks.map(t => ({ id: t.id, digest: compareTaskFingerprint(t) })),
+        k,
+        paidApproved: realAuth.paidApproved === true,
+      },
+      as: realAuth.as,
+      token: realAuth.token,
+      now: clock(),
+    });
+    if (!admitted.ok) {
+      throw new CompareEvalRefusedError(admitted.reason, admitted.message);
+    }
+    campaignId = admitted.id;
+  }
+
   const trials: CompareTrialResult[] = [];
-  for (const task of tasks) {
-    for (const arm of arms) {
-      for (let n = 1; n <= k; n++) {
-        const res = await exec({ arm, task, n, mode });
-        const outcome: CompareTrialResult["outcome"] = res.outcome ?? (res.checksPassed && res.reviewFindings.high === 0 ? "pass" : "fail");
-        trials.push({
-          arm,
-          taskId: task.id,
-          n,
-          provider: res.provider,
-          model: res.model,
-          checksPassed: res.checksPassed,
-          reviewFindings: res.reviewFindings,
-          cost: res.cost,
-          wallMs: res.wallMs,
-          dispatches: res.dispatches,
-          outcome,
-          why: res.why,
-        });
+  let campaignWhy: string | null = null;
+  try {
+    for (const task of tasks) {
+      for (const arm of arms) {
+        for (let n = 1; n <= k; n++) {
+          if (mode === "real" && realAuth !== undefined && campaignId !== undefined) {
+            const at = clock();
+            const meta = COMPARE_ARM_META[arm];
+            const providers = armProvidersFor(realAuth.store, arm);
+            const billingByProvider = new Map<string, Billing>();
+            let gateFailure: string | null = null;
+
+            for (const entry of providers) {
+              const live = liveTrialBilling(realAuth.store, entry.provider, realAuth);
+              if (!live.ok) {
+                gateFailure = `Blocked by spend settings: ${live.problem}`;
+                break;
+              }
+              billingByProvider.set(entry.provider, live.billing);
+            }
+
+            if (gateFailure === null) {
+              const paidProviders = providers.filter(entry => billingByProvider.get(entry.provider) === "api-key");
+              if (paidProviders.length > 0 && realAuth.paidApproved !== true) {
+                const names = paidProviders.map(p => p.provider).join(", ");
+                gateFailure = `Blocked by spend settings: ${names} bills per use (API key) and paid eval spend is not approved. Pass --allow-paid to authorize paid models.`;
+              }
+            }
+
+            if (gateFailure === null) {
+              const agents = providers.map(entry => ({
+                provider: entry.provider,
+                billing: billingByProvider.get(entry.provider) ?? ("api-key" as const),
+              }));
+              forgetSpendCache(realAuth.store);
+              const hold = realAuth.store.budgetGate(at)({
+                project: null,
+                person: realAuth.as,
+                subagent: null,
+                agents,
+              });
+              if (hold.over !== null) {
+                gateFailure = `Blocked by budget limit: ${budgetHoldWords(hold, monthOf(at).name)}`;
+              }
+            }
+
+            if (gateFailure === null) {
+              for (const entry of providers) {
+                if (billingByProvider.get(entry.provider) !== "subscription") continue;
+                const planProblem = subscriptionPlanLimitProblem(realAuth.store, entry.provider, at);
+                if (planProblem !== null) {
+                  gateFailure = `Blocked by plan limit: ${planProblem}`;
+                  break;
+                }
+              }
+            }
+
+            const startedAttempt = startEvalAttempt(realAuth.store, {
+              campaign: campaignId,
+              caseId: `${task.id}:${arm}`,
+              caseVersion: compareTaskFingerprint(task),
+              n,
+              replaces: 0,
+              modelPinned: providers[0]?.model ?? meta.defaultModel,
+              now: at,
+            });
+            if (!startedAttempt.ok) {
+              throw new CompareEvalRefusedError("campaign-stopped", startedAttempt.why);
+            }
+
+            if (gateFailure !== null) {
+              const blocked: CompareTrialResult = {
+                arm,
+                taskId: task.id,
+                n,
+                provider: meta.provider,
+                model: providers[0]?.model ?? meta.defaultModel,
+                checksPassed: false,
+                reviewFindings: { high: 0, medium: 0, low: 0, total: 0 },
+                cost: { apiMicrousd: 0, subscriptionMicrousd: 0, unknown: false },
+                wallMs: 0,
+                dispatches: 0,
+                outcome: "error",
+                why: gateFailure,
+              };
+              recordEvalAttempt(realAuth.store, startedAttempt.attempt, {
+                outcome: "error",
+                why: gateFailure,
+                modelReported: null,
+                dispatches: 0,
+                apiMicrousd: 0,
+                subscriptionMicrousd: 0,
+                usageUnknown: false,
+                turns: 0,
+                tokensIn: null,
+                cacheRead: null,
+                cacheWrite: null,
+                tokensOut: null,
+                toolCalls: null,
+                wallMs: 0,
+                invocations: [],
+              }, clock());
+              trials.push(blocked);
+              continue;
+            }
+
+            const gateRoot = join(tmpdir(), `toolroll-cmp-gate-${randomUUID().slice(0, 8)}`);
+            mkdirSync(gateRoot, { recursive: true, mode: 0o700 });
+            openEvalGate(gateRoot, { v: 2, max: arm === "lead" ? 10 : 1 });
+            let trial: CompareTrialResult;
+            try {
+              const res = await exec({ arm, task, n, mode, store: realAuth.store, gateDir: gateRoot, billingByProvider });
+              const outcome: CompareTrialResult["outcome"] = res.outcome ?? (res.checksPassed && res.reviewFindings.high === 0 ? "pass" : "fail");
+              trial = {
+                arm,
+                taskId: task.id,
+                n,
+                provider: res.provider,
+                model: res.model,
+                checksPassed: res.checksPassed,
+                reviewFindings: res.reviewFindings,
+                cost: res.cost,
+                wallMs: res.wallMs,
+                dispatches: res.dispatches,
+                outcome,
+                why: res.why,
+              };
+            } finally {
+              rmSync(gateRoot, { recursive: true, force: true });
+            }
+
+            const invocations = invocationsForTrial(arm, trial, billingByProvider);
+            recordEvalAttempt(realAuth.store, startedAttempt.attempt, {
+              outcome: trial.outcome,
+              why: trial.why,
+              modelReported: trial.model,
+              dispatches: trial.dispatches,
+              apiMicrousd: trial.cost.apiMicrousd,
+              subscriptionMicrousd: trial.cost.subscriptionMicrousd,
+              usageUnknown: trial.cost.unknown,
+              turns: null,
+              tokensIn: null,
+              cacheRead: null,
+              cacheWrite: null,
+              tokensOut: null,
+              toolCalls: null,
+              wallMs: trial.wallMs,
+              invocations,
+            }, clock());
+            trials.push(trial);
+            continue;
+          }
+
+          const res = await exec({ arm, task, n, mode });
+          const outcome: CompareTrialResult["outcome"] = res.outcome ?? (res.checksPassed && res.reviewFindings.high === 0 ? "pass" : "fail");
+          trials.push({
+            arm,
+            taskId: task.id,
+            n,
+            provider: res.provider,
+            model: res.model,
+            checksPassed: res.checksPassed,
+            reviewFindings: res.reviewFindings,
+            cost: res.cost,
+            wallMs: res.wallMs,
+            dispatches: res.dispatches,
+            outcome,
+            why: res.why,
+          });
+        }
       }
+    }
+  } catch (error) {
+    campaignWhy = error instanceof Error ? error.message.slice(0, 200) : String(error);
+    throw error;
+  } finally {
+    if (mode === "real" && realAuth !== undefined && campaignId !== undefined) {
+      finishEvalCampaign(realAuth.store, campaignId, campaignWhy === null ? "complete" : "incomplete", campaignWhy, clock());
     }
   }
 
@@ -370,6 +762,7 @@ export async function runLeadCompareEval(options: {
   return {
     version: 1,
     id: `cmp-${createdAt.replace(/[-:.TZ]/g, "").slice(0, 14)}-${randomUUID().slice(0, 6)}`,
+    ...(campaignId === undefined ? {} : { campaignId }),
     createdAt,
     mode,
     k,
