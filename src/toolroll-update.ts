@@ -31,8 +31,7 @@ import { homedir, hostname, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
-import { createRequire } from "node:module";
-import { adoptionCoversRepos, durableJson, isSqliteBusy, readWorkerAdoptionMarker, retrySqliteBusy, retrySqliteBusyAsync, settleLeftoverRecords, settleProcesslessUpdateClaims, sqliteLock, lockHeld, updateWaitingWords, verifiedDatabaseBackup, type UpdateWaiting } from "./update-primitives.js";
+import { adoptionCoversRepos, durableJson, isSqliteBusy, loadNodeSqlite as sqlite, readWorkerAdoptionMarker, retrySqliteBusy, retrySqliteBusyAsync, settleLeftoverRecords, settleProcesslessUpdateClaims, sqliteLock, lockHeld, updateWaitingWords, verifiedDatabaseBackup, type UpdateWaiting } from "./update-primitives.js";
 import { activeUpdateWork } from "./update-gate.js";
 import { distSupportsAdopt, distSupportsCustodyReceipts, distSupportsEngineSupervision, inspectRunHost, liveRunHostRuntimes, pruneClosedRunHostRecords, removeVerifiedRunHostRecord, scanRunHosts, superviseRunHost, writeRunHostStopBound, type InspectedRunHost, type RunHostRecord } from "./run-host.js";
 import { hostIdentityKey as custodyIdentityKey, hostedLeaseHeld, runOccupancyProblem } from "./host-custody.js";
@@ -53,13 +52,6 @@ import { readRuntimeUpdateJournal, RUNTIME_PHASES, RUNTIME_UPDATE_STEPS, stagedS
 import { stageHasProtectedBackup } from "./staged-runtimes.js";
 import { sleep } from "./sleep.js";
 import { fetchStrictTarball, isAllowedGithubDownloadUrl, isAllowedNpmTarballUrl, isStrictSha512Integrity, resolveReleaseWithIntegrity, resolveVerifiedTarball, sha512MatchesIntegrity, TarballUnavailableError } from "./release-tarball.js";
-
-/** Loaded on first use (as backup.ts and store.ts do), so modules that only import this one (the console,
- * and tests that load it in a browser-like environment) never need `node:sqlite` itself. */
-function sqlite(): typeof import("node:sqlite") {
-  return createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
-}
-
 
 export const PROVENANCE_REPOSITORY = "https://github.com/ap9000/toolroll";
 export const PROVENANCE_WORKFLOW = ".github/workflows/publish.yml";
