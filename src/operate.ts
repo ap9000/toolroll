@@ -249,6 +249,7 @@ import {
   NO_AGENT_TITLE,
   scopeApprovedForDispatch,
 } from "./dispatch.js";
+import { dispatchSkipsFor, newSkipLines, noteStalledDispatch, recordDispatchSkips, type NewDispatchSkip } from "./dispatch-skip.js";
 
 import { createDecisionServer, SIGN_IN_LINK_MS, type DecisionServer } from "./serve.js";
 import { warmWorkspaceRenderer } from "./workspace-ssr.js";
@@ -493,6 +494,8 @@ export type OperateOptions = {
   tempRoots?: readonly string[];
   openDatabase?: (file: string) => Store;
   now?: Date;
+  /** Injected by tests: a fake clock that may advance during the command (e.g. while a build runs). Wins over `now`. */
+  clock?: () => Date;
   /**
    * Injected by tests: the processes `tick` and `build` run. The agent runner
    * is what spends money, so a test that forgets to stub it fails loudly on a
@@ -1344,7 +1347,7 @@ async function runOperateLocal(
     return fail(write, json, command, "refused", "Set a password, or sign in with your password, to do this.", EXIT.refused);
   }
   const file = text(flags, "db") ?? options.databaseFile ?? databasePath(process.env, homedir());
-  const now = options.now ?? new Date();
+  const now = options.clock?.() ?? options.now ?? new Date();
   try { applyProjectProfile(command, positional, flags, file); }
   catch (error) { return fail(write, json, command, "configuration", describe(error), EXIT.refused); }
 
@@ -1482,7 +1485,7 @@ async function dispatchOn(
   // runs an agent for half an hour: leases granted, extended, and released
   // with the same stale stamp. Injected time stays frozen — a test's clock
   // must not advance under it — while real time is read again at each step.
-  const clock = options.now === undefined ? () => new Date() : () => now;
+  const clock = options.clock ?? (options.now === undefined ? () => new Date() : () => now);
 
   try {
     const run = (): Promise<number> => dispatch(command, positional, flags, {
@@ -2710,6 +2713,8 @@ async function tickCommand(
   context: Context,
 ): Promise<number> {
   const { store, write, json, clock } = context;
+  // When this pass began observing: a claim acquired since then outranks any skip it saw (recordDispatchSkips).
+  const passStartedAt = clock();
   const demoFence = refuseDemo(context, "tick");
   if (demoFence !== null) return demoFence;
   const runner = text(flags, "runner");
@@ -2905,6 +2910,8 @@ async function tickCommand(
   // - Single-task engine dispatch (`--task-ref`): O(1) lookup of the exact candidate popped by toolroll-engine.
   // - `--housekeeping-only`: skips queue scan completely (`max = 0`).
   // - One-shot CLI `toolroll tick`: scans ready queue for this runner.
+  // When this pass read the ready set: every task in it was queued and unclaimed then, so a skip's episode starts here.
+  const readyReadAt = clock();
   const ready = housekeepingOnly
     ? []
     : targetTaskRef !== null
@@ -2913,9 +2920,28 @@ async function tickCommand(
           const full = hit === null ? null : store.lookupRef(hit.externalId);
           return full === null ? [] : [full];
         })()
-      : store.listReady(clock(), runner);
+      : store.listReady(readyReadAt, runner);
   const considered = ready.length;
   const dispatched: TickOutcome[] = [];
+  const refById = new Map<string, number>();
+  for (const ref of ready) refById.set(ref.externalId, ref.id);
+  // Skips are persisted as they happen, not once after the loop: a skip seen before a long build must already be on
+  // record while that build runs, so the follow-up beat (its own timer) can see it and alert on time. The cursor writes
+  // each dispatched entry exactly once; the watch logs each new (task, reason) once from newSkips.
+  const newSkips: NewDispatchSkip[] = [];
+  let skipsFlushed = 0;
+  const flushSkips = (): void => {
+    const fresh = dispatched.slice(skipsFlushed);
+    skipsFlushed = dispatched.length;
+    const entries = fresh
+      .filter((one): one is TickOutcome & { reason: string } => one.outcome === "skipped" && typeof one.reason === "string" && one.reason !== "")
+      .flatMap(one => {
+        const taskRef = refById.get(one.id) ?? store.lookupRef(one.id)?.id;
+        return taskRef === undefined ? [] : [{ taskRef, taskId: one.id, reason: one.reason, ...(one.detail === undefined ? {} : { detail: one.detail }) }];
+      });
+    if (entries.length === 0) return;
+    newSkips.push(...recordDispatchSkips(store, entries, clock(), { observedSince: passStartedAt, firstSeenAt: readyReadAt }));
+  };
   // Launch failures never loop (launch-failures.ts): a launch that failed is noted against its task, with its words,
   // in the same transaction that hands its claim back (so no other builder takes it in between); the same kind of
   // failure again backs the task off, and after a few it waits on a person, once. The words go to the log.
@@ -2937,10 +2963,12 @@ async function tickCommand(
   };
   if (targetTaskRef === null) {
     for (const skippedMirror of store.ineligibleMirrors(repo, clock(), syncMaxAgeMs)) {
+      const mirrorRef = store.lookupRef(skippedMirror.taskId)?.id;
+      if (mirrorRef !== undefined) refById.set(skippedMirror.taskId, mirrorRef);
       dispatched.push({ id: skippedMirror.taskId, outcome: "skipped", reason: skippedMirror.why });
       store.enqueueNotification(
         {
-          source: { taskRef: store.lookupRef(skippedMirror.taskId)?.id ?? -1 },
+          source: { taskRef: mirrorRef ?? -1 },
           dedupeKey: `mirror:${skippedMirror.taskId}:${skippedMirror.why}`,
           kind: "external-skipped",
           subject: `${skippedMirror.taskId} cannot dispatch`,
@@ -2962,6 +2990,7 @@ async function tickCommand(
   let untakenTrial: SignInGate | null = null;
   for (const ref of ready) {
     settleFinished();
+    flushSkips();
     untakenTrial?.giveBack();
     untakenTrial = null;
     // The build budget: once it is spent, no further admission this pass.
@@ -4100,6 +4129,10 @@ async function tickCommand(
   }
   untakenTrial?.giveBack();
 
+  // Skips the loop left unwritten (its last task, or a stop), so the watch can log each new (task, reason) once
+  // and the follow-up beat can alert when an approved task stays unclaimed past the stall threshold.
+  flushSkips();
+
   // The one automatic review each finished build gets when its project's
   // switch is on, before the result is handed on below. Other queued review
   // asks close unrun. Reauthenticated first; only admitted projects.
@@ -4156,20 +4189,22 @@ async function tickCommand(
     return fail(write, json, "tick", "build-failed", `${broke} of ${dispatched.length} dispatched tasks broke`, EXIT.failed, {
       considered,
       dispatched,
+      newSkips,
       ...startNote,
     });
   }
   if (built > 0 || parked > 0 || dispatched.some(one => one.outcome === "planned" || one.outcome === "reported" || one.outcome === "reviewed" || one.outcome === "not-reviewed")) {
-    return succeed(write, json, "tick", { considered, dispatched, ...flows, ...startNote }, summary);
+    return succeed(write, json, "tick", { considered, dispatched, newSkips, ...flows, ...startNote }, summary);
   }
   if (considered === 0) {
     return fail(write, json, "tick", "empty", "nothing is ready", EXIT.refused, {
       considered,
       dispatched,
+      newSkips,
       ...flows,
     });
   }
-  return fail(write, json, "tick", "nothing-dispatched", "everything ready is waiting on a person or held by somebody else", EXIT.refused, { considered, dispatched, ...flows, ...startNote });
+  return fail(write, json, "tick", "nothing-dispatched", "everything ready is waiting on a person or held by somebody else", EXIT.refused, { considered, dispatched, newSkips, ...flows, ...startNote });
   } finally {
     await remotes.close();
   }
@@ -7859,6 +7894,10 @@ async function runWatchLoop(args: {
       if (!(await writerFree(store, WRITER_WAIT_MS)) || writerRecentlyBusy(store)) return;
       await loopLag.during("followUps", () => projectChecks(localFollowUps.mine, turn));
       await turn();
+      // Dispatch stall sweep: enqueue one attention notification per episode when an approved, queued, unclaimed task
+      // stays skipped >10 min with a free builder, and bump wake so leads observe `"stalled"`.
+      const stalled = noteStalledDispatch(store, runner, context.clock(), { repos: [canonicalRepo] });
+      if (stalled.length > 0) progress(`watch: ${stalled.length} stalled task(s) — ${stalled.map(one => `${one.taskId} (${one.reason})`).join(", ")}`);
       await followUpPart("orphans", FOLLOW_UP_EVERY_MS, () => projectChecks(localFollowUps.orphan, turn));
       await followUpPart("core", FOLLOW_UP_EVERY_MS, async () => {
         // A held release a person let go on resumes by itself, in the background of this pass (release-next.ts).
@@ -8104,6 +8143,9 @@ async function runWatchLoop(args: {
       const line = brokenLog.record("watch: build — ", broken.text, Date.now(), broken.key);
       if (line !== null) progress(line);
     },
+    onSkipped: lines => {
+      for (const line of newSkipLines(lines)) progress(`watch: build — ${line}`);
+    },
     ...(dispatchWorker !== null ? {} : {
       inProcessDispatch: async (taskRef, dispatchFlags) => {
         const lines: string[] = [];
@@ -8226,6 +8268,7 @@ async function runWatchLoop(args: {
         if (code !== null) {
           ticks++;
           lastPassAt = new Date().toISOString();
+          for (const line of newSkipLines(quiet)) progress(`watch: pass ${ticks} — ${line}`);
           if (code === EXIT.failed) {
             // A broken pass is NOT work (setup review): it must not re-spin
             // the loop — the next look waits for the tick cadence or a wake,
@@ -11571,6 +11614,7 @@ function showTask(positional: readonly string[], context: Context): number {
     // follow-ups (MEDIUM/LOW), or why it was not reviewed.
     automaticReview: latestFinished === null ? null : buildReviewOf(store, latestFinished.id),
     dispatch: diagnoseTaskDispatch(store, id, now, lens),
+    ...(dispatchSkipsFor(store, ref.id).length > 0 ? { dispatchSkips: dispatchSkipsFor(store, ref.id) } : {}),
     // v52: the exact-run control the console shows — Stop, Stopping,
     // Paused (resume), or the review-retry door — and every stop on record.
     control: taskControlOf(store, ref.id, now),
@@ -11651,6 +11695,7 @@ function showTask(positional: readonly string[], context: Context): number {
     // A detail that already starts with its summary (a sign-in's own sentence) is said once.
     // Complete work dispatches nothing more: its dispatch reading (a proof diagnostic) would only contradict its status.
     ...(detail.dispatch === null || shared?.headline === "Complete" ? [] : [`  dispatch: ${detail.dispatch.detail.startsWith(detail.dispatch.summary) ? detail.dispatch.detail : `${detail.dispatch.summary} — ${detail.dispatch.detail}`}`]),
+    ...(detail.dispatchSkips === undefined || shared?.headline === "Complete" ? [] : detail.dispatchSkips.map(one => `  skipped: ${one.reason} (${one.count}x since ${one.firstSeen}${one.detail === null ? "" : ` — ${one.detail}`})`)),
     ...(detail.control.kind === "none"
       ? []
       : detail.control.kind === "stop"

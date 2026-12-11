@@ -41,7 +41,7 @@ export type Commitment = {
 };
 
 const STATE_WORDS: Record<TaskState, string> = { working: 'being worked on', checking: 'being checked', 'needs-decision': 'waiting for you',
-  'ready-to-check': 'ready for you to check', complete: 'complete', cancelled: 'cancelled' };
+  stalled: 'stalled', 'ready-to-check': 'ready for you to check', complete: 'complete', cancelled: 'cancelled' };
 const STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 
 function readCondition(text: string): CommitmentCondition | null {

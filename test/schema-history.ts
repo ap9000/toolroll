@@ -15,6 +15,7 @@ import { V210_REVIEW_INDEXES, V212_ALL_ADDED_DDL, V212_FINDING_COLUMNS, V212_PAS
 import { V213_ALL_ADDED_DDL } from "../src/roadmap-schema.js";
 import { V214_LOW_DISK_COLUMN, V214_WIDENED } from "../src/storage-policy-schema.js";
 import { V214_LANDED_CLEANUP_DDL, V214_TASK_EDGE_DDL, V216_LANDED_CLEANUP_DDL, V216_LANDED_CLEANUP_TASK_INDEX_DDL, V216_TASK_EDGE_DDL } from "../src/wait-until-landed-schema.js";
+import { V217_DISPATCH_SKIP_DDL } from "../src/dispatch-skip-schema.js";
 import { BASELINE_SCHEMA } from "../src/store-baseline.js";
 import { V203_CRASH_RECOVERIES_COLUMN } from "../src/run-host-schema.js";
 import { V195_WIDENED } from "../src/acp-providers-schema.js";
@@ -43,9 +44,12 @@ function withoutAdded(schema: string, added: string): string {
   return schema.replace(statement, "");
 }
 
+/** The v216 baseline, before v217 added dispatch_skip. */
+export const v216Schema = (): string => withoutAdded(BASELINE_SCHEMA, V217_DISPATCH_SKIP_DDL);
+
 /** The v214 baseline, before v216 added task_edge.until_landed, landed_cleanup.trusted and landed_cleanup_by_task (v215 belongs to another branch). */
 export const v214Schema = (): string => {
-  let out = withoutAdded(BASELINE_SCHEMA, V216_LANDED_CLEANUP_TASK_INDEX_DDL);
+  let out = withoutAdded(v216Schema(), V216_LANDED_CLEANUP_TASK_INDEX_DDL);
   if (out.split(V216_TASK_EDGE_DDL).length !== 2) throw new Error("the schema does not hold v216's task_edge once");
   out = out.replace(V216_TASK_EDGE_DDL, V214_TASK_EDGE_DDL);
   if (out.split(V216_LANDED_CLEANUP_DDL).length !== 2) throw new Error("the schema does not hold v216's landed_cleanup once");
@@ -131,7 +135,8 @@ export const v197Schema = (): string => v198Schema().replace(V198_ACP_CHECK_REQU
 export const v196Schema = (): string => v197Schema().replace(V197_SKILL_BUNDLE_DDL, V196_SKILL_BUNDLE_DDL);
 export const v195Schema = (): string => narrowSchema(withoutAdded(withoutAdded(withoutAdded(withoutAdded(v196Schema(), V196_DIRECT_CHAT_SPEND_DDL), V196_DIRECT_CHAT_TOOLS_DDL), V196_PI_IMPORT_DDL), V196_DIRECT_CHAT_CUSTODY_DDL), V196_WIDENED);
 export const v194Schema = (): string => narrowSchema(v195Schema(), V195_WIDENED);
-/** schemaShape of each, as 0.9.132 (v194) through v214 shipped it. */
+/** schemaShape of each, as 0.9.132 (v194) through v216 shipped it. */
+export const V216_SHAPE_SHA256 = "cd79fa0347114ab2d0a9b9b5833c1832ab73ed4bdd6680f25a51bd9f751f83e8";
 export const V214_SHAPE_SHA256 = "dea5242a64b07796cb5754210d2ffefe8f52e1238a9ec9674b93b27a2943552c";
 export const V213_SHAPE_SHA256 = "1649334b96d0470c6a53226b9e337e3d55871f0e84e0cc032e4397f127cf1f5f";
 export const V212_SHAPE_SHA256 = "8d9facf351b540f20cbc94d89d3fe91721672a7bd9b2f89bb74d7bdf3c185ef0";

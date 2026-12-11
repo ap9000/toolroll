@@ -33,6 +33,7 @@ import { leadClaimOf, type LeadClaim } from "./lead-voice.js";
 import { deviceApprovalWindowMinutes, usesPasskeyLease, verifyPasskeyAction, verifyPasskeyLease, type PasskeyActionProof } from "./companion/passkey-gate.js";
 import { acceptBindingOf, passkeyProofDetail, publishDestinationForRun } from "./companion/webauthn.js";
 import { isProtectedWork, protectedChanges } from "./approval-policy.js";
+import { currentStallNotification } from "./dispatch-skip.js";
 
 export type AssignmentAccess = WorkSummaryAccess;
 export type AssignmentOwner = { kind: "coordinator" | "lead"; id: string; label: string };
@@ -65,7 +66,7 @@ export type AssignmentReceipt = {
 };
 export type AssignmentSnapshot = {
   version: 1; rootId: string; activeTaskId: string; repo: string | null; title: string;
-  state: "working" | "checking" | "needs-decision" | "ready-to-check" | "complete" | "cancelled";
+  state: "working" | "checking" | "needs-decision" | "stalled" | "ready-to-check" | "complete" | "cancelled";
   detail: string; primaryAction: WorkAction | null; attention: string[];
   attempts: { taskId: string; runId: number | null; label: string; detail: string }[];
   owner: (AssignmentOwner & { active: boolean }) | null;
@@ -327,6 +328,11 @@ export function assignmentOf(given: Store, taskId: string, now: Date, access: As
     store.activeHolds(current.refId, now).length === 0 && store.applicableStopFor(result.id) === null &&
     processProblem === null &&
     family.problem === null && earlierActive.length === 0 && unfinished === null && store.currentLiveLease(current.refId, now) === null && questions.length === 0;
+  const stalled = !live && current.state === "queued" && store.currentLiveLease(current.refId, now) === null
+    // A NULL-repo mirror is judged against the reader's sole admitted repo, as the stall sweep does; otherwise no guess.
+    ? olderStoreSafe(() => currentStallNotification(store, current.refId, now,
+      current.repo ?? (access.repos !== null && access.repos.length === 1 ? access.repos[0]! : null)), null)
+    : null;
   if (family.problem !== null) state = "needs-decision";
   else if (current.state === "cancelled") {
     state = "cancelled";
@@ -410,6 +416,10 @@ export function assignmentOf(given: Store, taskId: string, now: Date, access: As
         : exact === undefined ? `Handled by ${label}. Its checks read differently now: ${receipt.checks.detail} Publication and deployment need them to pass again.`
         : `Handled by ${label}. ${receipt.checks.detail} Publication and deployment are separate.`;
     }
+  } else if (stalled !== null) {
+    state = "stalled";
+    detail = stalled.body;
+    primaryAction = primaryAction ?? { code: "inspect-task", label: "View assignment", target: { taskId: current.id, runId: null, decisionId: null }, access: "read", retry: "read-again" };
   } else if (work.status.rank === 0 || (!live && (current.state === "done" || current.state === "failed" || work.status.views.includes("needs-you")))) {
     state = "needs-decision";
     if (current.state === "done" && work.status.tone !== "attention" && work.status.tone !== "problem") detail = result?.role === "scout"
@@ -453,7 +463,7 @@ export function assignmentOf(given: Store, taskId: string, now: Date, access: As
       };
     }
   }
-  if (state === "needs-decision") attention.push(detail);
+  if (state === "needs-decision" || state === "stalled") attention.push(detail);
   // Every Needs you action wears its need's own words (needs-you.ts), on every surface.
   if (state === "needs-decision" && primaryAction !== null && need === null) {
     const read = assignmentStageOf({ state, primaryAction, review }, { token: work.status.token, views: work.status.views });

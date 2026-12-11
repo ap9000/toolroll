@@ -576,6 +576,7 @@ export function assignmentStageOf(assignment: Pick<AssignmentSnapshot, "state" |
     case "cancelled": return { stage: "stopped" };
     case "complete": return { stage: "complete" };
     case "ready-to-check": return { stage: "finished" };
+    case "stalled": return { stage: "needs-you", need: "other" };
     case "checking": return assignment.review?.state === "pending" ? { stage: "waiting", wait: "review" } : { stage: "checking" };
     case "working": {
       const token = work?.token ?? "running";
