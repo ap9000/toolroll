@@ -1,7 +1,7 @@
 /**
  * The revamp kit's words and rules, shared by the server's HTML kit (src/server/kit.ts) and the React kit
- * (src/browser/kit/), so both draw the same thing from the same facts. No DOM, no server state: the rules
- * are in src/design/KIT.md, the look in src/design/kit.css.
+ * (src/browser/ui/kit/), so both draw the same thing from the same facts. No DOM, no server state: the rules
+ * are in DESIGN.md, the look in src/design/kit.css.
  *
  * The approval helpers here decide only what a page SHOWS (a password field, one click, or no button). The server
  * still proves every act at the moment it happens (scope.ts freshness, passwordless.ts, people-tokens.ts); a page

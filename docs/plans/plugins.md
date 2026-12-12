@@ -177,7 +177,7 @@ Each stage ships independently. All stages follow `AGENTS.md`: append top-level 
   - New: `src/contracts/plugins.ts` (strict schemas for `.claude-plugin/plugin.json` subset and `toolroll-plugin.json` v1), `src/plugins.ts` (loader, validator, GitHub + local folder install, enable/disable/update/rollback/remove), `src/server/plugins.ts`, `src/browser/views/plugins-view.tsx`.
   - Touch: `src/store-baseline.ts` & `src/store.ts` (migration for `plugin_package` and `plugin_install`), `src/skill-library.ts` (expose skills owned by enabled plug-ins), `src/local-owner.ts` (`plugin-manage`), `src/surface.ts`, `src/operate-commands.ts` & `src/operate.ts`, `src/server/route-table.ts`, `src/serve.ts` (daily sweep hook).
 - **Tests:** `src/plugins.test.ts` (schema strictness, `.claude-plugin` parsing, ignored `hooks/` refusal, symlinks/traversal/secrets rejection, SHA-1/SHA-256 verification, suspicion hold, rollback, migration round-trip), `src/server/plugins-http.test.ts` (route policy, `local-owner` vs remote gates, CSRF), and one desktop + phone browser journey (screenshots in `evidence/`, never committed).
-- **Done when:** A user installs a Claude Code or Toolroll skill plug-in from a GitHub URL or local folder, sees its skills active in tasks, toggles/updates/rolls back/removes it from Settings or CLI with no laptop password, and `npx -y youiyoux check` reports 0 errors.
+- **Done when:** A user installs a Claude Code or Toolroll skill plug-in from a GitHub URL or local folder, sees its skills active in tasks, toggles/updates/rolls back/removes it from Settings or CLI with no laptop password, and `npm run check:clean` passes.
 
 ### Stage 2: Brokered MCP tools, marketplaces, panels, native surfaces, and Chat
 

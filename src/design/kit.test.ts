@@ -1,5 +1,5 @@
 /**
- * The kit's rules (src/design/KIT.md): what an approval shows for each kind and set of facts, and which of the five
+ * The kit's rules (DESIGN.md): what an approval shows for each kind and set of facts, and which of the five
  * status words each task headline is. Approval asks are security rules: a way in always asks for the password typed
  * now, and nothing the page reads can turn that into one click or an automatic approval.
  */

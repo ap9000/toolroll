@@ -1,6 +1,6 @@
 /* The revamp kit (Wave 0): the shared primitives every page builds with, server HTML and React alike.
  *
- * Rules: src/design/KIT.md. Markup: src/server/kit.ts (server pages) and src/browser/kit/ (React views)
+ * Rules: DESIGN.md. Markup: src/server/kit.ts (server pages) and src/browser/ui/kit/ (React views)
  * write the same classes, so one page never has two looks. The server appends this sheet after console.css
  * (chrome.ts STYLE), so every page and the React workspace get one copy.
  *
@@ -9,13 +9,13 @@
  * give bare buttons, labels and paragraphs their own margins and heights). The React workspace's scoped
  * preflight skips any element with a k- class (src/browser/tailwind.css).
  *
- * Colour comes only from --so-* tokens (src/design/system/tokens, generated into tokens.css by youiyoux sync);
+ * Colour comes only from --so-* tokens (design/tokens.json, generated into tokens.css by scripts/design-tokens.mjs);
  * nothing here redefines one. No resting shadows: floating things get a border, blocking ones a scrim. Phones are
  * 760px and narrower, the console's one breakpoint. */
 
 /* ---------- Derived values the kit adds ---------- */
 /* The kit's colours (--so-needs, --so-needs-soft, --so-field-line, --so-overlay-line, --so-ring, --so-scrim) are
- * System tokens, generated into tokens.css from src/design/system/tokens. What follows is derived from tokens and
+ * System tokens, generated into tokens.css from design/tokens.json. What follows is derived from tokens and
  * stays here: status words on their soft wash, mixed toward ink so they read at 4.5:1 or better, and the motion
  * vocabulary (three durations, one curve; nothing longer, no bounce). */
 :root {
@@ -83,7 +83,7 @@
 .k-tabs > [aria-selected="true"], .k-tabs > [aria-current] { color: var(--so-ink); border-bottom-color: var(--so-ink); }
 .k-tabs .k-count { margin-left: 2px; }
 
-/* ---------- Fields: one family (KIT.md "Fields") ----------
+/* ---------- Fields: one family (DESIGN.md "Fields") ----------
    Every text field, select and secondary text box is one filled surface (--so-field), radius 12px, with a 1px
    --so-field-line boundary (3:1 on paper, so a person can see where to type); the label above names it, the hint and
    the error sit below it, focus draws the 2px ink ring. Textareas grow with their words (field-sizing), no resize grip. */
@@ -212,7 +212,7 @@
 .k-tb { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; min-height: 48px; padding: 8px 24px; border-bottom: 1px solid var(--so-line); position: sticky; top: 0; z-index: 6; background: var(--so-paper); }
 .k-tb h1 { margin: 0; font: 600 15px/1.3 var(--so-font-sans); letter-spacing: -0.01em; }
 .k-tb-ctx { color: var(--so-muted); font-size: 12.5px; }
-/* Filters beside a list's title (src/design/KIT.md "List tools"): the tracks sit in its context, 8px apart. */
+/* Filters beside a list's title (DESIGN.md "List tools"): the tracks sit in its context, 8px apart. */
 .k-tb-ctx > .k-seg { vertical-align: middle; }
 .k-tb-ctx > .k-seg + .k-seg { margin-left: 8px; }
 /* Phone header: menu or back · title · one trailing action. Hidden at a desk. */
@@ -385,7 +385,7 @@ button.k-steprow-head[aria-expanded="true"]::after { transform: rotate(45deg); }
 @keyframes k-grow { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: none; } }
 @keyframes k-fade { from { opacity: 0; } }
 
-/* ---------- Composer: one filled rounded object (KIT.md "Composer"); the textarea grows 1 → 8 lines; one bottom row
+/* ---------- Composer: one filled rounded object (DESIGN.md "Composer"); the textarea grows 1 → 8 lines; one bottom row
    of filled circles and pills inside; its note and refusal sit under it, outside the box ---------- */
 .k-composer-field { display: grid; gap: 6px; min-width: 0; }
 .k-composer { --c-r: 28px; box-sizing: border-box; border: 1px solid transparent; border-radius: var(--c-r); background: var(--so-composer); display: grid; padding: 8px 10px 10px; transition: border-color var(--m-quick) var(--m-ease), background-color var(--m-quick) var(--m-ease); }
@@ -669,7 +669,7 @@ main:has(> .k-out) { max-width: none; margin: 0; padding: 0; }
 /* A refusal's words come from many callers; its first letter is always a capital. */
 .k-refusal .k-empty-t::first-letter, .k-refusal .k-notice > span::first-letter { text-transform: uppercase; }
 
-/* The composer's focus is the box's (KIT.md): the workspace's own :focus-visible ring never lands on its textarea. */
+/* The composer's focus is the box's (DESIGN.md): the workspace's own :focus-visible ring never lands on its textarea. */
 .k-composer .k-composer-ta.k-composer-ta:focus-visible { outline: none; box-shadow: none; }
 
 /* An approval form that carries its terms fills the slots' actions row. */

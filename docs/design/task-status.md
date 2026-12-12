@@ -62,7 +62,7 @@ Each project checks at one level, chosen in Settings → Projects → Checks or 
 ## Implementation notes
 
 - One shared status function (task + assignment + receipt + publication + proof → `{ headline, sentence, tone, details[], primaryAction }`) used by the React views, the server-rendered pages, the chat cards and `toolroll status`, so the words can't drift apart again. Unit tests pin the headline for every combination that exists today, including: checks passed + PR failed + completed (the reported case), checks failed, checks passed + PR open + CI running, merged, waiting for approval, building, stopped, sign-in pause.
-- Keep the Signal/ink design (DESIGN.md): neutral frame, the ink accent only for "Needs you", colour only for status, Geist. Light and dark.
+- Follow [DESIGN.md](../../DESIGN.md) in light and dark. Show one glyph and the exact headline. Keep the Needs you glyph in ink and the primary action in tint.
 - Phones: the headline and its sentence fit the first screen; details are one line each; no chip rows that wrap into three lines.
 
 ## Done when

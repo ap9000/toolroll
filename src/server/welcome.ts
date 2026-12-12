@@ -1,5 +1,5 @@
 /**
- * The first run's own page, /welcome (src/design/KIT.md): three steps to a first result, Agent · Project · First task,
+ * The first run's own page, /welcome (DESIGN.md): three steps to a first result, Agent · Project · First task,
  * told by first-run.ts's one model (welcomeModel) from live facts on every render, never a stored cursor. The page
  * reads; its acts are the ones that already own each change: choosing the agent posts to Settings → Lead's own
  * turn-on (/settings/lead/on), a folder and GitHub link to Projects, and the sample project is made and added here

@@ -275,7 +275,7 @@ export type BrowserTasksView = {
 export type BrowserTaskRow = {
   id: string; title: string; href: string; project: string | null; age: string;
   status: { label: string; tone: StatusTone; token: string };
-  /** The row's chip word and tone (src/design/KIT.md): the ask under Needs you, else the headline. */
+  /** The row's chip word and tone (DESIGN.md): the ask under Needs you, else the headline. */
   word: { word: string; tone: '' | 'needs' | 'ask' | 'live' | 'done' | 'failed' };
   /** What a Needs you row asks: its group. */
   ask: Ask | null;
@@ -844,7 +844,7 @@ export type BrowserTaskView = {
   historical?: { label: string; href: string } | null;
   /** Where the approval sits: under the header when it is the thing to do now, else at the top of the Plan tab. */
   approvalPlacement?: "lead" | "plan";
-  /** The kit approval box (src/design/KIT.md): the act's form and the facts that decide password, one click or none;
+  /** The kit approval box (DESIGN.md): the act's form and the facts that decide password, one click or none;
    * `sheet` is the structured plan sheet it signs. Null when nothing waits on this person's approval here. */
   approve?: { action: string; fields: Record<string, string>; label: string; heading: string; text: string;
     kind: import("./design/kit.js").ApprovalKind; facts: { passwordless: boolean; remembered: boolean; automatic?: boolean };

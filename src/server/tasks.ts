@@ -3173,7 +3173,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     "code.changes-read": showCode("changes", true),
     "code.ship-preview": showCode("ship", true),
     "code.other": showCode("unknown"),
-    // Retired into Tasks and the task page (src/design/KIT.md): each old address still answers, as a redirect.
+    // Retired into Tasks and the task page (DESIGN.md): each old address still answers, as a redirect.
     // Retired pages (docs/plans/plain-toolroll.md P1.4): permanent redirects, no page handler of their own.
     "inbox": async ctx => retiredRedirect("inbox", ctx.url, ctx.response),
     "work": async ctx => retiredRedirect("work", ctx.url, ctx.response),

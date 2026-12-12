@@ -45,7 +45,7 @@ Structure (round-1 rulings, round-2 corrections folded):
 
 `toolroll mcp` serves MCP over **stdio**, zero-dep, against the
 same SQLite database. ALL tools — reads included — require the
-**coordinator** credential (DESIGN.md §9b): minted by an operator
+**coordinator** credential (architecture.md §9b): minted by an operator
 password ceremony, hashed at rest, plaintext shown once, repo-scoped,
 rate-limited, revocable, revocation re-checked inside every mutating
 transaction. The single write verb files through the canonical door; a
@@ -302,7 +302,7 @@ Store opening (round 2 finding 5):
 - db/WAL/SHM and their directory 0700/0600. WAL/SHM are recreated by
   ANY writer, including this server: the MCP process opens with umask
   0077 and verifies/repairs the modes of db-adjacent files after its
-  first write. Threat boundary stated in DESIGN.md words: stdio is a
+  first write. Threat boundary stated in architecture.md words: stdio is a
   transport, not an authority sandbox; same-UID direct SQLite access
   is out of scope and said so.
 

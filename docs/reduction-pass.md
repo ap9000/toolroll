@@ -4,14 +4,14 @@ Assessed the demo console (desktop 1280, phone 390) against the twenty Laws
 of UX. Six pass, seven are weak, seven fail, and the failures cluster in
 three places: too many peers on every screen, prose where a product would
 have structure, and one accent used for everything. The earlier reference
-pass (`docs/DESIGN-SYSTEM.md` §8) took ornaments — eyebrows, dots, pills,
+pass (the former visual references) took ornaments — eyebrows, dots, pills,
 a check — on top of an information architecture that had never been
 reduced. This pass reduces it. Each improvement below names the shipped
 screen it is held to, the rule, and what a builder must make true. The
 tasks are filed on this repository's own plane, chained in this order
 because they all touch `src/serve.ts`.
 
-Style rules that already stand (`docs/DESIGN-SYSTEM.md` §1–§3) are not
+Style rules that already stand ([DESIGN.md](../DESIGN.md)) are not
 repeated: Plex stays, amber stays the one accent, no blue brand accent, no
 percent on builds, no select-then-confirm decision screen.
 

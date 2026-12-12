@@ -1594,7 +1594,7 @@ function beginWriteAttempt(db: Database, budgetMs: number, restoreMs: number = o
 export function openStore(file: string, options: OpenOptions = {}): Store {
   const connect = options.connect ?? defaultConnect;
   // The database's directory is 0700 from birth (round-2 finding 5 — the
-  // DESIGN.md threat boundary is a claim only if the modes are real).
+  // docs/architecture.md threat boundary is a claim only if the modes are real).
   if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
 
   const db = connect(file);
