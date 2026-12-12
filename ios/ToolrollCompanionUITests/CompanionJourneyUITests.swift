@@ -239,12 +239,39 @@ final class CompanionJourneyUITests: JourneyCase {
 
     func openSettings() {
         tap("Settings")
-        waitFor("Passkey approvals")
+        waitFor("Approvals & Passkey")
+    }
+
+    /// A change made from the Lead tab is the same project override seen in Settings, including after relaunch.
+    func test12bProjectLeadAndReset() throws {
+        launchLocked()
+        openLeadTab()
+        tap("Conversation:")
+        tap("models.scope")
+        tap("app")
+        waitFor("Using defaults")
+        tap("models.role.lead")
+        tap("model.codex-subscription.default")
+        waitGone("Using defaults")
+        tap("Done")
+        waitFor("Conversation: app")
+
+        launchLocked()
+        openSettings()
+        tap("Projects")
+        tap("app")
+        tap("models.role.lead")
+        tap("Reset to defaults")
+        waitGone("Reset to defaults")
+        let lead = app.buttons["models.role.lead"]
+        XCTAssertTrue(lead.waitForExistence(timeout: 20))
+        XCTAssertTrue(lead.label.contains("Using defaults"))
     }
 
     func test12ApprovalsPolicyTightenFreelyLoosenWithPasskey() throws {
         launchLocked(["--soft-passkey-decline-first"])
         openSettings()
+        tap("Approvals & Passkey")
         let picker = button("Approvals:")
         picker.scrollIntoViewIfNeeded(in: app)
         XCTAssertTrue(picker.label.contains("Ask once every 15 minutes"), picker.label)
@@ -371,6 +398,7 @@ final class CompanionJourneyUITests: JourneyCase {
     func test16RemoveOneMac() throws {
         launchLocked()
         openSettings()
+        tap("Macs & Pairing")
         let more = app.buttons["More for Studio B"]
         more.scrollIntoViewIfNeeded(in: app)
         XCTAssertTrue(more.waitForExistence(timeout: 10))
@@ -380,7 +408,7 @@ final class CompanionJourneyUITests: JourneyCase {
         app.buttons.matching(NSPredicate(format: "label == %@", "Remove")).firstMatch.tap()
         waitGone("More for Studio B", timeout: 30)
         shot("40-mac-removed")
-        app.buttons["Done"].firstMatch.exists ? app.buttons["Done"].firstMatch.tap() : ()
+        tap("Close Settings")
         waitFor("Studio A", timeout: 20)
         shot("41-other-mac-still-paired")
     }
@@ -441,21 +469,26 @@ final class CompanionJourneyUITests: JourneyCase {
         shot("47-passed-check-open")
     }
 
-    /// Swipe to decide (Slice 1C): off by default in Settings -> Appearance; turning it on shows Deck;
+    /// Swipe to decide (Slice 1C): off by default in Settings -> General; turning it on shows Deck;
     /// covers 4 s undo hold, roadmap inbox triage, send back with note, and passkey prompt on a gated card.
     func test18SwipeToDecideJourney() throws {
         // Off by default on this device.
         launchLocked(["-appearance.swipeToDecide.v1", "<false/>", "--soft-passkey-decline-first"])
         XCTAssertFalse(app.buttons["work.openDeck"].exists, "Swipe to decide must be off by default")
 
-        // Opt in via Settings -> Appearance.
+        // Opt in via Settings -> General.
         openSettings()
+        let search = app.textFields["Search Settings"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("swipe")
+        tap("Swipe to decide")
         let toggle = app.switches["appearance.swipeToDecide"]
         toggle.scrollIntoViewIfNeeded(in: app)
         XCTAssertTrue(toggle.waitForExistence(timeout: 10))
         toggle.tap()
         shot("48-settings-swipe-opt-in")
-        if app.buttons["Done"].exists { app.buttons["Done"].tap() } else { app.swipeDown() }
+        tap("Close Settings")
 
         let openDeck = app.buttons["work.openDeck"]
         XCTAssertTrue(openDeck.waitForExistence(timeout: 15))
