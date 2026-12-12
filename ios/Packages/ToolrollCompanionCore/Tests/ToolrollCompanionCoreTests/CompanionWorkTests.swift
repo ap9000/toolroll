@@ -326,3 +326,31 @@ func steeringReceipt() async throws {
     let receipt = try await source.steerTask(draft)
     #expect(receipt.noteId == 9)
 }
+
+@Test("Home hands a long or multiline prompt to New task without losing the goal")
+func homeTaskPrompt() {
+    let long = String(repeating: "å", count: WorkLimits.titleChars + 8)
+    let prompt = HomeTaskPrompt(long)
+    #expect(prompt.title.count == WorkLimits.titleChars)
+    #expect(prompt.details == long)
+    let multi = HomeTaskPrompt("Fix shipping\nKeep the saved address.\nCheck the total.")
+    #expect(multi.title == "Fix shipping")
+    #expect(multi.details == "Keep the saved address.\nCheck the total.")
+    #expect(HomeTaskPrompt("Fix shipping").details.isEmpty)
+}
+
+@Test("Home never borrows another result's file count for a passed check")
+func homeEvidence() throws {
+    let task = CompanionDemoFixtures.reviewTask
+    let rows = try CompanionDemoFixtures.workRows()
+    let row = try #require(rows.rows.first { $0.id == task })
+    let steps = try CompanionDemoFixtures.steps(task: task)
+    let other = try CompanionDemoFixtures.diff(task: CompanionDemoFixtures.doneTask)
+    let own = try CompanionDemoFixtures.diff(task: task)
+    #expect(row.homeChanges(steps: steps, diff: own, tile: nil)?.added == own.totals?.additions)
+    #expect(row.homeChanges(steps: steps, diff: other, tile: nil) == nil)
+    #expect(row.homeChanges(steps: nil, diff: own, tile: nil) == nil)
+    let running = try #require(rows.rows.first { $0.id == CompanionDemoFixtures.runningTask })
+    #expect(running.homeChanges(steps: steps, diff: own, tile: nil) == nil)
+    #expect(row.workSummary(steps: steps, diff: other) == row.workSummary(steps: steps, diff: nil))
+}
