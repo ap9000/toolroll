@@ -180,7 +180,10 @@ beforeAll(async () => {
     ghList: async () => ({ ok: false, reason: "gh-missing", message: "gh is not installed" }) as never,
   }));
   probe = tallyRequests(server);
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => { server.off("error", reject); resolve(); });
+  });
   port = (server.address() as { port: number }).port;
   for (const [who, token] of Object.entries(world.people)) {
     const login = await send("/login", { "content-type": "application/x-www-form-urlencoded", origin: `http://127.0.0.1:${port}` }, "POST", new URLSearchParams({ name: who, token }).toString());
@@ -394,7 +397,9 @@ function openStream(rooms: string[], who: string): Promise<Stream> {
       });
       resolve({ frames, status: response.statusCode!, close: () => { request.destroy(); } });
     });
-    request.on("error", error => { if ((error as NodeJS.ErrnoException).code !== "ECONNRESET") reject(error); });
+    // A reset before headers must reject the join. Once joined, destroying the
+    // stream in finally cannot change the already-resolved promise.
+    request.on("error", reject);
     request.end();
   });
 }
