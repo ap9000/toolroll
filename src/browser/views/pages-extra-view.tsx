@@ -884,9 +884,10 @@ export function NewTaskView({ view }: { view: BrowserNewTaskView }) {
   const chosenName = view.projects.find(p => p.value === view.chosenProject)?.label ?? "your project";
   const [problem, setProblem] = useState(view.problem);
   const [filing, setFiling] = useState(false);
-  const [review, setReview] = useState<BrowserFastStartView | BrowserImportTaskView | null>(null);
+  const [review, setReview] = useState<{ view: BrowserFastStartView | BrowserImportTaskView; key: string } | null>(null);
   const [created, setCreated] = useState<{ href: string; problem: string } | null>(null);
   const pending = useRef(false);
+  const submission = useRef<{ fields: string; key: string } | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   useEffect(() => {
     if (problem) formRef.current?.querySelector<HTMLElement>('[role="alert"]')?.scrollIntoView?.({ block: "center" });
@@ -900,6 +901,12 @@ export function NewTaskView({ view }: { view: BrowserNewTaskView }) {
     try {
       const body = new URLSearchParams();
       new FormData(form).forEach((value, key) => body.append(key, String(value)));
+      const fields = JSON.stringify([...body].filter(([name]) => name !== "csrf"));
+      if (submission.current?.fields !== fields) {
+        const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+        submission.current = { fields, key };
+      }
+      body.set("filing-key", submission.current.key);
       const response = await fetch("/tasks/add", {
         method: "POST", body, mode: "same-origin", redirect: "error", signal: AbortSignal.timeout(ACT_TIMEOUT_MS),
         headers: keyed({ accept: "application/json", "x-toolroll-act": "file-task" }),
@@ -913,20 +920,20 @@ export function NewTaskView({ view }: { view: BrowserNewTaskView }) {
         return;
       }
       if (response.ok && isTaskReview(reply)) {
-        setReview(reply);
+        setReview({ view: reply, key: submission.current.key });
         return;
       }
       if (reply.outcome !== "refused" || typeof reply.words !== "string" || !reply.words.trim()) throw new Error();
       setProblem(reply.words);
     } catch {
-      setProblem("Filing wasn’t confirmed. Check Tasks before retrying.");
+      setProblem("Filing wasn’t confirmed. You can retry safely.");
     }
     pending.current = false;
     setFiling(false);
   };
 
-  if (review?.kind === "fast-start") return <FastStartView view={review} />;
-  if (review?.kind === "import-task") return <ImportTaskView view={review} />;
+  if (review?.view.kind === "fast-start") return <FastStartView view={review.view} filingKey={review.key} />;
+  if (review?.view.kind === "import-task") return <ImportTaskView view={review.view} filingKey={review.key} />;
   if (created) return <KDoc><KNotice>{created.problem}</KNotice><KLinkButton href={created.href} label="Open task" /></KDoc>;
 
   return (
@@ -1048,7 +1055,7 @@ export function NewTaskView({ view }: { view: BrowserNewTaskView }) {
   );
 }
 
-export function FastStartView({ view }: { view: BrowserFastStartView }) {
+export function FastStartView({ view, filingKey }: { view: BrowserFastStartView; filingKey?: string }) {
   return (
     <div data-kit-page="">
       <KPhoneHeader title="Build this?" back="/tasks/new" />
@@ -1068,6 +1075,7 @@ export function FastStartView({ view }: { view: BrowserFastStartView }) {
           </PostForm>
           <PostForm action="/tasks/add" className="k-form">
             <input type="hidden" name="plain" value="1" />
+            {filingKey && <input type="hidden" name="filing-key" value={filingKey} />}
             <input type="hidden" name="title" value={view.title} />
             <input type="hidden" name="repo" value={view.repo} />
             <input type="hidden" name="planning-policy" value="choice" />
@@ -1080,7 +1088,7 @@ export function FastStartView({ view }: { view: BrowserFastStartView }) {
   );
 }
 
-export function ImportTaskView({ view }: { view: BrowserImportTaskView }) {
+export function ImportTaskView({ view, filingKey }: { view: BrowserImportTaskView; filingKey?: string }) {
   return (
     <div data-kit-page="">
       <KPhoneHeader title={view.name} back="/tasks/new" />
@@ -1096,6 +1104,7 @@ export function ImportTaskView({ view }: { view: BrowserImportTaskView }) {
           <input type="hidden" name="title" value={view.title} />
           {view.head !== null && <input type="hidden" name="from-head" value={view.head} />}
           <input type="hidden" name="from-read" value="1" />
+          {filingKey && <input type="hidden" name="filing-key" value={filingKey} />}
           <KButton variant="primary" type="submit" label="Add task" />
         </PostForm>
       </KDoc>

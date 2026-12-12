@@ -174,8 +174,27 @@ describe("plan-first default in fast mode (B7)", () => {
       expect(JSON.parse(refused.body)).toMatchObject({ outcome: "refused", words: expect.any(String) });
       const review = await send({ title: BIG });
       expect(JSON.parse(review.body)).toMatchObject({ kind: "fast-start", title: BIG, preview: expect.any(String), digest: expect.any(String), terms: expect.any(Array) });
-      const filed = await send({ title: BIG, "plan-first": "1" });
+      const draft = { title: BIG, "plan-first": "1", "filing-key": "a".repeat(32) };
+      const filed = await send(draft);
       expect(JSON.parse(filed.body)).toMatchObject({ outcome: "filed", task: expect.any(String), problem: null });
+      // The first response is lost. The same draft gets the same receipt, with no second task.
+      const retry = await send(draft);
+      expect(JSON.parse(retry.body)).toEqual(JSON.parse(filed.body));
+      expect((await send({ ...draft, title: "Different request" })).status).toBe(409);
+      expect(store.handle.prepare("SELECT count(*) AS n FROM task WHERE title = ?").get(BIG)?.["n"]).toBe(1);
+      // A separate draft from the Mac gets its own task. Losing the redirect is safe too.
+      const mac = () => serverRequest(server, "/tasks/add", {
+        origin: "http://127.0.0.1:4180", cookie, "content-type": "application/x-www-form-urlencoded",
+        "x-toolroll-act": "in-place", "x-toolroll-client": "terminal", accept: "application/json",
+      }, { method: "POST", body: new URLSearchParams({
+        csrf, repo, ...draft, "planning-policy": "choice", plain: "1", "filing-key": "b".repeat(32),
+        goal: "Round only the final total.", acceptance: "What the description asks for is done. | manual-review",
+      }).toString() });
+      const other = await mac();
+      expect(other.status).toBe(303);
+      expect(other.headers.get("location")).toMatch(/^\/t\//);
+      expect((await mac()).headers.get("location")).toBe(other.headers.get("location"));
+      expect(store.handle.prepare("SELECT count(*) AS n FROM task WHERE title = ?").get(BIG)?.["n"]).toBe(2);
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }

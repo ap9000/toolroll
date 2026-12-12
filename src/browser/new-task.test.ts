@@ -29,17 +29,28 @@ test("a refused or interrupted filing retries the complete form once with the or
     const fields = () => Object.fromEntries(new FormData(form));
     const before = fields();
     expect(before).toMatchObject({ csrf: "token", projectRevision: "3", title: draft.text, goal: draft.goal, after: "tax", "plan-first": "1" });
+    let key: string | null = null;
     for (let attempt = 1; attempt <= 4; attempt++) {
+      if (attempt === 4) {
+        before.from = "";
+        form.querySelector<HTMLInputElement>('[name="from"]')!.value = "";
+      }
       await act(async () => {
         for (let i = 0; i < 2; i++) expect(form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }))).toBe(false);
       });
       expect(post).toHaveBeenCalledTimes(attempt);
-      expect(Object.fromEntries(post.mock.calls[attempt - 1]![1]!.body as URLSearchParams)).toEqual(before);
+      const body = post.mock.calls[attempt - 1]![1]!.body as URLSearchParams;
+      if (attempt === 4) expect(body.get("filing-key")).not.toBe(key);
+      if (attempt === 1 || attempt === 4) key = body.get("filing-key");
+      expect(key).toMatch(/^[a-f0-9]{32}$/);
+      expect(Object.fromEntries(body)).toEqual({ ...before, "filing-key": key });
       if (attempt < 4) {
         expect(form.isConnected).toBe(true);
         expect(fields()).toEqual(before);
       }
     }
+    const planned = host.querySelector<HTMLFormElement>('form[action="/tasks/add"]')!;
+    expect(new FormData(planned).get("filing-key")).toBe(key);
     const review = host.querySelector<HTMLFormElement>('form[action="/tasks/fast"]')!;
     expect(Object.fromEntries(new FormData(review))).toMatchObject({ csrf: "token", preview: "p", digest: "d" });
   } finally {
