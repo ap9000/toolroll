@@ -51,7 +51,7 @@ public struct TaskCockpitView: View {
     @State private var selectedAgentStepKey: String? = nil
     @State private var setupCommandDraft: String = ""
     @State private var showAgentWorkLog: Bool = false
-    @State private var filedFollowUpTitles: Set<String> = []
+    @State private var followUpDrafts: [[String]: ComposerDraft] = [:]
     @State private var selectedEvidenceShot: TaskEvidenceShotPreview? = nil
     @State private var confirmIrreversible: CockpitIrreversibleConfirmation? = nil
     @State private var stepUpPrompt: CockpitStepUpPrompt? = nil
@@ -199,7 +199,7 @@ public struct TaskCockpitView: View {
             expandedCheckIds.removeAll()
             selectedAgentStepKey = nil
             showAgentWorkLog = false
-            filedFollowUpTitles.removeAll()
+            followUpDrafts.removeAll()
             selectedEvidenceShot = nil
             confirmIrreversible = nil
             stepUpPrompt = nil
@@ -1377,6 +1377,47 @@ public struct TaskCockpitView: View {
         return false
     }
 
+    private func followUpRow(row: WorkRow, title: String, goal: String) -> some View {
+        let key = [row.id, title, goal]
+        let draft = Binding(get: { followUpDrafts[key] ?? ComposerDraft(text: title) },
+                            set: { followUpDrafts[key] = $0 })
+        let alreadyFiled = draft.wrappedValue.delivered
+        let action = draft.wrappedValue.problem == nil ? "Create task" : "Retry"
+        let label = alreadyFiled ? "Filed" : draft.wrappedValue.isSending ? "Filing…" : action
+        return HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(ToolrollPalette.ink)
+                    .textSelection(.enabled)
+                Text(goal)
+                    .font(.system(size: 12))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let problem = draft.wrappedValue.problem {
+                    Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
+                }
+            }
+            Spacer(minLength: 8)
+            Button {
+                store.submitTaskDraft(draft, project: row.project, planFirst: true, details: goal)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: alreadyFiled ? "checkmark" : "plus")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Text(label).fixedSize()
+                }
+            }
+            .buttonStyle(KitButtonStyle(alreadyFiled ? .ghost : .primary, compact: true))
+            .disabled(alreadyFiled || draft.wrappedValue.isSending)
+        }
+        .padding(11)
+        .background(ToolrollPalette.ground.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+    }
+
     private func scoutReportSection(row: WorkRow, result: TaskResultResponse, report: TaskResultReport) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .center, spacing: 6) {
@@ -1562,44 +1603,7 @@ public struct TaskCockpitView: View {
                             .foregroundStyle(ToolrollPalette.muted)
                             .padding(.top, 2)
                         ForEach(report.followUps) { followUp in
-                            let alreadyFiled = filedFollowUpTitles.contains(followUp.title)
-                            HStack(alignment: .top, spacing: 12) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(followUp.title)
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(ToolrollPalette.ink)
-                                        .textSelection(.enabled)
-                                    Text(followUp.goal)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(ToolrollPalette.muted)
-                                        .lineSpacing(3)
-                                        .textSelection(.enabled)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                Spacer(minLength: 8)
-                                Button {
-                                    filedFollowUpTitles.insert(followUp.title)
-                                    Task {
-                                        await store.createTask(
-                                            title: followUp.title,
-                                            project: row.project,
-                                            body: followUp.goal,
-                                            planFirst: true
-                                        )
-                                    }
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: alreadyFiled ? "checkmark" : "plus")
-                                            .font(.system(size: 9.5, weight: .semibold))
-                                        Text(alreadyFiled ? "Filed" : "Create Task")
-                                    }
-                                }
-                                .buttonStyle(KitButtonStyle(alreadyFiled ? .ghost : .primary, compact: true))
-                                .disabled(alreadyFiled)
-                            }
-                            .padding(11)
-                            .background(ToolrollPalette.ground.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                            followUpRow(row: row, title: followUp.title, goal: followUp.goal)
                         }
                     }
                 }

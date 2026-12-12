@@ -13,8 +13,7 @@ public struct NewWorkCanvasView: View {
         var id: String { rawValue }
     }
 
-    @State private var promptText: String = ""
-    @State private var attachments: [ComposerAttachment] = []
+    @State private var composer = ComposerDraft()
     @State private var mode: ComposeMode = .chat
     @State private var isWorkspaceWide: Bool = false
     @State private var isModelPickerOpen: Bool = false
@@ -142,15 +141,18 @@ public struct NewWorkCanvasView: View {
                         }
 
                         VStack(alignment: .leading, spacing: 10) {
-                            if !attachments.isEmpty {
-                                ComposerAttachmentStrip(attachments: attachments) { removedId in
-                                    attachments.removeAll { $0.id == removedId }
+                            if let problem = composer.problem {
+                                Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
+                            }
+                            if !composer.attachments.isEmpty {
+                                ComposerAttachmentStrip(attachments: composer.attachments) { removedId in
+                                    composer.attachments.removeAll { $0.id == removedId }
                                 }
                             }
 
                             TextField(
                                 promptPlaceholder,
-                                text: $promptText,
+                                text: $composer.text,
                                 axis: .vertical
                             )
                             .textFieldStyle(.plain)
@@ -162,7 +164,7 @@ public struct NewWorkCanvasView: View {
                                 submit()
                             }
                             .padding(.horizontal, 4)
-                            .padding(.top, attachments.isEmpty ? 4 : 0)
+                            .padding(.top, composer.attachments.isEmpty ? 4 : 0)
 
                             ViewThatFits(in: .horizontal) {
                                 HStack(spacing: 8) {
@@ -198,16 +200,18 @@ public struct NewWorkCanvasView: View {
                         )
                         .shadow(color: Color.black.opacity(0.24), radius: 14, y: 4)
                         .onComposerPaste(isActive: promptFocused) { incoming in
-                            appendUniqueAttachments(incoming, to: &attachments)
+                            appendUniqueAttachments(incoming, to: &composer.attachments)
                         }
                         .onDrop(of: ComposerDropHelper.acceptedTypes, isTargeted: $isComposerDropTargeted) { providers in
                             ComposerDropHelper.handleDrop(providers: providers) { incoming in
-                                appendUniqueAttachments(incoming, to: &attachments)
+                                appendUniqueAttachments(incoming, to: &composer.attachments)
                             }
                         }
+                        .disabled(composer.isSending)
 
                         HStack(spacing: 10) {
                             projectFolderMenu
+                                .disabled(composer.isSending)
                             Spacer(minLength: 8)
                             Text(modeHint)
                                 .font(.system(size: 11.5))
@@ -273,14 +277,14 @@ public struct NewWorkCanvasView: View {
                 store.activeProject = store.selectedProject ?? store.allProjects.first
             }
             if let draft = store.pendingComposerDraft, !draft.isEmpty {
-                promptText = draft
+                composer.text = draft
                 store.pendingComposerDraft = nil
             }
             promptFocused = true
         }
         .onChange(of: store.pendingComposerDraft) { _, draft in
             if let draft, !draft.isEmpty {
-                promptText = draft
+                composer.text = draft
                 store.pendingComposerDraft = nil
                 promptFocused = true
             }
@@ -363,7 +367,7 @@ public struct NewWorkCanvasView: View {
         ComposerAttachMenuButton(
             compact: false,
             onAddAttachments: { incoming in
-                appendUniqueAttachments(incoming, to: &attachments)
+                appendUniqueAttachments(incoming, to: &composer.attachments)
             },
             onNoClipboardImage: {
                 store.notice = WorkbenchNotice(kind: .info, message: "No image found on the clipboard — copy a screenshot (⌘⌃⇧4) or image first.")
@@ -372,7 +376,7 @@ public struct NewWorkCanvasView: View {
     }
 
     private var canSubmit: Bool {
-        !promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+        !composer.isSending && !composer.isEmpty && (mode != .askLead || store.leadChat.canSend || store.activeProfile.isDemo)
     }
 
     private var sendButton: some View {
@@ -391,6 +395,7 @@ public struct NewWorkCanvasView: View {
                 )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(composer.isSending ? "Sending" : composer.problem == nil ? "Send" : "Retry")
         .disabled(!canSubmit)
     }
 
@@ -649,33 +654,20 @@ public struct NewWorkCanvasView: View {
     }
 
     private func submit() {
-        let trimmed = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !attachments.isEmpty else { return }
-        let draftAttachments = attachments
-        let composed = ComposerAttachmentStore.composeSubmission(text: trimmed, attachments: draftAttachments)
-        promptText = ""
-        attachments = []
-        let cleanProj = resolvedProject
-
-        if mode == .chat {
-            Task { await store.startChatThread(prompt: trimmed, project: cleanProj, attachments: draftAttachments) }
-            return
-        }
-
-        if mode == .askLead {
+        guard canSubmit else { return }
+        let project = resolvedProject
+        switch mode {
+        case .chat:
+            let prompt = composer.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let files = composer.attachments
+            composer = ComposerDraft()
+            Task { await store.startChatThread(prompt: prompt, project: project, attachments: files) }
+        case .askLead:
             store.isInspectorVisible = true
             store.inspectorTab = .lead
-            Task { await store.sendLeadMessage(composed.combinedMessage, attachments: draftAttachments) }
-            return
-        }
-
-        Task {
-            await store.createTask(
-                title: composed.title,
-                project: cleanProj,
-                body: composed.goal,
-                planFirst: mode == .planFirst
-            )
+            store.submitLeadDraft($composer, project: project)
+        case .planFirst, .justCode:
+            store.submitTaskDraft($composer, project: project, planFirst: mode == .planFirst)
         }
     }
 }

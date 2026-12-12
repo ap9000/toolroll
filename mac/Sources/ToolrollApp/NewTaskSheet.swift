@@ -5,7 +5,7 @@ public struct NewTaskSheet: View {
     @Bindable var store: WorkbenchStore
     @Environment(\.dismiss) private var dismiss
 
-    @State private var title: String = ""
+    @State private var draft = ComposerDraft()
     @State private var details: String = ""
     @State private var project: String = ""
     @State private var planFirst: Bool = true
@@ -33,7 +33,7 @@ public struct NewTaskSheet: View {
                 Text("What should Toolroll work on?")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(ToolrollPalette.muted)
-                TextField("e.g. Add keyboard navigation to diff hunks", text: $title)
+                TextField("e.g. Add keyboard navigation to diff hunks", text: $draft.text)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
                     .foregroundStyle(ToolrollPalette.ink)
@@ -82,6 +82,10 @@ public struct NewTaskSheet: View {
                 Spacer()
             }
 
+            if let problem = draft.problem {
+                Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
+            }
+
             HStack {
                 Spacer()
                 Button("Cancel") {
@@ -90,13 +94,14 @@ public struct NewTaskSheet: View {
                 }
                 .buttonStyle(KitButtonStyle(.ghost))
 
-                Button(planFirst ? "File & Plan" : "File & Build") {
+                Button(draft.isSending ? "Filing…" : draft.problem == nil ? "File task" : "Retry") {
                     submit()
                 }
                 .buttonStyle(KitButtonStyle(.primary))
-                .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(draft.isEmpty || draft.isSending)
             }
         }
+        .disabled(draft.isSending)
         .padding(20)
         .frame(width: 480)
         .background(ToolrollPalette.paper)
@@ -107,13 +112,7 @@ public struct NewTaskSheet: View {
     }
 
     private func submit() {
-        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return }
-        let proj = project.isEmpty ? nil : project
-        let b = details.trimmingCharacters(in: .whitespacesAndNewlines)
-        Task {
-            await store.createTask(title: t, project: proj, body: b, planFirst: planFirst)
-            dismiss()
-        }
+        store.submitTaskDraft($draft, project: project.isEmpty ? nil : project, planFirst: planFirst,
+                              details: details.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 }
