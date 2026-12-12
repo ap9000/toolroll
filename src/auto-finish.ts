@@ -13,6 +13,7 @@
 import { createHash } from "node:crypto";
 import { assignmentOf, finishAutomatically, notGreenReason } from "./assignment.js";
 import { AUTO_FINISH_ACTION, autoFinishApplies, autoFinishSetting } from "./auto-finish-setting.js";
+import { dataVersionThisTurn, writesSoFar } from "./sqlite-telemetry.js";
 import type { Store } from "./store.js";
 import { moveSweepCursor, sweepIfMoved } from "./sweep-gate.js";
 import { outsideWorkReads, readerOf, withWorkReads } from "./work-reads.js";
@@ -51,44 +52,79 @@ export function finishGreenResults(store: Store, now: Date, repos: readonly stri
   const key = `auto-finish:${createHash("sha256").update(JSON.stringify(projects)).digest("hex").slice(0, 16)}`;
   sweepIfMoved(store, key, now, () => {
     const cursor = store.serviceCursor(key);
-    // The newest finished build of each task, finished recently, not yet passed by this cycle.
-    const rows = store.handle.prepare(`SELECT r.id, t.external_id FROM run r JOIN task_ref t ON t.id = r.task_ref
+    // Read ids as text so even an out-of-range id fails in page order, not in SQLite's bulk conversion.
+    const rows = store.handle.prepare(`SELECT CAST(r.id AS TEXT) AS id, t.external_id FROM run r JOIN task_ref t ON t.id = r.task_ref
       WHERE t.backend = 'built-in' AND t.repo IN (SELECT value FROM json_each(?)) AND r.id > ?
         AND r.role = 'builder' AND r.finished_at IS NOT NULL AND r.finished_at >= ? AND r.outcome IN ('built', 'no-change')
         AND r.id = (SELECT MAX(o.id) FROM run o WHERE o.task_ref = r.task_ref AND o.role IN ('builder', 'scout'))
       ORDER BY r.id LIMIT ?`).all(JSON.stringify(projects), cursor, new Date(now.getTime() - AUTO_FINISH_WINDOW_MS).toISOString(), PAGE);
-    // One read scope per page, never shared with the transaction that can finish a result.
-    withWorkReads(() => {
-      const reader = readerOf(store);
-      const results: number[] = [];
-      const current: { taskId: string; runId: number }[] = [];
-      for (const row of rows) {
-        // An earlier revision can only project a different run. Use the same family selection as assignmentOf.
-        const taskId = String(row["external_id"]);
+    const page = rows.map(row => ({ taskId: String(row["external_id"]), runId: Number(row["id"]) }));
+    const kept = new Map<Candidate, AutoFinishReport["kept"][number]>();
+    const visit = (reader: Store, candidates: Candidate[]): Candidate[] => {
+      const rejected: Candidate[] = [];
+      for (const candidate of candidates) {
+        const { taskId, runId } = candidate;
+        if (!Number.isSafeInteger(runId)) throw new RangeError("Run id outside the safe integer range");
+        kept.delete(candidate);
         const family = reader.taskFamilyOf(taskId, projects, false);
         if (family?.current.id !== taskId || family.current.state !== "done") continue;
-        current.push({ taskId, runId: Number(row["id"]) });
-        // assignmentOf also reads the summary of each earlier attempt.
-        for (const version of family.versions) {
-          const result = reader.runsFor(version.refId).find(run => run.finishedAt !== null && (run.role === "builder" || run.role === "scout"));
-          if (result !== undefined) results.push(result.id);
-        }
-      }
-      prefetchResultRuns(store, results);
-      // Batch the ledger reads, but finish each result before projecting the next. A later review can throw,
-      // and a missing receipt can be restored while an earlier result finishes.
-      for (const { taskId, runId } of current) {
         const assignment = assignmentOf(reader, taskId, now, { principal: "operator", repos: projects }, root);
-        if (assignment?.state !== "ready-to-check" || assignment.receipt?.runId !== runId) continue;
+        if (assignment?.state !== "ready-to-check" || assignment.receipt?.runId !== runId) {
+          rejected.push(candidate);
+          continue;
+        }
         const { rootId, receipt } = assignment;
         const problem = notGreenReason(reader, receipt, assignment);
-        if (problem !== null) { report.kept.push({ taskId: rootId, why: problem.message }); continue; }
+        if (problem !== null) {
+          kept.set(candidate, { taskId: rootId, why: problem.message });
+          rejected.push(candidate);
+          continue;
+        }
         const done = outsideWorkReads(() => finishAutomatically(store, rootId, receipt.digest, now, root));
         if (done.ok) report.finished.push(rootId);
-        else report.kept.push({ taskId: rootId, why: done.message });
+        else {
+          kept.set(candidate, { taskId: rootId, why: done.message });
+          if (done.reason === "not-ready" || done.reason === "stale") rejected.push(candidate);
+        }
       }
-    });
+      return rejected;
+    };
+    const batch = (candidates: Candidate[]) => outsideWorkReads(() => withWorkReads(() => {
+      const reader = readerOf(store);
+      try { prefetchPage(store, reader, candidates, projects); }
+      catch {
+        // Discard partial reads. Let a bad row throw in order, after earlier finishes
+        // have committed and before the cursor moves. Never catch a failed finish here.
+        return outsideWorkReads(() => visit(store, candidates));
+      }
+      return visit(reader, candidates);
+    }));
+    // The request cache normally samples other connections once per event-loop turn. A review
+    // can finish within this turn, and the next sweep may be outside the seven-day window.
+    const version = dataVersionThisTurn(store.handle, true);
+    const writes = writesSoFar();
+    const rejected = batch(page);
+    if (rejected.length > 0 && (version === null || dataVersionThisTurn(store.handle, true) !== version || writesSoFar() !== writes)) {
+      batch(rejected);
+    }
+    report.kept = [...kept.values()];
     moveSweepCursor(store, key, rows.length < PAGE ? 0 : Number(rows.at(-1)!["id"]), now);
   });
   return report;
+}
+
+type Candidate = { taskId: string; runId: number };
+
+/** Only the current version can finish, but assignmentOf also reads every earlier attempt. */
+function prefetchPage(store: Store, reader: Store, page: Candidate[], projects: string[]): void {
+  const results: number[] = [];
+  for (const { taskId } of page) {
+    const family = reader.taskFamilyOf(taskId, projects, false);
+    if (family?.current.id !== taskId || family.current.state !== "done") continue;
+    for (const version of family.versions) {
+      const result = reader.runsFor(version.refId).find(run => run.finishedAt !== null && (run.role === "builder" || run.role === "scout"));
+      if (result !== undefined) results.push(result.id);
+    }
+  }
+  prefetchResultRuns(store, results);
 }

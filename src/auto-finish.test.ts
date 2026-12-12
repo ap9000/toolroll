@@ -90,6 +90,43 @@ test("a malformed later review leaves the earlier finish committed and the page 
   expect(completions().map(one => one.task)).toEqual(["t1", "t2"]);
 });
 
+test("an unreadable later run leaves the earlier finish committed and the page retryable", () => {
+  greenBuild(world, "t1");
+  const run = greenBuild(world, "t2");
+  const tokens = world.store.handle.prepare("UPDATE run SET tokens_in = ? WHERE id = ?");
+  tokens.run(9223372036854775807n, run);
+  expect(pass).toThrow(/too large|range|safely/i);
+  expect(completions().map(one => one.task)).toEqual(["t1"]);
+  tokens.run(12, run);
+  expect(pass().finished).toEqual(["t2"]);
+  expect(completions().map(one => one.task)).toEqual(["t1", "t2"]);
+});
+
+test.each(["pending", "not-reviewed"])("a %s review turning green during the page is seen before the cutoff", state => {
+  const first = greenBuild(world, "t1");
+  const second = greenBuild(world, "t2");
+  const { store, root } = world;
+  store.handle.prepare("UPDATE build_review SET state = ?, findings_json = NULL WHERE run IN (?, ?)").run(state, first, second);
+  const artifacts = store.artifactsFor.bind(store);
+  const read = vi.spyOn(store, "artifactsFor").mockImplementation(run => {
+    if (run === second) {
+      read.mockRestore();
+      // Independent writer, after the first projection and the page's batched review read. No local write or wake.
+      const other = new DatabaseSync(world.db);
+      try {
+        other.prepare("UPDATE build_review SET state = 'reviewed', findings_json = ? WHERE run IN (?, ?)")
+          .run(JSON.stringify({ version: 1, findings: [] }), first, second);
+      } finally { other.close(); }
+    }
+    return artifacts(run);
+  });
+  const lastChance = new Date(NOW.getTime() + 7 * 86_400_000 - 1);
+  const report = finishGreenResults(store, lastChance, [REPO], root);
+  expect(report.finished.sort()).toEqual(["t1", "t2"]);
+  expect(report.kept).toEqual([]);
+  expect(completions()).toHaveLength(2);
+});
+
 test("a receipt restored when the first result finishes is read in the same pass before it expires", () => {
   greenBuild(world, "t1");
   const run = greenBuild(world, "t2");
@@ -130,22 +167,31 @@ test("a missing check needs no writer lock, and restoring it is seen on the fall
   expect(finishGreenResults(store, new Date(NOW.getTime() + SWEEP_FALLBACK_MS), [REPO], root).finished).toEqual(["t1"]);
 });
 
-test("a review changed after the page read blocks the finish until a fresh wake", () => {
+test.each(["during the pass", "after a wake"])("a review pending at the write only permits completion once green %s", when => {
   const run = greenBuild(world, "t1");
   const { store } = world;
+  const restore = (db: DatabaseSync | typeof store.handle) => db.prepare("UPDATE build_review SET state = 'reviewed', findings_json = ?, finished_at = ? WHERE run = ?")
+    .run(JSON.stringify({ version: 1, findings: [] }), NOW.toISOString(), run);
   const transact = store.transact.bind(store);
   vi.spyOn(store, "transact").mockImplementationOnce(work => {
     // Another connection can commit within this turn without invalidating the page's in-process read cache.
     const other = new DatabaseSync(world.db);
     try {
       other.prepare("UPDATE build_review SET state = 'pending', findings_json = NULL, finished_at = NULL WHERE run = ?").run(run);
+      const result = transact(work);
+      expect(completions()).toEqual([]);
+      if (when === "during the pass") restore(other);
+      return result;
     } finally { other.close(); }
-    return transact(work);
   });
+  if (when === "during the pass") {
+    expect(pass()).toEqual({ finished: ["t1"], kept: [] });
+    expect(completions()).toHaveLength(1);
+    return;
+  }
   expect(pass().finished).toEqual([]);
   expect(completions()).toEqual([]);
-  store.handle.prepare("UPDATE build_review SET state = 'reviewed', findings_json = ?, finished_at = ? WHERE run = ?")
-    .run(JSON.stringify({ version: 1, findings: [] }), NOW.toISOString(), run);
+  restore(store.handle);
   store.bumpWake();
   expect(pass().finished).toEqual(["t1"]);
 });
