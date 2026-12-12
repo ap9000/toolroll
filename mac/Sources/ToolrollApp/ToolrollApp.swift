@@ -126,6 +126,11 @@ struct ToolrollMacApp: App {
             MainWorkbenchView(store: store)
                 .frame(minWidth: 740, minHeight: 580)
                 .modifier(WindowOpenerRegistrar())
+                .onChange(of: store.isSetupOpen, initial: true) { _, _ in
+                    if store.takePermissionsIntroduction() {
+                        PermissionPanel.shared.show(store: store, introduction: true)
+                    }
+                }
                 .onAppear {
                     ToolrollAppDelegate.activeStore = store
                     CardOverlayController.shared.bind(store: store)
@@ -328,6 +333,10 @@ struct ToolrollMacApp: App {
                     store.isAppearanceSheetOpen = true
                 }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
+
+                Button("Manage Permissions…") {
+                    PermissionPanel.shared.show(store: store)
+                }
 
                 Button("Setup & Agents…") {
                     store.isSetupOpen.toggle()

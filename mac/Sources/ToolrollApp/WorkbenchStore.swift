@@ -1461,6 +1461,14 @@ public final class WorkbenchStore {
         return CanvasProjectRoot.resolve(projectName: projectName, recorded: projectsRead?.projects ?? [])
     }
 
+    func takePermissionsIntroduction() -> Bool {
+        let key = "toolroll.permissionsShownV1"
+        guard !activeProfile.isDemo, !isSetupOpen, preferences.bool(forKey: "toolroll.setupCompletedV1"),
+              !preferences.bool(forKey: key) else { return false }
+        preferences.set(true, forKey: key)
+        return true
+    }
+
     public func completeSetup() {
         if !activeProfile.isDemo { preferences.set(true, forKey: "toolroll.setupCompletedV1") }
         isSetupOpen = false

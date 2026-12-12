@@ -20,7 +20,6 @@ public final class DesktopNotifier: NSObject, @preconcurrency UNUserNotification
         guard isBundledApp else { return }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        center.requestAuthorization(options: [.alert, .badge, .sound]) { _, _ in }
     }
 
     public func updateDockBadge(needsCount: Int) {

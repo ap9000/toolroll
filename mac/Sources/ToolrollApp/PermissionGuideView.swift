@@ -1,0 +1,149 @@
+import SwiftUI
+
+struct PermissionGuideView: View {
+    let guide: PermissionGuide
+    let introduction: Bool
+    let grant: (MacPermission) -> Void
+    let back: () -> Void
+    let close: () -> Void
+    @State private var info: MacPermission?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                icon
+                Text("Manage Permissions")
+                    .font(.title2.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    if let permission = guide.selected {
+                        instructions(permission)
+                    } else {
+                        ForEach(guide.permissions) { row($0) }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 12))
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            HStack {
+                if guide.selected != nil {
+                    Button(action: back) { Label("All permissions", systemImage: "chevron.left") }
+                        .buttonStyle(.borderless)
+                        .keyboardShortcut(.leftArrow, modifiers: .command)
+                }
+                Spacer()
+                Button(introduction && guide.selected == nil && guide.granted.count < guide.permissions.count ? "Later" : "Done",
+                       action: close)
+                    .keyboardShortcut(.cancelAction)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, guide.selected == nil ? 20 : 14)
+        .padding(.top, 4)
+        .padding(.bottom, 16)
+    }
+
+    private func iconImage(_ url: URL) -> NSImage {
+        if url == Bundle.main.bundleURL { return NSApp.applicationIconImage }
+        if !FileManager.default.fileExists(atPath: url.path) {
+            return NSImage(systemSymbolName: "terminal", accessibilityDescription: nil) ?? NSApp.applicationIconImage
+        }
+        return NSWorkspace.shared.icon(forFile: url.path)
+    }
+
+    @ViewBuilder private var icon: some View {
+        if let url = guide.dragItem {
+            Image(nsImage: iconImage(url))
+                .resizable().frame(width: 48, height: 48)
+                .onDrag {
+                    guard guide.dragItem == url, url.resolvingSymlinksInPath().path == url.path,
+                          FileManager.default.fileExists(atPath: url.path) else { return NSItemProvider() }
+                    return NSItemProvider(object: url as NSURL)
+                }
+                .help("Drag \(url.lastPathComponent) into System Settings")
+                .accessibilityLabel("Drag \(url.lastPathComponent)")
+        } else {
+            Image(nsImage: NSApplication.shared.applicationIconImage)
+                .resizable().frame(width: 48, height: 48).accessibilityHidden(true)
+        }
+    }
+
+    private func row(_ permission: MacPermission) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: permission.symbol)
+                .font(.title2).frame(width: 24).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Text(permission.rawValue).font(.headline)
+                    Button { info = permission } label: {
+                        Image(systemName: "info.circle").foregroundStyle(.primary.opacity(0.72))
+                            .frame(width: 20, height: 20).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("About \(permission.rawValue)")
+                    .popover(isPresented: Binding(get: { info == permission }, set: { if !$0 { info = nil } })) {
+                        Text(permission.detail).fixedSize(horizontal: false, vertical: true)
+                            .frame(width: 245, alignment: .leading).padding()
+                    }
+                }
+                Text(permission == .network && guide.granted.contains(.network) ? "Last connected over your local network." : permission.reason).foregroundStyle(.primary.opacity(0.72))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            if guide.checking {
+                ProgressView().controlSize(.small)
+            } else if guide.granted.contains(permission) {
+                granted(permission)
+            } else {
+                Button("Grant…") { grant(permission) }
+                    .accessibilityLabel("Grant \(permission.rawValue)")
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(minHeight: 64)
+    }
+
+    private func granted(_ permission: MacPermission) -> some View {
+        Label("Granted", systemImage: "checkmark").fixedSize()
+            .accessibilityLabel("\(permission.rawValue) granted")
+            .help(permission == .network ? "Last local pairing reached the other device." : permission.rawValue)
+    }
+
+    private func instructions(_ permission: MacPermission) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(permission.rawValue, systemImage: permission.symbol).font(.headline)
+            if guide.serviceChanged {
+                Text("The program running Toolroll changed. Choose Full Disk Access again.")
+            } else if guide.granted.contains(permission) {
+                granted(permission)
+            } else {
+                if guide.openFailed || guide.notificationError {
+                    Text(guide.openFailed ? "Couldn’t open System Settings. Open it manually or try again." : "Couldn’t request alerts. Try again.")
+                    Button("Try again") { grant(permission) }
+                }
+                if permission == .disk, let item = guide.dragItem, item != Bundle.main.bundleURL {
+                    Text("Other programs run by \(item.lastPathComponent) will also have access to private files.")
+                    Text(item.path).font(.caption.monospaced()).textSelection(.enabled)
+                } else if permission == .disk, guide.dragItem != nil {
+                    Text("This gives Toolroll access to private files across your Mac.")
+                }
+                ForEach(Array(guide.steps.enumerated()), id: \.offset) { index, step in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("\(index + 1)").monospacedDigit().fontWeight(.semibold).foregroundStyle(.primary.opacity(0.72))
+                        Text(step).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if permission == .disk, guide.service?.granted == nil, guide.service?.item != nil {
+                    Text("Check the switch in System Settings. Toolroll can’t verify access.").foregroundStyle(.primary.opacity(0.72))
+                }
+            }
+        }
+        .padding(14)
+    }
+}
