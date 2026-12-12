@@ -3632,7 +3632,8 @@ await journey("easy-start", SCRIPTED, "A new laptop install opens signed in with
   await Promise.all([on.waitForNavigation(), starter.click()]);
   const drafted = await on.inputValue('form[action="/tasks/add"] textarea[name="title"]');
   if (!/whole cents/.test(drafted)) throw new Error(`the starter drafted: ${drafted}`);
-  await Promise.all([on.waitForNavigation(), on.click('form[action="/tasks/add"] button.k-send')]);
+  // New task keeps the draft until the console answers, then shows the exact terms in place (no full page load).
+  await on.click('form[action="/tasks/add"] button.k-send');
   // A small task: its exact terms, and Build is the yes, with no password on this computer.
   const buildForm = on.locator("form#fast-build");
   await waitFor(buildForm, "the exact terms and Build", { timeoutMs: 15_000, seen: () => saysNow(on) });
