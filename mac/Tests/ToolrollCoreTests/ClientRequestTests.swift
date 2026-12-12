@@ -272,3 +272,81 @@ struct ClientRequestTests {
         expectFormAct(server.requests[4], path: "/engine/direct-chats/\(tid)/ship-preview", fields: [("mode", "ship")])
     }
 }
+
+extension ClientRequestTests {
+    @Test("A refusal inside a successful HTTP response does not acknowledge a composer")
+    func composerRefusals() async throws {
+        let server = StubServer { _, _ in .json(200, #"{"ok":false,"error":"Connection lost."}"#) }
+        let (client, _) = client(server)
+        await #expect(throws: ToolrollClientError.self) {
+            _ = try await client.fileTask(title: "Fix totals", project: "/repo", body: "Include tax", planFirst: true)
+        }
+        await #expect(throws: ToolrollClientError.self) {
+            _ = try await client.sendLeadMessage(message: "Check the total")
+        }
+        await #expect(throws: ToolrollClientError.self) {
+            _ = try await client.steerTask(taskId: "tax", note: "Round the final total", liveRun: 4)
+        }
+    }
+
+    @Test("An unrelated page is not a receipt for a task or steering note")
+    func composerMissingReceipt() async throws {
+        let server = StubServer { _, _ in StubReply(status: 200, body: Data("<html>Sign in</html>".utf8), headers: [:]) }
+        let (client, _) = client(server)
+        await #expect(throws: ToolrollClientError.self) {
+            _ = try await client.fileTask(title: "Fix totals", project: "/repo", body: "", planFirst: true)
+        }
+        await #expect(throws: ToolrollClientError.self) {
+            _ = try await client.steerTask(taskId: "tax", note: "Round the final total", liveRun: 4)
+        }
+    }
+
+    @Test("A message receipt must name this thread and an actual turn")
+    func chatMessageReceipt() async throws {
+        let id = String(repeating: "a", count: 32)
+        let key = String(repeating: "b", count: 32)
+        let server = StubServer { _, index in
+            switch index {
+            case 0: return .json(200, #"{"ok":true,"threadId":"other","turnId":"one"}"#)
+            case 1: return .json(200, #"{"ok":true,"threadId":"\#(id)","queued":true,"turnId":null}"#)
+            case 2: return .json(503, #"{"ok":true,"threadId":"\#(id)","turnId":"two"}"#)
+            default: return .json(200, #"{"ok":true,"threadId":"\#(id)","turnId":"two"}"#)
+            }
+        }
+        let (client, _) = client(server)
+        for _ in 0..<3 {
+            await #expect(throws: ToolrollClientError.self) {
+                _ = try await client.sendDirectChatMessage(threadId: id, prompt: "Check the total", requestId: key)
+            }
+        }
+        let sent = try await client.sendDirectChatMessage(threadId: id, prompt: "Check the total", requestId: key)
+        #expect(sent.turnId == "two")
+        #expect(server.requests.allSatisfy { $0.form["request"] == key })
+    }
+
+    @Test("An incomplete attachment receipt is a failure")
+    func missingAttachmentReceipt() async throws {
+        let server = StubServer { _, _ in .json(200, #"{"ok":true}"#) }
+        let (client, _) = client(server)
+        await #expect(throws: ToolrollClientError.self) {
+            _ = try await client.uploadLeadAttachment(filename: "example.txt", mime: "text/plain", data: Data("test".utf8))
+        }
+    }
+
+    @Test("A steering redirect must acknowledge the same task and draft key")
+    func steeringRedirect() async throws {
+        let server = StubServer { request, index in
+            let task = index == 0 ? "other" : "tax"
+            let sent = index == 1 ? "wrong" : request.form["key"]!
+            return StubReply(status: 303, body: Data(), headers: ["Location": "/t/\(task)?sent=\(sent)#steering"])
+        }
+        let (client, _) = client(server)
+        for _ in 0..<2 {
+            await #expect(throws: ToolrollClientError.self) {
+                _ = try await client.steerTask(taskId: "tax", note: "Keep cents", liveRun: 9, key: "draft-123")
+            }
+        }
+        _ = try await client.steerTask(taskId: "tax", note: "Keep cents", liveRun: 9, key: "draft-123")
+        #expect(server.requests.allSatisfy { $0.form["key"] == "draft-123" && $0.form["run"] == "9" })
+    }
+}

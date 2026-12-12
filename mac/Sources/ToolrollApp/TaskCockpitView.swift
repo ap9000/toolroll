@@ -3601,36 +3601,39 @@ public struct TaskCockpitView: View {
 
     private func steerDraftBinding(for taskId: String) -> Binding<String> {
         Binding(
-            get: { store.taskSteerDrafts[taskId] ?? "" },
-            set: { store.taskSteerDrafts[taskId] = $0 }
+            get: { store.taskSteerDrafts[taskId]?.text ?? "" },
+            set: { store.taskSteerDrafts[taskId, default: ComposerDraft()].text = $0 }
         )
     }
 
     private func steerAttachments(for taskId: String) -> [ComposerAttachment] {
-        store.taskSteerAttachments[taskId] ?? []
+        store.taskSteerDrafts[taskId]?.attachments ?? []
     }
 
     private func addSteerAttachments(_ incoming: [ComposerAttachment], for taskId: String) {
-        var list = store.taskSteerAttachments[taskId] ?? []
+        var list = store.taskSteerDrafts[taskId]?.attachments ?? []
         appendUniqueAttachments(incoming, to: &list)
-        store.taskSteerAttachments[taskId] = list
+        store.taskSteerDrafts[taskId, default: ComposerDraft()].attachments = list
     }
 
     private func removeSteerAttachment(_ id: UUID, for taskId: String) {
-        var list = store.taskSteerAttachments[taskId] ?? []
+        var list = store.taskSteerDrafts[taskId]?.attachments ?? []
         list.removeAll { $0.id == id }
-        store.taskSteerAttachments[taskId] = list
-    }
-
-    private func canSubmitSteer(for taskId: String) -> Bool {
-        let text = store.taskSteerDrafts[taskId] ?? ""
-        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !steerAttachments(for: taskId).isEmpty
+        store.taskSteerDrafts[taskId, default: ComposerDraft()].attachments = list
     }
 
     private func composerBar(taskId: String) -> some View {
         let taskAttachments = steerAttachments(for: taskId)
-        let canSubmit = canSubmitSteer(for: taskId)
+        let draft = store.taskSteerDrafts[taskId] ?? ComposerDraft()
+        let canSubmit = !draft.isEmpty && !draft.isSending
         return VStack(alignment: .leading, spacing: 8) {
+            if let problem = draft.problem {
+                Text(verbatim: problem)
+                    .font(.callout)
+                    .foregroundStyle(ToolrollPalette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
             if !taskAttachments.isEmpty {
                 ComposerAttachmentStrip(attachments: taskAttachments) { removedId in
                     removeSteerAttachment(removedId, for: taskId)
@@ -3655,7 +3658,7 @@ public struct TaskCockpitView: View {
                     .focused($steerFocused)
                     .frame(minWidth: 110)
                     .onSubmit {
-                        submitSteer(taskId: taskId)
+                        store.submitSteerDraft(taskId: taskId)
                     }
 
                 Button {
@@ -3687,20 +3690,18 @@ public struct TaskCockpitView: View {
                 }
 
                 Button {
-                    submitSteer(taskId: taskId)
+                    store.submitSteerDraft(taskId: taskId)
                 } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(ToolrollPalette.inverseInk)
-                        .frame(width: 26, height: 26)
-                        .background(
-                            canSubmit
-                                ? ToolrollPalette.ink
-                                : ToolrollPalette.muted.opacity(0.32),
-                            in: Circle()
-                        )
+                    if draft.isSending {
+                        ProgressView().controlSize(.small)
+                    } else if draft.problem != nil {
+                        Text("Retry").fixedSize()
+                    } else {
+                        Image(systemName: "arrow.up")
+                    }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KitButtonStyle(.primary, compact: true))
+                .accessibilityLabel(draft.problem == nil ? "Send note" : "Retry")
                 .disabled(!canSubmit)
             }
         }
@@ -3726,16 +3727,6 @@ public struct TaskCockpitView: View {
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 14)
-    }
-
-    private func submitSteer(taskId: String) {
-        guard canSubmitSteer(for: taskId) else { return }
-        let draft = store.taskSteerDrafts[taskId] ?? ""
-        let list = steerAttachments(for: taskId)
-        let composed = ComposerAttachmentStore.composeSubmission(text: draft, attachments: list)
-        store.taskSteerDrafts[taskId] = ""
-        store.taskSteerAttachments[taskId] = []
-        Task { await store.steerTask(taskId: taskId, note: composed.combinedMessage) }
     }
 
     private var emptyState: some View {

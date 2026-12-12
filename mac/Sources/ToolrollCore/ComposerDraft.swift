@@ -1,0 +1,97 @@
+import Foundation
+
+public struct ComposerDraft: Sendable {
+    public struct Submission: Sendable, Equatable {
+        public let text: String
+        public let attachments: [ComposerAttachment]
+        public let run: Int?
+        public let key: String
+        fileprivate let destination: [String?]
+    }
+
+    public var text: String { didSet { if text != oldValue { edited() } } }
+    public var attachments: [ComposerAttachment] { didSet { if attachments != oldValue { edited() } } }
+    public private(set) var problem: String?
+    public private(set) var queueID: UUID?
+    public var isQueued: Bool { queueID != nil }
+    private var queuedTurn: String?
+    public private(set) var delivered = false
+    private var sending: Submission?
+    private var retry: Submission?
+
+    public init(text: String = "", attachments: [ComposerAttachment] = []) {
+        self.text = text
+        self.attachments = attachments
+    }
+
+    public var isSending: Bool { sending != nil }
+    public var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty }
+
+    private mutating func edited() {
+        delivered = false
+        problem = nil
+        retry = nil
+        if isEmpty { cancelQueue() }
+    }
+
+    public mutating func cancelQueue() {
+        queueID = nil
+        queuedTurn = nil
+    }
+
+    public mutating func failQueue(_ reason: String) {
+        cancelQueue()
+        problem = reason
+    }
+
+    public mutating func begin(running: Bool = false, turn: String? = nil, run: Int? = nil, destination: [String?] = []) -> Submission? {
+        guard !isSending, !isQueued, !isEmpty else { return nil }
+        if let retry, retry.run != run {
+            problem = "The attempt changed. Review and edit your note before sending."
+            return nil
+        }
+        problem = nil
+        if running {
+            queueID = UUID()
+            queuedTurn = turn
+            return nil
+        }
+        if retry?.destination != destination { retry = nil }
+        let sent = retry ?? Submission(text: text, attachments: attachments, run: run,
+                                       key: DirectChatDateParser.makeHex32RequestId(), destination: destination)
+        sending = sent
+        return sent
+    }
+
+    public mutating func turnEnded(running: Bool, turn: String? = nil, status: String?, held: String? = nil) -> Submission? {
+        guard isQueued, !running else { return nil }
+        if let held {
+            failQueue(held)
+        } else if let queuedTurn, queuedTurn != turn {
+            failQueue("The conversation moved on. Review your message before retrying.")
+        } else if status != "completed" {
+            failQueue("The previous turn didn’t finish.")
+        } else {
+            cancelQueue()
+            return begin()
+        }
+        return nil
+    }
+
+    public mutating func finish(_ sent: Submission, error: String?) {
+        guard sending == sent else { return }
+        sending = nil
+        guard text == sent.text, attachments == sent.attachments else {
+            problem = error
+            return
+        }
+        if let error {
+            retry = sent
+            problem = error
+        } else {
+            text = ""
+            attachments = []
+            delivered = true
+        }
+    }
+}

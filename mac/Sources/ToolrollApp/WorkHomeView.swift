@@ -763,6 +763,14 @@ struct WorkHomeView: View {
 
             VoiceListeningPill(controller: VoiceDictationController.shared)
 
+            if let problem = store.workDraft.problem {
+                Text(verbatim: problem)
+                    .font(.callout)
+                    .foregroundStyle(ToolrollPalette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+
             if !store.workDraftAttachments.isEmpty {
                 ComposerAttachmentStrip(attachments: store.workDraftAttachments) { removedId in
                     store.workDraftAttachments.removeAll { $0.id == removedId }
@@ -807,7 +815,8 @@ struct WorkHomeView: View {
                     submitQuickPrompt()
                 } label: {
                     HStack(spacing: 5) {
-                        Text(submitLabel)
+                        Text(store.workDraft.isSending ? "Sending…" : store.workDraft.problem == nil ? submitLabel : "Retry")
+                            .fixedSize()
                         Image(systemName: "arrow.up")
                             .font(.system(size: 10.5, weight: .bold))
                     }
@@ -815,7 +824,7 @@ struct WorkHomeView: View {
                 }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
                 .disabled(
-                    (store.workDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.workDraftAttachments.isEmpty)
+                    store.workDraft.isEmpty || store.workDraft.isSending
                         || (currentGear == .lead && !store.leadChat.canSend && !store.activeProfile.isDemo)
                 )
             }
@@ -1386,31 +1395,32 @@ struct WorkHomeView: View {
     }
 
     private func submitQuickPrompt() {
-        let raw = store.workDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let attachments = store.workDraftAttachments
-        guard !raw.isEmpty || !attachments.isEmpty else { return }
-        let composed = ComposerAttachmentStore.composeSubmission(text: raw, attachments: attachments)
-        store.workDraftText = ""
-        store.workDraftAttachments = []
-        let targetProject = activeProject
-
-        switch currentGear {
-        case .lead:
-            Task { _ = await store.sendLeadMessage(composed.combinedMessage, attachments: attachments, projectOverride: targetProject) }
-        case .task:
-            let planFirst = store.workDraftPlanFirst
-            Task {
-                await store.createTask(
-                    title: composed.title,
-                    project: targetProject,
-                    body: composed.goal,
-                    planFirst: planFirst
-                )
+        let gear = currentGear
+        let project = activeProject
+        let target: [String?] = gear == .chat
+            ? [gear.rawValue, project, store.defaultChatProvider.rawValue, store.defaultChatModelId, store.defaultChatEffort]
+            : [gear.rawValue, project, store.leadChat.session.map(String.init)]
+        guard gear != .lead || store.leadChat.canSend || store.activeProfile.isDemo,
+              let sent = store.workDraft.begin(destination: target) else { return }
+        let composed = ComposerAttachmentStore.composeSubmission(text: sent.text, attachments: sent.attachments)
+        let planFirst = store.workDraftPlanFirst
+        Task {
+            let problem: String?
+            switch gear {
+            case .lead:
+                problem = await store.sendLeadMessage(composed.combinedMessage, attachments: sent.attachments,
+                                                      projectOverride: project, homeRequestID: sent.key)
+            case .task:
+                do {
+                    _ = try await store.fileTask(title: composed.title, project: project, body: composed.goal, planFirst: planFirst)
+                    problem = nil
+                } catch {
+                    problem = error.localizedDescription
+                }
+            case .chat:
+                problem = await store.startChatThread(prompt: sent.text, project: project, attachments: sent.attachments, homeRequestID: sent.key)
             }
-        case .chat:
-            Task {
-                await store.startChatThread(prompt: raw, project: targetProject, attachments: attachments)
-            }
+            store.workDraft.finish(sent, error: problem)
         }
     }
 }

@@ -36,29 +36,25 @@ public struct AgentChatView: View {
 
     private var replyTextBinding: Binding<String> {
         Binding(
-            get: { store.chatReplyDrafts[thread.id] ?? "" },
-            set: { store.chatReplyDrafts[thread.id] = $0 }
+            get: { store.chatReplyDrafts[thread.id]?.text ?? "" },
+            set: { store.chatReplyDrafts[thread.id, default: ComposerDraft()].text = $0 }
         )
     }
 
-    private var currentReplyText: String {
-        store.chatReplyDrafts[thread.id] ?? ""
-    }
-
     private var currentAttachments: [ComposerAttachment] {
-        store.chatReplyAttachments[thread.id] ?? []
+        store.chatReplyDrafts[thread.id]?.attachments ?? []
     }
 
     private func addChatAttachments(_ incoming: [ComposerAttachment]) {
-        var list = store.chatReplyAttachments[thread.id] ?? []
+        var list = store.chatReplyDrafts[thread.id]?.attachments ?? []
         appendUniqueAttachments(incoming, to: &list)
-        store.chatReplyAttachments[thread.id] = list
+        store.chatReplyDrafts[thread.id, default: ComposerDraft()].attachments = list
     }
 
     private func removeChatAttachment(_ id: UUID) {
-        var list = store.chatReplyAttachments[thread.id] ?? []
+        var list = store.chatReplyDrafts[thread.id]?.attachments ?? []
         list.removeAll { $0.id == id }
-        store.chatReplyAttachments[thread.id] = list
+        store.chatReplyDrafts[thread.id, default: ComposerDraft()].attachments = list
     }
 
     private var isRunning: Bool {
@@ -1199,7 +1195,26 @@ public struct AgentChatView: View {
     }
 
     private var composerFooter: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let draft = store.chatReplyDrafts[thread.id] ?? ComposerDraft()
+        return VStack(alignment: .leading, spacing: 8) {
+            if draft.isQueued {
+                HStack {
+                    Text("Queued").font(.callout).foregroundStyle(ToolrollPalette.muted)
+                    Spacer()
+                    Button("Cancel send") { store.chatReplyDrafts[thread.id]?.cancelQueue() }
+                        .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                }
+            } else if let problem = draft.problem {
+                Text(verbatim: "Not sent. \(problem)")
+                    .font(.callout)
+                    .foregroundStyle(ToolrollPalette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            } else if draft.delivered {
+                Text(store.activeProfile.isDemo ? "Demo reply recorded" : "Delivered")
+                    .font(.callout).foregroundStyle(ToolrollPalette.muted)
+            }
+
             if !currentAttachments.isEmpty {
                 ComposerAttachmentStrip(attachments: currentAttachments) { removedId in
                     removeChatAttachment(removedId)
@@ -1216,9 +1231,8 @@ public struct AgentChatView: View {
             .foregroundStyle(ToolrollPalette.ink)
             .lineLimit(1...6)
             .focused($replyFocused)
-            .onSubmit {
-                if !isRunning { sendReply() }
-            }
+            .onSubmit { store.sendChatMessage(threadId: thread.id) }
+            .disabled(draft.isSending)
             .padding(.horizontal, 4)
 
             HStack(spacing: 8) {
@@ -1281,19 +1295,21 @@ public struct AgentChatView: View {
                         .font(.system(size: 12, weight: .medium))
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                } else {
+                }
+                if !draft.isQueued {
                     Button {
-                        sendReply()
+                        store.sendChatMessage(threadId: thread.id)
                     } label: {
                         HStack(spacing: 4) {
-                            Text("Send")
+                            Text(draft.isSending ? "Sending…" : isRunning ? "Send after turn" : draft.problem == nil ? "Send" : "Retry")
+                                .fixedSize()
                             Image(systemName: "arrow.up")
                                 .font(.system(size: 10, weight: .bold))
                         }
                         .font(.system(size: 12, weight: .semibold))
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
-                    .disabled(currentReplyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && currentAttachments.isEmpty)
+                    .disabled(draft.isEmpty || draft.isSending)
                 }
             }
         }
@@ -1452,17 +1468,6 @@ public struct AgentChatView: View {
         .padding(12)
         .frame(width: 320)
         .background(ToolrollPalette.paper)
-    }
-
-    private func sendReply() {
-        let trimmed = currentReplyText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let attachments = currentAttachments
-        guard !trimmed.isEmpty || !attachments.isEmpty else { return }
-        store.chatReplyDrafts[thread.id] = ""
-        store.chatReplyAttachments[thread.id] = []
-        Task {
-            await store.sendChatMessage(threadId: thread.id, text: trimmed, attachments: attachments)
-        }
     }
 }
 

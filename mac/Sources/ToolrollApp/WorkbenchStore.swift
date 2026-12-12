@@ -212,22 +212,27 @@ public final class WorkbenchStore {
     public var selectedCliThreadId: String? = nil
     public private(set) var selectedCliThreadMessages: [LocalCliMessage] = []
     public var pendingComposerDraft: String? = nil
-    public var workDraftText: String = ""
+    public var workDraft = ComposerDraft()
+    public var workDraftText: String {
+        get { workDraft.text }
+        set { workDraft.text = newValue }
+    }
     public var leadDraft: String {
         get { workDraftText }
         set { workDraftText = newValue }
     }
     public var workDraftPlanFirst: Bool = true
-    public var workDraftAttachments: [ComposerAttachment] = []
+    public var workDraftAttachments: [ComposerAttachment] {
+        get { workDraft.attachments }
+        set { workDraft.attachments = newValue }
+    }
     public var pendingDroppedFolderURL: URL? = nil
     public private(set) var isTakingBackLeadMessage: Bool = false
     public var liveLeadTurn: LiveLeadTurn? = nil
     public var leadTurnStartedAt: Date? = nil
     public var lastNotifiedTaskId: String? = nil
-    public var chatReplyDrafts: [String: String] = [:]
-    public var chatReplyAttachments: [String: [ComposerAttachment]] = [:]
-    public var taskSteerDrafts: [String: String] = [:]
-    public var taskSteerAttachments: [String: [ComposerAttachment]] = [:]
+    public var chatReplyDrafts: [String: ComposerDraft] = [:]
+    public var taskSteerDrafts: [String: ComposerDraft] = [:]
     private var preZenSidebar: Bool = true
     private var preZenInspector: Bool = false
 
@@ -367,7 +372,11 @@ public final class WorkbenchStore {
     public let decideController = DecideDeckController()
 
     private let profileStore: ProfileStore
-    private(set) var client: ToolrollClient?
+    private(set) var client: ToolrollClient? {
+        didSet {
+            if oldValue !== client { cancelQueuedReplies() }
+        }
+    }
     private var sseTask: Task<Void, Never>?
     private var sseRooms: [String] = []
     private var lastLiveFrameAt = Date.distantPast
@@ -1567,9 +1576,10 @@ public final class WorkbenchStore {
             return
         }
         guard let client, isLocalSession else { return }
+        let queued = chatReplyDrafts[threadId]?.queueID
         do {
             let detail = try await client.fetchDirectChatDetail(threadId: threadId)
-            guard !deletingChatThreadIds.contains(threadId) else { return }
+            guard detail.thread.id == threadId, self.client === client, !deletingChatThreadIds.contains(threadId) else { return }
             let updated = AgentChatThread(detail: detail)
             if selectedChatThreadId == threadId {
                 try? await refreshDirectChatPicker(project: updated.projectName)
@@ -1583,18 +1593,43 @@ public final class WorkbenchStore {
             if chatDiffScope == .turn, let turnDetail = try? await client.fetchDirectChatDetail(threadId: threadId, diffScope: .turn) {
                 chatTurnDiffs[threadId] = AgentChatGitDiff(dto: turnDetail.diff)
             }
+            guard self.client === client, !deletingChatThreadIds.contains(threadId) else { return }
             if updated.running {
                 runningChatThreadIds.insert(threadId)
             } else {
                 runningChatThreadIds.remove(threadId)
+                if let queued, queued == chatReplyDrafts[threadId]?.queueID,
+                   let sent = chatReplyDrafts[threadId]?.turnEnded(
+                       running: updated.running, turn: updated.messages.last?.id, status: updated.lastStatus,
+                       held: detail.queuedSwitch?.held ?? detail.queuedFollowUp?.held
+                   ) {
+                    deliverChatMessage(threadId: threadId, sent: sent)
+                }
             }
             ensureDirectChatPolling()
         } catch {
+            guard let queued, chatReplyDrafts[threadId]?.queueID == queued else { return }
+            switch error {
+            case ToolrollClientError.unauthenticated, ToolrollClientError.refused, ToolrollClientError.httpStatus(404, _):
+                chatReplyDrafts[threadId]?.failQueue(error.localizedDescription)
+            default:
+                break
+            }
+        }
+    }
+
+    private var queuedChatIDs: [String] {
+        chatReplyDrafts.compactMap { id, draft in draft.isQueued && !id.hasPrefix("pending-") ? id : nil }
+    }
+
+    private func cancelQueuedReplies() {
+        for id in chatReplyDrafts.keys where chatReplyDrafts[id]?.isQueued == true {
+            chatReplyDrafts[id]?.failQueue("The connection changed. Review your message before retrying.")
         }
     }
 
     private func ensureDirectChatPolling() {
-        let shouldPoll = !activeProfile.isDemo && isLocalSession && !runningChatThreadIds.isEmpty
+        let shouldPoll = !activeProfile.isDemo && isLocalSession && (!runningChatThreadIds.isEmpty || !queuedChatIDs.isEmpty)
         if !shouldPoll {
             directChatPollTask?.cancel()
             directChatPollTask = nil
@@ -1606,14 +1641,19 @@ public final class WorkbenchStore {
                 let connected = self?.sseConnected ?? false
                 try? await Task.sleep(for: .milliseconds(connected ? 1500 : 350))
                 guard let self, !Task.isCancelled else { break }
-                if self.runningChatThreadIds.isEmpty { break }
+                let queued = self.queuedChatIDs
+                for id in queued {
+                    await self.refreshDirectChatDetail(threadId: id)
+                }
+                if self.runningChatThreadIds.isEmpty && self.queuedChatIDs.isEmpty { break }
+                if let sel = self.selectedChatThreadId, queued.contains(sel) { continue }
                 if let sel = self.selectedChatThreadId, self.runningChatThreadIds.contains(sel) {
                     await self.refreshDirectChatDetail(threadId: sel)
                 } else {
                     await self.refreshDirectChats()
                 }
             }
-            if let self {
+            if let self, !Task.isCancelled {
                 self.directChatPollTask = nil
             }
         }
@@ -1631,16 +1671,19 @@ public final class WorkbenchStore {
         showBackgroundServiceBanner = false
     }
 
+    @discardableResult
     public func startChatThread(
         prompt: String,
         project: String?,
         provider: AgentChatProvider? = nil,
         modelId: String? = nil,
         effort: String? = nil,
-        attachments: [ComposerAttachment] = []
-    ) async {
+        attachments: [ComposerAttachment] = [],
+        homeRequestID: String? = nil
+    ) async -> String? {
+        let fromHome = homeRequestID != nil
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !attachments.isEmpty else { return }
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return "Enter a message." }
         let chosenProvider = provider ?? defaultChatProvider
         let chosenModel = modelId ?? (provider == nil ? defaultChatModelId : chosenProvider.defaultModelId)
         let allowedEfforts = directChatAvailableEfforts(provider: chosenProvider, modelId: chosenModel)
@@ -1671,12 +1714,13 @@ public final class WorkbenchStore {
             )
             chatThreads.insert(thread, at: 0)
             selectChatThread(thread.id)
-            return
+            return nil
         }
 
         guard let client, isLocalSession else {
-            notice = WorkbenchNotice(kind: .refusal, message: directChatProblem ?? "Connect to your local Toolroll engine to start a chat.")
-            return
+            let reason = directChatProblem ?? "Connect to your local Toolroll engine to start a chat."
+            if !fromHome { notice = WorkbenchNotice(kind: .refusal, message: reason) }
+            return reason
         }
 
         let resolvedProject = localFolderPath(for: projName)
@@ -1720,9 +1764,11 @@ public final class WorkbenchStore {
                 ),
             ]
         )
-        chatThreads.insert(optimisticThread, at: 0)
-        runningChatThreadIds.insert(tempId)
-        selectChatThread(tempId)
+        if !fromHome {
+            chatThreads.insert(optimisticThread, at: 0)
+            runningChatThreadIds.insert(tempId)
+            selectChatThread(tempId)
+        }
         maybePromptBackgroundOnFirstChat()
 
         do {
@@ -1731,32 +1777,27 @@ public final class WorkbenchStore {
                 prompt: initialPrompt,
                 provider: chosenProvider,
                 modelId: chosenModel,
-                effort: chosenEffort
+                effort: chosenEffort,
+                requestId: homeRequestID ?? DirectChatDateParser.makeHex32RequestId()
             )
-            guard started.ok, let threadId = started.threadId else {
-                let err = started.error ?? "Could not start chat."
-                if let idx = chatThreads.firstIndex(where: { $0.id == tempId }) {
-                    chatThreads[idx].running = false
-                    chatThreads[idx].lastStatus = "failed"
-                    if let mIdx = chatThreads[idx].messages.lastIndex(where: { $0.role == .assistant }) {
-                        chatThreads[idx].messages[mIdx].isStreaming = false
-                        chatThreads[idx].messages[mIdx].isError = true
-                        chatThreads[idx].messages[mIdx].text = err
-                        chatThreads[idx].messages[mIdx].tools = [
-                            AgentChatToolEvent(id: "setup-workspace", ordinal: 1, name: "Workspace", detail: "Could not prepare clone", status: "error")
-                        ]
-                    }
+            guard started.ok, let threadId = started.threadId, !threadId.isEmpty, started.turnId?.isEmpty == false else {
+                throw ToolrollClientError.refused(started.error ?? "Could not start chat.")
+            }
+
+            let images = attachments.filter { $0.kind == .image }
+            if !images.isEmpty {
+                do {
+                    try await uploadImageAttachments(images, to: threadId, client: client)
+                } catch {
+                    if fromHome { return "Chat started. " + error.localizedDescription }
+                    var draft = chatReplyDrafts[tempId] ?? ComposerDraft()
+                    draft.attachments.append(contentsOf: images)
+                    draft.failQueue(error.localizedDescription)
+                    chatReplyDrafts[tempId] = draft
                 }
-                runningChatThreadIds.remove(tempId)
-                notice = WorkbenchNotice(kind: .refusal, message: err)
-                return
             }
-
-            if !attachments.isEmpty {
-                await uploadImageAttachments(attachments, to: threadId, client: client)
-            }
-
-            let wasSelected = selectedChatThreadId == tempId
+            if let draft = chatReplyDrafts.removeValue(forKey: tempId) { chatReplyDrafts[threadId] = draft }
+            let wasSelected = selectedChatThreadId == tempId || (fromHome && selectedChatThreadId == nil && selectedTaskId == nil)
             chatThreads.removeAll { $0.id == tempId }
             runningChatThreadIds.remove(tempId)
             runningChatThreadIds.insert(threadId)
@@ -1780,6 +1821,7 @@ public final class WorkbenchStore {
                 restartSSE()
             }
             ensureDirectChatPolling()
+            return nil
         } catch {
             let err = error.localizedDescription
             if let idx = chatThreads.firstIndex(where: { $0.id == tempId }) {
@@ -1792,79 +1834,60 @@ public final class WorkbenchStore {
                 }
             }
             runningChatThreadIds.remove(tempId)
-            notice = WorkbenchNotice(kind: .refusal, message: err)
+            chatReplyDrafts[tempId]?.failQueue(err)
+            if !fromHome { notice = WorkbenchNotice(kind: .refusal, message: err) }
+            return err
         }
     }
 
-    public func sendChatMessage(threadId: String, text: String, attachments: [ComposerAttachment] = []) async {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !attachments.isEmpty,
-              !runningChatThreadIds.contains(threadId)
-        else { return }
-
-        if activeProfile.isDemo {
-            guard let idx = chatThreads.firstIndex(where: { $0.id == threadId }) else { return }
-            let composed = ComposerAttachmentStore.composeSubmission(text: trimmed, attachments: attachments)
-            chatThreads[idx].messages.append(AgentChatMessage(role: .user, text: composed.combinedMessage))
-            chatThreads[idx].messages.append(AgentChatMessage(
-                role: .assistant,
-                text: "Demo reply recorded in isolated clone `\(chatThreads[idx].branch)`."
-            ))
-            chatThreads[idx].updatedAt = Date()
-            return
-        }
-
-        guard let client, isLocalSession else {
-            notice = WorkbenchNotice(kind: .refusal, message: "Connect to your local Toolroll engine to send a message.")
-            return
-        }
-
-        let uploadedPaths = await uploadImageAttachments(attachments, to: threadId, client: client)
-        let nonImageAttachments = attachments.filter { $0.kind != .image }
-        var promptParts: [String] = []
-        if !trimmed.isEmpty { promptParts.append(trimmed) }
-        if !uploadedPaths.isEmpty {
-            promptParts.append("Attached images in this workspace:\n" + uploadedPaths.map { "- \($0)" }.joined(separator: "\n"))
-        }
-        if !nonImageAttachments.isEmpty {
-            promptParts.append(ComposerAttachmentStore.formatContextBlock(for: nonImageAttachments))
-        }
-        let finalPrompt = promptParts.joined(separator: "\n\n")
-        guard !finalPrompt.isEmpty else { return }
-
-        let optimisticUserId = "opt-user-\(UUID().uuidString)"
-        let optimisticAssistantId = "opt-assistant-\(UUID().uuidString)"
-        if let idx = chatThreads.firstIndex(where: { $0.id == threadId }) {
-            chatThreads[idx].messages.append(AgentChatMessage(id: optimisticUserId, role: .user, text: finalPrompt))
-            chatThreads[idx].messages.append(AgentChatMessage(id: optimisticAssistantId, role: .assistant, text: "", isStreaming: true, status: "running"))
-            chatThreads[idx].running = true
-            chatThreads[idx].updatedAt = Date()
-        }
-        runningChatThreadIds.insert(threadId)
-
-        do {
-            let reply = try await client.sendDirectChatMessage(threadId: threadId, prompt: finalPrompt)
-            if !reply.ok {
-                let err = reply.error ?? "Could not send message."
-                if let idx = chatThreads.firstIndex(where: { $0.id == threadId }) {
-                    chatThreads[idx].messages.removeAll { $0.id == optimisticUserId || $0.id == optimisticAssistantId }
-                    chatThreads[idx].running = false
-                }
-                runningChatThreadIds.remove(threadId)
-                recordChatGitErrorIfRelevant(threadId: threadId, error: err)
-                notice = WorkbenchNotice(kind: .refusal, message: err)
-                return
-            }
-            await refreshDirectChatDetail(threadId: threadId)
+    public func sendChatMessage(threadId: String) {
+        guard let thread = chatThreads.first(where: { $0.id == threadId }) else { return }
+        let running = runningChatThreadIds.contains(threadId) || thread.running
+        let turn = thread.messages.last.flatMap { $0.isStreaming && !threadId.hasPrefix("pending-") ? $0.id : nil }
+        guard let sent = chatReplyDrafts[threadId]?.begin(running: running, turn: turn) else {
             ensureDirectChatPolling()
-        } catch {
-            if let idx = chatThreads.firstIndex(where: { $0.id == threadId }) {
-                chatThreads[idx].messages.removeAll { $0.id == optimisticUserId || $0.id == optimisticAssistantId }
-                chatThreads[idx].running = false
+            return
+        }
+        deliverChatMessage(threadId: threadId, sent: sent)
+    }
+
+    private func deliverChatMessage(threadId: String, sent: ComposerDraft.Submission) {
+        if activeProfile.isDemo, let idx = chatThreads.firstIndex(where: { $0.id == threadId }) {
+            let composed = ComposerAttachmentStore.composeSubmission(text: sent.text, attachments: sent.attachments)
+            chatThreads[idx].messages.append(AgentChatMessage(role: .user, text: composed.combinedMessage))
+            chatThreads[idx].messages.append(AgentChatMessage(role: .assistant, text: "Demo reply recorded in isolated clone `\(chatThreads[idx].branch)`."))
+            chatThreads[idx].updatedAt = Date()
+            chatReplyDrafts[threadId]?.finish(sent, error: nil)
+            return
+        }
+        guard let client, isLocalSession, !threadId.hasPrefix("pending-") else {
+            chatReplyDrafts[threadId]?.finish(sent, error: "Connect to your local Toolroll engine to send a message.")
+            return
+        }
+
+        Task {
+            do {
+                let images = sent.attachments.filter { $0.kind == .image }
+                let paths = try await uploadImageAttachments(images, to: threadId, client: client)
+                let other = sent.attachments.filter { $0.kind != .image }
+                let prompt = [
+                    sent.text.trimmingCharacters(in: .whitespacesAndNewlines),
+                    paths.isEmpty ? "" : "Attached images in this workspace:\n" + paths.map { "- \($0)" }.joined(separator: "\n"),
+                    ComposerAttachmentStore.formatContextBlock(for: other),
+                ].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                guard self.client === client, !deletingChatThreadIds.contains(threadId) else {
+                    throw ToolrollClientError.refused("The chat is no longer connected.")
+                }
+                _ = try await client.sendDirectChatMessage(threadId: threadId, prompt: prompt, requestId: sent.key)
+                chatReplyDrafts[threadId]?.finish(sent, error: nil)
+                guard self.client === client, !deletingChatThreadIds.contains(threadId) else { return }
+                runningChatThreadIds.insert(threadId)
+                ensureDirectChatPolling()
+                await refreshDirectChatDetail(threadId: threadId)
+            } catch {
+                recordChatGitErrorIfRelevant(threadId: threadId, error: error.localizedDescription)
+                chatReplyDrafts[threadId]?.finish(sent, error: error.localizedDescription)
             }
-            runningChatThreadIds.remove(threadId)
-            recordChatGitErrorIfRelevant(threadId: threadId, error: error.localizedDescription)
-            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
     }
 
@@ -1873,10 +1896,12 @@ public final class WorkbenchStore {
         _ attachments: [ComposerAttachment],
         to threadId: String,
         client: ToolrollClient
-    ) async -> [String] {
+    ) async throws -> [String] {
         var clonePaths: [String] = []
         for item in attachments where item.kind == .image {
-            guard let bytes = try? Data(contentsOf: URL(fileURLWithPath: item.path)), !bytes.isEmpty else { continue }
+            guard let bytes = try? Data(contentsOf: URL(fileURLWithPath: item.path)), !bytes.isEmpty else {
+                throw ToolrollClientError.refused("Couldn’t read \(item.displayName).")
+            }
             let ext = URL(fileURLWithPath: item.path).pathExtension.lowercased()
             let mime: String? = switch ext {
             case "png": "image/png"
@@ -1886,16 +1911,16 @@ public final class WorkbenchStore {
             default: nil
             }
             let filename = URL(fileURLWithPath: item.path).lastPathComponent
-            if let res = try? await client.attachDirectChatFile(
+            let res = try await client.attachDirectChatFile(
                 threadId: threadId,
                 filename: filename,
                 mimeType: mime,
                 data: bytes
-            ), res.ok {
-                if let rel = res.cloneRelativePath, !rel.isEmpty {
-                    clonePaths.append(rel)
-                }
+            )
+            guard res.ok, let rel = res.cloneRelativePath, !rel.isEmpty else {
+                throw ToolrollClientError.refused(res.error ?? "Couldn’t upload \(item.displayName).")
             }
+            clonePaths.append(rel)
         }
         return clonePaths
     }
@@ -1908,8 +1933,12 @@ public final class WorkbenchStore {
     }
 
     public func stopChatThread(threadId: String) {
+        if chatReplyDrafts[threadId]?.isQueued == true {
+            chatReplyDrafts[threadId]?.failQueue("You requested a stop.")
+        }
         if activeProfile.isDemo {
             runningChatThreadIds.remove(threadId)
+            if let i = chatThreads.firstIndex(where: { $0.id == threadId }) { chatThreads[i].running = false }
             return
         }
         guard let client, isLocalSession else { return }
@@ -1929,6 +1958,7 @@ public final class WorkbenchStore {
     }
 
     public func stopAllRunningChatsAndWait() async {
+        cancelQueuedReplies()
         guard let client, isLocalSession else { return }
         let ids = Array(runningChatThreadIds)
         for id in ids {
@@ -2017,6 +2047,7 @@ public final class WorkbenchStore {
         }
 
         let shouldOptimisticallyHide = discardChanges || keepBranch || (existingThread?.running != true)
+        chatReplyDrafts[id]?.cancelQueue()
         deletingChatThreadIds.insert(id)
         if chatDeleteConfirmationThread?.id == id {
             chatDeleteConfirmationThread = nil
@@ -3567,7 +3598,7 @@ public final class WorkbenchStore {
         case "send-back":
             let trimmed = step.prefill?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !trimmed.isEmpty {
-                taskSteerDrafts[taskId] = trimmed
+                taskSteerDrafts[taskId, default: ComposerDraft()].text = trimmed
                 pendingSendBackPrefill = trimmed
             } else {
                 pendingSendBackPrefill = ""
@@ -3590,7 +3621,7 @@ public final class WorkbenchStore {
             } else if stepCards?.planStopped?.again != nil || stepCards?.plan != nil {
                 await planAgainSelectedTask()
             } else if let prefill = step.prefill, !prefill.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                taskSteerDrafts[taskId] = prefill
+                taskSteerDrafts[taskId, default: ComposerDraft()].text = prefill
                 composerFocusTick &+= 1
             }
         default:
@@ -3668,8 +3699,13 @@ public final class WorkbenchStore {
         let queued = pendingChatReviewComments[threadId] ?? []
         guard !queued.isEmpty else { return }
         let prompt = DiffReviewEngine.formatBatchPrompt(comments: queued)
+        guard chatReplyDrafts[threadId]?.isEmpty != false else {
+            notice = WorkbenchNotice(kind: .info, message: "Send or clear your draft before sending comments.")
+            return
+        }
+        chatReplyDrafts[threadId] = ComposerDraft(text: prompt)
         pendingChatReviewComments.removeValue(forKey: threadId)
-        await sendChatMessage(threadId: threadId, text: prompt)
+        sendChatMessage(threadId: threadId)
     }
 
     public var availableDiffRuns: [Int] {
@@ -4058,8 +4094,17 @@ public final class WorkbenchStore {
 
     @discardableResult
     public func createTask(title: String, project: String?, body: String, planFirst: Bool) async -> String? {
+        do {
+            return try await fileTask(title: title, project: project, body: body, planFirst: planFirst)
+        } catch {
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+            return nil
+        }
+    }
+
+    func fileTask(title: String, project: String?, body: String, planFirst: Bool) async throws -> String? {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty else { throw ToolrollClientError.refused("Enter a task title.") }
         busyLabel = "Filing task…"
         defer { busyLabel = nil }
 
@@ -4068,18 +4113,13 @@ public final class WorkbenchStore {
             notice = WorkbenchNotice(kind: .info, message: "Filed demo task \"\(trimmed)\".")
             return nil
         }
-        guard let client else { return nil }
-        do {
-            let reply = try await client.fileTask(title: trimmed, project: project, body: body, planFirst: planFirst)
-            isNewTaskSheetOpen = false
-            isComposingNewWork = false
-            notice = WorkbenchNotice(kind: .info, message: reply.message)
-            await refreshAll()
-            return reply.taskId
-        } catch {
-            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
-            return nil
-        }
+        guard let client else { throw ToolrollClientError.refused("Not connected to Toolroll.") }
+        let reply = try await client.fileTask(title: trimmed, project: project, body: body, planFirst: planFirst)
+        isNewTaskSheetOpen = false
+        isComposingNewWork = false
+        notice = WorkbenchNotice(kind: .info, message: reply.message)
+        await refreshAll()
+        return reply.taskId
     }
 
     public func handOffTask(taskId: String, to person: String) async {
@@ -4388,23 +4428,41 @@ public final class WorkbenchStore {
     }
 
     public func steerTask(taskId: String, note: String) async {
+        let run = stepCards?.task.id == taskId ? stepCards?.liveRun : nil
+        do {
+            try await deliverSteer(taskId: taskId, note: note, run: run, key: DirectChatDateParser.makeHex32RequestId())
+        } catch {
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+        }
+    }
+
+    func submitSteerDraft(taskId: String) {
+        let run = stepCards?.task.id == taskId ? stepCards?.liveRun : nil
+        guard let sent = taskSteerDrafts[taskId]?.begin(run: run) else { return }
+        let note = ComposerAttachmentStore.composeSubmission(text: sent.text, attachments: sent.attachments).combinedMessage
+        Task {
+            do {
+                try await deliverSteer(taskId: taskId, note: note, run: sent.run, key: sent.key)
+                taskSteerDrafts[taskId]?.finish(sent, error: nil)
+            } catch {
+                taskSteerDrafts[taskId]?.finish(sent, error: error.localizedDescription)
+            }
+        }
+    }
+
+    private func deliverSteer(taskId: String, note: String, run: Int?, key: String) async throws {
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { throw ToolrollClientError.refused("Enter a note.") }
         busyLabel = "Delivering note…"
         defer { busyLabel = nil }
-
         if activeProfile.isDemo {
             notice = WorkbenchNotice(kind: .info, message: "Delivered steering note to \(taskId).")
             return
         }
-        guard let client else { return }
-        do {
-            let reply = try await client.steerTask(taskId: taskId, note: trimmed, liveRun: stepCards?.liveRun)
-            notice = WorkbenchNotice(kind: .info, message: reply)
-            await loadSelectedTaskDetails(taskId: taskId)
-        } catch {
-            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
-        }
+        guard let client else { throw ToolrollClientError.refused("Not connected to Toolroll.") }
+        let reply = try await client.steerTask(taskId: taskId, note: trimmed, liveRun: run, key: key)
+        notice = WorkbenchNotice(kind: .info, message: reply)
+        if selectedTaskId == taskId { await loadSelectedTaskDetails(taskId: taskId) }
     }
 
     public func pingApproval(taskId: String) async {
@@ -4649,8 +4707,9 @@ public final class WorkbenchStore {
 
     private func uploadLeadAttachments(
         _ attachments: [ComposerAttachment],
-        using client: ToolrollClient
-    ) async -> (attachmentIds: [String], endpointMissing: Bool, unuploaded: [ComposerAttachment]) {
+        using client: ToolrollClient,
+        requireUpload: Bool
+    ) async throws -> (attachmentIds: [String], endpointMissing: Bool, unuploaded: [ComposerAttachment]) {
         var ids: [String] = []
         var unuploaded: [ComposerAttachment] = []
         let uploadable = attachments.filter { $0.kind != .folder }.prefix(8)
@@ -4672,6 +4731,7 @@ public final class WorkbenchStore {
                 mime = leadAttachmentMimeType(for: item)
             }
             guard let data = uploadData, !data.isEmpty else {
+                if requireUpload { throw ToolrollClientError.refused("Couldn’t attach \(item.displayName). Check the file and its size.") }
                 unuploaded.append(item)
                 continue
             }
@@ -4682,9 +4742,10 @@ public final class WorkbenchStore {
                 } else {
                     unuploaded.append(item)
                 }
-            } catch ToolrollClientError.httpStatus(404, _) {
+            } catch ToolrollClientError.httpStatus(404, _) where !requireUpload {
                 return (attachmentIds: [], endpointMissing: true, unuploaded: attachments)
             } catch {
+                if requireUpload { throw error }
                 unuploaded.append(item)
             }
         }
@@ -4692,7 +4753,7 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    public func sendLeadMessage(_ text: String, attachments: [ComposerAttachment] = [], projectOverride: String? = nil) async -> String? {
+    public func sendLeadMessage(_ text: String, attachments: [ComposerAttachment] = [], projectOverride: String? = nil, homeRequestID: String? = nil) async -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return nil }
         let baseMessage = trimmed.isEmpty
@@ -4717,9 +4778,13 @@ public final class WorkbenchStore {
         var attachmentIds: [String] = []
         var fallbackAttachments = attachments
         if !attachments.isEmpty {
-            let upload = await uploadLeadAttachments(attachments, using: client)
-            attachmentIds = upload.attachmentIds
-            fallbackAttachments = upload.endpointMissing ? attachments : upload.unuploaded
+            do {
+                let upload = try await uploadLeadAttachments(attachments, using: client, requireUpload: homeRequestID != nil)
+                attachmentIds = upload.attachmentIds
+                fallbackAttachments = upload.endpointMissing ? attachments : upload.unuploaded
+            } catch {
+                return error.localizedDescription
+            }
         }
 
         let imageUploads = encodeLeadImages(from: fallbackAttachments)
@@ -4745,7 +4810,8 @@ public final class WorkbenchStore {
                 project: scopedProjectPath,
                 session: leadChat.session,
                 images: imageUploads,
-                attachmentIds: attachmentIds
+                attachmentIds: attachmentIds,
+                requestId: homeRequestID ?? DirectChatDateParser.makeHex32RequestId()
             )
             if let refreshed = try? await client.fetchLeadChat(project: scopedProjectPath) {
                 leadChat = refreshed
@@ -4759,7 +4825,7 @@ public final class WorkbenchStore {
         } catch {
             leadTurnStartedAt = nil
             let words = error.localizedDescription
-            notice = WorkbenchNotice(kind: .refusal, message: words)
+            if homeRequestID == nil { notice = WorkbenchNotice(kind: .refusal, message: words) }
             return words
         }
     }

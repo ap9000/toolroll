@@ -497,6 +497,11 @@ public struct DirectChatsListResponse: Codable, Equatable, Sendable {
 }
 
 public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
+    public struct QueueStatus: Codable, Equatable, Sendable {
+        public let held: String?
+    }
+    public let queuedSwitch: QueueStatus?
+    public let queuedFollowUp: QueueStatus?
     public let version: Int
     public let room: String
     public let thread: DirectChatSummaryDTO
@@ -512,8 +517,12 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
         turns: [DirectChatTurnDTO] = [],
         attachments: [DirectChatArtifact] = [],
         ships: [DirectChatShipSummary] = [],
-        diff: DirectChatDiffDTO = DirectChatDiffDTO()
+        diff: DirectChatDiffDTO = DirectChatDiffDTO(),
+        queuedSwitch: QueueStatus? = nil,
+        queuedFollowUp: QueueStatus? = nil
     ) {
+        self.queuedSwitch = queuedSwitch
+        self.queuedFollowUp = queuedFollowUp
         self.version = version
         self.room = room
         self.thread = thread
