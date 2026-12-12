@@ -817,7 +817,9 @@ export function createChatHandlers(
     // first-time owner, otherwise the owner's carried choice).
     const follows = body.getAll("follow");
     const follow = follows.includes("yes") ? "explicit-on" : follows.includes("no") ? "explicit-off" : true;
-    startLeadConversation(who, verified.who, enabled, ceilingUsd, follow, now);
+    if (startLeadConversation(who, verified.who, enabled, ceilingUsd, follow, now) === null) {
+      return redirect(response, chatReturnWithSaid(back, "Lead is still answering. Try again when the conversation is quiet."));
+    }
     return redirect(response, back);
   }
   async function leadFollow(ctx: HandlerContext): Promise<void> {
@@ -1214,6 +1216,7 @@ export function createChatHandlers(
         const scope = chatScopeOf(focusTask, chatProject);
         // The start and its record are one write: a retry finds it, and never starts a second conversation.
         const started = startLeadConversation(who, principal, enabled, 0, true, now, scope, sentRequest ?? undefined);
+        if (started === null) return said(409, "Lead is answering another message. Send again when it finishes.");
         leadSession = store.activeLeadSession(who.name, enabled.credentialKey);
         if (leadSession === null || leadSession.id !== started) return said(409, "This conversation changed. Reload it before sending your message.");
         startedHere = true;

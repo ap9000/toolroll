@@ -20,6 +20,7 @@ import { parseWorkspaceText } from "./browser/workspace-client.js";
 import { PersistentSessions } from "./server/session.js";
 import { TURN_WALL_CLOCK_MS, type LeadProviderAnswer } from "./converse.js";
 import { leadFailureText } from "./lead.js";
+import { saveSubscriptionLead } from "./project-lead.js";
 import { leadFollowStatus } from "./lead-follow.js";
 import { presented, T0, workspaceOf, sealScopeFixture } from "../test/serve-kit.js";
 import { TeamLeads } from './team-leads.js';
@@ -1978,6 +1979,31 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     await visitAll();
     expect(counts()).toEqual(started);
     expect(subscriptionRequests).toHaveLength(1);
+  });
+
+  test.each([true, false])("a project and general chat cannot replace an active reply (project first: %s)", async projectFirst => {
+    saveSubscriptionLead(store, null, { provider: "claude-subscription", model: "default" }, "alex", T0);
+    saveSubscriptionLead(store, repoDir, { provider: "codex-subscription", model: "default" }, "alex", T0);
+    const cookie = await login(), csrf = csrfFrom(await page(cookie));
+    const send = (project: boolean, key: string) => sendJson(cookie, { csrf, message: "What is ready?", request: key.repeat(32),
+      "request-session": "0", ...(project ? { project: repoDir } : {}) });
+    const answer = { text: "Ready.", calls: [], tokensIn: 1, tokensOut: 1, reportedCostMicrousd: null };
+    let started!: () => void, finish!: () => void;
+    const running = new Promise<void>(resolve => { started = resolve; });
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    subscriptionAnswers.push(async () => { started(); await gate; return { ok: true, answer }; }, answer);
+    try {
+      expect((await send(projectFirst, "a")).status).toBe(202);
+      await running;
+      const turn = store.liveLeadTurnFor("alex")!;
+      expect((await send(!projectFirst, "b")).status).toBe(409);
+      expect(store.liveLeadTurnFor("alex")).toMatchObject({ id: turn.id, state: "running" });
+      expect(store.leadStartReceipt("alex", "b".repeat(32))).toBeNull();
+    } finally { finish(); }
+    await settle();
+    expect((await send(!projectFirst, "b")).status).toBe(202);
+    await settle();
+    expect(subscriptionRequests).toHaveLength(2);
   });
 
   test("switching memberships keeps the thread and admits the next send under the new provider", async () => {

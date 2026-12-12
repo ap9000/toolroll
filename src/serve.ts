@@ -1750,24 +1750,27 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   /** Start the person's lead conversation: the session every later turn
    * debits (a membership spends nothing; direct API gets a per-conversation
    * ceiling) and its thread. Starting ends any older session. */
-  function startLeadConversation(who: Who, principal: VerifiedApprover, enabled: Extract<ChatEnablement, { ok: true }>, ceilingUsd: number, follow: LeadFollowStart, now: Date, scope: LeadThreadScope = LEAD_THREAD, request?: string): number {
-    // A page's first send (quiet page visits) starts it under that send's request: the start and its record are one
-    // write, so a retry of the same request finds the conversation it started and never starts another.
-    if (request !== undefined) {
-      return store.transact(() => store.replay({ idempotencyKey: `mate-start:${who.name}:${request}`, actor: who.name, at: now }, "mate-start",
-        () => ({ session: startLeadConversation(who, principal, enabled, ceilingUsd, follow, now, scope) })).session);
-    }
-    const ceilingMicrousd = enabled.billing === "subscription" ? 0 : Math.round(ceilingUsd * 1_000_000);
-    const termsDigest = createHash("sha256").update(`${ceilingMicrousd}\n${principal.ceilingDigest}`).digest("hex");
-    const sessionId = store.mintLeadSession(
-      { approver: who.name, approverGeneration: principal.generation, credentialKey: enabled.credentialKey, ceilingMicrousd, ceilingDigest: principal.ceilingDigest, termsDigest },
-      now,
-    );
-    // The thread the first message goes to (quiet page visits: a task's first message opens only the task's thread).
-    const thread = store.openLeadThread(who.name, principal.ceilingDigest, now, scope).thread;
-    carryLeadFollow(store, principal, store.getLeadSession(sessionId)!, thread, follow, now);
-    if (who.via === "cookie") leadSaid.delete(who.session.csrf);
-    return sessionId;
+  function startLeadConversation(who: Who, principal: VerifiedApprover, enabled: Extract<ChatEnablement, { ok: true }>, ceilingUsd: number, follow: LeadFollowStart, now: Date, scope: LeadThreadScope = LEAD_THREAD, request?: string): number | null {
+    return store.transact(() => {
+      if (store.personalLeadBusy(who.name)) return null;
+      // A busy refusal must leave no start receipt, so the same draft can be retried.
+      const start = () => {
+        const ceilingMicrousd = enabled.billing === "subscription" ? 0 : Math.round(ceilingUsd * 1_000_000);
+        const termsDigest = createHash("sha256").update(`${ceilingMicrousd}\n${principal.ceilingDigest}`).digest("hex");
+        const sessionId = store.mintLeadSession(
+          { approver: who.name, approverGeneration: principal.generation, credentialKey: enabled.credentialKey, ceilingMicrousd, ceilingDigest: principal.ceilingDigest, termsDigest },
+          now,
+        );
+        // The thread the first message goes to (quiet page visits: a task's first message opens only the task's thread).
+        const thread = store.openLeadThread(who.name, principal.ceilingDigest, now, scope).thread;
+        carryLeadFollow(store, principal, store.getLeadSession(sessionId)!, thread, follow, now);
+        if (who.via === "cookie") leadSaid.delete(who.session.csrf);
+        return sessionId;
+      };
+      if (request === undefined) return start();
+      return store.replay({ idempotencyKey: `mate-start:${who.name}:${request}`, actor: who.name, at: now }, "mate-start",
+        () => ({ session: start() })).session;
+    });
   }
   function leadPrincipal(who: Who & { via: "cookie" }): VerifiedApprover | null {
     const verified = verifyApproverStanding(store, who.name, who.session.generation, managedRepos());

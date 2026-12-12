@@ -11692,6 +11692,14 @@ export class Store {
 
   // ---- the lead (v32) --------------------------------------------------------
 
+  /** Check inside the transaction that replaces a personal session or thread. A claimed
+   * message can still be between its queue claim and the creation of its turn. */
+  personalLeadBusy(approver: string): boolean {
+    return this.exists(`SELECT 1 FROM mate_turn WHERE approver = ? AND state IN ('queued','running')
+      AND NOT EXISTS (SELECT 1 FROM team_mate_session tm WHERE tm.session = mate_turn.session)`, approver)
+      || this.exists("SELECT 1 FROM lead_queue WHERE approver = ? AND status IN ('queued','running')", approver);
+  }
+
   /** Delegated chat spend, signed once: the row every lead turn debits. */
   mintLeadSession(args: { approver: string; approverGeneration: number; credentialKey: string; ceilingMicrousd: number; ceilingDigest: string; termsDigest: string }, now: Date,): number {
     return this.transact(() => {

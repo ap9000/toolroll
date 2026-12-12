@@ -490,6 +490,20 @@ describe("the queued phone turn (F2, F3)", () => {
   });
 });
 
+test("switching to the general Lead waits for a queued project message, then accepts the same retry", () => {
+  const { chat, queue } = harness();
+  const phone = pairPhone("dev-project");
+  saveSubscriptionLead(store, REPO, { provider: "codex-subscription", model: "default" }, "alex", T0);
+  const first = send(chat, phone, "Project status?", KEY(901), { kind: "project", project: canvasProjectId(REPO, canvasIdKey(store)) });
+  const before = counts();
+  const retry = () => send(chat, phone, "What's next?", KEY(902));
+  expect(codeOf(retry)).toBe("busy");
+  expect(counts()).toEqual(before);
+  expect(queue.get(first.message)?.status).toBe("queued");
+  expect(queue.remove("alex", first.message, T0)).toBe("removed");
+  expect(retry().replayed).toBe(false);
+});
+
 test("project chat joins the console thread, binds retries to it and keeps the Mac path off the wire", () => {
   const { chat, queue } = harness();
   const phone = pairPhone("dev-project");
