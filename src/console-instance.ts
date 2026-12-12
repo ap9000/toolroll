@@ -19,6 +19,7 @@ import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { lastPhoneReachedLocally, permissionAnswer } from "./mac-permission-status.js";
 import type { Store } from "./store.js";
 
 
@@ -174,7 +175,8 @@ export function askSocket(socketPath: string, request: object, timeoutMs = 2_000
 
 /**
  * The console's discovery socket: one line in, one line out. `hello` (with a challenge) answers the public facts and
- * the socket proof; every other verb is refused. It reads nothing else and changes nothing. Bound under a fresh name
+ * the socket proof. The Mac guide can instead sign a permissions query with the instance key. Only this authenticated
+ * form tests a fixed system path and returns signed disk and pairing status, never file contents. Bound under a name
  * no other process has, so it never clears or replaces anything; its own listener removes it on close.
  *
  * Easy start D: the one other verb is `link`, and only when the console passes `link`. The console answers with a fresh
@@ -223,6 +225,13 @@ export async function openInstanceSocket(databaseFile: string, facts: HelloFacts
       }
       const challenge = field("challenge");
       if (verb !== "hello" || typeof challenge !== "string" || !CHALLENGE.test(challenge) || key === null) return reply({ error: "refused" });
+      const permissions = field("permissions");
+      if (permissions !== undefined) {
+        done = true;
+        void permissionAnswer(key, challenge, facts.pid, lastPhoneReachedLocally(databaseFile), permissions)
+          .then(reply, () => reply({ error: "refused" }));
+        return;
+      }
       reply({ ...facts, proof: socketProof(key, challenge) });
     };
     socket.on("error", () => socket.destroy());

@@ -19,6 +19,7 @@
  */
 
 import { randomUUID, timingSafeEqual } from "node:crypto";
+import { recordPhoneConnection } from "../mac-permission-status.js";
 import type { Store } from "../store.js";
 import { clearPasskeyLeases, setPhoneApprovalPolicy } from "./passkey-gate.js";
 import { DEFAULT_PHONE_APPROVAL_WINDOW } from "../phone-approvals-schema.js";
@@ -402,6 +403,7 @@ interface Pairing {
 /** A way phones reach the engine: the hosted relay's socket (many phones, one connId each) or one direct socket
  * (connId 1). A peer is identified by its link AND its connId — two links can both carry a connId 1. */
 export interface PeerLink {
+  readonly localNetwork?: boolean;
   readonly id: string;
   send(connId: number, payload: Buffer): void;
   /** Ends one phone connection: `code` is its WebSocket close code where the link controls one (direct), and travels
@@ -1443,6 +1445,7 @@ export class CompanionDaemonEngine {
         if (other !== peer && other.state === "authenticated" && other.principal?.deviceId === principal.deviceId) this.dropPeer(other, "superseded");
       }
       touchPairedDeviceLastSeen(this.store.handle, principal.deviceId, new Date(this.nowMs()));
+      recordPhoneConnection(this.store.databaseFile(), peer.link.localNetwork === true);
     }
 
     const isGate1 = PAIRED_DEVICE_GATE1_ROUTES.has(method);
