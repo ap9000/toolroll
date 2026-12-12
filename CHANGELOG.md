@@ -4,6 +4,25 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.171 — 2026-12-11
+
+Nothing you type gets lost, Canvas pins stay exact, and capturing your app is safe by default.
+
+### Changed
+- **Drafts are kept until delivered:** on the Mac, web and iPhone, what you write to start or steer work stays in the box
+  until Toolroll confirms it, with Retry on failure; a retry never files the same task or message twice.
+- **Direct Chat on the Mac:** a message sent while the agent is answering is queued ("Send after turn"), editable, and
+  sent once when the turn ends.
+- **Canvas pins:** a pin stays on the exact screenshot and layout it was made on, a pin becomes "filed" only once its task
+  exists, the full note is kept, and older pins still show.
+- **Canvas capture:** you approve one capture target per project on the Mac (your dev server's command, folder and port,
+  or HTML files). Captures only load that app: never Toolroll itself, other local services or other hosts.
+
+### Fixed
+- **Checkouts from an interrupted hand-off** are kept safe until you recover them: nothing removes them or their branch,
+  including deleting the project, and Storage shows them with the reason.
+- **Automatic completion** skips a result it can't read (and says so) instead of stalling the rest.
+
 ## 0.9.170 — 2026-12-11
 
 New tasks start from a ready checkout, and agents can read your Canvas feedback.
