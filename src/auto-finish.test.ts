@@ -77,29 +77,75 @@ test("two green results finish automatically, recorded as such, and dispatch wak
   expect(completions()).toHaveLength(2);
 });
 
-test("a malformed later review leaves the earlier finish committed and the page retryable", () => {
+test.each(["review", "run"])("an unreadable %s is skipped once in the audit log and can finish after repair", kind => {
   greenBuild(world, "t1");
   const run = greenBuild(world, "t2");
-  const review = world.store.handle.prepare("UPDATE build_review SET findings_json = ? WHERE run = ?");
-  review.run(JSON.stringify({ version: 1, findings: [null] }), run);
-  expect(pass).toThrow(TypeError);
-  expect(completions().map(one => one.task)).toEqual(["t1"]);
-
-  review.run(JSON.stringify({ version: 1, findings: [] }), run);
-  expect(pass().finished).toEqual(["t2"]);
-  expect(completions().map(one => one.task)).toEqual(["t1", "t2"]);
+  greenBuild(world, "t3");
+  const { store, root } = world;
+  const change = (bad: boolean) => {
+    if (kind === "review") store.handle.prepare("UPDATE build_review SET findings_json = ? WHERE run = ?")
+      .run(JSON.stringify({ version: 1, findings: bad ? [null] : [] }), run);
+    else store.handle.prepare("UPDATE run SET tokens_in = ? WHERE id = ?").run(bad ? 9223372036854775807n : 12, run);
+  };
+  change(true);
+  const report = pass();
+  expect(report.finished).toEqual(["t1", "t3"]);
+  expect(report.kept).toEqual([{ taskId: "t2", why: expect.any(String) }]);
+  const skipped = () => store.actionLedger({ repos: [REPO], taskId: "t2", outcome: "skipped" });
+  expect(skipped()).toMatchObject([{ actor: AUTO_FINISH_ACTOR, runId: run, detail: report.kept[0]!.why }]);
+  // The completions woke the worker. After that cycle it sleeps until a wake or the fallback.
+  expect(pass().kept).toEqual(report.kept);
+  expect(pass()).toEqual({ finished: [], kept: [] });
+  expect(skipped()).toHaveLength(1);
+  change(false);
+  expect(finishGreenResults(store, new Date(NOW.getTime() + SWEEP_FALLBACK_MS), [REPO], root).finished).toEqual(["t2"]);
+  expect(completions().map(one => one.task)).toEqual(["t1", "t3", "t2"]);
 });
 
-test("an unreadable later run leaves the earlier finish committed and the page retryable", () => {
+test("a failed completion transaction is never reported as a skipped read", () => {
+  const { store } = world;
   greenBuild(world, "t1");
-  const run = greenBuild(world, "t2");
-  const tokens = world.store.handle.prepare("UPDATE run SET tokens_in = ? WHERE id = ?");
-  tokens.run(9223372036854775807n, run);
-  expect(pass).toThrow(/too large|range|safely/i);
-  expect(completions().map(one => one.task)).toEqual(["t1"]);
-  tokens.run(12, run);
-  expect(pass().finished).toEqual(["t2"]);
-  expect(completions().map(one => one.task)).toEqual(["t1", "t2"]);
+  vi.spyOn(store, "transact").mockImplementationOnce(() => { throw new Error("write failed"); });
+  expect(pass).toThrow("write failed");
+  expect(store.actionLedger({ repos: [REPO], taskId: "t1", outcome: "skipped" })).toEqual([]);
+  expect(pass().finished).toEqual(["t1"]);
+});
+
+test("an unreadable run on a full page cannot starve the next page before expiry", () => {
+  const { store, root } = world;
+  const bad = greenBuild(world, "broken");
+  store.handle.prepare("UPDATE run SET tokens_in = ? WHERE id = ?").run(9223372036854775807n, bad);
+  // Fill out the first page with tasks that are no longer done.
+  for (let i = 1; i < 50; i++) {
+    const id = "filler-" + i;
+    store.createTask({ id, title: id }, NOW);
+    const taskRef = store.refFor("built-in", id).id;
+    store.placeTask(taskRef, REPO);
+    const run = store.startRun({ taskRef, runner: "r", leaseId: id, branch: id, worktree: "/pool/" + id,
+      route: { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" }, now: NOW });
+    store.finishRun(run, { outcome: "built", now: NOW });
+  }
+  greenBuild(world, "last");
+  const end = NOW.getTime() + 7 * 86_400_000;
+  expect(finishGreenResults(store, new Date(end - 2), [REPO], root).kept.map(row => row.taskId)).toEqual(["broken"]);
+  expect(finishGreenResults(store, new Date(end - 1), [REPO], root)).toEqual({ finished: ["last"], kept: [] });
+});
+
+test("a later unreadable run does not cancel a same-pass recheck of an earlier refusal", () => {
+  const first = greenBuild(world, "t1");
+  greenBuild(world, "t2");
+  const bad = greenBuild(world, "t3");
+  const { store, root } = world;
+  const restore = removeReceipt(first);
+  store.handle.prepare("UPDATE run SET tokens_in = ? WHERE id = ?").run(9223372036854775807n, bad);
+  const stop = store.onCommit(() => {
+    if (completions()[0]?.task !== "t2") return;
+    stop();
+    restore();
+  });
+  const report = finishGreenResults(store, new Date(NOW.getTime() + 7 * 86_400_000 - 1), [REPO], root);
+  expect(report.finished).toEqual(["t2", "t1"]);
+  expect(report.kept.map(one => one.taskId)).toEqual(["t3"]);
 });
 
 test.each(["pending", "not-reviewed"])("a %s review turning green during the page is seen before the cutoff", state => {

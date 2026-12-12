@@ -14,7 +14,8 @@ import { createHash } from "node:crypto";
 import { assignmentOf, finishAutomatically, notGreenReason } from "./assignment.js";
 import { AUTO_FINISH_ACTION, autoFinishApplies, autoFinishSetting } from "./auto-finish-setting.js";
 import { dataVersionThisTurn, writesSoFar } from "./sqlite-telemetry.js";
-import type { Store } from "./store.js";
+import { AUTO_FINISH_ACTOR } from "./result-completion.js";
+import { isDatabaseBusy, type Store } from "./store.js";
 import { moveSweepCursor, sweepIfMoved } from "./sweep-gate.js";
 import { outsideWorkReads, readerOf, withWorkReads } from "./work-reads.js";
 import { prefetchResultRuns } from "./work-index.js";
@@ -53,34 +54,46 @@ export function finishGreenResults(store: Store, now: Date, repos: readonly stri
   sweepIfMoved(store, key, now, () => {
     const cursor = store.serviceCursor(key);
     // Read ids as text so even an out-of-range id fails in page order, not in SQLite's bulk conversion.
-    const rows = store.handle.prepare(`SELECT CAST(r.id AS TEXT) AS id, t.external_id FROM run r JOIN task_ref t ON t.id = r.task_ref
+    const rows = store.handle.prepare(`SELECT CAST(r.id AS TEXT) AS id, t.external_id, t.repo FROM run r JOIN task_ref t ON t.id = r.task_ref
       WHERE t.backend = 'built-in' AND t.repo IN (SELECT value FROM json_each(?)) AND r.id > ?
         AND r.role = 'builder' AND r.finished_at IS NOT NULL AND r.finished_at >= ? AND r.outcome IN ('built', 'no-change')
         AND r.id = (SELECT MAX(o.id) FROM run o WHERE o.task_ref = r.task_ref AND o.role IN ('builder', 'scout'))
       ORDER BY r.id LIMIT ?`).all(JSON.stringify(projects), cursor, new Date(now.getTime() - AUTO_FINISH_WINDOW_MS).toISOString(), PAGE);
-    const page = rows.map(row => ({ taskId: String(row["external_id"]), runId: Number(row["id"]) }));
+    const page = rows.map(row => ({ taskId: String(row["external_id"]), repo: String(row["repo"]), id: String(row["id"]) }));
+    const skipped: Candidate[] = [];
     const kept = new Map<Candidate, AutoFinishReport["kept"][number]>();
     const visit = (reader: Store, candidates: Candidate[]): Candidate[] => {
       const rejected: Candidate[] = [];
       for (const candidate of candidates) {
-        const { taskId, runId } = candidate;
-        if (!Number.isSafeInteger(runId)) throw new RangeError("Run id outside the safe integer range");
+        const { taskId } = candidate;
         kept.delete(candidate);
-        const family = reader.taskFamilyOf(taskId, projects, false);
-        if (family?.current.id !== taskId || family.current.state !== "done") continue;
-        const assignment = assignmentOf(reader, taskId, now, { principal: "operator", repos: projects }, root);
-        if (assignment?.state !== "ready-to-check" || assignment.receipt?.runId !== runId) {
-          rejected.push(candidate);
+        let rootId: string, digest: string;
+        try {
+          const runId = Number(candidate.id);
+          if (!Number.isSafeInteger(runId)) throw new RangeError("Run id outside the safe integer range");
+          const family = reader.taskFamilyOf(taskId, projects, false);
+          if (family?.current.id !== taskId || family.current.state !== "done") continue;
+          const assignment = assignmentOf(reader, taskId, now, { principal: "operator", repos: projects }, root);
+          if (assignment?.state !== "ready-to-check" || assignment.receipt?.runId !== runId) {
+            rejected.push(candidate);
+            continue;
+          }
+          rootId = assignment.rootId;
+          const problem = notGreenReason(reader, assignment.receipt, assignment);
+          if (problem !== null) {
+            kept.set(candidate, { taskId: rootId, why: problem.message });
+            rejected.push(candidate);
+            continue;
+          }
+          digest = assignment.receipt.digest;
+        } catch (error) {
+          if (isDatabaseBusy(error)) throw error;
+          skipped.push(candidate);
+          kept.set(candidate, { taskId, why: `Toolroll couldn't read the result for run #${candidate.id}. Review it manually.` });
           continue;
         }
-        const { rootId, receipt } = assignment;
-        const problem = notGreenReason(reader, receipt, assignment);
-        if (problem !== null) {
-          kept.set(candidate, { taskId: rootId, why: problem.message });
-          rejected.push(candidate);
-          continue;
-        }
-        const done = outsideWorkReads(() => finishAutomatically(store, rootId, receipt.digest, now, root));
+        // A failed completion transaction is a worker error, never a skipped read.
+        const done = outsideWorkReads(() => finishAutomatically(store, rootId, digest, now, root));
         if (done.ok) report.finished.push(rootId);
         else {
           kept.set(candidate, { taskId: rootId, why: done.message });
@@ -93,8 +106,7 @@ export function finishGreenResults(store: Store, now: Date, repos: readonly stri
       const reader = readerOf(store);
       try { prefetchPage(store, reader, candidates, projects); }
       catch {
-        // Discard partial reads. Let a bad row throw in order, after earlier finishes
-        // have committed and before the cursor moves. Never catch a failed finish here.
+        // Discard partial reads and isolate the unreadable result in page order.
         return outsideWorkReads(() => visit(store, candidates));
       }
       return visit(reader, candidates);
@@ -108,12 +120,30 @@ export function finishGreenResults(store: Store, now: Date, repos: readonly stri
       batch(rejected);
     }
     report.kept = [...kept.values()];
-    moveSweepCursor(store, key, rows.length < PAGE ? 0 : Number(rows.at(-1)!["id"]), now);
+    // Audit after the recheck so our own skip records don't trigger another batch.
+    for (const candidate of skipped) recordSkip(store, candidate, kept.get(candidate)!.why, now);
+    // An id beyond the cursor's range sorts after every result we could finish.
+    const last = Number(page.at(-1)?.id);
+    moveSweepCursor(store, key, page.length === PAGE && Number.isSafeInteger(last) ? last : 0, now);
   });
   return report;
 }
 
-type Candidate = { taskId: string; runId: number };
+type Candidate = { taskId: string; repo: string; id: string };
+
+/** A repaired result can finish on a later sweep. A persistent fault needs only one Audit log entry. */
+function recordSkip(store: Store, { taskId, repo, id }: Candidate, detail: string, now: Date): void {
+  const action = "Automatic completion";
+  const runId = Number.isSafeInteger(Number(id)) ? Number(id) : null;
+  const recorded = () => store.handle.prepare(`SELECT 1 FROM action_ledger WHERE task_id = ? AND action = ? AND source = 'work'
+    AND run_id IS ? AND repo = ? AND actor = ? AND outcome = 'skipped' AND detail = ? LIMIT 1`)
+    .get(taskId, action, runId, repo, AUTO_FINISH_ACTOR, detail) !== undefined;
+  if (recorded()) return;
+  store.transact(() => {
+    if (!recorded()) store.recordAction({ at: now.toISOString(), actor: AUTO_FINISH_ACTOR, repo, taskId, runId,
+      action, outcome: "skipped", source: "work", detail });
+  });
+}
 
 /** Only the current version can finish, but assignmentOf also reads every earlier attempt. */
 function prefetchPage(store: Store, reader: Store, page: Candidate[], projects: string[]): void {
