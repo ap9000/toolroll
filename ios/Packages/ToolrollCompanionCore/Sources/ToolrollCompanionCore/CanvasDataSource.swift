@@ -10,7 +10,7 @@ public protocol CanvasDataSource: Sendable {
     /// The whole capture, read in pieces and checked against the Mac's digest.
     func image(project: String, screen: String, variant: CanvasVariant, key: String?) async throws -> CanvasImageData
     /// Drops a new pin on a Canvas screen (`canvas.v2`).
-    func createPin(project: String, screen: String, variant: CanvasVariant?, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult
+    func createPin(project: String, screen: String, variant: CanvasVariant, key: String, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult
     /// Files a planned task from an existing open pin (`canvas.v2`).
     func createTaskFromPin(project: String, pin: String) async throws -> CanvasPinActionResult
     /// Marks a pin addressed (done) or reopens it (`canvas.v2`).
@@ -22,7 +22,7 @@ public protocol CanvasDataSource: Sendable {
 }
 
 public extension CanvasDataSource {
-    func createPin(project: String, screen: String, variant: CanvasVariant?, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult {
+    func createPin(project: String, screen: String, variant: CanvasVariant, key: String, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult {
         throw CompanionRPCError(code: CompanionRPCError.routeNotAllowed, message: "Update Toolroll on your Mac to drop Canvas pins.")
     }
 
@@ -100,7 +100,8 @@ public struct LiveCanvasSource: CanvasDataSource {
     struct CreatePinParams: Encodable, Sendable {
         let project: String
         let screen: String
-        let variant: String?
+        let variant: String
+        let key: String
         let kind: String
         let body: String
         let x: Double
@@ -119,9 +120,9 @@ public struct LiveCanvasSource: CanvasDataSource {
         let status: String
     }
 
-    public func createPin(project: String, screen: String, variant: CanvasVariant?, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult {
+    public func createPin(project: String, screen: String, variant: CanvasVariant, key: String, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult {
         try await client.call("canvas.pin.create", params: CreatePinParams(
-            project: project, screen: screen, variant: variant?.rawValue,
+            project: project, screen: screen, variant: variant.rawValue, key: key,
             kind: kind == .comment ? "comment" : "change", body: body, x: x, y: y, createTask: createTask
         ))
     }

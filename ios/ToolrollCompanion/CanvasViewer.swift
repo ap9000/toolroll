@@ -28,6 +28,7 @@ struct CanvasScreenViewer: View {
 
     private struct DraftPinPoint: Identifiable, Equatable {
         let id = UUID()
+        let capture: CanvasScreenVariant
         let x: Double
         let y: Double
     }
@@ -46,16 +47,16 @@ struct CanvasScreenViewer: View {
     }
 
     private var pins: [CanvasPin] {
-        store.pins(project: project.id, screen: screen.id).filter { $0.shows(on: variant.variant) }
+        store.pins(project: project.id, screen: screen.id).filter { $0.shows(on: variant.variant, key: variant.key) }
     }
 
     private var selectedPin: CanvasPin? {
         guard let selectedPinId else { return nil }
-        return pins.first(where: { $0.id == selectedPinId }) ?? store.pins(project: project.id, screen: screen.id).first(where: { $0.id == selectedPinId })
+        return pins.first(where: { $0.id == selectedPinId })
     }
 
     private var canPin: Bool {
-        store.appState.canWriteCanvas && (!store.appState.isOffline || store.appState.usesDemoData)
+        variant.variant != .other && store.appState.canWriteCanvas && (!store.appState.isOffline || store.appState.usesDemoData)
     }
 
     private var shown: UIImage? {
@@ -90,7 +91,7 @@ struct CanvasScreenViewer: View {
                                 .position(x: fitted.width * pin.clampedX, y: fitted.height * pin.clampedY)
                                 .onTapGesture { selectedPinId = pin.id }
                                 .accessibilityElement(children: .ignore)
-                                .accessibilityLabel("Pin \(index + 1), \(pin.status.label): \(pin.body)")
+                                .accessibilityLabel("Pin \(index + 1), \(store.isDraft(pin, project: project.id) ? "Draft" : pin.status.label): \(pin.body)")
                                 .accessibilityAddTraits(.isButton)
                                 .accessibilityAction { selectedPinId = pin.id }
                         }
@@ -116,7 +117,7 @@ struct CanvasScreenViewer: View {
                         guard droppingPin, shown != nil, fitted.width > 1, fitted.height > 1 else { return }
                         let x = min(0.98, max(0.02, Double(value.location.x / fitted.width)))
                         let y = min(0.98, max(0.02, Double(value.location.y / fitted.height)))
-                        draftPinPoint = DraftPinPoint(x: x, y: y)
+                        draftPinPoint = DraftPinPoint(capture: variant, x: x, y: y)
                         droppingPin = false
                         showPins = true
                     },
@@ -189,7 +190,7 @@ struct CanvasScreenViewer: View {
                 store: store,
                 project: project,
                 screen: screen,
-                variant: variant.variant,
+                capture: point.capture,
                 x: point.x,
                 y: point.y,
                 onCreated: { created in
@@ -296,7 +297,8 @@ struct CanvasScreenViewer: View {
                     Button {
                         showPins.toggle()
                     } label: {
-                        Label(showPins ? "Hide pins" : "Show pins (\(pins.count))", systemImage: showPins ? "mappin.slash" : "mappin")
+                        Label(showPins ? "Hide pins" : "Show pins", systemImage: showPins ? "mappin.slash" : "mappin")
+                            .labelStyle(.iconOnly)
                     }
                     .buttonStyle(PillButtonStyle())
                 }
@@ -317,7 +319,10 @@ struct CanvasScreenViewer: View {
         failure = nil
         defer { loading = false }
         do {
-            image = try await store.fullImage(project: project.id, screen: screen.id, variant: variant)
+            let requested = variant
+            let loaded = try await store.fullImage(project: project.id, screen: screen.id, variant: requested)
+            guard requested.key == variant.key else { return }
+            image = loaded
         } catch is CancellationError {
             return
         } catch let error as CanvasImageError {
@@ -425,6 +430,8 @@ struct CanvasPinSheet: View {
     @State private var busy = false
     @State private var problem: String?
 
+    private var isDraft: Bool { store.isDraft(pin, project: project.id) }
+
     private var canWrite: Bool {
         store.appState.canWriteCanvas && (!store.appState.isOffline || store.appState.usesDemoData)
     }
@@ -437,7 +444,7 @@ struct CanvasPinSheet: View {
                         .font(.headline)
                         .foregroundStyle(ToolrollTheme.ink)
                     let tone = CanvasPinStyle.tone(pin.status, appearance: appearance)
-                    Text(pin.status.label)
+                    Text(isDraft ? "Draft" : pin.status.label)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(tone)
                         .padding(.horizontal, 8)
@@ -457,7 +464,7 @@ struct CanvasPinSheet: View {
                     if let element = pin.element {
                         Text(verbatim: "On: \(element)").font(.footnote).foregroundStyle(ToolrollTheme.muted)
                     }
-                    Text(verbatim: byline).font(.footnote).foregroundStyle(ToolrollTheme.muted)
+                    if !byline.isEmpty { Text(verbatim: byline).font(.footnote).foregroundStyle(ToolrollTheme.muted) }
                 }
                 if let problem {
                     Text(problem)
@@ -517,7 +524,7 @@ struct CanvasPinSheet: View {
                             .foregroundStyle(ToolrollTheme.muted)
                     }
                 }
-                if canWrite {
+                if canWrite && !isDraft {
                     Button {
                         Task { await toggleStatus() }
                     } label: {
@@ -557,9 +564,9 @@ struct CanvasPinSheet: View {
     }
 
     private var byline: String {
-        var text = "By \(pin.author)"
-        if let date = RelativeTime.date(pin.createdAt) { text += " · \(RelativeTime.ago(date))" }
-        return text
+        let author = pin.author.map { "By \($0)" }
+        let age = RelativeTime.date(pin.createdAt).map { RelativeTime.ago($0) }
+        return [author, age].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -568,7 +575,7 @@ struct NewCanvasPinSheet: View {
     let store: CanvasStore
     let project: CanvasProject
     let screen: CanvasScreen
-    let variant: CanvasVariant
+    let capture: CanvasScreenVariant
     let x: Double
     let y: Double
     let onCreated: (CanvasPinActionResult) -> Void
@@ -593,7 +600,7 @@ struct NewCanvasPinSheet: View {
                         Text(screen.title)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(ToolrollTheme.ink)
-                        Text("\(project.name) · \(variant.label)")
+                        Text("\(project.name) · \(capture.variant.label)")
                             .font(.footnote)
                             .foregroundStyle(ToolrollTheme.muted)
                     }
@@ -623,15 +630,16 @@ struct NewCanvasPinSheet: View {
                         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
                     }
 
+                    if let message = CanvasNote.notice(note) {
+                        Text(message)
+                            .font(.footnote)
+                            .foregroundStyle(CanvasNote.tooLong(note) ? ToolrollTheme.danger : ToolrollTheme.muted)
+                    }
+
                     Toggle(isOn: $createTask) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Create a task now")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(ToolrollTheme.ink)
-                            Text("Files a planned task on your Mac right away")
-                                .font(.footnote)
-                                .foregroundStyle(ToolrollTheme.muted)
-                        }
+                        Text("Create a task now")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(ToolrollTheme.ink)
                     }
                     .tint(appearance.toggleTint)
                     .padding(14)
@@ -649,13 +657,13 @@ struct NewCanvasPinSheet: View {
                     } label: {
                         HStack(spacing: 8) {
                             if saving { ProgressView().tint(appearance.onSignal) }
-                            Text(saving ? "Saving…" : (createTask ? "Save pin & create task" : "Save pin"))
+                            Text(saving ? "Saving…" : (createTask ? "Create task" : "Save draft"))
                         }
                     }
                     .buttonStyle(InkButtonStyle())
-                    .disabled(saving || trimmedNote.isEmpty)
+                    .disabled(saving || trimmedNote.isEmpty || CanvasNote.tooLong(note))
 
-                    Text("Saved to this project's Canvas. Nothing builds until you approve its plan.")
+                    Text(createTask ? "Nothing builds until you approve the plan." : "Drafts stay on your Mac until you file them.")
                         .font(.footnote)
                         .foregroundStyle(ToolrollTheme.muted)
                 }
@@ -675,7 +683,7 @@ struct NewCanvasPinSheet: View {
     }
 
     private func submit() async {
-        guard !trimmedNote.isEmpty else { return }
+        guard !saving, !trimmedNote.isEmpty, !CanvasNote.tooLong(note) else { return }
         saving = true
         problem = nil
         defer { saving = false }
@@ -683,14 +691,17 @@ struct NewCanvasPinSheet: View {
             let result = try await store.createPin(
                 project: project.id,
                 screen: screen.id,
-                variant: variant,
+                variant: capture.variant,
+                key: capture.key,
                 kind: kind,
-                body: trimmedNote,
+                body: note,
                 x: x,
                 y: y,
                 createTask: createTask
             )
             onCreated(result)
+        } catch let error as CompanionRPCError where error.code == CompanionRPCError.notFound {
+            problem = "This screenshot is no longer available. Copy your note and reopen the screen."
         } catch {
             problem = loadFailureMessage(error)
         }
