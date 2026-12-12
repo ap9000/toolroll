@@ -38,6 +38,7 @@
  * A Toolroll lock (one unsettled intent per project) keeps Toolroll's own writers apart; it can't keep an editor or
  * another git out, so the checkout is read again right before the swap, and the swap itself refuses a moved branch.
  */
+import { cleanupTemporaryCheckout } from "./checkout-hold.js";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1415,9 +1416,8 @@ async function revertCommit(git: Git, plan: LandingPlan, scratch?: string): Prom
     if (committed.code !== 0 || head.code !== 0 || !OID.test(commit)) return refuse("git", "Toolroll couldn't make the undo commit.");
     return { ok: true, commit };
   } finally {
-    if (added) await git(["worktree", "remove", checkout]).catch(() => null);
-    rmSync(folder, { recursive: true, force: true });
-    await git(["worktree", "prune"]).catch(() => null);
+    // A repository-wide prune could also forget an unrelated held checkout.
+    await cleanupTemporaryCheckout(checkout, folder, added ? () => git(["worktree", "remove", checkout]) : undefined);
   }
 }
 

@@ -15,7 +15,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
 import { buildChecksSections } from "./server/settings.js";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { HANDOFF_HOLD } from "./checkout-hold.js";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
@@ -877,6 +878,14 @@ describe("a failed review never blocks (c4)", () => {
       expect(reviewers("work")).toHaveLength(1);
     });
   }
+
+  test("orphan cleanup keeps the held review checkout and its marker even without a run", async () => {
+    const path = join(dir, "review-worktrees", "review-999-01234567");
+    mkdirSync(path, { recursive: true });
+    writeFileSync(path + HANDOFF_HOLD, "");
+    await pass(reviewer([]));
+    expect([path, path + HANDOFF_HOLD].map(file => existsSync(file))).toEqual([true, true]);
+  });
 
   test("a review interrupted mid-run settles as not reviewed on the next pass", async () => {
     store.setReviewSwitch(REPO, true, "alex", now());

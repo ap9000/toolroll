@@ -1,3 +1,4 @@
+import { cleanupTemporaryCheckout } from "./checkout-hold.js";
 import { wholeChangeBaseOf } from "./task-base.js";
 /** Follow-ups on any result: "Run checks" and "Add tests".
  *
@@ -17,7 +18,7 @@ import { widerThan } from "./check-access.js";
 import { localChecksStanding, LocalChecksLapsed } from "./local-checks.js";
 import { recheckStanding } from "./check-only-standing.js";
 import { actualCheckAccess, checkoutLaunchOf, checkoutRunner, ranAtLine, widestRan } from "./invoke.js";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Runner } from "./backend.js";
@@ -395,8 +396,8 @@ export async function runFollowUpCheck(store: Store, root: string, request: numb
     }
   } finally {
     // Exact already-owned scratch cleanup is allowed; never launch remove if add never succeeded.
-    if (checkoutCreated) await cleanupGit("git", ["-C", target.repo, "worktree", "remove", "--force", checkout], { timeoutMs: 120_000 }).catch(() => null);
-    rmSync(folder, { recursive: true, force: true });
+    await cleanupTemporaryCheckout(checkout, folder, checkoutCreated ? () =>
+      cleanupGit("git", ["-C", target.repo, "worktree", "remove", "--force", checkout], { timeoutMs: 120_000 }) : undefined);
   }
   const at = now();
   // Both the post-command read and final transaction can discover a hold. Preserve

@@ -10,8 +10,9 @@
  *     applied in an isolated temporary worktree on the server, and recorded with explicit `unverified` provenance
  *     (never replacing an accepted result or forging check status).
  */
+import { cleanupTemporaryCheckout } from "./checkout-hold.js";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -339,8 +340,7 @@ export async function handleHandoffPush(
         return sendJson(response, 409, { protocol: HANDOFF_PROTOCOL, ok: false, error: "patch-conflict", message: "Patch does not apply cleanly to the central base commit. Rebase locally and try again." });
       }
     } finally {
-      await git(repo, ["worktree", "remove", "--force", "--", worktree]).catch(() => {});
-      rmSync(scratch, { recursive: true, force: true });
+      await cleanupTemporaryCheckout(worktree, scratch, () => git(repo, ["worktree", "remove", "--force", "--", worktree]));
     }
   }
   // Re-prove standing before persisting candidate.
