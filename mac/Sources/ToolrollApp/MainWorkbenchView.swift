@@ -1,6 +1,7 @@
 import SwiftUI
 import ToolrollCore
 import ToolrollRoadmapUI
+import struct ToolrollSharedUI.WorkActivityList
 
 public struct MainWorkbenchView: View {
     @Bindable var store: WorkbenchStore
@@ -121,6 +122,20 @@ public struct MainWorkbenchView: View {
         .preferredColorScheme(WorkspaceThemeEngine.shared.preferredColorScheme)
         .task {
             await store.start()
+            #if DEBUG
+            if store.activeProfile.isDemo, let requested = store.demoScreen, !store.isSetupOpen {
+                DispatchQueue.main.async {
+                    guard let window = NSApp.windows.first(where: { $0.canBecomeMain && !($0 is NSPanel) }) else { return }
+                    let route = store.selectedTaskId.map { "task:\($0)" } ?? "home"
+                    guard route == requested else { return }
+                    window.makeKeyAndOrderFront(nil)
+                    window.layoutIfNeeded()
+                    window.displayIfNeeded()
+                    let ready = "canvas-window \(window.windowNumber) \(route)\n"
+                    FileHandle.standardOutput.write(Data(ready.utf8))
+                }
+            }
+            #endif
         }
     }
 
@@ -206,6 +221,18 @@ public struct MainWorkbenchView: View {
                     chatTopBarTrailing(chat)
                 }
                 Button("Shared Browser (⌘⇧B)", systemImage: "globe") { store.isSharedBrowserSheetOpen.toggle() }
+                Button("Activity", systemImage: "waveform.path.ecg") { store.isActivityOpen.toggle() }
+                    .help("Activity (⌘.)")
+                    .popover(isPresented: $store.isActivityOpen, arrowEdge: .bottom) {
+                        VStack(alignment: .leading) {
+                            Text("Activity").font(.headline).padding([.horizontal, .top])
+                            WorkActivityList(store.activityRows) { id in
+                                store.isActivityOpen = false
+                                Task { await store.selectTask(id) }
+                            }
+                        }
+                        .frame(width: 340, height: 400)
+                    }
                 Button("Notifications", systemImage: store.notificationBellBadgeCount > 0 ? "bell.badge" : "bell") {
                     store.isNotificationBellOpen.toggle()
                 }
@@ -241,7 +268,7 @@ public struct MainWorkbenchView: View {
         case .archive: return "Archive"
         case .workbench: break
         }
-        if store.isShowingWorkHome { return "Home" }
+        if store.isShowingWorkHome { return store.showLeadConversation ? store.leadChat.leadName : "Toolroll" }
         if store.isComposingNewWork { return "New task" }
         return store.selectedRow?.title ?? "Work"
     }
