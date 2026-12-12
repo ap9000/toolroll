@@ -82,18 +82,17 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
   const statusOf = (html: string): { token: string; label: string }[] =>
     [...html.matchAll(/<span class="status-line" data-work-status="([^"]+)" data-tone="[a-z]+"><i class="status-dot" aria-hidden="true"><\/i><span class="status-label">([^<]+)<\/span>|<h2 class="status-headline" data-work-status="([^"]+)"><i aria-hidden="true"><\/i>([^<]+)<\/h2>/g)]
       .map(m => ({ token: (m[1] ?? m[3]) as string, label: (m[2] ?? m[4]) as string }));
-  // Work's rows as drawn (work-view.tsx): each task's row and the word its chip says (the ask, under Needs you); its
-  // shared status token and headline (task-status.ts) are the page's own data for that row, the one projection both read.
-  const rowsOf = (html: string): { id: string; token: string; label: string; chip: string }[] => {
+  // Count the rendered task links. A status already named by the section need not repeat in its row.
+  const rowsOf = (html: string): { id: string; token: string; label: string }[] => {
     const data = new Map(workListOf(workspaceOf(html)).rows.map(row => [row.id, row]));
-    // (A first-run step left, `setup:…`, rides the list too: it is no task.)
-    return [...html.matchAll(/<div data-row="([^"]+)"[^>]*class="so-work-row[^"]*">[\s\S]*?<span class="k-chip[^"]*">([^<]+)<\/span>/g)]
-      .filter(m => !(m[1] as string).startsWith("setup:")).map(m => ({ id: m[1] as string, token: data.get(m[1] as string)?.status.token ?? "", label: data.get(m[1] as string)?.status.label ?? "", chip: m[2] as string }));
+    return [...html.matchAll(/<div data-row="([^"]+)"[^>]*class="so-work-row[^"]*">(?:(?!<div data-row=)[\s\S])*?<a class="k-row-t" href="[^"]+"/g)]
+      .map(match => match[1]!).filter(id => !id.startsWith("setup:"))
+      .map(id => ({ id, token: data.get(id)?.status.token ?? "", label: data.get(id)?.status.label ?? "" }));
   };
   // Work's views as drawn (work-view.tsx: Needs you, All, Running, Queued, Done = the Complete view), with Ready (an
   // address, its count the list's own) and, on the Complete view, Archived.
   const countsOf = (html: string): Record<string, number> => {
-    const shown = Object.fromEntries([...(/<nav class="k-seg" aria-label="Show">(.*?)<\/nav>/s.exec(html)?.[1] ?? "").matchAll(/>([A-Za-z ]+)<span class="k-count[^"]*">(\d+)<\/span>/g)]
+    const shown = Object.fromEntries([...(/<nav class="k-seg" aria-label="Show">(.*?)<\/nav>/s.exec(html)?.[1] ?? "").matchAll(/>([A-Za-z ]+)(?:<span class="so-glyph[^"]*"[^>]*><svg.*?<\/svg><\/span>)?<span class="k-count[^"]*">(\d+)<\/span>/g)]
       .map(m => [m[1] === "Done" ? "Complete" : m[1] as string, Number(m[2])]));
     if (Object.keys(shown).length === 0) return shown;
     const ready = workListOf(workspaceOf(html)).tabs.find(tab => tab.key === "ready");
@@ -240,7 +239,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect(review).toContain('<span class="k-dock-needs-s">All projects</span>');
     expect(workspaceOf(review).openProject).toBeNull();
     expect(review).toContain('Empty state is clear');
-    expect(await page(cookie, "/")).toContain('<span class="k-dock-needs-s">All projects</span>');
+    expect(await page(cookie, "/")).toContain('<span class="so-ph-t">All projects</span>');
     // Old task-only links lead to the same view, and resolve their authorized project without a switch.
     const old = await fetch(url("/review?result=t-navigation"), { headers: { cookie }, redirect: "manual" });
     expect(old.status).toBe(303);

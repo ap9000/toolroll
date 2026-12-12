@@ -11,6 +11,7 @@ export function HomeComposer({ view, user }: { view: BrowserWorkView; user: stri
   const csrf = useContext(FormToken);
   const project = view.project;
   const [text, setText] = useBrowserState(() => "", () => askDraft(csrf, project));
+  const [interactive] = useBrowserState(() => false, () => true);
   const [ask, setAsk] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -86,6 +87,8 @@ export function HomeComposer({ view, user }: { view: BrowserWorkView; user: stri
       setBusy(false);
     }
   };
+  // A plain link still opens the task form if the workspace script never loads.
+  if (!interactive) return view.empty ? null : <a className="k-link" href={view.list.newTask.href}>New task</a>;
   return <div className="so-home-ask">
     <KComposer id="home" line label="Plan, ask, build" placeholder="Plan, ask, build…" value={text} textareaRef={box}
       onChange={edit} onSend={() => void send()} maxRows={4} disabled={busy} sendDisabled={busy}
