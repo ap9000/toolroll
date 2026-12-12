@@ -19,7 +19,7 @@ public struct ComposerDraft: Sendable {
     private var queuedTurn: String?
     public private(set) var delivered = false
     private var sending: Submission?
-    private var retry: Submission?
+    private(set) var retry: Submission?
 
     public init(text: String = "", attachments: [ComposerAttachment] = []) {
         self.text = text

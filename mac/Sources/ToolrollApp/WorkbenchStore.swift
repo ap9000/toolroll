@@ -4769,11 +4769,23 @@ public final class WorkbenchStore {
         return (attachmentIds: ids, endpointMissing: false, unuploaded: unuploaded)
     }
 
+    private func leadDestination(_ message: String, project: String?) -> (path: String?, message: String) {
+        guard !activeProfile.isDemo else { return (nil, message) }
+        let path = resolvedProjectPath(for: selectedProject)
+        guard path == nil,
+              let name = (project ?? activeProject ?? selectedProject)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty, !message.localizedCaseInsensitiveContains(name), !message.hasPrefix("[Project:") else {
+            return (path, message)
+        }
+        return (nil, "[Project: \(name)] \(message)")
+    }
+
     @discardableResult
     func submitLeadDraft(_ draft: Binding<ComposerDraft>, text: String? = nil, project: String? = nil) -> Task<Void, Never>? {
         let message = ComposerAttachmentStore.composeSubmission(text: text ?? draft.wrappedValue.text,
                                                                attachments: draft.wrappedValue.attachments).combinedMessage
-        let destination = ["lead", activeProfile.origin, activeProfile.account, project, selectedProject, message]
+        let target = leadDestination(message, project: project)
+        let destination = ["lead", activeProfile.origin, activeProfile.account, target.path, target.message]
         guard leadChat.canSend || activeProfile.isDemo,
               let sent = draft.wrappedValue.begin(destination: destination, leadSession: leadChat.session ?? 0) else { return nil }
         return Task { [client] in
@@ -4781,7 +4793,7 @@ public final class WorkbenchStore {
                 draft.wrappedValue.finish(sent, error: "The connection changed. Check the conversation and retry.")
                 return
             }
-            let problem = await sendLeadMessage(message, attachments: sent.attachments, projectOverride: project,
+            let problem = await sendLeadMessage(target, attachments: sent.attachments,
                                                 homeRequestID: sent.key, draftSession: sent.leadSession)
             draft.wrappedValue.finish(sent, error: problem)
         }
@@ -4795,6 +4807,13 @@ public final class WorkbenchStore {
         let baseMessage = trimmed.isEmpty
             ? ComposerAttachmentStore.composeSubmission(text: "", attachments: attachments).combinedMessage
             : trimmed
+        return await sendLeadMessage(leadDestination(baseMessage, project: projectOverride), attachments: attachments,
+                                     homeRequestID: homeRequestID, draftSession: draftSession)
+    }
+
+    private func sendLeadMessage(_ target: (path: String?, message: String), attachments: [ComposerAttachment],
+                                 homeRequestID: String?, draftSession: Int?) async -> String? {
+        let (scopedProjectPath, baseMessage) = target
         busyLabel = "Sending to Lead…"
         defer { busyLabel = nil }
 
@@ -4807,9 +4826,6 @@ public final class WorkbenchStore {
             return nil
         }
         guard let client else { return "Not connected to Toolroll." }
-        let scopedProjectPath = resolvedProjectPath(for: selectedProject)
-        let composerProjectName = (projectOverride ?? activeProject ?? selectedProject)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
 
         var attachmentIds: [String] = []
         var fallbackAttachments = attachments
@@ -4825,13 +4841,6 @@ public final class WorkbenchStore {
 
         let imageUploads = encodeLeadImages(from: fallbackAttachments)
         var finalMessage = baseMessage
-        if scopedProjectPath == nil,
-           let proj = composerProjectName,
-           !proj.isEmpty,
-           !finalMessage.localizedCaseInsensitiveContains(proj),
-           !finalMessage.hasPrefix("[Project:") {
-            finalMessage = "[Project: \(proj)] \(finalMessage)"
-        }
         if !fallbackAttachments.isEmpty && !finalMessage.contains("Attached context:") {
             let block = ComposerAttachmentStore.formatContextBlock(for: fallbackAttachments)
             if !block.isEmpty {

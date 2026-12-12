@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 import Testing
-import ToolrollCore
+@testable import ToolrollCore
 @testable import ToolrollApp
 
 @MainActor
@@ -35,6 +35,43 @@ struct ComposerDeliveryTests {
         await send?.value
         #expect(store.workDraftText == "Check totals" && store.workDraftAttachments == [folder])
         #expect(store.workDraft.problem != nil && !store.workDraft.delivered)
+    }
+
+    @Test("Work Home and Auto overlay share a Lead retry key until the destination changes")
+    func crossSurfaceLeadRetry() async throws {
+        @Bindable var store = workbench()
+        store.workDraftText = "Check totals"
+        store.activeProject = "Shop"
+        let overlay = CardOverlayView(store: store, controller: .shared)
+
+        func failedKey(_ send: Task<Void, Never>?) async throws -> String {
+            let task = try #require(send)
+            await task.value
+            try #require(store.workDraft.problem != nil)
+            return try #require(store.workDraft.retry).key
+        }
+
+        let home = try await failedKey(store.submitLeadDraft($store.workDraft, project: store.activeProject))
+        let auto = try await failedKey(overlay.sendOverlayMessage())
+        #expect(auto == home)
+        let back = try await failedKey(store.submitLeadDraft($store.workDraft, project: store.activeProject))
+        #expect(back == auto)
+
+        store.activeProject = "Orders"
+        let orders = try await failedKey(overlay.sendOverlayMessage())
+        #expect(orders != back)
+        store.activeProject = "Shop"
+        let shop = try await failedKey(overlay.sendOverlayMessage())
+        #expect(shop != orders)
+        store.selectedProject = "/shop"
+        let scoped = try await failedKey(overlay.sendOverlayMessage())
+        #expect(scoped != shop)
+        store.activeProject = "Billing"
+        let sameScope = try await failedKey(store.submitLeadDraft($store.workDraft, project: store.activeProject))
+        #expect(sameScope == scoped)
+        store.selectedProject = "/billing"
+        let billing = try await failedKey(overlay.sendOverlayMessage())
+        #expect(billing != sameScope)
     }
 
     @Test("A task filing in progress cannot be submitted twice and an offline draft stays editable")
