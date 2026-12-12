@@ -21,7 +21,11 @@ extension CompanionAppState {
         return CanvasFeature.supported(features) ? .yes : .macTooOld
     }
 
-    /// Whether the paired Mac supports dropping Canvas pins and creating tasks from them (`canvas.v2`).
+    var canDropCanvasPin: Bool {
+        usesDemoData || CanvasFeature.supportsCapturePins(macFeatures)
+    }
+
+    /// Existing pins and remote capture remain available with canvas.v2.
     var canWriteCanvas: Bool {
         if usesDemoData { return true }
         return CanvasFeature.supportsWrites(macFeatures)
@@ -186,27 +190,28 @@ final class CanvasStore {
         }
     }
 
-    // MARK: Pin writes (canvas.v2)
+    // MARK: Pin writes
 
     func createPin(
         project: String,
         screen: String,
         variant: CanvasVariant,
         key: String,
+        idempotencyKey: String,
         kind: CanvasPinKind,
         body: String,
         x: Double,
         y: Double,
         createTask: Bool
     ) async throws -> CanvasPinActionResult {
-        guard let ticket = begin() else { throw CancellationError() }
+        guard appState.canDropCanvasPin, let ticket = begin() else { throw CancellationError() }
         let result = try await appState.canvasFetch {
-            try await $0.createPin(project: project, screen: screen, variant: variant, key: key, kind: kind, body: body, x: x, y: y, createTask: createTask)
+            try await $0.createPin(project: project, screen: screen, variant: variant, key: key, idempotencyKey: idempotencyKey, kind: kind, body: body, x: x, y: y, createTask: createTask)
         }
         guard lands(ticket) else { throw CancellationError() }
         if let pin = result.pin {
             if createTask { upsertLocalPin(pin, project: project) }
-            else { drafts[project, default: []].append(pin) }
+            else if !isDraft(pin, project: project) { drafts[project, default: []].append(pin) }
         }
         Task { await self.loadProject(project, quiet: true) }
         return result

@@ -28,7 +28,7 @@ struct CanvasHomeView: View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(appState.canWriteCanvas && (!appState.isOffline || appState.usesDemoData)
+                    Text(appState.canDropCanvasPin && (!appState.isOffline || appState.usesDemoData)
                          ? "Review captured screens. Approvers can add pins."
                          : "Review captured screens and pins.")
                         .font(.subheadline)

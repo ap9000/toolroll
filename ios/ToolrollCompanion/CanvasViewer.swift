@@ -56,7 +56,7 @@ struct CanvasScreenViewer: View {
     }
 
     private var canPin: Bool {
-        variant.variant != .other && store.appState.canWriteCanvas && (!store.appState.isOffline || store.appState.usesDemoData)
+        variant.variant != .other && store.appState.canDropCanvasPin && (!store.appState.isOffline || store.appState.usesDemoData)
     }
 
     private var shown: UIImage? {
@@ -191,6 +191,7 @@ struct CanvasScreenViewer: View {
                 project: project,
                 screen: screen,
                 capture: point.capture,
+                idempotencyKey: point.id.uuidString,
                 x: point.x,
                 y: point.y,
                 onCreated: { created in
@@ -258,6 +259,9 @@ struct CanvasScreenViewer: View {
 
     private var bottomBar: some View {
         VStack(spacing: 8) {
+            if store.appState.canWriteCanvas && !store.appState.canDropCanvasPin {
+                Text("Update Toolroll on your Mac to add pins.").font(.footnote).foregroundStyle(ToolrollTheme.muted)
+            }
             if let failure {
                 HStack(spacing: 8) {
                     Text(failure)
@@ -455,6 +459,9 @@ struct CanvasPinSheet: View {
                         .font(.caption)
                         .foregroundStyle(ToolrollTheme.muted)
                 }
+                if pin.layoutUnknown {
+                    Text("Layout unknown").font(.footnote).foregroundStyle(ToolrollTheme.muted)
+                }
                 Text(verbatim: pin.body)
                     .font(.body)
                     .foregroundStyle(ToolrollTheme.ink)
@@ -499,7 +506,7 @@ struct CanvasPinSheet: View {
                     .buttonStyle(.plain)
                     .card(radius: 12)
                     .accessibilityHint("Opens the task")
-                } else if pin.status == .open {
+                } else if pin.status == .open && (pin.kind == .change || pin.kind == .comment) {
                     if canWrite {
                         Button {
                             Task { await createTask() }
@@ -564,7 +571,7 @@ struct CanvasPinSheet: View {
     }
 
     private var byline: String {
-        let author = pin.author.map { "By \($0)" }
+        let author = CanvasPinId.authorName(account: pin.author).map { "By \($0)" }
         let age = RelativeTime.date(pin.createdAt).map { RelativeTime.ago($0) }
         return [author, age].compactMap { $0 }.joined(separator: " · ")
     }
@@ -576,6 +583,7 @@ struct NewCanvasPinSheet: View {
     let project: CanvasProject
     let screen: CanvasScreen
     let capture: CanvasScreenVariant
+    let idempotencyKey: String
     let x: Double
     let y: Double
     let onCreated: (CanvasPinActionResult) -> Void
@@ -693,6 +701,7 @@ struct NewCanvasPinSheet: View {
                 screen: screen.id,
                 variant: capture.variant,
                 key: capture.key,
+                idempotencyKey: idempotencyKey,
                 kind: kind,
                 body: note,
                 x: x,

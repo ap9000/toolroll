@@ -12,6 +12,10 @@ public enum CanvasFeature {
         features?.contains(word) ?? false
     }
 
+    public static func supportsCapturePins(_ features: [String]?) -> Bool {
+        features?.contains("canvas.v3") ?? false
+    }
+
     public static func supportsWrites(_ features: [String]?) -> Bool {
         features?.contains(writeWord) ?? false
     }
@@ -272,8 +276,16 @@ public struct CanvasRemotePin: Codable, Equatable, Sendable, Identifiable, Hasha
     public var clampedX: Double { CanvasCoordinate.clamp(x) }
     public var clampedY: Double { CanvasCoordinate.clamp(y) }
 
+    public var layoutUnknown: Bool {
+        screen?.hasPrefix("web:") == true && variant == nil && captureKey == nil
+    }
+
     public func shows(on variant: CanvasVariant, key: String? = nil) -> Bool {
-        variant != .other && self.variant == variant && (captureKey == nil || captureKey == key)
+        guard variant != .other, captureKey == nil || captureKey == key else { return false }
+        if self.variant == nil, screen?.hasPrefix("web:") == true {
+            return variant == .desktop || variant == .mobile
+        }
+        return self.variant == variant
     }
 }
 

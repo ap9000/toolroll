@@ -26,9 +26,12 @@ actor DemoCanvasPinStore {
         items.filter { !draftIds.contains($0.id) && (screen == nil || $0.screen == screen) }
     }
 
-    func create(screen: String, variant: CanvasVariant, key: String, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) -> CanvasPinActionResult {
-        let suffix = String(format: "%010x", UInt64.random(in: 1...0xFFFF_FFFF))
+    func create(screen: String, variant: CanvasVariant, key: String, idempotencyKey: String, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) -> CanvasPinActionResult {
+        let suffix = idempotencyKey.replacingOccurrences(of: "-", with: "").lowercased()
         let id = "r-\(suffix.prefix(10))"
+        if let saved = items.first(where: { $0.id == id }) {
+            return CanvasPinActionResult(pin: saved, task: saved.task)
+        }
         let now = ISO8601DateFormatter().string(from: Date())
         let task: CanvasPinTask? = createTask ? CanvasPinTask(id: "t-auth-refresh", title: String(body.prefix(60)), status: "queued") : nil
         let pin = CanvasPin(id: id, screen: screen, variant: variant,
@@ -127,9 +130,9 @@ struct DemoCanvasSource: CanvasDataSource {
         return CanvasPins(project: Self.project, pins: all, more: false)
     }
 
-    func createPin(project: String, screen: String, variant: CanvasVariant, key: String, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult {
+    func createPin(project: String, screen: String, variant: CanvasVariant, key: String, idempotencyKey: String, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult {
         try await Task.sleep(for: .milliseconds(140))
-        return await pinStore.create(screen: screen, variant: variant, key: key, kind: kind, body: body, x: x, y: y, createTask: createTask)
+        return await pinStore.create(screen: screen, variant: variant, key: key, idempotencyKey: idempotencyKey, kind: kind, body: body, x: x, y: y, createTask: createTask)
     }
 
     func createTaskFromPin(project: String, pin: String) async throws -> CanvasPinActionResult {
