@@ -4,6 +4,7 @@
  * fails; a count below it asks for the baseline to come down (`--update` writes the current counts), so the codebase
  * only ever gets cleaner. A rule or kind missing from the baseline has a baseline of zero.
  * node scripts/clean-gates.mjs [--update] */
+import { designFindings } from "./design-lint.mjs";
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
@@ -218,7 +219,7 @@ async function measure() {
   // The code's own unused locals and parameters are tsconfig.json errors (npm run typecheck); the tests' are counted.
   // The attack program also reaches the helpers and code it imports; those errors are counted where they belong.
   const outsideAttacks = (/** @type {{ file: string }} */ one) => !one.file.startsWith("test/attacks/");
-  return { oxlint: tally(lint), knip: tally(dead), tsc: {
+  return { design: tally(designFindings().map(issue => issue.rule)), oxlint: tally(lint), knip: tally(dead), tsc: {
     "type errors in tests": tscErrors(tests).length,
     "unused locals and parameters in tests": tscErrors(unusedTests).filter(one => UNUSED_CODES.has(one.code) && outsideAttacks(one)).length,
     "type errors in attack tests": tscErrors(attacks).filter(one => !outsideAttacks(one)).length,
@@ -231,12 +232,15 @@ const sorted = counts => Object.fromEntries(Object.entries(counts).filter(([, n]
 const isMain = process.argv[1] !== undefined && resolvePath(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const now = await measure();
+  const baseline = JSON.parse(readFileSync(baselinePath, "utf8"));
   if (process.argv.includes("--update")) {
+    for (const [rule, count] of Object.entries(now.design)) {
+      if (count > (baseline.design?.[rule] ?? 0)) throw new Error("Fix new design findings before updating: " + rule);
+    }
     writeFileSync(baselinePath, `${JSON.stringify(Object.fromEntries(Object.entries(now).map(([tool, counts]) => [tool, sorted(counts)])), null, 2)}\n`);
     console.log(`clean gates: wrote ${baselinePath}`);
     process.exit(0);
   }
-  const baseline = JSON.parse(readFileSync(baselinePath, "utf8"));
   const rose = [], fell = [];
   for (const [tool, counts] of Object.entries(now)) {
     const before = baseline[tool] ?? {};

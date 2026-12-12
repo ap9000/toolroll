@@ -1,4 +1,8 @@
 {
+  "design": {
+    "multiple-primary": 15,
+    "raw-color": 380
+  },
   "oxlint": {
     "eslint(no-unneeded-ternary)": 1,
     "eslint(no-unused-vars)": 189,
@@ -35,7 +39,7 @@
     "unicorn(prefer-string-starts-ends-with)": 10
   },
   "knip": {
-    "exports": 158,
+    "exports": 155,
     "types": 41
   },
   "tsc": {
