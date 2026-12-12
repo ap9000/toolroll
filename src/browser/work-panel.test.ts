@@ -118,6 +118,32 @@ test("a one-click plan: the plan under the title, the terms line, one ink Approv
   noPasswordField();
 });
 
+test("the preview puts requirements and evidence after the outcome and keeps the entire plan available without another read", async () => {
+  const outcome = "Each project gets one CSV that reconciles with the settlement ledger to the cent, including refunds.";
+  const lead = `${outcome} Keep every existing column name. Stream rows from src/export/csv.ts.`;
+  const sheet = sheetOf(lead);
+  sheet.doneWhen.criteria = [{ statement: "Refunds balance.", evidence: "Runs automatically" }];
+  sheet.mayDo.usual = [{ label: "Time limit", words: "stops after 12 turns" }];
+  sheet.before.riskyRows = [{ label: "May cost", words: "No spend cap", lines: [] }];
+  answer = () => json(workspaceOf("a", approveOf("a", { sheet })));
+  await mount(homeOf(["a"]));
+  await settle();
+  const plan = pane().querySelector("[data-plan-sheet]")!;
+  expect(plan.querySelector(".plan-sheet-lead")?.textContent).toBe(outcome);
+  const fold = [...plan.querySelectorAll("details")].find(one => one.textContent.includes(lead))!;
+  expect(fold?.open).toBe(false);
+  const requirements = plan.querySelector(".plan-sheet-done")!;
+  expect(requirements.closest("details")).toBeNull();
+  expect(requirements.textContent).toContain("Refunds balance.");
+  expect(requirements.textContent).toContain("Runs automatically");
+  expect(requirements.compareDocumentPosition(fold) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  expect(plan.querySelector("[data-terms-risky]")?.closest("details")).toBeNull();
+  expect(plan.querySelector("[data-terms-summary]")?.textContent).toContain("stops after 12 turns");
+  fold.open = true;
+  expect(reads()).toHaveLength(1);
+  expect(posts()).toHaveLength(0);
+});
+
 test("a password ask, a plan with a form control, a password page and an unread task each show the link that loads the task page as a document", async () => {
   const cases: [string, (id: string, call: Call) => Response, boolean][] = [
     ["password", id => json(workspaceOf(id, approveOf(id, { facts: { passwordless: false, remembered: false } }))), true],

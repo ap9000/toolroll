@@ -17,7 +17,7 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { BrowserHomeRow, BrowserWorkspace } from "../../browser-workspace.js";
 import { mintedNonce, mintRead, offersApprove, postInPlace, REDRAW_HOLD_MS, selectionRead, sentence, snapshotOf, taskViewOf, type ApprovalSnapshot } from "../act.js";
-import { KButton, KChip, KLinkButton, pressedByPerson } from "../ui/kit/index.js";
+import { KButton, KLinkButton, pressedByPerson } from "../ui/kit/index.js";
 import { isPhone } from "../ui/kit/behavior.js";
 import { FormToken, PlanSheet } from "../ui/index.js";
 
@@ -167,10 +167,10 @@ export function HomeApproval({ row, onApproved, onChanged, onSettled }: {
   const snapshot = shown.phase === "shown" ? shown.snapshot : null;
   const offer = shown.phase === "shown" && offersApprove(snapshot, shown.sensitive);
   return <div ref={pane} className="so-home-approval" data-home-approval={shown.phase === "shown" ? (offer ? "approve" : "review") : shown.phase}>
-    <p className="so-open-chip"><KChip word="Needs you" tone="needs" /><span>{snapshot?.heading ?? "Approve a plan"}</span></p>
+    {snapshot && <p className="so-open-chip">{snapshot.heading}</p>}
     {changed && <p className="so-home-changed" role="status" data-home-changed>The plan changed. Read it again.</p>}
     {shown.phase === "reading" && <p className="so-open-x so-home-reading">Reading the plan…</p>}
-    {snapshot?.sheet != null && <PlanSheet key={snapshot.digest} sheet={snapshot.sheet} className="so-home-plan" />}
+    {snapshot?.sheet != null && <PlanSheet key={snapshot.digest} sheet={snapshot.sheet} className="so-home-plan" preview />}
     {offer && snapshot !== null ? <div className="so-home-do">
       <p className="so-home-terms" data-home-terms>{[snapshot.text, snapshot.termsWords].filter(Boolean).join(" ")}</p>
       <div className="k-acts">
