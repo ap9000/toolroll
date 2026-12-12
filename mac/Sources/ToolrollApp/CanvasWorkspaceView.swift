@@ -25,6 +25,7 @@ public struct CanvasWorkspaceView: View {
     @State private var focusedArtboardId: String? = nil
 
     private struct PendingPinDraft: Equatable {
+        let session: UUID
         let artboardId: String
         let route: String
         let path: String
@@ -125,10 +126,12 @@ public struct CanvasWorkspaceView: View {
                         ScreenFocusLightboxView(
                             store: store,
                             board: focusBoard,
+                            session: store.canvasSession,
                             startInCompare: tool == .compare,
                             onClose: { focusedArtboardId = nil },
                             onSelectBoard: { nextId in focusedArtboardId = nextId }
                         )
+                        .id(store.canvasSession)
                         .transition(.opacity)
                     }
                 }
@@ -145,6 +148,13 @@ public struct CanvasWorkspaceView: View {
             }
         }
         .background(ToolrollPalette.ground)
+        .onChange(of: store.canvasSession) {
+            focusedArtboardId = nil
+            selectedPinId = nil
+            draftPin = nil
+            draftPinText = ""
+            isSubmitBatchOpen = false
+        }
         .task(id: "\(store.selectedProject ?? "")::\(store.activeProject ?? "")::\(store.selectedRow?.project ?? "")") {
             await store.loadCanvasForCurrentProject()
         }
@@ -459,6 +469,7 @@ public struct CanvasWorkspaceView: View {
     }
 
     private func artboardView(_ board: CanvasArtboard) -> some View {
+        let session = store.canvasSession
         let pinsForBoard = store.canvasPins(on: board)
         let scaledW = board.width * zoom
         let scaledH = board.height * zoom
@@ -535,10 +546,12 @@ public struct CanvasWorkspaceView: View {
                         autoCaptureOnLoad: board.isHydrating,
                         inspectorEnabled: inspectorOn,
                         onSnapshotPNG: { pngData in
+                            guard session == store.canvasSession else { return }
                             store.saveArtboardSnapshot(boardId: board.id, pngData: pngData)
                         },
                         onInspectClick: { hit in
                             draftPin = PendingPinDraft(
+                                session: session,
                                 artboardId: board.id,
                                 route: board.route,
                                 path: board.path,
@@ -631,6 +644,7 @@ public struct CanvasWorkspaceView: View {
                             let xFrac = Double(location.x / max(1, scaledW))
                             let yFrac = Double(location.y / max(1, scaledH))
                             draftPin = PendingPinDraft(
+                                session: session,
                                 artboardId: board.id,
                                 route: board.route,
                                 path: board.path,
@@ -742,7 +756,8 @@ public struct CanvasWorkspaceView: View {
             Text(pin.body).fixedSize(horizontal: false, vertical: true)
             ScrollView { Text(pin.body).fixedSize(horizontal: false, vertical: true) }
         }
-        .frame(maxHeight: 240)
+        .frame(maxHeight: 240, alignment: .topLeading)
+        .fixedSize(horizontal: false, vertical: true)
         .font(.system(size: 12.5))
         .foregroundStyle(ToolrollPalette.ink)
     }
@@ -777,7 +792,7 @@ public struct CanvasWorkspaceView: View {
         ), arrowEdge: .trailing) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
-                    StatusChip(tone: statusTone, label: pin.isDraft ? "Draft pin" : nil)
+                    StatusChip(tone: statusTone, label: store.canvasPinLabel(pin))
                     Text(pin.elementName ?? pin.artboardRoute)
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(ToolrollPalette.muted)
@@ -785,6 +800,9 @@ public struct CanvasWorkspaceView: View {
                     Spacer()
                 }
 
+                if pin.layoutUnknown {
+                    Text("Layout unknown").font(.caption).foregroundStyle(ToolrollPalette.muted)
+                }
                 pinNote(pin)
 
                 if let file = pin.elementFile {
@@ -794,14 +812,14 @@ public struct CanvasWorkspaceView: View {
                 }
 
                 HStack(spacing: 8) {
-                    if let taskId = pin.linkedTaskId {
+                    if let taskId = store.canvasTask(for: pin)?.id {
                         Button("Open Task →") {
                             selectedPinId = nil
                             store.workspaceMode = .workbench
                             Task { await store.selectTask(taskId) }
                         }
                         .buttonStyle(KitButtonStyle(.primary, compact: true))
-                    } else if pin.isDraft || pin.kind != .options {
+                    } else if pin.canSubmit {
                         Button(pin.kind == .options ? "Request options" : "Create task") {
                             selectedPinId = nil
                             Task { await store.submitPins([pin], grouping: .perPin) }
@@ -892,6 +910,7 @@ public struct CanvasWorkspaceView: View {
         draftPinText = ""
         Task {
             await store.createCanvasPin(
+                session: draft.session,
                 route: draft.route,
                 path: draft.path,
                 xFrac: draft.xFrac,
@@ -995,10 +1014,11 @@ public struct CanvasWorkspaceView: View {
 
                         HStack {
                             Spacer()
-                            let action = store.draftCanvasPins.first?.kind == .options ? "Request options" : "Create task"
-                            Button(store.draftCanvasPins.count == 1 ? action : "Create tasks") {
+                            let drafts = store.draftCanvasPins
+                            let action = drafts.first?.kind == .options ? "Request options" : "Create task"
+                            Button(drafts.count == 1 ? action : "Create tasks") {
                                 isSubmitBatchOpen = false
-                                Task { await store.submitDraftPins(grouping: batchGrouping) }
+                                Task { await store.submitPins(drafts, grouping: batchGrouping) }
                             }
                             .buttonStyle(KitButtonStyle(.primary, compact: true))
                         }
@@ -1280,6 +1300,7 @@ extension CanvasWorkspaceView {
     }
 
     fileprivate func appArtboardView(_ board: CanvasArtboard) -> some View {
+        let session = store.canvasSession
         let pins = store.canvasPins(on: board)
         let scaledW = board.width * zoom
         let scaledH = board.height * zoom
@@ -1346,6 +1367,7 @@ extension CanvasWorkspaceView {
                         .frame(width: screenW, height: screenH)
                         .onTapGesture { location in
                             draftPin = PendingPinDraft(
+                                session: session,
                                 artboardId: board.id,
                                 route: board.title ?? board.route,
                                 path: board.route,

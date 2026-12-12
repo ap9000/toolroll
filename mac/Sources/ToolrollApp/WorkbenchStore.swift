@@ -106,6 +106,7 @@ public final class WorkbenchStore {
         didSet {
             guard oldValue.origin != activeProfile.origin || oldValue.account != activeProfile.account else { return }
             projectsRead = nil
+            resetCanvasProject()
             refreshTouchIDState()
         }
     }
@@ -235,6 +236,7 @@ public final class WorkbenchStore {
     public let previewServer = PreviewServerManager()
     public private(set) var canvasArtboards: [CanvasArtboard] = []
     public private(set) var discoveredCanvasRoutes: [YouiScreenEntry] = []
+    public private(set) var canvasSession = UUID()
     public private(set) var canvasPins: [CanvasPin] = []
     public private(set) var filingCanvasPins = false
     public private(set) var canvasProjectName: String = ""
@@ -573,8 +575,38 @@ public final class WorkbenchStore {
         }
     }
 
+    private var canvasTarget: String {
+        selectedProject ?? activeProject ?? selectedRow?.project ?? allProjects.first ?? "toolroll"
+    }
+
+    private var canvasIsCurrent: Bool {
+        canvasProjectName.isEmpty ? selectedProject == nil : canvasProjectName == canvasTarget
+    }
+
     public var draftCanvasPins: [CanvasPin] {
-        canvasPins.filter(\.isDraft)
+        guard canvasIsCurrent else { return [] }
+        return canvasPins.filter { $0.isDraft && !$0.awaitingOptions }
+    }
+
+    private func resetCanvasProject() {
+        canvasSession = UUID()
+        canvasPins = []
+        canvasArtboards = []
+        canvasAppArtboards = []
+        canvasAppSections = []
+        discoveredCanvasRoutes = []
+        hydratingBoardIds.removeAll()
+        canvasProjectName = ""
+        canvasProjectRoot = nil
+        canvasBaseURL = ""
+        canvasCaptureConfirmation = nil
+    }
+
+    private func bindPin(_ pin: CanvasPin) -> CanvasPin {
+        var bound = pin
+        bound.canvasSession = canvasSession
+        bound.projectRoot = canvasProjectRoot
+        return bound
     }
 
     public var remainingDiscoveredRoutes: [YouiScreenEntry] {
@@ -583,13 +615,14 @@ public final class WorkbenchStore {
     }
 
     public func loadCanvasForCurrentProject(forceRefresh: Bool = false) async {
-        let targetProject = selectedProject ?? activeProject ?? selectedRow?.project ?? allProjects.first ?? "toolroll"
+        let targetProject = canvasTarget
         let root = resolveLocalProjectRoot(for: targetProject)
 
         let projectChanged = (canvasProjectRoot != root) || (canvasProjectName != targetProject)
+        if projectChanged { resetCanvasProject() }
         canvasProjectName = targetProject
         canvasProjectRoot = root
-        if projectChanged { canvasBaseURL = ""; canvasCaptureConfirmation = nil }
+        let session = canvasSession
 
         let facts = await Task.detached(priority: .userInitiated) { () -> (git: String, baseline: String, routes: [YouiScreenEntry]?, pins: [CanvasPin], app: [CanvasAppSection], head: String) in
             guard let root else { return ("latest", "baseline", nil, [], [], "") }
@@ -599,7 +632,7 @@ public final class WorkbenchStore {
                     YouiCanvasStorage.discoverRoutes(projectRoot: root), YouiCanvasStorage.loadPins(projectRoot: root), app,
                     HardenedGit.refusal(in: root) == nil ? (HardenedGit.text(["rev-parse", "--short=10", "HEAD"], in: root) ?? "") : "")
         }.value
-        guard canvasProjectRoot == root else { return }
+        guard session == canvasSession, canvasIsCurrent, !Task.isCancelled else { return }
         canvasGitKey = facts.git
         canvasHeadCommit = facts.head
         canvasAppSections = facts.app
@@ -623,7 +656,9 @@ public final class WorkbenchStore {
                 viewport: canvasViewport,
                 originY: webOriginY
             )
-            canvasPins = facts.pins
+            canvasPins = facts.pins.map(bindPin)
+        } else {
+            updateOptionsReceipts(facts.pins)
         }
         layoutCanvasAppArtboards()
 
@@ -631,6 +666,22 @@ public final class WorkbenchStore {
         if needsHydration {
             await wakePreviewServerAndHydrate(forceAll: forceRefresh)
         }
+    }
+
+    private func updateOptionsReceipts(_ saved: [CanvasPin]) {
+        for index in canvasPins.indices where canvasPins[index].awaitingOptions {
+            if let accepted = saved.first(where: { $0.id == canvasPins[index].id && $0.kind == .options && !$0.isDraft && $0.linkedTaskId != nil }) {
+                canvasPins[index] = bindPin(accepted)
+            }
+        }
+    }
+
+    private func loadOptionsReceipts() async {
+        guard canvasPins.contains(where: \.awaitingOptions), let root = canvasProjectRoot else { return }
+        let session = canvasSession
+        let saved = await Task.detached { YouiCanvasStorage.loadPins(projectRoot: root) }.value
+        guard session == canvasSession else { return }
+        updateOptionsReceipts(saved)
     }
 
     private static let canvasOriginKeyPrefix = "toolroll.canvasOrigin|"
@@ -657,7 +708,10 @@ public final class WorkbenchStore {
         let isToolrollRepo = (root as NSString).lastPathComponent.lowercased() == "toolroll"
         let preferredOrigin: String? = (isToolrollRepo && isLocalSession) ? activeProfile.origin : nil
 
-        if let url = await previewServer.ensureRunning(projectRoot: root, preferredOrigin: preferredOrigin) {
+        let session = canvasSession
+        let origin = await previewServer.ensureRunning(projectRoot: root, preferredOrigin: preferredOrigin)
+        guard session == canvasSession else { return }
+        if let url = origin {
             canvasBaseURL = url
             adoptCanvasOrigin(url)
             if forceAll {
@@ -883,16 +937,23 @@ public final class WorkbenchStore {
     }
 
     public func linkedCanvasPins(forTaskId taskId: String, projectName: String?) -> [CanvasPin] {
-        let inMemory = canvasPins.filter { !$0.isDraft && $0.linkedTaskId == taskId }
-        if !inMemory.isEmpty { return inMemory }
-        guard let projectName, let root = localFolderPath(for: projectName) else { return [] }
+        guard let projectName, !projectName.isEmpty else { return [] }
+        if let row = taskRowForCanvas(taskId), row.project != projectName { return [] }
+        let root = localFolderPath(for: projectName)
+        if canvasProjectName == projectName && canvasProjectRoot == root {
+            let cached = canvasPins.filter { !$0.isDraft && $0.linkedTaskId == taskId }
+            if !cached.isEmpty { return cached }
+        }
+        guard let root else { return [] }
         return YouiCanvasStorage.loadPins(projectRoot: root).filter { !$0.isDraft && $0.linkedTaskId == taskId }
     }
 
     public func linkedCanvasArtboard(for pin: CanvasPin, projectName: String?) -> CanvasArtboard? {
-        let boards = pin.isAppPin ? canvasAppArtboards : canvasArtboards
-        if let board = boards.first(where: { pin.shows(on: $0, viewport: canvasViewport) }) { return board }
-        guard let projectName, let root = localFolderPath(for: projectName) else { return nil }
+        guard let projectName, let root = localFolderPath(for: projectName), pin.projectRoot == root else { return nil }
+        if canvasProjectName == projectName && canvasProjectRoot == root {
+            let boards = pin.isAppPin ? canvasAppArtboards : canvasArtboards
+            if let board = boards.first(where: { pin.shows(on: $0, viewport: canvasViewport) }) { return board }
+        }
         if pin.isAppPin, let surfaceId = pin.surface, let appearance = pin.appearance {
             let screen = pin.artboardPath.split(separator: "/").last.map(String.init) ?? pin.artboardRoute
             let baseline = AppSurfaceStorage.baselineCheckpointPath(projectRoot: root, surface: surfaceId, screen: screen, appearance: appearance).path
@@ -942,12 +1003,11 @@ public final class WorkbenchStore {
     }
 
     public func resolvedPinScreenshotPath(_ pin: CanvasPin, projectName: String?) -> String? {
-        guard let rel = pin.screenshotPath, !rel.isEmpty else { return nil }
-        if rel.hasPrefix("/") {
-            return FileManager.default.fileExists(atPath: rel) ? rel : nil
-        }
-        guard let projectName, let root = localFolderPath(for: projectName) else { return nil }
-        let full = URL(fileURLWithPath: root).appendingPathComponent(rel).path
+        guard let rel = pin.screenshotPath, !rel.isEmpty, let projectName,
+              let root = localFolderPath(for: projectName), pin.projectRoot == root else { return nil }
+        let folder = URL(fileURLWithPath: root).resolvingSymlinksInPath()
+        let full = URL(fileURLWithPath: rel, relativeTo: folder).resolvingSymlinksInPath().path
+        guard full.hasPrefix(folder.path + "/") else { return nil }
         return FileManager.default.fileExists(atPath: full) ? full : nil
     }
 
@@ -978,6 +1038,7 @@ public final class WorkbenchStore {
     }
 
     public func createCanvasPin(
+        session: UUID,
         route: String,
         path: String,
         xFrac: Double,
@@ -993,6 +1054,10 @@ public final class WorkbenchStore {
         fileImmediately: Bool,
         planFirst: Bool = true
     ) async {
+        guard session == canvasSession, canvasIsCurrent else {
+            notice = WorkbenchNotice(kind: .refusal, message: "The project changed. Reopen the original screen to add this pin.")
+            return
+        }
         if CanvasNote.tooLong(body) {
             notice = WorkbenchNotice(kind: .refusal, message: CanvasNote.overLimit)
             return
@@ -1006,7 +1071,7 @@ public final class WorkbenchStore {
         if let png, let root = canvasProjectRoot {
             savedShot = YouiCanvasStorage.savePinScreenshot(png, projectRoot: root, pinId: pinId)
         }
-        let pin = CanvasPin(
+        let pin = bindPin(CanvasPin(
             id: pinId,
             artboardRoute: route,
             artboardPath: path,
@@ -1028,7 +1093,7 @@ public final class WorkbenchStore {
             captureStateKey: appBoard?.cachedStateKey,
             viewport: appBoard == nil ? canvasViewport.rawValue.lowercased() : nil,
             captureKey: appBoard?.captureKey
-        )
+        ))
         canvasPins.append(pin)
 
         if let root = canvasProjectRoot,
@@ -1056,22 +1121,22 @@ public final class WorkbenchStore {
     }
 
     public func submitPins(_ pins: [CanvasPin], grouping: PinBatchGrouping, planFirst: Bool = true) async {
-        guard !filingCanvasPins else { return }
-        let requested = Set(pins.map(\.id))
-        let pending = canvasPins.filter { requested.contains($0.id) && $0.linkedTaskId == nil && ($0.isDraft || $0.kind != .options) }
+        guard !filingCanvasPins, canvasIsCurrent, !canvasProjectName.isEmpty else { return }
+        let session = canvasSession
+        guard pins.allSatisfy({ $0.canvasSession == session && $0.projectRoot == canvasProjectRoot && canvasPins.contains($0) }) else { return }
+        let pending = canvasPins.filter { $0.canSubmit && pins.contains($0) }
         guard !pending.isEmpty else { return }
         filingCanvasPins = true
         defer { filingCanvasPins = false }
         let root = canvasProjectRoot
         let name = canvasProjectName
-        let targetProj = name.isEmpty ? selectedProject : name
-        let project = isLocalSession ? root ?? targetProj : targetProj
+        let project = isLocalSession ? root ?? name : name
         let surfaces = canvasAppSections.map(\.surface)
 
         let optionPins = pending.filter { $0.kind == .options }
         for var pin in optionPins {
-            pin.isDraft = false
-            guard let root, YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: targetProj ?? "toolroll", pin: pin) != nil else {
+            pin.optionsRequested = true
+            guard let root, YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: name, pin: pin) != nil else {
                 notice = WorkbenchNotice(kind: .refusal, message: "Couldn’t send the options request. The pin is still a draft.")
                 return
             }
@@ -1079,8 +1144,8 @@ public final class WorkbenchStore {
         }
         if !optionPins.isEmpty {
             notice = WorkbenchNotice(kind: .info, message: optionPins.count == 1
-                ? "Options request sent. It becomes a task waiting for your approval within a minute."
-                : "\(optionPins.count) options requests sent. Each becomes a task waiting for your approval within a minute.")
+                ? "Options requested. Waiting for a task."
+                : "\(optionPins.count) options requests sent. Waiting for tasks.")
         }
         let changePins = pending.filter { $0.kind != .options }
 
@@ -1096,7 +1161,7 @@ public final class WorkbenchStore {
         }
 
         for (label, batch) in groups where !batch.isEmpty {
-            guard canvasProjectRoot == root, canvasProjectName == name else { return }
+            guard canvasSession == session, canvasIsCurrent else { return }
             let title = CanvasPinTaskText.title(label: label, batch: batch, surfaces: surfaces)
             let details = CanvasPinTaskText.body(batch: batch, surfaces: surfaces)
             let key = CanvasPinTaskText.filingKey(project: project, batch: batch)
@@ -1106,10 +1171,10 @@ public final class WorkbenchStore {
             for var pin in batch {
                 pin.isDraft = false
                 pin.linkedTaskId = taskId
-                if let root, YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: targetProj ?? "toolroll", pin: pin) == nil {
+                if let root, YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: name, pin: pin) == nil {
                     saved = false
                 }
-                if canvasProjectRoot == root, canvasProjectName == name, let i = canvasPins.firstIndex(where: { $0.id == pin.id }) {
+                if canvasSession == session, let i = canvasPins.firstIndex(where: { $0.id == pin.id }) {
                     canvasPins[i] = pin
                 }
             }
@@ -1117,20 +1182,32 @@ public final class WorkbenchStore {
                 notice = WorkbenchNotice(kind: .refusal, message: "Task \(taskId) was created, but its pin link couldn’t be saved.")
                 return
             }
-            guard canvasProjectRoot == root, canvasProjectName == name else { return }
+            guard canvasSession == session, canvasIsCurrent else { return }
             for board in canvasArtboards where batch.contains(where: { $0.shows(on: board, viewport: canvasViewport) }) {
                 setArtboardBaselineCheckpoint(boardId: board.id)
             }
         }
     }
 
+    private func taskRowForCanvas(_ id: String) -> WorkRow? {
+        workRowsResponse.rows.first { $0.id == id } ?? archivedRows.first { $0.id == id }
+    }
+
+    func canvasTask(for pin: CanvasPin) -> WorkRow? {
+        guard !pin.isDraft, pin.canvasSession == canvasSession, let id = pin.linkedTaskId,
+              let row = taskRowForCanvas(id), row.project == canvasProjectName else { return nil }
+        return row
+    }
+
+    func canvasPinLabel(_ pin: CanvasPin) -> String? {
+        if pin.awaitingOptions { return "Waiting for task" }
+        if pin.isDraft { return "Draft" }
+        if pin.linkedTaskId == nil { return "Open" }
+        return canvasTask(for: pin) == nil ? "Task unavailable" : nil
+    }
+
     public func statusTone(forPin pin: CanvasPin) -> TaskStatusTone {
-        if pin.isDraft { return .queued }
-        if let taskId = pin.linkedTaskId,
-           let row = workRowsResponse.rows.first(where: { $0.id == taskId }) {
-            return row.status
-        }
-        return .queued
+        canvasTask(for: pin)?.status ?? .queued
     }
 
     private func resolveLocalProjectRoot(for projectName: String) -> String? {
@@ -5699,6 +5776,7 @@ public final class WorkbenchStore {
             await refreshAll()
         case .workList:
             await refreshWorkList()
+            await loadOptionsReceipts()
         case .fleet:
             await refreshLiveFleet()
         case .run(let runId):
@@ -5723,13 +5801,14 @@ public final class WorkbenchStore {
                 await decideController.reload()
             }
         case .task(let taskId):
+            await loadOptionsReceipts()
             if taskId == selectedTaskId {
                 await loadSelectedTaskDetails(taskId: taskId)
             }
             if let client, let rows = await rowsInOrder(client) {
                 workRowsResponse = rows
                 processTaskNotifications(rows.rows)
-                if let row = rows.rows.first(where: { $0.id == taskId }),
+                if let row = rows.rows.first(where: { $0.id == taskId }), row.project == canvasProjectName,
                    (row.status == .finished || row.status == .needs) {
                     let linkedPaths = Set(canvasPins.filter { $0.linkedTaskId == taskId }.map(\.artboardPath))
                     var invalidated = false

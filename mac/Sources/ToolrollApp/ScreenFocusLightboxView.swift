@@ -8,6 +8,7 @@ import WebKit
 struct ScreenFocusLightboxView: View {
     @Bindable var store: WorkbenchStore
     let board: CanvasArtboard
+    let session: UUID
     var startInCompare: Bool = false
     let onClose: () -> Void
     let onSelectBoard: (String) -> Void
@@ -1928,9 +1929,9 @@ struct ScreenFocusLightboxView: View {
                 Text(pin.kind == .options ? "O" : "#\(index)")
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
                     .foregroundStyle(ToolrollPalette.muted)
-                StatusChip(tone: tone, label: pin.isDraft ? "Draft" : nil)
+                StatusChip(tone: tone, label: store.canvasPinLabel(pin))
                 Spacer()
-                if let taskId = pin.linkedTaskId {
+                if let taskId = store.canvasTask(for: pin)?.id {
                     Button("Open →") {
                         onClose()
                         store.workspaceMode = .workbench
@@ -1939,7 +1940,7 @@ struct ScreenFocusLightboxView: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(ToolrollPalette.ink)
                     .buttonStyle(.plain)
-                } else if pin.isDraft || pin.kind != .options {
+                } else if pin.canSubmit {
                     Button(pin.kind == .options ? "Request options" : "Create task") {
                         Task { await store.submitPins([pin], grouping: .perPin, planFirst: planFirst) }
                     }
@@ -1955,14 +1956,16 @@ struct ScreenFocusLightboxView: View {
                 }
             }
 
+            if pin.layoutUnknown {
+                Text("Layout unknown").font(.caption).foregroundStyle(ToolrollPalette.muted)
+            }
             Text(pin.body)
                 .font(.system(size: 12))
                 .foregroundStyle(ToolrollPalette.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if let shotRel = pin.screenshotPath,
-               let root = store.canvasProjectRoot,
-               let thumb = CanvasThumbnailCache.shared.image(atPath: "\(root)/\(shotRel)", maxPixelDimension: 420) {
+            if let path = store.resolvedPinScreenshotPath(pin, projectName: store.canvasProjectName),
+               let thumb = CanvasThumbnailCache.shared.image(atPath: path, maxPixelDimension: 420) {
                 Image(nsImage: thumb)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
@@ -1998,6 +2001,7 @@ struct ScreenFocusLightboxView: View {
         let elFile = capturedEl?.file ?? edits.first?.file ?? board.sourceFile
         let elLine = capturedEl?.line ?? edits.first?.line
         let shouldPlan = planFirst
+        let kind = selectedKind
         let shouldCropShot = (viewMode == .live && capturedEl != nil && bridge.webView != nil)
         let cropFrac: CGRect? = capturedEl.map {
             CGRect(x: $0.rectXFrac, y: $0.rectYFrac, width: $0.rectWFrac, height: $0.rectHFrac)
@@ -2015,11 +2019,12 @@ struct ScreenFocusLightboxView: View {
                 shotData = await bridge.captureSnapshot(cropRectFrac: cropFrac)?.pngData
             }
             await store.createCanvasPin(
+                session: session,
                 route: board.route,
                 path: board.path,
                 xFrac: Double(pt.x),
                 yFrac: Double(pt.y),
-                kind: selectedKind,
+                kind: kind,
                 body: combinedBody,
                 elementName: elName,
                 elementSelector: elSel,
