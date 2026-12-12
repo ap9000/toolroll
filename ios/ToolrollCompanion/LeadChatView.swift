@@ -582,10 +582,8 @@ struct AskLeadEntry: View {
                     .foregroundStyle(ToolrollTheme.muted)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, 16)
             .frame(minHeight: 48)
             .contentShape(Rectangle())
-            .card(radius: 12)
         }
         .buttonStyle(.plain)
         .accessibilityHint("Opens your conversation with the lead")

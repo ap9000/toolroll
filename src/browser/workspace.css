@@ -32,8 +32,8 @@ html:not(.k-js) body:has(#standing-orders-workspace[data-render]) { overflow: vi
 :root { --safe-bottom: env(safe-area-inset-bottom, 0px); }
 html[data-mobile-keyboard] { --safe-bottom: 0px; }
 #standing-orders-workspace { min-width: 0; }
-.so-workspace, .so-navigation-dialog { -webkit-tap-highlight-color: transparent; box-sizing: border-box; color: var(--so-ink); font: 13px/1.5 var(--so-font); -webkit-font-smoothing: antialiased; }
-.so-workspace *, .so-navigation-dialog * { box-sizing: border-box; }
+.so-workspace { -webkit-tap-highlight-color: transparent; box-sizing: border-box; color: var(--so-ink); font: 13px/1.5 var(--so-font); -webkit-font-smoothing: antialiased; }
+.so-workspace * { box-sizing: border-box; }
 /* The shell (UI revamp wave B): the slim rail on the frame grey, then the page on paper behind one hairline; a page's
  * own side sheet (Ask, Details, a result) behind another. No inset sheets, no shadows. */
 .so-workspace {
@@ -43,10 +43,10 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .so-workspace:has(.so-supporting-panel--detail) { grid-template-columns: 208px minmax(330px, 1fr) minmax(400px, 1.12fr); }
 .so-workspace.so-workspace--single { grid-template-columns: 208px minmax(0, 1fr); }
 .so-workspace :where(h1, h2, h3, p) { text-wrap: pretty; }
-.so-workspace a, .so-navigation-dialog a { color: inherit; text-underline-offset: 3px; }
-.so-workspace :where(input, textarea, select), .so-navigation-dialog :where(input, textarea, select) { font: inherit; caret-color: var(--so-signal); }
-.so-workspace ::selection, .so-navigation-dialog ::selection { background: var(--so-selection); color: var(--so-ink); }
-.so-workspace :focus-visible, .so-navigation-dialog :focus-visible { outline: 2px solid var(--so-signal); outline-offset: 2px; }
+.so-workspace a:where(:not(.so-nav)) { color: inherit; text-underline-offset: 3px; }
+.so-workspace :where(input, textarea, select) { font: inherit; caret-color: var(--so-signal); }
+.so-workspace ::selection { background: var(--so-selection); color: var(--so-ink); }
+.so-workspace :focus-visible { outline: 2px solid var(--so-ring); outline-offset: 2px; }
 /* A kit composer shows focus on its box, never on its textarea (src/design/KIT.md "Composer"). */
 .so-workspace .k-composer-ta:focus-visible { outline: none; }
 .so-workspace :where([tabindex="-1"]):focus { outline: none; }
@@ -64,41 +64,12 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .ui-disclosure-trigger { cursor: pointer; color: var(--so-muted); font-size: 12px; padding: 5px 0; }
 @media (hover: hover) and (pointer: fine) { .ui-disclosure-trigger:hover { color: var(--so-ink); } }
 .ui-disclosure-content { margin-top: var(--so-space-sm); }
-.ui-plan, .ui-confirmation { border: 1px solid var(--so-line); border-radius: var(--so-radius); padding: var(--so-space-lg); margin: var(--so-space-lg) 0; }
-.ui-plan-title, .ui-confirmation-title, .ui-artifact-title { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.4; letter-spacing: -.01em; }
-.ui-plan-content { margin-top: 14px; }
-.ui-plan-footer, .ui-confirmation-actions, .ui-artifact-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--so-space-sm); margin-top: var(--so-space-lg); }
-.ui-sources { margin-top: var(--so-space-md); }
-.ui-sources-trigger { color: var(--so-muted); cursor: pointer; font-size: 12px; }
-.ui-sources-content { display: flex; flex-wrap: wrap; gap: var(--so-space-sm); margin-top: var(--so-space-sm); }
-.ui-source { border: 1px solid var(--so-line); border-radius: var(--so-radius-sm); padding: 5px var(--so-space-sm); font-size: 12px; }
-.ui-activity-list { list-style: none; margin: 0; padding: 0; }
-.ui-activity-row { padding: 9px 0; border-bottom: 1px solid var(--so-line); }
-.ui-activity-detail { color: var(--so-muted); font-size: 12px; }
 
+[data-sidebar-slot="chips"] { display: contents; }
 .so-sidebar { min-width: 0; background: var(--so-ground); overflow: auto; }
-.so-navigation-content { padding: 18px 10px var(--so-space-sm) var(--so-space-md); display: flex; flex-direction: column; height: 100%; min-height: 420px; }
-.so-wordmark { display: flex; align-items: center; gap: 9px; min-height: 32px; font-size: 13.5px; font-weight: 600; text-decoration: none; margin: 0 6px 14px; white-space: nowrap; letter-spacing: -.02em; }
 .so-brand-mark { width: 16px; height: 20px; display: flex; align-items: center; gap: 3px; transform: skewY(-10deg); }
 .so-brand-mark i { display: block; width: 3.5px; height: 13px; background: var(--so-signal); border-radius: 1px; }
 .so-brand-mark i:nth-child(2) { height: 20px; }
-.so-new-task { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 32px; margin: 0 0 var(--so-space-lg); border-radius: var(--so-radius-md); background: var(--so-accent); color: var(--so-on-accent) !important; font-size: 13px; font-weight: 500; text-decoration: none; transition: background-color 120ms var(--so-ease-out), transform 160ms var(--so-ease-out); }
-@media (hover: hover) and (pointer: fine) { .so-new-task:hover { background: var(--so-accent-hover); } }
-.so-new-task svg { width: 15px; height: 15px; }
-.so-project-switch { padding: 0; margin-bottom: var(--so-space-lg); }
-.so-project-switch select { width: 100%; min-height: 32px; border: 0; border-radius: var(--so-radius-md); padding: 6px 23px 6px 9px; background: var(--so-paper); box-shadow: var(--so-pill-shadow); color: var(--so-ink); font-size: 12.5px; text-overflow: ellipsis; }
-.so-primary-navigation { display: flex; flex-direction: column; gap: 1px; }
-.so-primary-navigation a, .so-navigation-bottom > a { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 6px var(--so-space-sm); text-decoration: none; border-radius: var(--so-radius-md); color: var(--so-nav-ink); font-size: 13px; font-weight: 500; transition: background-color 120ms var(--so-ease-out), color 120ms var(--so-ease-out); }
-@media (hover: hover) and (pointer: fine) { .so-primary-navigation a:hover, .so-navigation-bottom > a:hover { background: var(--so-nav-hover); color: var(--so-ink); } }
-.so-primary-navigation a[aria-current="page"], .so-navigation-bottom > a[aria-current="page"] { background: var(--so-nav-current); color: var(--so-nav-current-ink); box-shadow: var(--so-pill-shadow); }
-.so-nav-count { margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; background: var(--so-attention); color: var(--so-on-attention); font: 500 11px/1 var(--so-mono); font-variant-numeric: tabular-nums; }
-.so-primary-navigation svg, .so-navigation-bottom svg { width: 16px; height: 16px; flex-shrink: 0; opacity: .85; }
-.so-primary-navigation a[aria-current="page"] svg, .so-navigation-bottom > a[aria-current="page"] svg { opacity: 1; }
-.so-project-knowledge { font-size: 12px; padding: var(--so-space-md) 11px; }
-.so-navigation-bottom { margin-top: auto; padding-top: var(--so-space-3xl); }
-.so-account { border-top: 1px solid var(--so-input-line); margin-top: var(--so-space-md); padding: 10px var(--so-space-sm) 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
-.so-account > span { display: block; font-size: 11px; color: var(--so-muted); width: 100%; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
-.so-account form { margin: 0; padding: 0; background: transparent; border: 0; }
 
 .so-main-column { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--so-paper); border-left: 1px solid var(--so-line); overflow: hidden; }
 .so-workspace-header { flex-shrink: 0; min-height: 52px; padding: var(--so-space-sm) var(--so-space-md) var(--so-space-sm) var(--so-space-xl); display: flex; align-items: center; gap: var(--so-space-md); border-bottom: 1px solid var(--so-line); }
@@ -137,11 +108,8 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .so-workspace--kit [data-task-list] { max-width: 960px; }
 /* Projects: the chip column fits "12 waiting on you" (DESIGN.md "Peek chips"), the same width on every row. */
 @media (min-width: 761px) { [data-project-list] .k-row { grid-template-columns: 136px minmax(160px, 30%) minmax(0, 1fr) auto minmax(124px, max-content); } }
-/* The Ready status box's act slot (task-view.tsx ResultStatusAct): nothing in it, no empty acts row. */
-.k-slot-acts:has(> [data-result-status-act]:empty):not(:has(> :not([data-result-status-act]))) { display: none; }
 /* A link in running text on a task or result page is still a 44px target on a phone, without growing its line. */
 @media (max-width: 760px) {
-  [data-result-status-act] > :is(form, a), [data-result-status-act] > form > .k-btn { flex: 1 1 100%; width: 100%; }
   .so-workspace--kit :is(.result-files-lead, .so-task-fold p.meta) a { display: inline-flex; align-items: center; min-height: 44px; }
 }
 .so-workspace--kit .k-ph { display: none; }
@@ -159,11 +127,6 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .so-lead-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .ui-conversation { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 .ui-conversation > div { height: 100%; overflow-y: auto; overscroll-behavior: contain; }
-/* The thread (direction A): one column of about 680px of words, centred, from the top. */
-.so-conversation-content { max-width: 740px; margin: 0 auto; padding: 28px 30px var(--so-space-3xl); min-height: 100%; }
-.ui-conversation-empty { display: flex; flex-direction: column; justify-content: center; min-height: 34vh; max-width: 460px; margin: auto; }
-.ui-conversation-empty h2 { font-size: 26px; line-height: 1.15; font-weight: 600; letter-spacing: -.035em; margin: 0 0 var(--so-space-md); text-wrap: balance; }
-.ui-conversation-empty p { color: var(--so-muted); margin: 0; font-size: 14px; line-height: 1.65; max-width: 42ch; }
 .ui-message { margin: 0 0 30px; min-width: 0; }
 .so-message-label { font-size: 12px; font-weight: 500; color: var(--so-muted); margin-bottom: 4px; }
 /* The thread (direction A): your words in a quiet bubble on the right, the lead's as plain formatted text. */
@@ -177,13 +140,9 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .ui-message-content :where(pre, code) { font-family: var(--so-mono); font-size: 12px; }
 .ui-message-content pre { max-width: 100%; overflow-x: auto; padding: 14px; border: 1px solid var(--so-line); background: var(--so-code-bg); border-radius: var(--so-radius-md); white-space: pre; }
 .so-activity-copy { white-space: pre-wrap; font-size: 12px; line-height: 1.6; color: var(--so-muted); }
-/* What the reply took, in one quiet line above it. */
-.ui-message-content p.so-activity-line { margin: 0 0 var(--so-space-sm); font-size: 12.5px; line-height: 1.5; color: var(--so-muted); font-variant-numeric: tabular-nums; }
 /* A fenced block in a reply: the code exactly as written, scrolling sideways rather than wrapping. */
 .ui-message-content pre.chat-code { margin: var(--so-space-md) 0; font-size: 12.5px; line-height: 1.6; }
 .ui-message-content pre.chat-code code { font-size: inherit; background: none; padding: 0; }
-.so-message-cards { margin-top: 14px; }
-.ui-conversation-scroll { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); box-shadow: var(--so-shadow-overlay); }
 .so-working { display: flex; align-items: center; gap: var(--so-space-sm); color: var(--so-muted); font-size: 12px; padding: 0 0 var(--so-space-md); }
 .so-live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--so-live); }
 .so-composer-area { flex-shrink: 0; padding: var(--so-space-md) 30px 18px; width: 100%; max-width: 740px; margin: 0 auto; background: var(--so-paper); }
@@ -192,23 +151,9 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .so-composer-area { position: relative; }
 .so-composer-area form[data-workspace-composer] { border: 1px solid var(--so-input-line); border-radius: 14px; padding: 7px 7px 7px 14px; margin: 0; background: var(--so-paper); box-shadow: var(--so-pill-shadow); transition: border-color 120ms var(--so-ease-out), box-shadow 120ms var(--so-ease-out); }
 .so-composer-area form[data-workspace-composer]:focus-within { border-color: var(--so-input-line); box-shadow: 0 0 0 3px var(--so-signal-soft); }
-.so-composer-row { display: flex; align-items: flex-end; gap: 8px; }
-.so-composer-row > .so-composer-chip { flex: none; align-self: center; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 8px; border: 1px solid var(--so-line); border-radius: var(--so-radius-full); color: var(--so-neutral-ink); font-size: 12px; }
-.so-composer-row > .so-composer-send svg { width: 16px; height: 16px; }
-.so-composer-hint { position: absolute; left: 0; right: 0; bottom: 1px; margin: 0; padding: 0 44px; color: var(--so-muted); font-size: 12px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; visibility: hidden; }
-.so-composer-area:has(#lead-message:focus:placeholder-shown) .so-composer-hint, .so-composer-hint[data-warning] { visibility: visible; }
-.so-composer-hint[data-warning] { color: var(--so-ink); }
 .so-connection { display: flex; gap: var(--so-space-sm); align-items: center; justify-content: space-between; color: var(--so-ink); background: var(--so-neutral-soft); padding: 10px var(--so-space-md); border-radius: var(--so-radius-md); margin-bottom: 10px; font-size: 12px; }
 .so-connection > span { min-width: 0; overflow-wrap: anywhere; }
-.so-conversation-settings { margin: 9px 2px 0; font-size: 11px; }
-.so-conversation-settings > summary { padding: 2px 0; font-size: 11px; }
 .so-catch-up { margin-bottom: 26px; }
-/* A thread a change in reachable projects replaced: read only, above one quiet line. */
-.so-thread-divider { display: flex; align-items: center; gap: 10px; margin: 6px 0 22px; color: var(--so-muted); font-size: 12px; line-height: 1.4; text-align: center; }
-.so-thread-divider::before, .so-thread-divider::after { content: ""; flex: 1; min-width: 16px; border-top: 1px solid var(--so-line); }
-/* The Chat landing's Work panel: Home, the Crew one tab away. */
-.so-work-tabs { padding: 14px var(--so-space-lg) 0; }
-.so-work-home { padding: var(--so-space-lg) var(--so-space-lg) var(--so-space-xl); }
 
 .so-supporting-panel { min-width: 0; min-height: 0; overflow: auto; background: var(--so-paper); border-left: 1px solid var(--so-line); }
 .so-work-panel-header { display: none; }
@@ -229,37 +174,6 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .so-crew-group-title { display: flex; align-items: center; gap: var(--so-space-sm); margin: 0 0 var(--so-space-xs); font-size: 12px; font-weight: 600; color: var(--so-muted); }
 .so-crew-group-title > span { font: 12px/1 var(--so-mono); font-variant-numeric: tabular-nums; }
 .so-crew-more > summary { min-height: 36px; display: flex; align-items: center; font-size: 12px; color: var(--so-muted); }
-.so-project-states { display: grid; gap: 1px; margin: var(--so-space-sm) 0; }
-/* The sidebar keeps its slots on every page (settings revamp S2): the live parts sit in wrappers that don't change the
-   layout, and a sensitive page shows the project names as static text in the same place. */
-[data-sidebar-slot]:not(.so-project-states), .so-sidebar-live { display: contents; }
-.so-project-states--inert .so-project-state { display: flex; align-items: center; min-height: 30px; margin: 0; padding: 0 10px; border-radius: 6px; font-size: 13px; color: var(--so-muted); }
-.so-project-states--inert .so-project-state[aria-current] { background: var(--so-raised); color: var(--so-ink); }
-.so-project-state > a { display: flex; align-items: center; gap: var(--so-space-sm); min-height: 30px; padding: 0 10px; border-radius: 6px; font-size: 13px; color: var(--so-ink); text-decoration: none; }
-.so-project-state > a[aria-current] { background: var(--so-raised); }
-.so-project-state-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.so-project-state-counts { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--so-muted); font-variant-numeric: tabular-nums; }
-.so-project-state[data-project-state="needs-you"] .so-project-state-counts { color: var(--so-attention); }
-.so-project-tasks { display: grid; gap: 1px; margin: 2px 0 var(--so-space-sm); padding: 0 0 0 18px; list-style: none; }
-.so-project-tasks a { display: grid; grid-template-columns: auto 1fr; column-gap: var(--so-space-sm); align-items: center; padding: 3px 10px; border-radius: 6px; font-size: 12px; color: var(--so-ink); text-decoration: none; }
-.so-project-tasks a.so-project-tasks-more { display: block; color: var(--so-muted); }
-.so-project-task-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.so-project-task-line { grid-column: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--so-muted); }
-@media (hover: hover) and (pointer: fine) { .so-project-state > a:hover, .so-project-tasks a:hover { background: var(--so-raised); } }
-.so-needs-chip { display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; border: 1px solid var(--so-attention); border-radius: 999px; background: transparent; color: var(--so-attention); font-size: 13px; white-space: nowrap; }
-.so-usage-chip { display: block; margin: 0 10px var(--so-space-sm); padding: 4px 8px; border: 1px solid var(--so-line); border-radius: 6px; font: 400 11px/1.4 var(--so-mono); color: var(--so-muted); text-decoration: none; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.so-usage-chip[data-usage-chip="warning"] { color: var(--so-ink); border-color: var(--so-neutral-ink); font-weight: 600; }
-.so-usage-chip[data-usage-chip="danger"] { color: var(--so-danger); border-color: var(--so-danger); }
-.so-usage-chip[data-usage-stale] { border-style: dashed; opacity: .75; }
-@media (hover: hover) and (pointer: fine) { .so-usage-chip:hover { color: var(--so-ink); } }
-.so-fresh-chip { display: flex; align-items: center; gap: var(--so-space-sm); margin: 0 10px var(--so-space-sm); font-size: 12px; color: var(--so-muted); }
-.so-fresh-chip button { margin-left: auto; padding: 2px 8px; min-height: 26px; border: 1px solid var(--so-line); border-radius: 6px; background: transparent; color: var(--so-ink); font: inherit; cursor: pointer; }
-@media (max-width: 760px) { .so-fresh-chip button { min-height: 44px; } }
-.so-chime-switch { display: flex; align-items: center; gap: var(--so-space-sm); min-height: 26px; margin: 0 10px; font-size: 12px; color: var(--so-muted); cursor: pointer; }
-.so-chime-switch input { margin: 0; accent-color: var(--so-ink); }
-.so-fleet { display: grid; gap: 2px; margin: auto 0 var(--so-space-sm); padding: var(--so-space-sm) 10px; border-top: 1px solid var(--so-line); }
-.so-fleet > a, .so-fleet > p { display: flex; align-items: center; gap: var(--so-space-sm); min-height: 26px; margin: 0; font-size: 12px; color: var(--so-muted); text-decoration: none; font-variant-numeric: tabular-nums; }
-@media (hover: hover) and (pointer: fine) { .so-fleet > a:hover { color: var(--so-ink); } }
 .so-crew-finished > summary { min-height: 40px; display: flex; align-items: center; font-size: 13px; }
 .so-crew-empty p { color: var(--so-muted); font-size: 12px; line-height: 1.6; margin: 0 0 var(--so-space-sm); }
 .so-crew-empty p:first-child { color: var(--so-ink); font-size: 13px; font-weight: 550; }
@@ -293,38 +207,28 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .so-work-action { position: relative; z-index: 1; display: inline-block; font-size: 12px; margin: 2px 0 0 22px; }
 .so-all-work { display: inline-block; font-size: 12px; margin-top: 18px; }
 .so-work-action, .so-all-work { transition: transform 160ms var(--so-ease-out); }
-@media (hover: hover) and (pointer: fine) { .so-work-action:hover, .so-all-work:hover, .so-project-knowledge:hover, .so-team-room-list a:hover { color: var(--so-accent-text); } }
+@media (hover: hover) and (pointer: fine) { .so-work-action:hover, .so-all-work:hover, .so-team-room-list a:hover { color: var(--so-accent-text); } }
 .so-work-detail-content { padding: 22px; min-width: 0; }
 .so-task-context + .ui-artifact { margin-top: 22px; }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) { min-width: 0; overflow-wrap: anywhere; }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) > .ui-alert { margin-bottom: var(--so-space-md); }
-.so-deferred { margin: 0 0 var(--so-space-md); background: var(--so-neutral-soft); color: var(--so-ink); border-radius: var(--so-radius-md); padding: 10px var(--so-space-md); font-size: 12px; }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .eyebrow { text-transform: none; letter-spacing: normal; font-family: var(--so-font); font-size: 11px; }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(.card, .pane) { box-shadow: none; border-radius: var(--so-radius); }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .card { background: var(--so-paper); color: var(--so-ink); }
 .so-workspace :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .button-link { color: var(--so-on-accent); }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="submit"], [type="button"], [type="hidden"]), textarea, select) { color: var(--so-ink); background-color: var(--so-field); border-color: var(--so-field-line); }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(input, textarea)::placeholder { color: var(--so-muted); }
-.so-page-content .chat-workspace, .so-page-content .chat-workspace.projects-hidden { display: block; grid-template-columns: minmax(0, 1fr); }
-.so-page-content :where(#chat-project-panel, .chat-project-toggle, .chat-head h1) { display: none; }
-.so-page-content .chat-workspace .chat-main { display: block; width: 100%; max-width: none; min-width: 0; }
-.so-page-content .chat-head { margin: 0; }
-/* An open result in Chat is its own view: the task's title, then the result once. Back to chat returns to the conversation. */
-.so-page-content .chat-workspace.result-open .chat-main > :is(#task-chat-live, #latest, :not(.chat-head)), .so-page-content .chat-workspace.result-open .chat-task-back { display: none; }
-.so-page-content .chat-workspace.result-open .chat-head h1 { display: block; margin-bottom: var(--so-space-md); }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .result-you-check { display: flex; flex-wrap: wrap; align-items: center; gap: 10px var(--so-space-md); margin: var(--so-space-md) 0; padding: 10px var(--so-space-md); border-radius: var(--so-radius-md); background: var(--so-raised); color: var(--so-ink); font-size: 13px; }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .result-you-check ul { flex: 1 1 14rem; min-width: 0; margin: 0; padding: 0; list-style: none; }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .result-you-check li + li { margin-top: var(--so-space-xs); }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .result-you-check form { margin: 0; }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .result-you-check button[type="submit"] { background: var(--so-attention); color: var(--so-on-attention); border-color: transparent; }
-.so-page-content .chat-head-actions:empty { display: none; }
-.so-page-content .chat-workspace .composer { position: static; width: 100%; }
-.so-page-content .work-head h1, .so-work-detail-content .result-back { display: none; }
+.so-work-detail-content .result-back { display: none; }
 .so-result-task-details { margin: 0 0 var(--so-space-xl); }
-:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(.result-surface, .result-panel, .review-cockpit) { min-width: 0; max-width: 100%; }
-:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(.result-head, .result-heading, .result-topbar) { flex-wrap: wrap; }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(.result-panel) { min-width: 0; max-width: 100%; }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(.result-head) { flex-wrap: wrap; }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(.result-tabs, [role="tablist"]) { max-width: 100%; overflow-x: auto; scrollbar-width: thin; }
-:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(pre, .diff, .diff-table, .result-code, .result-diff) { max-width: 100%; overflow-x: auto; }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(pre, .diff) { max-width: 100%; overflow-x: auto; }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(input, textarea, select) { max-width: 100%; }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(h1) { font-size: 22px; font-weight: 600; line-height: 1.25; letter-spacing: -.03em; margin-top: 0; }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(h2) { font-size: 15px; font-weight: 600; line-height: 1.4; letter-spacing: -.01em; color: var(--so-ink); }
@@ -338,10 +242,9 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(button[type="submit"], .button-link) { min-height: 36px; }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .result-tabs :where(a, button) { white-space: nowrap; }
 
-.so-mobile-menu, .so-phone-work-button, .so-phone-back { display: none; }
+.so-phone-work-button, .so-phone-back { display: none; }
 .ui-dialog-overlay { position: fixed; inset: 0; background: var(--so-overlay); z-index: 100; }
 .ui-dialog-content { overscroll-behavior: contain; position: fixed; z-index: 101; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(480px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; background: var(--so-paper); border-radius: var(--so-radius-sheet); padding: var(--so-space-xl); box-shadow: var(--so-shadow-overlay); font-family: var(--so-font); }
-.so-navigation-dialog { inset: 0 auto 0 0; transform: none; width: min(300px, calc(100vw - 48px)); max-height: none; border-radius: 0; padding: 0; background: var(--so-sidebar); }
 /* Overlays arrive and leave on data-state: Radix keeps a closing element mounted until its
    exit animation ends. Opacity and transform only, inside the motion contract in serve.ts. */
 .ui-dialog-overlay[data-state="open"] { animation: so-fade-in 200ms ease-out both; }
@@ -349,43 +252,17 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .ui-dialog-content { transform-origin: center; }
 .ui-dialog-content[data-state="open"] { animation: so-dialog-in 200ms cubic-bezier(.23, 1, .32, 1) both; }
 .ui-dialog-content[data-state="closed"] { animation: so-dialog-out 150ms cubic-bezier(.23, 1, .32, 1) both; }
-.so-navigation-dialog[data-state="open"] { animation: so-drawer-in 220ms cubic-bezier(.32, .72, 0, 1) both; }
-.so-navigation-dialog[data-state="closed"] { animation: so-drawer-out 180ms cubic-bezier(.32, .72, 0, 1) both; }
-[data-slot="dropdown-menu-content"] { transform-origin: var(--radix-dropdown-menu-content-transform-origin); }
-[data-slot="select-content"] { transform-origin: var(--radix-select-content-transform-origin); }
-:is([data-slot="dropdown-menu-content"], [data-slot="select-content"])[data-state="open"] { animation: so-popover-in 150ms cubic-bezier(.23, 1, .32, 1) both; }
-:is([data-slot="dropdown-menu-content"], [data-slot="select-content"])[data-state="closed"] { animation: so-fade-out 100ms cubic-bezier(.23, 1, .32, 1) both; }
 @keyframes so-fade-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes so-fade-out { from { opacity: 1; } to { opacity: 0; } }
 @keyframes so-dialog-in { from { opacity: 0; transform: translate(-50%, -50%) scale(.96); } to { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
 @keyframes so-dialog-out { from { opacity: 1; transform: translate(-50%, -50%) scale(1); } to { opacity: 0; transform: translate(-50%, -50%) scale(.98); } }
-@keyframes so-drawer-in { from { transform: translateX(-100%); } to { transform: translateX(0); } }
-@keyframes so-drawer-out { from { transform: translateX(0); } to { transform: translateX(-100%); } }
-@keyframes so-popover-in { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: scale(1); } }
-.so-navigation-dialog .so-navigation-content { padding-top: 32px; }
-.so-navigation-dialog .so-wordmark { margin-bottom: 34px; }
-.so-navigation-close { position: absolute; right: 7px; top: 20px; }
-.so-command-trigger { margin-left: auto; color: var(--so-muted); }
-.so-command-hint { margin-left: var(--so-space-xs); padding: 2px 6px; border-radius: var(--so-radius-badge); background: var(--so-raised); box-shadow: inset 0 0 0 1px var(--so-line); font: 500 11px/1.2 var(--so-mono); color: var(--so-muted); }
-.so-command-dialog { color: var(--so-ink); }
-.so-command-heading { display: flex; align-items: center; justify-content: space-between; margin: -6px -6px var(--so-space-md) 0; }
-.so-command-heading h2 { margin: 0; font-size: 15px; font-weight: 600; }
-.so-command-results { list-style: none; padding: 0; margin: var(--so-space-md) 0 0; max-height: min(360px, 50dvh); overflow: auto; overscroll-behavior: contain; }
-.so-command-results a { display: flex; align-items: baseline; justify-content: space-between; gap: var(--so-space-lg); min-height: 36px; padding: var(--so-space-sm) 10px; color: var(--so-ink); text-decoration: none; border-radius: var(--so-radius-md); }
-@media (hover: hover) and (pointer: fine) { .so-command-results a:hover { background: var(--so-soft); } }
-.so-command-results a:focus-visible { background: var(--so-soft); outline: 2px solid var(--so-signal); outline-offset: -2px; }
-.so-command-results span { overflow-wrap: anywhere; }
-.so-command-results small { color: var(--so-muted); flex-shrink: 0; font-size: 11px; }
-.so-command-empty { color: var(--so-muted); font-size: 13px; }
 
 @media (max-width: 1150px) and (min-width: 761px) {
   .so-workspace { grid-template-columns: 200px minmax(0, 1fr) 286px; }
   .so-workspace.so-workspace--single { grid-template-columns: 200px minmax(0, 1fr); }
   .so-workspace:has(.so-supporting-panel--detail) { grid-template-columns: 200px minmax(300px, 1fr) minmax(320px, 1.1fr); }
-  .so-navigation-content { padding-left: 10px; padding-right: 10px; }
   .so-wordmark { font-size: 11px; gap: 7px; }
   .so-workspace-header { padding-left: 18px; padding-right: 10px; }
-  .so-conversation-content { padding-left: 22px; padding-right: 22px; }
   .so-composer-area { padding-left: 17px; padding-right: 17px; }
   .so-work-detail-content { padding: 17px; }
 }
@@ -396,10 +273,6 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
      Safari when it pans the page to show the field being typed in. */
   .so-workspace, .so-workspace:has(.so-supporting-panel--detail) { display: flex; position: fixed; left: 0; right: 0; top: var(--viewport-top, 0px); height: var(--viewport-height, 100dvh); min-height: 360px; padding: 0; background: var(--so-paper); }
   html[data-mobile-keyboard] .so-workspace { min-height: 0; }
-  /* While typing, the thread and the box get the room: the settings fold waits for the keyboard to go. */
-  html[data-mobile-keyboard] .so-conversation-settings { display: none; }
-  /* On a phone Return writes a new line (app.tsx returnSends), so the Shift + Enter hint has nothing to say. */
-  html[data-mobile-keyboard] .so-enter-hint { display: none; }
   html[data-mobile-keyboard] .so-composer-area { padding-top: 6px; padding-bottom: 8px; }
   .so-sidebar { display: none; }
   /* The phone header (shell.tsx PhoneHeader) stands in for the desk header. */
@@ -408,20 +281,16 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
   .so-supporting-panel { display: none; width: 100%; height: 100%; border: 0; border-radius: 0; box-shadow: none; }
   .so-workspace[data-workspace-phone-view="work"] .so-main-column { display: none; }
   .so-workspace[data-workspace-phone-view="work"] .so-supporting-panel { display: block; }
-  .so-mobile-menu, .so-phone-work-button, .so-phone-back { display: inline-flex; }
+  .so-phone-work-button, .so-phone-back { display: inline-flex; }
   /* The status bar is translucent in the installed app; clear it. */
   .so-workspace-header { padding-top: max(12px, env(safe-area-inset-top)); padding-left: max(8px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
   .so-work-panel-header, .so-supporting-panel--detail .so-work-panel-header { padding-top: max(10px, env(safe-area-inset-top)); }
-  .so-navigation-dialog .so-navigation-content { padding-top: max(32px, env(safe-area-inset-top)); }
   :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) summary { min-height: 44px; padding-block: 11px; box-sizing: border-box; }
   .so-header-title { font-size: 16px; }
   /* Standalone links get a thumb-sized target; inline links in prose stay inline. */
-  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(a.work-title, .lead-brief > a, .team-entry a, .result-links a, .provider-connection a, p.meta > a:only-child) { display: inline-flex; align-items: center; min-height: 44px; }
+  :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(.lead-brief > a, .result-links a, .provider-connection a, p.meta > a:only-child) { display: inline-flex; align-items: center; min-height: 44px; }
   :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(input[type="text"], input[type="password"], input[type="search"], input:not([type])) { min-height: 44px; }
-  .theme-switch .theme-choice { min-height: 44px; }
   .so-phone-work-button { margin-left: auto; flex-shrink: 0; }
-  .so-command-trigger { margin-left: auto; min-height: 44px; }
-  .so-command-hint { display: none; }
   .so-workspace-header { min-height: 60px; padding: 10px var(--so-space-lg) 10px var(--so-space-sm); gap: 9px; }
   .so-workspace-header h1 { font-size: 16px; }
   .so-focus-label { display: none; }
@@ -429,15 +298,9 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
   .so-work-panel-header h2 { margin-left: auto; }
   .so-current-task-state { margin-left: 0; max-width: 38%; }
   .so-close-work { margin-left: 0; }
-  .so-conversation-content { padding: 26px var(--so-space-xl) var(--so-space-xl); }
-  .ui-conversation-empty { min-height: 38vh; }
-  .ui-conversation-empty h2 { font-size: 26px; max-width: 14ch; }
-  .ui-conversation-empty p { max-width: 34ch; }
   .ui-message-content { font-size: 15px; line-height: 1.7; }
   .ui-message--user { max-width: 94%; }
   .so-composer-area { padding: 8px 12px max(12px, var(--safe-bottom)); }
-  .so-conversation-settings { margin-top: 7px; }
-  .so-conversation-settings > summary { min-height: 30px; display: flex; align-items: center; }
   .so-workspace-notices { padding: 10px 14px 0; }
   .so-work-detail-content, .so-page-content { padding: var(--so-space-xl) var(--so-space-lg); }
   .so-supporting-panel--detail { background: var(--so-paper); }
@@ -449,24 +312,20 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
   :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(input, textarea, select) { font-size: 16px; }
   :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .result-tabs :where(a, button) { min-height: 44px; }
   .so-connection { align-items: flex-start; }
-  .so-primary-navigation a, .so-navigation-bottom > a { min-height: 44px; font-size: 14px; }
-  .so-project-switch select { min-height: 44px; font-size: 16px; }
 }
 
 /* Press feedback: anchor buttons scale like buttons do; nav links fill
    with their hover background instead. */
 @media (prefers-reduced-motion: no-preference) {
-  :is(.so-new-task, .so-close-work, .so-work-action, .so-all-work):active { transform: scale(.985); }
+  :is(.so-close-work, .so-work-action, .so-all-work):active { transform: scale(.985); }
 }
-.so-primary-navigation a:not([aria-current="page"]):active, .so-navigation-bottom > a:not([aria-current="page"]):active { background: var(--so-nav-hover); color: var(--so-ink); }
-.so-recent-chats a:not([aria-current="page"]):active { background: var(--so-soft); }
 
 @media (prefers-reduced-motion: reduce) {
-  .so-workspace *, .so-navigation-dialog * { scroll-behavior: auto !important; transition-duration: 0s !important; animation-duration: 0s !important; animation-iteration-count: 1 !important; }
+  .so-workspace * { scroll-behavior: auto !important; transition-duration: 0s !important; animation-duration: 0s !important; animation-iteration-count: 1 !important; }
   /* Overlays still arrive and leave, as a plain fade with no movement. */
-  :is(.ui-dialog-overlay, .ui-dialog-content, .so-navigation-dialog, [data-slot="dropdown-menu-content"], [data-slot="select-content"]) { scroll-behavior: auto !important; transition-duration: 0s !important; }
-  :is(.ui-dialog-overlay, .ui-dialog-content, .so-navigation-dialog, [data-slot="dropdown-menu-content"], [data-slot="select-content"])[data-state="open"] { animation: so-fade-in 120ms ease-out both !important; }
-  :is(.ui-dialog-overlay, .ui-dialog-content, .so-navigation-dialog, [data-slot="dropdown-menu-content"], [data-slot="select-content"])[data-state="closed"] { animation: so-fade-out 120ms ease-out both !important; }
+  :is(.ui-dialog-overlay, .ui-dialog-content) { scroll-behavior: auto !important; transition-duration: 0s !important; }
+  :is(.ui-dialog-overlay, .ui-dialog-content)[data-state="open"] { animation: so-fade-in 120ms ease-out both !important; }
+  :is(.ui-dialog-overlay, .ui-dialog-content)[data-state="closed"] { animation: so-fade-out 120ms ease-out both !important; }
 }
 
 /* Shared conversations retain the same quiet shell and one clear composer. */
@@ -542,7 +401,7 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .so-approval-step { display: grid; gap: var(--so-space-lg); min-width: 0; }
 /* The Approval card (the terms diet): its Headline and one line, the plan it signs, then the acts after the evidence —
  * sticky at the card's foot on a desk while reading (the [data-sticky] .approval-act pattern), the password note under. */
-.so-approval-step .k-slots .k-slot-status h2 { font: var(--so-typography-headline); color: var(--so-ink); }
+.so-approval-step .k-slots .k-slot-status h2, .so-task-outcome .k-slot-status h2 { font: var(--so-typography-headline); color: var(--so-ink); }
 .so-approval-step .k-slots .k-slot-text { color: var(--so-ink); font-size: var(--so-typography-body-font-size); }
 .so-approval-step .k-slot-body { min-width: 0; padding-top: var(--so-space-lg); border-top: 1px solid var(--so-line); }
 @media (min-width: 901px) {
@@ -558,9 +417,8 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
   /* The task id breaks only within itself. */
   .so-task-id { display: inline-block; max-width: 100%; overflow-wrap: anywhere; vertical-align: bottom; }
 }
-.so-approval-sheet { min-width: 0; padding-top: var(--so-space-xl); border-top: 1px solid var(--so-line); }
 /* The box's own Request changes opens the plan's editor; its fold's summary shows only as the editor's Cancel. */
-.so-approval-sheet .approval-edit:not([open]) > summary, .so-approval-editor .approval-edit:not([open]) > summary { display: none; }
+.so-approval-editor .approval-edit:not([open]) > summary { display: none; }
 .so-task-plan { min-width: 0; }
 /* A row waiting on the viewer already carries the Needs-you chip: the task's status box in it doesn't say it again. */
 .k-steprow.needs > .k-steprow-main > .k-steprow-body > [data-task-status] > .k-slots .k-slot-status > .k-chip { display: none; }
@@ -613,18 +471,12 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
  * section under the status card; the secondary terms fold stays flat. */
 .so-task-approval details.task-secondary-approval { margin: 0; padding: 0; border: 0; background: none; box-shadow: none; }
 .so-task-approval section.task-plan-review { margin: 0; }
-/* "Can I merge?" (P1.6): one row per fact, its mark, and the blocker's act on the right; it wraps under on a phone. */
 /* The task's status box is not a decision: it keeps no empty room for an action or a note it doesn't have (an approval box keeps its fixed slots). */
-[data-task-status] > .k-slots > :is(.k-slot-acts, .k-slot-terms):empty { display: none; }
-.so-merge-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--so-space-sm); }
-.so-merge-head h3 { margin: 0; }
-.so-merge-say { margin: 0; color: var(--so-muted); font-size: 13px; line-height: 1.5; }
-.so-merge-rows { list-style: none; margin: var(--so-space-sm) 0 0; padding: 0; display: grid; gap: var(--so-space-xs); }
-.so-merge-rows > li { display: grid; grid-template-columns: 1.25em minmax(0, 1fr) auto; gap: var(--so-space-sm); align-items: start; padding: var(--so-space-xs) 0; border-top: 1px solid var(--so-line); }
-.so-merge-rows > li > :nth-child(n+3) { grid-column: 2 / -1; }
-.so-merge-rows > li > form.inline { grid-column: 3; }
-.so-merge-mark { color: var(--so-muted); text-align: center; }
-.so-merge-rows > li[data-mark="yes"] .so-merge-mark { color: var(--so-ink); }
+[data-task-status] > .k-slots > :is(.k-slot-acts, .k-slot-terms, .k-slot-body):empty { display: none; }
+.so-task-outcome [data-task-status] > .k-slots { padding: 0; border: 0; gap: var(--so-space-sm); overflow-wrap: anywhere; }
+.so-merge-rows { display: grid; gap: var(--so-space-sm); overflow-wrap: anywhere; }
+.so-merge-rows > li { display: grid; gap: var(--so-space-xs); }
+.so-merge-ready details .so-merge-rows { color: var(--so-muted); }
 /* A fold holding a single server card shows its content, not a second card. */
 .so-task-fold > div > .card:only-child { border: 0; padding: 0; background: none; box-shadow: none; }
 .so-task-fold > div > .card:only-child::before, .so-task-fold > div > .card:only-child::after { content: none; }
@@ -644,17 +496,6 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 @media (max-width: 640px) { .so-result-learning details.result-knowledge > summary { padding: 14px var(--so-space-lg); min-height: 48px; } .so-result-learning details.result-knowledge > :not(summary) { margin-inline: var(--so-space-lg); } }
 .so-result-next :is(button[type="submit"], .button-link) { background: var(--so-attention); color: var(--so-on-attention); border-color: transparent; }
 
-/* Recent project and task conversations (v77). */
-.so-project-links { display: flex; flex-direction: column; }
-.so-recent-chats { display: flex; flex-direction: column; gap: 2px; margin-top: var(--so-space-lg); min-width: 0; }
-.so-recent-chats-label { margin: 0 0 var(--so-space-xs); padding-inline: var(--so-space-md); font-size: 12px; font-weight: 600; color: var(--so-muted); }
-.so-recent-chats a { display: flex; align-items: baseline; gap: var(--so-space-sm); min-width: 0; padding: 6px var(--so-space-md); border-radius: var(--so-radius-md); color: var(--so-ink); text-decoration: none; font-size: 13px; }
-@media (hover: hover) and (pointer: fine) { .so-recent-chats a:hover { background: var(--so-soft); } }
-.so-recent-chats a[aria-current="page"] { background: var(--so-soft); font-weight: 600; }
-.so-recent-chat-kind { flex: none; font-size: 11px; color: var(--so-muted); }
-.so-recent-chat-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 760px) { .so-recent-chats a { min-height: 44px; align-items: center; } }
-
 /* The Ask panel (v77): a task, result or project page with its own
  * conversation beside it — Chat | Crew tabs over the right column. */
 .so-workspace.so-workspace--docked { grid-template-columns: 208px minmax(0, 1fr) minmax(340px, 400px); }
@@ -666,12 +507,7 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .so-ask-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .so-ask-body[hidden] { display: none; }
 .so-ask-body .so-lead-chat { flex: 1; min-height: 0; }
-.so-ask-body .so-conversation-content { padding-left: 18px; padding-right: 18px; }
 .so-ask-body .so-composer-area { padding-left: 14px; padding-right: 14px; }
-.so-docked-empty { display: flex; flex-direction: column; gap: 6px; padding: var(--so-space-3xl) var(--so-space-xs) var(--so-space-sm); }
-.so-docked-empty-title { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -.01em; color: var(--so-ink); }
-.so-docked-empty-hint { margin: 0; font-size: 13px; color: var(--so-muted); }
-.so-suggestions { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 10px; }
 .so-suggestion { max-width: 100%; }
 /* The lead's question to its owner: the question, then one tap per option and "Something else". */
 /* A queued message (the lead queue): its state under the words, quiet; Remove is a text action. */
@@ -727,22 +563,12 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 
 /* Chat cards and the "/" command menu. */
 .so-composer-area form { position: relative; }
-.so-slash-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 20; display: flex; flex-direction: column; margin: 0; padding: var(--so-space-xs); list-style: none; border: 0; border-radius: var(--so-radius-card); background: var(--so-paper); box-shadow: var(--so-shadow-overlay); }
-.so-slash-menu li { display: flex; align-items: baseline; gap: 10px; min-height: 36px; padding: var(--so-space-sm) 10px; border-radius: 7px; cursor: pointer; }
-.so-slash-menu li[aria-selected="true"] { background: var(--so-soft); }
-@media (hover: hover) and (pointer: fine) { .so-slash-menu li:hover { background: var(--so-soft); } }
-.so-slash-name { font: 500 12.5px/1.3 var(--so-mono); color: var(--so-ink); }
-.so-slash-hint { font-size: 13px; color: var(--so-muted); }
 .so-card-body :where(h3) { margin: 0 0 6px; font-size: 14px; }
 .so-card-body :where(p, ul) { margin-top: 0; }
 /* A card in the thread (direction A): one quiet outline; a decision still waiting carries the black "Needs you" chip. */
 .so-chat-card { border: 1px solid var(--so-input-line); border-radius: 12px; }
 .so-chat-card-title { font-size: 14px; color: var(--so-ink); }
 .so-needs-you { flex: none; padding: 1px 7px; border-radius: var(--so-radius-badge); background: var(--so-signal); color: var(--so-on-signal); font: var(--so-typography-badge); }
-@media (max-width: 760px) { .so-slash-menu li { min-height: 44px; } }
-/* v99: starter kit shortcuts under the empty chat. */
-.so-kit-links { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--so-space-sm); margin: var(--so-space-xs) auto 0; max-width: 36rem; font-size: 13px; color: var(--so-muted); }
-.so-kit-links a { text-decoration: none; }
 
 /* The first run in Chat: three steps to a first result, then first tasks to try. */
 .so-first-run { display: flex; flex-direction: column; gap: 14px; width: 100%; max-width: 560px; margin: 6vh 0 var(--so-space-3xl); }
@@ -770,14 +596,8 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .so-first-run-checking { font-size: 12.5px; color: var(--so-muted); }
 .so-first-run-command { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; min-width: 0; max-width: 100%; }
 .so-first-run-command code { min-width: 0; padding: 3px var(--so-space-sm); border-radius: var(--so-radius-sm); background: var(--so-raised); font: 500 12.5px/1.4 var(--so-mono); color: var(--so-ink); overflow-wrap: anywhere; }
-.so-first-run-choices { display: grid; grid-template-columns: 1fr 1fr; gap: var(--so-space-sm); flex-basis: 100%; margin: 2px 0 var(--so-space-xs) 32px; }
-.so-first-run-choices > div { display: flex; flex-direction: column; align-items: flex-start; gap: var(--so-space-xs); min-width: 0; padding: var(--so-space-md); border-radius: var(--so-radius-card); background: var(--so-raised); }
-.so-first-run-choices .so-first-run-command code { background: var(--so-paper); }
 .so-first-run-choice-title { margin: 0; font-size: 13px; font-weight: 600; color: var(--so-ink); }
 .so-first-run-choice-hint { margin: 0 0 var(--so-space-xs); font-size: 12.5px; color: var(--so-muted); }
-.so-first-tasks { display: flex; flex-direction: column; }
-.so-first-tasks-title { margin: 0; font-size: 13px; font-weight: 500; color: var(--so-muted); }
-.so-first-tasks .so-suggestions { margin-top: var(--so-space-sm); }
 .so-page-content > .so-first-run { margin-top: var(--so-space-md); }
 .so-first-run-recheck { display: inline-flex; align-items: center; gap: var(--so-space-sm); margin: 0; font-size: 12.5px; color: var(--so-muted); }
 @media (prefers-reduced-motion: no-preference) { .so-first-run-recheck .so-live-dot { animation: so-recheck-pulse 1.6s ease-in-out infinite; } }
@@ -820,7 +640,7 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .first-task-journey li[data-state="stuck"] .first-task-journey-mark:empty { border-color: var(--so-ink); background: var(--so-ink); }
 @media (max-width: 760px) {
   .first-task-journey li { font-size: 11.5px; }
-  .so-phone-options, .so-first-run-choices { grid-template-columns: 1fr; }
+  .so-phone-options { grid-template-columns: 1fr; }
   .so-first-request { margin-bottom: var(--so-space-sm); gap: var(--so-space-sm); }
   .so-first-request-intro { font-size: 13.5px; }
 }
@@ -829,8 +649,6 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
   .so-first-run { margin-top: 3vh; }
   .so-work-link, .so-work-reason > summary { min-height: 44px; }
   .so-first-run h2 { font-size: 22px; }
-  .so-first-run-choices { margin-left: 0; }
-  .so-first-run-choices > div { padding: 10px; }
 }
 
 /* Phones (760px and narrower) show about a third more on a screen (2026-09-30).
@@ -851,23 +669,14 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
   .so-page-content > .so-demo-notice { margin-bottom: var(--so-phone-gap); }
   .so-workspace--kit .so-page-content > .so-demo-notice { margin: var(--so-phone-row) var(--so-phone-gutter) 0; max-width: calc(100% - 2 * var(--so-phone-gutter)); }
   .so-work-detail-content, .so-page-content { padding: var(--so-phone-gap) var(--so-phone-gutter) 20px; }
-  /* The approval's sticky act meets the screen's bottom edge, not the page's 20px end padding. */
-  .so-page-content .approval-sheet[data-sticky] .approval-act, .so-work-detail-content .approval-sheet[data-sticky] .approval-act { bottom: -20px; }
-  .so-conversation-content { padding: var(--so-phone-gap) var(--so-phone-gutter) var(--so-phone-block); }
-  .ui-conversation-empty { min-height: 26vh; }
   .ui-message { margin-bottom: 14px; }
   .ui-message-content { line-height: 1.5; }
   .ui-message-content p { margin-bottom: 6px; }
   .ui-message-content :is(ul, ol) { margin: 6px 0; }
   .ui-message--user { padding: 7px var(--so-space-md); }
   .so-message-label { margin-bottom: 2px; line-height: 1.35; }
-  .so-message-cards { margin-top: 10px; }
   .so-catch-up { margin-bottom: var(--so-phone-block); }
   .so-crew { padding: var(--so-phone-gap) var(--so-phone-gutter) 20px; }
-  .so-work-tabs { padding: var(--so-phone-gap) var(--so-phone-gutter) 0; }
-  .so-work-tabs .so-ask-tabs { display: flex; }
-  .so-work-tabs .so-ask-tabs button { flex: 1; min-height: 40px; }
-  .so-work-home { padding: var(--so-phone-gap) var(--so-phone-gutter) 20px; }
   .so-section-heading { margin-bottom: 6px; }
   .so-work-row { padding: 6px 0; }
   .so-work-heading { gap: var(--so-space-sm); }
@@ -896,20 +705,14 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
   /* The composer on a phone: the same one row, 16px words (iOS doesn't zoom), a 44px send, no chip (the header names
      the task) and no hint (Return writes a new line there); a warning shows under the box. */
   .so-composer-area form[data-workspace-composer] { padding: 4px 4px 4px 12px; }
-  .so-composer-row > .so-composer-chip { display: none; }
-  .so-composer-hint { position: static; padding: 4px 4px 0; }
-  .so-composer-hint:not([data-warning]) { display: none; }
   .ui-disclosure { margin-top: var(--so-space-xs); }
   /* A reply's Activity: its 44px target overlaps the reply's slack instead of adding a line of space. */
   .ui-message .ui-disclosure { margin-top: 0; margin-bottom: -8px; }
-  .ui-disclosure-trigger, .so-conversation-settings > summary { min-height: 44px; padding-block: var(--so-space-md); line-height: 20px; box-sizing: border-box; }
-  .so-conversation-settings { margin-top: 0; }
+  .ui-disclosure-trigger { min-height: 44px; padding-block: var(--so-space-md); line-height: 20px; box-sizing: border-box; }
   /* Doubled class: above the rebuilt views' scoped reset ([data-view] … in tailwind.css). */
   .so-workspace.so-workspace :is(input:not([type="hidden"], [type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), select) { min-height: 44px; }
   .so-workspace.so-workspace :is(input:not([type="hidden"], [type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="submit"], [type="button"]), select, textarea) { font-size: 16px; }
   .so-workspace :where(summary) { min-height: 44px; padding-block: 11px; box-sizing: border-box; }
-  /* A question inside the task page's card reads as its content, not a second card. */
-  [data-slot="card"] .so-task-questions .decide-card { border: 0; border-radius: 0; padding: 0; margin: var(--so-space-xs) 0 0; background: none; }
   :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .decide-card { padding: 10px var(--so-space-md); margin-block: var(--so-phone-row); }
   :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .decide-option { padding: var(--so-space-sm) 10px; }
   :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(p.row > a:first-child) { display: inline-flex; align-items: center; min-height: 44px; }
@@ -934,14 +737,11 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .so-mode input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
 .so-mode span { display: inline-flex; align-items: center; min-height: 26px; padding: 0 10px; border-radius: 7px; color: var(--so-muted); font: 500 12.5px/1 var(--so-font); white-space: nowrap; transition: background-color 120ms var(--so-ease-out), color 120ms var(--so-ease-out); }
 .so-mode input:checked + span { background: var(--so-paper); color: var(--so-ink); box-shadow: var(--so-pill-shadow); }
-.so-mode input:focus-visible + span { outline: 2px solid var(--so-signal); outline-offset: 1px; }
+.so-mode input:focus-visible + span { outline: 2px solid var(--so-ring); outline-offset: 2px; }
 @media (hover: hover) and (pointer: fine) { .so-mode input:not(:checked):hover + span { color: var(--so-ink); } }
 .so-details-panel { display: flex; flex-direction: column; }
 .so-details-header { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: var(--so-space-sm) var(--so-space-xl); border-bottom: 1px solid var(--so-line); }
 .so-details-header h2 { margin: 0; font-size: 14px; line-height: 1.3; font-weight: 600; }
-.so-home-live { animation: so-live-pulse 2s ease-in-out infinite; }
-@keyframes so-live-pulse { 50% { opacity: .35; } }
-@media (prefers-reduced-motion: reduce) { .so-home-live { animation: none; } }
 @media (max-width: 760px) {
   .so-workspace:not([data-workspace-phone-view="work"]) .so-details-panel { display: none; }
   .so-workspace[data-workspace-phone-view="work"] .so-details-panel { display: flex; }
@@ -957,20 +757,19 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
   .so-mode { flex: 1; }
   .so-mode span { width: 100%; justify-content: center; min-height: 40px; font-size: 13px; }
 }
-@media (hover: none) and (pointer: coarse) and (max-width: 760px) { .so-enter-hint { display: none; } }
 
 /* Inline steering (chat Workbench): a comment on a diff line is one quiet row under that line, indented to the code
    column so the numbers stay in view; it sticks to the diff's visible width while a long line scrolls. */
 .diff-steer-slot { position: sticky; left: 0; box-sizing: border-box; padding: 4px 16px 8px calc(2rem + 6.4rem + 8px); }
 .diff-steer { max-width: 560px; margin: 0; font-family: var(--so-font-sans); color: var(--so-ink); }
 .diff-steer-row { display: flex; align-items: flex-end; gap: 6px; min-height: 36px; box-sizing: border-box; padding: 6px 6px 6px 10px; border: 1px solid var(--so-line); border-radius: var(--so-radius-md); background: var(--so-paper); }
-.diff-steer-row:focus-within { border-color: var(--so-input-line); box-shadow: 0 0 0 3px var(--so-signal-soft); }
+.diff-steer-row:focus-within { outline: 2px solid var(--so-ring); outline-offset: 2px; box-shadow: 0 0 0 3px var(--so-signal-soft); }
 .diff-steer textarea { flex: 1; min-width: 0; height: 22px; max-height: 88px; resize: none; overflow-y: auto; border: 0; outline: 0; padding: 1px 0; background: transparent; font: 400 13px/20px var(--so-font-sans); color: var(--so-ink); box-shadow: none; }
 .diff-steer textarea:focus-visible { outline: 0; box-shadow: none; }
 .diff-steer textarea::placeholder { color: var(--so-muted); }
 .diff-steer-send { flex: none; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 50%; background: var(--so-signal); color: var(--so-on-signal); cursor: pointer; }
 .diff-steer-send:disabled { background-color: var(--so-soft); color: var(--so-muted); cursor: default; }
-.diff-steer-send:focus-visible { outline: 2px solid var(--so-signal); outline-offset: 2px; }
+.diff-steer-send:focus-visible { outline: 2px solid var(--so-ring); outline-offset: 2px; }
 .diff-steer-problem { margin: 4px 0 0; font-size: 12px; color: var(--so-danger); }
 .diff-steer-sent { display: flex; align-items: center; gap: 6px; margin: 0; min-width: 0; font: 400 12px/1.5 var(--so-font-sans); color: var(--so-muted); }
 .diff-steer-sent svg { flex: none; color: var(--so-success); }
@@ -1018,8 +817,6 @@ details.result-request-open > summary::marker { content: ""; }
   .so-result-host[data-line-steer] .diff-line, .so-result-host[data-line-steer] .diff-review .diff-line { min-width: max-content; grid-template-columns: 2.75rem 2.65rem 2.65rem max-content; }
   .so-result-host[data-line-steer] .diff-line code { white-space: pre; overflow-wrap: normal; font-size: 12px; }
   .so-result-host[data-line-steer] .diff-hunk-head { overflow-x: auto; white-space: pre; overflow-wrap: normal; }
-  /* The header's chips are quiet: a 1px line and 12px words, on the same 44px tap target. */
-  .so-needs-chip { border: 6px solid transparent; background: transparent; background-clip: padding-box; box-shadow: inset 0 0 0 1px var(--so-line); border-radius: var(--so-radius-full); color: var(--so-ink); font: 500 12px/1 var(--so-font-sans); padding: 0 var(--so-phone-card); }
 }
 @media (max-width: 760px) {
   /* The Workbench on a phone: the result opens as a sheet over the chat, which stays in view (dimmed) above it. */
@@ -1046,29 +843,36 @@ details.result-request-open > summary::marker { content: ""; }
 .so-thread { list-style: none; margin: 0; padding: 0; display: grid; }
 .so-thread-entry { padding: 9px 0; border-bottom: 1px solid var(--so-line); }
 .so-thread-line { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 10px; margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--so-muted); }
-.so-thread-line b { color: var(--so-ink); font-weight: 500; }
+.so-thread-line b, .so-merge-rows strong { color: var(--so-ink); font-weight: 500; }
 .so-thread-text { margin: var(--so-space-xs) 0 0 82px; font-size: 13px; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
 .so-thread-quote { padding: var(--so-space-sm) var(--so-space-md); border-left: 2px solid var(--so-field-line); background: var(--so-raised); border-radius: 0 var(--so-radius-sm) var(--so-radius-sm) 0; }
 .so-inline-form { display: inline; }
 .so-task-evidence { display: block; font-size: 12.5px; }
-.so-task-tools { flex: none; flex-wrap: nowrap; gap: 2px; }
+/* Give the title the whole line. Tools share the metadata row where there is room. */
+.so-task-page .k-dh { flex-wrap: wrap; align-items: center; gap: var(--so-space-xs); overflow-wrap: anywhere; }
+.so-task-page .k-dh > div { display: contents; }
+.so-task-page .k-dh h1 { width: 100%; font: var(--so-typography-display); }
+.so-task-tools { margin-left: auto; gap: 2px; }
 .k-slot-text > .so-task-evidence, .k-slot-text > [data-activity] { margin-top: 2px; }
 @media (max-width: 760px) {
   .so-thread-text { margin-left: 0; }
-  .so-task-tools .k-btn:not(.k-btn-icon) .k-face { font-size: 13px; }
+  .so-task-page .k-dh h1 { font-size: 22px; }
+  .so-task-tools { width: 100%; margin-left: calc(-1 * var(--so-phone-gutter)); }
+  [data-task-status] .k-facts { grid-template-columns: 104px minmax(0, 1fr); align-items: center; gap: var(--so-space-sm); }
+  [data-task-status] .k-facts dd { margin: 0; }
+  [data-task-status] .k-facts dd:has([data-long]) { grid-column: 1 / -1; }
+  .so-result-decision .k-acts > *, .so-result-decision form > .k-btn { width: 100%; }
 }
 
-/* Above-the-fold task vitals strip (views/task-view.tsx, views/work-view.tsx): agent, base, PR, blockers, usage
- * visible without opening the Details drawer or scrolling. Hairlines and quiet tokens only. */
+/* Task exceptions and costs. Routine facts stay in Details. */
 .so-task-vitals { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0; padding: 10px 0; border-top: 1px solid var(--so-line); border-bottom: 1px solid var(--so-line); font-size: 12.5px; line-height: 1.4; }
 .so-task-vital { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; max-width: 100%; }
 .so-task-vital > dt { margin: 0; color: var(--so-muted); flex: none; }
 .so-task-vital > dd { margin: 0; color: var(--so-ink); min-width: 0; overflow-wrap: anywhere; }
-.so-task-vital > dd a { color: var(--so-ink); text-decoration: underline; text-decoration-color: var(--so-field-line); text-underline-offset: 3px; }
+.so-task-vital > dd a { color: inherit; text-decoration: underline var(--so-field-line); text-underline-offset: 3px; }
 .so-task-vital > dd a:hover { text-decoration-color: var(--so-ink); }
 
 /* The result inside a task page (views/result-view.tsx): hairlines, no sheets or shadows (src/design/KIT.md). */
-.so-result-panel { display: grid; gap: 0; }
 @media (min-width: 901px) {
   /* Keep Summary / Changes / Checks reachable while scrolling a long diff. */
   .so-result-panel > .k-tabs { position: sticky; top: 0; z-index: 2; background: var(--so-paper); }
@@ -1076,21 +880,18 @@ details.result-request-open > summary::marker { content: ""; }
 .so-result-body { padding: 14px 0 var(--so-space-xs); }
 .so-result-request-box { border-top: 1px solid var(--so-line); padding-top: 14px; display: grid; gap: 10px; scroll-margin-top: 16px; }
 .so-result-request-box.is-quiet:not(:has(details[open])) { display: none; }
-.so-result-decision [data-result-acts] { display: flex; flex-wrap: wrap; align-items: center; gap: var(--so-space-sm); }
-.so-result-decision [data-accept-with-reason] { display: grid; gap: 6px; max-width: 360px; }
+.so-result-decision { border-top: 1px solid var(--so-line); padding-top: var(--so-space-lg); }
 /* Server cards a kit page still places (holds, stop details, a scope ledger): one hairline box, never a raised sheet. */
 .so-workspace--kit :is(.k-doc, .k-work) :where(.card) { box-shadow: none; border: 1px solid var(--so-line); border-radius: var(--so-radius-card); background: var(--so-paper); }
 .so-workspace--kit :is(.k-doc, .k-work) :where(.card .card) { border: 0; padding: 0; }
 /* A fold inside a card, and the Build row's stop details: flat, so a box never sits inside a box. */
 .so-workspace--kit .k-doc .card details:not([class]), .so-workspace--kit .k-doc .so-task-lead--control details#task-control-details { margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
 .k-slot-acts > [data-retry] { flex: 1 1 100%; }
-/* A kit page with a phone dock keeps its last row clear of it. */
-/* Room above the phone dock: a kit view's root, or a server page known as kit by its phone header (app.tsx isKitPage). */
-@media (max-width: 760px) { .so-workspace--kit :is([data-kit-page], [data-workspace-native]:not(:has([data-kit-page]))):has(.k-dock) { padding-bottom: 76px; } }
 
-/* The task conversation's message box: the kit composer's filled object (KIT.md "Composer"); focus turns its edge
-   ink-grey, never a ring on the textarea. */
-.so-task-composer-box:focus-within { border-color: color-mix(in srgb, var(--so-ink) 50%, var(--so-composer)) !important; }
+/* Keep the typing ring on the whole composer, like the kit. */
+.so-task-composer-box:focus-within { box-shadow: 0 0 0 3px var(--so-signal-soft); }
+.so-task-composer-box:has(textarea:focus-visible) { outline: 2px solid var(--so-ring); outline-offset: 2px; }
+.so-task-composer-box textarea:focus-visible { outline: none; box-shadow: none; }
 .so-first-run-setup { margin: 0; font-size: 13px; }
 
 /* Changing page in place (docs/plans/live-pages-and-home.md A2.1, browser/navigate.ts). The link pressed is marked at
@@ -1115,7 +916,7 @@ details.result-request-open > summary::marker { content: ""; }
 .so-ba-toggle { display: inline-flex; align-items: center; padding: 2px; border: 1px solid var(--so-line); border-radius: var(--so-radius-full); background: var(--so-raised); gap: 2px; }
 .so-ba-pill { border: 0; background: transparent; color: var(--so-muted); font: 500 12px/1 var(--so-font-sans); padding: 5px 10px; border-radius: var(--so-radius-full); cursor: pointer; }
 .so-ba-pill[aria-pressed="true"] { background: var(--so-signal); color: var(--so-on-signal); }
-.so-ba-pill:focus-visible, .so-ba-expand:focus-visible, .so-ba-frame:focus-visible, .so-ba-icon-btn:focus-visible, .so-ba-close:focus-visible { outline: 2px solid var(--so-signal); outline-offset: 2px; }
+.so-ba-pill:focus-visible, .so-ba-expand:focus-visible, .so-ba-frame:focus-visible, .so-ba-icon-btn:focus-visible, .so-ba-close:focus-visible { outline: 2px solid var(--so-ring); outline-offset: 2px; }
 .so-ba-expand, .so-ba-close, .so-ba-icon-btn { border: 1px solid var(--so-line); background: var(--so-paper); color: var(--so-ink); font: 500 12px/1 var(--so-font-sans); padding: 5px 10px; border-radius: var(--so-radius-sm); cursor: pointer; }
 .so-ba-icon-btn { min-width: 28px; padding: 5px 8px; }
 .so-ba-icon-btn:disabled { opacity: .45; cursor: default; }
@@ -1158,7 +959,7 @@ details.result-request-open > summary::marker { content: ""; }
 .k-composer-file-size { font-size: 11px; color: var(--so-muted); font-variant-numeric: tabular-nums; }
 .k-composer-file button { cursor: pointer; font-size: 14px; line-height: 1; }
 .k-composer-file button:hover { background: var(--so-signal-soft); color: var(--so-signal); }
-.k-composer-file button:focus-visible { outline: 2px solid var(--so-signal); outline-offset: 1px; }
+.k-composer-file button:focus-visible { outline: 2px solid var(--so-ring); outline-offset: 2px; }
 
 /* Nested subagent tree inside TaskView Activity & Agent conversation (k-work.tsx). */
 .k-work-subs { margin: 0 0 12px; border: 1px solid var(--so-line); border-radius: var(--so-radius-card); background: var(--so-raised); padding: 8px 12px; font-size: 12.5px; color: var(--so-ink); }
@@ -1201,15 +1002,11 @@ details.result-request-open > summary::marker { content: ""; }
 .spend-edit-row .k-checks{min-height:32px}
 .spend-edit>.k-field{max-width:300px}
 .spend-month{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.spend-sum{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--so-line);border-bottom:1px solid var(--so-line)}
-.spend-sum>div{display:grid;gap:4px;align-content:start;padding:16px 16px 16px 0;min-width:0}
-.spend-sum>div+div{border-left:1px solid var(--so-line);padding-left:16px}
-.spend-sum-k{font-size:12px;color:var(--so-muted)}
-.spend-sum-v{font-size:20px;font-weight:600;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
-.spend-sum-x{font-size:12px;color:var(--so-muted);line-height:1.45}
+.spend-sum{font:600 20px/1.5 var(--so-font-sans);letter-spacing:-.01em;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.spend-sum .k-note{font:400 13px/1.6 var(--so-font-sans);letter-spacing:normal}
 .spend-bars{display:grid}
 .spend-bar{display:grid;grid-template-columns:minmax(0,200px) minmax(0,1fr) 84px;gap:12px;align-items:center;min-height:40px;padding:6px 0;border-bottom:1px solid var(--so-line)}
-.spend-bar.h{min-height:28px;font-size:11.5px;color:var(--so-muted)}
+.spend-bar.h{grid-template-columns:1fr 0 auto;min-height:28px;font-size:11.5px;color:var(--so-muted)}
 .spend-bar.tot{font-weight:600;border-bottom:0}
 .spend-bar-n{min-width:0;overflow-wrap:anywhere}
 .spend-bar-n small{display:block;font-size:11.5px;color:var(--so-muted)}
@@ -1229,8 +1026,7 @@ details.result-request-open > summary::marker { content: ""; }
 @media(max-width:760px){.spend-lim-h{grid-template-columns:minmax(0,1fr) auto}
 .spend-lim-a{grid-column:1/-1}
 .spend-lim-a .k-btn{width:100%}
-.spend-sum{grid-template-columns:minmax(0,1fr)}
-.spend-sum>div+div{border-left:0;border-top:1px solid var(--so-line);padding-left:0}
+.spend-sum{font-size:18px}
 .spend-bar{grid-template-columns:minmax(0,120px) minmax(0,1fr) 68px;gap:8px;font-size:12.5px}
 .spend-edit-row .k-field{flex:1 1 100%}
 .spend .k-btn.k-btn-primary.k-docked{display:none}

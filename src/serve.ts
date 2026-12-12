@@ -233,6 +233,7 @@ import type { ServerRuntime } from './server/runtime.js';
 import { createSettingsHandlers } from './server/settings.js';
 import { readPurpose, requestContext } from "./server/request-context.js";
 import { inPlaceRoute, prefetchRoute } from "./server/in-place.js";
+import { settingsNavFor } from "./settings-shared.js";
 import { advancedShownFor } from "./advanced.js";
 import { FAST_ONLY_LOCAL_ACTS,LOCAL_OWNER_ELSEWHERE,asLocalOwner,localModeOn,localOwnerRefusal,localOwnerStandsNow,type LocalPrincipal } from "./local-owner.js";
 import { FAST_OWNER_ACTS, fastOwnerMay, fastOwnerTransportAllowed, fastPrincipalOf as buildFastPrincipal, ownerMode, ownerModeSetting, type FastOwnerPrincipal } from "./owner-mode.js";
@@ -1087,7 +1088,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
 
     const workRoute = matchedRoute?.stage === "console" && (matchedRoute.id === "work.rows" || matchedRoute.id === "engine.decide.deck"
       || matchedRoute.id === "home");
+    const advanced = advancedShownFor(store, who.name);
     const requestFacts = {
+      settingsNav: () => settingsNavFor(who.via === "cookie" && store.isInstanceOperator(who.name), who.role === "approver", advanced),
       theme: pinnedTheme(request.headers.cookie),
       accent: pinnedAccent(request.headers.cookie),
       ...(pinnedSwipeDecide(request.headers.cookie) ? { swipeDecide: true } : {}),
@@ -1116,7 +1119,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           })()
         : [],
       // Settings → Advanced: this person's own switch (read once for rendering; it hides links and never decides an act).
-      advanced: advancedShownFor(store, who.name),
+      advanced,
       openProject: who.via === 'cookie' ? who.session.project : null,
       // v100: signed in with the identity provider: its label, and whether it checked them recently enough to stand in for a password.
       // Cockpit B2: "fresh" is an explicit re-check made on request and not yet spent (read live; one step-up uses it).

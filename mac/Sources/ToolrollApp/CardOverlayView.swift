@@ -10,30 +10,18 @@ struct FlowChipStrip: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 ForEach(tools) { tool in
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(dotColor(for: tool.state))
-                            .frame(width: 5, height: 5)
-                        Text(tool.label)
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(ToolrollPalette.ink)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(ToolrollPalette.ground, in: Capsule())
-                    .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                    StatusChip(tone: tone(for: tool.state), label: tool.label)
                 }
             }
         }
     }
 
-    private func dotColor(for state: String) -> Color {
+    private func tone(for state: String) -> TaskStatusTone {
         switch state {
-        case "running": return ToolrollPalette.signal
-        case "succeeded": return ToolrollPalette.live
-        case "failed": return ToolrollPalette.danger
-        default: return ToolrollPalette.muted
+        case "running": .running
+        case "succeeded": .finished
+        case "failed": .failed
+        default: .unknown
         }
     }
 }
@@ -384,15 +372,13 @@ struct CardOverlayView: View {
     private var topBar: some View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
-                Circle()
-                    .fill(stack.isEmpty ? ToolrollPalette.live : ToolrollPalette.signal)
-                    .frame(width: 6, height: 6)
+                if !stack.isEmpty { StatusGlyph(tone: .needs) }
                 Text(stack.isEmpty ? "\(store.leadChat.leadName)" : "Decisions · \(stack.count)")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
                 if let project = activeItem?.project ?? explicitProject ?? store.selectedProject {
                     Text(project)
-                        .font(.system(size: 10.5, design: .monospaced))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(ToolrollPalette.muted)
                         .lineLimit(1)
                 }
@@ -493,9 +479,7 @@ struct CardOverlayView: View {
     private func agentRequestBody(_ req: AgentRequest) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Circle()
-                    .fill(ToolrollPalette.signal)
-                    .frame(width: 6, height: 6)
+                StatusGlyph(tone: .needs)
                 Text("Permission")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
@@ -613,9 +597,7 @@ struct CardOverlayView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Circle()
-                    .fill(ToolrollPalette.signal)
-                    .frame(width: 6, height: 6)
+                StatusGlyph(tone: .needs)
                 Text(stateLabel)
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
@@ -630,7 +612,7 @@ struct CardOverlayView: View {
                 Spacer()
                 if !row.age.isEmpty {
                     Text(row.age)
-                        .font(.system(size: 10.5, design: .monospaced))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(ToolrollPalette.muted)
                 }
             }
@@ -846,15 +828,10 @@ struct CardOverlayView: View {
     private func finishedTaskBody(_ row: WorkRow) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Text("FINISHED")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(ToolrollPalette.live)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(ToolrollPalette.raised, in: Capsule())
+                StatusChip(tone: row.displayTone, label: row.check == nil ? "Finished" : row.checkSummary(steps: nil).label)
                 if let project = row.project, !project.isEmpty {
                     Text(project)
-                        .font(.system(size: 11, design: .monospaced))
+                        .font(.system(size: 11))
                         .foregroundStyle(ToolrollPalette.muted)
                 }
                 Spacer()
@@ -1177,13 +1154,14 @@ struct CardOverlayView: View {
                 )
         )
         .shadow(color: .black.opacity(0.32), radius: 22, y: 10)
-        .onComposerPaste(isActive: composerFocused) { incoming in
+        .onComposerPaste(isActive: !store.activeProfile.isDemo && composerFocused) { incoming in
             appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
         }
-        .onDrop(of: ComposerDropHelper.acceptedTypes, isTargeted: $isDropTargeted) { providers in
+        .onDrop(of: store.activeProfile.isDemo ? [] : ComposerDropHelper.acceptedTypes, isTargeted: $isDropTargeted) { providers in
             ComposerDropHelper.handleDrop(
                 providers: providers,
                 onFolderDropped: { folderURL in
+                    guard !store.activeProfile.isDemo else { return }
                     store.pendingDroppedFolderURL = folderURL
                 },
                 onAttachments: { incoming in
@@ -1223,15 +1201,10 @@ struct CardOverlaySettingsSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("FLOATING CARD & LEAD OVERLAY")
-                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(ToolrollPalette.muted)
-                Spacer()
-                Toggle("", isOn: Binding(
+                Toggle("Floating card and Lead overlay", isOn: Binding(
                     get: { controller.settings.enabled },
                     set: { controller.setEnabled($0) }
                 ))
-                .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.small)
             }
@@ -1249,7 +1222,7 @@ struct CardOverlaySettingsSection: View {
                             .font(.system(size: 11))
                             .foregroundStyle(isRecording ? ToolrollPalette.signal : ToolrollPalette.muted)
                         Text(isRecording ? "Press shortcut (Esc to cancel)…" : controller.settings.shortcut.displayLabel)
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(ToolrollPalette.ink)
                     }
                     .padding(.horizontal, 10)

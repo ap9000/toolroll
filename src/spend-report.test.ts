@@ -239,6 +239,9 @@ test("the page never shows unknown cost or unreported plan usage as $0", () => {
     said: null,
     problem: null,
   }));
+  // Missing costs must qualify the recorded charge before the first limit, even on a zero-dollar month.
+  const kinds = [...page.slice(0, page.indexOf('id="spend-limits"')).matchAll(/data-amount-kind="(\w+)"/g)];
+  expect(kinds.map(match => match[1])).toEqual(["api", "unknown", "subscription"]);
   expect(page).not.toMatch(/\$0\.00/);
 });
 

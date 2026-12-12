@@ -129,7 +129,7 @@ private struct MacSummaryCard: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: 8)
-                    if summary.needsCount > 0 { InkChip(text: "\(summary.needsCount)") }
+                    if summary.needsCount > 0 { Text("\(summary.needsCount)").font(.footnote).foregroundStyle(.secondary) }
                     Image(systemName: isActive ? "checkmark" : "chevron.right")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(ToolrollTheme.subtle)

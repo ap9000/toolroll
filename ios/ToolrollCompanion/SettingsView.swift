@@ -437,7 +437,7 @@ struct SettingsView: View {
                 Image(systemName: "lock.open").font(.body).foregroundStyle(ToolrollTheme.ink).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Approvals unlocked").font(.system(size: 15, weight: .medium)).foregroundStyle(ToolrollTheme.ink)
-                    (Text("until ") + Text(until.formatted(date: .omitted, time: .shortened)).font(.footnote.monospaced()) + Text(" on this \(CompanionDeviceName.current)"))
+                    (Text("until ") + Text(until.formatted(date: .omitted, time: .shortened)).font(.footnote) + Text(" on this \(CompanionDeviceName.current)"))
                         .font(.footnote)
                         .foregroundStyle(ToolrollTheme.muted)
                 }
@@ -647,7 +647,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label).font(.caption).foregroundStyle(ToolrollTheme.muted)
             Text(value)
-                .font(.caption.monospaced())
+                .font(.caption)
                 .foregroundStyle(ToolrollTheme.ink)
                 .textSelection(.enabled)
         }

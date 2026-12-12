@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import ToolrollCore
 import ToolrollShared
+import ToolrollSharedUI
 
 public struct DecideDeckMacView: View {
     @ObservedObject public var controller: DecideDeckController
@@ -95,12 +96,12 @@ public struct DecideDeckMacView: View {
                     }
                 }
                 .menuStyle(.borderlessButton)
-                .font(.system(size: 12, design: .monospaced))
+                .font(.system(size: 12))
             }
 
             if let pageLabel = controller.paginationLabel {
                 Text(pageLabel)
-                    .font(.system(size: 11.5, design: .monospaced))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(RoadmapSignal.muted)
             }
 
@@ -246,18 +247,18 @@ public struct DecideDeckMacView: View {
 
             HStack(spacing: 14) {
                 Text("← \(card.otherChoices.first?.label ?? "Other")")
-                    .font(.system(size: 11.5, design: .monospaced))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(RoadmapSignal.muted)
                 if let up = card.upChoice {
                     Text("↑ \(up.label)")
-                        .font(.system(size: 11.5, design: .monospaced))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(RoadmapSignal.muted)
                 }
                 Text("→ \(presentation.rightVerdict.allowed ? (card.mainChoice?.label ?? "Open card") : "Open card")")
-                    .font(.system(size: 11.5, design: .monospaced))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(RoadmapSignal.muted)
                 Text("⌘Z Undo (4s)")
-                    .font(.system(size: 11.5, design: .monospaced))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(RoadmapSignal.muted)
             }
 
@@ -295,12 +296,9 @@ public struct DecideDeckMacView: View {
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
-                Text(card.chip)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(card.chipTone == "needs" ? RoadmapSignal.inverseInk : RoadmapSignal.ink)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(card.chipTone == "needs" ? RoadmapSignal.ink : RoadmapSignal.raised, in: Capsule())
+                let tone: TaskStatusTone = card.chipTone == "ask" ? .needs : TaskStatusTone(fromWire: card.chipTone)
+                WorkStatusSymbol(tone.workTone)
+                Text(card.chip).font(.body.weight(.medium))
 
                 if let project = card.project {
                     Text(project)
@@ -311,7 +309,7 @@ public struct DecideDeckMacView: View {
                 Spacer()
 
                 Text(card.age)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(size: 11))
                     .foregroundStyle(RoadmapSignal.muted)
             }
 
@@ -345,21 +343,15 @@ public struct DecideDeckMacView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoadmapSignal.ground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
 
             if !presentation.visibleFacts.isEmpty {
-                HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
                     ForEach(presentation.visibleFacts.prefix(4), id: \.self) { fact in
                         Text(fact)
-                            .font(.system(size: 11))
+                            .font(.callout)
                             .foregroundStyle(RoadmapSignal.muted)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(RoadmapSignal.ground, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(RoadmapSignal.line, lineWidth: 1))
                     }
                 }
             }
@@ -368,13 +360,11 @@ public struct DecideDeckMacView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(presentation.visibleCaveats, id: \.self) { caveat in
                         Text(caveat)
-                            .font(.system(size: 11.5))
+                            .font(.body.weight(.medium))
                             .foregroundStyle(RoadmapSignal.ink)
                     }
                 }
-                .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoadmapSignal.ground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
 
             Divider().overlay(RoadmapSignal.line)

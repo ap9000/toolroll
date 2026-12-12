@@ -607,8 +607,9 @@ export type BrowserTaskSectionContent =
   | { kind: 'record'; pack: import('./evidence-pack.js').EvidencePack };
 /** A structured section or manage panel on the task page. */
 export type BrowserTaskSection = { id: string; title: string; content: BrowserTaskSectionContent; open: boolean; count: number | null };
-/** `at`: a moment, shown in the reader's own time ("16:39", "Yesterday 16:39", "Sep 28"). */
-export type BrowserTaskFact = { label: string; parts: (string | BrowserLink | { seal: string } | { at: string })[] };
+/** `at`: a moment, shown in the reader's own time ("16:39", "Yesterday 16:39", "Sep 28").
+ * `vital`: the short label to use when this fact also matters above the plan or result. */
+export type BrowserTaskFact = { label: string; vital?: string; parts: (string | BrowserLink | { seal: string } | { at: string })[] };
 /** One entry in a task's thread, in time order beside the task's own
  * conversation: the plan, the agent's progress notes and results, its
  * questions, and the person's replies. */
@@ -1527,12 +1528,14 @@ export type BrowserFlowView = {
 };
 
 /** The Agents board's groups, in order (agents-board.ts). */
-export type AgentGroupKey = 'needs-you' | 'working' | 'stuck' | 'done' | 'idle';
+export type AgentGroupKey = 'needs-you' | 'working' | 'offline' | 'stuck' | 'done' | 'idle';
 /** One agent: its task, project, last activity line, elapsed time and diff size. */
 export type BrowserAgentRow = {
   runId: number; taskId: string; title: string; project: string | null; href: string;
   /** Its one line: what it is doing, its question, or why it ended; null when there is nothing the state chip doesn't say. */
-  group: AgentGroupKey; label: string; line: string | null; quiet: boolean;
+  group: AgentGroupKey; label: string; line: string | null;
+  /** The worker stopped answering. The attempt is still open, but a running timer would imply progress. */
+  quiet: boolean;
   /** When it started, and when it ended (null: still running): the row counts the time between. */
   startedAt: string; endedAt: string | null;
   /** "3 files", "+12 −4 · 3 files"; null when nothing could be measured. */

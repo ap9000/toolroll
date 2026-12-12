@@ -13,8 +13,8 @@
  * asks for a password or SSO is a link that loads the task page as its own document.
  */
 import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
-import type { BrowserHomeAsk, BrowserHomeRow, BrowserTaskRow, BrowserTaskView, BrowserWorkspace, BrowserWorkView, WorkNeedsGroup } from "../../browser-workspace.js";
-import { KButton, KChip, KComposer, KCount, KDisclose, KDock, KEmpty, KGroup, KLinkButton, KLinkSeg, KNotice, KRadios, KRow, pressedByPerson } from "../ui/kit/index.js";
+import type { BrowserHomeAsk, BrowserHomeRow, BrowserTaskRow, BrowserTaskView, BrowserWorkspace, BrowserWorkView } from "../../browser-workspace.js";
+import { KButton, KChip, KComposer, KCount, KDisclose, KDock, KEmpty, KGroup, KLinkButton, KLinkSeg, KNotice, KPageHeader, KRadios, KRow, RowStatusGlyph, pressedByPerson, useKMenu } from "../ui/kit/index.js";
 import { FormToken, PostForm } from "../ui/index.js";
 import { WORKSPACE_NUDGE } from "../live-task.js";
 import { matchesTeamFilter, presenceSummary, useWorkspacePresence, type TeamFilter } from "../presence.js";
@@ -24,10 +24,10 @@ import type { DecideDeckActApi } from "./decide-deck.js";
 import type { MoveTaskRef } from "./move-to-roadmap-dialog.js";
 import { HomeApproval, SELECTION_SETTLE_MS } from "./home-approval.js";
 import { AgentReport } from "./agent-report.js";
-import { ShellOverlay } from "../shell.js";
+import { ShellOverlay, useNeeds } from "../shell.js";
 import { RestoreAct, TaskBoard, ToolsMenu, usageSummary } from "./tasks-view.js";
 import { TaskVitals, WithCode } from "./task-facts.js";
-import { keepNeedsOrder, NeedsOrderSelect, withNeedsOrder, workNeedGroups } from "../needs-order.js";
+import { keepNeedsOrder, NeedsOrderSelect, ORDER_WORDS, withNeedsOrder, workNeedGroups, type NeedsOrder } from "../needs-order.js";
 import { ON_SERVER, renderMatches, searchOf, useBrowserState, usePagePath } from "../render-env.js";
 
 const nudge = () => window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
@@ -186,31 +186,26 @@ function Question({ row }: { row: BrowserHomeRow }) {
 const OWN_PAGE: ReadonlySet<BrowserHomeAsk> = new Set(["release", "flow", "setup"]);
 /** Each ask's chip under Needs you, and the word its row's act says, when its source names none of its own. A link that
  * only opens a page says where it goes (Review plan, Open result), never an act that hasn't happened. */
-const ASK_CHIP: Readonly<Record<BrowserHomeAsk, string>> = { release: "Release", approve: "Plan", answer: "Question", flow: "Flow", wrong: "Failed", review: "Ready", setup: "Setup", other: "Needs you" };
+const ASK_CHIP: Readonly<Record<BrowserHomeAsk, string>> = { release: "Release", approve: "Plan ready", answer: "Question", flow: "Flow", wrong: "Failed", review: "Review needed", setup: "Setup", other: "Needs you" };
 const ASK_ACT: Readonly<Record<BrowserHomeAsk, string>> = { release: "Review", approve: "Review plan", answer: "Answer", flow: "Open", wrong: "Open", review: "Open result", setup: "Open", other: "Open" };
 
 /** One row of the list: a waiting ask (Home's row) or a task (the Tasks list's row). */
-type Item = { id: string; title: string; href: string; meta: string; reason: string | null; chip: { word: string; tone: "" | "needs" | "ask" | "live" | "done" | "failed" }; act: string;
+type Item = { id: string; title: string; href: string; meta: string; detail: string | null; chip: BrowserTaskRow["word"]; act: string;
   home: BrowserHomeRow | null; task: BrowserTaskRow | null };
 type Section = { key: string; label: string; count: number; items: Item[] };
 
 const metaOf = (project: string | null, age: string): string => [project, age].filter(Boolean).join(" · ");
-/** Semantic tone for a waiting row's chip: failures read red, ready results read green, releases stay high-contrast,
- * and everyday decisions/questions/flows wear the kit's quiet ink-dot chip so the list can be triaged at a glance. */
-function askChipTone(row: BrowserHomeRow, word: string): Item["chip"]["tone"] {
-  if (row.ask === "release") return "needs";
-  if (row.ask === "review" || word === "Ready") return "done";
-  if (row.ask === "wrong" || /^(Failed|Blocked|Stopped|Plan didn't pass|Checks failed)/i.test(word)) return "failed";
-  return "ask";
+/** A task carries its projected outcome even inside Needs you. Keep an approval refusal or a changed route
+ * visible, and drop only the ordinary plan prompt. Non-task asks have their own line and action. */
+function homeItem(row: BrowserHomeRow, task?: BrowserTaskRow): Item {
+  const ask = row.ask ?? "other";
+  const act = row.action?.label ?? ASK_ACT[ask];
+  const plan = ask === "approve" && act === "Review plan" && (!task?.chip || task.chip === "Plan");
+  const chip: Item["chip"] = task && !plan ? task.word : { word: ASK_CHIP[ask], tone: ask === "wrong" ? "failed" : "ask" };
+  const detail = task?.ask === "review" ? task.detail : plan && !task?.detail ? null : row.agentQuote ? row.line : row.reason ?? row.line;
+  return { id: row.id, title: row.title, href: row.href, meta: metaOf(row.project, row.age), detail, chip, act, home: row, task: task ?? null };
 }
-/** A waiting row keeps its source's own chip and act (No builder → Connect a builder, Plan didn't pass → Plan again);
- * only a row whose source names none falls back to its ask's words. */
-const homeItem = (row: BrowserHomeRow, chip: string | null = null): Item => {
-  const word = chip ?? ASK_CHIP[row.ask ?? "other"];
-  return { id: row.id, title: row.title, href: row.href, meta: metaOf(row.project, row.age), reason: row.reason,
-    chip: { word, tone: askChipTone(row, word) }, act: row.action?.label ?? ASK_ACT[row.ask ?? "other"], home: row, task: null };
-};
-const taskItem = (row: BrowserTaskRow, act: string): Item => ({ id: row.id, title: row.title, href: row.href, meta: metaOf(row.project, row.age), reason: null,
+const taskItem = (row: BrowserTaskRow, act: string): Item => ({ id: row.id, title: row.title, href: row.href, meta: metaOf(row.project, row.age), detail: row.detail,
   chip: row.word, act, home: null, task: row });
 
 /** Below the Needs-you groups: running, queued, done or stopped (by the row's status rank, as the Tasks list placed them). */
@@ -223,12 +218,10 @@ const REST: readonly { key: string; label: string; ranks: readonly number[]; act
  * the list's own rows. */
 function sectionsOf(view: BrowserWorkView, gone: ReadonlySet<string>): Section[] {
   const current = view.list.tabs.find(tab => tab.active)?.key ?? "all";
-  // The specific chip each task row's source gave it (Plan didn't pass, No builder, Builder offline…).
-  const chipOf = new Map(view.list.rows.map(row => [row.id, row.chip ?? null] as const));
   // Every group lists every row it holds, in the person's order (no cap: the list's own pages hold later tasks).
   const needs: Section[] = workNeedGroups(view).map(group => {
     const all = group.rows;
-    const items = all.filter(row => !gone.has(row.id)).map(row => homeItem(row, chipOf.get(row.id) ?? null));
+    const items = all.filter(row => !gone.has(row.id)).map(row => homeItem(row, row.task));
     return { key: group.key, label: group.label, count: Math.max(0, group.count - (all.length - items.length)), items };
   }).filter(section => section.items.length > 0 || section.count > 0);
   if (current === "needs-you") return needs;
@@ -247,7 +240,7 @@ function sectionsOf(view: BrowserWorkView, gone: ReadonlySet<string>): Section[]
 }
 
 /** The task a link names (`?task=`), when it isn't a row on screen: read through its own page like any other. */
-const namedItem = (id: string): Item => ({ id, title: id, href: `/t/${encodeURIComponent(id)}`, meta: "", reason: null, chip: { word: "", tone: "" }, act: "Open", home: null, task: null });
+const namedItem = (id: string): Item => ({ id, title: id, href: `/t/${encodeURIComponent(id)}`, meta: "", detail: null, chip: { word: "", tone: "" }, act: "Open", home: null, task: null });
 /** The address with the selection in it (replaced, never pushed: Back leaves Work, as it always did). */
 function keepSelection(id: string | null): void {
   const url = new URL(window.location.href);
@@ -262,9 +255,17 @@ const DECIDE_ACT: DecideDeckActApi = { ACT_TIMEOUT_MS, mintedNonce, mintRead, po
 
 export type DecideDeckSlot = ComponentType<{ project: string | null; projectName: string; listHref: string; act?: DecideDeckActApi }>;
 
-export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDeck?: DecideDeckSlot }) {
+/** The filter owns the shell's live total on Work. Standalone lists keep their own count. */
+function WorkNeedsCount({ workspace }: { workspace: BrowserWorkspace }) {
+  const { count, saturated } = useNeeds(workspace);
+  return <><KCount n={count} ink />{saturated && "+"}</>;
+}
+
+export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkView; DecideDeck?: DecideDeckSlot; workspace?: BrowserWorkspace | null }) {
   const csrf = useContext(FormToken);
+  const phone = useMedia("(max-width: 760px)");
   const oneColumn = useMedia(WORK_ONE_COLUMN);
+  const menu = useKMenu();
   const drawer = useMedia(WORK_DRAWER) && !oneColumn;
   // Rows acted on here leave at once; Work's own re-read then agrees (or puts one back if it still waits).
   const [gone, setGone] = useState<ReadonlySet<string>>(() => new Set());
@@ -355,8 +356,10 @@ export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDe
   // Needs you · (Deck when opted in) · All · Running · Queued · Done (Ready stays an address: Needs you's Review group holds it).
   const baseSegments = SEGMENTS.flatMap(([key, label]) => {
     const tab = view.list.tabs.find(one => one.key === key);
-    // Needs you counts tasks, the same number the rail's Work wears; a group's own count also counts the other asks.
-    return tab === undefined ? [] : [{ key, label, href: tab.href, count: <KCount n={tab.count} ink={key === "needs-you"} /> }];
+    if (!tab) return [];
+    const count = key === "needs-you" && workspace?.needsYou?.scope === view.project
+      ? <WorkNeedsCount workspace={workspace} /> : <KCount n={tab.count} ink={key === "needs-you"} />;
+    return [{ key, label, href: tab.href, count }];
   });
   const segments = view.swipeDecide === true
     ? [...baseSegments.slice(0, 1), { key: "deck", label: "Deck", href: deckHref }, ...baseSegments.slice(1)]
@@ -369,21 +372,32 @@ export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDe
   const sortable = !deckOn && !board && view.needsCount > 1 && (current === "needs-you" || current === "all");
   // The plan's windows and budgets in one line, for whoever runs the installation (the server sends them to no one else).
   const usageTiles = view.list.limits !== null && view.list.limits.tiles.length > 0 ? usageSummary(view.list.limits) : null;
+  const sort = (next: NeedsOrder) => {
+    if (next === order) return;
+    keepNeedsOrder(next);
+    window.location.assign(withNeedsOrder(window.location.href, next));
+  };
+  const selectable = !deckOn && !board && view.list.canMoveToRoadmap === true && movableById.size > 0;
+  const select = { label: selecting ? "Done selecting" : "Select", act: () => { setSelecting(!selecting); setPicked(new Set()); } };
+  const active = board ? "" : deckOn ? "deck" : current;
+  const filters = segments.filter(one => one.key !== "needs-you" && one.key !== "all");
+  const tools = <div className="so-work-tools">
+    <KLinkSeg label="Show" current={active} items={oneColumn ? baseSegments.slice(0, 2) : segments} />
+    {oneColumn && filters.length > 0 && <KButton variant="ghost" lead="chevron" label={filters.find(one => one.key === active)?.label ?? "Status"}
+      aria-haspopup="dialog" onClick={event => menu(event.currentTarget, "Status", filters.map(one => ({
+        label: one.label, current: one.key === active, act: () => { if (one.key !== active) window.location.assign(one.href); },
+      })))} />}
+    {!oneColumn && sortable && <span data-needs-order={order}><NeedsOrderSelect order={order} onChange={sort} /></span>}
+    {!oneColumn && selectable && <KButton sm variant={selecting ? "outline" : "ghost"} label={select.label}
+      aria-pressed={selecting} data-work-select-toggle="" onClick={select.act} />}
+    <ToolsMenu view={view.list} more={[
+      ...(oneColumn && selectable ? [select] : []),
+      ...(oneColumn && sortable ? (["newest", "oldest"] as const).map(next => ({ label: ORDER_WORDS[next], current: next === order, act: () => sort(next) })) : []),
+      board ? { label: "List", href: view.list.layouts.list } : { label: "Board", href: view.list.layouts.board },
+    ]} />
+  </div>;
   return <div className="so-home so-work" data-kit-page data-work data-work-view={deckOn ? "deck" : current}>
-    <header className="so-work-h">
-      <div className="so-work-hl"><h1 className="so-work-t">Work</h1><span className="so-work-p">{view.projectName}</span></div>
-      <div className="so-work-tools"><KLinkSeg label="Show" current={board ? "" : deckOn ? "deck" : current} items={segments} />
-        {sortable && <span data-needs-order={order}><NeedsOrderSelect compact order={order} onChange={next => {
-          // The server sorts and pages it: read the list again in that order, from its first page.
-          keepNeedsOrder(next); window.location.assign(withNeedsOrder(window.location.href, next));
-        }} /></span>}
-        {!deckOn && !board && view.list.canMoveToRoadmap === true && movableById.size > 0 && (
-          <KButton sm variant={selecting ? "outline" : "ghost"} label={selecting ? "Done selecting" : "Select"}
-            aria-pressed={selecting} data-work-select-toggle=""
-            onClick={() => { setSelecting(prev => !prev); setPicked(new Set()); }} />
-        )}
-        <ToolsMenu view={view.list} more={[board ? { label: "List", href: view.list.layouts.list } : { label: "Board", href: view.list.layouts.board }]} /></div>
-    </header>
+    {phone ? tools : <KPageHeader title="Work" ctx={view.projectName} right={tools} />}
     {view.setup && <p className="so-work-setup" data-work-setup><a className="k-link" href={view.setup}>Finish setup</a></p>}
     {deckOn ? (
       view.swipeDecide === true && DecideDeck !== undefined ? (
@@ -406,7 +420,7 @@ export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDe
       </div>
     )}
     <div className={`so-triage so-work-split${shown !== null && !drawer && !oneColumn ? " has-panel" : ""}`}>
-      <div className="so-tri-list so-work-list" ref={list} aria-label="Tasks" onKeyDown={event => {
+      <div className="so-tri-list so-work-list so-inset" ref={list} aria-label="Tasks" onKeyDown={event => {
         if (oneColumn || board) return;
         if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); move(event.key === "ArrowDown" ? 1 : -1); }
       }}>
@@ -425,13 +439,16 @@ export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDe
           : sections.length === 0 ? <KEmpty title={current === "needs-you" ? "Nothing needs you." : view.list.empty?.text ?? "Nothing here."}
             {...(view.list.empty?.action && current !== "needs-you" ? { action: <KLinkButton sm label={view.list.empty.action.label} href={view.list.empty.action.href} /> } : {})} />
           : sections.map(section => <section key={section.key} className="so-work-grp" aria-label={`${section.label}, ${section.count}`} data-group={section.key}>
-            <KGroup label={section.label} count={<KCount n={section.count} ink={isNeeds(section.key)} />} />
+            <KGroup label={section.label} count={<KCount n={section.count} />} />
             {section.items.map(item => {
               const canPick = selecting && movableById.has(item.id);
               const checked = canPick && picked.has(item.id);
               const problemId = harnessProblemIdOf(item.id);
               const error = problemId === null ? undefined : dismissErrors[problemId];
               const quote = item.home?.agentQuote;
+              const action = item.home?.action ?? item.task?.need?.action ?? item.task?.action;
+              const link = item.act === "Open result" && action ? action.href : item.href;
+              const navigate = item.act === "Open result" || item.act === "Open";
               return <div key={item.id} data-row={item.id} data-selected={item.id === shownId && !oneColumn ? "" : undefined}
                 className={`so-work-row${item.id === leaving ? " so-ti-leave" : ""}${canPick ? " so-work-row-pick" : ""}`}
                 onClick={event => {
@@ -445,21 +462,24 @@ export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDe
                   if (oneColumn || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
                   // The row is one choice: its title and its act both select it, in place.
                   if (target.closest("a")) event.preventDefault();
+                  if (drawer) event.currentTarget.querySelector<HTMLElement>(".k-row-t")?.focus({ preventScroll: true });
                   choose(item.id);
                 }}>
                 {canPick && (
                   <input type="checkbox" className="so-work-check" aria-label={`Select ${item.title}`}
                     checked={checked} data-work-pick={item.id} onChange={() => togglePick(item.id)} />
                 )}
-                <KRow href={item.href} chip={<KChip word={item.chip.word} tone={item.chip.tone} />} title={item.title} wait={item.home !== null}
-                  desc={item.home?.agentQuote != null ? (item.home.line ?? "") : <WithCode text={item.reason ?? item.home?.line ?? item.task?.detail ?? ""} />}
+                <KRow href={link} chip={<RowStatusGlyph tone={item.chip.tone} verified={item.detail?.startsWith("Checks passed") ?? false} />} title={item.title}
+                  desc={<><KChip word={item.chip.word} tone={item.chip.tone} />
+                    {item.detail && item.detail !== item.chip.word && <> · {quote ? item.detail : <WithCode text={item.detail} />}</>}</>}
                   meta={[item.meta, presenceSummary(presence?.tasks[item.id])].filter(Boolean).join(" · ")}
                   action={item.task?.tidy?.label === "Restore"
                     ? <RestoreAct tidy={item.task.tidy} />
                     : problemId !== null
                       ? <DismissHarnessProblemButton problemId={problemId} rowId={item.id} onDone={done}
                           onError={message => setDismissErrors(previous => ({ ...previous, [problemId]: message }))} />
-                      : <KLinkButton sm label={item.act} href={item.href} tabIndex={-1} />}
+                      : navigate ? item.act
+                      : <KLinkButton sm label={item.act} href={action?.href ?? item.href} />}
                   message={error || quote ? <>
                     {error && <KNotice>{error}</KNotice>}
                     {quote && <AgentQuoteBlock quote={quote} inline />}
@@ -503,7 +523,6 @@ export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDe
 
 /** The segments, in Work's order and words. */
 const SEGMENTS: readonly (readonly [key: string, label: string])[] = [["needs-you", "Needs you"], ["all", "All"], ["running", "Running"], ["queued", "Queued"], ["completed", "Done"]];
-const isNeeds = (key: string): key is WorkNeedsGroup => key === "decide" || key === "review" || key === "unblock";
 /** How long an acted-on row takes to leave the list (none with reduced motion). */
 const LEAVE_MS = 200;
 const reducedMotion = (): boolean => matches("(prefers-reduced-motion: reduce)");

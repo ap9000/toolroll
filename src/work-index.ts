@@ -14,7 +14,7 @@ import { BUILT_IN, scopeTermsProblem, stopFactOf, unmetEdgeSql, type Store, type
 import { assignmentChecksForRun, type AssignmentSnapshot } from './assignment.js';
 import type { WorkAction, WorkSummaryAccess } from './work-summary.js';
 import type { WorkStatus, WorkView } from './workspace-projection.js';
-import { approvedCheckOf, checkBackingOf, completionBlockersOf, leadOnIt, plainReasonOf, replacedWords, requirementsOf, stageOfCode, taskStatusOf, unverifiedWhenRefuted, workToneOf, type ChecksFact, type TaskStatusFacts } from './task-status.js';
+import { approvedCheckOf, checkBackingOf, completionBlockersOf, leadOnIt, plainReasonOf, replacedWords, requirementsOf, reviewOutcomeOf, stageOfCode, taskStatusOf, unverifiedWhenRefuted, workToneOf, type ChecksFact, type TaskStatusFacts } from './task-status.js';
 import { releaseCoverageOf, type ReleaseMemo } from './release-coverage.js';
 import { buildReviewOf, REVIEW_FOLLOW_UP_ACTION, REVIEW_FOLLOW_UP_FOLDED_ACTION } from './review-switch.js';
 import {
@@ -73,6 +73,8 @@ export type WorkIndexItem = {
   /** Complete work whose check since it was accepted failed, is out of date (its command changed) or can't be read: the
    * fact the Complete headline doesn't say (everyday-9 E2). Absent otherwise. */
   check?: AfterCheck;
+  /** The review row's display outcome, projected while its saved checks and requirements are in hand. */
+  review?: ReturnType<typeof reviewOutcomeOf>;
   /** What a Needs you row asks of a person (needs-you.ts); null for every other row. */
   ask: Ask | null;
   /** The row's chip under its group: the specific ask (needs-you.ts askChipOf), or none. */
@@ -985,7 +987,7 @@ function resultReadinessFacts(store: Store, now: Date, root: string | undefined,
   const saved = read !== null && recorded?.status === 'failed' && (read.status === 'unavailable' || read.status === 'not-run')
     ? { ...read, status: 'failed' as const, exitCode: recorded.exitCode } : read;
   const listed: ChecksFact | null = saved === null ? recorded : { status: saved.status, exitCode: saved.exitCode, head: s(row, 'result_head'),
-    ...(saved.level == null ? {} : { level: saved.level }), ...(saved.running == null ? {} : { running: saved.running }), ...(saved.batch == null ? {} : { batch: saved.batch }) };
+    ...(saved.cause == null ? {} : { cause: saved.cause }), ...(saved.level == null ? {} : { level: saved.level }), ...(saved.running == null ? {} : { running: saved.running }), ...(saved.batch == null ? {} : { batch: saved.batch }) };
   const covered: ChecksFact | null = listed?.level === 'off' && listed.status !== 'passed' && listed.status !== 'failed'
     ? { ...listed, release: releaseCoverageOf(store, root, repo, s(row, 'result_head'), { memo }) } : listed;
   const proof = store.proofVerdictFor(run), accepted = store.proofAcceptance(run) !== null;
@@ -1344,10 +1346,11 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
   if (code === 'needs-approval' && s(row, 'route_change') !== null) detail = s(row, 'route_change')!;
   // A saved result that can't be accepted yet says its own reason, never one line for every such row.
   const planChanged = code === 'result-needs-attention' && n(row, 'plan_changed') === 1;
-  if (code === 'result-needs-attention') detail = resultHoldUpSentence({ hold: s(row, 'hold_id') === null ? null : holdReason ?? '', planChanged,
+  const holdUp = code !== 'result-needs-attention' ? null : { hold: s(row, 'hold_id') === null ? null : holdReason ?? '', planChanged,
     unapproved: n(row, 'approved') !== 1, question: s(row, 'question_id') !== null, running: n(row, 'live_lease') === 1, unfinished: s(row, 'unfinished') !== null,
     noCommit: !['built', 'no-change'].includes(s(row, 'result_outcome') ?? '') || (s(row, 'result_role') === 'builder' && n(row, 'head_ok') !== 1),
-    report: s(row, 'result_role') === 'scout' });
+    report: s(row, 'result_role') === 'scout' };
+  if (holdUp !== null) detail = resultHoldUpSentence(holdUp);
   if (code === 'result-needs-attention' && n(row, 'custody_unresolved')) detail = 'A process exit is not recorded. Open the result to check whether its work has stopped.';
   if (code === 'result-needs-attention' && ['built', 'no-change'].includes(s(row, 'result_outcome') ?? '')) { actionCode = 'open-result'; actionLabel = 'Open result'; }
   // Toolroll proves a build stopped itself; only a stop it can't prove from here offers "Check again", never a vouch.
@@ -1426,6 +1429,7 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
   if (!putAside && code === 'complete') views.push('completed');
   const after = code === 'complete' && (shared.check === 'failed' || shared.check === 'stale' || shared.check === 'unreadable') ? shared.check : null;
   const movedLabel = movedToRoadmap === null ? null : `Moved to Roadmap → ${movedToRoadmap.itemId}`;
+  const mismatch = verdict === 'refuted' && n(row, 'proof_failed_check') !== 1;
   const item: WorkIndexItem = { rootId: String(row['root_id']), activeTaskId: id, title: String(row['root_title']), repo: s(row, 'repo'),
     ...(after === null ? {} : { check: after }),
     state: String(row['state']) as TaskState, assignmentState, createdAt: String(row['created_at']), updatedAt: String(row['sort_at']), listedAt: String(row['list_at'] ?? row['sort_at']),
@@ -1438,10 +1442,14 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
           action: primaryAction === null ? null : { label: actionLabel, kind: actionCode === 'open-result' ? 'open-result' : 'open-task' }, views, rank: n(row, 'rank') },
     ask: !putAside && need ? ASKS[n(row, 'ask_rank')] ?? 'unblock' : null,
     askGroup: !putAside && need ? WORK_ASK_GROUPS.find(group => group === s(row, 'ask_group')) ?? 'other' : null,
-    chip: !putAside && need ? askChipOf({ headline: shared.headline, need: shared.need?.key ?? meaning?.need ?? null, planChanged, mismatch: verdict === 'refuted' && n(row, 'proof_failed_check') !== 1, ask: ASKS[n(row, 'ask_rank')] ?? 'unblock' }) : null,
+    chip: !putAside && need ? askChipOf({ headline: shared.headline, need: shared.need?.key ?? meaning?.need ?? null, planChanged, mismatch, ask: ASKS[n(row, 'ask_rank')] ?? 'unblock' }) : null,
     primaryAction: movedToRoadmap !== null ? null : primaryAction, completion: code === 'complete' ? { actor: String(row['checked_actor']), at: String(row['checked_at']), digest: String(row['checked_digest']), ...(landed === null ? {} : { landed }), ...(automatic ? { automatic: true as const } : {}) } : null,
     evidence: 'recorded', ...(lead === 'on-it' ? { lead: leadOnIt(leadName) } : {}), ...(archived === null ? {} : { archived }), ...(movedToRoadmap === null ? {} : { movedToRoadmap }) };
   const sentBackTo = s(row, 'sent_back_to');
+  if (!custody && sentBackTo === null && item.ask === 'review' && (ready !== null || holdUp !== null)) {
+    item.review = reviewOutcomeOf({ ...(ready ?? { checks: own === 'failed' ? { status: 'failed', head: null, exitCode: null } : null }),
+      mismatch, holdUp, report: s(row, 'result_role') === 'scout' });
+  }
   if (sentBackTo !== null && movedToRoadmap === null) {
     delete item.check;
     item.assignmentState = 'cancelled';

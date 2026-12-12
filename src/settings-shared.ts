@@ -12,6 +12,11 @@ export const RESULT_SHOT_CHOICES: readonly (readonly [ResultScreenshots, string]
 ];
 
 
+/** Display only. Routes still check every read and change. */
+export const settingsNavFor = (operator: boolean, approver: boolean, advanced: boolean) =>
+  operator && advanced ? "all" : operator || approver ? "system" : "basic";
+export type SettingsNav = ReturnType<typeof settingsNavFor>;
+
 const groupLabel = (slug: string): string =>
   SETTINGS_GROUPS.find(([, one]) => one === slug)?.[0] ?? "Settings";
 

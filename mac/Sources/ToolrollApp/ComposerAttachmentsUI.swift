@@ -533,15 +533,18 @@ public struct DroppedFolderProjectBar: View {
 }
 
 public struct ComposerAttachMenuButton: View {
+    let demoMode: Bool
     let compact: Bool
     let onAddAttachments: ([ComposerAttachment]) -> Void
     let onNoClipboardImage: (() -> Void)?
 
     public init(
+        demoMode: Bool,
         compact: Bool = false,
         onAddAttachments: @escaping ([ComposerAttachment]) -> Void,
         onNoClipboardImage: (() -> Void)? = nil
     ) {
+        self.demoMode = demoMode
         self.compact = compact
         self.onAddAttachments = onAddAttachments
         self.onNoClipboardImage = onNoClipboardImage
@@ -549,31 +552,41 @@ public struct ComposerAttachMenuButton: View {
 
     public var body: some View {
         Menu {
-            Button {
-                let picked = ComposerPanelPicker.pickFolders()
-                if !picked.isEmpty { onAddAttachments(picked) }
-            } label: {
-                Label("Add Folder as Context…", systemImage: "folder.badge.plus")
-            }
-
-            Button {
-                let picked = ComposerPanelPicker.pickImagesOrFiles()
-                if !picked.isEmpty { onAddAttachments(picked) }
-            } label: {
-                Label("Attach Image or File…", systemImage: "photo.badge.plus")
-            }
-
-            Divider()
-
-            Button {
-                let pasted = ComposerClipboardHelper.extractAttachmentsFromPasteboard(forceImageCheck: true)
-                if !pasted.isEmpty {
-                    onAddAttachments(pasted)
-                } else {
-                    onNoClipboardImage?()
+            if demoMode {
+                Section("Sample folders") {
+                    ForEach(DemoFixtures.folders) { folder in
+                        Button { onAddAttachments([folder]) } label: {
+                            Label(folder.displayName, systemImage: "folder")
+                        }
+                    }
                 }
-            } label: {
-                Label("Paste Image from Clipboard (⌘V)", systemImage: "doc.on.clipboard")
+            } else {
+                Button {
+                    let picked = ComposerPanelPicker.pickFolders()
+                    if !picked.isEmpty { onAddAttachments(picked) }
+                } label: {
+                    Label("Add Folder as Context…", systemImage: "folder.badge.plus")
+                }
+
+                Button {
+                    let picked = ComposerPanelPicker.pickImagesOrFiles()
+                    if !picked.isEmpty { onAddAttachments(picked) }
+                } label: {
+                    Label("Attach Image or File…", systemImage: "photo.badge.plus")
+                }
+
+                Divider()
+
+                Button {
+                    let pasted = ComposerClipboardHelper.extractAttachmentsFromPasteboard(forceImageCheck: true)
+                    if !pasted.isEmpty {
+                        onAddAttachments(pasted)
+                    } else {
+                        onNoClipboardImage?()
+                    }
+                } label: {
+                    Label("Paste Image from Clipboard (⌘V)", systemImage: "doc.on.clipboard")
+                }
             }
         } label: {
             Image(systemName: "plus")
@@ -587,7 +600,7 @@ public struct ComposerAttachMenuButton: View {
         .overlay(Circle().strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
         .contentShape(Circle())
         .fixedSize()
-        .help("Add folder as context, attach image, or paste screenshot (⌘V)")
+        .help(demoMode ? "Attach a sample folder" : "Add folder as context, attach image, or paste screenshot (⌘V)")
     }
 }
 

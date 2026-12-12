@@ -154,7 +154,7 @@ describe("work behind main gets a working way forward", () => {
       const store = openStore(db);
       try {
         const row = mergeChecklistOf(store, "t-b", later(4), { principal: "operator", repos: [repo] })!.rows.find(one => one.key === "up-to-date")!;
-        expect(row.say).toContain("main has 1 commit this work doesn't");
+        expect(row.say).toContain("Behind main by 1 commit");
         const cards = stepCardsOf({ store, family: store.taskFamilyOf("t-b", null, true)!, now: later(4), access: { principal: "operator", repos: [repo] }, evidenceRoot: join(base, "evidence") });
         expect(cards.behindMain).toMatchObject({ main: "main", behind: 1 });
       } finally { store.close(); }
@@ -215,7 +215,7 @@ describe("work behind main gets a working way forward", () => {
       expect(store.actionLedger({ repos: null }).filter(one => one.action === CATCH_UP_ACTION).map(one => one.outcome)).toEqual(["conflict"]);
       const row = mergeChecklistOf(store, revision, later(6), { principal: "operator", repos: [repo] })!.rows.find(one => one.key === "up-to-date")!;
       expect(row).toMatchObject({ mark: "no", act: null });
-      expect(row.say).toContain("conflict with it in b.txt");
+      expect(row.say).toContain("conflicted in b.txt");
       // Nothing moved main.
       expect((await exec("git", ["rev-parse", "main"], { cwd: repo })).stdout.trim()).toBe(mainNow);
     } finally { store.close(); }

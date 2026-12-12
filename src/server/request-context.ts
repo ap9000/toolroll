@@ -23,6 +23,8 @@ export type RequestFacts = {
   viewer?: { zone: string; locale: string; width: number };
   returnTo: string;
   actor?: string;
+  /** Destinations for Settings subpages, which don't carry the overview's setup facts. */
+  settingsNav?: () => import("../settings-shared.js").SettingsNav;
   createdTask?: string;
   /** This request's latency timeline (latency-timeline.ts): kept when the answer was slow. */
   timeline?: import("../latency-timeline.js").Timeline;

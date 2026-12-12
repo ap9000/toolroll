@@ -25,6 +25,8 @@ struct TaskDetailView: View {
     @State private var sendBackTarget: SendBackTarget?
     @State private var showHandoff = false
     @State private var showFullReport = false
+    @ScaledMetric(relativeTo: .footnote) private var termLabelWidth: CGFloat = 62
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.toolrollAppearance) private var appearance
@@ -87,8 +89,7 @@ struct TaskDetailView: View {
                     if !hasDecisionCard {
                         statusLine
                         Text(isRelease ? (releaseCard?.title ?? title) : title)
-                            .font(.system(size: 26, weight: .semibold))
-                            .tracking(-0.5)
+                            .font(.title2.weight(.semibold))
                             .foregroundStyle(ToolrollTheme.ink)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityAddTraits(.isHeader)
@@ -105,6 +106,7 @@ struct TaskDetailView: View {
                     }
 
                     bodyContent
+                    if !pinTaskActions { dock(proxy: proxy) }
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
@@ -118,20 +120,17 @@ struct TaskDetailView: View {
             }
             .sensoryFeedback(.success, trigger: refreshed)
             .sensoryFeedback(.success, trigger: actionSuccessCount)
-            .safeAreaInset(edge: .bottom) {
-                dock(proxy: proxy)
+            .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if pinTaskActions { dock(proxy: proxy) }
             }
         }
         .overlay(alignment: .top) { SigningBanner(wording: appState.signingWording) }
         .discardingLinks()
+        .navigationTitle(headerMeta)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                Text(headerMeta)
-                    .font(.subheadline.monospaced().weight(.medium))
-                    .foregroundStyle(ToolrollTheme.muted)
-                    .lineLimit(1)
-            }
             if handoffURL != nil {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showOpenOnMac = true } label: { Image(systemName: "laptopcomputer") }
@@ -345,30 +344,28 @@ struct TaskDetailView: View {
 
     @ViewBuilder
     private var statusLine: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             if let moved = steps.value?.movedToRoadmap {
-                StatusDotLabel(word: "Moved to Roadmap → \(moved.itemId)", tone: .neutral, size: .footnote)
+                StatusLabel(word: "Moved to Roadmap → \(moved.itemId)", tone: .neutral, size: .subheadline)
             } else if let cards = steps.value, case .watchLive = next {
-                LiveDot()
-                Text(PlanSteps.progress(cards)?.label ?? "Running")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(ToolrollTheme.info)
+                StatusLabel(word: PlanSteps.progress(cards)?.label ?? "Running", tone: .live, size: .subheadline)
             } else if next == .approvePlan, steps.value?.waitingTerms != nil {
-                InkChip(text: "Needs your approval")
+                StatusLabel(word: "Needs your approval", tone: .needs, size: .subheadline)
                 ageText(prefix: notice?.kind == .changed ? "Plan updated" : "Planned")
             } else if next == .reviewChanges {
-                InkChip(text: "Ready for your review")
+                let tone = row?.workStatus(steps: steps.value) ?? (steps.value?.passedChecks == nil ? WorkTone.needs : .done)
+                StatusLabel(word: "Ready for your review", tone: tone, size: .subheadline)
                 ageText(prefix: "Finished")
             } else if let row {
-                if let chip = row.kind.chip(for: row) { InkChip(text: chip) } else {
-                    StatusDotLabel(word: row.kind.word(for: row), tone: row.kind.tone, size: .footnote)
-                }
+                let word = row.check != nil || steps.value?.check != nil
+                    ? row.workSummary(steps: steps.value, diff: diff.value) : row.kind.word(for: row)
+                StatusLabel(word: word, tone: row.workStatus(steps: steps.value), size: .subheadline)
                 ageText(prefix: nil)
-            } else if let chip = next.chip {
-                StatusDotLabel(word: chip.word, tone: chip.tone, size: .footnote)
+            } else if let status = next.fallbackStatus {
+                StatusLabel(word: status.word, tone: status.tone, size: .subheadline)
             }
-            Spacer(minLength: 0)
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder
@@ -405,8 +402,7 @@ struct TaskDetailView: View {
         } else if let age = row?.age, !age.isEmpty {
             Text(prefix.map { "\($0) \(age)" } ?? age)
                 .font(.footnote)
-                .foregroundStyle(ToolrollTheme.muted)
-                .lineLimit(1)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -424,7 +420,6 @@ struct TaskDetailView: View {
     @ViewBuilder
     private func decisionCardContent(decision: ApprovalDecision, terms: ApprovalTerms, cards: StepCards) -> some View {
         let alwaysAsks = cards.approveAlwaysAsks
-        let until = unlockedUntil(alwaysAsks: alwaysAsks)
         let bullets = decision.summaryBullets
 
         // Work that always asks (protected paths): the same banner as the full view, above everything on the card.
@@ -432,23 +427,16 @@ struct TaskDetailView: View {
             RiskBanner(reason: reason, paths: cards.passkey?.protectedPaths ?? [], verb: "Approving")
         }
 
-        if let waitingLine = decision.waitingLine ?? appState.waitingPositionLine(for: taskId) {
-            Text(verbatim: waitingLine)
-                .font(.footnote.monospaced().weight(.medium))
-                .foregroundStyle(ToolrollTheme.muted)
-                .padding(.horizontal, 2)
-                .accessibilityLabel(waitingLine)
-        }
-
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 8) {
-                InkChip(text: "DECISION")
-                if let fromLine = decision.fromLine {
-                    Text(verbatim: fromLine)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(ToolrollTheme.muted)
-                        .lineLimit(1)
+                StatusGlyph(tone: .needs)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Needs your approval").font(.subheadline)
+                    if let waitingLine = decision.waitingLine ?? appState.waitingPositionLine(for: taskId) {
+                        Text(verbatim: waitingLine).font(.footnote)
+                    }
                 }
+                .foregroundStyle(.secondary)
                 Spacer(minLength: 8)
                 Button {
                     Task {
@@ -470,47 +458,40 @@ struct TaskDetailView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(appState.actionInFlight)
-                .padding(.trailing, -5)
-                .padding(.vertical, -5)
                 .accessibilityLabel("Put aside")
                 .accessibilityHint("Moves to the next waiting task without answering")
             }
 
             Text(verbatim: decision.question)
-                .font(.system(size: 22, weight: .semibold))
-                .tracking(-0.4)
+                .font(.title2.weight(.semibold))
                 .foregroundStyle(ToolrollTheme.ink)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
 
-            if bullets.isEmpty {
-                DecisionRiskChart(risk: decision.risk)
-            } else if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 12) {
-                    decisionSummaryBullets(bullets)
-                    DecisionRiskChart(risk: decision.risk)
+            if !bullets.isEmpty { decisionSummaryBullets(bullets) }
+
+            if decision.fromLine != nil || decision.executionLine != nil {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let from = decision.fromLine { Text("Plan \(from)") }
+                    if let executionLine = decision.executionLine { Text(verbatim: executionLine) }
                 }
-            } else {
-                HStack(alignment: .top, spacing: 14) {
-                    decisionSummaryBullets(bullets)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    DecisionRiskChart(risk: decision.risk)
-                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
 
-            if let executionLine = decision.executionLine {
-                Text(verbatim: executionLine)
-                    .font(.footnote.monospaced().weight(.medium))
-                    .foregroundStyle(ToolrollTheme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
+            let notable = decision.risk.notable
+            if !notable.isEmpty {
+                VStack(spacing: 6) {
+                    ForEach(notable, id: \.label) { fact in
+                        LabeledContent(fact.label, value: fact.level.spokenWord.capitalized)
+                    }
+                }
+                .font(.subheadline)
             }
 
             let consent = terms.consentSurface(decision: decision)
             let changed = changedLabels(terms)
-
-            if let reason = cards.approveAlwaysAsks {
-                RiskBanner(reason: reason, paths: cards.passkey?.protectedPaths ?? [], verb: "Approving")
-            }
 
             if !consent.warnings.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -542,138 +523,39 @@ struct TaskDetailView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     ForEach(Array(consent.rows.enumerated()), id: \.offset) { _, row in
-                        let valueText: String = matches(row.label, ["may cost", "budget", "cost"])
-                            ? compactCost(row.words)
-                            : sentenceCased(row.words)
-                        VStack(alignment: .leading, spacing: 4) {
-                            compactDetailRow(
-                                matches(row.label, ["may cost", "budget", "cost"]) ? "Budget" : row.label,
-                                valueText,
-                                changed: changed.contains(row.label.lowercased())
-                            )
-                            if !row.lines.isEmpty {
+                        let label = matches(row.label, ["may cost", "budget", "cost"]) ? "Budget" : row.label
+                        let layout = dynamicTypeSize.isAccessibilitySize
+                            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+                        layout {
+                            Text(verbatim: label)
+                                .foregroundStyle(.secondary)
+                                .frame(width: dynamicTypeSize.isAccessibilitySize ? nil : termLabelWidth, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: row.words)
+                                    .background(changed.contains(row.label.lowercased()) ? ToolrollTheme.changedMark : .clear)
                                 ForEach(Array(row.lines.enumerated()), id: \.offset) { _, extra in
                                     Text(verbatim: extra)
-                                        .font(.caption)
-                                        .foregroundStyle(ToolrollTheme.muted)
-                                        .fixedSize(horizontal: false, vertical: true)
+                                        .font(matches(row.label, ["files"]) ? .caption.monospaced() : .footnote)
+                                        .foregroundStyle(.secondary)
                                 }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        .font(.footnote)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityElement(children: .combine)
                     }
                 }
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(ToolrollTheme.hairline, lineWidth: 1)
-                )
+                .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
 
-            if let notice {
-                NoticeView(notice: notice, verb: .approve)
-            }
-
-            if !isDemoDone {
-                TextField("Anything to add?", text: $decisionNote, axis: .vertical)
-                    .lineLimit(1...4)
-                    .font(.subheadline)
-                    .foregroundStyle(ToolrollTheme.ink)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 11)
-                    .frame(minHeight: 44)
-                    .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(ToolrollTheme.controlLine, lineWidth: 1)
-                    )
-                    .disabled(appState.actionInFlight || !appState.canRunActions)
-                    .accessibilityLabel("Anything to add?")
-                    .accessibilityHint("Optional note sent with the button you press")
-
-                if appState.isOffline {
-                    pausedBar
-                } else if needsPasskeySetup {
-                    ApprovalsNeedPasskeyCard(appState: appState)
-                } else {
-                    if let until {
-                        UnlockedLine(until: until, appState: appState)
-                    }
-
-                    VStack(spacing: 8) {
-                        Button {
-                            let note = decisionNote
-                            Task {
-                                if await appState.approveAndBuild(taskId: taskId, terms: terms, note: note) {
-                                    decisionNote = ""
-                                    actionSuccessCount += 1
-                                    await advanceAfterAnswer()
-                                }
-                            }
-                        } label: {
-                            approveAndBuildLabel(
-                                recommended: decision.recommended == .approve,
-                                glyph: until == nil,
-                                deliberate: alwaysAsks != nil
-                            )
-                        }
-                        .modifier(PrimaryStyle(deliberate: alwaysAsks != nil))
-                        .disabled(appState.actionInFlight || !appState.canRunActions)
-                        .accessibilityLabel(decision.recommended == .approve ? "Approve and build, Recommended" : "Approve and build")
-                        .accessibilityHint(approveCaption(alwaysAsks: alwaysAsks, unlocked: until != nil))
-
-                        Button {
-                            let note = decisionNote
-                            Task {
-                                if await appState.planDifferently(taskId: taskId, cards: cards, note: note) {
-                                    decisionNote = ""
-                                    actionSuccessCount += 1
-                                    await advanceAfterAnswer()
-                                }
-                            }
-                        } label: {
-                            Text("Plan it differently")
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                        }
-                        .buttonStyle(OutlineButtonStyle(compact: true))
-                        .disabled(appState.actionInFlight || !appState.canRunActions)
-                        .accessibilityLabel("Plan it differently")
-                        .accessibilityHint("Sends the plan back to the planner with your note")
-
-                        Button {
-                            let note = decisionNote
-                            Task {
-                                if await appState.declineDecision(
-                                    taskId: taskId,
-                                    cards: cards,
-                                    note: note,
-                                    onOpenOnMac: { showOpenOnMac = true }
-                                ) {
-                                    decisionNote = ""
-                                    actionSuccessCount += 1
-                                    await advanceAfterAnswer()
-                                }
-                            }
-                        } label: {
-                            Text("Decline")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(ToolrollTheme.muted)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(appState.actionInFlight || !appState.canRunActions)
-                        .accessibilityLabel("Decline")
-                        .accessibilityHint("Declines or stops this task")
-                    }
-                }
+            if !pinDecisionActions {
+                decisionActions(decision: decision, terms: terms, cards: cards)
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .card()
 
         DisclosureGroup(isExpanded: $showFullPlan) {
             VStack(alignment: .leading, spacing: 12) {
@@ -686,12 +568,12 @@ struct TaskDetailView: View {
         } label: {
             HStack(spacing: 8) {
                 Text("See the full plan")
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(ToolrollTheme.ink)
                 Spacer(minLength: 8)
                 if let scopeMeta = decision.planScopeLine {
                     Text(verbatim: scopeMeta)
-                        .font(.footnote.monospaced())
+                        .font(.footnote)
                         .foregroundStyle(ToolrollTheme.muted)
                 }
             }
@@ -720,7 +602,7 @@ struct TaskDetailView: View {
                         .offset(y: -2)
                         .accessibilityHidden(true)
                     Text(verbatim: line)
-                        .font(.system(size: 14.5))
+                        .font(.subheadline)
                         .lineSpacing(2)
                         .foregroundStyle(ToolrollTheme.body)
                         .fixedSize(horizontal: false, vertical: true)
@@ -730,29 +612,136 @@ struct TaskDetailView: View {
         }
     }
 
+    /// A tall dock can leave no room to read the plan in landscape or at accessibility sizes.
+    private var pinTaskActions: Bool {
+        verticalSizeClass != .compact && !dynamicTypeSize.isAccessibilitySize
+    }
+
+    private var pinDecisionActions: Bool {
+        pinTaskActions && !needsPasskeySetup && notice == nil
+    }
+
     @ViewBuilder
-    private func approveAndBuildLabel(recommended: Bool, glyph: Bool, deliberate: Bool) -> some View {
+    private func decisionActions(decision: ApprovalDecision, terms: ApprovalTerms, cards: StepCards) -> some View {
+        let alwaysAsks = cards.approveAlwaysAsks
+        let until = unlockedUntil(alwaysAsks: alwaysAsks)
+        if let notice {
+            NoticeView(notice: notice, verb: .approve)
+        }
+
+        if !isDemoDone {
+            TextField("Anything to add?", text: $decisionNote, axis: .vertical)
+                .lineLimit(1...4)
+                .font(.subheadline)
+                .foregroundStyle(ToolrollTheme.ink)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 11)
+                .frame(minHeight: 44)
+                .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(ToolrollTheme.controlLine, lineWidth: 1)
+                )
+                .disabled(appState.actionInFlight || !appState.canRunActions)
+                .accessibilityIdentifier("decision.note")
+                .accessibilityLabel("Anything to add?")
+                .accessibilityHint("Optional note sent with the button you press")
+
+            if appState.isOffline {
+                pausedBar
+            } else if needsPasskeySetup {
+                ApprovalsNeedPasskeyCard(appState: appState)
+            } else {
+                if let until {
+                    UnlockedLine(until: until, appState: appState)
+                }
+
+                VStack(spacing: 8) {
+                    Button {
+                        let note = decisionNote
+                        Task {
+                            if await appState.approveAndBuild(taskId: taskId, terms: terms, note: note) {
+                                decisionNote = ""
+                                actionSuccessCount += 1
+                                await advanceAfterAnswer()
+                            }
+                        }
+                    } label: {
+                        approveAndBuildLabel(
+                            recommended: decision.recommended == .approve,
+                            glyph: until == nil
+                        )
+                    }
+                    .modifier(PrimaryStyle(deliberate: alwaysAsks != nil))
+                    .disabled(appState.actionInFlight || !appState.canRunActions)
+                    .accessibilityLabel(decision.recommended == .approve ? "Approve and build, Recommended" : "Approve and build")
+                    .accessibilityHint(approveCaption(alwaysAsks: alwaysAsks, unlocked: until != nil))
+
+                    let layout = dynamicTypeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
+                    layout {
+                        Button {
+                            let note = decisionNote
+                            Task {
+                                if await appState.planDifferently(taskId: taskId, cards: cards, note: note) {
+                                    decisionNote = ""
+                                    actionSuccessCount += 1
+                                    await advanceAfterAnswer()
+                                }
+                            }
+                        } label: {
+                            Text("Plan it differently").multilineTextAlignment(.center)
+                        }
+                        .buttonStyle(OutlineButtonStyle(compact: true))
+                        .disabled(appState.actionInFlight || !appState.canRunActions)
+                        .accessibilityLabel("Plan it differently")
+                        .accessibilityHint("Sends the plan back to the planner with your note")
+
+                        Button {
+                            let note = decisionNote
+                            Task {
+                                if await appState.declineDecision(
+                                    taskId: taskId,
+                                    cards: cards,
+                                    note: note,
+                                    onOpenOnMac: { showOpenOnMac = true }
+                                ) {
+                                    decisionNote = ""
+                                    actionSuccessCount += 1
+                                    await advanceAfterAnswer()
+                                }
+                            }
+                        } label: {
+                            Text("Decline")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(ToolrollTheme.muted)
+                                .frame(minWidth: 80, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(appState.actionInFlight || !appState.canRunActions)
+                        .accessibilityLabel("Decline")
+                        .accessibilityHint("Declines or stops this task")
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func approveAndBuildLabel(recommended: Bool, glyph: Bool) -> some View {
         if appState.actionInFlight {
             ProgressView().tint(ToolrollTheme.muted)
         } else {
-            let pillForeground = deliberate ? appearance.signalText : appearance.onSignal
-            let pillFill = deliberate ? appearance.signal.opacity(0.12) : appearance.onSignal.opacity(0.16)
-            HStack(spacing: 8) {
-                if glyph {
-                    Image(systemName: "faceid")
-                        .accessibilityHidden(true)
-                }
-                Text("Approve and build")
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+            ViewThatFits(in: .horizontal) {
                 if recommended {
-                    Text("Recommended")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(pillForeground)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(pillFill, in: Capsule())
+                    HStack {
+                        if glyph { Image(systemName: "faceid") }
+                        Text("Approve and build")
+                        Text("Recommended").font(.caption)
+                    }
+                    .fixedSize()
                 }
+                actionLabel("Approve and build", glyph: glyph)
             }
         }
     }
@@ -777,14 +766,14 @@ struct TaskDetailView: View {
             ForEach(Array(plan.enumerated()), id: \.offset) { _, step in
                 HStack(alignment: .top, spacing: 10) {
                     Text("\(step.number)")
-                        .font(.caption.monospaced().weight(.medium))
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(ToolrollTheme.ink)
                         .frame(width: 20, height: 20)
                         .overlay(Circle().strokeBorder(ToolrollTheme.controlLine, lineWidth: 1))
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(step.title)
-                            .font(.system(size: 14.5, weight: .medium))
+                            .font(.subheadline.weight(.medium))
                             .foregroundStyle(ToolrollTheme.ink)
                         if let detail = step.detail {
                             markdownText(detail.trimmingTrailingPeriod)
@@ -866,7 +855,7 @@ struct TaskDetailView: View {
             VStack(alignment: .leading, spacing: 6) {
                 SectionLabel(doneRow != nil ? "Done when" : "Goal")
                 Text(verbatim: sentenceCased(criterion.words).trimmingTrailingPeriod + ".")
-                    .font(.system(size: 15))
+                    .font(.subheadline)
                     .lineSpacing(3)
                     .foregroundStyle(ToolrollTheme.ink)
                     .padding(.horizontal, changed.contains(criterion.label.lowercased()) ? 3 : 0)
@@ -888,14 +877,14 @@ struct TaskDetailView: View {
                 ForEach(Array(plan.enumerated()), id: \.offset) { _, step in
                     HStack(alignment: .top, spacing: 12) {
                         Text("\(step.number)")
-                            .font(.caption.monospaced().weight(.medium))
+                            .font(.caption.weight(.medium))
                             .foregroundStyle(ToolrollTheme.ink)
                             .frame(width: 20, height: 20)
                             .overlay(Circle().strokeBorder(ToolrollTheme.controlLine, lineWidth: 1))
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(step.title)
-                                .font(.system(size: 15, weight: .medium))
+                                .font(.subheadline.weight(.medium))
                                 .foregroundStyle(ToolrollTheme.ink)
                             if let detail = step.detail {
                                 markdownText(detail.trimmingTrailingPeriod)
@@ -919,8 +908,8 @@ struct TaskDetailView: View {
         VStack(spacing: 0) {
             if let costRow {
                 factRow("Budget", changed: changed.contains(costRow.label.lowercased())) {
-                    Text(verbatim: compactCost(costRow.words))
-                        .font(.subheadline.monospaced())
+                    Text(verbatim: costRow.words)
+                        .font(.subheadline)
                 }
             }
             if let filesRow {
@@ -929,10 +918,10 @@ struct TaskDetailView: View {
                     filesList(filesRow)
                 } label: {
                     HStack {
-                        Text("Files").font(.system(size: 15)).foregroundStyle(ToolrollTheme.muted)
+                        Text("Files").font(.subheadline).foregroundStyle(ToolrollTheme.muted)
                         Spacer(minLength: 8)
                         Text(filesCountLabel(filesRow))
-                            .font(.system(size: 15))
+                            .font(.subheadline)
                             .foregroundStyle(ToolrollTheme.ink)
                             .padding(.horizontal, changed.contains(filesRow.label.lowercased()) ? 3 : 0)
                             .background(changed.contains(filesRow.label.lowercased()) ? ToolrollTheme.changedMark : .clear, in: RoundedRectangle(cornerRadius: 3))
@@ -946,7 +935,7 @@ struct TaskDetailView: View {
                 if costRow != nil || filesRow != nil { rowDivider }
                 factRow("Network", changed: changed.contains(networkRow.label.lowercased())) {
                     Text(verbatim: sentenceCased(networkRow.words))
-                        .font(.system(size: 15))
+                        .font(.subheadline)
                         .multilineTextAlignment(.trailing)
                 }
             }
@@ -971,7 +960,7 @@ struct TaskDetailView: View {
                     .padding(.top, 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 } label: {
-                    Text("Details").font(.system(size: 15)).foregroundStyle(ToolrollTheme.muted)
+                    Text("Details").font(.subheadline).foregroundStyle(ToolrollTheme.muted)
                 }
                 .tint(ToolrollTheme.muted)
                 .padding(.horizontal, 16)
@@ -993,7 +982,7 @@ struct TaskDetailView: View {
 
     private func factRow<Value: View>(_ label: String, changed: Bool, @ViewBuilder value: () -> Value) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label).font(.system(size: 15)).foregroundStyle(ToolrollTheme.muted)
+            Text(label).font(.subheadline).foregroundStyle(ToolrollTheme.muted)
             Spacer(minLength: 8)
             value()
                 .foregroundStyle(ToolrollTheme.ink)
@@ -1025,20 +1014,6 @@ struct TaskDetailView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 8)
         }
-    }
-
-    private func compactCost(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        // "Up to $2.00 · stops after 20 min without progress" reads as "≤ $2.00 · 20m".
-        if let dollarRange = trimmed.range(of: #"\$[0-9]+(?:\.[0-9]+)?"#, options: .regularExpression) {
-            let price = String(trimmed[dollarRange])
-            if let minMatch = trimmed.range(of: #"([0-9]+)\s*min"#, options: .regularExpression) {
-                let digits = trimmed[minMatch].filter(\.isNumber)
-                if !digits.isEmpty { return "≤ \(price) · \(digits)m" }
-            }
-            return "≤ \(price)"
-        }
-        return trimmed
     }
 
     private func filesCountLabel(_ row: ApprovalTerms.Row) -> String {
@@ -1074,13 +1049,13 @@ struct TaskDetailView: View {
         let blockers = cards.review?.accept?.blockers ?? []
         // "All 42 checks passed": with a result run, the evidence section says it (openable once the check's output
         // arrives), so it shows once.
-        let passed = blockers.isEmpty ? checksLine(cards) : nil
+        let passed = cards.passedChecks
         if !blockers.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Label(blockers.count == 1 ? "1 problem to know about" : "\(blockers.count) problems to know about", systemImage: "exclamationmark.circle")
                     .font(.subheadline.weight(.semibold))
                 ForEach(Array(blockers.enumerated()), id: \.offset) { _, line in
-                    markdownText(line).font(.footnote.monospaced())
+                    markdownText(line).font(.footnote)
                 }
             }
             .foregroundStyle(ToolrollTheme.dangerInk)
@@ -1094,7 +1069,7 @@ struct TaskDetailView: View {
             VStack(alignment: .leading, spacing: 6) {
                 SectionLabel("What changed")
                 markdownText(changed.trimmingTrailingPeriod + ".")
-                    .font(.system(size: 15))
+                    .font(.subheadline)
                     .lineSpacing(3)
                     .foregroundStyle(ToolrollTheme.ink)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1126,7 +1101,7 @@ struct TaskDetailView: View {
                         Text(verbatim: title).font(.headline).foregroundStyle(ToolrollTheme.ink).fixedSize(horizontal: false, vertical: true)
                     }
                     if let summary = report.summary, !summary.isEmpty {
-                        Text(verbatim: summary).font(.system(size: 15)).lineSpacing(3).foregroundStyle(ToolrollTheme.ink).fixedSize(horizontal: false, vertical: true)
+                        Text(verbatim: summary).font(.subheadline).lineSpacing(3).foregroundStyle(ToolrollTheme.ink).fixedSize(horizontal: false, vertical: true)
                     }
                     if let body = result.reportBody {
                         reportBody(body, truncated: report.truncated)
@@ -1194,7 +1169,7 @@ struct TaskDetailView: View {
     private func reportBody(_ body: String, truncated: Bool) -> some View {
         let preview = ReportBodyPreview(body)
         return VStack(alignment: .leading, spacing: 6) {
-            ReplyText(text: showFullReport || !preview.clipped ? body : preview.text, font: .system(size: 15))
+            ReplyText(text: showFullReport || !preview.clipped ? body : preview.text, font: .subheadline)
             if preview.clipped {
                 Button(showFullReport ? "Show less" : "Show full report") {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { showFullReport.toggle() }
@@ -1214,7 +1189,7 @@ struct TaskDetailView: View {
 
     /// A written summary or handoff conclusion.
     private func resultText(_ text: String) -> some View {
-        Text(verbatim: text).font(.system(size: 15)).lineSpacing(3).foregroundStyle(ToolrollTheme.ink)
+        Text(verbatim: text).font(.subheadline).lineSpacing(3).foregroundStyle(ToolrollTheme.ink)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -1241,7 +1216,7 @@ struct TaskDetailView: View {
                 SectionLabel(findings.count == 1 ? "1 finding" : "\(findings.count) findings")
                 ForEach(findings, id: \.id) { finding in
                     HStack(alignment: .top, spacing: 10) {
-                        if let severity = finding.severity { InkChip(text: severity, outlined: severity != "HIGH") }
+                        if let severity = finding.severity { StatusLabel(word: severity, tone: severity == "HIGH" ? .failed : .needs) }
                         VStack(alignment: .leading, spacing: 3) {
                             if let file = finding.file {
                                 Text(verbatim: finding.line.map { "\(file):\($0)" } ?? file)
@@ -1273,13 +1248,6 @@ struct TaskDetailView: View {
         case "closed": return "Closed"
         default: return state
         }
-    }
-
-    /// "All 42 checks passed", from the Checks step the Mac sent.
-    private func checksLine(_ cards: StepCards) -> String? {
-        let sentence = cards.cards?.first(where: { $0.key == .checks && $0.state == .done })?.sentence
-        guard let sentence, sentence.localizedCaseInsensitiveContains("passed") else { return nil }
-        return sentence.trimmingTrailingPeriod
     }
 
     /// The build step's own summary of the result, when it wrote one.
@@ -1369,19 +1337,9 @@ struct TaskDetailView: View {
                     let live = step.state == .current || step.mark == .live
                     let done = step.state == .done
                     HStack(spacing: 12) {
-                        Group {
-                            if live {
-                                Circle().fill(ToolrollTheme.info)
-                            } else if done {
-                                Image(systemName: "checkmark.circle.fill").resizable().foregroundStyle(ToolrollTheme.success)
-                            } else {
-                                Circle().strokeBorder(ToolrollTheme.controlLine, lineWidth: 1)
-                            }
-                        }
-                        .frame(width: 20, height: 20)
-                        .accessibilityHidden(true)
+                        StatusGlyph(tone: live ? .live : done ? .done : tone(step.mark))
                         Text(step.title)
-                            .font(.system(size: 15, weight: live ? .medium : .regular))
+                            .font(.subheadline.weight(live ? .medium : .regular))
                             .foregroundStyle(live || done ? ToolrollTheme.ink : ToolrollTheme.muted)
                         Spacer(minLength: 8)
                         if live {
@@ -1410,7 +1368,7 @@ struct TaskDetailView: View {
                     SectionLabel("Files")
                     Spacer()
                     filesSummary(value)
-                        .font(.footnote.monospaced())
+                        .font(.footnote)
                         .foregroundStyle(ToolrollTheme.muted)
                 }
                 .padding(.horizontal, 2)
@@ -1480,10 +1438,7 @@ struct TaskDetailView: View {
     private func historyRow(_ card: StepCard, isLast: Bool) -> some View {
         HStack(alignment: .top, spacing: 10) {
             VStack(spacing: 0) {
-                Circle()
-                    .fill(tone(card.mark).hue)
-                    .frame(width: 7, height: 7)
-                    .padding(.top, 4)
+                StatusGlyph(tone: tone(card.mark)).font(.footnote)
                 if !isLast {
                     Rectangle()
                         .fill(ToolrollTheme.hairline)
@@ -1504,7 +1459,7 @@ struct TaskDetailView: View {
                     if let at = RelativeTime.date(card.finishedAt ?? card.at) {
                         TimelineView(.periodic(from: .now, by: 60)) { context in
                             Text(RelativeTime.ago(at, now: context.date))
-                                .font(.caption2.monospaced())
+                                .font(.caption2)
                                 .foregroundStyle(ToolrollTheme.subtle)
                         }
                     }
@@ -1518,7 +1473,7 @@ struct TaskDetailView: View {
                 let facts = stepFacts(card)
                 if !facts.isEmpty {
                     Text(facts)
-                        .font(.caption2.monospaced())
+                        .font(.caption2)
                         .foregroundStyle(ToolrollTheme.subtle)
                 }
             }
@@ -1553,7 +1508,7 @@ struct TaskDetailView: View {
             Text(label).font(.caption).foregroundStyle(ToolrollTheme.muted)
             Spacer()
             Text(value)
-                .font(.caption.monospaced())
+                .font(.caption)
                 .foregroundStyle(ToolrollTheme.ink)
                 .textSelection(.enabled)
         }
@@ -1565,7 +1520,16 @@ struct TaskDetailView: View {
     @ViewBuilder
     private func dock(proxy: ScrollViewProxy) -> some View {
         if hasDecisionCard, next == .approvePlan {
-            EmptyView()
+            if pinDecisionActions, !isDemoDone, let cards = steps.value,
+               let terms = cards.waitingTerms, let decision = terms.decision {
+                VStack(spacing: 8) {
+                    decisionActions(decision: decision, terms: terms, cards: cards)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(ToolrollTheme.paper)
+                .overlay(alignment: .top) { Divider() }
+            }
         } else if next != .none || notice != nil || finishOffer != nil {
             VStack(spacing: 10) {
                 if let notice { NoticeView(notice: notice, verb: next == .reviewChanges ? .accept : .approve) }
@@ -1637,7 +1601,7 @@ struct TaskDetailView: View {
             VStack(alignment: .leading, spacing: 6) {
                 SectionLabel("Context")
                 markdownText(question.recap)
-                    .font(.system(size: 14.5))
+                    .font(.subheadline)
                     .lineSpacing(3)
                     .foregroundStyle(ToolrollTheme.body)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1651,7 +1615,7 @@ struct TaskDetailView: View {
         VStack(alignment: .leading, spacing: 10) {
             SectionLabel("Question")
             Text(verbatim: question.text)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.headline)
                 .foregroundStyle(ToolrollTheme.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -1671,7 +1635,7 @@ struct TaskDetailView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                                     Text(verbatim: option.label)
-                                        .font(.system(size: 15, weight: .semibold))
+                                        .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(ToolrollTheme.ink)
                                         .multilineTextAlignment(.leading)
                                     if option.recommended {
@@ -1860,7 +1824,7 @@ struct TaskDetailView: View {
                         .font(.footnote.monospaced().weight(.medium))
                         .foregroundStyle(ToolrollTheme.muted)
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Image(systemName: card.ci.state == "passed" ? "checkmark.circle" : card.ci.state == "failed" ? "xmark.circle" : "clock")
+                        Image(systemName: card.ci.state == "passed" ? "checkmark.circle.fill" : card.ci.state == "failed" ? "xmark.circle.fill" : "clock")
                             .font(.footnote)
                             .foregroundStyle(card.ci.state == "failed" ? ToolrollTheme.dangerInk : ToolrollTheme.muted)
                             .accessibilityHidden(true)
@@ -1871,7 +1835,7 @@ struct TaskDetailView: View {
                     }
                     ForEach(Array((card.consequence + [card.stopped].compactMap { $0 }).enumerated()), id: \.offset) { _, line in
                         Text(verbatim: line)
-                            .font(.system(size: 14.5))
+                            .font(.subheadline)
                             .foregroundStyle(ToolrollTheme.body)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -1914,7 +1878,7 @@ struct TaskDetailView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 } label: {
                     Text(card.changes.commits.map { "Changes (\($0.count))" } ?? "Changes")
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(ToolrollTheme.ink)
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         .contentShape(Rectangle())
@@ -2010,7 +1974,9 @@ struct TaskDetailView: View {
         // No passkey yet: say how to finish instead of an Accept that would fail.
         let setupFirst = !isDemoDone && steps.value?.review != nil && !appState.isOffline && needsPasskeySetup
         if setupFirst { ApprovalsNeedPasskeyCard(appState: appState) }
-        HStack(spacing: 10) {
+        let stacked = dynamicTypeSize >= .xLarge || alwaysAsks != nil
+        let layout = stacked ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+        layout {
             Group {
                 if let first = firstFileRoute {
                     NavigationLink(value: Route.diff(first)) { Text("Review diff") }
@@ -2021,7 +1987,7 @@ struct TaskDetailView: View {
                         .disabled(diff.value?.files.isEmpty ?? true)
                 }
             }
-            .frame(maxWidth: isDemoDone || steps.value?.review == nil || setupFirst ? .infinity : 150)
+            .frame(maxWidth: stacked || isDemoDone || steps.value?.review == nil || setupFirst ? .infinity : 150)
             if isDemoDone || setupFirst {
                 EmptyView()
             } else if let review = steps.value?.review {
@@ -2064,6 +2030,7 @@ struct TaskDetailView: View {
         }
         if !isDemoDone, steps.value?.review != nil, !appState.isOffline, !setupFirst {
             caption(alwaysAsks?.caption ?? "Marks the task Complete. Nothing is published or deployed.")
+                .accessibilityIdentifier("review.effect")
         }
     }
 
@@ -2105,15 +2072,15 @@ struct TaskDetailView: View {
         if appState.actionInFlight {
             ProgressView().tint(ToolrollTheme.muted)
         } else if glyph {
-            Label(text, systemImage: "faceid").lineLimit(1).minimumScaleFactor(0.85)
+            Label(text, systemImage: "faceid").fixedSize(horizontal: false, vertical: true)
         } else {
-            Text(text).lineLimit(1).minimumScaleFactor(0.85)
+            Text(text).fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private func caption(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 12.5))
+            .font(.footnote)
             .foregroundStyle(ToolrollTheme.muted)
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
@@ -2178,7 +2145,7 @@ struct TaskDetailView: View {
         .card()
     }
 
-    private func tone(_ mark: StepMark) -> StateTone {
+    private func tone(_ mark: StepMark) -> WorkTone {
         switch mark {
         case .done: return .done
         case .needs: return .needs
@@ -2214,7 +2181,7 @@ private struct UnlockedLine: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "lock.open").font(.footnote).accessibilityHidden(true)
-            (Text("Approvals unlocked until ") + Text(until.formatted(date: .omitted, time: .shortened)).font(.footnote.monospaced()))
+            (Text("Approvals unlocked until ") + Text(until.formatted(date: .omitted, time: .shortened)).font(.footnote))
                 .font(.footnote)
             Spacer(minLength: 8)
             Button("Lock now") { Task { await appState.lockPasskeyApprovals() } }
@@ -2240,7 +2207,7 @@ private struct RiskBanner: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(reason == .release ? "Release" : "Protected work")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(ToolrollTheme.ink)
                 Text(detail)
                     .font(.subheadline)
@@ -2261,7 +2228,7 @@ private struct RiskBanner: View {
         if reason == .release { return AttributedString("This is a release. " + tail) }
         guard !paths.isEmpty else { return AttributedString("This task touches protected paths. " + tail) }
         var text = AttributedString("Changes ")
-        var list = AttributedString(paths.prefix(3).joined(separator: ", "))
+        var list = AttributedString(paths.joined(separator: ", "))
         list.font = .footnote.monospaced()
         text += list
         text += AttributedString(paths.count == 1 ? ", a protected path. " : ", protected paths. ")
@@ -2279,11 +2246,11 @@ private struct NoticeView: View {
         switch notice.kind {
         case .confirmed:
             HStack(spacing: 10) {
-                Image(systemName: "checkmark.circle").accessibilityHidden(true)
+                Image(systemName: "checkmark.circle.fill").accessibilityHidden(true)
                 Text(notice.text).font(.subheadline.weight(.medium))
                 Spacer(minLength: 8)
                 if let at = notice.at {
-                    Text(at.formatted(date: .omitted, time: .shortened)).font(.caption.monospaced()).opacity(0.85)
+                    Text(at.formatted(date: .omitted, time: .shortened)).font(.caption).opacity(0.85)
                 }
             }
             .foregroundStyle(ToolrollTheme.successInk)
@@ -2334,7 +2301,7 @@ struct SigningBanner: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(ToolrollTheme.ink)
                 Text(wording)
-                    .font(.caption.monospaced())
+                    .font(.caption)
                     .foregroundStyle(ToolrollTheme.body)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -2372,9 +2339,9 @@ private struct ExceptionAcceptSheet: View {
                             Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(blockers.count == 1 ? "1 check failed" : "\(blockers.count) checks failed")
-                                    .font(.system(size: 15, weight: .semibold))
+                                    .font(.subheadline.weight(.semibold))
                                 ForEach(Array(blockers.enumerated()), id: \.offset) { _, line in
-                                    markdownText(line).font(.footnote.monospaced())
+                                    markdownText(line).font(.footnote)
                                 }
                             }
                             Spacer(minLength: 0)
@@ -2388,7 +2355,7 @@ private struct ExceptionAcceptSheet: View {
                     VStack(spacing: 0) {
                         row("You're accepting", Text(title).font(.subheadline.weight(.medium)))
                         Divider().overlay(ToolrollTheme.hairline)
-                        row("Result", Text("run \(pin.run) · \(String(pin.receipt.prefix(7)))").font(.footnote.monospaced().weight(.medium)))
+                        row("Result", Text("run \(pin.run) · \(String(pin.receipt.prefix(7)))").font(.footnote.weight(.medium)))
                     }
                     .card()
 
@@ -2408,7 +2375,7 @@ private struct ExceptionAcceptSheet: View {
                         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ToolrollTheme.controlLine, lineWidth: 1))
                         .accessibilityLabel("Why is it OK to accept?")
                         Text("Your note is saved with the approval and shown to your team.")
-                            .font(.system(size: 12.5))
+                            .font(.footnote)
                             .foregroundStyle(ToolrollTheme.muted)
                     }
                 }
@@ -2428,7 +2395,7 @@ private struct ExceptionAcceptSheet: View {
                     Text(trimmed.isEmpty
                          ? "Write why it's OK to accept first. Always asks for your passkey."
                          : "Always asks for your passkey · exception. If the result changes, this sheet closes.")
-                        .font(.system(size: 12.5))
+                        .font(.footnote)
                         .foregroundStyle(ToolrollTheme.muted)
                         .multilineTextAlignment(.center)
                 }
@@ -2530,7 +2497,7 @@ private struct FileRow: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text((entry.path as NSString).lastPathComponent)
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(ToolrollTheme.ink)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                 let folder = (entry.path as NSString).deletingLastPathComponent
@@ -2544,13 +2511,13 @@ private struct FileRow: View {
             }
             Spacer(minLength: 8)
             if entry.binary {
-                Text("binary").font(.caption.monospaced()).foregroundStyle(ToolrollTheme.muted)
+                Text("binary").font(.caption).foregroundStyle(ToolrollTheme.muted)
             } else {
                 HStack(spacing: 5) {
                     Text("+\(entry.additions)").foregroundStyle(ToolrollTheme.success)
                     Text("−\(entry.deletions)").foregroundStyle(ToolrollTheme.danger)
                 }
-                .font(.footnote.monospaced().weight(.medium))
+                .font(.footnote.weight(.medium))
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(ToolrollTheme.ink)
@@ -2566,64 +2533,6 @@ private struct FileRow: View {
     }
 
     private var isProtected: Bool { protectedPaths.contains(entry.path) }
-}
-
-/// 4-row compact risk chart (Reach, Undo, Checks, Secrets). Low, medium and high differ in both bar length and lightness.
-private struct DecisionRiskChart: View {
-    let risk: ApprovalDecision.Risk
-
-    private static let trackWidth: CGFloat = 38
-    private static let barHeight: CGFloat = 6
-
-    private var rows: [(title: String, level: DecisionRiskLevel)] {
-        [
-            ("Reach", risk.reach),
-            ("Undo", risk.undo),
-            ("Checks", risk.proof),
-            ("Secrets", risk.secrets),
-        ]
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(rows, id: \.title) { row in
-                HStack(spacing: 8) {
-                    Text(row.title)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(ToolrollTheme.muted)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(ToolrollTheme.riskTrack)
-                            .frame(width: Self.trackWidth, height: Self.barHeight)
-                        Capsule()
-                            .fill(fillColor(for: row.level))
-                            .frame(width: max(6, Self.trackWidth * CGFloat(row.level.barFraction)), height: Self.barHeight)
-                    }
-                    .accessibilityHidden(true)
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(row.title) risk: \(row.level.spokenWord)")
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .frame(minWidth: 108)
-        .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(ToolrollTheme.hairline, lineWidth: 1)
-        )
-    }
-
-    private func fillColor(for level: DecisionRiskLevel) -> Color {
-        switch level {
-        case .low: return ToolrollTheme.riskLow
-        case .medium, .other: return ToolrollTheme.riskMedium
-        case .high: return ToolrollTheme.riskHigh
-        }
-    }
 }
 
 extension String {
@@ -2873,8 +2782,8 @@ struct PassedChecksLabel: View {
     let text: String
 
     var body: some View {
-        Label(text, systemImage: "checkmark.circle")
-            .font(.system(size: 15, weight: .medium))
+        Label(text, systemImage: "checkmark.circle.fill")
+            .font(.subheadline.weight(.medium))
             .foregroundStyle(ToolrollTheme.success)
     }
 }
@@ -2899,7 +2808,7 @@ struct ResultCheckDisclosure: View {
                 }
                 if let exit = checks.exitLine {
                     Text(verbatim: exit)
-                        .font(.footnote.monospaced())
+                        .font(.footnote)
                         .foregroundStyle(ToolrollTheme.muted)
                 }
                 if !checks.lines.isEmpty {
@@ -2936,8 +2845,8 @@ struct ResultCheckDisclosure: View {
             }
             .padding(.top, 10)
         } label: {
-            Label(title ?? checks.label, systemImage: checks.failed ? "xmark.circle" : checks.status == "passed" ? "checkmark.circle" : "circle.dashed")
-                .font(.system(size: 15, weight: .medium))
+            Label(title ?? checks.label, systemImage: checks.failed ? "xmark.circle.fill" : checks.status == "passed" ? "checkmark.circle.fill" : "minus.circle")
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(checks.failed ? ToolrollTheme.dangerInk : checks.status == "passed" ? ToolrollTheme.success : ToolrollTheme.ink)
         }
         .tint(ToolrollTheme.muted)

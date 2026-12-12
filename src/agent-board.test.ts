@@ -15,6 +15,7 @@ import { OPEN_TOOLS_CAP, toolCallsOf, turnSignalOf, withAgentTurns } from "./age
 import { agentFacts, agentFactsFor, agentFactsSql, agentGroupOf, agentRowOf, agentRunFingerprint, agentsBoardOf } from "./agents-board.js";
 import { liveLogPath, openLiveLog, sanitizeTranscriptLine } from "./live.js";
 import { looksLikeProtocolFile, statusFileName } from "./evidence.js";
+import { heartbeat, register } from "./runner.js";
 import { addApprover } from "./scope.js";
 import { BUILT_IN, openStore, verifiedAuthor, type Store } from "./store.js";
 import { hashPairingCode, mintPairingCode, PAIRING_TTL_MS } from "./telegram.js";
@@ -570,6 +571,20 @@ describe("the board's query", () => {
 });
 
 describe("the board", () => {
+  test("a lost worker takes the open attempt out of Working, including during a repair, until it answers", () => {
+    register(store, { name: "builder-1", host: "mini", now: T0, newToken: () => "token" });
+    const run = start("lease-1");
+    store.recordRunActivity(run, "edit", at(60_000));
+    const now = at(25 * 60_000);
+    const offline = { group: "offline", runId: run, endedAt: null, quiet: true, href: `/agents?run=${run}` };
+    expect(agentsBoardOf(store, now, { repos: null }, "alex")).toMatchObject([{ key: "offline", rows: [offline] }]);
+    expect(rowOf(run, now).line).toContain("24 min");
+    repairOf(run, at(90_000));
+    expect(rowOf(run, now)).toMatchObject(offline);
+    expect(heartbeat(store, "builder-1", "token", now).ok).toBe(true);
+    expect(rowOf(run, now)).toMatchObject({ group: "working", runId: run, quiet: false });
+  });
+
   test("groups agents in order, and Done stays unread until this person opens it", () => {
     const run = start("lease-1");
     recordAgentTurn(store, { run, attemptKey: keyOf(run), state: "busy", at: T0 });

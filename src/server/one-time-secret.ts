@@ -464,11 +464,12 @@ export function settingsViewScreen(
     functional?: { script?: string; fetches?: boolean; app?: ReadonlyArray<{ kind: "hub-anchor" }> } | undefined;
   } = {},
 ): Screen {
+  const nav = view.kind === "settings-home" ? undefined : requestContext.getStore()?.settingsNav?.();
   return screen(title, html``, {
     ...(options.chrome !== undefined ? { chrome: options.chrome } : {}),
     ...(options.sensitive ? { sensitive: true } : {}),
     ...(options.functional !== undefined ? { functional: options.functional as NonNullable<Screen["functional"]> } : {}),
-    workspace: { view },
+    workspace: { view: nav ? { ...view, nav } : view },
   });
 }
 

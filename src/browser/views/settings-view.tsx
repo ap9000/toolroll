@@ -1,4 +1,5 @@
 import React from "react";
+import { SettingsNavContext } from "../ui/kit/index.js";
 import { PeopleView, SessionsView } from "./people-view.js";
 import { SettingsHomeView } from "./settings-home-view.js";
 import { SpendView } from "./spend-view.js";
@@ -25,13 +26,16 @@ import {
 import type { SettingsBrowserView } from "./settings-types.js";
 import { StandingDirectionsSection } from "./standing-directions-section.js";
 
-export { CapsView, PeopleView, SessionsView, StandingDirectionsSection };
+export { StandingDirectionsSection };
 
 /** Top-level Settings / People / Phone / Sessions / Caps React view dispatcher. */
 export function SettingsView({ view }: { view: SettingsBrowserView }): React.ReactElement {
+  if (view.kind === "settings-home") return <SettingsHomeView group={view.group} facts={view.facts} />;
+  return <SettingsNavContext.Provider value={view.nav ?? "basic"}>{settingsPage(view)}</SettingsNavContext.Provider>;
+}
+
+function settingsPage(view: Exclude<SettingsBrowserView, { kind: "settings-home" }>): React.ReactElement {
   switch (view.kind) {
-    case "settings-home":
-      return <SettingsHomeView group={view.group} facts={view.facts} />;
     case "settings-area":
       return <SettingsAreaPageView view={view} />;
     case "settings-spend":

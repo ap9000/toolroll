@@ -1,134 +1,63 @@
 import SwiftUI
 import ToolrollCore
 
-public struct ModelPickerPopover: View {
-    @Bindable var store: WorkbenchStore
-    let initialRoleKey: String
-    let onDismiss: () -> Void
-    let taskId: String?
+extension ModelRoleSummary {
+    var isPrimaryRole: Bool { ["plan", "build", "review"].contains(key) }
 
-    @State private var selectedProvider: String? = nil
-    @State private var targetRoleKey: String = "all"
-    @State private var query: String = ""
-    @State private var showAllModels: Bool = true
-    @State private var passwordInput: String = ""
-    @State private var highlightedIndex: Int? = nil
-    @FocusState private var searchFocused: Bool
-
-    public init(store: WorkbenchStore, initialRoleKey: String = "all", taskId: String? = nil, onDismiss: @escaping () -> Void) {
-        self.store = store
-        self.taskId = taskId
-        self.initialRoleKey = initialRoleKey
-        self.onDismiss = onDismiss
+    var selectedName: String {
+        guard let providerID, let choice = choices.first(where: { $0.provider == providerID }) else { return words }
+        let prefix = choice.label + " · "
+        return words.hasPrefix(prefix) ? String(words.dropFirst(prefix.count)) : words
     }
 
-    private struct FlatModelEntry: Identifiable, Equatable {
-        var formValue: String {
-            option.value.contains("|") ? option.value : "\(provider)|\(option.value)"
+    var actionTitle: String {
+        switch key {
+        case "plan": "Plans with"
+        case "build": "Builds with"
+        case "review": "Reviews with"
+        default: label
         }
-        var id: String { formValue }
-        let provider: String
-        let providerLabel: String
-        let option: ModelOption
     }
 
-    private var activeRole: ModelRoleSummary? {
-        if targetRoleKey == "all" {
-            return store.modelsRead.roles.first(where: { $0.key == "build" }) ?? store.modelsRead.roles.first
-        }
-        return store.modelsRead.roles.first(where: { $0.key == targetRoleKey }) ?? store.modelsRead.roles.first
+    var providerID: String? {
+        if let split = current.firstIndex(of: "|") { return String(current[..<split]) }
+        return choices.first { $0.models.contains { $0.value == current } }?.provider
     }
+}
 
-    private var taskChoices: TaskAgentChoices? {
-        taskId.flatMap { store.taskStepsForPicker($0)?.agentChoices }
-    }
-
-    private var providers: [ModelChoice] {
-        if let taskChoices {
-            let allowed = taskChoices.forRole(targetRoleKey)
-            if !allowed.isEmpty {
-                return Dictionary(grouping: allowed, by: \.provider).keys.sorted().map { provider in
-                    ModelChoice(
-                        provider: provider,
-                        label: Self.providerDisplayName(provider),
-                        models: allowed.filter { $0.provider == provider }.map { ModelOption(value: $0.model, label: $0.model) }
-                    )
+extension WorkbenchStore {
+    func modelChoices(for key: String, taskId: String?) -> [ModelChoice] {
+        let role = modelsRead.roles.first { $0.key == (key == "all" ? "build" : key) }
+        if let taskId, let choices = taskStepsForPicker(taskId)?.agentChoices {
+            let groups = Dictionary(grouping: choices.forRole(key), by: \.provider)
+            return groups.keys.sorted().map { id in
+                let provider = AgentChatProvider(rawValue: id)
+                let options = role?.choices.first { $0.provider == id }?.models ?? []
+                let models = (groups[id] ?? []).map { item in
+                    let match = options.first { $0.formValue(forProvider: id) == item.formValue }
+                    return ModelOption(value: item.formValue, label: match?.label ?? provider.label(for: item.model))
                 }
-            }
-        }
-        var list = activeRole?.choices ?? []
-        let installedIds = Set(store.agentsRead.agents.filter { $0.ready || $0.state == "signed-in" }.map { $0.id.lowercased() })
-
-        if !list.contains(where: { $0.provider == "claude" }) {
-            let claudeInstalled = installedIds.contains("claude")
-                || Self.hasExecutable("claude")
-                || store.modelsRead.roles.contains(where: { $0.current.hasPrefix("claude|") })
-            if claudeInstalled || store.isLocalSession {
-                list.insert(ModelChoice(
-                    provider: "claude",
-                    label: "Claude Code",
-                    models: [
-                        ModelOption(value: "claude-opus-5-5", label: "Claude Opus 5.5"),
-                        ModelOption(value: "claude-sonnet-4-6", label: "Claude Sonnet 4.6"),
-                        ModelOption(value: "claude-haiku-4-5", label: "Claude Haiku 4.5"),
-                    ]
-                ), at: 0)
+                return ModelChoice(provider: id, label: agentName(for: provider), models: models)
             }
         }
 
-        if !list.contains(where: { $0.provider == "codex" }) {
-            let liveCodex = Self.loadLocalCodexModels()
-            let codexInstalled = installedIds.contains("codex")
-                || !liveCodex.isEmpty
-                || Self.hasExecutable("codex")
-                || store.modelsRead.roles.contains(where: { $0.current.hasPrefix("codex|") })
-            if codexInstalled || store.isLocalSession {
-                let insertIdx = min(1, list.count)
-                list.insert(ModelChoice(
-                    provider: "codex",
-                    label: "Codex",
-                    models: liveCodex.isEmpty ? [
-                        ModelOption(value: "gpt-6-astra", label: "GPT-6 Astra"),
-                        ModelOption(value: "gpt-6-sol", label: "GPT-6 Sol"),
-                        ModelOption(value: "gpt-6-luna", label: "GPT-6 Luna"),
-                    ] : liveCodex
-                ), at: insertIdx)
+        var list = role?.choices ?? []
+        guard !activeProfile.isDemo else { return list }
+        let installed = Set(agentsRead.agents.filter { $0.ready || $0.state == "signed-in" }.map(\.id))
+        if isLocalSession {
+            for id in ["claude", "codex", "antigravity"] where !list.contains(where: { $0.provider == id }) {
+                if id == "antigravity" && (key == "review" || (!installed.contains(id) && !Self.hasExecutable("agy"))) {
+                    continue
+                }
+                let provider = id == "antigravity" ? AgentChatProvider.gemini : AgentChatProvider(rawValue: id)
+                var options = id == "codex" ? Self.loadLocalCodexModels() : []
+                if options.isEmpty {
+                    options = directChatModels(for: provider).map { ModelOption(value: $0.modelId, label: $0.label) }
+                }
+                list.append(ModelChoice(provider: id, label: agentName(for: provider), models: options))
             }
         }
-
-        if targetRoleKey != "review", !list.contains(where: { $0.provider == "antigravity" }) {
-            if installedIds.contains("antigravity") || Self.hasExecutable("agy") {
-                list.append(ModelChoice(
-                    provider: "antigravity",
-                    label: "Gemini",
-                    models: [
-                        ModelOption(value: "gemini-4-neon", label: "Gemini 4 Neon"),
-                        ModelOption(value: "gemini-4-carbon", label: "Gemini 4 Carbon"),
-                        ModelOption(value: "gemini-3.8-flash", label: "Gemini 3.8 Flash"),
-                    ]
-                ))
-            }
-        }
-
-        let hasAntigravity = list.contains(where: { $0.provider == "antigravity" })
-            || installedIds.contains("antigravity")
-            || Self.hasExecutable("agy")
-        if hasAntigravity {
-            list.removeAll(where: { $0.provider == "gemini" })
-        }
-
-        return list.filter { store.agentsRead.offersBuild(provider: $0.provider, roleKey: targetRoleKey) }
-    }
-
-    private static func providerDisplayName(_ provider: String) -> String {
-        switch provider.lowercased() {
-        case "claude": return "Claude Code"
-        case "codex": return "Codex"
-        case "antigravity": return "Gemini"
-        case "pi": return "Pi"
-        case "gemini": return "Gemini"
-        default: return provider.prefix(1).uppercased() + provider.dropFirst()
-        }
+        return list.filter { agentsRead.offersBuild(provider: $0.provider, roleKey: key) }
     }
 
     private static func hasExecutable(_ binary: String) -> Bool {
@@ -155,6 +84,189 @@ public struct ModelPickerPopover: View {
         }
     }
 
+}
+
+struct ChatModelMenu: View {
+    @Bindable var store: WorkbenchStore
+    var thread: AgentChatThread?
+
+    var body: some View {
+        let selected = thread?.pickerChoice ?? store.defaultChatProvider
+        let label = store.directChatModelLabel(provider: selected, modelId: thread?.modelId ?? store.defaultChatModelId)
+        Menu {
+            ForEach(store.agentsRead.chatOffers) { offer in
+                let provider = offer.provider
+                Section(offer.title) {
+                    if !offer.ready || store.directChatModels(for: provider).isEmpty {
+                        Button {
+                            store.notice = WorkbenchNotice(kind: .info, message: [offer.reason, offer.fix.map { "Run: \($0)" }].compactMap { $0 }.joined(separator: " "))
+                        } label: {
+                            ModelMenuLabel(provider: provider.id, title: offer.title)
+                        }
+                    }
+                    if offer.ready {
+                        ForEach(store.directChatModels(for: provider)) { option in
+                            Button {
+                                if let thread {
+                                    store.updateChatThreadModel(threadId: thread.id, provider: provider, modelId: option.modelId)
+                                } else {
+                                    store.setDefaultChatModel(provider: provider, modelId: option.modelId)
+                                }
+                            } label: {
+                                ModelMenuLabel(provider: provider.id, title: option.menuTitle)
+                            }
+                        }
+                    }
+                }
+            }
+        } label: {
+            ModelMenuLabel(provider: selected.id, title: label)
+                .labelStyle(.titleAndIcon)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: 190)
+        .accessibilityLabel("Chat model")
+        .accessibilityValue(label)
+        .help(label)
+    }
+}
+
+struct ModelRoleMenu: View {
+    @Bindable var store: WorkbenchStore
+    let role: ModelRoleSummary
+    let taskId: String?
+    var onSuccess: () -> Void = {}
+    let search: () -> Void
+
+    private var taskModel: TaskStepModel? {
+        taskId.flatMap { store.taskStepsForPicker($0)?.models?.first { $0.phase == role.key } }
+    }
+
+    var body: some View {
+        let provider = taskModel?.provider ?? role.providerID
+        let name = taskModel.map { AgentChatProvider(rawValue: $0.provider).label(for: $0.model) } ?? role.selectedName
+        HStack {
+            Text(role.actionTitle)
+            Spacer(minLength: 8)
+            Menu {
+                ForEach(store.modelChoices(for: role.key, taskId: taskId)) { choice in
+                    Section(choice.label) {
+                        ForEach(choice.models) { option in
+                            Button {
+                                let value = option.formValue(forProvider: choice.provider)
+                                Task {
+                                    if let taskId {
+                                        await store.setTaskModel(taskId: taskId, roleKey: role.key, value: value, label: option.label)
+                                    } else {
+                                        await store.selectModel(value: value, label: option.label, forRoleKey: role.key)
+                                    }
+                                    if store.modelPasswordPrompt == nil && store.modelChangeError == nil { onSuccess() }
+                                }
+                            } label: {
+                                ModelMenuLabel(provider: choice.provider, title: option.label)
+                            }
+                        }
+                    }
+                }
+                Divider()
+                Button("Search models…", action: search)
+            } label: {
+                HStack(spacing: 6) {
+                    if let provider { ProviderBrandGlyph(provider: provider, size: 20) }
+                    Text(name.isEmpty ? "Choose model" : name).lineLimit(1).truncationMode(.middle)
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: 260, alignment: .trailing)
+            .disabled((taskId == nil && !store.modelsRead.canChange) || store.modelPasswordPrompt != nil)
+            .accessibilityLabel(role.actionTitle)
+            .accessibilityValue(name)
+            .help(name)
+        }
+    }
+}
+
+struct ModelChangeFeedback: View {
+    @Bindable var store: WorkbenchStore
+    var onSuccess: () -> Void = {}
+    @State private var password = ""
+
+    var body: some View {
+        if let error = store.modelChangeError {
+            Label(error, systemImage: "xmark.circle.fill").foregroundStyle(.red)
+                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        }
+        if let prompt = store.modelPasswordPrompt {
+            VStack(alignment: .leading) {
+                Text(prompt)
+                HStack {
+                    SecureField("Password", text: $password).onSubmit(confirm)
+                    ForgotPasswordLink()
+                    Button("Cancel") {
+                        password = ""
+                        store.cancelModelChange()
+                    }
+                    Button("Confirm", action: confirm).disabled(password.isEmpty)
+                }
+            }
+        }
+    }
+
+    private func confirm() {
+        guard !password.isEmpty else { return }
+        let input = password
+        password = ""
+        Task {
+            await store.retryPendingModelChange(password: input)
+            if store.modelPasswordPrompt == nil && store.modelChangeError == nil { onSuccess() }
+        }
+    }
+}
+
+public struct ModelPickerPopover: View {
+    @Bindable var store: WorkbenchStore
+    let initialRoleKey: String
+    let onDismiss: () -> Void
+    let taskId: String?
+
+    @State private var selectedProvider: String? = nil
+    @State private var targetRoleKey: String = "all"
+    @State private var query: String = ""
+    @State private var highlightedIndex: Int? = nil
+    @FocusState private var searchFocused: Bool
+
+    public init(store: WorkbenchStore, initialRoleKey: String = "all", taskId: String? = nil, onDismiss: @escaping () -> Void) {
+        self.store = store
+        self.taskId = taskId
+        self.initialRoleKey = initialRoleKey
+        self.onDismiss = onDismiss
+    }
+
+    private struct FlatModelEntry: Identifiable, Equatable {
+        var formValue: String {
+            option.formValue(forProvider: provider)
+        }
+        var id: String { formValue }
+        let provider: String
+        let providerLabel: String
+        let option: ModelOption
+    }
+
+    private var activeRole: ModelRoleSummary? {
+        if targetRoleKey == "all" {
+            return store.modelsRead.roles.first(where: { $0.key == "build" }) ?? store.modelsRead.roles.first
+        }
+        return store.modelsRead.roles.first(where: { $0.key == targetRoleKey }) ?? store.modelsRead.roles.first
+    }
+
+    private var providers: [ModelChoice] {
+        store.modelChoices(for: targetRoleKey, taskId: taskId)
+    }
+
     private var allEntries: [FlatModelEntry] {
         var list: [FlatModelEntry] = []
         for choice in providers {
@@ -176,246 +288,134 @@ public struct ModelPickerPopover: View {
         let cur = currentValueForScope
         if selectedProvider == nil && query.isEmpty && !cur.isEmpty {
             let currentProvider = cur.split(separator: "|").first.map(String.init) ?? ""
-            let prioritized = allEntries.filter { $0.provider == currentProvider }
-            let others = allEntries.filter { $0.provider != currentProvider }
+            let entries = allEntries
+            let prioritized = entries.filter { $0.provider == currentProvider }
+            let others = entries.filter { $0.provider != currentProvider }
             return prioritized + others
         }
         return allEntries
     }
 
     private var currentValueForScope: String {
-        activeRole?.current ?? ""
+        if let taskId, let role = activeRole,
+           let taskModel = store.taskStepsForPicker(taskId)?.models?.first(where: { $0.phase == role.key }) {
+            return "\(taskModel.provider)|\(taskModel.model)"
+        }
+        return activeRole?.current ?? ""
+    }
+
+    private var roles: [ModelRoleSummary] {
+        store.modelsRead.roles.filter { taskId == nil || $0.key == "plan" || $0.key == "build" }
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            if taskId != nil {
-                Text("Models for this task only")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.ink)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                HairlineDivider()
-            }
-            HStack(spacing: 0) {
-                VStack(spacing: 6) {
-                    providerButton(id: nil, label: "All", symbol: "star.fill")
-                    HairlineDivider().padding(.horizontal, 8)
-                    ForEach(providers) { choice in
-                        providerButton(id: choice.provider, label: choice.label, symbol: providerSymbol(choice.provider))
-                    }
-                    Spacer()
+        VStack(alignment: .leading, spacing: 12) {
+            if taskId != nil { Text("Models for this task only").font(.headline) }
+            ForEach(roles.filter(\.isPrimaryRole)) { role in
+                ModelRoleMenu(store: store, role: role, taskId: taskId, onSuccess: onDismiss) {
+                    targetRoleKey = role.key
+                    searchFocused = true
                 }
-                .padding(.vertical, 10)
-                .frame(width: 44)
-                .background(ToolrollPalette.ground)
-
-                HairlineDivider(vertical: true)
-
-                VStack(spacing: 0) {
-                    HStack(spacing: 7) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(ToolrollPalette.muted)
-                        TextField("Search models…", text: $query)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(ToolrollPalette.ink)
-                            .focused($searchFocused)
-                            .onSubmit {
-                                selectHighlightedModel()
-                            }
-                        if !query.isEmpty {
-                            Button {
-                                query = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(ToolrollPalette.muted)
-                            }
-                            .buttonStyle(.plain)
+            }
+            Divider()
+            Picker("Apply to", selection: $targetRoleKey) {
+                Text("All roles").tag("all")
+                ForEach(roles) { role in Text(role.label).tag(role.key) }
+            }
+            .pickerStyle(.menu)
+            .fixedSize()
+            HStack {
+                TextField("Search models", text: $query)
+                    .focused($searchFocused)
+                Menu {
+                    Button("All agents") { selectedProvider = nil }
+                    ForEach(providers) { choice in
+                        Button { selectedProvider = choice.provider } label: {
+                            ModelMenuLabel(provider: choice.provider, title: choice.label)
                         }
-
-                        Button {
-                            Task { await store.refreshModelCatalog() }
-                        } label: {
-                            if store.isCheckingModelCatalog {
-                                ProgressView()
-                                    .controlSize(.mini)
-                                    .frame(width: 16, height: 16)
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(ToolrollPalette.muted)
-                                    .frame(width: 20, height: 20)
-                                    .toolrollHoverSurface(cornerRadius: 4)
+                    }
+                } label: {
+                    Text(providers.first { $0.provider == selectedProvider }?.label ?? "All agents")
+                }
+                .fixedSize()
+                if !store.activeProfile.isDemo {
+                    Button { Task { await store.refreshModelCatalog() } } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .help("Check installed agents and models")
+                    .disabled(store.isCheckingModelCatalog)
+                }
+            }
+            let entries = displayedEntries
+            ScrollViewReader { proxy in
+                List {
+                    if entries.isEmpty {
+                        Text(query.isEmpty ? "No models available" : "No matching models")
+                            .foregroundStyle(.secondary)
+                        let custom = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !custom.isEmpty && !custom.contains("|") && taskId == nil {
+                            Menu("Use custom model ID") {
+                                let gemini = store.agentsRead.agents.contains { $0.id == "antigravity" && $0.state != "not-installed" }
+                                ForEach(["claude", "codex", gemini ? "antigravity" : "gemini"], id: \.self) { id in
+                                    let title = store.agentName(for: AgentChatProvider(rawValue: id))
+                                    Button {
+                                        applyModelEntry(FlatModelEntry(provider: id, providerLabel: title, option: ModelOption(value: custom, label: custom)))
+                                    } label: {
+                                        ModelMenuLabel(provider: id, title: title)
+                                    }
+                                }
                             }
+                        }
+                    }
+                    ForEach(Array(entries.enumerated()), id: \.element.id) { idx, entry in
+                        Button { applyModelEntry(entry) } label: {
+                            HStack {
+                                ProviderBrandGlyph(provider: entry.provider, size: 22)
+                                Text(entry.option.label)
+                                Spacer()
+                                if entry.formValue == currentValueForScope {
+                                    Image(systemName: "checkmark").accessibilityLabel("Selected")
+                                } else if idx < 6 {
+                                    Text("⌘\(idx + 1)").foregroundStyle(.secondary)
+                                }
+                            }
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(store.isCheckingModelCatalog)
-                        .help("Detect installed agents (Claude, Codex, Gemini) & refresh model catalog")
+                        .id(idx)
+                        .listRowBackground(highlightedIndex == idx ? Color.accentColor.opacity(0.15) : Color.clear)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-
-                    HairlineDivider()
-
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 2) {
-                            if displayedEntries.isEmpty {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Text(providers.isEmpty ? "No models detected yet." : "No catalog match for \"\(query)\".")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(ToolrollPalette.muted)
-                                    let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    if !trimmedQuery.isEmpty && taskId == nil {
-                                        Text("Use custom model ID directly:")
-                                            .font(.system(size: 10.5, weight: .semibold))
-                                            .foregroundStyle(ToolrollPalette.muted)
-                                        HStack(spacing: 6) {
-                                            customModelChip(provider: store.agentsRead.agents.contains(where: { $0.id == "antigravity" && $0.state != "not-installed" }) ? "antigravity" : "gemini", label: "Gemini", modelId: trimmedQuery)
-                                            customModelChip(provider: "claude", label: "Claude", modelId: trimmedQuery)
-                                            customModelChip(provider: "codex", label: "Codex", modelId: trimmedQuery)
-                                        }
-                                    } else if !store.isCheckingModelCatalog {
-                                        Button("Refresh installed agents & models") {
-                                            Task { await store.refreshModelCatalog() }
-                                        }
-                                        .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                                    }
-                                }
-                                .padding(12)
-                            } else {
-                                ForEach(Array(displayedEntries.enumerated()), id: \.element.id) { idx, entry in
-                                    modelRow(entry, isHighlighted: highlightedIndex == idx, shortcutNumber: idx < 6 ? idx + 1 : nil)
-                                }
-                                if !showAllModels && query.isEmpty && allEntries.count > displayedEntries.count {
-                                    Button {
-                                        showAllModels = true
-                                    } label: {
-                                        Text("Show \(allEntries.count - displayedEntries.count) more")
-                                            .font(.system(size: 11.5, weight: .medium))
-                                            .foregroundStyle(ToolrollPalette.muted)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 7)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
+                }
+                .listStyle(.inset)
+                .frame(height: 206)
+                .onChange(of: highlightedIndex) { _, index in
+                    if let index { proxy.scrollTo(index) }
+                }
+            }
+            if taskId == nil, store.modelsRead.canChange, !store.modelsRead.presets.isEmpty {
+                Menu("Set all roles from a preset") {
+                    ForEach(store.modelsRead.presets) { preset in
+                        Button {
+                            Task {
+                                await store.applyModelPreset(preset)
+                                if store.modelPasswordPrompt == nil && store.modelChangeError == nil { onDismiss() }
                             }
+                        } label: {
+                            ModelMenuLabel(provider: preset.agent, title: "\(preset.name) · \(preset.words)")
                         }
-                        .padding(6)
-                    }
-                    .frame(maxHeight: 270)
-                }
-                .frame(width: 265)
-
-                HairlineDivider(vertical: true)
-
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack {
-                        Text("Apply to")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(ToolrollPalette.muted)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-
-                    HairlineDivider()
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        roleOption(key: "all", title: "All roles", subtitle: taskId == nil ? "Planner, Builder & Reviewer" : "Planner & Builder")
-                        ForEach(store.modelsRead.roles.filter { taskId == nil || $0.key == "plan" || $0.key == "build" }) { role in
-                            roleOption(key: role.key, title: role.label, subtitle: role.words)
-                        }
-                    }
-                    .padding(6)
-
-                    Spacer()
-
-                    if taskId == nil, !store.modelsRead.presets.isEmpty {
-                        HairlineDivider()
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Quick Presets")
-                                .font(.system(size: 10, weight: .semibold))
-                                .textCase(.uppercase)
-                                .tracking(0.5)
-                                .foregroundStyle(ToolrollPalette.muted)
-                                .padding(.horizontal, 6)
-                            ForEach(store.modelsRead.presets) { preset in
-                                Button {
-                                    Task {
-                                        await store.applyModelPreset(preset)
-                                        if store.modelPasswordPrompt == nil && store.modelChangeError == nil { onDismiss() }
-                                    }
-                                } label: {
-                                    HStack {
-                                        Text(preset.name)
-                                            .font(.system(size: 11.5, weight: .medium))
-                                            .foregroundStyle(ToolrollPalette.ink)
-                                        Spacer()
-                                        Text(preset.words)
-                                            .font(.system(size: 10, design: .monospaced))
-                                            .foregroundStyle(ToolrollPalette.muted)
-                                            .lineLimit(1)
-                                    }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
-                                    .toolrollHoverSurface(cornerRadius: 4)
-                                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(ToolrollPalette.line, lineWidth: 1))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(8)
                     }
                 }
-                .frame(width: 205)
-                .background(ToolrollPalette.paper)
+                .disabled(store.modelPasswordPrompt != nil)
             }
-
-            if let err = store.modelChangeError {
-                HairlineDivider()
-                HStack(spacing: 8) {
-                    Circle().fill(ToolrollPalette.danger).frame(width: 6, height: 6)
-                    Text(err)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(ToolrollPalette.danger)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(ToolrollPalette.danger.opacity(0.08))
-            }
-
-            if let prompt = store.modelPasswordPrompt {
-                HairlineDivider()
-                HStack(spacing: 8) {
-                    SecureField(prompt, text: $passwordInput)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 4))
-                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
-                    ForgotPasswordLink()
-                        .onSubmit {
-                            submitPasswordConfirmation()
-                        }
-                    Button("Confirm") {
-                        submitPasswordConfirmation()
-                    }
-                    .buttonStyle(KitButtonStyle(.primary, compact: true))
-                    .disabled(passwordInput.isEmpty)
-                }
-                .padding(10)
-                .background(ToolrollPalette.raised)
-            }
+            ModelChangeFeedback(store: store, onSuccess: onDismiss)
         }
-        .frame(width: 516)
-        .background(ToolrollPalette.paper)
+        .padding(16)
+        .frame(width: 460)
+        .onChange(of: targetRoleKey) { _, _ in
+            selectedProvider = nil
+            highlightedIndex = nil
+        }
+        .onChange(of: selectedProvider) { _, _ in highlightedIndex = nil }
         .task {
             if store.modelsRead.roles.isEmpty {
                 await store.refreshModelCatalog()
@@ -452,6 +452,7 @@ public struct ModelPickerPopover: View {
             return .handled
         }
         .onKeyPress(.return) {
+            guard store.modelPasswordPrompt == nil else { return .ignored }
             selectHighlightedModel()
             return .handled
         }
@@ -466,18 +467,6 @@ public struct ModelPickerPopover: View {
         }
     }
 
-    private func submitPasswordConfirmation() {
-        guard !passwordInput.isEmpty else { return }
-        let pw = passwordInput
-        passwordInput = ""
-        Task {
-            await store.retryPendingModelChange(password: pw)
-            if store.modelPasswordPrompt == nil && store.modelChangeError == nil {
-                onDismiss()
-            }
-        }
-    }
-
     private func apply(value: String, label: String) async {
         if let taskId {
             await store.setTaskModel(taskId: taskId, roleKey: targetRoleKey, value: value, label: label)
@@ -487,6 +476,7 @@ public struct ModelPickerPopover: View {
     }
 
     private func applyModelEntry(_ entry: FlatModelEntry) {
+        guard store.modelPasswordPrompt == nil, taskId != nil || store.modelsRead.canChange else { return }
         Task {
             await apply(value: entry.formValue, label: entry.option.label)
             if store.modelPasswordPrompt == nil && store.modelChangeError == nil {
@@ -499,132 +489,5 @@ public struct ModelPickerPopover: View {
         let idx = highlightedIndex ?? 0
         guard idx >= 0 && idx < displayedEntries.count else { return }
         applyModelEntry(displayedEntries[idx])
-    }
-
-    private func providerButton(id: String?, label: String, symbol: String) -> some View {
-        let active = selectedProvider == id
-        return Button {
-            selectedProvider = id
-        } label: {
-            Group {
-                if let id {
-                    ProviderBrandGlyph(provider: id, size: 13.5, tinted: active, inTile: false)
-                        .opacity(active ? 1.0 : 0.72)
-                } else {
-                    Image(systemName: symbol)
-                        .font(.system(size: 12.5, weight: active ? .semibold : .regular))
-                        .foregroundStyle(active ? ToolrollPalette.ink : ToolrollPalette.muted)
-                }
-            }
-            .frame(width: 30, height: 28)
-            .background(active ? ToolrollPalette.paper : Color.clear, in: RoundedRectangle(cornerRadius: 5))
-            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(active ? ToolrollPalette.line : Color.clear, lineWidth: 1))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(label)
-    }
-
-    private func modelRow(_ entry: FlatModelEntry, isHighlighted: Bool, shortcutNumber: Int?) -> some View {
-        let isCurrent = entry.formValue == currentValueForScope
-        return Button {
-            applyModelEntry(entry)
-        } label: {
-            HStack(spacing: 8) {
-                ProviderBrandGlyph(provider: entry.provider, size: 13, tinted: true, inTile: false)
-                    .frame(width: 16)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(entry.option.label)
-                        .font(.system(size: 12.5, weight: isCurrent ? .semibold : .regular))
-                        .foregroundStyle(ToolrollPalette.ink)
-                        .lineLimit(1)
-                    if selectedProvider == nil {
-                        Text(entry.providerLabel)
-                            .font(.system(size: 10))
-                            .foregroundStyle(ToolrollPalette.muted)
-                    }
-                }
-
-                Spacer(minLength: 4)
-
-                if isCurrent {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(ToolrollPalette.ink)
-                } else if let n = shortcutNumber {
-                    Text("⌘\(n)")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(ToolrollPalette.muted.opacity(0.75))
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1.5)
-                        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 3))
-                }
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6.5)
-            .toolrollHoverSurface(cornerRadius: 5, isSelected: isHighlighted || isCurrent)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func roleOption(key: String, title: String, subtitle: String) -> some View {
-        let active = targetRoleKey == key
-        return Button {
-            targetRoleKey = key
-        } label: {
-            HStack(alignment: .top, spacing: 6) {
-                VStack(alignment: .leading, spacing: 1.5) {
-                    Text(title)
-                        .font(.system(size: 12, weight: active ? .semibold : .regular))
-                        .foregroundStyle(ToolrollPalette.ink)
-                    Text(subtitle)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(ToolrollPalette.muted)
-                        .lineLimit(1)
-                }
-                Spacer()
-                if active {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(ToolrollPalette.ink)
-                        .padding(.top, 2)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .toolrollHoverSurface(cornerRadius: 5, isSelected: active)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func customModelChip(provider: String, label: String, modelId: String) -> some View {
-        Button {
-            Task {
-                await apply(value: "\(provider)|\(modelId)", label: "\(label) · \(modelId)")
-                if store.modelPasswordPrompt == nil && store.modelChangeError == nil {
-                    onDismiss()
-                }
-            }
-        } label: {
-            Text(label)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(ToolrollPalette.ink)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .toolrollHoverSurface(cornerRadius: 5)
-                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.line, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func providerSymbol(_ provider: String) -> String {
-        switch provider.lowercased() {
-        case "claude", "anthropic": return "sparkles"
-        case "codex", "openai": return "cpu"
-        case "gemini", "google": return "diamond"
-        case "antigravity": return "arrow.up.forward.circle"
-        default: return "bolt"
-        }
     }
 }

@@ -162,11 +162,6 @@ enum ToolrollTheme {
     static let neutralSoft = dynamic(0xEFEFEC, 0x222226)
     /// A highlight behind changed words (stale plan).
     static let changedMark = dynamic(0xE6E6E1, 0x34343A)
-    /// Decision card risk bars: low, medium and high differ in both length and lightness (zero amber).
-    static let riskTrack = dynamic(0xEAEAE6, 0x25252A)
-    static let riskLow = dynamic(0xA6A6A0, 0x575760)
-    static let riskMedium = dynamic(0x5E5E59, 0xA3A3AD)
-    static let riskHigh = dynamic(0x7A1A12, 0xFFC2B8)
 
     static let danger = dynamic(0xB42318, 0xFF8A7A)
     static let dangerSoft = dynamic(0xFBEAE8, 0xFF8A7A, darkAlpha: 0.14)
@@ -194,73 +189,6 @@ enum ToolrollTheme {
     static let terminalRed = ToolrollColor.hex(0xFF977D)
 }
 
-/// The one state tone a row or task carries. What waits on a person uses the Signal accent; only running/live is blue.
-enum StateTone {
-    case needs
-    case live
-    case done
-    case failed
-    case neutral
-
-    func hue(appearance: ToolrollAppearance) -> Color {
-        switch self {
-        case .needs: return appearance.signal
-        case .live: return ToolrollTheme.info
-        case .done: return ToolrollTheme.success
-        case .failed: return ToolrollTheme.danger
-        case .neutral: return ToolrollTheme.muted
-        }
-    }
-
-    var hue: Color {
-        switch self {
-        case .needs: return ToolrollTheme.ink
-        case .live: return ToolrollTheme.info
-        case .done: return ToolrollTheme.success
-        case .failed: return ToolrollTheme.danger
-        case .neutral: return ToolrollTheme.muted
-        }
-    }
-}
-
-/// What waits on a person: a solid Signal chip ("Approve plan", "Review result"). Outlined when the data is saved, not live.
-struct InkChip: View {
-    let text: String
-    var outlined = false
-    @Environment(\.showsStaleData) private var stale
-    @Environment(\.toolrollAppearance) private var appearance
-
-    var body: some View {
-        let hollow = outlined || stale
-        Text(text)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(hollow ? appearance.signalText : appearance.onSignal)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(hollow ? Color.clear : appearance.signal)
-            }
-            .overlay {
-                if hollow {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(appearance.signal, lineWidth: 1)
-                }
-            }
-    }
-}
-
-/// Running: a blue dot with a soft halo.
-struct LiveDot: View {
-    var body: some View {
-        Circle()
-            .fill(ToolrollTheme.info)
-            .frame(width: 8, height: 8)
-            .padding(4)
-            .background(Circle().fill(ToolrollTheme.infoSoft))
-            .accessibilityHidden(true)
-    }
-}
-
 /// An uppercase section label ("DONE WHEN", "PLAN", "PAIRED MAC").
 struct SectionLabel: View {
     let text: String
@@ -273,29 +201,6 @@ struct SectionLabel: View {
             .tracking(0.4)
             .foregroundStyle(ToolrollTheme.muted)
             .accessibilityAddTraits(.isHeader)
-    }
-}
-
-/// Quiet inline status indicator: 7pt semantic/accent dot + sentence-case label. No boxed sticker badges.
-struct StatusDotLabel: View {
-    let word: String
-    let tone: StateTone
-    var size: Font = .caption
-    @Environment(\.toolrollAppearance) private var appearance
-    @Environment(\.showsStaleData) private var stale
-
-    var body: some View {
-        let color = tone.hue(appearance: appearance)
-        HStack(spacing: 6) {
-            Circle()
-                .fill(color)
-                .frame(width: 7, height: 7)
-                .accessibilityHidden(true)
-            Text(word)
-                .font(size.weight(.medium))
-                .foregroundStyle(tone == .neutral ? ToolrollTheme.muted : color)
-        }
-        .opacity(stale ? 0.6 : 1)
     }
 }
 

@@ -14,12 +14,19 @@ public final class WorkspaceThemeEngine {
     private var dirFD: Int32 = -1
     private var watchSource: DispatchSourceFileSystemObject?
 
+    private let preview = CommandLine.arguments.contains("--demo")
+
     private init() {
+        if preview {
+            self.config = WorkspaceAppearanceConfig()
+            return
+        }
         self.config = WorkspaceThemeStore.load()
         startWatchingConfigDirectory()
     }
 
     public func reload() {
+        guard !preview else { return }
         let next = WorkspaceThemeStore.load()
         if next != config {
             config = next
@@ -37,6 +44,18 @@ public final class WorkspaceThemeEngine {
         notifyAsks: Bool? = nil,
         notifyFinished: Bool? = nil
     ) {
+        if preview {
+            if let theme { config.activeTheme = theme }
+            if let accent { config.accent = accent }
+            if let density { config.density = density }
+            if let listSide { config.listSide = listSide }
+            if let showCosts { config.showCosts = showCosts }
+            if let glassChrome { config.glassChrome = glassChrome }
+            if let sidebarVibrancy { config.sidebarVibrancy = sidebarVibrancy }
+            if let notifyAsks { config.notifyAsks = notifyAsks }
+            if let notifyFinished { config.notifyFinished = notifyFinished }
+            return
+        }
         WorkspaceThemeStore.savePreferences(
             theme: theme,
             accent: accent,
@@ -221,6 +240,14 @@ public struct HairlineDivider: View {
     }
 }
 
+struct StatusGlyph: View {
+    let tone: TaskStatusTone
+
+    var body: some View {
+        WorkStatusSymbol(tone.workTone, animate: !WorkspaceThemeEngine.shared.config.reducedMotion)
+    }
+}
+
 public struct StatusChip: View {
     public let tone: TaskStatusTone
     public let label: String
@@ -243,49 +270,10 @@ public struct StatusChip: View {
 
     public var body: some View {
         HStack(spacing: 6) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 6, height: 6)
-            Text(label)
-                .font(.system(size: 12, weight: tone == .needs ? .semibold : .medium))
-                .foregroundStyle(tone == .failed ? ToolrollPalette.danger : ToolrollPalette.ink)
-                .lineLimit(1)
+            StatusGlyph(tone: tone)
+            Text(label).font(.callout)
         }
-    }
-
-    private var dotColor: Color {
-        switch tone {
-        case .needs: return ToolrollPalette.signal
-        case .running: return ToolrollPalette.live
-        case .finished: return ToolrollPalette.success
-        case .failed: return ToolrollPalette.danger
-        case .queued, .unknown: return ToolrollPalette.muted
-        }
-    }
-
-    private var foregroundColor: Color {
-        switch tone {
-        case .needs: return ToolrollPalette.onSignal
-        case .running: return ToolrollPalette.ink
-        case .queued, .unknown: return ToolrollPalette.muted
-        case .finished: return ToolrollPalette.ink
-        case .failed: return ToolrollPalette.danger
-        }
-    }
-
-    private var backgroundColor: Color {
-        switch tone {
-        case .needs: return ToolrollPalette.signal
-        case .failed: return ToolrollPalette.danger.opacity(0.08)
-        default: return ToolrollPalette.raised
-        }
-    }
-
-    private var borderColor: Color {
-        switch tone {
-        case .failed: return ToolrollPalette.danger.opacity(0.35)
-        default: return ToolrollPalette.line
-        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -424,44 +412,6 @@ public final class CanvasThumbnailCache {
         let cost = cg.bytesPerRow * cg.height
         cache.setObject(img, forKey: key, cost: cost)
         return img
-    }
-}
-
-public struct WindowGlassConfigurator: NSViewRepresentable {
-    public init() {}
-
-    private func configure(_ window: NSWindow) {
-        if !window.styleMask.contains(.fullSizeContentView) {
-            window.styleMask.insert(.fullSizeContentView)
-        }
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        if window.toolbar == nil {
-            let toolbar = NSToolbar(identifier: "ToolrollUnifiedChrome")
-            toolbar.showsBaselineSeparator = false
-            window.toolbar = toolbar
-        }
-        window.toolbarStyle = .unified
-        if window.isOpaque {
-            window.isOpaque = false
-            window.backgroundColor = .clear
-        }
-    }
-
-    public func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async { [weak view] in
-            guard let window = view?.window else { return }
-            configure(window)
-        }
-        return view
-    }
-
-    public func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async { [weak nsView] in
-            guard let window = nsView?.window else { return }
-            configure(window)
-        }
     }
 }
 
