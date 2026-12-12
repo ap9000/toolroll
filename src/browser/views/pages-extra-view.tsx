@@ -1,6 +1,5 @@
 import { useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import type { ResultSlot } from "./task-view.js";
-import { ACT_TIMEOUT_MS } from "../act.js";
 import { keyed } from "../mutation-key.js";
 import {
   KActs, KButton, KChip, KComposer, KCount, KDisclose, KDoc, KDocHeader, KDock, KEmpty, KFacts, KField,
@@ -22,6 +21,9 @@ import type {
   BrowserSweepView, BrowserTaskHistoryProblemView, BrowserTaskLandView, BrowserTaskResumeView,
   BrowserWelcomeView,
 } from "./extra-types.js";
+// The act timeout (act.ts ACT_TIMEOUT_MS), held here so this page never pulls act.js onto other pages' critical path
+// (a shared chunk cost the task page, result tab and Agents Live a request each); decide-deck.tsx does the same.
+const ACT_TIMEOUT_MS = 15_000;
 
 const EVENT_KINDS: ReadonlyArray<readonly [string, string]> = [
   ["", "All events"],

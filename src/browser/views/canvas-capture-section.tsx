@@ -25,13 +25,12 @@ export function CanvasCaptureSection({ repo }: { repo: string }): React.ReactEle
             body: JSON.stringify({ repo, digest, csrf }),
           })
         : await fetch("/engine/canvas/status?repo=" + encodeURIComponent(repo), { headers: { accept: "application/json" } });
-      const result = await response.json() as Status;
-      if (!response.ok || !result.state) throw new Error(result.error ?? "Reopen this project to check capture access.");
+      const result = await response.json().catch(() => null) as Status | null;
+      if (!response.ok || !result?.state) throw result?.error;
       setStatus(result);
       setProblem(null);
     } catch (error) {
-      setProblem(error instanceof Error && !(error instanceof SyntaxError) && !(error instanceof TypeError)
-        ? error.message : "Couldn’t reach Canvas. Check your Mac’s connection.");
+      setProblem(typeof error === "string" ? error : "Couldn’t reach Canvas. Check your Mac’s connection.");
     } finally {
       setSending(false);
     }
@@ -52,9 +51,9 @@ export function CanvasCaptureSection({ repo }: { repo: string }): React.ReactEle
     <KSettingsSection id="canvas" title="Canvas" right={action}>
       <div aria-live="polite">
         {problem || status?.error ? <KNotice>{problem ?? status?.error}</KNotice> :
-          <KNote>{!status ? "Checking capture access…" : !digest ? "On your Mac, open Canvas → Set up capture and approve a dev server or HTML files."
+          <KNote>{!status ? "Checking…" : !digest ? "Set up capture in Canvas on your Mac."
             : busy ? status.progress : status.state === "done" ? "Screens saved in Canvas on your Mac."
-            : "Capture desktop and phone screens using the target approved on your Mac."}</KNote>}
+            : "Capture desktop and phone screens of your app."}</KNote>}
       </div>
     </KSettingsSection>
   );
