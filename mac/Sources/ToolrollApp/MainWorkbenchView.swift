@@ -11,124 +11,31 @@ public struct MainWorkbenchView: View {
 
     public var body: some View {
         ZStack {
-            if WorkspaceThemeEngine.shared.config.sidebarVibrancy {
-                SidebarVibrancyBackground(material: .underWindowBackground)
-                    .ignoresSafeArea()
-                ToolrollPalette.ground.opacity(0.34)
-                    .ignoresSafeArea()
-            } else {
-                ToolrollPalette.ground
-                    .ignoresSafeArea()
-            }
-
             if store.isSetupOpen {
                 SetupWorkbenchView(store: store)
-            } else {
-                VStack(spacing: 0) {
-                    topChromeBar
-
-                    if store.showPasswordNudge {
-                        SetPasswordBanner(store: store)
-                    }
-
-                    AgentRequestsBannerView(store: store)
-
-                    HSplitView {
-                        if store.isSidebarVisible && !WorkspaceThemeEngine.shared.config.isSidebarOnRight {
-                            InboxSidebarView(store: store)
-                                .frame(minWidth: 196, idealWidth: 238, maxWidth: 310)
-                        }
-
-                        Group {
-                            if store.workspaceMode == .roadmap {
-                                RoadmapWorkspaceView(
-                                    controller: store.roadmapController,
-                                    onSelectItem: { _ in
-                                        store.isInspectorVisible = true
-                                    },
-                                    onToggleInspector: {
-                                        store.isInspectorVisible.toggle()
-                                    },
-                                    onOpenCommandPalette: {
-                                        store.isCommandPaletteOpen.toggle()
-                                    },
-                                    onOpenTask: { taskId in
-                                        store.workspaceMode = .workbench
-                                        Task { await store.selectTask(taskId) }
-                                    }
-                                )
-                            } else if store.workspaceMode == .decide {
-                                DecideDeckMacView(
-                                    controller: store.decideController,
-                                    onOpenCard: { card in
-                                        if let itemId = card.roadmapItemId {
-                                            store.openRoadmap(itemId: itemId)
-                                        } else if let taskId = card.taskId {
-                                            store.workspaceMode = .workbench
-                                            Task { await store.selectTask(taskId) }
-                                        }
-                                    }
-                                )
-                            } else if store.workspaceMode == .fleet {
-                                LiveFleetView(store: store)
-                            } else if store.workspaceMode == .canvas {
-                                CanvasWorkspaceView(store: store)
-                            } else if store.workspaceMode == .automations {
-                                AutomationsView(store: store)
-                            } else if store.workspaceMode == .archive {
-                                ArchiveView(store: store)
-                            } else if let chatThread = store.selectedChatThread {
-                                AgentChatView(store: store, thread: chatThread)
-                                    .id(chatThread.id)
-                            } else if store.isComposingNewWork {
-                                NewWorkCanvasView(store: store)
-                            } else if store.selectedRow == nil {
-                                WorkHomeView(store: store)
-                            } else {
-                                TaskCockpitView(store: store)
-                            }
-                        }
-                        .frame(minWidth: MainWorkbenchView.mainPanelMinWidth, maxWidth: .infinity)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.06), lineWidth: 1)
-                        )
-                        .shadow(color: Color.black.opacity(0.18), radius: 8, y: 2)
-                        .padding(.top, 2)
-                        .padding(.bottom, 8)
-                        .padding(.leading, store.isSidebarVisible && !WorkspaceThemeEngine.shared.config.isSidebarOnRight ? 4 : 8)
-                        .padding(.trailing, store.isInspectorVisible || (store.isSidebarVisible && WorkspaceThemeEngine.shared.config.isSidebarOnRight) ? 4 : 8)
-
-                        if store.isInspectorVisible {
-                            InspectorView(store: store)
-                                .frame(minWidth: 320, idealWidth: 460, maxWidth: 860)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
-                                )
-                                .shadow(color: Color.black.opacity(0.2), radius: 10, y: 2)
-                                .padding(.top, 2)
-                                .padding(.bottom, 8)
-                                .padding(.leading, 4)
-                                .padding(.trailing, store.isSidebarVisible && WorkspaceThemeEngine.shared.config.isSidebarOnRight ? 4 : 8)
-                        }
-
-                        if store.isSidebarVisible && WorkspaceThemeEngine.shared.config.isSidebarOnRight {
-                            InboxSidebarView(store: store)
-                                .frame(minWidth: 196, idealWidth: 238, maxWidth: 310)
-                        }
+            } else if WorkspaceThemeEngine.shared.config.isSidebarOnRight {
+                HSplitView {
+                    workspace
+                    if store.isSidebarVisible {
+                        InboxSidebarView(store: store)
+                            .frame(minWidth: 210, idealWidth: 250, maxWidth: 340)
                     }
                 }
-                .ignoresSafeArea(.container, edges: .top)
+            } else {
+                NavigationSplitView(columnVisibility: sidebarVisibility) {
+                    InboxSidebarView(store: store)
+                        .navigationSplitViewColumnWidth(min: 210, ideal: 250, max: 340)
+                } detail: {
+                    workspace
+                }
+                .navigationSplitViewStyle(.balanced)
             }
 
             if store.isCommandPaletteOpen {
                 CommandPaletteView(store: store)
             }
         }
-        .background(WindowGlassConfigurator())
+
         .sheet(isPresented: $store.isPairSheetOpen) {
             PairWorkspaceSheet(store: store)
                 .dismissSheetOnOutsideClick()
@@ -138,8 +45,16 @@ public struct MainWorkbenchView: View {
                 .dismissSheetOnOutsideClick()
         }
         .sheet(isPresented: $store.isAddProjectSheetOpen) {
-            AddProjectSheet(store: store)
-                .dismissSheetOnOutsideClick()
+            if store.activeProfile.isDemo {
+                VStack(spacing: 16) {
+                    Text("Connect a workspace to add projects.").font(.headline)
+                    Button("Done") { store.isAddProjectSheetOpen = false }.keyboardShortcut(.defaultAction)
+                }
+                .padding(24)
+            } else {
+                AddProjectSheet(store: store)
+                    .dismissSheetOnOutsideClick()
+            }
         }
         .sheet(isPresented: $store.isForkSheetOpen) {
             ForkTaskSheet(store: store)
@@ -209,8 +124,105 @@ public struct MainWorkbenchView: View {
         }
     }
 
+    private var sidebarVisibility: Binding<NavigationSplitViewVisibility> {
+        Binding(get: { store.isSidebarVisible ? .all : .detailOnly },
+                set: { store.isSidebarVisible = $0 != .detailOnly })
+    }
+
+    private var workspace: some View {
+        VStack(spacing: 0) {
+            if store.showPasswordNudge { SetPasswordBanner(store: store) }
+            AgentRequestsBannerView(store: store)
+            Group {
+                if store.workspaceMode == .roadmap {
+                    RoadmapWorkspaceView(
+                        controller: store.roadmapController,
+                        onSelectItem: { _ in
+                            store.isInspectorVisible = true
+                        },
+                        onToggleInspector: {
+                            store.isInspectorVisible.toggle()
+                        },
+                        onOpenCommandPalette: {
+                            store.isCommandPaletteOpen.toggle()
+                        },
+                        onOpenTask: { taskId in
+                            store.workspaceMode = .workbench
+                            Task { await store.selectTask(taskId) }
+                        }
+                    )
+                } else if store.workspaceMode == .decide {
+                    DecideDeckMacView(
+                        controller: store.decideController,
+                        onOpenCard: { card in
+                            if let itemId = card.roadmapItemId {
+                                store.openRoadmap(itemId: itemId)
+                            } else if let taskId = card.taskId {
+                                store.workspaceMode = .workbench
+                                Task { await store.selectTask(taskId) }
+                            }
+                        }
+                    )
+                } else if store.workspaceMode == .fleet {
+                    LiveFleetView(store: store)
+                } else if store.workspaceMode == .canvas {
+                    CanvasWorkspaceView(store: store)
+                } else if store.workspaceMode == .automations {
+                    AutomationsView(store: store)
+                } else if store.workspaceMode == .archive {
+                    ArchiveView(store: store)
+                } else if store.workspaceMode == .workbench, let chatThread = store.selectedChatThread {
+                    AgentChatView(store: store, thread: chatThread)
+                        .id(chatThread.id)
+                } else if store.isComposingNewWork {
+                    NewWorkCanvasView(store: store)
+                } else if store.selectedRow == nil {
+                    WorkHomeView(store: store)
+                } else {
+                    TaskCockpitView(store: store)
+                }
+            }
+            .frame(minWidth: MainWorkbenchView.mainPanelMinWidth, maxWidth: .infinity)
+        }
+        .inspector(isPresented: $store.isInspectorVisible) {
+            InspectorView(store: store)
+                .inspectorColumnWidth(min: 320, ideal: 460, max: 860)
+        }
+        .navigationTitle(breadcrumbTitle)
+        .navigationSubtitle(breadcrumbProject ?? (store.activeProfile.isDemo ? "Demo workspace" : ""))
+        .toolbar {
+            ToolbarItemGroup(placement: .navigation) {
+                if WorkspaceThemeEngine.shared.config.isSidebarOnRight {
+                    Button("Show or Hide Sidebar (⌘B)", systemImage: "sidebar.right") { store.isSidebarVisible.toggle() }
+                }
+                Button("Back (⌘[)", systemImage: "chevron.left") { Task { await store.goBack() } }
+                    .disabled(!store.canGoBack)
+                Button("Forward (⌘])", systemImage: "chevron.right") { Task { await store.goForward() } }
+                    .disabled(!store.canGoForward)
+            }
+            ToolbarItemGroup {
+                if store.workspaceMode == .workbench, let chat = store.selectedChatThread {
+                    chatTopBarLeading(chat)
+                    chatTopBarTrailing(chat)
+                }
+                Button("Shared Browser (⌘⇧B)", systemImage: "globe") { store.isSharedBrowserSheetOpen.toggle() }
+                Button("Notifications", systemImage: store.notificationBellBadgeCount > 0 ? "bell.badge" : "bell") {
+                    store.isNotificationBellOpen.toggle()
+                }
+                .accessibilityValue("\(store.notificationBellBadgeCount)")
+                .popover(isPresented: $store.isNotificationBellOpen, arrowEdge: .bottom) {
+                    NotificationBellPopover(store: store)
+                }
+                Button("Command Palette (⌘K)", systemImage: "magnifyingglass") { store.isCommandPaletteOpen.toggle() }
+                Button("Show or Hide Drawer (⌘J)", systemImage: "sidebar.right") { store.isInspectorVisible.toggle() }
+                    .accessibilityValue(store.isInspectorVisible ? "Showing" : "Hidden")
+                    .help(diffBadge.map { "Changes: \($0)" } ?? "Show or Hide Drawer (⌘J)")
+            }
+        }
+    }
+
     private var breadcrumbProject: String? {
-        if let chatThread = store.selectedChatThread {
+        if store.workspaceMode == .workbench, let chatThread = store.selectedChatThread {
             return "\(chatThread.agentName) · \(chatThread.projectName)"
         }
         guard store.workspaceMode == .workbench else { return nil }
@@ -219,7 +231,7 @@ public struct MainWorkbenchView: View {
     }
 
     private var breadcrumbTitle: String {
-        if let chatThread = store.selectedChatThread { return chatThread.title }
+        if store.workspaceMode == .workbench, let chatThread = store.selectedChatThread { return chatThread.title }
         switch store.workspaceMode {
         case .roadmap: return store.roadmapController.board?.board.name ?? "Roadmap"
         case .decide: return "Swipe to decide"
@@ -229,205 +241,19 @@ public struct MainWorkbenchView: View {
         case .archive: return "Archive"
         case .workbench: break
         }
+        if store.isShowingWorkHome { return "Home" }
         if store.isComposingNewWork { return "New task" }
         return store.selectedRow?.title ?? "Work"
     }
 
-    static let chromeControlHeight: CGFloat = 28
     static let mainPanelMinWidth: CGFloat = 440
-
-    private var topChromeBar: some View {
-        HStack(spacing: 8) {
-            Spacer().frame(width: 82)
-
-            ChromeIconButton(systemName: "sidebar.left", isOn: store.isSidebarVisible, help: "Show or Hide Sidebar (⌘B)") {
-                withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) { store.isSidebarVisible.toggle() }
-            }
-
-            HStack(spacing: 0) {
-                historyButton("chevron.left", enabled: store.canGoBack, help: "Back (⌘[)") { await store.goBack() }
-                historyButton("chevron.right", enabled: store.canGoForward, help: "Forward (⌘])") { await store.goForward() }
-            }
-            .padding(.horizontal, 2)
-            .frame(height: Self.chromeControlHeight)
-            .toolrollGlassCapsule(interactive: true)
-
-            if let chatThread = store.selectedChatThread {
-                chatTopBarLeading(chatThread)
-            } else if store.workspaceMode == .workbench && store.isShowingWorkHome {
-                HStack(spacing: 7) {
-                    if store.leadChat.busy {
-                        ToolrollKineticLoader(provider: "lead", height: 11)
-                    } else {
-                        ToolrollBrandMark(height: 12.5)
-                    }
-                    Text("Home")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(ToolrollPalette.ink)
-                    if let proj = store.selectedProject {
-                        Text(proj)
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundStyle(ToolrollPalette.muted)
-                            .padding(.horizontal, 7)
-                            .frame(height: 20)
-                            .background(ToolrollPalette.raised, in: Capsule())
-                            .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
-                    }
-                }
-                .padding(.leading, 6)
-            } else {
-                HStack(spacing: 5) {
-                    if let project = breadcrumbProject {
-                        Text(project)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(ToolrollPalette.muted)
-                            .lineLimit(1)
-                        Text("/")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(ToolrollPalette.muted.opacity(0.45))
-                    }
-                    Text(breadcrumbTitle)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(ToolrollPalette.ink)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .padding(.leading, 6)
-            }
-
-            Spacer(minLength: 8)
-
-            if let chatThread = store.selectedChatThread {
-                chatTopBarTrailing(chatThread)
-            }
-
-            ChromeIconButton(
-                systemName: "globe",
-                isOn: store.isSharedBrowserSheetOpen || (store.sharedBrowserState?.activeSession != nil),
-                help: "Shared Browser (⌘⇧B)"
-            ) {
-                store.isSharedBrowserSheetOpen.toggle()
-            }
-
-            Button {
-                store.isNotificationBellOpen.toggle()
-            } label: {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: store.notificationBellBadgeCount > 0 ? "bell.badge" : "bell")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(store.isNotificationBellOpen || store.notificationBellBadgeCount > 0 ? ToolrollPalette.ink : ToolrollPalette.muted)
-                        .frame(width: 32, height: Self.chromeControlHeight)
-                        .contentShape(Capsule())
-                    if store.notificationBellBadgeCount > 0 {
-                        Text("\(min(store.notificationBellBadgeCount, 99))")
-                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 4)
-                            .frame(minWidth: 14, minHeight: 14)
-                            .background(ToolrollPalette.warning, in: Capsule())
-                            .offset(x: 3, y: -2)
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-            .toolrollGlassCapsule(interactive: true)
-            .help("Notifications — tasks & Direct Chats")
-            .popover(isPresented: $store.isNotificationBellOpen, arrowEdge: .bottom) {
-                NotificationBellPopover(store: store)
-            }
-
-            Button {
-                store.isCommandPaletteOpen.toggle()
-            } label: {
-                Text("⌘K")
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .padding(.horizontal, 10)
-                    .frame(height: Self.chromeControlHeight)
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .toolrollGlassCapsule(interactive: true)
-            .help("Command Palette (⌘K)")
-
-            ChromeIconButton(systemName: "sidebar.right", isOn: store.isInspectorVisible, badge: diffBadge, help: "Show or Hide Drawer (⌘J)") {
-                withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) { store.isInspectorVisible.toggle() }
-            }
-        }
-        .padding(.top, 10)
-        .padding(.bottom, 8)
-        .padding(.trailing, 14)
-        .frame(height: 46)
-    }
 
     @ViewBuilder
     private func chatTopBarLeading(_ thread: AgentChatThread) -> some View {
         let isRunning = store.runningChatThreadIds.contains(thread.id)
         HStack(spacing: 8) {
-            if isRunning {
-                ToolrollKineticLoader(provider: thread.provider.rawValue, height: 12)
-            } else {
-                ProviderBrandGlyph(provider: thread.provider.rawValue, size: 13, tinted: true, inTile: false)
-            }
-            Text(thread.title)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(ToolrollPalette.ink)
-                .lineLimit(1)
-                .truncationMode(.tail)
-
-            Text(thread.projectName)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(ToolrollPalette.muted)
-                .padding(.horizontal, 7)
-                .frame(height: 22)
-                .background(ToolrollPalette.raised, in: Capsule())
-                .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
-
-            Menu {
-                ForEach(store.agentsRead.chatOffers) { offer in
-                    let provider = offer.provider
-                    Section(offer.title) {
-                        if !offer.ready || store.directChatModels(for: provider).isEmpty {
-                            Button(offer.title) {
-                                store.notice = WorkbenchNotice(kind: .info, message: [offer.reason, offer.fix.map { "Run: \($0)" }].compactMap { $0 }.joined(separator: " "))
-                            }
-                        }
-                        if offer.ready {
-                            ForEach(store.directChatModels(for: provider)) { option in
-                                Button {
-                                    store.updateChatThreadModel(threadId: thread.id, provider: provider, modelId: option.modelId)
-                                } label: {
-                                    HStack {
-                                        Text(option.menuTitle)
-                                        if thread.pickerChoice == provider && thread.modelId == option.modelId {
-                                            Image(systemName: "checkmark")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    ProviderBrandGlyph(provider: thread.provider.rawValue, size: 11, tinted: true, inTile: false)
-                    Text(store.directChatModelLabel(provider: thread.pickerChoice, modelId: thread.modelId))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(ToolrollPalette.ink)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(ToolrollPalette.muted)
-                }
-                .padding(.horizontal, 8)
-                .frame(height: 22)
-                .background(ToolrollPalette.raised, in: Capsule())
-                .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
-                .contentShape(Capsule())
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .disabled(isRunning)
+            ChatModelMenu(store: store, thread: thread)
+                .disabled(isRunning)
 
             let efforts = store.directChatAvailableEfforts(provider: thread.pickerChoice, modelId: thread.modelId)
             let activeEffort = thread.effort ?? (efforts.contains(store.defaultChatEffort) ? store.defaultChatEffort : (efforts.first ?? "high"))
@@ -447,23 +273,8 @@ public struct MainWorkbenchView: View {
                     }
                 }
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "dial.medium")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(ToolrollPalette.muted)
-                    Text(DirectChatEffortDisplay.label(for: activeEffort))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(ToolrollPalette.ink)
-                }
-                .padding(.horizontal, 7)
-                .frame(height: 22)
-                .background(ToolrollPalette.raised, in: Capsule())
-                .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
-                .contentShape(Capsule())
+                Text(DirectChatEffortDisplay.label(for: activeEffort))
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
             .disabled(isRunning)
             .help("Reasoning effort for the next turn")
         }
@@ -480,38 +291,16 @@ public struct MainWorkbenchView: View {
                         store.isChatDiffDrawerOpen.toggle()
                     }
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "doc.text.magnifyingglass")
-                            .font(.system(size: 10.5))
-                        Text("\(diff.changedFiles.count) changed")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    }
-                    .foregroundStyle(store.isChatDiffDrawerOpen ? ToolrollPalette.ink : ToolrollPalette.muted)
-                    .padding(.horizontal, 9)
-                    .frame(height: Self.chromeControlHeight)
-                    .contentShape(Capsule())
+                    Label("\(diff.changedFiles.count) changed", systemImage: "doc.text.magnifyingglass")
                 }
-                .buttonStyle(.plain)
-                .toolrollGlassCapsule(interactive: true)
                 .help("Inspect working tree diff in \(thread.projectName)")
             }
 
             Button {
                 Task { await store.openChatShipSheet(threadId: thread.id) }
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.up.right.square")
-                        .font(.system(size: 10.5))
-                    Text("Ship")
-                        .font(.system(size: 11.5, weight: .semibold))
-                }
-                .foregroundStyle(ToolrollPalette.ink)
-                .padding(.horizontal, 10)
-                .frame(height: Self.chromeControlHeight)
-                .contentShape(Capsule())
+                Label("Ship", systemImage: "arrow.up.right.square")
             }
-            .buttonStyle(.plain)
-            .toolrollGlassCapsule(interactive: true)
             .keyboardShortcut(.return, modifiers: [.command])
             .disabled(thread.id.hasPrefix("pending-") || store.runningChatThreadIds.contains(thread.id) || thread.running)
             .help("Ship changes from this chat (⌘⏎)")
@@ -535,16 +324,8 @@ public struct MainWorkbenchView: View {
                     store.deleteChatThread(id: thread.id)
                 }
             } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .frame(width: 28, height: Self.chromeControlHeight)
-                    .contentShape(Capsule())
+                Label("Chat actions", systemImage: "ellipsis")
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .toolrollGlassCapsule(interactive: true)
         }
     }
 
@@ -557,52 +338,5 @@ public struct MainWorkbenchView: View {
             return "\(count)"
         }
         return nil
-    }
-
-    private func historyButton(_ systemName: String, enabled: Bool, help: String, action: @escaping () async -> Void) -> some View {
-        Button {
-            Task { await action() }
-        } label: {
-            Image(systemName: systemName)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(enabled ? ToolrollPalette.ink : ToolrollPalette.muted.opacity(0.4))
-                .frame(width: 26, height: Self.chromeControlHeight)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .help(help)
-    }
-}
-
-struct ChromeIconButton: View {
-    let systemName: String
-    let isOn: Bool
-    var badge: String? = nil
-    let help: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: systemName)
-                    .font(.system(size: 13))
-                    .foregroundStyle(isOn ? ToolrollPalette.ink : ToolrollPalette.muted)
-                if let badge {
-                    Text(badge)
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(ToolrollPalette.success)
-                }
-            }
-            .padding(.horizontal, badge == nil ? 0 : 10)
-            .frame(minWidth: 32)
-            .frame(height: MainWorkbenchView.chromeControlHeight)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .toolrollGlassCapsule(interactive: true)
-        .help(help)
-        .accessibilityLabel(help)
-        .accessibilityValue(isOn ? "Showing" : "Hidden")
     }
 }
