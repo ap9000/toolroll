@@ -7,10 +7,59 @@ final class SmokeUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--demo"]
         app.launch()
-        XCTAssertTrue(app.staticTexts["Needs you"].firstMatch.waitForExistence(timeout: 20) || app.buttons["Needs you"].firstMatch.waitForExistence(timeout: 5))
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            XCTAssertTrue(app.segmentedControls.firstMatch.waitForExistence(timeout: 20))
+        } else {
+            XCTAssertTrue(app.staticTexts["Needs you"].firstMatch.waitForExistence(timeout: 20) || app.buttons["Needs you"].firstMatch.waitForExistence(timeout: 5))
+        }
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "demo-work"
         shot.lifetime = .keepAlways
         add(shot)
+        if UIDevice.current.userInterfaceIdiom == .phone { checkPhoneWork(app) }
+    }
+
+    private func checkPhoneWork(_ app: XCUIApplication) {
+        let scope = app.segmentedControls.firstMatch
+        let elements = app.descendants(matching: .any)
+        let tabs = app.tabBars.firstMatch
+        XCTAssertTrue(tabs.waitForExistence(timeout: 5))
+        scope.buttons["All"].tap()
+        let finished = elements["work.task.t-restore-wipe"]
+        XCTAssertTrue(finished.waitForExistence(timeout: 10))
+        app.buttons["Filter and sort"].tap()
+        app.buttons["Running"].firstMatch.tap()
+        XCTAssertTrue(finished.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(elements["work.task.t-live-watch"].waitForExistence(timeout: 10))
+        scope.buttons["Needs you"].tap()
+
+        for (id, action) in [("t-auth-refresh", "Approve and build"), ("t-frame-limits", "Accept result")] {
+            let task = elements["work.task.\(id)"]
+            XCTAssertTrue(task.waitForExistence(timeout: 10))
+            task.tap()
+            let primary = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", action)).firstMatch
+            XCTAssertTrue(primary.waitForExistence(timeout: 10))
+            XCTAssertTrue(tabs.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(primary.isHittable)
+            XCTAssertTrue(app.frame.contains(primary.frame))
+            if id == "t-frame-limits" {
+                XCTAssertTrue(app.buttons["Send back"].isHittable)
+                let caption = elements["review.effect"]
+                XCTAssertTrue(caption.exists && app.frame.contains(caption.frame))
+                let diff = app.buttons["Review diff"]
+                XCTAssertTrue(diff.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+                diff.tap()
+                XCTAssertTrue(app.buttons["Long lines"].waitForExistence(timeout: 10))
+                XCTAssertFalse(tabs.exists)
+                app.navigationBars.buttons.element(boundBy: 0).tap()
+                XCTAssertTrue(primary.waitForExistence(timeout: 10))
+            } else {
+                let note = elements["decision.note"]
+                XCTAssertTrue(note.isHittable && app.frame.contains(note.frame))
+                XCTAssertTrue(app.navigationBars["api-gateway · #36"].waitForExistence(timeout: 5))
+            }
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            XCTAssertTrue(tabs.waitForExistence(timeout: 5))
+        }
     }
 }
