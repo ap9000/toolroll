@@ -1,3 +1,4 @@
+import { inboxCaptureKey } from "../canvas-fixture.js";
 import { randomUUID } from "node:crypto";
 import { readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
@@ -91,7 +92,7 @@ describe("F8, F9 & F10 — Companion E2EE (Noise + Relay), Gate 1/2 Passkeys, Ca
     });
 
     test("Tier 1 #4: canvas.pin.create (createTask=false) clamps out-of-bounds coords to [0.02, 0.98]", async () => {
-      const draft = await phone.call("canvas.pin.create", { project: projectId, screen: "app:ios/inbox", variant: "light", x: -0.5, y: 1.5, body: "Tighten spacing", createTask: false }) as { ok: true; result: { pin: { id: string } } };
+      const draft = await phone.call("canvas.pin.create", { project: projectId, screen: "app:ios/inbox", variant: "light", key: await inboxCaptureKey(phone, projectId, "light"), x: -0.5, y: 1.5, body: "Tighten spacing", createTask: false }) as { ok: true; result: { pin: { id: string } } };
       expect(draft.ok).toBe(true);
       draftPinId = draft.result.pin.id;
       const pinDisk = JSON.parse(readFileSync(join(world.repo, ".youi", "requests", `${draftPinId}.json`), "utf8")) as { canvas: { xFrac: number; yFrac: number; isDraft: boolean } };
@@ -112,7 +113,7 @@ describe("F8, F9 & F10 — Companion E2EE (Noise + Relay), Gate 1/2 Passkeys, Ca
     });
 
     test("Tier 1 #6: canvas.pin.create (createTask=true) and canvas.capture.start/status return status", async () => {
-      const withTask = await phone.call("canvas.pin.create", { project: projectId, screen: "app:ios/inbox", variant: "dark", x: 0.4, y: 0.6, body: "Dark mode contrast", createTask: true }) as { ok: true; result: { task?: { id: string } } };
+      const withTask = await phone.call("canvas.pin.create", { project: projectId, screen: "app:ios/inbox", variant: "dark", key: await inboxCaptureKey(phone, projectId, "dark"), x: 0.4, y: 0.6, body: "Dark mode contrast", createTask: true }) as { ok: true; result: { task?: { id: string } } };
       expect(withTask.ok).toBe(true);
       expect(withTask.result.task?.id).toBeTruthy();
 

@@ -1974,6 +1974,10 @@ public actor ToolrollClient {
         try await fileTask(title: title, project: project, body: body, planFirst: planFirst).message
     }
 
+    private static func validFiledTaskId(_ id: String) -> Bool {
+        id.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"#, options: .regularExpression) != nil
+    }
+
     /// The task id a filing landed on: the console answers a filing with its new task's page, `…/t/<id>`.
     public static func filedTaskId(landedAt: URL?, location: String?) -> String? {
         let candidates: [URL] = [location.flatMap { URL(string: $0, relativeTo: landedAt) }, landedAt].compactMap { $0 }
@@ -1981,7 +1985,7 @@ public actor ToolrollClient {
             let parts = url.path.split(separator: "/", omittingEmptySubsequences: true)
             guard parts.count >= 2, parts[parts.count - 2] == "t" else { continue }
             let id = String(parts[parts.count - 1])
-            if id.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"#, options: .regularExpression) != nil { return id }
+            if validFiledTaskId(id) { return id }
         }
         return nil
     }
@@ -1990,31 +1994,39 @@ public actor ToolrollClient {
     /// A local filing always sends `plain`: without it the console may answer a Just code filing with its in-place
     /// Build-this offer, which the Mac can't show, so nothing would be filed. With it the task is filed and keeps the
     /// person's choice (`plan-first` only for Plan first; its absence means planning is skipped), as the remote CLI does.
-    public func fileTask(title: String, project: String?, body: String, planFirst: Bool, key: String = DirectChatDateParser.makeHex32RequestId()) async throws -> (message: String, taskId: String?) {
+    public func fileTask(title: String, project: String?, body: String, planFirst: Bool, key: String = DirectChatDateParser.makeHex32RequestId(), canvasKey: String? = nil) async throws -> (message: String, taskId: String?) {
         if !transport.isLocalSession {
             var argv = ["task", "add", title]
             if let project, !project.isEmpty { argv += ["--repo", project] }
             if !body.isEmpty { argv += ["--goal", body] }
             argv.append(planFirst ? "--plan" : "--just-code")
-            let output = try await runRemoteCli(argv: argv + ["--key", key, "--json"], defaultDone: "")
+            let output = try await runRemoteCli(argv: argv + ["--key", canvasKey ?? key, "--json"], defaultDone: "")
             struct Filing: Decodable {
                 struct FiledTask: Decodable { let id: String }
                 let ok: Bool
                 let command: String
-                let task: FiledTask
+                let task: FiledTask?
+                let message: String?
             }
-            guard let reply = try? decoder.decode(Filing.self, from: Data(output.utf8)),
-                  reply.ok, reply.command == "task add", !reply.task.id.isEmpty else {
-                throw ToolrollClientError.refused("Toolroll didn’t confirm the task.")
+            let reply = try? decoder.decode(Filing.self, from: Data(output.utf8))
+            guard let reply, reply.ok, reply.command == "task add",
+                  let id = reply.task?.id, Self.validFiledTaskId(id) else {
+                throw ToolrollClientError.refused(reply?.message ?? "Task creation wasn’t confirmed. Check Tasks before retrying.")
             }
-            return ("Task filed.", reply.task.id)
+            return ("Task filed.", id)
         }
         var fields = [
             ("title", title),
             ("planning-policy", "choice"),
             ("plain", "1"),
-            ("filing-key", key),
         ]
+        if let canvasKey {
+            // Canvas replays by batch ID and exact proposal. Other drafts use the console filing key.
+            fields.append(("id", canvasKey))
+            fields.append(("acceptance", "Requested UI change from the Canvas pin is applied and verified. | manual-review"))
+        } else {
+            fields.append(("filing-key", key))
+        }
         if planFirst {
             fields.append(("plan-first", "1"))
         }
@@ -2023,7 +2035,9 @@ public actor ToolrollClient {
         }
         if !body.isEmpty {
             fields.append(("goal", body))
-            fields.append(("acceptance", "What the description asks for is done. | manual-review"))
+            if canvasKey == nil {
+                fields.append(("acceptance", "What the description asks for is done. | manual-review"))
+            }
         }
         let reply = try await renewingStaleSession {
             try await sendFormActReply(path: "/tasks/add", fields: fields, defaultDone: planFirst ? "Filed. A plan comes first." : "Filed.")

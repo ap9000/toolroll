@@ -12,6 +12,10 @@ public enum CanvasFeature {
         features?.contains(word) ?? false
     }
 
+    public static func supportsCapturePins(_ features: [String]?) -> Bool {
+        features?.contains("canvas.v3") ?? false
+    }
+
     public static func supportsWrites(_ features: [String]?) -> Bool {
         features?.contains(writeWord) ?? false
     }
@@ -201,9 +205,22 @@ public enum CanvasCoordinate {
     }
 }
 
-public enum CanvasPinId {
-    public static let unnamedAuthor = "you"
+/// Same UTF-16 units as TEXT_LIMITS.note and FINDING_TEXT_LIMIT on the host.
+public enum CanvasNote {
+    public static let limit = 4_000
+    public static let findingLimit = 1_000
+    public static var overLimit: String { "Shorten the pin to \(limit.formatted()) characters." }
 
+    public static func tooLong(_ text: String) -> Bool { text.utf16.count > limit }
+
+    public static func notice(_ text: String) -> String? {
+        if tooLong(text) { return overLimit }
+        if text.utf16.count > findingLimit { return "The pin keeps your full note. Review findings have a \(findingLimit.formatted())-character limit." }
+        return nil
+    }
+}
+
+public enum CanvasPinId {
     public static func isPlainRequestId(_ id: String) -> Bool {
         guard (1...64).contains(id.count), let first = id.unicodeScalars.first, CharacterSet.alphanumerics.contains(first) else { return false }
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
@@ -215,9 +232,9 @@ public enum CanvasPinId {
         return "r-\(hex)"
     }
 
-    public static func authorName(account: String?) -> String {
+    public static func authorName(account: String?) -> String? {
         let trimmed = account?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? unnamedAuthor : trimmed
+        return trimmed.isEmpty ? nil : trimmed
     }
 }
 
@@ -225,10 +242,11 @@ public struct CanvasRemotePin: Codable, Equatable, Sendable, Identifiable, Hasha
     public let id: String
     public let screen: String?
     public let variant: CanvasVariant?
+    public let captureKey: String?
     public let kind: CanvasPinKind
     public let status: CanvasPinStatus
     public let body: String
-    public let author: String
+    public let author: String?
     public let element: String?
     public let x: Double
     public let y: Double
@@ -237,11 +255,13 @@ public struct CanvasRemotePin: Codable, Equatable, Sendable, Identifiable, Hasha
 
     public init(
         id: String, screen: String?, variant: CanvasVariant?, kind: CanvasPinKind, status: CanvasPinStatus,
-        body: String, author: String, element: String?, x: Double, y: Double, createdAt: String?, task: CanvasPinTask?
+        body: String, author: String?, element: String?, x: Double, y: Double, createdAt: String?, task: CanvasPinTask?,
+        captureKey: String? = nil
     ) {
         self.id = id
         self.screen = screen
         self.variant = variant
+        self.captureKey = captureKey
         self.kind = kind
         self.status = status
         self.body = body
@@ -256,8 +276,16 @@ public struct CanvasRemotePin: Codable, Equatable, Sendable, Identifiable, Hasha
     public var clampedX: Double { CanvasCoordinate.clamp(x) }
     public var clampedY: Double { CanvasCoordinate.clamp(y) }
 
-    public func shows(on variant: CanvasVariant) -> Bool {
-        self.variant == nil || self.variant == variant
+    public var layoutUnknown: Bool {
+        screen?.hasPrefix("web:") == true && variant == nil && captureKey == nil
+    }
+
+    public func shows(on variant: CanvasVariant, key: String? = nil) -> Bool {
+        guard variant != .other, captureKey == nil || captureKey == key else { return false }
+        if self.variant == nil, screen?.hasPrefix("web:") == true {
+            return variant == .desktop || variant == .mobile
+        }
+        return self.variant == variant
     }
 }
 

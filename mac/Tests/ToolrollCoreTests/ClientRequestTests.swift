@@ -92,6 +92,47 @@ struct ClientRequestTests {
         #expect(server.requests.count == 2 && server.requests.last?.form == first)
     }
 
+    @Test("An unconfirmed remote filing leaves the same request key for the retry")
+    func remoteCanvasRetry() async throws {
+        let server = StubServer { _, index in
+            if index == 0 {
+                return .json(200, #"{"exitCode":0,"stderr":"","stdout":"{\"ok\":true,\"command\":\"task add\"}"}"#)
+            }
+            return .json(200, #"{"exitCode":0,"stderr":"","stdout":"{\"ok\":true,\"command\":\"task add\",\"task\":{\"id\":\"t-44\"}}"}"#)
+        }
+        let port = StubRegistry.register(server)
+        let profile = ConnectionProfile(name: "r", origin: "http://127.0.0.1:\(port)", account: "alice", token: "tok", label: "Remote")
+        let remote = ToolrollClient(profile: profile, session: StubURLProtocol.session())
+        func submit() async throws -> String? {
+            try await remote.fileTask(title: "Adjust spacing", project: "/repo", body: "Change the gap", planFirst: true, canvasKey: "canvas-123").taskId
+        }
+        await #expect(throws: ToolrollClientError.self) { try await submit() }
+        let id = try await submit()
+        #expect(id == "t-44")
+        for request in server.requests {
+            let payload = try #require(JSONSerialization.jsonObject(with: Data(request.body.utf8)) as? [String: Any])
+            #expect(payload["files"] as? [String: String] == [:])
+            #expect((payload["argv"] as? [String])?.suffix(3) == ["--key", "canvas-123", "--json"])
+        }
+    }
+
+    @Test("Canvas retries keep the pin identity and require the returned task ID")
+    func canvasRetry() async throws {
+        let server = StubServer { _, index in
+            if index == 0 { return .done("No task ID") }
+            return StubReply(status: 303, body: Data(), headers: ["Location": "/t/canvas-123"])
+        }
+        let (local, _) = client(server)
+        let first = try await local.fileTask(title: "Adjust spacing", project: "/repo", body: "Change the gap", planFirst: true, canvasKey: "canvas-123")
+        #expect(first.taskId == nil)
+        let retry = try await local.fileTask(title: "Adjust spacing", project: "/repo", body: "Change the gap", planFirst: true, canvasKey: "canvas-123")
+        #expect(retry.taskId == "canvas-123")
+        #expect(server.requests.map { $0.form["id"] } == ["canvas-123", "canvas-123"])
+        #expect(server.requests.first?.form == server.requests.last?.form)
+        #expect(server.requests.allSatisfy { $0.formPairs.filter { $0.0 == "acceptance" }.count == 1 })
+        #expect(server.requests.allSatisfy { $0.form["acceptance"]?.contains("manual-review") == true })
+    }
+
     @Test("Local filing files the task and keeps Just code or Plan first", arguments: [true, false])
     func localFilingKeepsPlanningChoice(planFirst: Bool) async throws {
         let server = StubServer { _, _ in .done("Filed.") }

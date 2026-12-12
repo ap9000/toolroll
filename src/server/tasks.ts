@@ -1200,6 +1200,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         },
         now,
       );
+      if (filed.ok && filed.replayed) return { ok: true, id: filed.id, problem: null };
       if (filed.ok && after !== "") {
         const afterRef = store.lookupRef(after);
         const chained = store.getTask(after) !== null && afterRef !== null && visible(afterRef.repo)

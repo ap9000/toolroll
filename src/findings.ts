@@ -608,6 +608,9 @@ export function escalateFindingToPerson(
 export function sendFinding(store: Store, input: SendInput, now: Date): SendAnswer {
   const task = store.getTask(input.taskId);
   if (task === null) return { ok: false, reason: "unknown-task", message: `no task \`${input.taskId}\`` };
+  if (input.source === "person" && input.summary.length > FINDING_TEXT_LIMIT) {
+    return { ok: false, reason: "invalid", message: `Shorten the finding to ${FINDING_TEXT_LIMIT.toLocaleString("en-US")} characters before sending.` };
+  }
   const summary = cleanFindingText(input.summary, FINDING_TEXT_LIMIT);
   if (summary === "") return { ok: false, reason: "invalid", message: "Say what the finding is." };
   const action = cleanFindingText(input.action ?? "", FINDING_ACTION_LIMIT) || (input.source === "check-failure" ? CHECK_ACTION : REVIEW_ACTION);

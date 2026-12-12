@@ -17,13 +17,13 @@ private func fakePNG(_ count: Int) -> Data {
 @Test("CanvasRemotePin clamps coordinates to 0.02...0.98 and checks variant visibility")
 func canvasPinClamping() {
     let p1 = CanvasRemotePin(
-        id: "r-1", screen: "web:home", variant: .dark, kind: .change, status: .open,
+        id: "r-1", screen: "web:home", variant: .mobile, kind: .change, status: .open,
         body: "Fix", author: "you", element: nil, x: 7.0, y: -1.0, createdAt: nil, task: nil
     )
     #expect(p1.clampedX == 0.98)
     #expect(p1.clampedY == 0.02)
-    #expect(p1.shows(on: .dark))
-    #expect(!p1.shows(on: .light))
+    #expect(p1.shows(on: .mobile))
+    #expect(!p1.shows(on: .desktop))
 
     let p2 = CanvasRemotePin(
         id: "r-2", screen: nil, variant: nil, kind: .comment, status: .filed,
@@ -31,7 +31,7 @@ func canvasPinClamping() {
     )
     #expect(p2.clampedX == 0.5)
     #expect(p2.clampedY == 0.5)
-    #expect(p2.shows(on: .light) && p2.shows(on: .dark))
+    #expect(!p2.shows(on: .desktop) && !p2.shows(on: .mobile))
     #expect(CanvasPinId.isPlainRequestId("r-abc_123"))
     #expect(!CanvasPinId.isPlainRequestId("../escape"))
 }
@@ -90,3 +90,13 @@ func canvasVisualDiffTest() {
     #expect(diff.changedPercent > 24.0 && diff.changedPercent < 26.0)
 }
 #endif
+
+@Test("The finding limit warns before submission while the full pin is still valid")
+func canvasNoteLimits() {
+    let summary = String(repeating: "📝", count: 500)
+    #expect(CanvasNote.notice(summary) == nil)
+    #expect(CanvasNote.notice(summary + "!") != nil)
+    let full = String(repeating: summary, count: 4)
+    #expect(!CanvasNote.tooLong(full))
+    #expect(CanvasNote.tooLong(full + "!"))
+}

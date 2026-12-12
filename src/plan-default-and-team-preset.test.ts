@@ -195,6 +195,12 @@ describe("plan-first default in fast mode (B7)", () => {
       expect(other.headers.get("location")).toMatch(/^\/t\//);
       expect((await mac()).headers.get("location")).toBe(other.headers.get("location"));
       expect(store.handle.prepare("SELECT count(*) AS n FROM task WHERE title = ?").get(BIG)?.["n"]).toBe(2);
+      // Canvas retries by batch ID. Its proposal receipt must produce the same filing result.
+      const canvas = { id: "canvas-" + "c".repeat(32), title: "Align the filters", plain: "1",
+        goal: "Align the filters on mobile.", acceptance: "Check the alignment. | manual-review" };
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(JSON.parse((await send(canvas)).body)).toEqual({ outcome: "filed", task: canvas.id, problem: null });
+      }
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }

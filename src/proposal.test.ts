@@ -36,6 +36,20 @@ describe("the one filing door", () => {
     expect(store.listTasks()).toHaveLength(0);
   });
 
+  test("a repeated Mac Canvas filing returns its task only for the same person, project and proposal", () => {
+    const id = "canvas-" + "a".repeat(32);
+    const input = { id, repo, title: "Space the filters", goal: "Separate filters on small screens",
+      acceptance: [{ id: "c1", statement: "Check the layout", evidence: ["manual-review"] }],
+      filedVia: "console", filedBy: { name: "alex", kind: "person" as const }, planning: "required" as const };
+    expect(fileTaskProposal(store, input, T0)).toMatchObject({ ok: true, id });
+    for (const change of [{ repo: repo + "/elsewhere" }, { goal: "Other feedback" }, { planning: "skip" as const },
+      { filedBy: { name: "bea", kind: "person" as const } }, { filedVia: "cli" }, { admittedRepos: [] }]) {
+      expect(fileTaskProposal(store, { ...input, ...change }, T0)).toMatchObject({ ok: false });
+    }
+    expect(fileTaskProposal(store, input, T0)).toMatchObject({ ok: true, id, replayed: true });
+    expect(store.listTasks()).toHaveLength(1);
+  });
+
   test("files an unapproved task with provenance stamped", () => {
     const made = fileTaskProposal(
       store,

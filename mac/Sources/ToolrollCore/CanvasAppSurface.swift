@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import ToolrollShared
 
 public struct AppScreen: Codable, Sendable, Equatable, Identifiable {
     public let id: String
@@ -674,11 +675,46 @@ public enum CanvasPinTaskText {
     public static func title(label: String, batch: [CanvasPin], surfaces: [AppSurface]) -> String {
         if batch.count == 1, let only = batch.first {
             let prefix = only.kind == .options ? "[UI Options A/B/C/D] " : "[UI] "
-            return String("\(prefix)\(screenName(only, surfaces: surfaces)): \(only.body)".prefix(118))
+            let summary = only.body.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return YouiCanvasStorage.clip("\(prefix)\(screenName(only, surfaces: surfaces)): \(summary)", 118)
         }
         let screens = Set(batch.map(screenLabel))
         let named = screens.count == 1 ? screenName(batch[0], surfaces: surfaces) : label
-        return String("[UI] \(named) (\(batch.count) changes)".prefix(118))
+        return YouiCanvasStorage.clip("[UI] \(named) (\(batch.count) changes)", 118)
+    }
+
+    public static func filingKey(project: String?, batch: [CanvasPin]) -> String {
+        let parts = [project ?? ""] + batch.map(\.id).sorted()
+        let digest = SHA256.hash(data: Data(parts.joined(separator: "\0").utf8))
+        return "canvas-" + digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func hint(_ value: String?, limit: Int = 500) -> String? {
+        guard let value else { return nil }
+        var line = ""
+        var space = false
+        for scalar in value.unicodeScalars {
+            let category = scalar.properties.generalCategory
+            if scalar.properties.isWhitespace || category == .control || category == .format {
+                space = !line.isEmpty
+                continue
+            }
+            if space { line.append(" ") }
+            space = false
+            line.unicodeScalars.append(scalar)
+            if line.utf16.count > limit {
+                while line.utf16.count >= limit { line.unicodeScalars.removeLast() }
+                if line.last == " " { line.removeLast() }
+                return line + "…"
+            }
+        }
+        return line.isEmpty ? nil : line
+    }
+
+    private static func percent(_ fraction: Double) -> String {
+        let units = Int((CanvasCoordinate.clamp(fraction) * 10_000).rounded())
+        if units % 100 == 0 { return "\(units / 100)%" }
+        return "\(Double(units) / 100)%"
     }
 
     public static func body(batch: [CanvasPin], surfaces: [AppSurface]) -> String {
@@ -686,19 +722,23 @@ public enum CanvasPinTaskText {
             var meta: String
             if p.isAppPin {
                 let surface = surfaces.first(where: { $0.id == p.surface })
-                meta = AppSurfaceStorage.placeWords(surface: surface, appearance: p.appearance)
-                meta += " · screen `\(p.artboardRoute)` (`\(p.artboardPath)`) at (\(Int(p.xFrac * 100))%, \(Int(p.yFrac * 100))%)"
-                if let device = p.device { meta += " · captured on \(device)" }
+                meta = (surface?.deviceWord ?? "iPhone") + (p.appearance.map { " · \($0)" } ?? "")
+                meta += " · screen `\(p.artboardRoute)` (`\(p.artboardPath)`) at (\(percent(p.xFrac)), \(percent(p.yFrac)))"
+                if let device = hint(p.device, limit: 80) { meta += " · captured on \(device)" }
             } else {
-                meta = "route `\(p.artboardPath)` at (\(Int(p.xFrac * 100))%, \(Int(p.yFrac * 100))%)"
+                meta = "route `\(p.artboardPath)` at (\(percent(p.xFrac)), \(percent(p.yFrac)))"
             }
-            if let el = p.elementName { meta += " · element `\(el)`" }
-            if let f = p.elementFile {
-                meta += p.elementLine.map { " · `\(f):\($0)`" } ?? " · `\(f)`"
+            if let el = hint(p.elementName, limit: 200) { meta += " · element `\(el)`" }
+            if let selector = hint(p.elementSelector) { meta += " · selector `\(selector)`" }
+            if let f = hint(p.elementFile) {
+                meta += p.elementLine.flatMap { (1...9_007_199_254_740_991).contains($0) ? $0 : nil }.map { " · `\(f):\($0)`" } ?? " · `\(f)`"
             }
-            if let shot = p.screenshotPath {
+            if let shot = hint(p.screenshotPath) {
                 meta += p.isAppPin ? " · screenshot `\(shot)`" : " · element screenshot `\(shot)`"
             }
+            if !p.isAppPin, let viewport = p.viewport { meta += " · \(viewport)" }
+            if let key = p.captureKey { meta += " · capture `\(key)`" }
+            meta += " · pin `\(p.id)`"
             let kindTag = p.kind == .options ? "[Options A/B/C/D] " : ""
             return "\(idx + 1). \(kindTag)\(p.body) (\(meta))"
         }.joined(separator: "\n")

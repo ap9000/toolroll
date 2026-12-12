@@ -45,11 +45,11 @@ func decodesListing() throws {
     #expect(listing.sections[0].capturedCount == 1)
 }
 
-@Test("pins decode as data; a pin without an appearance shows on every variant; markers stay inside the image")
+@Test("pins decode as data; a pin needs a matching variant; markers stay inside the image")
 func decodesPins() throws {
     let json = """
     {"project":{"id":"p0123456789abcdef","name":"toolroll","hasCanvas":true},"more":false,"pins":[
-      {"id":"r-0000000001","screen":"app:ios/inbox","variant":"dark","kind":"change","status":"filed","body":"**not markdown** [link](https://x.invalid)","author":"alex",
+      {"id":"r-0000000001","screen":"app:ios/inbox","variant":"dark","captureKey":"aaaaaaaaaaaaaaaaaaaaaaaa","kind":"change","status":"filed","body":"**not markdown** [link](https://x.invalid)","author":null,
        "element":null,"x":7,"y":-1,"createdAt":"2026-11-28T09:30:00Z","task":{"id":"t-1","title":"Bigger","status":"building"}},
       {"id":"r-0000000002","screen":null,"variant":null,"kind":"poll","status":"later","body":"b","author":"you","element":"Button","x":0.5,"y":0.5,"createdAt":null,"task":null}
     ]}
@@ -57,10 +57,14 @@ func decodesPins() throws {
     let pins = try JSONDecoder().decode(CanvasPins.self, from: Data(json.utf8)).pins
     #expect(pins[0].status == .filed)
     #expect(pins[0].task?.id == "t-1")
-    #expect(pins[0].shows(on: .dark) && !pins[0].shows(on: .light))
+    #expect(pins[0].author == nil)
+    #expect(pins[0].shows(on: .dark, key: "aaaaaaaaaaaaaaaaaaaaaaaa"))
+    #expect(!pins[0].shows(on: .light, key: "aaaaaaaaaaaaaaaaaaaaaaaa"))
+    #expect(!pins[0].shows(on: .dark, key: "bbbbbbbbbbbbbbbbbbbbbbbb"))
+    #expect(!pins[0].shows(on: .dark))
     #expect(pins[0].clampedX == 0.98 && pins[0].clampedY == 0.02)
     #expect(pins[1].kind == .other && pins[1].status == .other)
-    #expect(pins[1].shows(on: .light) && pins[1].shows(on: .dark))
+    #expect(!pins[1].shows(on: .light) && !pins[1].shows(on: .dark))
 }
 
 @Test("device.hello: features decode; an older Mac's hello has none and the Canvas says to update")
@@ -181,4 +185,37 @@ func canvasCaptureTargets() {
     #expect(simulator.canStart && simulator.permits(.app, id: "ios"))
     #expect(!simulator.permits(.app, id: "other"))
     #expect(!simulator.permits(.other, id: "ios"))
+}
+
+@Test("Pin creation carries the exact web layout and capture key")
+func pinCaptureParams() throws {
+    #expect(!CanvasFeature.supportsCapturePins(["canvas.v1", "canvas.v2"]))
+    #expect(CanvasFeature.supportsWrites(["canvas.v2"]))
+    #expect(CanvasFeature.supportsCapturePins(["canvas.v2", "canvas.v3"]))
+    let encoder = JSONEncoder()
+    let task = try encoder.encode(LiveCanvasSource.PinTaskParams(project: "p", pin: "r-0000000001"))
+    let status = try encoder.encode(LiveCanvasSource.PinStatusParams(project: "p", pin: "r-0000000001", status: "open"))
+    #expect(try JSONDecoder().decode([String: String].self, from: task) == ["project": "p", "pin": "r-0000000001"])
+    #expect(try JSONDecoder().decode([String: String].self, from: status) == ["project": "p", "pin": "r-0000000001", "status": "open"])
+    let draft = UUID().uuidString
+    let input = LiveCanvasSource.CreatePinParams(project: "p", screen: "web:work", variant: "mobile", key: "aaaaaaaaaaaaaaaaaaaaaaaa",
+                                                idempotencyKey: draft, kind: "change", body: "Align the filter", x: 0.4, y: 0.3, createTask: false)
+    let wire = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(input)) as? [String: Any])
+    #expect(wire["variant"] as? String == "mobile")
+    #expect(wire["key"] as? String == input.key)
+    #expect(wire["version"] as? Int == 3)
+    #expect(wire["idempotencyKey"] as? String == draft)
+    let retry = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(input)) as? [String: Any])
+    #expect(retry["idempotencyKey"] as? String == wire["idempotencyKey"] as? String)
+}
+
+@Test("Older web notes without a layout are visible on both web layouts only")
+func legacyWebPin() throws {
+    let data = Data(#"{"id":"r-0000000001","screen":"web:work","variant":null,"author":null,"kind":"comment","status":"open","body":"More space","x":0.5,"y":0.4}"#.utf8)
+    let pin = try JSONDecoder().decode(CanvasRemotePin.self, from: data)
+    #expect(pin.author == nil)
+    #expect(pin.layoutUnknown)
+    #expect(pin.shows(on: .desktop))
+    #expect(pin.shows(on: .mobile))
+    #expect(!pin.shows(on: .dark))
 }

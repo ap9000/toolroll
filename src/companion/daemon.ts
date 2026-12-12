@@ -202,6 +202,8 @@ const WATCHES_FEATURE = "watches.v2";
  * (`canvas.v2`, approvers only). Answered only while the read handlers carry `canvas`. */
 export const CANVAS_FEATURE = "canvas.v1";
 export const CANVAS_WRITE_FEATURE = "canvas.v2";
+/** Capture-bound pin creation with a per-draft retry key. Older phones still use v2. */
+const CANVAS_CAPTURE_FEATURE = "canvas.v3";
 export const PAIRED_DEVICE_CANVAS_ROUTES = new Set<string>([
   "canvas.projects",
   "canvas.list",
@@ -1593,6 +1595,7 @@ export class CompanionDaemonEngine {
     if (this.chat?.attachments !== undefined && !features.includes(CHAT_ATTACH_FEATURE)) features.push(CHAT_ATTACH_FEATURE);
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_FEATURE)) features.push(CANVAS_FEATURE);
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_WRITE_FEATURE)) features.push(CANVAS_WRITE_FEATURE);
+    if (this.handlers.canvas !== undefined && !features.includes(CANVAS_CAPTURE_FEATURE)) features.push(CANVAS_CAPTURE_FEATURE);
     if (this.work !== null && !features.includes(WORK_FEATURE)) features.push(WORK_FEATURE);
     if (this.work !== null && !features.includes(WORK_V2_FEATURE)) features.push(WORK_V2_FEATURE);
     if (this.handlers.decideDeck !== undefined && !features.includes(DECIDE_FEATURE)) features.push(DECIDE_FEATURE);
