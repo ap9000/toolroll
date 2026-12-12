@@ -112,7 +112,7 @@ test("a one-click plan: the plan under the title, the terms line, one ink Approv
   expect(pane().querySelector("textarea, input, select, form")).toBeNull();
   expect(pane().querySelector("[data-home-terms]")?.textContent).toBe("Approving starts the build. No password needed: Passwordless is on for your account.");
   expect(pane().querySelectorAll(".k-btn-primary")).toHaveLength(1);
-  expect(approveButton()?.textContent).toBe("Approve");
+  expect(approveButton()?.textContent).toBe("Approve and build");
   expect(pane().querySelector("[data-home-changes]")?.getAttribute("href")).toBe("/chat?task=a");
   expect(pane().querySelector("[data-home-review]")).toBeNull();
   noPasswordField();
@@ -161,6 +161,8 @@ test("a password ask, a plan with a form control, a password page and an unread 
     expect(link?.textContent, name).toBe("Review the plan");
     expect(link?.getAttribute("href"), name).toBe("/t/a");
     expect(link?.hasAttribute("data-full-load"), name).toBe(true);
+    // Every path to this approval must load the full document when the in-place action is unavailable.
+    expect(pane().querySelector('a[href="/t/a"]:not([data-full-load])'), name).toBeNull();
     expect(pane().querySelector("[data-plan-sheet]") !== null, name).toBe(planShown);
     expect(pane().querySelector("form, button[type=submit]"), name).toBeNull();
     noPasswordField();
@@ -515,9 +517,11 @@ test("the agent's report and a person's words read in the panel after the caveat
   expect(report.querySelector("[data-you-said]")?.textContent).toContain("robin ·");
 });
 
-test("a result that changed by the press posts nothing: the new terms are drawn, the line says so, and Accept waits", async () => {
+test.each(["run terms", "decision"] as const)("a result that changed by the press posts nothing and Accept waits for the new %s", async change => {
   let pressed = false;
-  answer = call => call.method === "POST" ? json({ outcome: "done", words: "Accepted." }) : json(resultOf("a", pressed ? { revision: "r2", receipt: "ef".repeat(32) } : {}));
+  const updated = resultOf("a", change === "run terms" ? { revision: "r2", receipt: "ef".repeat(32) } : {});
+  if (change === "decision") taskOf(updated).result!.selected.decision!.label = "Accept without checks";
+  answer = call => call.method === "POST" ? json({ outcome: "done", words: "Accepted." }) : json(pressed ? updated : resultOf("a"));
   await mount(homeOf([], ["a"]));
   await settle();
   pressed = true;
@@ -531,7 +535,7 @@ test("a result that changed by the press posts nothing: the new terms are drawn,
   // After the hold, the newer result is accepted only by a new press, for its own receipt.
   await wait(REDRAW_HOLD_MS + 10);
   await pressAccept();
-  expect(new URLSearchParams(posts()[0]!.body).get("receipt")).toBe("ef".repeat(32));
+  expect(new URLSearchParams(posts()[0]!.body).get("receipt")).toBe(taskOf(updated).result!.selected.complete!.receipt);
 });
 
 test("no in-place Accept on a password page, with a check of the person's own still open, or for a run that isn't this task's: the link loads the task page as a document", async () => {
@@ -542,6 +546,7 @@ test("no in-place Accept on a password page, with a check of the person's own st
     if (name === "sensitive") {
       expect(acceptButton(), name).toBeNull();
       expect(pane().querySelector("[data-work-review]")?.hasAttribute("data-full-load"), name).toBe(true);
+      expect(pane().querySelector("[data-work-review]")?.getAttribute("href")).toBe("/t/a?tab=result&run=7");
     } else expect(acceptButton(), name).toBeNull();
     noPasswordField();
     await act(async () => root!.unmount()); root = null; document.body.innerHTML = ""; calls = [];
@@ -619,7 +624,7 @@ test("saved notes the panel doesn't show are never sent from it: Send back is th
   // What is displayed: the notes waiting, and the way to read them; no message box that would seal them unseen.
   expect(pane().querySelector("[data-work-send-back]")).toBeNull();
   expect(pane().querySelector("[data-work-notes-waiting]")?.textContent).toContain("2 saved notes wait to go with a send back. Read them on the result first.");
-  expect(pane().querySelector("[data-work-review-send]")?.getAttribute("href")).toBe("/t/a?tab=result#request-changes");
+  expect(pane().querySelector("[data-work-review-send]")?.getAttribute("href")).toBe("/t/a?tab=result&run=7#request-changes");
   // Accept is still offered: it carries no notes.
   expect(acceptButton()).not.toBeNull();
 
@@ -808,4 +813,186 @@ test.each(["refused", "queued", "lost", "existing"])("Home sends only to the sel
     else expect(navigate).toHaveBeenCalledWith("/chat?project=%2Fshop");
   }
   sessionStorage.clear();
+});
+
+test("the card offers only its own result, orders evidence by risk and exposes the saved picture", async () => {
+  const data = resultOf("a");
+  const view = taskOf(data);
+  const selected = view.result!.selected;
+  selected.panel!.summary = { screenshots: [{ artifactId: 15, caption: "Settlement totals", commentable: false }] } as NonNullable<Selected["panel"]>["summary"];
+  selected.panel!.status = { check: "passed", details: [
+    { key: "checks", label: "Checks", text: "Passed", mark: "ok" },
+    { key: "requirements", label: "Requirements", text: "Needs review", mark: "note" },
+    { key: "pull-request", label: "PR", text: "Running", mark: "running" },
+    { key: "evidence", label: "Evidence", text: "Missing", mark: "failed" },
+  ] } as NonNullable<Selected["panel"]>["status"];
+  answer = () => json(data);
+  await mount(homeOf([], ["a"]));
+  await settle();
+  const card = document.querySelector("[data-card]")!;
+  expect(card?.querySelector("[data-work-accept]")?.textContent).toBe("Accept result");
+  expect(card.querySelector("[data-work-send-back] button")?.textContent).toBe("Send back");
+  expect([...card.querySelectorAll("[data-fact]")].map(f => f.getAttribute("data-fact"))).toEqual(["failed", "note", "running", "ok"]);
+  expect(card.querySelector("img")?.getAttribute("src")).toBe("/r/7/evidence/15");
+  expect(card.querySelector("[data-work-open]")?.getAttribute("href")).toBe("/t/a?tab=result&run=7");
+  expect(reads()).toHaveLength(1);
+  expect(posts()).toHaveLength(0);
+});
+
+test("a verified card has the shared check, and switching to a failed result replaces acceptance with its own check form", async () => {
+  const ok = resultOf("a");
+  taskOf(ok).result!.selected.panel!.status = { check: "passed", details: [] } as unknown as NonNullable<Selected["panel"]>["status"];
+  const fail = resultOf("b", { accept: false });
+  const result = taskOf(fail).result!.selected;
+  result.checks = { detail: "Checks failed.", problem: true, logHref: null };
+  result.runChecks = { action: "/r/7/checks", level: "quick", returnTo: "/t/b" };
+  result.panel!.status = { check: "failed", details: [] } as unknown as NonNullable<Selected["panel"]>["status"];
+  answer = call => json(call.url.startsWith("/t/a") ? ok : fail);
+  await mount(homeOf([], ["a", "b"]));
+  await settle();
+  expect(document.querySelector('[data-card="a"] .so-open-t .so-glyph-done')).not.toBeNull();
+  await act(async () => document.querySelector<HTMLElement>('[data-row="b"]')!.click());
+  await settle();
+  expect(document.querySelector('[data-card="b"] .so-open-t .so-glyph-failed')).not.toBeNull();
+  expect(acceptButton()).toBeNull();
+  const form = pane().querySelector<HTMLFormElement>('form[action="/r/7/checks"]')!;
+  expect(form.querySelector("button")?.textContent).toBe("Retry checks");
+  expect(Object.fromEntries(new FormData(form))).toMatchObject({ csrf: "csrf-1", level: "quick", return: "/t/b" });
+  expect(posts()).toHaveLength(0);
+});
+
+test("the active plan card owns the guarded build action on a phone", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width"), media: query, addEventListener() {}, removeEventListener() {} }));
+  await mount(homeOf(["a", "b"]));
+  await settle();
+  expect(document.querySelector('[data-card="a"] [data-home-approve]')?.textContent).toBe("Approve and build");
+  expect(document.querySelector('[data-card="b"] [data-home-approve]')).toBeNull();
+  expect(reads()).toHaveLength(1);
+  expect(minting()).toHaveLength(0);
+});
+
+test("a change from feedback only to an immediate build requires another decision", async () => {
+  let buildNow = false;
+  answer = () => json(resultOf("a", { buildNow }));
+  await mount(homeOf([], ["a"]));
+  await settle();
+  await typeNote("Use the currency from each invoice.");
+  buildNow = true;
+  await act(async () => pane().querySelector<HTMLFormElement>("[data-work-send-back]")!.requestSubmit());
+  expect(posts()).toHaveLength(0);
+  expect(pane().querySelector("[data-work-changed]")).not.toBeNull();
+});
+
+test("paging restores feedback only for the same result", async () => {
+  let revision = "r1";
+  answer = call => json(resultOf(call.url.startsWith("/t/a") ? "a" : "b", { revision }));
+  await mount(homeOf([], ["a", "b"]));
+  await settle();
+  const page = async (name: string) => {
+    await act(async () => document.querySelector<HTMLButtonElement>(`[aria-label="${name} card"]`)!.click());
+    await settle();
+    return pane().querySelector<HTMLTextAreaElement>("[data-work-send-back] textarea")!.value;
+  };
+  const note = "Round half cents away from zero.";
+  await typeNote(note);
+  expect(await page("Next")).toBe("");
+  expect(await page("Previous")).toBe(note);
+  await page("Next");
+  revision = "r2";
+  expect(await page("Previous")).toBe("");
+  expect(posts()).toHaveLength(0);
+});
+
+test("a result with pictures only in Checks keeps the run when paging, even after a picture fails", async () => {
+  const data = resultOf("a");
+  const panel = taskOf(data).result!.selected.panel!;
+  panel.checks = { screenshots: { shown: [11, 13].map(artifactId =>
+    ({ artifactId, caption: "Export preview", commentable: false })) } } as typeof panel.checks;
+  answer = () => json(data);
+  await mount(homeOf([], ["a", "b"]));
+  await settle();
+  // A row preview saying "Checks passed" is no substitute for a recorded check on this result.
+  expect(pane().querySelector(".so-open-t .so-glyph-done")).toBeNull();
+  const lead = pane().querySelector<HTMLImageElement>("img")!;
+  await act(async () => lead.dispatchEvent(new Event("error")));
+  const link = pane().querySelector<HTMLAnchorElement>('a[href="/r/7/evidence/11"]')!;
+  expect(link.textContent).toContain("unavailable");
+  await act(async () => link.click());
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Next picture"]')!.click());
+  expect(document.querySelector('[role="dialog"] img')?.getAttribute("src")).toBe("/r/7/evidence/13");
+  expect(pane().getAttribute("data-card")).toBe("a");
+  expect(posts()).toHaveLength(0);
+});
+
+test("the phone deck keeps feedback on the selected run and sends one revision after inspecting the changes", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width"), media: query, addEventListener() {}, removeEventListener() {} }));
+  const data = resultOf("a");
+  const selected = taskOf(data).result!.selected;
+  selected.panel!.status = { check: "passed", details: [] } as unknown as NonNullable<Selected["panel"]>["status"];
+  answer = call => call.method === "POST" ? json({ outcome: "done", words: "Revision requested." }) : json(data);
+  await mount(homeOf([], ["a", "b"]));
+  await settle();
+  expect(pane().querySelector("[data-work-open]")?.getAttribute("href")).toBe("/t/a?tab=result&run=7");
+  expect(pane().querySelector('[data-fact="ok"]')?.textContent).toContain("Checks passed.");
+  const feedback = "Include refunded orders in the monthly total.";
+  await typeNote(feedback);
+  await act(async () => pane().querySelector<HTMLFormElement>("[data-work-send-back]")!.requestSubmit());
+  expect(posts()).toHaveLength(1);
+  expect(posts()[0]!.url).toBe("/r/7/comment");
+  expect(new URLSearchParams(posts()[0]!.body).get("note")).toBe(feedback);
+  expect(pane().getAttribute("data-card")).toBe("b");
+});
+
+test.each([
+  ["exhausted", "failed"], ["running", "running"], ["succeeded", "ok"],
+] as const)("Review status (%s) remains separate even when project checks passed", async (state, mark) => {
+  const data = resultOf("a");
+  const panel = taskOf(data).result!.selected.panel!;
+  panel.status = { check: "passed", details: [
+    { key: "checks", label: "Project checks", text: "Passed on 9afc373", mark: "ok" },
+  ] } as NonNullable<Selected["panel"]>["status"];
+  panel.checks = { reviewRetry: { state, attempts: [] } } as unknown as typeof panel.checks;
+  panel.outcome = "Exported the settlement ledger with a streaming wr…";
+  panel.summary = { screenshots: [], agentAccount: { conclusion: "Exported the ledger. Added test coverage." } } as unknown as typeof panel.summary;
+  panel.tabs = [{ key: "changes", label: "Changes", count: "2", active: false, href: "/t/a?tab=result&run=7&section=changes" }];
+  answer = () => json(data);
+  await mount(homeOf([], ["a"]));
+  await settle();
+  const facts = [...pane().querySelectorAll("[data-fact]")];
+  expect(facts.find(one => one.textContent?.includes("Review"))?.getAttribute("data-fact")).toBe(mark);
+  expect(facts).toHaveLength(2);
+  expect(pane().querySelector("[data-work-outcome]")?.textContent).toBe("Exported the ledger.");
+  expect(pane().querySelector("[data-work-open]")?.getAttribute("href")).toBe(panel.tabs[0]!.href);
+  if (state !== "succeeded") expect(pane().querySelector(".so-open-t .so-glyph-done")).toBeNull();
+});
+
+test("a late result from a newer build never inherits the card's earlier diff or actions", async () => {
+  const data = resultOf("a", { build: 8 });
+  const selected = taskOf(data).result!.selected;
+  selected.complete!.run = 8;
+  selected.panel!.sendBack!.action = "/r/8/comment";
+  answer = () => json(data);
+  await mount(homeOf([], ["a"]));
+  await settle();
+  expect(acceptButton()).toBeNull();
+  expect(pane().querySelector("[data-work-send-back]")).toBeNull();
+  expect(pane().querySelector("[data-work-changed]")).not.toBeNull();
+  expect(pane().querySelector("a")?.getAttribute("href")).toBe("/t/a?tab=result&run=8");
+  expect(posts()).toHaveLength(0);
+});
+
+test.each(["plan", "result"])("an interrupted %s read can be retried without minting or leaving the deck", async kind => {
+  answer = () => reads().length === 1 ? new Response(null, { status: 503 })
+    : json(kind === "plan" ? workspaceOf("a", approveOf("a")) : resultOf("a"));
+  await mount(kind === "plan" ? homeOf(["a"]) : homeOf([], ["a"]));
+  await settle();
+  expect(approveButton() ?? acceptButton()).toBeNull();
+  const retry = [...pane().querySelectorAll("button")].find(one => one.textContent === "Retry");
+  expect(retry).toBeDefined();
+  await act(async () => retry!.click());
+  await settle();
+  expect(approveButton() ?? acceptButton()).not.toBeNull();
+  expect(reads()).toHaveLength(2);
+  expect(minting()).toHaveLength(0);
+  expect(posts()).toHaveLength(0);
 });
