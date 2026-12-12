@@ -1,3 +1,4 @@
+import { fakePid } from "../test/fake-pid.js";
 import { EventEmitter } from "node:events";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
@@ -110,7 +111,7 @@ test.each(["deadline", "overflow"])("storage child is reaped with its group on %
   vi.useFakeTimers();
   const kill = vi.spyOn(process, "kill").mockReturnValue(true);
   const stdout = Object.assign(new EventEmitter(), { setEncoding: vi.fn(), destroy: vi.fn() });
-  const child = Object.assign(new EventEmitter(), { pid: 12345, stdout, kill: vi.fn(), unref: vi.fn() });
+  const child = Object.assign(new EventEmitter(), { pid: fakePid(1), stdout, kill: vi.fn(), unref: vi.fn() });
   fake.spawn.mockReturnValue(child);
   const result = spawnLook("stub", [], 50);
   if (reason === "deadline") vi.advanceTimersByTime(50);
