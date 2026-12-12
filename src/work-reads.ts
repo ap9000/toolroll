@@ -54,7 +54,7 @@ type Connection = {
 /** Work index pages a read worker already read for this request (work-snapshots.ts), by pageKey, on `store` only; and
  * every page this request asked for, so the next visit to the same address can have them read ahead. */
 type Pages = { store: Store; held: ReadonlyMap<string, unknown>; asked: Map<string, { kind?: 'states'; access: unknown; options: unknown }> };
-type Scope = { connections: Map<Database, Connection>; pages?: Pages };
+type Scope = { connections: Map<Database, Connection>; pages?: Pages; reuseUntil: number };
 const scopes = new AsyncLocalStorage<Scope>();
 /** Temp table slots in use on each connection, across every open request. */
 const busy = new WeakMap<Database, Set<number>>();
@@ -68,7 +68,7 @@ const tableOf = (slot: number) => `so_work_ranked_${slot}`;
 /** Run one request's reads with their own work reads; whatever they saved is dropped when `run` (or its promise) ends. */
 export function withWorkReads<T>(run: () => T): T {
   if (scopes.getStore() !== undefined) return run();
-  const scope: Scope = { connections: new Map() };
+  const scope: Scope = { connections: new Map(), reuseUntil: Infinity };
   let result: T;
   try {
     result = scopes.run(scope, run);
@@ -79,6 +79,17 @@ export function withWorkReads<T>(run: () => T): T {
   if (result instanceof Promise) return result.finally(() => close(scope)) as T;
   close(scope);
   return result;
+}
+
+/** An additional deadline for handing a completed display snapshot to another request. A disk or
+ * process observation has no SQLite version, so its deadline is zero. Never changes request-local reads. */
+export function limitWorkReuse(until = 0): void {
+  const scope = scopes.getStore();
+  if (scope) scope.reuseUntil = Math.min(scope.reuseUntil, until);
+}
+
+export function workReuseUntil(): number {
+  return scopes.getStore()?.reuseUntil ?? 0;
 }
 
 /** One work index read, canonically: its access (every field; project lists as sets) and its options (every field set),

@@ -12,7 +12,7 @@ import type { Store } from "./store.js";
 import { runActivityOf } from "./task-activity.js";
 import { prefetchResultRuns, workStateRows, type WorkStateRow } from "./work-index.js";
 import { assignmentChecksForRun } from "./assignment.js";
-import { workReadsOf } from "./work-reads.js";
+import { limitWorkReuse, workReadsOf } from "./work-reads.js";
 import type { WorkSummaryAccess } from "./work-summary.js";
 import { DISPLAY_STATES, NO_COUNTS, rollUp, type DisplayState, type StateCounts } from "./agent-state-words.js";
 
@@ -117,6 +117,8 @@ export function projectStates(store: Store, access: WorkSummaryAccess, account: 
   // Every live attempt of these families, every role, in one read.
   const open = refs.length === 0 ? [] : store.handle.prepare(`SELECT r.id, r.task_ref, r.role, r.runner, r.started_at FROM run r
       WHERE r.outcome IS NULL AND r.role IN ('planner','builder','scout','reviewer','repair') AND r.task_ref IN (SELECT value FROM json_each(?))`).all(JSON.stringify(refs));
+  // Live activity can go quiet, and a result's check can change on disk independently of the ledger.
+  if (open.length) limitWorkReuse();
   const paused = new Set(open.length === 0 ? [] : store.handle.prepare(`SELECT run FROM run_pause WHERE run IN (SELECT value FROM json_each(?))
       AND paused_at IS NOT NULL AND resumed_at IS NULL AND ended_at IS NULL`).all(JSON.stringify(open.map(row => Number(row["id"])))).map(row => Number(row["run"])));
   // Complete results that are news to this person: recorded since seeing was (a keyed attempt), and not yet seen.
@@ -133,6 +135,7 @@ export function projectStates(store: Store, access: WorkSummaryAccess, account: 
   const reads = workReadsOf(store), reader = reads?.store ?? store;
   prefetchResultRuns(store, families.flatMap(row => (row.code === "ready-to-check" || row.code === "result-needs-attention") && row.resultRun !== null ? [row.resultRun] : []), reads);
   const checksFailed = (run: number) => {
+    limitWorkReuse();
     const status = assignmentChecksForRun(reader, root, run, now).status;
     if (status === "failed" || status === "passed") return status === "failed";
     return resultFacts.get(run)?.["recorded"] === "failed";

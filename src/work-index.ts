@@ -43,7 +43,7 @@ import { INSTALLATION_SCOPE, reviewAgentName } from './agentconfig.js';
 import { releaseTaskOf } from './release-approval.js';
 import { LEAD_CLAIM_SQL, LEAD_CLAIMED, LEAD_IDLE_MS } from './lead-voice.js';
 import { RELEASE_CHECK_RUNNING_SQL } from './release-quiet.js';
-import { prefetchedPage, workReadsOf, type WorkReads } from './work-reads.js';
+import { limitWorkReuse, prefetchedPage, workReadsOf, type WorkReads } from './work-reads.js';
 import { forDisplay } from './evidence.js';
 
 export type WorkIndexCounts = Record<WorkView, number>;
@@ -542,10 +542,12 @@ function registerValidators(store: Store): string {
 function custodyReadings(store: Store): { readings: Map<number, StopFact | null>; workspace: Set<number> } {
   const refs = store.handle.prepare(`SELECT r.task_ref FROM run r WHERE r.provider_started_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM run_process p WHERE p.run=r.id) AND NOT EXISTS(SELECT 1 FROM run_process_summary s WHERE s.run=r.id)
     UNION SELECT r.task_ref FROM run_process p JOIN run r ON r.id=p.run WHERE p.exited_at IS NULL AND p.container_empty_at IS NULL`).all().map(row => Number(row['task_ref']));
-  const noted = store.handle.prepare(`SELECT r.task_ref,r.worktree FROM task t JOIN task_ref tr ON tr.external_id=t.id
+  const worktrees = store.handle.prepare(`SELECT r.task_ref,r.worktree FROM task t JOIN task_ref tr ON tr.external_id=t.id
     JOIN run r ON r.id=(SELECT MAX(id) FROM run WHERE task_ref=tr.id AND role IN ('builder','scout') AND finished_at IS NOT NULL)
-    WHERE t.state='done' AND r.worktree IS NOT NULL`).all()
-    .filter(row => existsSync(join(String(row['worktree']), MARKER))).map(row => Number(row['task_ref']));
+    WHERE t.state='done' AND r.worktree IS NOT NULL`).all();
+  // Even an absent marker can appear between requests with no database write.
+  if (worktrees.length || refs.length) limitWorkReuse();
+  const noted = worktrees.filter(row => existsSync(join(String(row['worktree']), MARKER))).map(row => Number(row['task_ref']));
   const readings = new Map<number, StopFact | null>();
   for (const ref of new Set([...refs, ...noted])) {
     let found: StopFact | null = null;
@@ -763,14 +765,15 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
   FROM page ORDER BY is_row DESC,page_order`;
   // Over this request's kept copy (work-reads.ts) the copy is read as often as helps: the totals are plain sums over it
   // and each project's a GROUP BY (window functions over every family sorted it again for each total), the page's rows
-  // are numbered over the rows in view only, on the few columns the order reads, and only the rows picked are joined
+  // are limited to the page and its cursor lookahead before numbering, and only the rows picked are joined
   // back to every column (a family's root_ref is its one row). Each project's totals ride on a row of their own.
   const keptSql = () => `, picked AS MATERIALIZED (
-    SELECT r.root_ref,r.list_at,ROW_NUMBER() OVER (ORDER BY ${LIST_ORDER}) page_order FROM (SELECT ranked.*,${LIST_AT} list_at FROM ranked) r
-    WHERE ${IN_PAGE}
+    SELECT root_ref,list_at,ROW_NUMBER() OVER (ORDER BY ${LIST_ORDER}) page_order
+    FROM (SELECT root_ref,list_at,rank,ask_rank FROM (SELECT ranked.*,${LIST_AT} list_at FROM ranked) r
+      WHERE ${IN_PAGE} ORDER BY ${LIST_ORDER} LIMIT $limit)
   ), page AS (
     SELECT r.*,p.list_at,p.page_order,1 is_row,COALESCE(r.result_id,(SELECT id FROM run WHERE task_ref=r.ref_id AND finished_at IS NOT NULL AND role IN ('builder','scout') ORDER BY id DESC LIMIT 1)) page_result_id
-    FROM picked p JOIN ranked r ON r.root_ref=p.root_ref WHERE p.page_order<=$limit
+    FROM picked p JOIN ranked r ON r.root_ref=p.root_ref
   ), totals AS MATERIALIZED (
     SELECT ${TOTALS},${GROUP_TOTALS},${ASK_TOTALS} FROM ranked
   ), projects AS MATERIALIZED (
@@ -805,7 +808,11 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
   const memo: ReleaseMemo = new Map();
   if (reads !== null) prefetchResults(reads, store, page);
   // What a row shows of its result, never a decision (the task page and every act read again): a display read.
-  const readiness = (row: Row, checks: ChecksFact | null) => forDisplay(() => resultReadinessFacts(facts, now, options.root, row, checks, memo));
+  const readiness = (row: Row, checks: ChecksFact | null) => {
+    // This can consult receipts, follow-up evidence and release ancestry outside SQLite.
+    limitWorkReuse();
+    return forDisplay(() => resultReadinessFacts(facts, now, options.root, row, checks, memo));
+  };
   const reviewer = (row: Row) => reviewAgentName(facts, String(row['id']), s(row, 'repo'), buildReviewOf(facts, n(row, 'result_id'))?.reviewerRun);
   // Project-boundary check for hold-derived parent references (follow-up-parent.ts): matches the admitted CTE's access.
   const canSeeTask = (taskId: string): boolean => {
@@ -1274,6 +1281,8 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
   let detail = '';
   let actionCode: WorkAction['code'] | null = (meaning?.act ?? null) as WorkAction['code'] | null;
   let actionLabel = actionCode === null ? '' : STATE_ACT_LABEL[code] ?? (meaning?.need === undefined ? '' : NEEDS[meaning.need].action.label);
+  // A countdown also changes before the hold itself ends.
+  if (s(row, 'hold_until') !== null && ['storage-blocked', 'plan-retry', 'retry-scheduled'].includes(code)) limitWorkReuse();
   const rawHoldReason = s(row, 'hold_reason');
   const rawParentWait = s(row, 'hold_kind') === 'backoff' && rawHoldReason !== null ? parentOfWaitReason(rawHoldReason) : null;
   const parentWaitVisible = rawParentWait !== null && (canSeeTask?.(rawParentWait) ?? false);

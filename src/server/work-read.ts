@@ -15,7 +15,7 @@ import type { Store, TaskState } from "../store.js";
 import { runActivityOf } from "../task-activity.js";
 import { consentDoorOf, TASK_STATES } from "../task-projection.js";
 import { workCountsByProject, workIndexPage, workOrderOf, type WorkIndexPage } from "../work-index.js";
-import { pageKey, providePages, readerOf } from "../work-reads.js";
+import { limitWorkReuse, pageKey, providePages, readerOf, WORK_READ_REUSE_MS } from "../work-reads.js";
 import { buildProgressOf, parseWorkView, type WorkView } from "../workspace-projection.js";
 import { workNeeds } from "./home.js";
 import { flowAsks, harnessProblemAsks, NO_HOME_ASKS, releaseAsks, setupAsks, type HomeAsks } from "./home-asks.js";
@@ -78,6 +78,7 @@ function enrich(store: Store, page: WorkIndexPage, job: ListRead, details: Retur
       const recorded = ref === null ? null : store.latestCheckpointForRun(item.liveRunId);
       if (ref === null || recorded === null || recorded.taskRef !== ref.id) return item;
       const plan = store.currentPlanRevision(ref.id);
+      if (plan !== null) limitWorkReuse(); // The checkpoint's plan document lives on disk.
       const doc = plan === null ? null : details.revisionDocOf(plan);
       const parsed = doc === null ? null : parseExecutionPlanDocument(doc.document);
       const words = new Map(parsed?.ok === true ? milestonesOf(parsed.document).map(one => [one.id, one.description] as const) : []);
@@ -116,8 +117,11 @@ function crewFor(store: Store, now: Date, job: ListRead | OrderRead, page?: Work
 function rowFacts(store: Store, now: Date, job: ListRead, work: WorkIndexPage) {
   const providerRows = job.operator || job.localOwner ? store.providerLimits() : null;
   const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
-  const spend = job.operator && providerRows !== null
-    ? spendLineOf(store.spendBetween(dayStart, new Date(now.getTime() + 1).toISOString()), providerRows, now) : null;
+  // spendLineOf filters at now. A clock-skewed record just ahead of it must also end reuse.
+  const items = job.operator ? store.spendBetween(dayStart, new Date(now.getTime() + WORK_READ_REUSE_MS).toISOString()) : [];
+  const at = now.toISOString();
+  for (const item of items) if (item.at > at) limitWorkReuse(Date.parse(item.at));
+  const spend = job.operator && providerRows !== null ? spendLineOf(items, providerRows, now) : null;
   const limits = providerRows === null ? null : providerRows.map(one => ({ provider: one.provider, plan: one.plan, window: one.window,
     usedPercent: one.usedPercent, reached: one.reached, resetsAt: one.resetsAt, observedAt: one.observedAt }));
   return { spend, limits, waiting: waitingForTasks(store, work.items.map(one => one.rootId), now), landed: landedRowsOf(store, work.items),
@@ -158,6 +162,7 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
   }
   const details = workRowReads({ store: readerOf(store), evidenceRoot });
   const closedDoor = (taskId: string) => {
+    limitWorkReuse(); // Live approval readiness belongs to this visit.
     const scope = store.getScope(taskId);
     const door = consentDoorOf(scope, details.routeViewOf(taskId, store.lookupRef(taskId), scope, now, job.kind === "deck" ? job.viewer : job));
     return door.open ? null : door;
@@ -195,6 +200,16 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
   });
   const needs = workNeeds({ store, now, access, evidenceRoot, project, projects, chat: false, canAnswer: approver, approver,
     closedDoor, asks: otherAsks(store, now, job) }, work, state !== null || cursor !== null);
+  if (list.limits) limitWorkReuse(); // Live usage tiles also have their own countdowns.
+  // relativeAge rounds to the nearest minute before formatting. Include board columns and non-task asks.
+  const age = (iso: string) => {
+    const at = Date.parse(iso);
+    const minutes = Math.max(0, Math.round((now.getTime() - at) / 60_000));
+    limitWorkReuse(at + minutes * 60_000 + 30_000);
+  };
+  for (const page of [work, ...Object.values(board ?? {})])
+    for (const item of page.items) age(item.movedToRoadmap?.at ?? item.archived?.at ?? item.listedAt);
+  for (const group of needs.groups) for (const row of group.rows) if (row.at != null) age(row.at);
   const asked = new Map(needs.groups.flatMap(group => group.rows).map(row => [row.id, row] as const));
   const rows = list.rows.map(row => { const need = asked.get(row.id); return need === undefined ? row : { ...row, need }; });
   const onRows = new Set(rows.flatMap(row => row.need === undefined ? [] : [row.id]));
