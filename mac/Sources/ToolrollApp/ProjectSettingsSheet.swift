@@ -32,7 +32,8 @@ public struct ProjectSettingsSheet: View {
     }
 
     private var activeRepoPath: String? {
-        store.localFolderPath(for: selectedProjectName)
+        guard !store.activeProfile.isDemo else { return nil }
+        return store.localFolderPath(for: selectedProjectName)
             ?? store.terminalsResponse?.projects.first(where: {
                 $0.name.caseInsensitiveCompare(selectedProjectName) == .orderedSame
             })?.path
@@ -42,12 +43,7 @@ public struct ProjectSettingsSheet: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.ink)
-                Text("Project Settings")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.ink)
+                Text("Settings").font(.title2.weight(.semibold))
 
                 if !store.allProjects.isEmpty {
                     Menu {
@@ -65,7 +61,7 @@ public struct ProjectSettingsSheet: View {
                     } label: {
                         HStack(spacing: 4) {
                             Text(selectedProjectName.isEmpty ? "Select project" : selectedProjectName)
-                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                .font(.system(size: 11.5, weight: .medium))
                             Image(systemName: "chevron.up.chevron.down")
                                 .font(.system(size: 8.5, weight: .semibold))
                         }
@@ -74,10 +70,6 @@ public struct ProjectSettingsSheet: View {
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
-                    .padding(.horizontal, 9)
-                    .frame(height: 24)
-                    .background(ToolrollPalette.raised, in: Capsule())
-                    .overlay(Capsule().strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
                 }
 
                 Spacer()
@@ -104,9 +96,7 @@ public struct ProjectSettingsSheet: View {
 
             if let fb = feedback {
                 HStack(spacing: 8) {
-                    Circle()
-                        .fill(fb.isError ? ToolrollPalette.danger : ToolrollPalette.success)
-                        .frame(width: 6, height: 6)
+                    StatusGlyph(tone: fb.isError ? .failed : .finished)
                     Text(fb.text)
                         .font(.system(size: 12))
                         .foregroundStyle(fb.isError ? ToolrollPalette.danger : ToolrollPalette.ink)
@@ -127,41 +117,29 @@ public struct ProjectSettingsSheet: View {
                 HairlineDivider()
             }
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+            Form {
+                AgentsSection(store: store)
+                if store.activeProfile.isDemo {
+                    Text("Connect a workspace to change project settings.").foregroundStyle(.secondary)
+                } else {
                     if let snap = store.projectSettingsSnapshot {
                         liveViewSection(snap)
                         networkSection(snap)
                         worktreeSetupSection(snap)
                         concurrencySection(snap)
                     } else if isLoading {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("Loading settings for \(selectedProjectName)…")
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(ToolrollPalette.muted)
-                        }
-                        .padding(.vertical, 24)
+                        ProgressView("Loading settings…").controlSize(.small)
                     } else {
-                        Text("Select a connected project above to manage its settings in-app.")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(ToolrollPalette.muted)
-                            .padding(.vertical, 16)
+                        Text("Select a connected project to manage its settings.").foregroundStyle(.secondary)
                     }
-
-                    HairlineDivider()
-
                     standingDirectionsSection
-
-                    HairlineDivider()
-
                     touchIDSection
                     backgroundServiceSection
                 }
-                .padding(18)
             }
+            .formStyle(.grouped)
         }
-        .frame(width: 580, height: 640)
+        .frame(width: 580, height: 570)
         .background(ToolrollPalette.paper)
         .onAppear {
             selectedProjectName = store.projectSettingsTargetName
@@ -170,6 +148,7 @@ public struct ProjectSettingsSheet: View {
                 ?? store.selectedProject
                 ?? store.allProjects.first
                 ?? ""
+            guard !store.activeProfile.isDemo else { return }
             store.refreshTouchIDState()
             Task {
                 await loadSettings()
@@ -180,10 +159,9 @@ public struct ProjectSettingsSheet: View {
     }
 
     private func liveViewSection(_ snap: ToolrollClient.ProjectSettingsSnapshot) -> some View {
-        settingsCard(
-            title: "Live View · Shell Commands",
+        settingsSection(
+            title: "Live shell commands",
             badge: snap.liveCommandsShown ? "Commands shown" : "Commands hidden",
-            badgeActive: snap.liveCommandsShown,
             subtitle: snap.liveCommandsShown
                 ? "Shell commands and stdout appear in Agent Activity from the next run."
                 : "Shell commands are hidden by default so secrets aren't logged. Turn this on to see exact commands and output on future runs."
@@ -234,10 +212,9 @@ public struct ProjectSettingsSheet: View {
     }
 
     private func networkSection(_ snap: ToolrollClient.ProjectSettingsSnapshot) -> some View {
-        settingsCard(
+        settingsSection(
             title: "Network & Local Services",
             badge: snap.networkLocalAny ? "Localhost allowed" : "Localhost blocked",
-            badgeActive: snap.networkLocalAny,
             subtitle: "Allowing local services lets Vite/Nitro prerendering and local test servers bind localhost ports on Mac. Applies to newly scoped tasks."
         ) {
             VStack(alignment: .leading, spacing: 10) {
@@ -270,7 +247,7 @@ public struct ProjectSettingsSheet: View {
                 if !networkOpen {
                     TextField("Extra allowed hosts (comma or space separated, e.g. api.stripe.com)", text: $networkHosts)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 11.5, design: .monospaced))
+                        .font(.system(size: 11.5))
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
                         .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 5))
@@ -314,11 +291,10 @@ public struct ProjectSettingsSheet: View {
     }
 
     private func worktreeSetupSection(_ snap: ToolrollClient.ProjectSettingsSnapshot) -> some View {
-        settingsCard(
+        settingsSection(
             title: "Worktree Setup",
             badge: nil,
-            badgeActive: false,
-            subtitle: "Runs once in every fresh worktree before offline agents (like Codex) start so `node_modules` and CLI tools are ready."
+            subtitle: "Runs once in each new worktree before offline agents start."
         ) {
             VStack(alignment: .leading, spacing: 8) {
                 TextField("e.g. pnpm install --frozen-lockfile", text: $setupCommand)
@@ -367,16 +343,15 @@ public struct ProjectSettingsSheet: View {
     }
 
     private func concurrencySection(_ snap: ToolrollClient.ProjectSettingsSnapshot) -> some View {
-        settingsCard(
+        settingsSection(
             title: "Parallel Builds",
             badge: "Up to \(concurrency)",
-            badgeActive: false,
             subtitle: "How many agent builds can run simultaneously in this project."
         ) {
             HStack(spacing: 10) {
                 Stepper(value: $concurrency, in: 1...8) {
                     Text("\(concurrency) \(concurrency == 1 ? "build" : "builds") at once")
-                        .font(.system(size: 12, design: .monospaced))
+                        .font(.system(size: 12))
                         .foregroundStyle(ToolrollPalette.ink)
                 }
                 Spacer()
@@ -389,10 +364,9 @@ public struct ProjectSettingsSheet: View {
     }
 
     private var touchIDSection: some View {
-        settingsCard(
+        settingsSection(
             title: "\(store.touchIDLabel) Approvals",
             badge: store.isTouchIDEnabled ? "Enabled" : "Off",
-            badgeActive: store.isTouchIDEnabled,
             subtitle: "Store your Toolroll password in macOS Keychain behind \(store.touchIDLabel) so approving plans, settings, and agent requests takes one tap. Never bypasses server authentication."
         ) {
             if !store.isTouchIDAvailable {
@@ -440,10 +414,9 @@ public struct ProjectSettingsSheet: View {
     private var backgroundServiceSection: some View {
         let status = store.backgroundServiceStatus
         let isOn = status?.enabled ?? false
-        return settingsCard(
+        return settingsSection(
             title: "Background Service (Start at Login)",
             badge: isOn ? "Starts at login" : "Manual",
-            badgeActive: isOn,
             subtitle: status?.detail ?? "Keep Toolroll running quietly in the background (`toolroll background on`) so Claude Code, Codex, and Toolroll.app can always reach it without running `toolroll up` manually."
         ) {
             HStack(spacing: 10) {
@@ -463,53 +436,31 @@ public struct ProjectSettingsSheet: View {
         }
     }
 
-    private func settingsCard<Content: View>(
+    private func settingsSection<Content: View>(
         title: String,
         badge: String?,
-        badgeActive: Bool,
         subtitle: String,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.ink)
-                Spacer()
-                if let badge {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(badgeActive ? ToolrollPalette.success : ToolrollPalette.muted.opacity(0.6))
-                            .frame(width: 5.5, height: 5.5)
-                        Text(badge)
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(badgeActive ? ToolrollPalette.ink : ToolrollPalette.muted)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
-                    .background(ToolrollPalette.paper, in: Capsule())
-                    .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
-                }
-            }
-            Text(subtitle)
-                .font(.system(size: 11.5))
-                .foregroundStyle(ToolrollPalette.muted)
+        Section {
+            Text(subtitle).font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             content()
+        } header: {
+            HStack {
+                Text(title)
+                Spacer()
+                if let badge { Text(badge).font(.callout).foregroundStyle(.secondary) }
+            }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
     }
 
     private var standingDirectionsSection: some View {
         let activeCount = store.standingDirections.filter { $0.enabled }.count
-        return settingsCard(
+        return settingsSection(
             title: "Standing directions",
             badge: activeCount == 0 ? "None" : "\(activeCount) active",
-            badgeActive: activeCount > 0,
-            subtitle: "Plain-English rules injected whole into Lead chat and every worker build, plan, and review — never truncated."
+            subtitle: "These rules apply to Lead chat and every plan, build, and review."
         ) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
@@ -600,7 +551,7 @@ public struct ProjectSettingsSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 6) {
                     Text(dir.scope == "global" ? "Global" : dir.scope)
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(ToolrollPalette.signal)
                     Text(dir.source == "lead" ? "· Saved by Lead" : "· Saved by you")
                         .font(.system(size: 10.5))

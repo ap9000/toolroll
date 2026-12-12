@@ -37,9 +37,8 @@ struct ForkTaskSheet: View {
             HairlineDivider()
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("FORK TITLE")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .tracking(0.7)
+                Text("Fork title")
+                    .font(.headline)
                     .foregroundStyle(ToolrollPalette.muted)
                 TextField("Alternative approach title…", text: $title)
                     .textFieldStyle(.plain)
@@ -50,9 +49,8 @@ struct ForkTaskSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("APPROACH TWIST / INSTRUCTIONS")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .tracking(0.7)
+                Text("Instructions")
+                    .font(.headline)
                     .foregroundStyle(ToolrollPalette.muted)
                 TextField(
                     "What should this parallel worktree try differently? (e.g. simpler state model, alternate UI layout, or pit another agent against it)…",
@@ -69,9 +67,8 @@ struct ForkTaskSheet: View {
 
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("CADENCE")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .tracking(0.7)
+                    Text("Approach")
+                        .font(.headline)
                         .foregroundStyle(ToolrollPalette.muted)
                     Picker("", selection: $planFirst) {
                         Text("Plan first").tag(true)
@@ -84,14 +81,13 @@ struct ForkTaskSheet: View {
 
                 if !store.modelsRead.presets.isEmpty {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("AGENT PRESET (OPTIONAL)")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .tracking(0.7)
+                        Text("Agent preset (optional)")
+                            .font(.headline)
                             .foregroundStyle(ToolrollPalette.muted)
                         Picker("", selection: $selectedPresetName) {
                             Text("Keep current").tag("")
                             ForEach(store.modelsRead.presets) { preset in
-                                Text(preset.name).tag(preset.name)
+                                ModelMenuLabel(provider: preset.agent, title: preset.name).tag(preset.name)
                             }
                         }
                         .labelsHidden()
