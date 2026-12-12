@@ -3554,7 +3554,10 @@ async function fileLocally(on, base, words) {
   await on.goto(`${base}/tasks/new`);
   await waitFor(on.locator('form[action="/tasks/add"] textarea[name="title"]'), "New task", { timeoutMs: 15_000, seen: () => saysNow(on) });
   await on.fill('form[action="/tasks/add"] textarea[name="title"]', words);
-  await Promise.all([on.waitForNavigation(), on.click('form[action="/tasks/add"] button.k-send')]);
+  // New task answers in place: either the exact terms (Build / Plan it first) or, once filed, the task page.
+  await on.click('form[action="/tasks/add"] button.k-send');
+  await until("New task to answer", async () => /\/t\//.test(on.url()) || await on.locator('form[action="/tasks/add"] button', { hasText: "Plan it first" }).count() > 0,
+    { timeoutMs: 20_000, everyMs: 150 });
   // Small work shows its exact terms first; these journeys take the plan road.
   const plan = on.locator('form[action="/tasks/add"] button', { hasText: "Plan it first" });
   if (await plan.count() > 0) await Promise.all([on.waitForNavigation(), plan.click()]);
