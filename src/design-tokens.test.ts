@@ -19,7 +19,7 @@ test("all generated language files are in sync", () => {
     "tui/crates/toolroll-tui/src/theme_defaults.rs",
   ].sort());
   for (const [path, content] of Object.entries(files)) {
-    expect(readFileSync(new URL(path, root), "utf8"), `${path} is stale. Run node scripts/design-tokens.mjs`).toBe(content);
+    expect(readFileSync(new URL(path, root), "utf8").replace(/\r\n/g, "\n"), `${path} is stale. Run node scripts/design-tokens.mjs`).toBe(content);
   }
 });
 

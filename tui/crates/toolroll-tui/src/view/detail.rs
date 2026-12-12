@@ -412,9 +412,10 @@ pub(super) fn draw_question(
     let w = inner.width as usize;
     let mut lines = vec![];
     if roomy {
-        lines.push(Line::from(vec![
-            Span::styled(format!("{} {}", marks().needs, crate::theme::status::NEEDS_YOU.word), needs_you()),
-        ]));
+        lines.push(Line::from(vec![Span::styled(
+            format!("{} {}", marks().needs, crate::theme::status::NEEDS_YOU.word),
+            needs_you(),
+        )]));
     }
     lines.push(Line::from(vec![
         Span::styled("Question: ", ink()),

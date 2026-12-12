@@ -363,7 +363,8 @@ export function designFiles() {
 // A build checks every target before bundling. Only the explicit generator writes files.
 export function verifyDesignFiles(files = designFiles()) {
   for (const [path, content] of Object.entries(files)) {
-    if (readFileSync(new URL(path, root), "utf8") !== content) {
+    // A Windows checkout may turn line endings into CRLF; the generated text is the same.
+    if (readFileSync(new URL(path, root), "utf8").replace(/\r\n/g, "\n") !== content) {
       throw new Error(path + " is stale. Run node scripts/design-tokens.mjs");
     }
   }

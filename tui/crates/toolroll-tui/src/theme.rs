@@ -1349,7 +1349,12 @@ mod tests {
                     colors.color(blue, Depth::Ansi256),
                     Some(Color::Indexed(blue.ansi256()))
                 );
-                assert!(colors.terminal_foreground.contrast(colors.terminal_background) >= 4.5);
+                assert!(
+                    colors
+                        .terminal_foreground
+                        .contrast(colors.terminal_background)
+                        >= 4.5
+                );
             }
         }
     }

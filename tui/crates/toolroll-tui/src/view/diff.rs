@@ -494,7 +494,10 @@ pub(super) fn draw_decision(f: &mut Frame, app: &mut App, area: Rect) {
     let act_spans: Vec<Span<'static>> = acts.iter().map(|(s, _)| s.clone()).collect();
     let acts_w = sheet::spans_width(&act_spans);
     let mut spans = vec![
-        Span::styled(format!("{} {}", marks().needs, crate::theme::status::NEEDS_YOU.word), needs_you()),
+        Span::styled(
+            format!("{} {}", marks().needs, crate::theme::status::NEEDS_YOU.word),
+            needs_you(),
+        ),
         Span::raw("  "),
     ];
     let room = (inner.width as usize).saturating_sub(acts_w + sheet::spans_width(&spans));
