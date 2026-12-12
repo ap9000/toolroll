@@ -1057,8 +1057,13 @@ function codexFilesystem(fence: readonly string[], fullAccess: boolean, grants: 
   // allowlist, in either mode, beside the workspace Codex's own profile gives.
   // Codex's own workspace profile also writes the shared temp folders; a workspace build starts from its read-only
   // profile instead, with exactly the allowlist (its checkout among it) written back.
-  if (grants.writes !== undefined) for (const path of grants.writes.subpaths) if (!inStorage(path, storage)) access.set(real(path), "write");
-  else if (fullAccess) access.set("/", "write");
+  if (grants.writes !== undefined) {
+    for (const path of grants.writes.subpaths) {
+      if (!inStorage(path, storage)) access.set(real(path), "write");
+    }
+  } else if (fullAccess) {
+    access.set("/", "write");
+  }
   const readOnlySet = new Set(readOnly.map(real));
   for (const path of readOnly) if (!pooled(real(path))) access.set(real(path), "read");
   if (pool !== undefined) {
