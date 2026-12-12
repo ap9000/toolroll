@@ -99,7 +99,11 @@ export async function workVisit<T>(runtime: Pick<ServerRuntime, "store" | "clock
           if ("error" in answer) throw answer.error;
           // Non-authority inputs (e.g. the first-run checklist) can change independently of the SQL revision.
           if (answer.now !== (list?.hit?.now ?? job.now) || JSON.stringify(current) !== JSON.stringify(work)) return "moved";
-          return snapshotStands(runtime, answer) && (!list || list.current()) ? answer : "moved";
+          if (!snapshotStands(runtime, answer)) return "moved";
+          // A fresh read is one consistent transaction: serve it even if unrelated commits landed while it ran, as an
+          // in-process read always did. Only an answer kept from an earlier visit must still be current (keep() refuses
+          // to keep a read that a commit overtook, so a possibly older answer is served once, never reused).
+          return list?.hit && !list.current() ? "moved" : answer;
         };
         let answer = validate(list?.hit ?? await read(job));
         if (answer === null) return null;
