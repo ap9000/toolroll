@@ -213,6 +213,25 @@ test("a full cache never drops a key whose jobs still run: revisiting it joins t
   void first; void second;
 });
 
+test("completed lists share the snapshot capacity and never take a running job's slot", async () => {
+  const { snapshots, pending, answer } = world();
+  const list = { ...job(), work: { kind: "list" } as never };
+  const visit = () => snapshots.beginList(list, ["alex"], () => 1)!;
+  const result: WorkSnapshot = { revision: "v1:1", placement: "p0", expiresAt: boundary, reuseUntil: boundary,
+    now: list.now, keys: [], counts: [], summary: [], pages: [], work: { kind: "list" } as never };
+  const active = Array.from({ length: MAX_KEYS }, (_, i) => snapshots.take(job(String(i))));
+  visit().keep?.(result);
+  expect(visit().hit).toBeUndefined();
+  for (const one of pending) answer(one);
+  await Promise.all(active);
+  visit().keep?.(result);
+  expect(visit().hit).toEqual(result);
+  expect(visit().hit).not.toBe(result);
+  revision++;
+  expect(visit().hit).toBeUndefined();
+  expect(pending).toHaveLength(MAX_KEYS);
+});
+
 test("one revision behind is never taken once a task moved between projects (the placement revision moved)", async () => {
   const { snapshots, pending, answer } = world();
   const first = snapshots.take(job("pat", ["/a"])); answer(pending[0]!); await first;

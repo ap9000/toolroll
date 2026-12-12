@@ -89,7 +89,7 @@ export class ReadExecutor {
   get size(): number { return this.#size; }
 
   /** Cheap read-only SQLite `PRAGMA data_version` probe (~3 µs) to detect any committed write across all connections. */
-  #dataVersion(): number | null {
+  dataVersion(): number | null {
     if (this.#probeDb === null) return null;
     try {
       if (this.#probeDb === undefined) {
@@ -147,7 +147,7 @@ export class ReadExecutor {
   #run(job: ReadJob, signal?: AbortSignal): Promise<unknown> {
     if (signal?.aborted) return Promise.reject(new ReadExecutorError('The request ended.'));
     if (this.#closed) return Promise.reject(new ReadExecutorError('The server is closing.'));
-    const version = job.kind === 'snapshot' || job.kind === 'lead-observations' ? null : this.#dataVersion();
+    const version = job.kind === 'snapshot' || job.kind === 'lead-observations' ? null : this.dataVersion();
     const key = version === null ? null : readCacheKey(job);
     const nowMs = Date.now();
     if (key !== null && version !== null) {
@@ -189,7 +189,7 @@ export class ReadExecutor {
         value => {
           if (this.#inflight.get(key) === entry) this.#inflight.delete(key);
           // Only cache completed results when no commit landed while the read ran (strict linearizability).
-          if (!this.#closed && this.#dataVersion() === version) {
+          if (!this.#closed && this.dataVersion() === version) {
             if (this.#cache.size >= READ_CACHE_MAX) {
               const oldest = this.#cache.keys().next().value;
               if (oldest !== undefined) this.#cache.delete(oldest);
