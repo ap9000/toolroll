@@ -52,23 +52,9 @@ public struct FleetPeekCard: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
-                if isWorking {
-                    ToolrollKineticLoader(provider: tile?.provider ?? "lead", height: 10)
-                } else {
-                    Circle()
-                        .fill(isPaused ? ToolrollPalette.signal : ToolrollPalette.muted)
-                        .frame(width: 6.5, height: 6.5)
-                }
-
-                Text(phaseLabel)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.signal)
-                    .padding(.horizontal, 6.5)
-                    .padding(.vertical, 2)
-                    .background(ToolrollPalette.signalSoft, in: Capsule())
-
+                StatusChip(tone: isWorking ? .running : (isPaused ? .needs : row.displayTone), label: phaseLabel)
                 Text(modelLabel)
-                    .font(.system(size: 10.5, design: .monospaced))
+                    .font(.system(size: 10.5))
                     .foregroundStyle(ToolrollPalette.muted)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -76,7 +62,7 @@ public struct FleetPeekCard: View {
                 Spacer(minLength: 4)
 
                 Text(FleetElapsedFormat.string(since: tile?.startedAt, fallback: row.age))
-                    .font(.system(size: 10, design: .monospaced))
+                    .font(.system(size: 10))
                     .foregroundStyle(ToolrollPalette.muted)
             }
 
@@ -89,42 +75,30 @@ public struct FleetPeekCard: View {
 
                 if let project = tile?.project ?? row.project, !project.isEmpty {
                     Text(project)
-                        .font(.system(size: 10.5, design: .monospaced))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(ToolrollPalette.muted)
                         .lineLimit(1)
                 }
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Now")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .textCase(.uppercase)
-                    .tracking(0.5)
-                    .foregroundStyle(ToolrollPalette.muted)
-                Text(nowLine)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(ToolrollPalette.ink.opacity(0.92))
-                    .lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+            Text(nowLine)
+                .font(.callout)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 6) {
                 if isPaused {
-                    peekMetricPill(icon: "pause.fill", text: "Paused", highlighted: true)
+                    peekMetric(icon: "pause.fill", text: "Paused", highlighted: true)
                 }
                 if let why = tile?.why, !why.isEmpty {
-                    peekMetricPill(
+                    peekMetric(
                         icon: why == "question" ? "questionmark.circle" : "clock",
                         text: why == "question" ? "Needs answer" : "Quiet",
                         highlighted: true
                     )
                 }
                 if let helpers = tile?.subagentCount, helpers > 0 {
-                    peekMetricPill(
+                    peekMetric(
                         icon: "arrow.turn.down.right",
                         text: helpers == 1 ? "1 helper" : "\(helpers) helpers",
                         highlighted: true
@@ -137,7 +111,7 @@ public struct FleetPeekCard: View {
                         }
                         return "+\(files) \(files == 1 ? "file" : "files")"
                     }()
-                    peekMetricPill(icon: "doc.text", text: delta, highlighted: false)
+                    peekMetric(icon: "doc.text", text: delta, highlighted: false)
                 }
                 Spacer(minLength: 0)
             }
@@ -147,24 +121,15 @@ public struct FleetPeekCard: View {
         .background(ToolrollPalette.paper)
     }
 
-    private func peekMetricPill(icon: String, text: String, highlighted: Bool) -> some View {
+    private func peekMetric(icon: String, text: String, highlighted: Bool) -> some View {
         HStack(spacing: 4) {
             Image(systemName: icon)
                 .font(.system(size: 9, weight: .semibold))
             Text(text)
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .font(.system(size: 10, weight: .medium))
                 .lineLimit(1)
         }
         .foregroundStyle(highlighted ? ToolrollPalette.signal : ToolrollPalette.muted)
-        .padding(.horizontal, 6.5)
-        .padding(.vertical, 3)
-        .background(highlighted ? ToolrollPalette.signalSoft : ToolrollPalette.raised, in: Capsule())
-        .overlay(
-            Capsule().strokeBorder(
-                highlighted ? ToolrollPalette.signal.opacity(0.28) : ToolrollPalette.line,
-                lineWidth: 1
-            )
-        )
     }
 }
 
@@ -262,81 +227,19 @@ public struct LiveFleetView: View {
 
     private var fleetHeader: some View {
         HStack(spacing: 10) {
-            HStack(spacing: 7) {
-                if activeCount > 0 {
-                    ToolrollKineticLoader(provider: "lead", height: 11)
-                } else {
-                    Image(systemName: "square.grid.2x2")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(ToolrollPalette.muted)
-                }
-                Text("Live Fleet")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.ink)
-            }
-
             if activeCount > 0 {
-                Text(activeCount == 1 ? "1 active" : "\(activeCount) active")
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(ToolrollPalette.signal)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(ToolrollPalette.signalSoft, in: Capsule())
-                    .overlay(Capsule().strokeBorder(ToolrollPalette.signal.opacity(0.28), lineWidth: 1))
+                StatusChip(tone: .running, label: "\(activeCount) active")
             }
-
-            if let proj = store.selectedProject, !proj.isEmpty {
-                Text(proj)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(ToolrollPalette.raised, in: Capsule())
-                    .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
+            if let project = store.selectedProject {
+                Text(project).foregroundStyle(.secondary).lineLimit(1)
             }
-
             Spacer()
-
-            Text("⌘⇧L")
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundStyle(ToolrollPalette.muted.opacity(0.75))
-
-            Button {
-                Task { await store.refreshLiveFleet() }
-            } label: {
-                HStack(spacing: 4) {
-                    if store.isLoadingLiveFleet {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 10.5, weight: .semibold))
-                    }
-                    Text("Refresh")
-                        .font(.system(size: 11.5, weight: .medium))
-                }
-                .foregroundStyle(ToolrollPalette.ink)
-                .padding(.horizontal, 10)
-                .frame(height: 26)
-                .background(ToolrollPalette.raised, in: Capsule())
-                .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                store.workspaceMode = .workbench
-            } label: {
-                Text("Done")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.onSignal)
-                    .padding(.horizontal, 11)
-                    .frame(height: 26)
-                    .background(ToolrollPalette.signal, in: Capsule())
-            }
-            .buttonStyle(.plain)
+            Button("Refresh", systemImage: "arrow.clockwise") { Task { await store.refreshLiveFleet() } }
+                .disabled(store.isLoadingLiveFleet)
+            Button("Done") { store.workspaceMode = .workbench }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
-        .background(ToolrollPalette.paper)
     }
 
     private var emptyFleetView: some View {
@@ -393,13 +296,13 @@ private struct LiveFleetCard: View {
         }
     }
 
-    private var stateColor: Color {
-        if isPaused || tile.isNeedsYou { return ToolrollPalette.signal }
+    private var stateTone: TaskStatusTone {
+        if isPaused || tile.isNeedsYou { return .needs }
         switch tile.state {
-        case "working": return ToolrollPalette.live
-        case "done": return ToolrollPalette.success
-        case "failed": return ToolrollPalette.danger
-        default: return ToolrollPalette.muted
+        case "working": return .running
+        case "done": return .finished
+        case "failed": return .failed
+        default: return .unknown
         }
     }
 
@@ -410,22 +313,15 @@ private struct LiveFleetCard: View {
         if let why = tile.why, !why.isEmpty {
             return why == "question" ? "Waiting for your answer." : "Agent has been quiet."
         }
-        return isPaused ? "Paused — ready to resume." : "Working in isolated worktree…"
+        return isWorking ? "Working…" : ""
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack(alignment: .center, spacing: 7) {
-                if isWorking {
-                    ToolrollKineticLoader(provider: tile.provider, height: 11)
-                } else {
-                    Circle()
-                        .fill(stateColor)
-                        .frame(width: 7, height: 7)
-                }
-
+                ProviderBrandGlyph(provider: tile.provider, size: 24)
                 Text(tile.displayAgentLabel)
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .font(.body.weight(.semibold))
                     .foregroundStyle(ToolrollPalette.ink)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -433,14 +329,11 @@ private struct LiveFleetCard: View {
                 Text(tile.role.capitalized)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(ToolrollPalette.muted)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(ToolrollPalette.raised, in: Capsule())
 
                 Spacer(minLength: 4)
 
                 Text(FleetElapsedFormat.string(since: tile.startedAt, fallback: ""))
-                    .font(.system(size: 10.5, design: .monospaced))
+                    .font(.system(size: 10.5))
                     .foregroundStyle(ToolrollPalette.muted)
 
                 Button {
@@ -470,7 +363,7 @@ private struct LiveFleetCard: View {
 
                     if let project = tile.project, !project.isEmpty {
                         Text(project)
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(.system(size: 11))
                             .foregroundStyle(ToolrollPalette.muted)
                             .lineLimit(1)
                     }
@@ -480,59 +373,39 @@ private struct LiveFleetCard: View {
             }
             .buttonStyle(.plain)
 
-            Text(nowText)
-                .font(.system(size: 12))
-                .foregroundStyle(ToolrollPalette.ink.opacity(0.88))
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
-
-            HStack(spacing: 6) {
-                Text(stateLabel)
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(isPaused || tile.isNeedsYou ? ToolrollPalette.signal : stateColor)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(
-                        (isPaused || tile.isNeedsYou) ? ToolrollPalette.signalSoft : ToolrollPalette.raised,
-                        in: Capsule()
-                    )
-
+            if !nowText.isEmpty {
+                Text(nowText)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack(spacing: 8) {
+                StatusChip(tone: stateTone, label: stateLabel)
                 if let helpers = tile.subagentCount, helpers > 0 {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.turn.down.right")
                             .font(.system(size: 9, weight: .semibold))
                         Text(helpers == 1 ? "1 helper" : "\(helpers) helpers")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 10, weight: .semibold))
                     }
                     .foregroundStyle(ToolrollPalette.signal)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(ToolrollPalette.signalSoft, in: Capsule())
-                    .overlay(Capsule().strokeBorder(ToolrollPalette.signal.opacity(0.26), lineWidth: 1))
                 }
 
                 if let files = tile.changedFiles, files > 0 {
                     HStack(spacing: 4) {
                         Text("+\(files) \(files == 1 ? "file" : "files")")
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(ToolrollPalette.ink)
                         if let ins = tile.insertions, let del = tile.deletions, (ins > 0 || del > 0) {
                             Text("+\(ins)")
-                                .font(.system(size: 9.5, design: .monospaced))
+                                .font(.system(size: 9.5))
                                 .foregroundStyle(ToolrollPalette.success)
                             Text("-\(del)")
-                                .font(.system(size: 9.5, design: .monospaced))
+                                .font(.system(size: 9.5))
                                 .foregroundStyle(ToolrollPalette.danger)
                         }
                     }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(ToolrollPalette.raised, in: Capsule())
-                    .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
                 }
 
                 Spacer(minLength: 0)
@@ -556,7 +429,7 @@ private struct LiveFleetCard: View {
                                 Image(systemName: isPaused ? "play.fill" : "pause.fill")
                                     .font(.system(size: 9, weight: .semibold))
                                 Text(isPaused ? "Resume" : "Pause")
-                                    .font(.system(size: 11, weight: .semibold))
+                                    .font(.body.weight(.semibold))
                             }
                             .foregroundStyle(isPaused ? ToolrollPalette.onSignal : ToolrollPalette.ink)
                             .padding(.horizontal, 9)
@@ -607,14 +480,7 @@ private struct LiveFleetCard: View {
             }
         }
         .padding(14)
-        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(
-                    (isPaused || tile.isNeedsYou) ? ToolrollPalette.signal.opacity(0.36) : ToolrollPalette.line,
-                    lineWidth: 1
-                )
-        )
+        .background(.background, in: RoundedRectangle(cornerRadius: 10))
     }
 }
 
