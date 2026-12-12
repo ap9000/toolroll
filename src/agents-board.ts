@@ -8,7 +8,7 @@
  * stats); nothing here verifies evidence or grants an action.
  */
 import { quietSince, stuckSince, type AgentTurn, type ToolKind } from "./agent-board.js";
-import { activityLine } from "./activity-line.js";
+import { activityLine, agoWords } from "./activity-line.js";
 import type { AgentGroupKey, BrowserAgentRow } from "./browser-workspace.js";
 import { readVerifiedArtifact } from "./evidence.js";
 import { failedAttemptSentence } from "./needs-you.js";
@@ -21,6 +21,7 @@ import { runActivityOf } from "./task-activity.js";
 const AGENT_GROUPS: readonly { key: AgentGroupKey; label: string }[] = [
   { key: "needs-you", label: "Needs you" },
   { key: "working", label: "Working" },
+  { key: "offline", label: "Offline" },
   { key: "stuck", label: "Stuck" },
   { key: "done", label: "Done" },
   { key: "idle", label: "Idle" },
@@ -195,10 +196,14 @@ function endedLine(facts: AgentFacts): string | null {
 /** One board row. */
 export function agentRowOf(store: Store, facts: AgentFacts, now: Date, root?: string): BrowserAgentRow {
   const activity = facts.outcome === null ? runActivityOf(store, { id: facts.runId, runner: facts.runner, startedAt: facts.startedAt }, now) : null;
-  const { group, label } = agentGroupOf(facts, activity?.at ?? null, now);
-  let line: string | null, quiet = false;
+  const status = agentGroupOf(facts, activity?.at ?? null, now);
+  // A lost heartbeat overrides every open phase, including repair and capture. Keep questions actionable.
+  const quiet = activity?.worker === "offline";
+  const { group, label } = quiet && status.group !== "needs-you" ? { group: "offline" as const, label: "Connection lost" } : status;
+  let line: string | null;
   if (facts.outcome !== null) line = endedLine(facts);
   else if (facts.question !== null) line = facts.question.text;
+  else if (quiet) line = `Last update ${agoWords(now.getTime() - Date.parse(activity.at))}`;
   else if (facts.repairing) line = "Fixing the handoff";
   else if (group === "stuck") line = `No new output for ${Math.max(4, minutes(now.getTime() - quietSince({ stateAt: facts.stateAt ?? facts.startedAt, transcriptAt: facts.transcriptAt ?? facts.startedAt, toolAt: facts.toolAt }, activity!.at)))} min`;
   else if (facts.turn === "idle" || (facts.turn !== "crashed" && SETTLING_PHASES.has(facts.phase ?? ""))) line = "Checking the result";
@@ -206,9 +211,7 @@ export function agentRowOf(store: Store, facts: AgentFacts, now: Date, root?: st
     line = `${facts.toolKind === "command" ? "Running a command" : "Waiting on a tool"} · ${minutes(now.getTime() - Date.parse(facts.toolAt))} min`;
   } else {
     const said = facts.saidNote !== null && facts.saidAt !== null && facts.saidAt >= activity!.at ? facts.saidNote : null;
-    const read = activityLine(activity!, now.getTime());
-    line = said ?? read.text;
-    quiet = said === null && read.quiet;
+    line = said ?? activityLine(activity!, now.getTime()).text;
   }
   return {
     runId: facts.runId, taskId: facts.taskId, title: facts.title, project: facts.repo === null ? null : projectName(facts.repo), href: `/agents?run=${facts.runId}`,

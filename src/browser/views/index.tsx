@@ -8,7 +8,6 @@ import {
   AgentsView,
   ArchiveTasksView,
   ArchiveView,
-  CapsView,
   ChatFallbackView,
   CodeMapView,
   CodeNoticeView,
@@ -37,7 +36,6 @@ import {
   NotFoundView,
   NoticePageView,
   RefusalView,
-  PeopleView,
   ProjectBrowseView,
   ProjectDetailView,
   ProjectGithubView,
@@ -55,7 +53,6 @@ import {
   RunView,
   SearchView,
   SelectedResult,
-  SessionsView,
   SettingsView,
   SubagentDetailView,
   SubagentsListView,
@@ -130,11 +127,8 @@ function renderView(
 
     // SettingsBrowserView (22)
     case "people":
-      return <PeopleView view={view} />;
     case "settings-sessions":
-      return <SessionsView data={view.data} said={view.said} problem={view.problem} />;
     case "caps":
-      return <CapsView data={view.data} />;
     case "settings-home":
     case "settings-area":
     case "settings-spend":

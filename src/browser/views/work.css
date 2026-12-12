@@ -14,26 +14,17 @@
 /* The list, wide; the panel beside it. */
 [data-view] .so-work .so-work-split { grid-template-columns: minmax(0, 1fr); border-top: 0; }
 [data-view] .so-work .so-work-split.has-panel { grid-template-columns: minmax(0, 1fr) minmax(360px, 440px); }
-[data-view] .so-work .so-work-list { padding: 0 0 var(--so-space-2xl); }
 [data-view] .so-work .so-work-split:not(.has-panel) .so-work-list { border-right: 0; }
-[data-view] .so-work .so-work-grp .k-grp { color: var(--so-muted); font-weight: 500; }
 .so-work-grp .k-count { font: var(--so-typography-mono-count); line-height: 18px; }
 [data-view] .so-work .so-work-row { padding: 0; cursor: pointer; }
-[data-view] .so-work .so-work-row[data-selected] .k-row { background: var(--so-soft); }
 [data-view] .so-work .so-work-pages { padding: var(--so-space-md) var(--so-space-xl) 0; }
 [data-view] .so-work .so-work-none { color: var(--so-muted); }
 [data-view] .so-work .so-work-said-t { font-weight: 600; }
 [data-view] .so-work [data-work-said] { padding: 10px var(--so-space-xl) var(--so-space-xs); }
 
 /* KRow stretches the title link over the row. Only real controls sit above that target. */
-.so-work-list .k-row { grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "t m a" "d d a"; gap: 1px var(--so-space-md); min-height: 56px; padding-block: var(--so-space-sm); }
-.so-work-list .k-row-c { display: none; }
-.so-work-list .k-row-t { grid-area: t; font-size: 13.5px; line-height: 20px; overflow-wrap: anywhere; }
-.so-work-list .k-row-m { grid-area: m; max-width: 20ch; overflow: hidden; display: block; text-overflow: ellipsis; }
-.so-work-list .k-row-d { grid-area: d; line-height: 18px; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.so-work-list .k-chip { display: inline; white-space: normal; line-height: inherit; }
+.so-work-list .k-row-m { max-width: 20ch; overflow: hidden; display: block; text-overflow: ellipsis; }
 .so-work-list .k-row-msg { grid-column: 1 / -1; }
-.so-work-list .k-row-a { grid-area: a; }
 /* The kit select chevron, turned towards the destination. Reserve its space even when hidden. */
 .so-work-list .k-row-a:empty { display: flex; width: 14px; justify-content: center; pointer-events: none; }
 .so-work-list .k-row-a:empty::after { content: ""; width: 6px; height: 6px; border: solid var(--so-muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
@@ -74,13 +65,10 @@
   .so-work-tools .k-seg { margin-right: auto; }
   .so-work-tools .k-face { flex-direction: row-reverse; gap: var(--so-space-xs); }
   [data-view] .so-work .so-work-setup { padding: 0 var(--so-phone-gutter) var(--so-space-sm); }
-  [data-view] .so-work .so-work-list { border-right: 0; overflow: visible; padding: 0 0 var(--so-space-lg); }
+  [data-view] .so-work .so-work-list { border-right: 0; overflow: visible; }
 }
 @media (max-width: 760px) {
   [data-view]:has(> .so-work) { min-height: auto; }
-  .so-work-list .k-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "t a" "d a"; padding-block: var(--so-space-md); gap: 2px var(--so-space-sm); }
-  .so-work-list .k-row-t { font-size: 14px; }
-  .so-work-list .k-row-m { display: none; }
   .so-work-tools .k-btn:not(.k-btn-icon) { padding-inline: var(--so-space-sm); }
   [data-view] .so-work .so-work-split { display: block; flex: none; }
 }
@@ -98,32 +86,36 @@
 .so-work-check { width: 18px; height: 18px; margin-left: var(--so-space-xl); accent-color: var(--so-ink); cursor: pointer; flex: none; }
 .so-move-dialog { display: flex; flex-direction: column; gap: var(--so-space-md); }
 
-/* ---------- Native list (prototype): inset grouped sections, a leading status symbol, clear hierarchy ---------- */
-[data-view] .so-work .so-work-list { background: var(--so-raised); padding: var(--so-space-md) var(--so-space-xl) var(--so-space-2xl); }
-[data-view] .so-work .so-work-grp { margin-bottom: var(--so-space-xl); }
-[data-view] .so-work .so-work-grp .k-grp { padding: 0 var(--so-space-xs) 6px; border: 0; font: 600 12.5px/1.4 var(--so-font-sans); letter-spacing: .01em; color: var(--so-muted); }
-[data-view] .so-work .so-work-grp > .so-work-row:first-of-type .k-row { border-top-left-radius: 12px; border-top-right-radius: 12px; }
-[data-view] .so-work .so-work-grp > .so-work-row:last-of-type .k-row { border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }
-.so-work-list .k-row { background: var(--so-paper); border: 0; grid-template-columns: 22px minmax(0, 1fr) auto auto; grid-template-areas: "c t m a" "c d d a"; column-gap: 12px; padding: 11px 16px; min-height: 60px; }
-/* Hairline between rows, starting at the title like an inset grouped list (glyph column 16 + 22 + 12 = 50px). */
-.so-work-list .so-work-row + .so-work-row .k-row { background-image: linear-gradient(var(--so-line), var(--so-line)); background-repeat: no-repeat; background-size: calc(100% - var(--so-sep-x, 50px)) 1px; background-position: right top; }
-[data-view] .so-work .so-work-row[data-selected] .k-row { background-color: color-mix(in srgb, var(--so-info) 9%, var(--so-paper)); }
-.so-work-list .k-row-c { display: flex; grid-area: c; align-self: start; padding-top: 1px; }
-.so-work-list .k-row-t { font-size: 14px; font-weight: 600; letter-spacing: -.012em; }
-.so-work-list .k-row-d { font-size: 13px; }
-.so-glyph-fill { fill: var(--so-muted); }
-.so-glyph-ring { fill: none; stroke: var(--so-line); stroke-width: 1.6; }
-.so-glyph-mark { fill: none; stroke: var(--so-paper); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.so-glyph[data-tone="failed"] .so-glyph-fill { fill: var(--so-danger); }
-.so-glyph[data-tone="done"] .so-glyph-fill { fill: var(--so-success); }
-.so-glyph[data-tone="needs"] .so-glyph-fill { fill: var(--so-ink); }
-.so-glyph[data-tone="ask"] .so-glyph-ring { stroke: var(--so-ink); }
-.so-glyph[data-tone="ask"] .so-glyph-mark { stroke: var(--so-ink); }
-.so-glyph[data-tone="live"] .so-glyph-ring { stroke: color-mix(in srgb, var(--so-info) 25%, transparent); }
-.so-glyph[data-tone="live"] .so-glyph-mark { stroke: var(--so-info); stroke-width: 1.8; }
+/* Native lists in Work and Agents. The first column holds the symbol, not an extra action. */
+[data-view] :is(.so-work, #agents-view) .so-inset { background: var(--so-raised); padding: var(--so-space-md) var(--so-space-xl) var(--so-space-2xl); }
+.so-inset > section { margin-bottom: var(--so-space-xl); }
+.so-inset .k-grp { padding: 0 var(--so-space-xs) 6px; border: 0; font: 600 12.5px/1.4 var(--so-font-sans); letter-spacing: .01em; color: var(--so-muted); height: auto; min-height: 36px; }
+.so-inset > section > div:first-of-type .k-row { border-radius: var(--so-radius-sheet) var(--so-radius-sheet) 0 0; }
+.so-inset > section > div:last-of-type .k-row { border-bottom-left-radius: var(--so-radius-sheet); border-bottom-right-radius: var(--so-radius-sheet); }
+.so-inset .k-row { background: var(--so-paper); border: 0; grid-template-columns: 22px minmax(0, 1fr) auto auto; grid-template-areas: "c t m a" "c d d a"; gap: 1px var(--so-space-md); padding: 11px var(--so-space-lg); min-height: 60px; --so-sep-x: calc(var(--so-space-lg) + 22px + var(--so-space-md)); }
+/* Hairline between rows, starting at the title like an inset grouped list (16 + 22 + 12 = 50px). */
+.so-inset > section > div + div .k-row { background-image: linear-gradient(var(--so-line), var(--so-line)); background-repeat: no-repeat; background-size: calc(100% - var(--so-sep-x, 50px)) 1px; background-position: right top; }
+.so-inset [data-selected] .k-row { background-color: color-mix(in srgb, var(--so-info) 9%, var(--so-paper)); }
+.so-inset .k-row-c { display: flex; grid-area: c; align-self: start; padding-top: 1px; pointer-events: none; }
+.so-inset .k-row-t { grid-area: t; font: 600 14px/20px var(--so-font-sans); letter-spacing: -.012em; overflow-wrap: anywhere; }
+.so-inset .k-row-d { grid-area: d; font-size: 13px; line-height: 18px; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.so-inset .k-row-m { grid-area: m; }
+.so-inset .k-row-a { grid-area: a; }
+.so-inset .k-chip { display: inline; white-space: normal; line-height: inherit; }
 @media (max-width: 760px) {
-  [data-view] .so-work .so-work-list { padding: var(--so-space-sm) var(--so-space-lg) var(--so-space-2xl); }
-  .so-work-list .k-row { grid-template-columns: 22px minmax(0, 1fr) auto; grid-template-areas: "c t a" "c d a"; padding: 12px 14px; --so-sep-x: 48px; }
+  [data-view] :is(.so-work, #agents-view) .so-inset { padding: var(--so-space-sm) var(--so-space-lg) var(--so-space-2xl); }
+  .so-inset .k-row { grid-template-columns: 22px minmax(0, 1fr) auto; grid-template-areas: "c t a" "c d a"; padding: var(--so-phone-card) var(--so-phone-block); row-gap: 2px; --so-sep-x: calc(var(--so-phone-block) + 22px + var(--so-space-md)); }
+  .so-inset .k-row-m { display: none; }
 }
-.so-glyph[data-tone="muted"] .so-glyph-ring { stroke: color-mix(in srgb, var(--so-muted) 45%, transparent); }
-.so-glyph[data-tone="muted"] .so-glyph-mark { stroke: var(--so-muted); stroke-width: 1.6; }
+
+.so-glyph { color: var(--so-ink); }
+.so-glyph-fill { fill: currentColor; }
+.so-glyph-ring { fill: none; stroke: currentColor; stroke-width: 1.6; }
+.so-glyph-mark { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.so-glyph-fill + path { stroke: var(--so-paper); }
+.so-glyph[data-tone="failed"] { color: var(--so-danger); }
+.so-glyph[data-tone="done"] { color: var(--so-success); }
+.so-glyph[data-tone="live"] { color: var(--so-info); }
+.so-glyph[data-tone="live"] circle { opacity: .25; }
+.so-glyph[data-tone="muted"] { color: var(--so-muted); }
+.so-glyph[data-tone="muted"] circle { opacity: .45; }
