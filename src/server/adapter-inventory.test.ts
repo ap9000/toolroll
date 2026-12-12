@@ -63,6 +63,7 @@ test("every route row is marked for the local owner; an allow names one of its a
     "engine.agents-attest=check-agent",
     "engine.agents-check=check-agents",
     "engine.browser.close=shared-browser", "engine.browser.open=shared-browser", "engine.browser.takeover=shared-browser",
+    "engine.canvas.capture=canvas-capture",
     "engine.chat.send=lead-send", "engine.chat.take-back=lead-send",
     "engine.direct-chats.handoff=direct-chat-manage",
     "engine.directions.add=manage-directions", "engine.directions.remove=manage-directions", "engine.directions.update=manage-directions",

@@ -688,6 +688,26 @@ public enum YouiCanvasStorage {
         }
     }
 
+    static func savedTile(at requested: URL) -> URL? {
+        func usable(_ tile: URL) -> Bool {
+            let folder = tile.deletingLastPathComponent().path
+            return CanvasStaticCapture.canonical(folder) == folder &&
+                AppSurfaceStorage.captureImage(path: tile.path, within: folder, readAll: false) != nil
+        }
+        if usable(requested) { return requested }
+        let cache = requested.deletingLastPathComponent().deletingLastPathComponent()
+        guard CanvasStaticCapture.canonical(cache.path) == cache.path,
+              let entries = try? FileManager.default.contentsOfDirectory(at: cache, includingPropertiesForKeys: [.contentModificationDateKey])
+        else { return nil }
+        func modified(_ url: URL) -> Date {
+            (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        }
+        let folders = entries.filter {
+            $0.lastPathComponent.range(of: #"^(s-[a-f0-9]{12}|latest|nogit)(-o[a-f0-9]{1,12})?\z"#, options: .regularExpression) != nil
+        }.sorted { modified($0) > modified($1) }
+        return folders.prefix(64).lazy.map { $0.appendingPathComponent(requested.lastPathComponent) }.first(where: usable)
+    }
+
     public static func layoutArtboards(
         from screens: [YouiScreenEntry],
         projectRoot: String?,
@@ -719,12 +739,12 @@ public enum YouiCanvasStorage {
                 height: h
             )
             if let root = projectRoot {
-                let latest = cachedTilePath(projectRoot: root, stateKey: stateKey, slug: board.slug, viewport: viewport).path
+                let requested = cachedTilePath(projectRoot: root, stateKey: stateKey, slug: board.slug, viewport: viewport)
                 let checkpoint = baselineCheckpointPath(projectRoot: root, slug: board.slug, viewport: viewport).path
                 let base = cachedTilePath(projectRoot: root, stateKey: baselineKey, slug: board.slug, viewport: viewport).path
-                if FileManager.default.fileExists(atPath: latest) {
-                    board.latestImagePath = latest
-                    board.cachedStateKey = stateKey
+                if let latest = savedTile(at: requested) {
+                    board.latestImagePath = latest.path
+                    board.cachedStateKey = latest.deletingLastPathComponent().lastPathComponent
                 }
                 if FileManager.default.fileExists(atPath: checkpoint) {
                     board.baselineImagePath = checkpoint

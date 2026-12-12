@@ -36,7 +36,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { withDirScope, type DirScope, type HeldDir } from "./canvas-fs.js";
 import { SCREEN_ID } from "./contracts/canvas.js";
-import { CanvasFreshness, type Freshness } from "./canvas-freshness.js";
+import { CanvasFreshness, type Freshness, workerStateKey } from "./canvas-freshness.js";
 
 // ------------------------------------------------------------ limits and shapes
 
@@ -480,6 +480,9 @@ const freshnessOf = (deps: CanvasReadDeps): CanvasFreshness => deps.freshness ??
 
 const webPathspecs = (surfaces: readonly AppSurface[]): string[] => [".", ...surfaces.flatMap(one => one.paths).map(path => `:(exclude)${path}`)];
 
+/** Match the state folder the readers use, even when a project also has app surfaces. */
+export const canvasWebStateKey = (repo: string): Promise<string | null> => workerStateKey(repo, webPathspecs(readAppManifest(repo)));
+
 // ------------------------------------------------------------ projects, in scope
 
 /** A project's id for callers: an HMAC of its path under the install's own key — opaque, stable, not guessable. */
@@ -536,12 +539,32 @@ function locate(deps: CanvasReadDeps, scope: CanvasScope | null, repo: string, k
     // Web: the routes the Canvas photographs, newest tile per viewport.
     const webKey = known(keys?.web);
     const tiles = webTiles(walker);
-    // The routes screens.json lists (shown even before their first capture), else every route the cache holds.
-    const routes = routesListed ?? [...new Set([...tiles.keys()].map(slot => slot.split("#")[0]!))].sort().map(slug => ({ route: slug, path: "" }));
+    // Pages selected by the person can be absent from screens.json. Their state folders
+    // carry the 12-hex settings tag. Keep the existing manifest filter for other captures.
+    const routes = routesListed ?? [];
+    const listedSlugs = new Set(routes.map(one => webSlug(one.route)));
+    const reserved = new Set<string>();
+    const extra = new Set<string>();
+    for (const [slot, candidates] of tiles) {
+      const slug = slot.split("#")[0]!;
+      const listed = listedSlugs.has(slug);
+      if (listed || candidates.some(one => /-o[a-f0-9]{12}$/.test(one.folder))) reserved.add(slug);
+      if (!listed && (routesListed === null || reserved.has(slug))) extra.add(slug);
+    }
+    for (const slug of [...extra].sort()) routes.push({ route: slug, path: "" });
+    // Preserve manifest order. Only captures can exceed 200, with at most ten approved pages
+    // per state folder (canvas-target.ts), even if the cache contains unexpected files.
+    const limit = MAX_WEB_SCREENS + walker.hashes.length * MAX_STATE_FOLDERS * 10;
+    let remaining = MAX_WEB_SCREENS - reserved.size;
     const webScreens: CanvasScreen[] = [];
     let webAt: string | null = null;
-    for (const { route, path } of routes.slice(0, MAX_WEB_SCREENS)) {
+    for (const { route, path } of routes) {
+      if (webScreens.length >= limit) break;
       const slug = webSlug(route);
+      if (!reserved.has(slug)) {
+        if (remaining <= 0) continue;
+        remaining--;
+      }
       const variants: CanvasScreenVariant[] = [];
       const current: (boolean | null)[] = [];
       for (const viewport of ["desktop", "mobile"] as const) {
@@ -555,7 +578,7 @@ function locate(deps: CanvasReadDeps, scope: CanvasScope | null, repo: string, k
       webScreens.push({ id: `web:${slug}`, title: route, path: path === "" ? null : path, variants, stale: staleOf(current), pins: 0 });
     }
     if (webScreens.length > 0 && (routesListed !== null || tiles.size > 0)) {
-      sections.push({ id: "web", kind: "web", title: "Web", device: null, capturedAt: webAt, commit: null, stale: anyStale(webScreens), screens: webScreens.slice(0, MAX_WEB_SCREENS) });
+      sections.push({ id: "web", kind: "web", title: "Web", device: null, capturedAt: webAt, commit: null, stale: anyStale(webScreens), screens: webScreens });
     }
 
     // App · iPhone: the manifest's screens, from the capture set of the current state key (else the newest, stale).

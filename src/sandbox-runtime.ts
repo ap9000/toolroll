@@ -57,7 +57,7 @@ export type SrtTerms = {
   keychain?: boolean;
   /** macOS: a project check's launch, whose Chromium may register and reach its own service (SEATBELT_CHROMIUM). */
   browser?: boolean;
-  network: { kind: "open" } | { kind: "proxy"; httpPort: number; socksPort?: number; token?: string; localServices: boolean; unixSockets: string[] };
+  network: { kind: "open" } | { kind: "proxy"; httpPort: number; socksPort?: number; token?: string; localServices: boolean; unixSockets: string[]; listenPort?: number };
 };
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
@@ -363,9 +363,19 @@ function seatbeltUnixSocketDenies(paths: readonly string[]): string[] {
 /** Toolroll's rules for a launch's terms, in order: its own terminal (unless its read denies cover the devices), a
  * check's Chromium service, then the denies that must come last. */
 export function seatbeltRulesFor(terms: SrtTerms): string {
+  // Canvas needs one inbound TCP port. The runtime's localServices switch would also
+  // open all other loopback services and all bind addresses.
+  const listener: string[] = [];
+  if (terms.network.kind === "proxy" && terms.network.listenPort !== undefined) {
+    const { listenPort: port, httpPort, socksPort, localServices, unixSockets } = terms.network;
+    if (!Number.isInteger(port) || port < 1024 || port > 65535 || httpPort !== 0 || socksPort !== undefined || localServices || unixSockets.length) {
+      throw new Error("Invalid Canvas listener policy.");
+    }
+    listener.push(`(allow network-bind (local ip "localhost:${port}"))`, `(allow network-inbound (local ip "localhost:${port}"))`);
+  }
   const allDenied = [...terms.readConfig.denyOnly, ...terms.readConfig.literalDenyOnly ?? []].map(one => typeof one === "string" ? one : String(one));
   const denied = allDenied.some(one => deniesTerminals(one));
-  return [...denied ? [] : [SEATBELT_PTY], ...terms.browser === true ? [SEATBELT_CHROMIUM] : [], SEATBELT_NO_OTHER_TERMINAL,
+  return [...listener, ...denied ? [] : [SEATBELT_PTY], ...terms.browser === true ? [SEATBELT_CHROMIUM] : [], SEATBELT_NO_OTHER_TERMINAL,
     ...seatbeltUnixSocketDenies(allDenied),
     ...terms.keychain === true ? [] : [SEATBELT_NO_KEYCHAIN]].join("\n");
 }

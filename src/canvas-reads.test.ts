@@ -97,6 +97,36 @@ describe("the listing", () => {
     expect(webSlug("/")).toBe("home");
   });
 
+  test("approved static pages stay visible even if the project lists different routes", async () => {
+    const folder = join(w.cache, WEB_STATE + "-o123456abcdef");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "invoices-mobile.png"), png(16, 32));
+    writeFileSync(join(w.webDir, "unlisted-mobile.png"), png(16, 32));
+    expect(await screen("web", "web:unlisted")).toBeUndefined();
+    expect((await screen("web", "web:invoices"))?.variants.map(v => v.variant)).toEqual(["mobile"]);
+  });
+
+  test("a full route manifest leaves room for approved pages and keeps captured routes at the end", async () => {
+    const screens = Array.from({ length: 199 }, (_, i) => ({ route: `/page-${i}`, path: `/page-${i}` }));
+    screens.push({ route: "/work", path: "/work" });
+    writeFileSync(join(w.repo, ".youi", "screens", "screens.json"), JSON.stringify({ screens }));
+    const folder = join(w.cache, WEB_STATE + "-o123456abcdef");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "invoices-mobile.png"), png(16, 32));
+    writeFileSync(join(folder, "invoices-desktop.png"), png(32, 16));
+    const web = (await list()).sections.find(one => one.id === "web")!.screens;
+    expect(web.find(one => one.id === "web:invoices")?.variants.map(v => v.variant)).toEqual(["desktop", "mobile"]);
+    expect(web.find(one => one.id === "web:work")).toMatchObject({ path: "/work", variants: [{ variant: "desktop" }] });
+    expect(web).toHaveLength(200);
+    expect(readWhole("web:invoices", "mobile").bytes).toEqual(png(16, 32));
+
+    // With no empty route to displace, keep every capture.
+    const tile = png(4, 4);
+    for (let i = 0; i < 199; i++) writeFileSync(join(w.webDir, `page-${i}-desktop.png`), tile);
+    const full = (await list()).sections.find(one => one.id === "web")!.screens;
+    expect(full.filter(one => one.variants.length > 0)).toHaveLength(201);
+  });
+
   test("stale: the app's files changed since the capture (the newest set is shown), and web tiles of an older state", async () => {
     keys = { ios: "s-cccccccccccc", web: "s-dddddddddddd" };
     const older = join(w.cache, "app", "ios", "s-000000000000");

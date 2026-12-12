@@ -22,6 +22,7 @@ import { canvasIdKey, CanvasLimiter, createCompanionCanvas } from "./canvas.js";
 import { FrameType, MAX_LOGICAL_UNARY_RESPONSE_BYTES } from "./framing.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
 import { EngineWire, PairingPhone, PhoneSession, type PairedPhone } from "../../test/companion-phone.js";
+import { approveServer, approveStatic } from "../../test/canvas-capture-fixture.js";
 import { canvasWorld, dropCanvasWorld, png, writePin, type CanvasWorld } from "../../test/canvas-fixture.js";
 
 const T0 = new Date("2026-11-28T10:00:00.000Z");
@@ -242,12 +243,29 @@ describe("over the daemon's wire", () => {
     expect(oneResult.pin.task.id).toBe(oneResult.task.id);
   });
 
-  test("canvas.v2: approvers can remotely start and poll a Canvas capture job for any visible project", async () => {
+  test("capture stops if access is lost between start and browser launch", async () => {
+    approveStatic(mine.home, mine.repo);
+    let visible = true;
+    const browser = vi.fn(() => null);
+    const canvas = createCompanionCanvas({
+      runtime: { store, visible: () => visible, managedRepos: () => [mine.repo], familyOf: () => null, clock: () => T0 },
+      reads: { home: () => mine.home },
+      capture: { browser, onUpdated: () => { visible = false; } },
+    });
+    const project = idOf(mine.repo);
+    await canvas.call(principal, "canvas.capture.start", { project, target: "web" });
+    visible = true;
+    expect(await canvas.call(principal, "canvas.capture.status", { project })).toMatchObject({ status: { state: "failed" } });
+    expect(browser).not.toHaveBeenCalled();
+  });
+
+  test.each(["static", "server"])("canvas.v2: approvers can start and poll an approved %s capture for a visible project", async kind => {
     let releaseCapture!: () => void;
     const canvas = createCompanionCanvas({
       runtime: { store, visible: () => true, managedRepos: () => [mine.repo], familyOf: () => null, clock: () => T0 },
       reads: { home: () => mine.home },
       capture: {
+        consolePort: () => 4180,
         execute: async (_input, progress) => {
           progress("Capturing /work (1 of 2)…");
           await new Promise<void>(resolve => { releaseCapture = resolve; });
@@ -262,6 +280,14 @@ describe("over the daemon's wire", () => {
     const before = await s.call("canvas.capture.status", { project });
     expect(before).toMatchObject({ ok: true, result: { status: { project, state: "idle", capturedCount: 0 } } });
 
+    const denied = await s.call("canvas.capture.start", { project, target: "all" });
+    expect(denied).toMatchObject({ ok: true, result: { status: { state: "failed", startedAt: null } } });
+    expect(releaseCapture).toBeUndefined();
+    if (kind === "static") approveStatic(mine.home, mine.repo);
+    else approveServer(mine.home, mine.repo, { command: "node app.js", script: "" });
+    const overridden = await refusal(() => canvas.call(principal, "canvas.capture.start", { project, target: "web", url: "http://localhost:4180" }));
+    expect(overridden.code).toBe("invalid_params");
+    expect(releaseCapture).toBeUndefined();
     const started = await s.call("canvas.capture.start", { project, target: "all" });
     expect(started).toMatchObject({ ok: true, result: { status: { project, state: "running" } } });
 

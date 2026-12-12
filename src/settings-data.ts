@@ -474,6 +474,7 @@ export type ToolsView = {
 // ---- Project settings ---------------------------------------------------------------------------------------------
 
 export type ProjectSettingsView = {
+  canCapture?: boolean;
   remoteUrl?: string | null;
   codeMap?: { on: boolean; href: string };
   repo: string;

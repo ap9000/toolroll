@@ -1,5 +1,5 @@
 /**
- * The paired phone's Canvas reads (mobile Canvas, step 1): read only, Gate 1 style, over the shared read layer
+ * The paired phone’s Canvas reads and approver actions over the shared read layer
  * (canvas-reads.ts). Each is on the daemon's PAIRED_DEVICE_CANVAS_ROUTES allowlist only while these handlers are
  * configured, and device.hello then says `canvas.v1`.
  *
@@ -14,7 +14,7 @@
  * As companion/reads.ts: the device still stands and its account is active before AND after each read; the read runs
  * under the account (requestContext), so the console's ceiling and the account's projects decide what is in scope; a
  * project the account can't see and one that doesn't exist answer alike. Every answer, envelope included, is held under
- * the framing's 1 MiB unary limit before it leaves. Nothing here writes a pin, a request, a capture or a task.
+ * the framing's 1 MiB unary limit before it leaves. Changes and captures require an approver.
  *
  * Work a phone can cause is bounded on the Mac whatever its streams do (Codex review of 2de983fd, F2/F3): Canvas reads
  * in flight (per phone and for all phones), a token bucket per phone, the out-of-date checks on their own worker
@@ -67,6 +67,7 @@ export interface CompanionCanvasDeps {
   nowMs?: () => number;
   onMutated?: () => void;
   capture?: CanvasCaptureRunnerDeps;
+  manager?: CanvasCaptureManager;
 }
 
 const canvasActionError = (code: string, message: string): Error => new EngineError(code, message);
@@ -122,7 +123,7 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
   const { runtime } = deps;
   const store: Store = runtime.store;
   const limiter = new CanvasLimiter(deps.limits, deps.nowMs);
-  const captures = new CanvasCaptureManager({
+  const captures = deps.manager ?? new CanvasCaptureManager({
     ...(deps.reads?.home !== undefined ? { home: deps.reads.home } : {}),
     ...deps.capture,
     onUpdated: () => {
@@ -429,16 +430,31 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
         approverOf(principal);
         const repo = resolveCanvasProject(scope, params["project"]);
         if (!scope.canSee(repo)) throw new CanvasReadError("not_found", "No such project.");
+        if (Object.keys(params).some(key => !["project", "target", "surface"].includes(key))) {
+          throw new CanvasReadError("invalid_params", "Choose the capture target in Canvas on your Mac.");
+        }
         const targetRaw = params["target"];
         const target = targetRaw === undefined || targetRaw === null || targetRaw === "all" ? "all"
           : targetRaw === "web" || targetRaw === "app" ? targetRaw : null;
         if (target === null) throw new CanvasReadError("invalid_params", "target must be all, web, or app");
         const surfaceRaw = params["surface"];
         const surface = typeof surfaceRaw === "string" && /^[a-z0-9-]{1,40}$/.test(surfaceRaw) ? surfaceRaw : undefined;
-        const status = captures.start({ projectId: String(params["project"]), repo, target, ...(surface !== undefined ? { surface } : {}) });
-        store.recordAction({
-          at: runtime.clock().toISOString(), actor: principal.accountName, repo, taskId: null, runId: null,
-          action: "canvas capture started from iPhone", outcome: "started", source: "work", detail: `target=${target} · device ${principal.deviceId}`,
+        if (surfaceRaw != null && surface === undefined) throw new CanvasReadError("invalid_params", "Invalid capture surface.");
+        const checkAccess = () => {
+          gate.admit(principal);
+          gate.approver(principal, "Only approvers can capture screens.");
+          if (!gate.canSee(principal, repo)) throw new CanvasReadError("not_found", "No such project.");
+        };
+        const status = store.transact(() => {
+          checkAccess();
+          const digest = captures.digest(repo);
+          store.recordAction({
+            at: runtime.clock().toISOString(), actor: principal.accountName, repo, taskId: null, runId: null,
+            action: "canvas capture requested from iPhone", outcome: "requested", source: "work",
+            detail: `target=${target} · device ${principal.deviceId} · ${digest ?? "no approval"}`,
+          });
+          return captures.start({ projectId: String(params["project"]), repo, target,
+            ...(digest ? { digest } : {}), ...(surface !== undefined ? { surface } : {}) }, checkAccess);
         });
         return { status };
       }

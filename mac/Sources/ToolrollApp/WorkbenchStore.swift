@@ -237,7 +237,10 @@ public final class WorkbenchStore {
     private var preZenSidebar: Bool = true
     private var preZenInspector: Bool = false
 
-    public let previewServer = PreviewServerManager()
+    public private(set) var canvasTarget: CanvasStaticCapture?
+    private(set) var canvasServer: CanvasServerCapture?
+    var canvasServerProgress: String?
+    private(set) var canvasApprovalDigest: String?
     public private(set) var canvasArtboards: [CanvasArtboard] = []
     public private(set) var discoveredCanvasRoutes: [YouiScreenEntry] = []
     public private(set) var canvasPins: [CanvasPin] = []
@@ -246,13 +249,12 @@ public final class WorkbenchStore {
     public private(set) var canvasStateKey: String = "latest"
     public private(set) var canvasBaselineKey: String = "baseline"
     public private(set) var canvasViewport: CanvasViewportPreset = .desktop
-    public private(set) var canvasBaseURL: String = ""
     public private(set) var hydratingBoardIds: Set<String> = []
     public internal(set) var canvasAppSections: [CanvasAppSection] = []
     public internal(set) var canvasAppArtboards: [CanvasArtboard] = []
     public internal(set) var canvasAppCaptureRuns: [String: AppCaptureRunState] = [:]
     public internal(set) var canvasHeadCommit: String = ""
-    public internal(set) var canvasCaptureConfirmation: (surfaceId: String, root: String)? = nil
+    public internal(set) var canvasCaptureConfirmation: CanvasAppTarget? = nil
     public private(set) var activeAgentSetupTitle: String? = nil
     public private(set) var missingRuntimeInstallCommand: String? = nil
     private var attemptedAutoBootstrap: Bool = false
@@ -590,14 +592,14 @@ public final class WorkbenchStore {
         return discoveredCanvasRoutes.filter { !activePaths.contains($0.path) }
     }
 
-    public func loadCanvasForCurrentProject(forceRefresh: Bool = false) async {
+    public func loadCanvasForCurrentProject(captureDigest: String? = nil, reloadTiles: Bool = false) async {
         let targetProject = selectedProject ?? activeProject ?? selectedRow?.project ?? allProjects.first ?? "toolroll"
         let root = resolveLocalProjectRoot(for: targetProject)
 
         let projectChanged = (canvasProjectRoot != root) || (canvasProjectName != targetProject)
         canvasProjectName = targetProject
         canvasProjectRoot = root
-        if projectChanged { canvasBaseURL = ""; canvasCaptureConfirmation = nil }
+        if projectChanged { clearCanvasTarget(); canvasApprovalDigest = nil; canvasCaptureConfirmation = nil }
 
         let facts = await Task.detached(priority: .userInitiated) { () -> (git: String, baseline: String, routes: [YouiScreenEntry]?, pins: [CanvasPin], app: [CanvasAppSection], head: String) in
             guard let root else { return ("latest", "baseline", nil, [], [], "") }
@@ -608,7 +610,20 @@ public final class WorkbenchStore {
                     HardenedGit.refusal(in: root) == nil ? (HardenedGit.text(["rev-parse", "--short=10", "HEAD"], in: root) ?? "") : "")
         }.value
         guard canvasProjectRoot == root else { return }
-        canvasGitKey = facts.git
+        let oldDigest = canvasServer?.digest ?? canvasTarget?.digest
+        canvasApprovalDigest = captureRoot.flatMap { CanvasStaticCapture.savedDigest(project: $0) }
+        canvasTarget = captureRoot.flatMap { CanvasStaticCapture.load(project: $0, matching: captureDigest) }
+        canvasServer = captureRoot.flatMap { CanvasServerCapture.load(project: $0, consolePort: canvasConsolePort ?? 0) }
+        let activeDigest = canvasServer?.digest ?? canvasTarget?.digest
+        if let captureDigest, activeDigest != captureDigest {
+            clearCanvasTarget()
+            notice = WorkbenchNotice(kind: .refusal, message: "Capture settings or files changed. Set up capture again.")
+            return
+        }
+        if let activeDigest, let root {
+            UserDefaults.standard.set(canvasServer?.routes ?? canvasTarget?.pages.map(\.path), forKey: "toolroll.canvasSavedPaths|" + root)
+            UserDefaults.standard.set(String(activeDigest.prefix(12)), forKey: "toolroll.canvasSavedTag|" + root)
+        }
         canvasHeadCommit = facts.head
         canvasAppSections = facts.app
         let stateKey = facts.git + canvasOriginTag(for: root)
@@ -616,12 +631,14 @@ public final class WorkbenchStore {
         canvasStateKey = stateKey
         canvasBaselineKey = baselineKey
 
-        if projectChanged || canvasArtboards.isEmpty || forceRefresh {
+        if projectChanged || canvasArtboards.isEmpty || captureDigest != nil || reloadTiles || oldDigest != activeDigest {
             hydratingBoardIds.removeAll()
             let rawDiscovered = facts.routes ?? [YouiScreenEntry(route: "/", path: "/")]
-            let discovered = resolveDynamicTaskRoutes(rawDiscovered)
+            let saved = root.flatMap { UserDefaults.standard.stringArray(forKey: "toolroll.canvasSavedPaths|" + $0) } ?? []
+            let selected = saved.map { YouiScreenEntry(route: $0, path: $0) }
+            let discovered = selected + resolveDynamicTaskRoutes(rawDiscovered).filter { !saved.contains($0.path) }
             discoveredCanvasRoutes = discovered
-            let initial = Array(discovered.prefix(8))
+            let initial = Array(discovered.prefix(max(8, saved.count)))
             canvasArtboards = YouiCanvasStorage.layoutArtboards(
                 from: initial,
                 projectRoot: root,
@@ -635,85 +652,107 @@ public final class WorkbenchStore {
         }
         layoutCanvasAppArtboards()
 
-        let needsHydration = forceRefresh || canvasArtboards.contains(where: { $0.latestImagePath == nil || $0.cachedStateKey != stateKey })
-        if needsHydration {
-            await wakePreviewServerAndHydrate(forceAll: forceRefresh)
+        if captureDigest != nil {
+            if let canvasServer { await captureRunningApp(canvasServer) }
+            else { captureApprovedPages() }
         }
     }
 
     private static let canvasOriginKeyPrefix = "toolroll.canvasOrigin|"
-    var canvasGitKey: String = "latest"
 
     func canvasOriginTag(for root: String?) -> String {
+        if let root, let tag = UserDefaults.standard.string(forKey: "toolroll.canvasSavedTag|" + root),
+           tag.range(of: #"^[0-9a-f]{12}\z"#, options: .regularExpression) != nil { return "-o" + tag }
         guard let root, let origin = UserDefaults.standard.string(forKey: Self.canvasOriginKeyPrefix + root) else { return "-o0" }
         var hash: UInt32 = 2_166_136_261
         for byte in origin.utf8 { hash = (hash ^ UInt32(byte)) &* 16_777_619 }
         return "-o" + String(hash, radix: 16)
     }
 
-    func adoptCanvasOrigin(_ url: String) {
-        guard let root = canvasProjectRoot else { return }
-        let key = Self.canvasOriginKeyPrefix + root
-        guard UserDefaults.standard.string(forKey: key) != url else { return }
-        UserDefaults.standard.set(url, forKey: key)
-        canvasStateKey = canvasGitKey + canvasOriginTag(for: root)
-        for idx in canvasArtboards.indices { canvasArtboards[idx].cachedStateKey = nil }
+    var captureRoot: String? {
+        guard isLocalSession, let root = canvasProjectRoot,
+              projectsRead?.projects.contains(where: { $0.path == root }) == true else { return nil }
+        return root
     }
 
-    public func wakePreviewServerAndHydrate(forceAll: Bool = false) async {
-        guard let root = canvasProjectRoot else { return }
-        let isToolrollRepo = (root as NSString).lastPathComponent.lowercased() == "toolroll"
-        let preferredOrigin: String? = (isToolrollRepo && isLocalSession) ? activeProfile.origin : nil
+    func chooseCanvasFiles() {
+        guard let root = captureRoot else {
+            notice = WorkbenchNotice(kind: .refusal, message: "Open a local project to choose HTML files.")
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: root)
+        panel.allowedContentTypes = [.html]
+        panel.allowsMultipleSelection = true
+        panel.resolvesAliases = false
+        panel.message = "Choose up to 10 self-contained HTML files in this project."
+        guard panel.runModal() == .OK, captureRoot == root else { return }
+        do {
+            let target = try CanvasStaticCapture(project: root, files: panel.urls)
+            let alert = NSAlert()
+            alert.messageText = "Allow static captures?"
+            let paths = target.pages.map { "\($0.path)  →  \($0.file)" }.joined(separator: "\n")
+            alert.accessoryView = Self.captureDetails(root + "\n" + paths)
+            alert.informativeText = """
+            Canvas renders these files offline. Project approvers on web and iPhone can capture both sizes (1440 × 900 and 390 × 844) in Chrome on this Mac. Changed files need approval again.
 
-        if let url = await previewServer.ensureRunning(projectRoot: root, preferredOrigin: preferredOrigin) {
-            canvasBaseURL = url
-            adoptCanvasOrigin(url)
-            if forceAll {
-                for idx in canvasArtboards.indices {
-                    canvasArtboards[idx].cachedStateKey = nil
-                }
-            }
-            pumpHydrationPool()
-        } else {
-            canvasBaseURL = ""
+            This replaces any previous capture target.
+            """
+            alert.addButton(withTitle: "Allow and capture")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn, captureRoot == root else { return }
+            try target.approve()
+            Task { await loadCanvasForCurrentProject(captureDigest: target.digest) }
+        } catch {
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
     }
 
-    public func startPreviewServerAndHydrate() async {
-        guard previewServer.consentToPendingStart() else { return }
-        await wakePreviewServerAndHydrate(forceAll: false)
-    }
-
-    public func installPreviewDependenciesAndHydrate() async {
-        guard let root = canvasProjectRoot else { return }
-        let isToolrollRepo = (root as NSString).lastPathComponent.lowercased() == "toolroll"
-        let preferredOrigin: String? = (isToolrollRepo && isLocalSession) ? activeProfile.origin : nil
-
-        if let url = await previewServer.installDependenciesAndRun(projectRoot: root, preferredOrigin: preferredOrigin) {
-            canvasBaseURL = url
-            adoptCanvasOrigin(url)
-            for idx in canvasArtboards.indices {
-                canvasArtboards[idx].cachedStateKey = nil
-            }
-            pumpHydrationPool()
+    func revokeCanvasFiles() {
+        guard let root = captureRoot, let digest = canvasApprovalDigest else { return }
+        do {
+            try CanvasStaticCapture.revoke(project: root, digest: digest)
+            canvasApprovalDigest = nil
+        } catch {
+            notice = WorkbenchNotice(kind: .refusal, message: "Couldn’t remove access. Reopen Canvas and try again.")
         }
+        clearCanvasTarget()
     }
 
-    public func sleepPreviewServer() {
+    private func clearCanvasTarget() {
+        canvasTarget = nil
+        canvasServer = nil
         hydratingBoardIds.removeAll()
         for idx in canvasArtboards.indices {
             canvasArtboards[idx].isHydrating = false
             canvasArtboards[idx].isLiveInteractive = false
         }
-        previewServer.stopManagedServer()
+    }
+
+    func captureApprovedPages() {
+        guard let target = canvasTarget, captureRoot == target.project,
+              CanvasStaticCapture.load(project: target.project)?.digest == target.digest else {
+            clearCanvasTarget()
+            notice = WorkbenchNotice(kind: .refusal, message: "Choose static HTML files to capture.")
+            return
+        }
+        for idx in canvasArtboards.indices where canvasPage(canvasArtboards[idx]) != nil {
+            canvasArtboards[idx].cachedStateKey = nil
+        }
+        pumpHydrationPool()
+    }
+
+    func canvasPage(_ board: CanvasArtboard) -> CanvasStaticCapture.Page? {
+        guard !board.isAppScreen, let target = canvasTarget, target.project == captureRoot else { return nil }
+        return target.pages.first { $0.path == board.path && $0.path == board.route }
     }
 
     public func pumpHydrationPool() {
-        guard !canvasBaseURL.isEmpty else { return }
+        guard canvasTarget != nil else { return }
         let maxPool = 2
         while hydratingBoardIds.count < maxPool {
             guard let nextIdx = canvasArtboards.firstIndex(where: {
-                !hydratingBoardIds.contains($0.id)
+                canvasPage($0) != nil && !hydratingBoardIds.contains($0.id)
                     && ($0.latestImagePath == nil || $0.cachedStateKey != canvasStateKey)
             }) else { break }
             let id = canvasArtboards[nextIdx].id
@@ -748,7 +787,8 @@ public final class WorkbenchStore {
         }
         layoutCanvasAppArtboards()
         if viewportChanged {
-            Task { await wakePreviewServerAndHydrate(forceAll: false) }
+            hydratingBoardIds.removeAll()
+            pumpHydrationPool()
         }
     }
 
@@ -776,7 +816,7 @@ public final class WorkbenchStore {
         canvasArtboards.append(board)
         layoutCanvasAppArtboards()
         if board.latestImagePath == nil {
-            Task { await wakePreviewServerAndHydrate(forceAll: false) }
+            pumpHydrationPool()
         }
     }
 
@@ -798,22 +838,17 @@ public final class WorkbenchStore {
         canvasArtboards[idx].route = clean
         canvasArtboards[idx].cachedStateKey = nil
         canvasArtboards[idx].latestImagePath = nil
-        Task { await wakePreviewServerAndHydrate(forceAll: false) }
+        pumpHydrationPool()
     }
 
     public func toggleArtboardLive(id: String) {
         guard let idx = canvasArtboards.firstIndex(where: { $0.id == id }) else { return }
+        guard canvasPage(canvasArtboards[idx]) != nil else { return }
         let turningOn = !canvasArtboards[idx].isLiveInteractive
         for i in canvasArtboards.indices {
             canvasArtboards[i].isLiveInteractive = false
         }
         canvasArtboards[idx].isLiveInteractive = turningOn
-        if turningOn {
-            previewServer.touchActivity()
-            if canvasBaseURL.isEmpty {
-                Task { await wakePreviewServerAndHydrate(forceAll: false) }
-            }
-        }
     }
 
     public func setArtboardCompareSplit(id: String, split: Double) {
@@ -821,25 +856,33 @@ public final class WorkbenchStore {
         canvasArtboards[idx].compareSplit = split
     }
 
-    public func saveArtboardSnapshot(boardId: String, pngData: Data) {
-        guard let idx = canvasArtboards.firstIndex(where: { $0.id == boardId }) else { return }
-        let root = canvasProjectRoot ?? NSTemporaryDirectory()
+    func saveArtboardSnapshot(boardId: String, digest: String, state: String, viewport: CanvasViewportPreset, pngData: Data?) {
+        guard let root = captureRoot, let idx = canvasArtboards.firstIndex(where: { $0.id == boardId }),
+              canvasPage(canvasArtboards[idx]) != nil, canvasTarget?.digest == digest,
+              state == canvasStateKey, viewport == canvasViewport else { return }
+        guard let pngData, CanvasStaticCapture.load(project: root)?.digest == digest else {
+            clearCanvasTarget()
+            notice = WorkbenchNotice(kind: .refusal, message: "Capture stopped. Check the selected HTML files.")
+            return
+        }
         let slug = canvasArtboards[idx].slug
-        if let saved = YouiCanvasStorage.saveTilePNG(
+        guard let saved = YouiCanvasStorage.saveTilePNG(
             pngData,
             projectRoot: root,
             stateKey: canvasStateKey,
             baselineKey: canvasBaselineKey,
             slug: slug,
             viewport: canvasViewport
-        ) {
-            canvasArtboards[idx].baselineImagePath = saved.baseline
-            canvasArtboards[idx].latestImagePath = saved.latest
-            canvasArtboards[idx].cachedStateKey = canvasStateKey
+        ) else {
+            clearCanvasTarget()
+            notice = WorkbenchNotice(kind: .refusal, message: "Couldn’t save this screen. Check available disk space and try again.")
+            return
         }
+        canvasArtboards[idx].baselineImagePath = saved.baseline
+        canvasArtboards[idx].latestImagePath = saved.latest
+        canvasArtboards[idx].cachedStateKey = canvasStateKey
         canvasArtboards[idx].isHydrating = false
         hydratingBoardIds.remove(boardId)
-        previewServer.touchActivity()
         pumpHydrationPool()
     }
 
@@ -5818,9 +5861,7 @@ public final class WorkbenchStore {
                         canvasArtboards[i].cachedStateKey = nil
                         invalidated = true
                     }
-                    if invalidated && !canvasBaseURL.isEmpty {
-                        pumpHydrationPool()
-                    }
+                    if invalidated { await loadCanvasForCurrentProject() }
                 }
             }
             if let client, let pres = try? await client.fetchPresence() {

@@ -169,3 +169,16 @@ func resultGate() {
     #expect(!gate.isCurrent(gate.begin()))
     #expect(gate.isRetired)
 }
+
+@Test("The phone can start only the surfaces offered by the Mac")
+func canvasCaptureTargets() {
+    let none = CanvasCaptureCapabilities(web: false, app: [])
+    let web = CanvasCaptureCapabilities(web: true, app: [])
+    let simulator = CanvasCaptureCapabilities(web: false, app: ["ios"])
+    #expect(!none.canStart)
+    #expect(web.canStart && web.permits(.web, id: "web"))
+    #expect(!web.permits(.app, id: "ios"))
+    #expect(simulator.canStart && simulator.permits(.app, id: "ios"))
+    #expect(!simulator.permits(.app, id: "other"))
+    #expect(!simulator.permits(.other, id: "ios"))
+}

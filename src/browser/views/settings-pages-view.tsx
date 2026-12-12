@@ -42,6 +42,7 @@ import {
   SettingsSectionBlockView,
   SettingsSectionForm,
 } from "./settings-form.js";
+import { CanvasCaptureSection } from "./canvas-capture-section.js";
 import { StandingDirectionsSection } from "./standing-directions-section.js";
 import { choiceLabel, CUSTOM_SENTINEL, useModelMenus } from "./models-menus.js";
 import { ProjectSkillsSection } from "./project-skills-view.js";
@@ -2403,6 +2404,8 @@ export function ProjectSettingsPageView({
           )}
         </KSettingsSection>
       ) : null}
+
+      {view.canCapture && <CanvasCaptureSection key={view.repo} repo={view.repo} />}
 
       {renderCheckAccess()}
 

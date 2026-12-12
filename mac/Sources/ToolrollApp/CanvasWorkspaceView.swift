@@ -145,7 +145,7 @@ public struct CanvasWorkspaceView: View {
         }
         .background(ToolrollPalette.ground)
         .task(id: "\(store.selectedProject ?? "")::\(store.activeProject ?? "")::\(store.selectedRow?.project ?? "")") {
-            await store.loadCanvasForCurrentProject()
+            await store.loadCanvasForCurrentProject(reloadTiles: true)
         }
         .alert("Recapture \(store.canvasCaptureProjectName)?", isPresented: Binding(
             get: { store.canvasCaptureConfirmation != nil },
@@ -154,7 +154,7 @@ public struct CanvasWorkspaceView: View {
             Button("Recapture") { store.confirmAppRecapture() }
             Button("Cancel", role: .cancel) { store.cancelAppRecapture() }
         } message: {
-            Text(CanvasCaptureTrust.question(projectName: store.canvasCaptureProjectName))
+            Text(store.canvasCaptureConfirmation?.question ?? "")
         }
         .onKeyPress("v") { handleCanvasToolShortcut(.select) }
         .onKeyPress("h") { handleCanvasToolShortcut(.hand) }
@@ -218,7 +218,7 @@ public struct CanvasWorkspaceView: View {
             .menuIndicator(.hidden)
             .fixedSize()
 
-            previewServerPill
+            captureControls
 
             HStack(spacing: 2) {
                 ForEach(CanvasViewportPreset.allCases) { preset in
@@ -256,16 +256,6 @@ public struct CanvasWorkspaceView: View {
                 addScreenPopover
             }
 
-            Button {
-                Task { await store.loadCanvasForCurrentProject(forceRefresh: true) }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 11))
-                    .foregroundStyle(ToolrollPalette.muted)
-            }
-            .buttonStyle(.plain)
-            .help("Re-capture screens from latest code")
-
             Spacer()
 
             HStack(spacing: 8) {
@@ -286,83 +276,31 @@ public struct CanvasWorkspaceView: View {
         .background(ToolrollPalette.ground)
     }
 
-    private var previewServerPill: some View {
-        HStack(spacing: 6) {
-            switch store.previewServer.status {
-            case .asleep:
-                Circle().fill(ToolrollPalette.muted).frame(width: 6, height: 6)
-                Text("Cached · 0 MB")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(ToolrollPalette.muted)
-                Button("Wake") {
-                    Task { await store.wakePreviewServerAndHydrate(forceAll: false) }
-                }
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(ToolrollPalette.ink)
-                .buttonStyle(.plain)
-
-            case .needsInstall(_, let cmd):
-                Circle().fill(ToolrollPalette.warning).frame(width: 6, height: 6)
-                Text("Missing node_modules")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(ToolrollPalette.ink)
-                Button("Install & Preview (\(cmd))") {
-                    Task { await store.installPreviewDependenciesAndHydrate() }
-                }
-                .buttonStyle(KitButtonStyle(.primary, compact: true))
-
-            case .installing(let cmd):
-                Circle().fill(ToolrollPalette.live).frame(width: 6, height: 6)
-                Text("Installing (\(cmd))…")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(ToolrollPalette.ink)
-
-            case .needsStart(let cmd, let folder):
-                Circle().fill(ToolrollPalette.muted).frame(width: 6, height: 6)
-                StartDevServerButton(store: store, command: cmd, folder: folder, compact: true)
-
-            case .starting(let cmd):
-                Circle().fill(ToolrollPalette.live).frame(width: 6, height: 6)
-                Text("Starting \(cmd)…")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(ToolrollPalette.ink)
-
-            case .running(let url, _):
-                Circle().fill(ToolrollPalette.success).frame(width: 6, height: 6)
-                Text(url.replacingOccurrences(of: "http://", with: ""))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(ToolrollPalette.ink)
-                Button("Sleep") {
-                    store.sleepPreviewServer()
-                }
-                .font(.system(size: 10.5, weight: .medium))
+    @ViewBuilder
+    private var captureControls: some View {
+        if store.captureRoot == nil {
+            Text("Open a local project to capture")
+                .font(.caption)
                 .foregroundStyle(ToolrollPalette.muted)
-                .buttonStyle(.plain)
-
-            case .external(let url):
-                Circle().fill(ToolrollPalette.success).frame(width: 6, height: 6)
-                Text(url.replacingOccurrences(of: "http://", with: ""))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(ToolrollPalette.ink)
-
-            case .failed(let msg):
-                Circle().fill(ToolrollPalette.danger).frame(width: 6, height: 6)
-                Text(msg)
-                    .font(.system(size: 11))
-                    .foregroundStyle(ToolrollPalette.danger)
-                    .lineLimit(1)
-                Button("Retry") {
-                    Task { await store.wakePreviewServerAndHydrate(forceAll: true) }
-                }
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(ToolrollPalette.ink)
-                .buttonStyle(.plain)
+        } else {
+            if let progress = store.canvasServerProgress {
+                ProgressView().controlSize(.small).help(progress)
+                Text("Capturing…").font(.caption).help(progress)
+            } else if store.canvasTarget != nil || store.canvasServer != nil {
+                Button("Capture") { store.captureOrSetUp() }
+                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                    .disabled(!store.hydratingBoardIds.isEmpty)
             }
+            Menu(store.canvasServer != nil ? "Dev server" : store.canvasTarget != nil ? "HTML files" :
+                    store.canvasApprovalDigest != nil ? "Review target" : "Set up capture") {
+                Button("Dev server…") { store.chooseCanvasServer() }
+                Button("HTML files…") { store.chooseCanvasFiles() }
+                if store.canvasApprovalDigest != nil {
+                    Button("Remove access") { store.revokeCanvasFiles() }
+                }
+            }
+            .fixedSize()
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 5))
-        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.line, lineWidth: 1))
     }
 
     private var addScreenPopover: some View {
@@ -495,12 +433,13 @@ public struct CanvasWorkspaceView: View {
                         Circle()
                             .fill(board.isLiveInteractive ? ToolrollPalette.success : (board.isHydrating ? ToolrollPalette.live : ToolrollPalette.muted.opacity(0.5)))
                             .frame(width: 5, height: 5)
-                        Text(board.isLiveInteractive ? "Live" : (board.isHydrating ? "Rendering…" : "Cached"))
+                        Text(board.isLiveInteractive ? "Preview" : (board.isHydrating ? "Rendering…" : board.latestImagePath == nil ? "Empty" : "Saved"))
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(ToolrollPalette.muted)
                     }
                 }
                 .buttonStyle(.plain)
+                .disabled(store.canvasPage(board) == nil)
             }
             .frame(width: scaledW)
             .contentShape(Rectangle())
@@ -512,27 +451,27 @@ public struct CanvasWorkspaceView: View {
             )
 
             ZStack(alignment: .topLeading) {
-                if tool == .compare,
+                if tool == .compare, !board.isHydrating,
                    let basePath = board.baselineImagePath,
                    let latestPath = board.latestImagePath,
                    let baseImg = CanvasThumbnailCache.shared.image(atPath: basePath, maxPixelDimension: 1080),
                    let latestImg = CanvasThumbnailCache.shared.image(atPath: latestPath, maxPixelDimension: 1080) {
                     beforeAfterScrubView(board: board, before: baseImg, after: latestImg, width: scaledW, height: scaledH)
-                } else if needsWebView && !store.canvasBaseURL.isEmpty {
+                } else if needsWebView, let target = store.canvasTarget, let page = store.canvasPage(board) {
                     let logW = store.canvasViewport.logicalWidth
                     let logH = store.canvasViewport.logicalHeight
                     let scale = scaledW / logW
 
-                    let liveURL = resolvedURL(for: board.path)
+                    let state = store.canvasStateKey
+                    let viewport = store.canvasViewport
                     ScaledLiveArtboardWebView(
-                        urlString: liveURL,
+                        target: target, page: page,
                         logicalWidth: logW,
                         logicalHeight: logH,
-                        sessionCookie: store.localSessionCookie,
                         autoCaptureOnLoad: board.isHydrating,
                         inspectorEnabled: inspectorOn,
                         onSnapshotPNG: { pngData in
-                            store.saveArtboardSnapshot(boardId: board.id, pngData: pngData)
+                            store.saveArtboardSnapshot(boardId: board.id, digest: target.digest, state: state, viewport: viewport, pngData: pngData)
                         },
                         onInspectClick: { hit in
                             draftPin = PendingPinDraft(
@@ -551,7 +490,7 @@ public struct CanvasWorkspaceView: View {
                             selectedPinId = nil
                         }
                     )
-                    .id(SessionWebViews.consoleOrigin(for: liveURL, cookie: store.localSessionCookie) ?? "preview")
+                    .id(target.digest + state + viewport.id + page.path + String(board.isHydrating))
                     .frame(width: logW, height: logH)
                     .scaleEffect(scale, anchor: .topLeading)
                     .frame(width: scaledW, height: scaledH, alignment: .topLeading)
@@ -568,25 +507,9 @@ public struct CanvasWorkspaceView: View {
                         Text(board.route)
                             .font(.system(size: 13, weight: .semibold, design: .monospaced))
                             .foregroundStyle(ToolrollPalette.ink)
-                        if case .needsInstall(_, let cmd) = store.previewServer.status {
-                            Text("Dependencies not installed in this repo")
-                                .font(.system(size: 11))
-                                .foregroundStyle(ToolrollPalette.muted)
-                            Button("Run \(cmd) & Preview") {
-                                Task { await store.installPreviewDependenciesAndHydrate() }
-                            }
-                            .buttonStyle(KitButtonStyle(.primary, compact: true))
-                        } else if case .needsStart(let cmd, let folder) = store.previewServer.status {
-                            StartDevServerButton(store: store, command: cmd, folder: folder, compact: false)
-                        } else if case .installing(let cmd) = store.previewServer.status {
-                            Text("Running \(cmd)…")
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(ToolrollPalette.live)
-                        } else {
-                            Text(store.canvasBaseURL.isEmpty ? "Click Wake to render live preview" : "Queued for capture…")
-                                .font(.system(size: 11))
-                                .foregroundStyle(ToolrollPalette.muted)
-                        }
+                        Text(store.canvasPage(board) != nil || store.canvasServer?.routes.contains(board.path) == true ? "Ready to capture" : "No capture yet")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ToolrollPalette.muted)
                     }
                     .frame(width: scaledW, height: scaledH)
                     .background(ToolrollPalette.codeBg)
@@ -1123,11 +1046,6 @@ public struct CanvasWorkspaceView: View {
         .accessibilityLabel(help)
     }
 
-    private func resolvedURL(for path: String) -> String {
-        let cleanBase = store.canvasBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let cleanPath = path.hasPrefix("/") ? path : "/\(path)"
-        return "\(cleanBase)\(cleanPath)"
-    }
 }
 
 extension CanvasWorkspaceView {
@@ -1175,7 +1093,7 @@ extension CanvasWorkspaceView {
                           + (store.canvasHeadCommit.isEmpty ? "" : " · @\(store.canvasHeadCommit.prefix(7))"))
             if staleCount > 0 {
                 staleBadge("\(staleCount) stale · web files changed")
-                    .help("These tiles were captured before the web files changed; they render again when the preview server is awake.")
+                    .help("These files changed since the last capture.")
             }
             Spacer(minLength: 0)
         }
@@ -1379,40 +1297,14 @@ private struct DOMInspectHit {
     let yFrac: Double
 }
 
-struct StartDevServerButton: View {
-    let store: WorkbenchStore
-    let command: String
-    let folder: String
-    let compact: Bool
-
-    var body: some View {
-        let place = (folder as NSString).abbreviatingWithTildeInPath
-        let layout = compact ? AnyLayout(HStackLayout(spacing: 6)) : AnyLayout(VStackLayout(spacing: 6))
-        layout {
-            Text("\(command) in \(place)")
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(ToolrollPalette.ink)
-                .lineLimit(compact ? 1 : 3)
-                .truncationMode(.middle)
-                .multilineTextAlignment(compact ? .leading : .center)
-                .textSelection(.enabled)
-                .help("Runs \(command) in \(folder)")
-            Button("Start dev server") {
-                Task { await store.startPreviewServerAndHydrate() }
-            }
-            .buttonStyle(KitButtonStyle(.primary, compact: true))
-        }
-    }
-}
-
 private struct ScaledLiveArtboardWebView: NSViewRepresentable {
-    let urlString: String
+    let target: CanvasStaticCapture
+    let page: CanvasStaticCapture.Page
     let logicalWidth: Double
     let logicalHeight: Double
-    let sessionCookie: (name: String, value: String, origin: String)?
     let autoCaptureOnLoad: Bool
     let inspectorEnabled: Bool
-    let onSnapshotPNG: (Data) -> Void
+    let onSnapshotPNG: (Data?) -> Void
     let onInspectClick: (DOMInspectHit) -> Void
 
     private static let inspectorScript = """
@@ -1468,8 +1360,7 @@ private struct ScaledLiveArtboardWebView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> WKWebView {
-        let config = SessionWebViews.configuration()
-        context.coordinator.consoleOrigin = SessionWebViews.consoleOrigin(for: urlString, cookie: sessionCookie)
+        let config = CanvasWebViews.configuration()
         config.userContentController.add(context.coordinator, name: "toolrollInspect")
         config.userContentController.addUserScript(WKUserScript(
             source: Self.inspectorScript,
@@ -1479,7 +1370,7 @@ private struct ScaledLiveArtboardWebView: NSViewRepresentable {
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: logicalWidth, height: logicalHeight), configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.setValue(false, forKey: "drawsBackground")
-        context.coordinator.load(webView: webView, urlString: urlString, sessionCookie: sessionCookie)
+        CanvasWebViews.load(webView, target: target, page: page) { onSnapshotPNG(nil) }
         return webView
     }
 
@@ -1487,55 +1378,51 @@ private struct ScaledLiveArtboardWebView: NSViewRepresentable {
         context.coordinator.autoCaptureOnLoad = autoCaptureOnLoad
         context.coordinator.onSnapshotPNG = onSnapshotPNG
         context.coordinator.onInspectClick = onInspectClick
-        if context.coordinator.loadedURL != urlString {
-            context.coordinator.load(webView: webView, urlString: urlString, sessionCookie: sessionCookie)
-        }
         let flag = inspectorEnabled ? "true" : "false"
         webView.evaluateJavaScript("window.__toolrollInspectOn = \(flag);", completionHandler: nil)
     }
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
-        var loadedURL: String = ""
         var autoCaptureOnLoad: Bool
-        var onSnapshotPNG: (Data) -> Void
+        var onSnapshotPNG: (Data?) -> Void
         var onInspectClick: (DOMInspectHit) -> Void
 
-        init(autoCaptureOnLoad: Bool, onSnapshotPNG: @escaping (Data) -> Void, onInspectClick: @escaping (DOMInspectHit) -> Void) {
+        init(autoCaptureOnLoad: Bool, onSnapshotPNG: @escaping (Data?) -> Void, onInspectClick: @escaping (DOMInspectHit) -> Void) {
             self.autoCaptureOnLoad = autoCaptureOnLoad
             self.onSnapshotPNG = onSnapshotPNG
             self.onInspectClick = onInspectClick
         }
 
-        var consoleOrigin: String?
-
-        func load(webView: WKWebView, urlString: String, sessionCookie: SessionWebViews.Cookie?) {
-            loadedURL = urlString
-            SessionWebViews.load(webView, urlString: urlString, consoleOrigin: consoleOrigin, cookie: sessionCookie)
-        }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
-            decisionHandler(SessionWebViews.decide(navigationAction, consoleOrigin: consoleOrigin))
+            decisionHandler(CanvasWebViews.decide(navigationAction))
         }
 
         func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
-            SessionWebViews.checkRedirect(webView, consoleOrigin: consoleOrigin)
+            webView.stopLoading()
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            onSnapshotPNG(nil)
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            onSnapshotPNG(nil)
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard autoCaptureOnLoad else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self, weak webView] in
-                guard let self, let webView else { return }
-                let config = WKSnapshotConfiguration()
-                config.rect = webView.bounds
-                webView.takeSnapshot(with: config) { image, _ in
-                    guard let image,
-                          let tiff = image.tiffRepresentation,
-                          let rep = NSBitmapImageRep(data: tiff),
-                          let png = rep.representation(using: .png, properties: [:])
-                    else { return }
-                    self.onSnapshotPNG(png)
-                }
+            let config = WKSnapshotConfiguration()
+            config.rect = webView.bounds
+            config.afterScreenUpdates = true
+            webView.takeSnapshot(with: config) { image, _ in
+                guard let image,
+                      let tiff = image.tiffRepresentation,
+                      let rep = NSBitmapImageRep(data: tiff),
+                      let png = rep.representation(using: .png, properties: [:])
+                else { self.onSnapshotPNG(nil); return }
+                self.onSnapshotPNG(png)
             }
         }
 

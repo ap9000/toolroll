@@ -134,7 +134,6 @@ struct ToolrollMacApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     VoiceDictationController.shared.teardown()
                     CardOverlayController.shared.teardown()
-                    store.previewServer.stopManagedServer()
                 }
         }
         .windowStyle(.hiddenTitleBar)
