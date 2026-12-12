@@ -1,4 +1,6 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { approveStatic } from "../test/canvas-capture-fixture.js";
+import { outsideTempDir } from "../test/short-temp.js";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -96,7 +98,7 @@ describe("shared Chromium launch flags", () => {
   });
 
   test("ephemeral canvas capture launches Chrome with both flags and a disposable user-data-dir", async () => {
-    const root = mkdtempSync(join(tmpdir(), "toolroll-chrome-canvas-"));
+    const root = outsideTempDir("toolroll-chrome-canvas-");
     dirs.push(root);
     const repo = join(root, "repo");
     const fakeHome = join(root, "home");
@@ -107,8 +109,9 @@ describe("shared Chromium launch flags", () => {
     writeFileSync(join(repo, "src", "serve.ts"), "// stub\n");
     writeFileSync(join(repo, ".youi", "screens", "screens.json"), JSON.stringify({ screens: [{ route: "/", path: "/" }] }));
 
+    approveStatic(fakeHome, repo);
     const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-    const fakeBrowser = join(root, "fake-chrome");
+    const fakeBrowser = join(root, "fake-chrome.cjs");
     writeFileSync(
       fakeBrowser,
       `#!${process.execPath}\n` +
@@ -127,9 +130,7 @@ describe("shared Chromium launch flags", () => {
     });
     const manager = new CanvasCaptureManager({
       home: () => fakeHome,
-      consoleUrl: () => "http://127.0.0.1:4199",
       browser: () => fakeBrowser,
-      probe: async () => true,
       onUpdated: () => {
         const st = manager.status("proj-1", repo);
         if (st.state === "done") settleDone();
@@ -140,15 +141,72 @@ describe("shared Chromium launch flags", () => {
     await done;
 
     const launches = readFileSync(argsLog, "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]);
-    expect(launches.length).toBeGreaterThan(0);
+    expect(launches).toHaveLength(2);
+    expect(launches[0]).toContain("--window-size=1440,900");
+    expect(launches[1]).toContain("--window-size=390,844");
     for (const args of launches) {
       expect(args).toContain("--use-mock-keychain");
       expect(args).toContain("--password-store=basic");
       const profileArg = args.find(arg => arg.startsWith("--user-data-dir="));
       expect(profileArg).toBeDefined();
       const profileDir = profileArg!.slice("--user-data-dir=".length);
+      expect(args.at(-1)).toBe(new URL("file://" + join(profileDir, "preview.html")).href);
+      expect(args).not.toContain("--no-sandbox");
+      expect(args).toContain("--proxy-bypass-list=<-loopback>");
+      expect(args).toContain("--host-resolver-rules=MAP * ~NOTFOUND");
+      expect(args).toContain("--proxy-server=http://offline.invalid:80");
+      expect(args.some(arg => arg.includes(repo))).toBe(false);
       expect(profileDir.startsWith(tmpdir())).toBe(true);
+      expect(profileDir).toContain("/so-cmd-");
       expect(existsSync(profileDir)).toBe(false);
     }
   });
+});
+
+test("the live browser intercepts before navigation, blocks other origins and serves a burst of same-origin assets", async () => {
+  const { renderLive } = await import("./canvas-browser.js");
+  const root = outsideTempDir("toolroll-chrome-pipe-");
+  dirs.push(root);
+  const fake = join(root, "chrome.cjs");
+  const log = join(root, "commands");
+  writeFileSync(fake, `#!${process.execPath}
+    const fs = require("node:fs");
+    const input = new (require("node:net").Socket)({ fd: 3, readable: true, writable: false });
+    const reply = data => fs.writeSync(4, JSON.stringify({ sessionId: "canvas", ...data }) + "\\0");
+    const origin = "http://127.0.0.1:5173";
+    let pending = "", count = 0;
+    input.on("data", chunk => {
+      const messages = (pending + chunk).split("\\0");
+      pending = messages.pop();
+      for (const line of messages) {
+        const { id, method, params } = JSON.parse(line);
+        fs.appendFileSync(${JSON.stringify(log)}, method + " " + (params.requestId || "") + "\\n");
+        const result = {
+          "Target.createTarget": { targetId: "t" }, "Target.attachToTarget": { sessionId: "canvas" },
+          "Page.navigate": { loaderId: "work" }, "Page.getFrameTree": { frameTree: { frame: { url: origin + "/" } } },
+          "Page.captureScreenshot": { data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" },
+        }[method];
+        reply({ id, result });
+        if (method === "Page.navigate") {
+          const urls = [params.url, "http://127.0.0.1:4180/", ...Array.from({length: 40}, (_, i) => origin + "/" + i)];
+          urls.forEach((url, i) => reply({ method: "Fetch.requestPaused", params: {
+            requestId: String(i), resourceType: i ? "Script" : "Document", request: { url, method: "GET" },
+          } }));
+        }
+        if (params.requestId && ++count === 42) reply({ method: "Page.lifecycleEvent", params: { name: "networkIdle", loaderId: "work" } });
+      }
+    });
+  `, { mode: 0o700 });
+  const paths: string[] = [];
+  const bytes = await renderLive(fake, 5173, "/", "390,844", async path => {
+    paths.push(path);
+    return { status: 200, headers: {}, body: Buffer.from("app") };
+  }, new AbortController().signal);
+  expect(bytes.subarray(1, 4).toString()).toBe("PNG");
+  const commands = readFileSync(log, "utf8").trim().split("\n");
+  expect(commands.indexOf("Fetch.enable ")).toBeGreaterThan(-1);
+  expect(commands.indexOf("Fetch.enable ")).toBeLessThan(commands.indexOf("Page.navigate "));
+  expect(commands.filter(command => command.startsWith("Fetch.failRequest"))).toEqual(["Fetch.failRequest 1"]);
+  expect(commands.join(" ")).not.toContain("Fetch.continue");
+  expect(paths).toHaveLength(41);
 });

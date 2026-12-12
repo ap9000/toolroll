@@ -1,5 +1,6 @@
+import { approveStatic } from "../test/canvas-capture-fixture.js";
+import { outsideTempDir } from "../test/short-temp.js";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,18 +45,6 @@ function tempDir(prefix: string): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   dirs.push(dir);
   return dir;
-}
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      const port = typeof addr === "object" && addr !== null ? addr.port : 0;
-      server.close(err => (err ? reject(err) : resolve(port)));
-    });
-  });
 }
 
 // ---------------------------------------------------------------- lint check
@@ -291,20 +280,21 @@ describe("real child processes never receive lead-token env variables", () => {
     }
   });
 
-  test("canvas-capture dev-server and headless browser spawns strip lead tokens from repository code", async () => {
+  test("Canvas never runs the dev script and starts the static browser without lead tokens", async () => {
     stubPoison();
-    const root = tempDir("so-spawn-canvas-");
+    const root = outsideTempDir("so-spawn-canvas-");
+    dirs.push(root);
     const repo = join(root, "project");
     const fakeHome = join(root, "home");
     const binDir = join(root, "bin");
     mkdirSync(join(repo, "node_modules"), { recursive: true });
     mkdirSync(fakeHome, { recursive: true });
     mkdirSync(binDir, { recursive: true });
-    const port = await freePort();
+    approveStatic(fakeHome, repo);
     const serverEnvFile = join(root, "dev-server-env.json");
     const browserEnvFile = join(root, "browser-env.json");
 
-    // Fake `npm` on PATH so CanvasCaptureManager spawns it directly at line 477 without relying on external npm state.
+    // An executable on PATH must never run, even with an approved static target.
     const fakeNpm = join(binDir, "npm");
     writeFileSync(
       fakeNpm,
@@ -319,12 +309,12 @@ describe("real child processes never receive lead-token env variables", () => {
 
     writeFileSync(
       join(repo, "package.json"),
-      JSON.stringify({ name: "fixture-web", scripts: { dev: `node server.mjs --port ${port}` } }),
+      JSON.stringify({ name: "fixture-web", scripts: { dev: "node server.mjs --port 6108" } }),
     );
 
     // 1x1 valid PNG so imageMime() accepts the fake browser screenshot.
     const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-    const fakeBrowser = join(root, "fake-chrome");
+    const fakeBrowser = join(root, "fake-chrome.cjs");
     writeFileSync(
       fakeBrowser,
       `#!${NODE}\n` +
@@ -345,8 +335,6 @@ describe("real child processes never receive lead-token env variables", () => {
     const manager = new CanvasCaptureManager({
       home: () => fakeHome,
       browser: () => fakeBrowser,
-      // Fact-based readiness: false before transientServer spawns, true once the spawned dev server writes its env file.
-      probe: async () => existsSync(serverEnvFile),
       onUpdated: () => {
         const st = manager.status("proj-1", repo);
         if (st.state === "done") settleDone();
@@ -356,7 +344,7 @@ describe("real child processes never receive lead-token env variables", () => {
     manager.start({ projectId: "proj-1", repo, target: "web" });
     await done;
 
-    expect(JSON.parse(readFileSync(serverEnvFile, "utf8"))).toEqual({ seen: [], port: String(port) });
+    expect(existsSync(serverEnvFile)).toBe(false);
     expect(JSON.parse(readFileSync(browserEnvFile, "utf8"))).toEqual([]);
   });
 
