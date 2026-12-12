@@ -14,6 +14,7 @@ import { execFile, spawnSync } from "node:child_process";
 import { accessSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
+import { quarantined } from "./checkout-hold.js";
 import { CheckoutBusy, ensureGitViewsRoot, withCheckoutLock } from "./git-views.js";
 import { gitIncident, type GitIncident } from "./git-incident.js";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
@@ -51,7 +52,7 @@ function execEngineGitCheck(args: readonly string[], timeoutMs: number): Promise
   });
 }
 
-/** beforeRemove runs synchronously after removal preflight, immediately before destructive execution. */
+/** beforeRemove runs synchronously after preflight, immediately before destructive execution. */
 export type Git = (cwd: string, args: readonly string[], beforeRemove?: () => boolean) => Promise<ExecResult>;
 
 /** Fixed on every teardown command, ahead of its own arguments. */
@@ -316,7 +317,8 @@ export function teardownGit(runner: Runner = run, binding: GitBinding = {}, lock
     const ran = async (env: Record<string, string>) => {
       if (limit !== undefined && limit() <= 0) return busyRefusal("the read's deadline passed");
       const runOptions = options(cwd, env);
-      if (removal && beforeRemove !== undefined && !beforeRemove()) return refused("the checkout is no longer available for removal");
+      if (removal && quarantined(target)) return refused("the checkout transfer is incomplete");
+      if (beforeRemove !== undefined && !beforeRemove()) return refused("the checkout is no longer available for removal");
       return restore(await runner(gitCmd(), [...TEARDOWN_FLAGS, ...WRITE_VIEW_FLAGS, ...safeArgs], runOptions), args);
     };
     if (!(removal || inspection || args.includes("checkout") || args.includes("clean"))) return ran(view.env);
@@ -515,6 +517,7 @@ type BoundDirs = { checkout: string; gitdir: string; common: string; linked: boo
   spelled: readonly string[] };
 const NO_VOUCHED: ReadonlySet<string> = new Set();
 export type GitBinding = { repo?: string | null };
+type CheckoutBinding = GitBinding & { beforeRemove?: (() => boolean) | undefined };
 function boundDirs(checkout: string, binding: GitBinding = {}, vouched: ReadonlySet<string> = NO_VOUCHED): BoundDirs {
   const fail = (why: string): never => { throw new Error(`the checkout's .git ${why}`); };
   let top: string;
@@ -1102,7 +1105,7 @@ function listingFailure(result: ExecResult): string {
  * a checkout an agent may still be writing (the code page): every command also takes readFlags(), and the view holds
  * no info/attributes. "build" is the plane's staging and committing of a build's work, which writes the repository
  * through the view (gitView). */
-export function checkoutGit(inner: Runner = run, mode: "build" | "read" = "build", binding: GitBinding = {}): Runner {
+export function checkoutGit(inner: Runner = run, mode: "build" | "read" = "build", binding: CheckoutBinding = {}): Runner {
   return async (file, args, options) => {
     if (file !== "git") return inner(file, args, options);
     const cwd = options?.cwd;
@@ -1142,6 +1145,8 @@ export function checkoutGit(inner: Runner = run, mode: "build" | "read" = "build
       const command = safeArgs.findIndex(arg => arg === "status" || arg === "diff");
       if (command >= 0 && !safeArgs.includes("--ignore-submodules=all")) safeArgs.splice(command + 1, 0, "--ignore-submodules=all");
       const flags = mode === "read" ? readFlags(gitCmd) : WRITE_VIEW_FLAGS;
+      if (args[0] === "worktree" && args[1] === "remove" && quarantined(resolve(cwd, args.at(-1)!))) return refused("the checkout transfer is incomplete");
+      if (binding.beforeRemove !== undefined && !binding.beforeRemove()) return refused("the checkout is no longer available for removal");
       const ran = await inner(gitCmd, [...TEARDOWN_FLAGS, ...flags, "-c", "diff.ignoreSubmodules=all", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...carried, ...safeArgs], { ...options, env });
       const why = await view.settleAsync();
       if (why !== null) return refused(why);
@@ -1295,7 +1300,7 @@ export function syncWriteArgv(args: readonly string[]): string[] | null {
  * The project's repository is shared with every build, which can write its config, info and hooks; nothing here runs
  * what they name. Anything but git goes to `inner` as given.
  */
-export function hardenedGit(inner: Runner = run, mode: "build" | "read" = "build", binding: GitBinding = {}): Runner {
+export function hardenedGit(inner: Runner = run, mode: "build" | "read" = "build", binding: CheckoutBinding = {}): Runner {
   const hardened = checkoutGit(inner, mode, binding);
   return (file, args, options) => {
     if (file !== "git") return inner(file, args, options);

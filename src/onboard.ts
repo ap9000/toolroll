@@ -16,6 +16,7 @@
  * (finding 32), so onboarding refuses there instead of guessing.
  */
 
+import { quarantined } from "./checkout-hold.js";
 import { mkdirSync, openSync, closeSync, writeSync, rmSync, constants as fsConstants } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { spawn } from "node:child_process";
@@ -327,7 +328,7 @@ export async function cloneGithubRepo(
     { timeoutMs: 10 * 60_000 },
   );
   const cleanOwn = (): boolean => {
-    if (!answer.treeGone) return false; // doubt: touch nothing (finding 21)
+    if (!answer.treeGone || quarantined(target)) return false; // doubt: touch nothing (finding 21)
     try {
       rmSync(target, { recursive: true, force: true });
       return true;
@@ -336,8 +337,8 @@ export async function cloneGithubRepo(
     }
   };
   if (answer.notFound) {
-    cleanOwn();
-    return { ok: false, reason: "gh-missing", message: "the GitHub CLI is not installed on this machine — the claimed directory was removed" };
+    const removed = cleanOwn();
+    return { ok: false, reason: "gh-missing", message: `The GitHub CLI isn't installed. ${removed ? "The claimed directory was removed." : `Toolroll kept ${target} for inspection.`}` };
   }
   if (answer.code === 4) {
     const removed = cleanOwn();
@@ -349,7 +350,7 @@ export async function cloneGithubRepo(
     return {
       ok: false,
       reason: answer.timedOut ? "gh-timeout" : "clone-failed",
-      message: `${said}; ${removed ? "this request's partial copy was removed" : `a residual remains at ${target} — remove it by hand`}`,
+      message: `${said}; ${removed ? "this request's partial copy was removed" : `Toolroll kept ${target} for inspection`}`,
     };
   }
   if (!answer.treeGone) {
@@ -358,15 +359,8 @@ export async function cloneGithubRepo(
   // Verify what landed IS the repository we asked for, where we asked.
   const top = await gitVerify(target);
   if (top.code !== 0 || top.stdout.trim() !== target) {
-    const removed = (() => {
-      try {
-        rmSync(target, { recursive: true, force: true });
-        return true;
-      } catch {
-        return false;
-      }
-    })();
-    return { ok: false, reason: "verify-failed", message: `what landed did not verify as a repository at ${target}; ${removed ? "it was removed" : "a residual remains — remove it by hand"}` };
+    const removed = cleanOwn();
+    return { ok: false, reason: "verify-failed", message: `what landed did not verify as a repository at ${target}; ${removed ? "it was removed" : `Toolroll kept ${target} for inspection`}` };
   }
   return { ok: true, target };
 }

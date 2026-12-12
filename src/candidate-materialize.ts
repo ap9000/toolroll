@@ -13,7 +13,8 @@
  * - Immediately queues central verification via `requestFollowUpChecks` when
  *   the Project has an approved check command configured.
  */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cleanupTemporaryCheckout } from "./checkout-hold.js";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run as execRun } from "./exec.js";
@@ -220,9 +221,8 @@ export async function materializePromotedCandidate(
 
     return { ok: true, runId, branch, baseCommit, headCommit, checks };
   } finally {
-    if (worktreeAdded) {
-      await git(repo, ["worktree", "remove", "--force", worktree]).catch(() => undefined);
-    }
-    try { rmSync(scratch, { recursive: true, force: true }); } catch { /* best effort */ }
+    try {
+      await cleanupTemporaryCheckout(worktree, scratch, worktreeAdded ? () => git(repo, ["worktree", "remove", "--force", worktree]) : undefined);
+    } catch { /* best effort */ }
   }
 }

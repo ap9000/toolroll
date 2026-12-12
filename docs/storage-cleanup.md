@@ -19,6 +19,18 @@ passes, then listed as kept with why.
 Both choices are in Settings → Storage, take an instance operator, and land in the ledger. Automatic cleanup set to
 `never` turns idle cleanup off too.
 
+## Incomplete checkout transfers
+
+If a checkout transfer stops partway through, Settings → Storage → Stays and `toolroll storage`
+list each location on hold. A missing folder takes no space, but its hold still blocks retries.
+Discarding changes or deleting the project leaves the held checkout and its branch in place.
+
+For manual recovery, stop work on the project and make sure no process is using either folder.
+The `.warm-handoff` file beside the folder names the other location. Inspect both locations and the
+branch in the project's repository. Save any work, including ignored files. Remove the affected
+working copies through Git, keeping the branch. Only after confirming both locations are clear
+should you remove their matching `.warm-handoff` files and retry. If anything is unclear, leave the holds in place.
+
 ## Idle cleanup
 
 Idle means nothing touched the task or any version of it for that long: no run, no open lease, and no act (a note, a

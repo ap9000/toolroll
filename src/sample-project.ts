@@ -12,6 +12,7 @@
  * terminal UI's `s` and `toolroll welcome sample`. Each passes its own proven authority and the projects it serves;
  * the operation never widens either.
  */
+import { quarantined } from "./checkout-hold.js";
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
@@ -97,6 +98,7 @@ function removeMade(target: string, made: { dev: number; ino: number }): boolean
     if (!seen.isDirectory() || seen.isSymbolicLink() || seen.dev !== made.dev || seen.ino !== made.ino) return false;
     const marker = join(target, ".git", MARKER);
     if (kindOf(marker) !== "missing" && !isOurs(target)) return false;
+    if (quarantined(target)) return false;
     rmSync(target, { recursive: true, force: true });
     return kindOf(target) === "missing";
   } catch { return false; }

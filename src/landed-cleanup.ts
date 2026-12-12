@@ -40,7 +40,7 @@ import type { RemoteMainRead, RemoteMains } from "./remote-main.js";
 import { COMPLETION_ACTION, LANDED_ACTOR, familyChangedFiles, pullRequestMerge } from "./result-completion.js";
 import { unmetEdgeSql, type Store, type WorktreeRow } from "./store.js";
 import { refusal, teardownGit, type Git } from "./teardown-git.js";
-import { SCOUT_PREFIX, branchCreatedMessage, type Runner, type WorktreePool } from "./worktree.js";
+import { SCOUT_PREFIX, branchCreatedMessage, taskBranchHeld, type Runner, type WorktreePool } from "./worktree.js";
 
 const DAY_MS = 86_400_000;
 /** `storage clean --landed` takes only what has waited at least this long. */
@@ -499,7 +499,7 @@ function branchUser(store: Store, statuses: ReturnType<typeof taskStatuses>, nam
 
 export type LandedStep = { kind: "checkout" | "branch"; repo: string; target: string; taskId: string | null; outcome: "removed" | "already gone" | "waits" | "kept"; why: string | null };
 
-type Item = { id: number; cleanup: number; kind: "checkout" | "branch"; repo: string; target: string; expect: string;
+type Item = { poolRoot: string; id: number; cleanup: number; kind: "checkout" | "branch"; repo: string; target: string; expect: string;
   taskId: string | null; runId: number | null; head: string; reason: string; actor: string;
   /** Why it waits, as last recorded (null for a new item). */
   why: string | null;
@@ -586,7 +586,7 @@ export async function finishLanded(store: Store, pool: WorktreePool, git: Git, r
   const listed = store.handle.prepare(`SELECT i.id, i.cleanup, i.kind, i.repo, i.target, i.expect, i.why, c.task_id, c.run_id, c.head, c.reason, c.actor, c.completed
       FROM landed_cleanup_item i JOIN landed_cleanup c ON c.id = i.cleanup
       WHERE i.state = 'pending' AND (? IS NULL OR i.repo = ?) ORDER BY i.cleanup, i.kind = 'branch', i.id`).all(options.repo ?? null, options.repo ?? null)
-    .map(row => ({ id: Number(row["id"]), cleanup: Number(row["cleanup"]), kind: row["kind"] === "branch" ? "branch" as const : "checkout" as const,
+    .map(row => ({ poolRoot: pool.root, id: Number(row["id"]), cleanup: Number(row["cleanup"]), kind: row["kind"] === "branch" ? "branch" as const : "checkout" as const,
       repo: String(row["repo"]), target: String(row["target"]), expect: String(row["expect"]), taskId: row["task_id"] === null ? null : String(row["task_id"]),
       runId: row["run_id"] === null ? null : Number(row["run_id"]), head: String(row["head"]), reason: String(row["reason"]), actor: String(row["actor"]),
       why: row["why"] === null ? null : String(row["why"]), completed: Number(row["completed"]) === 1 }))
@@ -755,7 +755,9 @@ export async function deleteBranchHere(store: Store, git: Git, item: Item, now: 
         const use = branchUseProblem(store, item, now());
         if (use !== null) return { outcome: "waits" as const, why: use };
         // Deleted only while it still names the expected commit: git checks that and the deletion in one step.
-        const gone = await git(item.repo, ["update-ref", "--no-deref", "-d", ref, item.expect]);
+        const available = () => !taskBranchHeld(store, item.repo, item.target, item.poolRoot);
+        if (!available()) return { outcome: "waits" as const, why: "its checkout transfer didn't finish" };
+        const gone = await git(item.repo, ["update-ref", "--no-deref", "-d", ref, item.expect], available);
         if (gone.code === 0) return { outcome: "removed" as const, why: null };
         return (await commitOf(git, item.repo, ref)) === null ? { outcome: "already gone" as const, why: null } : { outcome: "waits" as const, why: "git refused" };
       } finally { release(); }

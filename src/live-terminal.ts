@@ -6,6 +6,7 @@
  * while the console runs, attached or not, and ends when its program exits, its owner closes it, or the console
  * stops. Sessions are in memory; the worktree and its branch outlive them.
  */
+import { quarantined } from "./checkout-hold.js";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
@@ -541,10 +542,12 @@ export class TerminalHost {
       } catch (error) {
         if (skillsDir !== null) rmSync(skillsDir, { recursive: true, force: true });
         // Nothing ran in it: take the worktree and branch back (a take-over's copy is Toolroll's own folder).
-        if (from !== null) rmSync(worktree, { recursive: true, force: true });
-        else {
-          await git(["worktree", "remove", "--force", "--", worktree]).catch(() => {});
-          await git(["branch", "-D", "--", branch]).catch(() => {});
+        if (!quarantined(worktree)) {
+          if (from !== null) rmSync(worktree, { recursive: true, force: true });
+          else {
+            await git(["worktree", "remove", "--force", "--", worktree]).catch(() => {});
+            await hardened(repo, ["branch", "-D", "--", branch], () => !quarantined(worktree)).catch(() => {});
+          }
         }
         throw error instanceof TerminalError ? error : new TerminalError(`The program couldn't start: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -655,7 +658,7 @@ export class TerminalHost {
     session.viewers.clear();
     this.forgetScreen(session);
     session.screen.dispose();
-    rmSync(session.worktree, { recursive: true, force: true });
+    if (!quarantined(session.worktree)) rmSync(session.worktree, { recursive: true, force: true });
     this.options.record?.("remove", this.summary(session));
   }
 
@@ -733,7 +736,7 @@ export class TerminalHost {
       const head = (await git(folder, ["rev-parse", "--verify", "HEAD^{commit}"])).stdout.trim();
       if (head !== revision) throw new TerminalError("The copy of this build isn't at its saved commit.");
     } catch (error) {
-      rmSync(folder, { recursive: true, force: true });
+      if (!quarantined(folder)) rmSync(folder, { recursive: true, force: true });
       throw error instanceof TerminalError ? error : new TerminalError("Git couldn't make a copy of this build for the terminal.");
     }
   }
@@ -1119,6 +1122,7 @@ export class TerminalHost {
       const own = await this.copyHasWork(session.worktree, session.base);
       if (own !== null) throw new TerminalError(own);
     }
+    if (quarantined(session.worktree)) throw new TerminalError("The checkout transfer didn't finish. Its folder and branch were kept.");
     this.sessions.delete(id);
     this.ledger.forget(id);
     for (const viewer of session.viewers) { try { viewer.control({ t: "exit", code: session.exit?.code ?? null, signal: session.exit?.signal ?? null }); } catch { /* gone */ } }

@@ -21,6 +21,8 @@ import { createDecisionServer } from "./serve.js";
 import { runOperate } from "./operate.js";
 import { deleteProject, holdingsWords, MODEL_SETTINGS, PROJECT_SETTINGS, projectHoldings, projectRunning } from "./project-delete.js";
 import { modelsGenerationOf } from "./route-store.js";
+import { holdHandoff } from "./warm-slot.js";
+import { worktreePath } from "./worktree.js";
 import { watchObservation } from "./flaky.js";
 
 let dir: string, file: string, store: Store, repo: string, evidence: string, pool: string;
@@ -331,6 +333,43 @@ test("a checkout Toolroll made that someone switched to a branch of their own is
   expect(done.left).toEqual([expect.stringContaining("feature/customer-work, not a Toolroll branch")]);
   expect(readFileSync(join(mine, "unsaved.txt"), "utf8")).toBe("work in progress\n");
   expect(git("branch", "--list", "feature/customer-work")).toContain("feature/customer-work");
+});
+
+test.each(["unrecorded", "detached", "custom pool, detached", "unregistered", "missing folder", "default pool", "missing repo"])("project deletion preserves a held checkout and branch (%s)", async state => {
+  const { id } = task(repo);
+  const { path, branch } = store.listWorktrees()[0]!;
+  const head = git("rev-parse", branch);
+  let held = path;
+  if (state === "unrecorded") store.handle.prepare("UPDATE run SET worktree = ? WHERE worktree = ?").run(join(pool, "old"), path);
+  const customDetached = state === "custom pool, detached";
+  if (state === "detached" || customDetached) git("-C", path, "checkout", "--detach", "-q");
+  if (state === "unrecorded" || state === "detached" || customDetached) store.forgetWorktree(path);
+  // A worker on a custom pool: no run row points at the checkout, and deletion consults only the default pool.
+  if (customDetached) store.handle.prepare("UPDATE run SET worktree = ? WHERE worktree = ?").run(join(pool, "old"), path);
+  if (state === "unregistered") {
+    git("worktree", "remove", "--force", path);
+    mkdirSync(path);
+  }
+  const missing = state === "missing folder" || state === "default pool";
+  if (missing) {
+    git("worktree", "remove", "--force", path);
+    store.forgetWorktree(path);
+    held = worktreePath(pool, repo, branch);
+    mkdirSync(join(held, ".."), { recursive: true });
+  } else {
+    writeFileSync(join(path, "draft"), "keep");
+  }
+  if (state === "missing repo") rmSync(repo, { recursive: true });
+  holdHandoff(pool, held, join(pool, "slot"), repo, branch);
+  const done = await deleteProject(store, repo, { actor: "alex", via: "console", now: NOW, evidenceRoot: evidence,
+    poolRoot: state === "default pool" || customDetached ? null : pool });
+  expect(done).toMatchObject({ ok: true, removed: { tasks: 1, checkouts: 0, branches: 0 } });
+  if (!done.ok) throw Error(done.said);
+  expect(done.left.join(" ")).toContain(held);
+  expect(done.left.join(" ")).toContain(branch);
+  if (!missing) expect(readFileSync(join(path, "draft"), "utf8")).toBe("keep");
+  if (state !== "missing repo") expect(git("rev-parse", branch)).toBe(head);
+  expect(store.lookupRef(id)).toBeNull();
 });
 
 test("project deletion hardens every Git call and suppresses planted reference hooks", async () => {

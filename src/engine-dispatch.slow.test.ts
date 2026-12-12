@@ -212,7 +212,7 @@ describe("Slice 1: Rust engine dispatch, landing-hold exclusion & engine restart
 
       let insidePopCandidate: unknown = "unset";
       const delRes = await coordinator.deleteBranch(
-        { id: 1, cleanup: 1, kind: "branch", repo, target: "toolroll/t-land-1", expect: "0".repeat(40), taskId: "t-land-1", runId: null, head: "0".repeat(40), reason: "landed", actor: "test", why: null, completed: true },
+        { poolRoot: join(dir, "worktrees"), id: 1, cleanup: 1, kind: "branch", repo, target: "toolroll/t-land-1", expect: "0".repeat(40), taskId: "t-land-1", runId: null, head: "0".repeat(40), reason: "landed", actor: "test", why: null, completed: true },
         async () => {
           // While deleteBranch holds the landing lock, Rust MUST NOT pop t-land-1!
           const popped = await client.request<{ candidate: unknown }>("POST", "/v1/dispatch/pop", {

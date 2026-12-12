@@ -1,4 +1,5 @@
 /** Direct Chat Host: isolated-clone multi-provider threads, turn custody & log tailing. */
+import { HANDOFF_HOLD, quarantined } from "../checkout-hold.js";
 import { piHomeFiles } from "../pi-build.js";
 import { spawn, type SpawnOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -304,15 +305,21 @@ export class DirectChatHost {
   }
   async drainPendingCleanups() { while (this.pendingCleanups.size > 0) await Promise.allSettled(this.pendingCleanups); }
   private trackCleanup(task: Promise<void>) { const w = task.catch(() => {}).finally(() => { this.pendingCleanups.delete(w); }); this.pendingCleanups.add(w); }
+  private async removeTrash(path: string): Promise<void> {
+    if (path.endsWith(HANDOFF_HOLD) || quarantined(path)) return;
+    await rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
   private scheduleAsyncDelete(targetPath: string) {
-    if (!existsSync(targetPath)) return;
+    if (!existsSync(targetPath) || quarantined(targetPath)) return;
     const trashRoot = join(this.stateRoot, "direct-chat", "trash"); let toRemove = targetPath;
     try { mkdirSync(trashRoot, { recursive: true, mode: 0o700 }); const staged = join(trashRoot, `${randomBytes(8).toString("hex")}-${basename(targetPath)}`); renameSync(targetPath, staged); toRemove = staged; } catch {}
-    this.trackCleanup(rm(toRemove, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }));
+    this.trackCleanup(this.removeTrash(toRemove));
   }
   private sweepTrash() {
     const trashRoot = join(this.stateRoot, "direct-chat", "trash"); if (!existsSync(trashRoot)) return;
-    this.trackCleanup((async () => { await Promise.allSettled((await readdir(trashRoot)).map(n => rm(join(trashRoot, n), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }))); })());
+    this.trackCleanup((async () => {
+      await Promise.allSettled((await readdir(trashRoot)).map(name => this.removeTrash(join(trashRoot, name))));
+    })());
   }
   private hasUnmergedChanges(thread: DirectChatThreadRow): boolean {
     const binding = this.bindingOf(thread); if (binding === null) return false;
@@ -453,7 +460,12 @@ export class DirectChatHost {
     const clonePath = join(this.stateRoot, "direct-chat", "clones", `${safeRepo}-${shortId}`), gitDir = join(this.stateRoot, "direct-chat", "gitdirs", threadId), branch = `toolroll/chat-${shortId}`;
     let prep: { baseSha: string; gitDir: string; configSha256: string; mainDirtyFiles: string[] };
     try { prep = await this.prepareCloneFn({ stateRoot: this.stateRoot, repo: input.repo, clonePath, gitDir, branch }); }
-    catch (e) { for (const p of [clonePath, gitDir, pinnedConfigBackupPath(gitDir)]) { try { if (existsSync(p)) rmSync(p, { recursive: true, force: true }); } catch {} } return { ok: false, status: 500, error: `Could not prepare isolated clone: ${e instanceof Error ? e.message : String(e)}` }; }
+    catch (e) {
+      if (!quarantined(clonePath)) {
+        for (const p of [clonePath, gitDir, pinnedConfigBackupPath(gitDir)]) { try { if (existsSync(p)) rmSync(p, { recursive: true, force: true }); } catch {} }
+      }
+      return { ok: false, status: 500, error: `Could not prepare isolated clone: ${e instanceof Error ? e.message : String(e)}` };
+    }
     const title = sanitizeLine((trimmedPrompt.split(/\r?\n/)[0]?.trim() ?? trimmedPrompt).slice(0, 72)) || "New chat";
     const modelId = input.modelId?.trim() || this.defaultModelOf(input.provider), effort = normalizeDirectChatEffort(input.effort, input.provider) ?? "", stamp = this.now().toISOString();
     this.qRun("INSERT INTO direct_chat_thread (id, owner, local_generation, account_generation, create_request_id, title, repo, clone_path, git_dir, config_sha256, diff_cache_json, is_legacy, branch, base_sha, provider, model_id, effort, provider_session_id, main_dirty_files, archived_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?)", threadId, input.owner, input.localGeneration, input.accountGeneration, input.requestId, title, input.repo, clonePath, prep.gitDir, prep.configSha256, JSON.stringify(EMPTY_DIFF), branch, prep.baseSha, input.provider, modelId, effort, prep.mainDirtyFiles.length > 0 ? JSON.stringify(prep.mainDirtyFiles) : null, stamp, stamp);
@@ -463,7 +475,7 @@ export class DirectChatHost {
       if (this.loadTurns(threadId).length === 0) {
         this.qRun("DELETE FROM direct_chat_thread WHERE id = ? AND NOT EXISTS (SELECT 1 FROM direct_chat_turn WHERE thread_id = ?)", threadId, threadId);
         // The paths this host made for it (under its own state folder), never ones read back from the clone.
-        for (const p of [clonePath, gitDir, pinnedConfigBackupPath(gitDir)]) this.scheduleAsyncDelete(p);
+        if (!quarantined(clonePath)) for (const p of [clonePath, gitDir, pinnedConfigBackupPath(gitDir)]) this.scheduleAsyncDelete(p);
       }
       return started;
     }
@@ -1005,6 +1017,7 @@ export class DirectChatHost {
     const found = this.lookupOwned(input.owner, input.threadId); if ("error" in found) return { ok: false, ...found };
     const thread = found.thread;
     if (this.isTurnRunning(thread.id)) { const stopAttempt = this.stopThread(input.owner, thread.id); if (!stopAttempt.ok) return stopAttempt; if (stopAttempt.stopping) return { ok: false, status: 409, code: "turn_stopping", error: "This chat's agent is still stopping. Wait a moment for it to exit, then delete." }; }
+    if (!input.keepClone && quarantined(thread.clonePath)) return { ok: false, status: 409, error: "The checkout transfer didn't finish. Keep the branch to delete this chat." };
     if (!input.discardChanges && !input.keepClone && this.hasUnmergedChanges(thread)) return { ok: false, status: 409, code: "unmerged_changes", error: "This chat has unmerged changes. Confirm discarding changes or choose to keep the branch." };
     this.queuedSwitchByThread.delete(thread.id);
     this.setQueuedFollowUp(thread.id, null);

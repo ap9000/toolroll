@@ -1,3 +1,4 @@
+import { cleanupTemporaryCheckout, HANDOFF_HOLD } from "./checkout-hold.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
 import { autoResolveHarnessProblemsOnSuccess, recordHarnessProblems } from "./harness-problems.js";
@@ -1424,15 +1425,10 @@ function isRealGitRepo(repo: string | undefined): repo is string {
   return repo !== undefined && repo !== "" && existsSync(join(repo, ".git"));
 }
 
-async function cleanupReviewWorktree(repo: string, checkout: string, gitRunner?: WorktreeRunner): Promise<void> {
-  const git = hardenedGit(gitRunner ?? execRun);
+async function cleanupReviewWorktree(repo: string | undefined, checkout: string, gitRunner?: WorktreeRunner): Promise<void> {
   try {
-    if (isRealGitRepo(repo) && existsSync(checkout)) {
-      await git("git", ["-C", repo, "worktree", "remove", "--force", checkout], { timeoutMs: 30_000 });
-    }
-  } catch { /* fallback below */ }
-  try {
-    rmSync(checkout, { recursive: true, force: true });
+    await cleanupTemporaryCheckout(checkout, checkout, isRealGitRepo(repo) && existsSync(checkout) ? () =>
+      hardenedGit(gitRunner ?? execRun)("git", ["-C", repo, "worktree", "remove", "--force", checkout], { timeoutMs: 30_000 }) : undefined);
   } catch { /* best effort */ }
 }
 
@@ -2415,18 +2411,13 @@ function sweepStaleReviews(store: Store, repos: readonly string[], clock: () => 
       try {
         for (const entry of readdirSync(pool)) {
           const m = /^review-(\d+)-/.exec(entry);
-          if (m === null) continue;
+          if (m === null || entry.endsWith(HANDOFF_HOLD)) continue;
           const revRunId = Number(m[1]);
           const revRun = store.getRun(revRunId);
           if (revRun !== null && revRun.outcome === null) continue;
           const staleRepo = staleRunIds.find(one => one.reviewerRun === revRunId)?.repo
             ?? (revRun === null ? null : store.refById(revRun.taskRef)?.repo ?? null);
-          const full = join(pool, entry);
-          if (staleRepo !== null && isRealGitRepo(staleRepo)) {
-            void cleanupReviewWorktree(staleRepo, full);
-          } else {
-            try { rmSync(full, { recursive: true, force: true }); } catch { /* best effort */ }
-          }
+          void cleanupReviewWorktree(staleRepo ?? undefined, join(pool, entry));
         }
       } catch { /* best effort */ }
     }

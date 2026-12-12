@@ -3,6 +3,7 @@
  * Pull a central task's changes into an isolated local git worktree (never touching your dirty working tree),
  * then upload a verified, bounded patch candidate back to the central task.
  */
+import { quarantined } from "./checkout-hold.js";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
@@ -137,8 +138,8 @@ const handoffGit = teardownGit();
 class GitRefused extends Error {}
 
 /** git's answer, untrimmed; throws with the reason (a refusal, or git's own words) when it didn't succeed. */
-async function gitRaw(cwd: string, args: string[]): Promise<string> {
-  const result = await handoffGit(cwd, args);
+async function gitRaw(cwd: string, args: string[], beforeRemove?: () => boolean): Promise<string> {
+  const result = await handoffGit(cwd, args, beforeRemove);
   if (result.code === 0) return result.stdout;
   const refused = refusal(result);
   if (refused !== null) throw new GitRefused(`Toolroll won't run git in this repository: ${refused}.`);
@@ -357,7 +358,7 @@ async function runHandoff(
     const mainWorktree = realpathSync(join(common, ".."));
     await gitRun(mainWorktree, ["worktree", "remove", "--force", "--", wtReal]);
     if (safeTask !== "") {
-      try { await gitRun(mainWorktree, ["branch", "-D", "--", `toolroll/handoff/${safeTask}`]); } catch { /* branch already gone */ }
+      try { await gitRaw(mainWorktree, ["branch", "-D", "--", `toolroll/handoff/${safeTask}`], () => !quarantined(wtReal)); } catch { /* branch already gone */ }
     }
     write(`Removed isolated handoff worktree for ${resolvedTask || wtReal} (your main checkout was untouched).`);
     return 0;
