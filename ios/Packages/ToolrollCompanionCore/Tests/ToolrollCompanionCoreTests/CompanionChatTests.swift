@@ -365,3 +365,16 @@ func projectThreadWire() throws {
     #expect(thread != .task(id))
     #expect(CompanionHandoff.chatURL(consoleUrl: "https://example.org", thread: thread) == nil)
 }
+
+@Test("Home opens a draft for the lead without replacing earlier work or touching a task conversation")
+func homeDraftTransfer() throws {
+    var book = CompanionChatBook(machineId: "one", deviceId: "phone")
+    book.setDraft("For the builder", for: ChatThread.task("t1").key)
+    book.setDraft("Earlier question", for: ChatThread.lead.key)
+    book.homeDraft = "Can we ship?"
+    book = try JSONDecoder().decode(CompanionChatBook.self, from: JSONEncoder().encode(book))
+    book.moveHomeDraftToLead()
+    #expect(book.drafts[ChatThread.lead.key] == "Earlier question\nCan we ship?")
+    #expect(book.drafts[ChatThread.task("t1").key] == "For the builder")
+    #expect(book.homeDraft == nil && book.outbox.isEmpty)
+}

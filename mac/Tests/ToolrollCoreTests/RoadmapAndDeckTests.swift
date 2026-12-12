@@ -252,7 +252,7 @@ struct RoadmapAndDeckTests {
         #expect(moveBodiesAfterRedo[2]["columnId"] as? String == "next_up")
     }
 
-    @Test("Mac RoadmapKeymap matches src/keymap-roadmap.ts 1:1 with zero missing or drifted keys")
+    @Test("Mac matches the web Roadmap shortcuts except for the period reserved for Activity")
     func roadmapKeymapParityWithWeb() throws {
         let thisFile = URL(fileURLWithPath: #filePath)
         let repoRoot = thisFile
@@ -271,9 +271,11 @@ struct RoadmapAndDeckTests {
         let swiftByKey = Dictionary(uniqueKeysWithValues: RoadmapKeymap.allBindings.map { ($0.keys, $0.resolution) })
         var webKeys = Set<String>()
         for m in matches {
-            let key = String(source[Range(m.range(at: 1), in: source)!])
+            let webKey = String(source[Range(m.range(at: 1), in: source)!])
             let kind = String(source[Range(m.range(at: 2), in: source)!])
             let action = m.range(at: 3).location != NSNotFound ? String(source[Range(m.range(at: 3), in: source)!]) : nil
+            if action == "copy-id" { #expect(webKey == "Cmd+.") }
+            let key = action == "copy-id" ? "Shift+Cmd+." : webKey
             webKeys.insert(key)
 
             let swiftRes = swiftByKey[key]
@@ -296,7 +298,9 @@ struct RoadmapAndDeckTests {
         #expect(state.resolve(RoadmapKeyInput(key: "f", shift: true)) == .action(.filterClearLast))
         #expect(state.resolve(RoadmapKeyInput(key: "f", shift: true, option: true)) == .action(.filterClearAll))
         #expect(state.resolve(RoadmapKeyInput(key: "b", command: true)) == .action(.toggleLayout))
-        #expect(state.resolve(RoadmapKeyInput(key: ".", command: true)) == .action(.copyId))
+        #expect(state.resolve(RoadmapKeyInput(key: ".", command: true)) == .unhandled)
+        #expect(state.resolve(RoadmapKeyInput(key: ".", command: true, shift: true)) == .action(.copyId))
+        #expect(state.resolve(RoadmapKeyInput(key: ">", command: true, shift: true)) == .action(.copyId))
         #expect(state.resolve(RoadmapKeyInput(key: ",", command: true, shift: true)) == .action(.copyUrl))
     }
 

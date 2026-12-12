@@ -24,6 +24,9 @@ func demoResultEvidence() async throws {
     let source: any CompanionDataSource = DemoCompanionSource(latency: .zero)
     let evidence = try await source.taskResult(task: CompanionDemoFixtures.reviewTask, run: nil)
     #expect(evidence.screenshots.count == 2)
+    #expect(evidence.homeScreenshot(task: CompanionDemoFixtures.reviewTask, run: 38)?.artifact == CompanionDemoResult.afterArtifact)
+    #expect(evidence.homeScreenshot(task: CompanionDemoFixtures.doneTask, run: 38) == nil)
+    #expect(evidence.homeScreenshot(task: CompanionDemoFixtures.reviewTask, run: 39) == nil)
     #expect(evidence.checks?.label == "Check passed")
     for shot in evidence.screenshots {
         let data = try await source.taskResultImage(task: CompanionDemoFixtures.reviewTask, run: 38, artifact: shot.artifact)

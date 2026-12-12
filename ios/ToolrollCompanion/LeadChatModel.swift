@@ -201,6 +201,23 @@ final class LeadChatModel {
 
     // MARK: What the screen reads
 
+    var homeDraft: String {
+        get { book.homeDraft ?? "" }
+        set {
+            ensureBook()
+            book.homeDraft = newValue.isEmpty ? nil : newValue
+            scheduleSave()
+        }
+    }
+
+    func prepareHomeDraft() { ensureBook() }
+
+    func askFromHome() {
+        open(.lead)
+        book.moveHomeDraftToLead()
+        flushSave()
+    }
+
     var draft: String {
         get { book.drafts[thread.key] ?? "" }
         set {

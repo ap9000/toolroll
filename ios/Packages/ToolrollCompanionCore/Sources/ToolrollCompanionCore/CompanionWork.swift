@@ -533,3 +533,17 @@ public extension WorkAction {
         }
     }
 }
+
+/// A Home draft is free-form. Keep everything available for review in the existing filing form.
+public struct HomeTaskPrompt {
+    public let title: String
+    public let details: String
+
+    public init(_ text: String) {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lines = words.split(maxSplits: 1, whereSeparator: \.isNewline)
+        let first = lines.first ?? ""
+        title = String(first.prefix(WorkLimits.titleChars))
+        details = first.count > WorkLimits.titleChars ? words : String(lines.dropFirst().first ?? "")
+    }
+}

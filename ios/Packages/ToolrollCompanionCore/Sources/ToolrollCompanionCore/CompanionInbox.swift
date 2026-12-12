@@ -226,7 +226,7 @@ public extension WorkRow {
     }
 
     /// Both the text and the symbol must reflect a failed check even when one read still shows an older pass.
-    private func checkIssue(_ steps: StepCards?) -> WorkCheck? {
+    func checkIssue(_ steps: StepCards?) -> WorkCheck? {
         if check == .failed || steps?.check == .failed { return .failed }
         if let issue = check ?? steps?.check { return issue }
         if kind == .review, let step = steps?.cards?.first(where: { $0.key == .checks && $0.state == .stuck }) {
@@ -240,6 +240,25 @@ public extension WorkRow {
         if word.tone == .failed || status.tone == .problem { return .failed }
         if kind == .review, steps?.passedChecks != nil { return .done }
         return kind.tone
+    }
+
+    /// Suppress a previous result while the selected card loads its own steps.
+    func homeSteps(_ cached: StepCards?) -> StepCards? {
+        guard let cached, cached.task.id == id, cached.task.title == title else { return nil }
+        if kind == .review, let run = need?.action?.homeRun, cached.review?.run != run { return nil }
+        return cached
+    }
+
+    func homeChanges(steps: StepCards?, diff: ResultDiff?, tile: LiveFleetTile?) -> HomeChanges? {
+        guard steps == nil || steps?.task.id == id else { return nil }
+        if kind == .running, let tile, tile.isActive {
+            return HomeChanges(task: id, expectedRun: steps?.liveRun, sourceTask: tile.taskId, run: tile.runId,
+                               added: tile.insertions, removed: tile.deletions)
+        }
+        guard kind == .review || kind == .done, let diff, diff.problem == nil, diff.current != false,
+              let run = steps?.review?.run ?? steps?.latestRun else { return nil }
+        return HomeChanges(task: id, expectedRun: run, sourceTask: diff.task, run: diff.run,
+                           added: diff.totals?.additions, removed: diff.totals?.deletions)
     }
 
     /// The status and the most useful fact. The full scope stays on the task.
@@ -261,7 +280,9 @@ public extension WorkRow {
         case .review:
             if let passed = steps?.passedChecks {
                 let summary = passed.hasPrefix("All ") ? String(passed.dropFirst(4)) : passed
-                guard let count = diff?.files.count, count > 0 else { return summary }
+                guard let diff, diff.task == id, let run = steps?.review?.run, diff.run == run,
+                      diff.problem == nil, diff.current != false, !diff.files.isEmpty else { return summary }
+                let count = diff.totals?.files ?? diff.files.count
                 return summary + (count == 1 ? " · 1 file" : " · \(count) files")
             }
             fact = steps?.review?.accept?.blockers.first ?? problem ?? project
@@ -310,7 +331,7 @@ public struct InboxSection: Identifiable, Sendable {
 
 public extension InboxPage {
     /// Keep the Mac's page order outside the waiting groups. Running comes from a separate read in Needs you.
-    func sections(needsOnly: Bool, running: [WorkRow], order: NeedsOrder) -> [InboxSection] {
+    func sections(needsOnly: Bool, running: [WorkRow], order: NeedsOrder, unifiedDeck: Bool = false) -> [InboxSection] {
         let waiting = rows.filter { $0.kind.isNeedsYou }
         var groups = [InboxSection.Kind: [NeedsEntry]]()
         for entry in NeedsEntry.sorted(tasks: waiting, asks: otherNeeds, order: order) {
@@ -319,7 +340,7 @@ public extension InboxPage {
             case .task(let row): review = row.kind == .review
             case .ask(let need): review = need.group == .review
             }
-            groups[review ? .review : .decide, default: []].append(entry)
+            groups[review && !unifiedDeck ? .review : .decide, default: []].append(entry)
         }
         var seen = Set(waiting.map(\.id))
         for row in needsOnly ? running : rows {

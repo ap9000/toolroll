@@ -47,7 +47,6 @@ public struct CanvasWorkspaceView: View {
     public var body: some View {
         VStack(spacing: 0) {
             canvasControlStrip
-            HairlineDivider()
             if let problem = store.canvasDraftProblem {
                 HStack {
                     Text(problem)
@@ -244,7 +243,6 @@ public struct CanvasWorkspaceView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 5))
-                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.line, lineWidth: 1))
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -341,8 +339,7 @@ public struct CanvasWorkspaceView: View {
                     .font(.system(size: 12, design: .monospaced))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
-                    .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 4))
-                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                    .background(ToolrollPalette.composer, in: RoundedRectangle(cornerRadius: 4))
                     .frame(width: 175)
                     .onSubmit { addCustomRoute() }
                 Button("Add") { addCustomRoute() }
@@ -350,7 +347,6 @@ public struct CanvasWorkspaceView: View {
             }
 
             if !store.remainingDiscoveredRoutes.isEmpty {
-                HairlineDivider()
                 Text("Discovered in repository")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.muted)
@@ -561,7 +557,6 @@ public struct CanvasWorkspaceView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(ToolrollPalette.paper.opacity(0.95), in: Capsule())
-                        .overlay(Capsule().strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
                         .padding(.bottom, 10)
                     }
                     .frame(width: scaledW, height: scaledH)
@@ -600,7 +595,6 @@ public struct CanvasWorkspaceView: View {
                     Circle()
                         .fill(draft.kind == .options ? ToolrollPalette.live : ToolrollPalette.ink)
                         .frame(width: 14, height: 14)
-                        .overlay(Circle().strokeBorder(ToolrollPalette.paper, lineWidth: 2))
                         .position(x: draft.xFrac * scaledW, y: draft.yFrac * scaledH)
                         .popover(isPresented: Binding(
                             get: { draftPin?.artboardId == board.id },
@@ -613,13 +607,11 @@ public struct CanvasWorkspaceView: View {
             .frame(width: scaledW, height: scaledH)
             .background(ToolrollPalette.paper)
             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(
-                        board.isLiveInteractive ? ToolrollPalette.live.opacity(0.6) : ((tool == .pin || tool == .options) ? ToolrollPalette.ink.opacity(0.45) : ToolrollPalette.line),
-                        lineWidth: 1
-                    )
-            )
+            .overlay {
+                if board.isLiveInteractive {
+                    RoundedRectangle(cornerRadius: 7).strokeBorder(ToolrollPalette.live, lineWidth: 2)
+                }
+            }
             .onTapGesture {
                 if tool == .select {
                     withAnimation(.easeInOut(duration: 0.14)) {
@@ -713,7 +705,6 @@ public struct CanvasWorkspaceView: View {
                 .foregroundStyle(ToolrollPalette.inverseInk)
                 .frame(width: 22, height: 22)
                 .background(fillColor, in: Circle())
-                .overlay(Circle().strokeBorder(ToolrollPalette.paper, lineWidth: 2))
         }
         .buttonStyle(.plain)
         .popover(isPresented: Binding(
@@ -802,8 +793,7 @@ public struct CanvasWorkspaceView: View {
             .font(.system(size: 12.5))
             .lineLimit(2...5)
             .padding(8)
-            .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 5))
-            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+            .background(ToolrollPalette.composer, in: RoundedRectangle(cornerRadius: 5))
 
             if let message = CanvasNote.notice(draftPinText) {
                 Text(message)
@@ -895,7 +885,6 @@ public struct CanvasWorkspaceView: View {
             }
 
             if !store.draftCanvasPins.isEmpty {
-                HairlineDivider(vertical: true).frame(height: 18).padding(.horizontal, 4)
 
                 Button {
                     isSubmitBatchOpen.toggle()
@@ -903,7 +892,7 @@ public struct CanvasWorkspaceView: View {
                     Text(store.draftCanvasPins.count == 1 ? "Review draft" : "Review drafts (\(store.draftCanvasPins.count))")
                         .font(.system(size: 11.5, weight: .semibold))
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(KitButtonStyle(.primary))
                 .disabled(store.filingCanvasPins)
                 .popover(isPresented: $isSubmitBatchOpen, arrowEdge: .top) {
                     VStack(alignment: .leading, spacing: 10) {
@@ -926,7 +915,6 @@ public struct CanvasWorkspaceView: View {
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 4)
                                             .background(active ? ToolrollPalette.paper : Color.clear, in: RoundedRectangle(cornerRadius: 4))
-                                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(active ? ToolrollPalette.line : Color.clear, lineWidth: 1))
                                             .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
@@ -954,7 +942,6 @@ public struct CanvasWorkspaceView: View {
         }
         .padding(6)
         .background(ToolrollPalette.raised.opacity(0.96), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.09), lineWidth: 1))
         .shadow(color: Color.black.opacity(0.35), radius: 18, y: 6)
     }
 
@@ -1179,7 +1166,11 @@ extension CanvasWorkspaceView {
                     recaptureButton(section, label: "Try again", prominent: true)
                 }
             case .idle:
-                recaptureButton(section, label: "Recapture", prominent: section.captures == nil || section.isStale)
+                if section.surface.kind == "mac" {
+                    sectionDetail("Capture with scripts/canvas-capture-mac.sh").textSelection(.enabled)
+                } else {
+                    recaptureButton(section, label: "Recapture", prominent: section.captures == nil || section.isStale)
+                }
             }
         }
     }
@@ -1217,7 +1208,8 @@ extension CanvasWorkspaceView {
         let pins = store.canvasPins(on: board)
         let scaledW = board.width * zoom
         let scaledH = board.height * zoom
-        let bezel = 5 * zoom
+        let desktop = board.width > board.height
+        let bezel = desktop ? 0 : 5 * zoom
         let screenW = scaledW - bezel * 2
         let screenH = scaledH - bezel * 2
         let pinning = tool == .pin || tool == .options
@@ -1252,7 +1244,7 @@ extension CanvasWorkspaceView {
                     if let img = appTileImage(board) {
                         Image(nsImage: img)
                             .resizable()
-                            .aspectRatio(contentMode: .fill)
+                            .aspectRatio(contentMode: desktop ? .fit : .fill)
                             .frame(width: screenW, height: screenH, alignment: .top)
                             .clipped()
                     } else {
@@ -1302,7 +1294,6 @@ extension CanvasWorkspaceView {
                     Circle()
                         .fill(ToolrollPalette.ink)
                         .frame(width: 14, height: 14)
-                        .overlay(Circle().strokeBorder(ToolrollPalette.paper, lineWidth: 2))
                         .position(x: draft.xFrac * screenW, y: draft.yFrac * screenH)
                         .popover(isPresented: Binding(
                             get: { draftPin?.artboardId == board.id },
@@ -1313,13 +1304,10 @@ extension CanvasWorkspaceView {
                 }
             }
             .frame(width: screenW, height: screenH)
-            .clipShape(RoundedRectangle(cornerRadius: 24 * zoom, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: (desktop ? 6 : 24) * zoom, style: .continuous))
             .padding(bezel)
-            .background(Color.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 29 * zoom, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 29 * zoom, style: .continuous)
-                    .strokeBorder(pinning ? ToolrollPalette.ink.opacity(0.45) : ToolrollPalette.line, lineWidth: 1)
-            )
+            .background(desktop ? Color.clear : Color.black.opacity(0.88),
+                        in: RoundedRectangle(cornerRadius: 29 * zoom, style: .continuous))
         }
     }
 }

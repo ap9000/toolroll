@@ -18,10 +18,12 @@ struct RootTabs: View {
     var body: some View {
         TabView(selection: $chat.tab) {
             WorkInboxView(appState: appState)
-                .tabItem { Label("Work", systemImage: "tray.full") }
+                .tabItem { Label("Work", systemImage: (appState.needsCount ?? 0) > 0 ? "tray.full.fill" : "tray.full") }
+                .badge(appState.isOffline ? 0 : appState.needsCount ?? 0)
                 .tag(RootTab.work)
             LeadChatView(appState: appState, chat: chat)
-                .tabItem { Label("Lead", systemImage: "bubble.left.and.bubble.right") }
+                .tabItem { Label("Lead", systemImage: chat.live != nil || chat.chat?.busy == true
+                                  ? "ellipsis.bubble.fill" : "bubble.left.and.bubble.right") }
                 .tag(RootTab.lead)
             RoadmapView(appState: appState)
                 .tabItem { Label("Roadmap", systemImage: "rectangle.split.3x1") }
@@ -498,34 +500,5 @@ struct AskLeadButton: View {
         }
         .accessibilityLabel("Ask Lead")
         .accessibilityHint("Opens this task's conversation with the lead")
-    }
-}
-
-/// The inbox's way into the Lead tab.
-struct AskLeadEntry: View {
-    let appState: CompanionAppState
-
-    var body: some View {
-        Button {
-            appState.leadChat.open(.lead)
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "bubble.left.and.bubble.right")
-                    .foregroundStyle(ToolrollTheme.ink)
-                    .accessibilityHidden(true)
-                Text("Ask the lead")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(ToolrollTheme.ink)
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(ToolrollTheme.muted)
-                    .accessibilityHidden(true)
-            }
-            .frame(minHeight: 48)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint("Opens your conversation with the lead")
     }
 }

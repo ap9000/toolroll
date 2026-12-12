@@ -116,11 +116,25 @@ final class NewTaskModel {
 struct NewTaskView: View {
     let appState: CompanionAppState
     let onFiled: (TaskCreateResult) -> Void
-    @State private var model = NewTaskModel()
+    let onPromptFiled: (() -> Void)?
+    @State private var model: NewTaskModel
     @State private var showLink = false
     @State private var filedCount = 0
     @FocusState private var focus: Field?
     @Environment(\.dismiss) private var dismiss
+
+    init(appState: CompanionAppState, prompt: String = "", onPromptFiled: (() -> Void)? = nil,
+         onFiled: @escaping (TaskCreateResult) -> Void) {
+        self.appState = appState
+        self.onFiled = onFiled
+        self.onPromptFiled = onPromptFiled
+        let words = HomeTaskPrompt(prompt)
+        let model = NewTaskModel()
+        model.title = words.title
+        model.details = words.details
+        model.project = appState.workProject?.id
+        _model = State(initialValue: model)
+    }
 
     enum Field: Hashable { case title, details, link }
 
@@ -152,14 +166,19 @@ struct NewTaskView: View {
             #if DEBUG
             // `--new-task-file`: files the drafted words once loaded (the Simulator has no UI automation here).
             if ProcessInfo.processInfo.arguments.contains("--new-task-file"), let made = await model.file(app: appState) {
-                filedCount += 1
-                onFiled(made)
-                dismiss()
+                finish(made)
             }
             #endif
         }
         .sensoryFeedback(.success, trigger: filedCount)
         .onAppear(perform: applyDebugFill)
+    }
+
+    private func finish(_ made: TaskCreateResult) {
+        filedCount += 1
+        if model.link == nil { onPromptFiled?() }
+        onFiled(made)
+        dismiss()
     }
 
     private func unavailable(_ why: String) -> some View {
@@ -210,9 +229,7 @@ struct NewTaskView: View {
                 Button {
                     Task {
                         if let made = await model.file(app: appState) {
-                            filedCount += 1
-                            onFiled(made)
-                            dismiss()
+                            finish(made)
                         }
                     }
                 } label: {

@@ -96,4 +96,28 @@ struct ComposerDeliveryTests {
         let draft = store.taskSteerDrafts["tax"]
         #expect(draft?.delivered == false && draft?.problem != nil && draft?.text == "Keep cents")
     }
+
+    @Test("Home keeps waiting work visible with existing Lead history and independent sort ranks")
+    func homeWithHistory() {
+        let store = workbench(demo: true)
+        store.openWorkHome()
+        #expect(!store.leadChat.messages.isEmpty)
+        #expect(!store.showLeadConversation)
+        let home = WorkHomeView(store: store)
+        #expect(!home.waiting.isEmpty && home.waiting == store.needsRows)
+        #expect(home.running == store.runningRows)
+        let history = store.leadChat.messages.count
+        store.workDraftText = "Check the checkout total"
+        store.prepareLeadPrompt("Catch me up")
+        #expect(store.workDraftText == "Check the checkout total" && !store.showLeadConversation)
+        store.workDraftText = ""
+        store.prepareLeadPrompt("Catch me up")
+        #expect(store.workDraftText == "Catch me up" && store.leadChat.messages.count == history)
+        #expect(store.showLeadConversation)
+        store.openWorkHome()
+        store.openLeadCanvas()
+        #expect(store.showLeadConversation)
+        store.openWorkHome()
+        #expect(!store.showLeadConversation)
+    }
 }

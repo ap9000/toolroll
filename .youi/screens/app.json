@@ -27,6 +27,19 @@
         { "id": "unreachable", "title": "Can't reach your Mac", "launch": ["--debug-state", "unreachable:offline"], "view": "ios/ToolrollCompanion/WorkInboxView.swift" },
         { "id": "refused", "title": "Phone removed", "launch": ["--debug-state", "refused"], "view": "ios/ToolrollCompanion/WorkInboxView.swift" }
       ]
+    },
+    {
+      "id": "mac",
+      "kind": "mac",
+      "label": "Mac",
+      "build": { "project": "mac/Package.swift", "scheme": "ToolrollApp", "bundleId": "com.toolroll.mac" },
+      "device": "Mac",
+      "paths": ["mac", "swift/ToolrollShared"],
+      "appearances": ["light", "dark"],
+      "screens": [
+        { "id": "home", "title": "Home", "launch": ["--demo", "--screen", "home"], "view": "mac/Sources/ToolrollApp/WorkHomeView.swift" },
+        { "id": "task-running", "title": "Task · running", "launch": ["--demo", "--screen", "task:t-handoff-rebase"], "view": "mac/Sources/ToolrollApp/TaskCockpitView.swift" }
+      ]
     }
   ]
 }

@@ -109,6 +109,11 @@ func inboxSectionsPreserveWork() throws {
     #expect(needs.map(\.id) == [.decide, .review, .running])
     #expect(needs.first?.entries.first?.id == "ask:setup")
     #expect(needs.last?.entries == [.task(running)])
+    let home = page.sections(needsOnly: true, running: [running, rows[0]], order: .newest, unifiedDeck: true)
+    #expect(home.map(\.id) == [.decide, .running])
+    #expect(home.first?.entries == NeedsEntry.sorted(tasks: page.rows.filter { $0.kind.isNeedsYou },
+                                                    asks: page.otherNeeds, order: .newest))
+    #expect(home.last?.entries == [.task(running)])
     #expect(InboxPage(rows: [], otherNeeds: [], next: nil).sections(needsOnly: true, running: [], order: .newest).isEmpty)
 }
 
@@ -128,6 +133,8 @@ func inboxStatusEvidence() throws {
     }
     #expect(result(nil).workStatus(steps: nil) == .needs)
     #expect(result(.failed).workStatus(steps: review) == .failed)
+    #expect(result(.stale).checkIssue(review) == .stale)
+    #expect(result(.failed).checkIssue(review) == .failed)
     #expect(result(.stale).workStatus(steps: review) == .neutral)
     #expect(result(.unreadable).workStatus(steps: review) == .neutral)
     #expect(result(.other).workStatus(steps: review) == .neutral)

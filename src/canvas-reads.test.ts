@@ -97,6 +97,25 @@ describe("the listing", () => {
     expect(webSlug("/")).toBe("home");
   });
 
+  test("Mac demo screens are listed as desktop captures alongside web screens", async () => {
+    writeFileSync(join(w.repo, ".youi", "screens", "app.json"), JSON.stringify({
+      schema: "toolroll.app-screens/v1", project: "demo",
+      surfaces: [{ id: "mac", kind: "mac", label: "Mac", device: "Mac", paths: ["mac"], appearances: ["light", "dark"],
+        build: { project: "mac/Package.swift" }, screens: [{ id: "home", title: "Home", view: "mac/Home.swift" }] }],
+    }));
+    const folder = join(w.cache, "app", "mac", APP_STATE);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "home-light.png"), png(36, 22));
+    writeFileSync(join(folder, "home-dark.png"), png(36, 22, [10, 10, 10]));
+    writeAppIndex(folder, APP_STATE, [["home", "light"], ["home", "dark"]], "2026-11-28T09:00:00Z", "0123456789", "mac");
+    const listing = await list();
+    expect(listing.sections.find(section => section.id === "mac")).toMatchObject({
+      title: "App · Mac", device: "Mac", stale: false,
+      screens: [{ id: "app:mac/home", title: "Home", variants: [{ variant: "light", width: 36, height: 22 }, { variant: "dark" }] }],
+    });
+    expect(readWhole("app:mac/home", "dark").bytes).toEqual(png(36, 22, [10, 10, 10]));
+  });
+
   test("approved static pages stay visible even if the project lists different routes", async () => {
     const folder = join(w.cache, WEB_STATE + "-o123456abcdef");
     mkdirSync(folder);

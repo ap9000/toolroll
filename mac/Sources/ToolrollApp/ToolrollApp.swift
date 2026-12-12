@@ -133,6 +133,9 @@ struct ToolrollMacApp: App {
                 }
                 .onAppear {
                     ToolrollAppDelegate.activeStore = store
+                    #if DEBUG
+                    if store.demoScreen != nil { return }
+                    #endif
                     CardOverlayController.shared.bind(store: store)
                     VoiceDictationController.shared.bind(store: store)
                 }
@@ -162,14 +165,18 @@ struct ToolrollMacApp: App {
                 }
                 .keyboardShortcut("n", modifiers: [.command])
 
-                Button("Switch Chat / Task Mode") {
+                Button("Activity") { store.isActivityOpen.toggle() }
+                    .keyboardShortcut(".", modifiers: [.command])
+                    .disabled(store.isSetupOpen)
+
+                Button(store.workspaceMode == .roadmap ? "Copy Item ID" : "Switch Chat / Task Mode") {
                     if store.workspaceMode == .roadmap {
                         store.roadmapController.performShortcutAction(.copyId)
                     } else {
                         store.toggleOrchestrationMode()
                     }
                 }
-                .keyboardShortcut(".", modifiers: [.command])
+                .keyboardShortcut(".", modifiers: [.command, .shift])
 
                 Button("Add Project…") {
                     store.isAddProjectSheetOpen = true

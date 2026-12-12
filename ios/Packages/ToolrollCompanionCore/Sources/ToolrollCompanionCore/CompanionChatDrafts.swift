@@ -29,6 +29,17 @@ public struct CompanionChatBook: Codable, Equatable, Sendable {
     public var machineId: String
     public var deviceId: String
     public var drafts: [String: String]
+    public var homeDraft: String?
+
+    /// Transfer only for review. The existing conversation owns attachments and delivery.
+    public mutating func moveHomeDraftToLead() {
+        guard let homeDraft, !homeDraft.isEmpty else { return }
+        let key = ChatThread.lead.key
+        let prior = drafts[key].map { $0 + "\n" } ?? ""
+        setDraft(prior + homeDraft, for: key)
+        self.homeDraft = nil
+    }
+
     public var outbox: [ChatOutboxEntry]
     public var recents: [ChatRecentThread]
     public var chats: [String: CachedChat]
