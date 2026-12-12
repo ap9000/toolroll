@@ -199,12 +199,14 @@ test("901 to 1149px: nothing opens by itself; a chosen row opens as a drawer ove
   await mount(view());
   expect(document.querySelector(".so-work-drawer")).toBeNull();
   expect(document.querySelector(".so-work-split [data-work-panel]")).toBeNull();
-  await act(async () => document.querySelector<HTMLAnchorElement>('[data-row="setup:builder"] .k-row-t')!.click());
+  const origin = document.querySelector<HTMLAnchorElement>('[data-row="setup:builder"] .k-row-t')!;
+  await act(async () => origin.click());
   const drawer = document.querySelector(".so-work-drawer")!;
   expect(drawer.getAttribute("role")).toBe("dialog");
   expect(drawer.textContent).toContain("Start a builder line");
   await act(async () => { drawer.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click(); });
   expect(document.querySelector(".so-work-drawer")).toBeNull();
+  expect(document.activeElement).toBe(origin);
   window.history.replaceState(null, "", "/");
 });
 
@@ -313,6 +315,16 @@ test("the one Needs-you count moves when work does: the summary snapshot carries
   expect(sheet.querySelector(".k-count")?.textContent).toBe("4");
   // Projects and Manage projects, always (even with no project yet).
   expect(host.querySelector(".so-rail [data-manage-projects]")?.getAttribute("href")).toBe("/projects");
+
+  // On Work the filter already opens this list. Returning there removes the duplicate shortcuts.
+  const work = { ...workspace, path: "/", view: view() };
+  await act(async () => root!.render(createElement("div", null,
+    createElement(Rail, { workspace: work, states: null, current: null }), createElement(NeedsDock, { workspace: work }),
+    createElement(WorkView, { view: work.view, workspace: work }))));
+  expect(host.querySelector("[data-needs-count], [aria-haspopup=dialog].k-dock-needs")).toBeNull();
+  await act(async () => { publishNeeds([], 5); });
+  expect(host.querySelector('.k-seg a[href="/?view=needs-you"] .k-count')?.textContent).toBe("5");
+  expect(asked).toEqual(["/?view=needs-you&format=workspace"]);
 });
 
 test("a project's Needs-you figures follow the snapshot: the badge scoped to it reads its row, the rail each row's own", async () => {
@@ -336,6 +348,9 @@ test("a project's Needs-you figures follow the snapshot: the badge scoped to it 
   expect(figures()).toEqual(["1", ["1"]]);
   await act(async () => { publishNeeds(after, 9); root!.render(createElement(Rail, { workspace, states: after, current: null })); });
   expect(figures()).toEqual(["3", ["3", "2"]]);
+  // The highlighted project already has its own total in Work. The other project stays visible.
+  await act(async () => root!.render(createElement(Rail, { workspace, states: after, current: shop })));
+  expect(figures()).toEqual(["3", ["2"]]);
   expect(asked).toEqual([]);
 });
 
