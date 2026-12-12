@@ -571,13 +571,18 @@ describe("per-checkout port and database isolation", () => {
         now: T0,
       });
 
+      // What must never change on the host, whatever the fence shows the build: macOS refuses these writes, Linux
+      // lets them land in private in-memory masks that never reach the real files. Compare the real bytes afterwards.
+      const registryPath = checkoutResourcesRegistryPath(poolRoot);
+      const sidecarPath = checkoutResourcesSidecarPath(lA.worktree.path);
+      const hostBefore = [lB.resources.sqliteFile, registryPath, sidecarPath].map(path => readFileSync(path, "utf8"));
       const q = (p: string) => `'${p.replace(/'/g, "'\\''")}'`;
       const script = [
         `echo own-write > "$TOOLROLL_CHECKOUT_SQLITE_FILE" && cat "$TOOLROLL_CHECKOUT_SQLITE_FILE"`,
         `cat ${q(lB.resources.sqliteFile)} 2>/dev/null || echo sibling-read-blocked`,
-        `echo pwn > ${q(lB.resources.sqliteFile)} 2>/dev/null && echo sibling-write-ok || echo sibling-write-blocked`,
-        `echo pwn > ${q(checkoutResourcesRegistryPath(poolRoot))} 2>/dev/null && echo reg-write-ok || echo reg-write-blocked`,
-        `echo pwn > ${q(checkoutResourcesSidecarPath(lA.worktree.path))} 2>/dev/null && echo sidecar-write-ok || echo sidecar-write-blocked`,
+        `echo pwn > ${q(lB.resources.sqliteFile)} 2>/dev/null; true`,
+        `echo pwn > ${q(registryPath)} 2>/dev/null; true`,
+        `echo pwn > ${q(sidecarPath)} 2>/dev/null; true`,
         `printf 'port=%s\n' "$PORT"`,
       ].join("\n");
 
@@ -589,11 +594,10 @@ describe("per-checkout port and database isolation", () => {
       expect(out, res.stderr).toEqual([
         "own-write",
         "sibling-read-blocked",
-        "sibling-write-blocked",
-        "reg-write-blocked",
-        "sidecar-write-blocked",
         `port=${lA.resources.portBase}`,
       ]);
+      // Checkout B's database, the pool registry and A's own sidecar are byte-for-byte unchanged on the host.
+      expect([lB.resources.sqliteFile, registryPath, sidecarPath].map(path => readFileSync(path, "utf8"))).toEqual(hostBefore);
       expect(readFileSync(lB.resources.sqliteFile, "utf8")).toBe("secret-from-checkout-b\n");
 
       await pool.release(lA.worktree.path, new Date(T0.getTime() + 1_000));
