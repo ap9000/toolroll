@@ -134,3 +134,37 @@ func sharedDemoFixturesDecode() throws {
         _ = try SharedDemoFixtures.steps(task: "missing")
     }
 }
+
+@Test("Home only shows a non-empty pair of counts for the same task and run")
+func homeChangesMatchRun() {
+    func totals(_ task: String, _ run: Int?, _ added: Int?, _ removed: Int?) -> HomeChanges? {
+        HomeChanges(task: "task", expectedRun: 4, sourceTask: task, run: run, added: added, removed: removed)
+    }
+    #expect(totals("other", 4, 5, 3) == nil)
+    #expect(totals("task", 3, 5, 3) == nil)
+    #expect(totals("task", nil, 5, 3) == nil)
+    #expect(totals("task", 4, nil, 3) == nil)
+    #expect(totals("task", 4, -1, 3) == nil)
+    #expect(totals("task", 4, 0, 0) == nil)
+    #expect(totals("task", 4, 0, 3)?.removed == 3)
+}
+
+@Test("A Home preview belongs to the same waiting item, kind and candidate")
+func homePreviewIdentity() throws {
+    let deck = try JSONDecoder().decode(DecideDeckResponse.self, from: engineFixture("decide-deck"))
+    let plan = try #require(deck.cards.first { $0.kind == "plan" })
+    let task = try #require(plan.taskId)
+    #expect(plan.homePreview(task: task, title: plan.title, at: plan.at, result: false)?.summary == plan.summary)
+    #expect(plan.homePreview(task: task, title: plan.title, at: "earlier", result: false) == nil)
+    #expect(plan.homePreview(task: task, title: plan.title, at: plan.at, result: true) == nil)
+    #expect(plan.homePreview(task: "other", title: plan.title, at: plan.at, result: false) == nil)
+    let choice = DecideChoice(id: "accept", label: "Accept", tone: "primary", destructive: false,
+                              swipeAllowed: false, requiresAuth: "none", opensPrompt: "card",
+                              actKind: "accept", taskId: task, runId: 22, withAcceptance: false)
+    let result = DecideCard(id: "r", kind: "result", source: "needs-you", title: plan.title, age: "2m",
+                            href: plan.href, chip: "Ready", chipTone: "done", swipeAllowed: false,
+                            requiresAuth: "none", mainChoice: choice, taskId: task, isPaid: false,
+                            hasSecurityFinding: false, alreadyAnswered: false, hasUnansweredRequiredQuestion: false)
+    #expect(result.homePreview(task: task, title: plan.title, at: nil, result: true, run: 21) == nil)
+    #expect(result.homePreview(task: task, title: plan.title, at: nil, result: true, run: 22) != nil)
+}
