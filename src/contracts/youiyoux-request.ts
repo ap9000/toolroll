@@ -6,6 +6,7 @@
  */
 
 import { z } from "zod";
+import { TEXT_LIMITS } from "../text-limits.js";
 import { parseContract, type ContractResult } from "./contract.js";
 
 export const REQUEST_ID = /^r-[0-9a-f]{10}$/;
@@ -59,7 +60,7 @@ const youiyouxRequestSchema = z.object({
   project: text(200),
   kind: z.enum(["comment", "change", "options"]),
   status: z.enum(["open", "addressed", "closed"]),
-  body: text(4000),
+  body: text(TEXT_LIMITS.note),
   author: who,
   createdAt: when,
   updatedAt: when,

@@ -35,6 +35,7 @@ import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { withDirScope, type DirScope, type HeldDir } from "./canvas-fs.js";
+import { TEXT_LIMITS } from "./text-limits.js";
 import { SCREEN_ID } from "./contracts/canvas.js";
 import { CanvasFreshness, type Freshness } from "./canvas-freshness.js";
 
@@ -90,6 +91,7 @@ export interface CanvasScreen {
   title: string;
   /** The web route's path, or the app screen's view file. */
   path: string | null;
+  sourceFile?: string;
   variants: CanvasScreenVariant[];
   /** null: not known (being worked out, or git couldn't be read). */
   stale: boolean | null;
@@ -117,10 +119,11 @@ export interface CanvasPin {
   /** The screen it sits on (a CanvasScreen id), or null when no screen of the listing matches. */
   screen: string | null;
   variant: CanvasVariant | null;
+  captureKey: string | null;
   kind: "comment" | "change" | "options";
   status: CanvasPinStatus;
   body: string;
-  author: string;
+  author: null;
   element: string | null;
   x: number;
   y: number;
@@ -203,10 +206,9 @@ function line(text: string, max: number): string {
   return clean.length > max ? `${clean.slice(0, max - 1).trimEnd()}…` : clean;
 }
 
-/** Outside paragraphs: newlines kept, other control and hidden characters out, at most `max` characters. */
-function paragraphs(text: string, max: number): string {
-  const clean = text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f\p{Cf}\u2028\u2029]/gu, "").trim();
-  return clean.length > max ? `${clean.slice(0, max - 1).trimEnd()}…` : clean;
+/** Keep the full note, including indentation and emoji. Strip hidden controls in project text. */
+function paragraphs(text: string): string {
+  return text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]|(?![\u200c\u200d])\p{Cf}/gu, "");
 }
 
 /** A plain path inside the project (and never git pathspec magic: the surface's paths become pathspecs). */
@@ -260,18 +262,21 @@ function readAppManifest(repo: string): AppSurface[] {
   return surfaces;
 }
 
+type WebRoute = { route: string; path: string; sourceFile?: string };
+
 /** `.youi/screens/screens.json`'s routes (route label and path), or null when there is none. */
-function readWebRoutes(repo: string): { route: string; path: string }[] | null {
+function readWebRoutes(repo: string): WebRoute[] | null {
   const raw = withDirScope(scope => { const folder = youiFolder(scope, repo, "screens"); return folder === null ? null : record(readJson(scope, folder, "screens.json", MANIFEST_BYTES)); });
   if (raw === null || !Array.isArray(raw["screens"])) return null;
   const seen = new Set<string>();
-  const routes: { route: string; path: string }[] = [];
+  const routes: WebRoute[] = [];
   for (const one of raw["screens"].slice(0, MAX_WEB_SCREENS)) {
     const entry = record(one);
     const route = str(entry?.["route"], 300), path = str(entry?.["path"], 300);
     if (route === null || path === null || seen.has(route)) continue;
     seen.add(route);
-    routes.push({ route: line(route, 300), path: line(path, 300) });
+    const source = str(entry?.["sourceFile"], 300);
+    routes.push({ route: line(route, 300), path: line(path, 300), ...(source !== null && plainRelativePath(source) ? { sourceFile: line(source, 300) } : {}) });
   }
   return routes;
 }
@@ -537,10 +542,10 @@ function locate(deps: CanvasReadDeps, scope: CanvasScope | null, repo: string, k
     const webKey = known(keys?.web);
     const tiles = webTiles(walker);
     // The routes screens.json lists (shown even before their first capture), else every route the cache holds.
-    const routes = routesListed ?? [...new Set([...tiles.keys()].map(slot => slot.split("#")[0]!))].sort().map(slug => ({ route: slug, path: "" }));
+    const routes: WebRoute[] = routesListed ?? [...new Set([...tiles.keys()].map(slot => slot.split("#")[0]!))].sort().map(slug => ({ route: slug, path: "" }));
     const webScreens: CanvasScreen[] = [];
     let webAt: string | null = null;
-    for (const { route, path } of routes.slice(0, MAX_WEB_SCREENS)) {
+    for (const { route, path, sourceFile } of routes.slice(0, MAX_WEB_SCREENS)) {
       const slug = webSlug(route);
       const variants: CanvasScreenVariant[] = [];
       const current: (boolean | null)[] = [];
@@ -552,7 +557,7 @@ function locate(deps: CanvasReadDeps, scope: CanvasScope | null, repo: string, k
         current.push(webKey === null ? null : tile.folder === webKey || tile.folder.startsWith(`${webKey}-o`));
         if (webAt === null || tile.capturedAt > webAt) webAt = tile.capturedAt;
       }
-      webScreens.push({ id: `web:${slug}`, title: route, path: path === "" ? null : path, variants, stale: staleOf(current), pins: 0 });
+      webScreens.push({ id: `web:${slug}`, title: route, path: path === "" ? null : path, ...(sourceFile ? { sourceFile } : {}), variants, stale: staleOf(current), pins: 0 });
     }
     if (webScreens.length > 0 && (routesListed !== null || tiles.size > 0)) {
       sections.push({ id: "web", kind: "web", title: "Web", device: null, capturedAt: webAt, commit: null, stale: anyStale(webScreens), screens: webScreens.slice(0, MAX_WEB_SCREENS) });
@@ -585,7 +590,8 @@ function locate(deps: CanvasReadDeps, scope: CanvasScope | null, repo: string, k
   const listing: CanvasListing = { project: { id: scope === null ? "" : canvasProjectId(repo, scope.idKey), name: line(projectName(repo), 200), hasCanvas: sections.length > 0 || surfaces.length > 0 }, sections };
   if (withPins) {
     const counts = new Map<string, number>();
-    for (const pin of readPins(deps, repo, listing).pins) if (pin.screen !== null) counts.set(pin.screen, (counts.get(pin.screen) ?? 0) + 1);
+    // Count before the response byte limit for full notes and task titles.
+    for (const id of scanPins(repo, listing, undefined, file => file.fields.screen).pins) counts.set(id, (counts.get(id) ?? 0) + 1);
     for (const section of sections) for (const screen of section.screens) screen.pins = counts.get(screen.id) ?? 0;
   }
   return { listing, captures, repo, surfaces };
@@ -861,16 +867,38 @@ const REQUEST_FILE = /^r-[0-9a-f]{10}\.json$/;
 const fraction = (value: unknown, fallback: number): number => typeof value === "number" && Number.isFinite(value) ? Math.min(0.98, Math.max(0.02, value)) : fallback;
 export const CANVAS_TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 
-type PinFields = Omit<CanvasPin, "author" | "task" | "status">;
+/** Coordinates and hints in the saved review item. A hint is display text, never a file to open. */
+export function canvasReviewItem(raw: Record<string, unknown>) {
+  const target = record(raw["target"]), canvas = record(raw["canvas"]);
+  const hint = (value: unknown, max = 500) => typeof value === "string" ? line(value, max) || null : null;
+  const surface = str(canvas?.["surface"], 40);
+  const appearance = canvas?.["state"], viewport = canvas?.["viewport"];
+  const variant: CanvasVariant | null = surface === null
+    ? viewport === "mobile" || viewport === "desktop" ? viewport : null
+    : appearance === "dark" || appearance === "light" ? appearance : null;
+  const key = canvas?.["captureKey"], sourceLine = target?.["line"];
+  const route = str(canvas?.["route"], 300), path = str(target?.["route"], 300) ?? route;
+  return {
+    surface, route, path, variant,
+    captureKey: typeof key === "string" && /^[0-9a-f]{24}$/.test(key) ? key : null,
+    x: fraction(canvas?.["xFrac"], 0.5), y: fraction(canvas?.["yFrac"], 0.35),
+    device: hint(canvas?.["device"], 80),
+    element: target?.["scope"] === "element" ? hint(target["name"], 200) : null,
+    selector: hint(canvas?.["selector"]), file: hint(target?.["file"]),
+    line: typeof sourceLine === "number" && Number.isSafeInteger(sourceLine) && sourceLine > 0 ? sourceLine : null,
+    screenshot: hint(target?.["screenshot"]) ?? hint(canvas?.["screenshot"]),
+  };
+}
+
 type PinFile = {
-  fields: PinFields;
-  raw: Record<string, unknown>;
+  fields: Omit<CanvasPin, "task" | "status"> & { screen: string };
+  item: ReturnType<typeof canvasReviewItem>;
   bytes: Buffer;
   done: boolean;
-  namedTask: () => string | null;
+  named: string | null;
 };
 
-/** One bounded walk, with separate projections for a person's Canvas and published agent data. */
+/** All readers count and project only published pins. Neither a request nor its task proves authorship. */
 function scanPins<T>(repo: string, listing: CanvasListing, screen: string | undefined, project: (file: PinFile) => T | null): { pins: T[]; more: boolean } {
   return withDirScope(dirs => {
     const folder = youiFolder(dirs, repo, "requests");
@@ -892,25 +920,23 @@ function scanPins<T>(repo: string, listing: CanvasListing, screen: string | unde
       if (file === null) continue;
       let raw: Record<string, unknown> | null;
       try { raw = record(JSON.parse(file.bytes.toString("utf8"))); } catch { continue; }
-      const body = str(raw?.["body"], 8_000);
-      if (raw === null || raw["id"] !== id || body === null) continue;
-      const kind = raw["kind"] === "comment" || raw["kind"] === "options" ? raw["kind"] : "change";
-      const target = record(raw["target"]), canvas = record(raw["canvas"]);
-      const surface = str(canvas?.["surface"], 40);
-      const appearance = canvas?.["state"] === "light" || canvas?.["state"] === "dark" ? canvas["state"] : null;
-      const route = str(canvas?.["route"], 300) ?? str(target?.["route"], 300);
-      let on: string | null = null;
-      if (surface !== null && SLUG.test(surface) && route !== null && appScreens.has(route) && route.startsWith(`app:${surface}/`)) on = route;
-      else if (surface === null) on = webByPath.get(str(target?.["route"], 300) ?? "") ?? webByPath.get(route ?? "") ?? null;
-      if (screen !== undefined && on !== screen) continue;
-      const fields: PinFields = {
-        id, screen: on, variant: appearance, kind, body,
-        element: target?.["scope"] === "element" && str(target["name"], 200) !== null ? line(target["name"] as string, 200) : null,
-        x: fraction(canvas?.["xFrac"], 0.5), y: fraction(canvas?.["yFrac"], 0.35),
-        createdAt: str(raw["createdAt"], 40),
-      };
-      const pin = project({ fields, raw, bytes: file.bytes, done: raw["status"] === "addressed" || raw["status"] === "closed",
-        namedTask: () => str(canvas?.["linkedTaskId"], 200) ?? taskFileTask(dirs, folder, id) });
+      const body = str(raw?.["body"], TEXT_LIMITS.note);
+      if (raw === null || raw["id"] !== id || body === null || raw["schema"] !== "youi.request/v1") continue;
+      const kind = raw["kind"], done = raw["status"] === "addressed" || raw["status"] === "closed";
+      const canvas = record(raw["canvas"]), draft = canvas?.["isDraft"];
+      if ((kind !== "change" && kind !== "comment" && kind !== "options") || (raw["status"] !== "open" && !done)
+        || (raw["canvas"] !== undefined && canvas === null) || (draft !== undefined && draft !== false)) continue;
+      const item = canvasReviewItem(raw);
+      const { surface, route, path, variant, captureKey, element, x, y } = item;
+      const on = surface === null ? webByPath.get(path ?? "") ?? webByPath.get(route ?? "")
+        : SLUG.test(surface) && path?.startsWith(`app:${surface}/`) && appScreens.has(path) ? path : undefined;
+      if (on === undefined || !SCREEN_ID.test(on) || (screen !== undefined && on !== screen)) continue;
+      // Legacy requests without a flag are drafts unless the request or its task file names a task.
+      const named = str(canvas?.["linkedTaskId"], 200) ?? taskFileTask(dirs, folder, id);
+      if (draft === undefined && named === null) continue;
+      const fields = { id, screen: on, variant, captureKey, kind, body: paragraphs(body), author: null,
+        element, x, y, createdAt: str(raw["createdAt"], 40) } as const;
+      const pin = project({ fields, item, bytes: file.bytes, done, named });
       if (pin === null) continue;
       weight += Buffer.byteLength(JSON.stringify(pin));
       if (weight > PINS_JSON_BUDGET) { more = true; break; }
@@ -921,14 +947,12 @@ function scanPins<T>(repo: string, listing: CanvasListing, screen: string | unde
 }
 
 function readPins(deps: CanvasReadDeps, repo: string, listing: CanvasListing, screen?: string): { pins: CanvasPin[]; more: boolean } {
-  return scanPins<CanvasPin>(repo, listing, screen, ({ fields, raw, done, namedTask }) => {
-    // The companion's display name is never an agent attribution.
-    const author = line(str(record(raw["author"])?.["name"], 100) ?? "you", 100) || "you";
+  return scanPins<CanvasPin>(repo, listing, screen, ({ fields, done, named: claimed }) => {
     const filed = deps.filed?.(repo, fields.id) ?? null;
-    const named = filed?.taskId ?? namedTask();
+    const named = filed?.taskId ?? claimed;
     const found = named !== null && CANVAS_TASK_ID.test(named) ? deps.task?.(named) ?? null : null;
     const task = found === null ? null : { id: found.id, title: found.title === null ? null : line(found.title, 200), status: filed?.status ?? found.status };
-    return { ...fields, body: paragraphs(fields.body, 2_000), author, task, status: done || task?.status === "done" ? "done" : task !== null ? "filed" : "open" };
+    return { ...fields, task, status: done || task?.status === "done" ? "done" : task !== null ? "filed" : "open" };
   });
 }
 
@@ -938,23 +962,11 @@ export function publishedCanvas(repo: string, screen?: string, home?: () => stri
   const { listing } = locate(home === undefined ? {} : { home }, null, repo, null, false);
   const screens = listing.sections.flatMap(section => section.screens).filter(one => SCREEN_ID.test(one.id));
   if (screen !== undefined && !screens.some(one => one.id === screen)) throw new CanvasReadError("not_found", "No such screen on this Canvas.");
-  const result = scanPins(repo, listing, screen, ({ fields, raw, bytes, done, namedTask }) => {
-    const canvas = record(raw["canvas"]), target = record(raw["target"]);
-    const draft = canvas?.["isDraft"];
-    if (fields.screen === null || !SCREEN_ID.test(fields.screen) || raw["schema"] !== "youi.request/v1"
-      || (raw["status"] !== "open" && !done) || raw["kind"] !== fields.kind
-      || (raw["canvas"] !== undefined && canvas === null) || (draft !== undefined && draft !== false)) return null;
-    // CanvasModels.loadPins treats a missing flag as a draft unless the pin or its task file names a task.
-    const named = namedTask();
-    if (draft === undefined && named === null) return null;
-    const hint = (value: unknown) => typeof value === "string" ? line(value, 500) : null;
-    const sourceLine = target?.["line"];
-    return { ...fields, screen: fields.screen, done, named,
-      body: screen === undefined ? "" : paragraphs(fields.body, 8_000),
-      version: createHash("sha256").update(bytes).digest("base64url"),
-      selector: hint(canvas?.["selector"]), file: hint(target?.["file"]),
-      line: typeof sourceLine === "number" && Number.isSafeInteger(sourceLine) && sourceLine > 0 ? sourceLine : null };
-  });
+  const result = scanPins(repo, listing, screen, ({ fields, item, bytes, done, named }) => ({
+    ...fields, done, named, body: screen === undefined ? "" : fields.body,
+    version: createHash("sha256").update(bytes).digest("base64url"),
+    selector: item.selector, file: item.file, line: item.line,
+  }));
   return { screens, ...result };
 }
 

@@ -6,6 +6,7 @@
 import { crc32, deflateSync } from "node:zlib";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { PhoneSession } from "./companion-phone.js";
 import { outsideTempDir } from "./short-temp.js";
 import { canvasCacheRoot, repoHash } from "../src/canvas-reads.js";
 
@@ -103,12 +104,12 @@ export function age(path: string, at: Date): void {
 }
 
 /** A request file as the Mac Canvas writes one (CanvasModels.swift youiRequestPayload). */
-export function writePin(repo: string, id: string, fields: { body: string; surface?: string; route: string; state?: string; status?: string; linkedTaskId?: string; x?: number; y?: number; kind?: string }): void {
+export function writePin(repo: string, id: string, fields: { body: string; isDraft?: boolean; surface?: string; route: string; state?: string; status?: string; linkedTaskId?: string; x?: number; y?: number; kind?: string }): void {
   writeFileSync(join(repo, ".youi", "requests", `${id}.json`), JSON.stringify({
     schema: "youi.request/v1", id, project: "demo", kind: fields.kind ?? "change", status: fields.status ?? "open", body: fields.body,
     author: { kind: "person", name: "alex" }, createdAt: "2026-11-28T09:30:00Z", updatedAt: "2026-11-28T09:30:00Z",
     target: { route: fields.route, scope: "here", name: fields.route },
-    canvas: { xFrac: fields.x ?? 0.4, yFrac: fields.y ?? 0.6, route: fields.route, isDraft: fields.linkedTaskId === undefined, linkedTaskId: fields.linkedTaskId ?? null,
+    canvas: { xFrac: fields.x ?? 0.4, yFrac: fields.y ?? 0.6, route: fields.route, isDraft: fields.isDraft ?? fields.linkedTaskId === undefined, linkedTaskId: fields.linkedTaskId ?? null,
       ...(fields.surface === undefined ? {} : { surface: fields.surface }), ...(fields.state === undefined ? {} : { state: fields.state }) },
     thread: [],
   }));
@@ -117,4 +118,11 @@ export function writePin(repo: string, id: string, fields: { body: string; surfa
 /** Removes a world. */
 export function dropCanvasWorld(world: CanvasWorld): void {
   rmSync(world.base, { recursive: true, force: true });
+}
+
+/** Pin the same capture the test phone opened. */
+export async function inboxCaptureKey(phone: PhoneSession, project: string, variant: "light" | "dark"): Promise<string> {
+  const reply = await phone.call("canvas.screen.image", { project, screen: "app:ios/inbox", variant, offset: 0, length: 16 });
+  if (!reply.ok) throw new Error(reply.code);
+  return (reply.result as { key: string }).key;
 }

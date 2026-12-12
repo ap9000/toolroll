@@ -130,7 +130,7 @@ function projectFiles(files: Files, tasks: ReturnType<typeof visibleTasks>, scre
     }
     const row: Pin = {
       id: pin.id, version: pin.version, kind: pin.kind, status: done ? "done" : task === null ? "open" : "filed",
-      variant: pin.variant, body: fenceLines(pin.body), createdAt: timestamp(pin.createdAt), author: null, task,
+      variant: pin.variant, body: fenceLines(pin.body), createdAt: timestamp(pin.createdAt), author: pin.author, task,
       element: quoted(pin.element), selector: quoted(pin.selector), file: quoted(pin.file), line: pin.line,
     };
     let bytes = weight(row);
