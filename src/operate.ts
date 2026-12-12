@@ -14283,6 +14283,7 @@ async function storageCommand(positional: readonly string[], flags: Map<string, 
     plan.go.length === 0 ? (plan.scanning === true ? "Checking what can be cleaned up in the background." : "A clean up now would free nothing.") : `A clean up now would free about ${bytesWords(plan.freeBytes)} (${plan.go.length} task folder${plan.go.length === 1 ? "" : "s"}): toolroll storage clean`,
     `A finished task's clean folder is removed ${cleanupWords(plan.cleanup)}; its branch stays.`,
     idleCleanupWords(plan),
+    ...plan.stay.filter(one => one.why === "quarantined").map(itemLine),
     ...uncommittedLines(plan),
   ];
   const itemLine = (one: CheckoutItem) => `  ${bytesWords(one.bytes).padStart(8)}  ${one.path}${one.why === null ? "" : `  (${whyWords(one)})`}`;
@@ -14350,6 +14351,7 @@ async function storageCommand(positional: readonly string[], flags: Map<string, 
       checkoutNote: plan.go.length === 0 ? (plan.scanning === true || scanBusy ? "checking in the background" : "nothing to clean up") : `about ${bytesWords(plan.freeBytes)} to clean up`,
       cache,
       checkoutTotalBytes: plan.totalBytes,
+      checkoutCount: plan.count,
       budgetMs: reportBudget,
       ...(scanBusy ? { cacheOnly: true } : {}),
     });
@@ -14586,6 +14588,7 @@ async function landedCommandWith(remotes: RemoteMains, yes: boolean, operator: (
 
 function checkoutSummary(plan: CheckoutPlan) {
   return { count: plan.count, totalBytes: plan.totalBytes, waitingReview: plan.waitingReview, withChanges: plan.withChanges, cleanBytes: plan.freeBytes, cleanCount: plan.go.length, cleanup: plan.cleanup,
+    quarantined: plan.stay.filter(one => one.why === "quarantined").map(one => ({ path: one.path, reason: whyWords(one) })),
     idle: plan.idle, idleCount: plan.idleCount, idleBytes: plan.idleBytes, uncommitted: plan.stay.filter(one => one.why === "has changes").map(one => ({ path: one.path, taskId: one.taskId, bytes: one.bytes })) };
 }
 

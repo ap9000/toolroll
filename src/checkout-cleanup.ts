@@ -40,7 +40,8 @@ import { COMPLETION_ACTION, currentResults } from "./result-completion.js";
 import { CLEANUP_CHOICES, IDLE_CHOICES, bytesWords, diskBytesAsync, diskBytesCached, storageSizes, type CachedInspectOutcome, type CheckoutCleanup, type CheckoutIdle, type StorageSizes } from "./storage.js";
 import { checkoutIdle, type Store, type WorktreeRow } from "./store.js";
 import { worktreePath, worktreeProcessOccupancy, type WorktreePool } from "./worktree.js";
-import { evictWarmPool } from "./warm-pool.js";
+import { evictWarmPool, heldCheckouts } from "./warm-pool.js";
+import { quarantined } from "./warm-slot.js";
 
 const DAY_MS = 86_400_000;
 /** A release candidate's checkout holds the build a deploy installs: the newest complete one waits at most a week for it. */
@@ -57,7 +58,7 @@ const INSPECT_AT_ONCE = 8;
 const headsKeyOf = (heads: readonly string[]): string => [...heads].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(",");
 
 export type KeepWhy =
-  | "in use" | "task not finished" | "waiting for review" | "release candidate"
+  | "quarantined" | "in use" | "task not finished" | "waiting for review" | "release candidate"
   | "has changes" | "has commits" | "not on its branch" | "unreadable" | "git refused" | "not due yet" | "cleanup is off" | "no task"
   /** A clean-up by hand leaves it; the next sweep takes it. */
   | "idle";
@@ -601,6 +602,7 @@ export function sweepReclaimBacklog(store: Store, now: Date): { count: number; n
 function keptFor(pool: WorktreePool, row: WorktreeRow, statuses: ReturnType<typeof taskStatuses>, now: Date, cleanup: CheckoutCleanup | "manual"): { why: KeepWhy | null; dueAt?: string; taskId: string | null } {
   const status = statusOf(row, statuses);
   const taskId = status?.taskId ?? null;
+  if (quarantined(row.path)) return { why: "quarantined", taskId };
   if (row.releasedAt === null || row.runner !== null || pool.inUse(row.path).held) return { why: "in use", taskId };
   if (status !== undefined && status.keep !== null) return { why: status.keep, taskId, ...(status.dueAt === undefined ? {} : { dueAt: status.dueAt }) };
   if (cleanup === "manual") return { why: null, taskId };
@@ -642,12 +644,16 @@ export async function checkoutPlan(
   const startedAt = Date.now();
   const cleanup = store.checkoutCleanup();
   const rows = store.listWorktrees().filter(row => existsSync(row.path) && (options.repo === undefined || row.repo === options.repo));
+  const recorded = new Set(rows.map(row => row.path));
+  const held = heldCheckouts(pool.root).filter(one =>
+    !recorded.has(one.path) && (options.repo === undefined || one.repo === options.repo));
+  const paths = [...rows, ...held].map(row => row.path);
   const budgeted = options.budgetMs !== undefined || options.cacheOnly === true;
   let scanning = false;
   let sizes: Map<string, number>;
   if (options.sizes !== undefined || budgeted) {
     const sizeBudget = options.budgetMs === undefined ? undefined : options.budgetMs <= 0 ? 0 : Math.max(100, Math.floor(options.budgetMs * 0.4));
-    const measured = await diskBytesCached(rows.map(row => row.path), {
+    const measured = await diskBytesCached(paths, {
       ...(options.sizes === undefined ? {} : { cache: options.sizes }),
       ...(sizeBudget === undefined ? {} : { budgetMs: sizeBudget }),
       ...(options.cacheOnly === true ? { cacheOnly: true } : {}),
@@ -655,7 +661,7 @@ export async function checkoutPlan(
     sizes = measured.sizes;
     scanning = measured.scanning;
   } else {
-    sizes = await diskBytesAsync(rows.map(row => row.path));
+    sizes = await diskBytesAsync(paths);
   }
   const inspectDeadline = options.budgetMs === undefined ? null : startedAt + options.budgetMs;
   const statuses = taskStatuses(store, now);
@@ -712,6 +718,7 @@ export async function checkoutPlan(
   const items = await eachAtMost(rows, concurrency, async (row): Promise<CheckoutItem> => {
     const kept = keptFor(pool, row, statuses, now, options.manual ? "manual" : cleanup);
     let why = kept.why;
+    if (why === "quarantined") return { path: row.path, repo: row.repo, branch: row.branch, taskId: kept.taskId, bytes: sizes.get(row.path) ?? 0, releasedAt: row.releasedAt, why };
     const isGuardedPool = isPlanBranch(row.branch) || (row.taskRef !== null && reclaimFacts.superseded.has(row.taskRef));
     if (isGuardedPool) {
       if (cleanup === "never") {
@@ -743,6 +750,9 @@ export async function checkoutPlan(
     return { path: row.path, repo: row.repo, branch: row.branch, taskId: kept.taskId, bytes: sizes.get(row.path) ?? 0, releasedAt: row.releasedAt, why,
       ...(kept.dueAt === undefined ? {} : { dueAt: kept.dueAt }), ...(since === null ? {} : { idleSince: since }), ...(mergedRun === undefined ? {} : { mergedRun }) };
   });
+  for (const one of held) {
+    items.push({ ...one, taskId: null, bytes: sizes.get(one.path) ?? 0, releasedAt: null, why: "quarantined" });
+  }
   const go = items.filter(one => one.why === null).sort((a, b) => b.bytes - a.bytes);
   const stay = items.filter(one => one.why !== null).sort((a, b) => (a.why ?? "").localeCompare(b.why ?? "") || b.bytes - a.bytes);
   const idle = items.filter(one => one.idleSince !== undefined && (one.why === null || one.why === "idle"));
@@ -1284,6 +1294,7 @@ export async function discardCheckout(store: Store, pool: WorktreePool, path: st
 export function whyWords(item: Pick<CheckoutItem, "why" | "dueAt" | "idleSince">): string {
   switch (item.why) {
     case null: return "goes";
+    case "quarantined": return "checkout transfer incomplete. Inspect this folder before reuse";
     case "in use": return "in use";
     case "task not finished": return "its task isn't finished";
     case "waiting for review": return "its result is waiting for review";

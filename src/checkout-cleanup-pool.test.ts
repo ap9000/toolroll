@@ -25,7 +25,8 @@ import { StorageSizes, storageSizesFile } from "./storage.js";
 import { saveSweep, SWEEP_CURSOR, type SweepRecord } from "./storage-sweep.js";
 import { idleStorageSweep, sweepSchedule } from "./storage-sweep-schedule.js";
 import { openStore, setCheckoutIdle, type Store } from "./store.js";
-import { WorktreePool } from "./worktree.js";
+import { holdHandoff } from "./warm-slot.js";
+import { WorktreePool, worktreePath } from "./worktree.js";
 
 const DAY = 86_400_000;
 const T0 = new Date("2026-11-01T12:00:00.000Z");
@@ -234,6 +235,23 @@ describe("narrowed checkout sweep cleanup and fast storage", () => {
     expect(swept.removed.map(one => one.path)).toEqual([old[0]!.path]);
     for (const one of old.slice(1)) expect(existsSync(one.path), one.branch).toBe(true);
     expect((await sweep(at(8), path => path === old[2]!.path)).removed).toEqual([]);
+  });
+
+  test("storage counts a quarantined checkout even without a lease record", async () => {
+    const branch = "toolroll/interrupted";
+    const path = worktreePath(poolRoot, repo, branch);
+    mkdirSync(path, { recursive: true });
+    holdHandoff(poolRoot, path, join(poolRoot, ".warm", "repo", "warm-0-12345678"), repo, branch);
+    const lines: string[] = [];
+    store.close();
+    try {
+      expect(await runOperate("storage", ["--json"], line => { lines.push(line); }, { databaseFile: db, tempRoots: [] })).toBe(0);
+    } finally {
+      store = openStore(db);
+    }
+    const report = JSON.parse(lines.join("\n"));
+    expect(report.checkouts).toMatchObject({ count: 1, cleanCount: 0, quarantined: [{ path, reason: expect.any(String) }] });
+    expect(report.lines.find((one: { what: string }) => one.what === "Build checkouts")?.count).toBe(1);
   });
 
   test("(c) StorageSizes persists across runs and toolroll storage uses cached sizes and answers well under 5 s", async () => {

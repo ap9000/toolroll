@@ -1,11 +1,37 @@
 /** Standby checkouts have stricter requirements than checkouts being discarded. Even a
  * regenerable cache can change what a task runs. Only the pool's own links may travel. */
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { trustedWorktreeBinding } from "./agent-fence.js";
 import { matchesSharedLinks } from "./shared-deps.js";
 import { processesInStrict } from "./stop-proof.js";
-import { worktreeProcessOccupancy, type WorktreePool } from "./worktree.js";
+import { safePoolPath, worktreeProcessOccupancy, type WorktreePool } from "./worktree.js";
+
+export const HANDOFF_HOLD = ".warm-handoff";
+
+/** Only absence permits reuse. A malformed hold, a symlink or a read error still blocks the path. */
+export function quarantined(path: string): boolean {
+  try { return lstatSync(path + HANDOFF_HOLD, { throwIfNoEntry: false }) !== undefined; }
+  catch { return true; }
+}
+
+/** Publish beside the checkout, outside build write access. Only this transfer, while it
+ * still holds the reservation, can release the file it created. A crash leaves it held. */
+export function holdHandoff(root: string, path: string, other: string, repo: string, branch: string): () => void {
+  if (!safePoolPath(root, path)) throw Error("Unsafe checkout path");
+  const file = path + HANDOFF_HOLD;
+  const fd = openSync(file, "wx", 0o600);
+  try {
+    writeFileSync(fd, JSON.stringify({ repo, branch, other }));
+    const own = fstatSync(fd);
+    return () => {
+      if (!safePoolPath(root, path)) throw Error("Unsafe checkout path");
+      const now = lstatSync(file);
+      if (now.dev !== own.dev || now.ino !== own.ino) throw Error("Checkout hold changed");
+      unlinkSync(file);
+    };
+  } finally { closeSync(fd); }
+}
 
 /** Read the actual HEAD in the recorded repository, independent of the private view Git just used. */
 export function slotIdentity(repo: string, path: string, poolRoot: string): { gitdir: string; head: string } | null {
@@ -73,7 +99,7 @@ export async function prepareSlot(
   path: string, depsKey: string | null, oid: string,
 ): Promise<{ gitdir: string; fastForwarded: boolean } | "attached" | null> {
   const { repo, poolRoot, occupied } = check;
-  if (isSlotOccupied(path, occupied)) return null;
+  if (quarantined(path) || isSlotOccupied(path, occupied)) return null;
   const identity = slotIdentity(repo, path, poolRoot);
   if (identity === null) return null;
   const { gitdir, head } = identity;

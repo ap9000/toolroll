@@ -54,7 +54,7 @@ import { GIB, IDLE_CHOICES, diskBytesAsync, volumeFreeBytes } from "./storage.js
 import { checkoutIdle, checkoutLowDiskGb, type Store } from "./store.js";
 import type { Git } from "./teardown-git.js";
 import { transferWarmSlot, type WarmClaimResult, type WarmTransfer } from "./warm-attach.js";
-import { cleanSlot, isSlotOccupied, prepareSlot, slotIdentity } from "./warm-slot.js";
+import { cleanSlot, HANDOFF_HOLD, isSlotOccupied, prepareSlot, quarantined, slotIdentity } from "./warm-slot.js";
 import {
   branchCreatedMessage,
   type KeptWhy,
@@ -228,6 +228,40 @@ function writeWarmMeta(metaPath: string, meta: WarmSlotMeta): void {
   renameSync(temp, metaPath);
 }
 
+/** Failed transfers have no lease row. For Storage, look only beside task and standby
+ * checkouts, never inside one. The note labels the row but never supplies its path. */
+export function heldCheckouts(root: string): { path: string; repo: string; branch: string }[] {
+  const names = (dir: string) => {
+    if (!safePoolPath(root, dir)) return [];
+    try { return readdirSync(dir); } catch { return []; }
+  };
+  const held = [];
+  for (const base of [root, warmRoot(root)]) {
+    for (const project of names(base)) {
+      if (project.startsWith(".")) continue;
+      const dir = join(base, project);
+      for (const name of names(dir)) {
+        if (!name.endsWith(HANDOFF_HOLD)) continue;
+        const leaf = name.slice(0, -HANDOFF_HOLD.length);
+        if (!/^[a-zA-Z0-9._-]+-[0-9a-f]{8}$/.test(leaf)) continue;
+        const path = join(dir, leaf);
+        if (!safePoolPath(root, path) || !existsSync(path)) continue;
+        let repo = "unknown", branch = "unknown";
+        try {
+          const bytes = readRegularBounded(path + HANDOFF_HOLD, 16 * 1024);
+          if (bytes !== null) {
+            const note = JSON.parse(bytes.toString("utf8"));
+            if (typeof note.repo === "string") repo = note.repo;
+            if (typeof note.branch === "string") branch = note.branch;
+          }
+        } catch { /* An unreadable hold still appears in Storage. */ }
+        held.push({ path, repo, branch });
+      }
+    }
+  }
+  return held;
+}
+
 /** List all valid warm standby slots under `poolRoot` (optionally filtered to one `repo`), newest-refreshed first. */
 export function listWarmSlots(poolRoot: string, repo?: string): WarmSlotRecord[] {
   const base = warmRoot(poolRoot);
@@ -349,7 +383,7 @@ async function removeCleanWarmSlot(
   if (release === null) return false;
   try {
     if (options.spare?.(slot.path) === true) return false;
-    if (isSlotOccupied(slot.path, options.occupied)) return false;
+    if (quarantined(slot.path) || isSlotOccupied(slot.path, options.occupied)) return false;
     const identity = slotIdentity(slot.meta.repo, slot.path, pool.root);
     if (identity === null || !/^[0-9a-f]{40,64}$/.test(identity.head)) return false;
     if (await pool.inspect(slot.path) !== "clean") return false;
@@ -518,7 +552,7 @@ export async function refreshWarmPool(
     try {
       const prepared = await prepareSlot(check, slot.path, slot.meta.depsKey, base.commit);
       if (prepared === "attached") { attached.push(slot.path); continue; }
-      if (prepared === null || isSlotOccupied(slot.path, options.occupied)) continue;
+      if (prepared === null || quarantined(slot.path) || isSlotOccupied(slot.path, options.occupied)) continue;
       const changed = prepared.fastForwarded || slot.meta.baseCommit !== base.commit;
       const deps = prelinkVerifiedDeps(store, repo, slot.path, depsRoot, slot.meta.depsKey);
       if (changed || deps.depsKey !== slot.meta.depsKey || deps.setupDigest !== slot.meta.setupDigest) {
@@ -591,6 +625,7 @@ export async function refreshWarmPool(
     const release = await reserveCheckout(slotPath);
     if (release === null) continue;
     try {
+      if (quarantined(slotPath)) continue;
       const added = await pool.runRepoGit(repo, ["worktree", "add", "--detach", slotPath, base.commit]);
       if (added.code !== 0) break;
       const deps = prelinkVerifiedDeps(store, repo, slotPath, depsRoot);
@@ -638,6 +673,7 @@ type Claim = WarmTransfer & {
  * the slot intact for a cold retry, or keeps the moved checkout out of circulation. */
 export async function claimWarmSlot(args: Claim): Promise<WarmClaimResult> {
   const { repo, target, poolRoot, oid, branch } = args;
+  if (quarantined(target)) return { ok: false, reason: "checkout-kept" };
   const slots = listWarmSlots(poolRoot, repo);
   if (slots.length === 0) return { ok: false, reason: "empty" };
   // listWarmSlots is already newest first. Prefer exact matches within that order.

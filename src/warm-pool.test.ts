@@ -3,7 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { cleanCheckouts } from "./checkout-cleanup.js";
 import { register } from "./runner.js";
 import { depsKey, linkedKey, lockDigest, nodeIdentity, promoteInstall } from "./shared-deps.js";
@@ -20,7 +20,7 @@ import {
   WARM_SLOT_MAX_IDLE_MS,
   warmRoot,
 } from "./warm-pool.js";
-import { WorktreePool } from "./worktree.js";
+import { WorktreePool, worktreePath } from "./worktree.js";
 
 const T0 = new Date("2026-12-10T10:00:00.000Z");
 const at = (hours: number) => new Date(T0.getTime() + hours * 3_600_000);
@@ -178,6 +178,23 @@ describe("warm worktree pool & .worktreeinclude", () => {
     if (!fresh.ok) return;
     expect(store.getWorktree(fresh.worktree.path)?.setupDigest ?? null).toBeNull();
     expect(existsSync(join(fresh.worktree.path, "node_modules"))).toBe(false);
+
+    // A local link changed during the last setup check, after Git attached the branch.
+    await refreshWarmPool(store, pool, repo, () => T0, { targetPerRepo: 1, depsRoot, freeBytes: async () => 50 * GIB });
+    const request = { repo, branch: "toolroll/late-swap", base: "main", runner: "builder-1", now: T0 };
+    const target = worktreePath(pool.root, repo, request.branch);
+    const lateLink = join(target, "node_modules", "left-pad");
+    const readSetup = store.liveWorktreeSetup.bind(store);
+    const duringSetup = vi.spyOn(store, "liveWorktreeSetup").mockImplementationOnce(project => {
+      rmSync(lateLink);
+      symlinkSync(seed, lateLink);
+      return readSetup(project);
+    });
+    try { expect(await pool.lease(request)).toMatchObject({ ok: false }); }
+    finally { duringSetup.mockRestore(); }
+    expect(await pool.adopt(repo, T0)).toMatchObject({ adopted: [] });
+    expect(await pool.lease({ ...request, reuseBranch: true })).toMatchObject({ ok: false });
+    expect(realpathSync(lateLink)).toBe(seed);
 
     // Re-warm another slot, then poison package code inside the shared copy WITHOUT touching .package-lock.json.
     await refreshWarmPool(store, pool, repo, () => T0, {
