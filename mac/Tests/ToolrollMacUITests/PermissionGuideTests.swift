@@ -9,6 +9,16 @@ struct PermissionGuideTests {
     private let bundle = URL(fileURLWithPath: "/Applications/Toolroll.app")
     private let node = URL(fileURLWithPath: "/opt/homebrew/Cellar/node/26/bin/node")
 
+    @Test("The shipping Mac surface offers screen recording for the capture script")
+    func captureManifest() throws {
+        let root = (0..<4).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        let data = try Data(contentsOf: root.appendingPathComponent(".youi/screens/app.json"))
+        let manifest = try #require(AppSurfaceStorage.parseManifest(data))
+        let capture = PermissionPanel.hasMacCapture(manifest.surfaces)
+        #expect(MacPermission.available(localEngine: true, macCapture: capture, localNetwork: false).contains(.screen))
+        #expect(!PermissionPanel.hasMacCapture(manifest.surfaces.filter { $0.kind == "ios" }))
+    }
+
     @Test("Only an explicit grant opens the matching pane, with guidance for that item")
     func guides() async {
         let fake = PermissionFixture()
@@ -31,6 +41,9 @@ struct PermissionGuideTests {
                 #expect(guide.steps[1].contains("Drag") && guide.steps[1].contains("node"))
                 #expect(guide.steps[2].contains("Add"))
                 #expect(guide.steps.last?.contains("node") == true)
+            } else if permission == .screen {
+                #expect(guide.dragItem == nil)
+                #expect(guide.steps.joined().contains("Terminal"))
             } else if permission == .network {
                 #expect(guide.steps.joined().contains("node"))
                 #expect(!guide.steps.joined().contains("Turn on Toolroll"))

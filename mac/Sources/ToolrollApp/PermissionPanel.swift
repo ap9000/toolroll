@@ -46,6 +46,10 @@ final class PermissionPanel: NSObject, NSWindowDelegate {
     private var lastPlacement: CGRect?
     private var overview: CGRect = .zero
 
+    static func hasMacCapture(_ surfaces: [AppSurface]) -> Bool {
+        surfaces.contains { $0.kind == "mac" }
+    }
+
     func show(store: WorkbenchStore, introduction: Bool = false) {
         if let panel {
             panel.makeKeyAndOrderFront(nil)
@@ -55,7 +59,7 @@ final class PermissionPanel: NSObject, NSWindowDelegate {
         if #available(macOS 15, *) { network = true } else { network = false }
         let rows = MacPermission.available(
             localEngine: store.isLocalSession || store.activeProfile == ProfileStore.disconnectedLocalProfile(),
-            macCapture: store.canvasAppSections.contains { $0.surface.kind == "macos" },
+            macCapture: Self.hasMacCapture(store.canvasAppSections.map(\.surface)),
             localNetwork: network
         )
         let guide = PermissionGuide(probes: .live(store: store), bundle: Bundle.main.bundleURL, permissions: rows)

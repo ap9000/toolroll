@@ -72,7 +72,10 @@ enum MacPermission: String, CaseIterable, Identifiable {
     func steps(item: URL?) -> [String] {
         let name = item.map { $0.pathExtension == "app" ? $0.deletingPathExtension().lastPathComponent : $0.lastPathComponent }
         switch self {
-        case .disk, .screen, .accessibility:
+        case .screen:
+            return ["Turn on the app running the capture script, such as Terminal.",
+                    "Reopen that app if macOS asks, then run the capture again."]
+        case .disk, .accessibility:
             guard let name else {
                 return self == .disk
                     ? ["Connect to Toolroll on this Mac.", "Return here to see which app to add."]
@@ -153,6 +156,7 @@ final class PermissionGuide {
     }
 
     var dragItem: URL? {
+        if selected == .screen { return nil }
         if selected == .disk { return serviceChanged ? nil : service?.item }
         if selected == nil && permissions.contains(.disk) && service?.item != bundle { return nil }
         return bundle.pathExtension == "app" ? bundle : nil
