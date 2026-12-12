@@ -35,9 +35,7 @@ public struct TaskCockpitView: View {
     @State private var approvalAddNote: String = ""
     @State private var sendBackOpen: Bool = false
     @State private var sendBackNote: String = ""
-    @State private var expandedSteps: Set<String> = []
     @State private var expandedSubagentIds: Set<Int> = []
-    @State private var showAllSteps: Bool = false
     @State private var isModelPickerOpen: Bool = false
     @State private var modelPickerInitialRole: String = "build"
     @State private var copiedBranch: Bool = false
@@ -81,7 +79,7 @@ public struct TaskCockpitView: View {
                             let checks = row.checkSummary(steps: store.stepCards)
                             StatusChip(tone: checks.tone, label: checks.label).padding(8)
                         }
-                        if let cards = store.stepCards?.cards, !cards.isEmpty {
+                        if row.status != .running, let cards = store.stepCards?.cards, !cards.isEmpty {
                             pipelineStepperBar(cards: cards, proxy: proxy)
                             HairlineDivider()
                         }
@@ -155,6 +153,10 @@ public struct TaskCockpitView: View {
 
                                 if let held = store.stepCards?.held {
                                     heldBanner(held)
+                                }
+
+                                if row.status == .running, let steps = store.stepCards, steps.task.id == row.id {
+                                    runningTimeline(steps, proxy: proxy)
                                 }
 
                                 multiAgentActivitySection(row: row)
@@ -2364,26 +2366,30 @@ public struct TaskCockpitView: View {
                 .padding(.vertical, 6)
             }
 
-            Button {
-                modelPickerInitialRole = "build"
-                isModelPickerOpen = true
-            } label: {
-                HStack(spacing: 4) {
-                    Text("Models…")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .foregroundStyle(ToolrollPalette.muted)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .toolrollHoverSurface(cornerRadius: 6)
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.line, lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .fixedSize()
-            .help("View or change the planning and build models for this task")
+            modelsButton
         }
         .padding(.horizontal, 14)
         .background(ToolrollPalette.paper)
+    }
+
+    private var modelsButton: some View {
+        Button {
+            modelPickerInitialRole = "build"
+            isModelPickerOpen = true
+        } label: {
+            HStack(spacing: 4) {
+                Text("Models…")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .foregroundStyle(ToolrollPalette.muted)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .toolrollHoverSurface(cornerRadius: 6)
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help("View or change the planning and build models for this task")
     }
 
     private func stepTooltip(for card: StepCard) -> String {
@@ -2513,8 +2519,6 @@ public struct TaskCockpitView: View {
             if isLogExpanded {
                 if store.isLoadingLiveRun && !hasStreamForSelectedRun {
                     HStack(spacing: 8) {
-                        ProgressView()
-                            .controlSize(.small)
                         Text(selectedRunId.map { "Loading Run #\($0) activity…" } ?? "Loading agent activity…")
                             .font(.system(size: 12))
                             .foregroundStyle(ToolrollPalette.muted)
@@ -3244,124 +3248,55 @@ public struct TaskCockpitView: View {
         }
     }
 
-    private func stepsSection() -> some View {
-        let cards = store.stepCards?.cards ?? []
-        let hasAttentionStep = cards.contains(where: \.needsYou)
-        let isExpanded = showAllSteps || hasAttentionStep || cards.count <= 2
-
-        return VStack(alignment: .leading, spacing: 8) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.14)) {
-                    showAllSteps.toggle()
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(ToolrollPalette.muted)
-                    Text("Steps (\(cards.count))")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(ToolrollPalette.muted)
-                    if !isExpanded && !cards.isEmpty {
-                        Text("· " + cards.map(\.label).joined(separator: " → "))
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(ToolrollPalette.muted)
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                    if let headline = store.stepCards?.headline, !headline.isEmpty, isExpanded {
-                        Text(headline)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(ToolrollPalette.muted)
-                            .lineLimit(1)
-                    }
-                }
-                .contentShape(Rectangle())
+    private func runningTimeline(_ steps: StepCardsResponse, proxy: ScrollViewProxy) -> some View {
+        let chain = steps.cards.filter(\.inChain)
+        let paused = steps.held != nil || steps.liveRun.map { store.isRunPaused(runId: $0) } == true
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Steps").font(.headline)
+                Spacer()
+                modelsButton
             }
-            .buttonStyle(.plain)
-
-            if isExpanded {
-                if !cards.isEmpty {
-                    VStack(spacing: 0) {
-                        ForEach(Array(cards.enumerated()), id: \.element.id) { idx, card in
-                            stepRow(card)
-                            if idx < cards.count - 1 {
-                                HairlineDivider()
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(chain.enumerated()), id: \.offset) { index, card in
+                    let status = stepTone(card)
+                    let checks = card.key == "checks" ? store.selectedRow?.checkSummary(steps: steps) : nil
+                    let detail = checks != nil && (steps.check != nil || store.selectedRow?.check != nil)
+                        ? checks?.label ?? "" : card.sentence
+                    Button { handlePipelineStepTap(card, proxy: proxy) } label: {
+                        TimelineStep(paused && status == .running ? .neutral : status.workTone, last: index == chain.count - 1) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 8) {
+                                    Text(card.label).font(.body.weight(.semibold))
+                                    if status == .running {
+                                        if paused { Text("Paused") }
+                                        else { WorkingLabel(animate: !WorkspaceThemeEngine.shared.config.reducedMotion) }
+                                    } else if let state = stepStateBadge(for: card) {
+                                        Text(state).foregroundStyle(ToolrollPalette.muted)
+                                    }
+                                    Spacer(minLength: 0)
+                                    if let at = card.at {
+                                        Text(formatStepTimestamp(at)).font(.footnote.monospacedDigit())
+                                            .foregroundStyle(ToolrollPalette.muted)
+                                    }
+                                }
+                                if !detail.isEmpty && detail != card.label {
+                                    Text(verbatim: detail).font(.callout)
+                                        .foregroundStyle(ToolrollPalette.muted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                             }
                         }
+                        .contentShape(Rectangle())
                     }
-                    .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(ToolrollPalette.line, lineWidth: 1)
-                    )
-                } else {
-                    Text("No step timeline recorded yet.")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(ToolrollPalette.muted)
-                        .padding(.vertical, 6)
+                    .buttonStyle(.plain)
+                    .help(stepTooltip(for: card))
                 }
             }
         }
-    }
-
-    private func stepRow(_ card: StepCard) -> some View {
-        let isExpanded = expandedSteps.contains(card.id) || card.needsYou
-        return VStack(alignment: .leading, spacing: 6) {
-            Button {
-                if expandedSteps.contains(card.id) {
-                    expandedSteps.remove(card.id)
-                } else {
-                    expandedSteps.insert(card.id)
-                }
-            } label: {
-                HStack(spacing: 10) {
-                    StatusGlyph(tone: stepTone(card))
-
-                    Text(card.label)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(ToolrollPalette.ink)
-
-                    if let badge = stepStateBadge(for: card) {
-                        Text(badge).font(.callout).foregroundStyle(.secondary)
-                    }
-
-                    if let agent = card.agent {
-                        ProviderBrandGlyph(provider: agent.provider, size: 20)
-                        Text(stepAgentName(agent))
-                            .font(.callout)
-                            .foregroundStyle(ToolrollPalette.muted)
-                    }
-
-                    Spacer()
-
-                    if let cost = card.costUsd, cost > 0 {
-                        Text(String(format: "$%.2f", cost))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(ToolrollPalette.muted)
-                    }
-                    if let at = card.at {
-                        Text(formatStepTimestamp(at))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(ToolrollPalette.muted)
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if !card.sentence.isEmpty {
-                Text(card.sentence)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .lineLimit(isExpanded ? nil : 2)
-                    .padding(.leading, 26)
-                    .textSelection(.enabled)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .toolrollHoverSurface(cornerRadius: 4)
+        .padding(16)
+        .foregroundStyle(ToolrollPalette.ink)
+        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.sheet))
     }
 
     private func stepTone(_ card: StepCard) -> TaskStatusTone {
