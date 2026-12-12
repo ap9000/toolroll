@@ -1519,12 +1519,14 @@ export type BrowserFlowView = {
 };
 
 /** The Agents board's groups, in order (agents-board.ts). */
-export type AgentGroupKey = 'needs-you' | 'working' | 'stuck' | 'done' | 'idle';
+export type AgentGroupKey = 'needs-you' | 'working' | 'offline' | 'stuck' | 'done' | 'idle';
 /** One agent: its task, project, last activity line, elapsed time and diff size. */
 export type BrowserAgentRow = {
   runId: number; taskId: string; title: string; project: string | null; href: string;
   /** Its one line: what it is doing, its question, or why it ended; null when there is nothing the state chip doesn't say. */
-  group: AgentGroupKey; label: string; line: string | null; quiet: boolean;
+  group: AgentGroupKey; label: string; line: string | null;
+  /** The worker stopped answering. The attempt is still open, but a running timer would imply progress. */
+  quiet: boolean;
   /** When it started, and when it ended (null: still running): the row counts the time between. */
   startedAt: string; endedAt: string | null;
   /** "3 files", "+12 −4 · 3 files"; null when nothing could be measured. */

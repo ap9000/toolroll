@@ -85,6 +85,30 @@ describe("the Agents board", () => {
     expect(host.querySelector("[data-agent-detail]")).toBeNull();
   });
 
+  test("a disconnected attempt stays watchable without a running clock, even with no computer list", () => {
+    const lost = row(8, { group: "offline", label: "Connection lost", line: "Last update 24 min ago", quiet: true });
+    render({ ...board(null), groups: [{ key: "offline", label: "Offline", rows: [lost] }] });
+    expect(host.querySelector("[data-agent-group-section=working], [data-agent-time], [data-agents-empty]")).toBeNull();
+    expect(host.querySelector('[data-agent-row="8"] .k-row-a a')?.getAttribute("href")).toBe(lost.href);
+    act(() => root?.render(createElement(AgentsView, { LiveGrid, view: board(detail({ ...lost, question: null,
+      task: { headline: "Building", sentence: "A builder is working.", tone: "live", action: { label: "Open task", href: "/t/t-8" } },
+    })) })));
+    expect(host.querySelector("#agents-box")?.textContent).not.toContain("Running");
+    expect(host.querySelector("[data-agent-detail]")?.textContent).not.toContain("Building");
+    expect(host.querySelector('[data-agent-open="Task"]')).not.toBeNull();
+    expect(host.querySelector("[data-agent-line]")?.textContent).toBe(lost.line);
+  });
+
+  test("the task link announces unread only until that finished run has been seen", () => {
+    const seen = board(null);
+    const link = () => host.querySelector('[href="/agents?run=9"]')!;
+    render(seen);
+    expect(link().getAttribute("aria-label") ?? link().textContent).toMatch(/unread/i);
+    seen.groups[2]!.rows[0]!.group = "idle";
+    act(() => root?.render(createElement(AgentsView, { LiveGrid, view: seen })));
+    expect(link().getAttribute("aria-label") ?? link().textContent).not.toMatch(/unread/i);
+  });
+
   test("while the agent asks, the one composer is Reply for that question; otherwise it steers", () => {
     render(board(detail()));
     const reply = host.querySelector<HTMLFormElement>('[data-agent-composer="reply"]')!;
@@ -412,6 +436,8 @@ describe("Agents on the kit (UI revamp wave B): the window and the computers", (
     expect(section.querySelector('a[href="/settings/computers?section=builders"]')?.textContent).toBe("Manage");
     const offline = host.querySelector('[data-computer-offline="studio-linux"]')!;
     expect(offline.textContent).toContain("toolroll up");
+    expect(offline.querySelector("details:not([open]) a")?.getAttribute("href")).toContain("computer=studio-linux");
+    expect(offline.querySelector("button")?.closest("details")).toBeNull();
     expect(offline.querySelector("a")?.getAttribute("href")).toBe("/settings/computers?section=builders&open=1&computer=studio-linux#builders");
     expect(host.querySelectorAll("[data-computers] .k-chip.needs, [data-computers] .k-chip.ask")).toHaveLength(0);
     expect(host.querySelector('[data-phase="build"]')?.textContent).toContain("Claude Sonnet");
