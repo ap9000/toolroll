@@ -77,7 +77,9 @@ function hasNeedsFilter({ view }: BrowserWorkspace) {
 }
 function Destinations({ workspace, needs }: { workspace: BrowserWorkspace; needs: Needs }) {
   return <>{workspace.navigation.map(item => {
-    const counted = (item.label === "Work" || item.label === "Home") && needs.count > 0 && !hasNeedsFilter(workspace);
+    // Across projects the rail needs its total alongside the individual project counts.
+    const counted = (item.label === "Work" || item.label === "Home") && needs.count > 0
+      && (workspace.projects.length > 1 || !hasNeedsFilter(workspace));
     return <a key={item.href} className="so-nav" href={item.href} aria-current={item.active ? "page" : undefined}>
       {item.label === "Chat" ? <ChatIcon /> : <KIcon name={NAV_ICONS[item.label] ?? "more"} />}<span className="so-nav-l">{item.label}</span>
       {counted && <><span className="k-count ink" title={needs.label} aria-hidden="true" data-needs-count>{needs.count}{needs.saturated ? "+" : ""}</span><span className="k-sr">{`, ${needs.label}`}</span></>}
@@ -192,7 +194,10 @@ export function PhoneHeader({ workspace, title, back, states, current, trailing 
   return <header className="so-ph">
     {back ? <a className="k-btn k-btn-ghost k-btn-icon" href={back} aria-label="Back" title="Back"><KIcon name="back" /></a>
       : <KButton variant="ghost" iconOnly="menu" label="Open navigation" aria-haspopup="dialog" onClick={event => setSheet(event.currentTarget)} />}
-    <Title className="so-ph-t">{title}</Title>
+    <Title className="so-ph-t">{title}
+      {workspace.projects.length > 1 && workspace.needsYou && <span className="k-dock-needs-s">{workspace.needsYou.scope === null
+        ? "All projects" : workspace.projects.find(one => one.path === workspace.needsYou?.scope)?.name}</span>}
+    </Title>
     {trailing}
     <NeedsDock workspace={workspace} />
     {!workspace.sensitive && <KButton variant="ghost" iconOnly="search" label="Search" onClick={event => openSearch(event.currentTarget)} />}

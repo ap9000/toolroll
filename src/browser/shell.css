@@ -56,6 +56,7 @@ a.so-nav-sub { font-weight: 400; }
   .so-ph { display: flex; align-items: center; gap: 2px; flex: none; height: 52px; padding: 0 var(--so-space-xs); padding-top: env(safe-area-inset-top); box-sizing: content-box; position: sticky; top: 0; z-index: 8; background: var(--so-paper); border-bottom: 1px solid var(--so-line); }
   .so-ph .k-dock-needs { padding-inline: var(--so-space-sm); color: var(--so-nav-ink); font-variant-numeric: tabular-nums; }
   .so-ph-t { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 16px/1.2 var(--so-font-sans); padding-left: var(--so-space-xs); }
+  .so-ph .k-dock-needs-s { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--so-muted); font: var(--so-typography-caption); }
   .so-ph .so-phone-work-button { margin: 0 var(--so-space-xs) 0 0; }
   /* Room under the page for the dock. */
   .so-workspace:has(.k-dock) .so-main-content { padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
