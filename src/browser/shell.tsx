@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { BrowserProjectState, BrowserTasksView, BrowserWorkspace, BrowserWorkView } from "../browser-workspace.js";
+import type { BrowserProjectState, BrowserTaskRow, BrowserTasksView, BrowserWorkspace, BrowserWorkView } from "../browser-workspace.js";
 import { KButton, KChip, KCount, KDockNeeds, KIcon, KNote } from "./ui/kit/index.js";
 import { openMenu, openOverlay } from "./ui/kit/behavior.js";
 import type { KitIcon } from "../design/kit.js";
@@ -190,10 +190,10 @@ export function PhoneHeader({ workspace, title, back, states, current, trailing 
   </header>;
 }
 
-type SheetRow = { id: string; title: string; href: string; project: string | null; age: string; word: string; group: string };
+type SheetRow = { id: string; title: string; href: string; project: string | null; age: string; word: BrowserTaskRow["word"]; group: string };
 type SheetRead = { state: "loading" } | { state: "failed" } | { state: "ready"; rows: SheetRow[]; more: boolean; order: NeedsOrder };
 
-const ASK_WORD: Record<string, string> = { decide: "Decision", review: "Ready", unblock: "Blocked" };
+const ASK_WORD: Record<string, string> = { decide: "Decision", review: "Review needed", unblock: "Blocked" };
 /** What the Needs-you list holds, read from the Tasks list it opens (the same rows, in the same groups), in the order
  * asked (null: this browser's own). */
 async function readNeeds(href: string, order: NeedsOrder | null): Promise<{ rows: SheetRow[]; more: boolean; order: NeedsOrder }> {
@@ -208,17 +208,16 @@ async function readNeeds(href: string, order: NeedsOrder | null): Promise<{ rows
     publish(href, read.list.needsYou);
     // The waiting tasks ride the list's own rows (`need`), the other asks the groups: the sheet lists both.
     const groups = workNeedGroups(read);
-    return { rows: groups.flatMap(group => group.rows.map(row => ({ id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, group: group.label,
-      word: ASK_WORD[group.key] ?? "Needs you" }))), more: groups.some(group => group.count > group.rows.length), order: read.list.order ?? "newest" };
+    return { rows: groups.flatMap(group => group.rows.map(row => ({ ...row, group: group.label,
+      href: row.action?.label === "Open result" ? row.action.href : row.href,
+      word: row.task?.word ?? { word: ASK_WORD[group.key] ?? "Needs you", tone: "ask" as const } }))), more: groups.some(group => group.count > group.rows.length), order: read.list.order ?? "newest" };
   }
   const view = read;
   if (!view || view.kind !== "tasks") throw new Error("unavailable");
   const label = (group: string): string => group in ASK_LABEL ? ASK_LABEL[group as keyof typeof ASK_LABEL] : "Waiting on you";
   publish(href, view.needsYou);
   return {
-    rows: view.rows.map(row => ({ id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, group: label(row.group),
-      // The specific ask, never the list's own name again (the same words Home uses).
-      word: row.chip ?? (row.status.label === "Needs you" ? ASK_WORD[row.group] ?? row.status.label : row.status.label) })),
+    rows: view.rows.map(row => ({ ...row, group: label(row.group) })),
     more: view.pages.next !== null, order: view.order ?? "newest",
   };
 }
@@ -251,7 +250,7 @@ function NeedsSheet({ needs, trigger, onClose }: { needs: Needs; trigger: HTMLEl
         <p className="so-tri-g">{group.label}</p>
         {group.rows.map(row => <a key={row.id} className="so-ti" href={row.href}>
           <span className="so-ti-t">{row.title}</span>
-          <span className="so-ti-m"><KChip word={row.word} tone="ask" />{row.project && <span>{row.project}</span>}<span className="k-num">{row.age}</span></span>
+          <span className="so-ti-m"><KChip {...row.word} />{row.project && <span>{row.project}</span>}<span className="k-num">{row.age}</span></span>
         </a>)}
       </div>)}
       {read.state === "ready" && read.more && <p className="so-sheet-line"><a className="k-link" href={needs.href}>See them all in Work</a></p>}

@@ -64,16 +64,17 @@ test("All leads with what needs you, Decide / Review / Unblock with exact counts
   // A group says its exact count past the rows this page lists; the list's own pages hold the rest.
   expect(document.querySelector('[data-group="review"] .k-grp')?.textContent).toBe("Review16");
   expect(document.querySelector(".so-tri-more")).toBeNull();
-  // Each row: its chip, its title linking its own page, and its one act.
-  expect(document.querySelector('[data-row="a"] .k-chip')?.textContent).toBe("Plan");
-  expect(document.querySelector('[data-row="r"] .k-chip')?.textContent).toBe("Ready");
+  // A single destination per result. Only distinct actions carry a second link.
+  expect(document.querySelector('[data-group="review"] .k-grp .k-count.ink')).toBeNull();
+  expect(document.querySelector('[data-row="a"] .k-row-d')?.textContent).toBe("Plan ready");
+  expect(document.querySelector('[data-row="r"] .k-row-d .k-chip')).not.toBeNull();
+  expect(document.querySelector('[data-row="r"] .k-chip')?.textContent).toBe("Review needed");
   expect(document.querySelector('[data-row="w"] .k-chip.live')?.textContent).toBe("Building");
   expect(document.querySelector('[data-row="a"] .k-row-t')?.getAttribute("href")).toBe("/t/a");
   expect(document.querySelector('[data-row="setup:builder"] .k-row-t')?.getAttribute("href")).toBe("/start-builder");
-  expect([...document.querySelectorAll("[data-row] .k-row-a .k-btn")].map(one => one.textContent)).toEqual(["Review plan", "Answer", "Open result", "Review and retry", "Start a builder", "Watch", "Open", "Open"]);
-  // Each waiting row keeps its source's own act: a link says where it goes, never an act that hasn't happened.
+  expect([...document.querySelectorAll("[data-row] .k-row-a .k-btn")].map(one => one.textContent)).toEqual(["Review plan", "Answer", "Review and retry", "Start a builder", "Watch"]);
   // The segments are addresses, Needs you first with the tasks' count: the same number as the rail's Work.
-  expect([...document.querySelectorAll(".so-work-h .k-seg a")].map(one => [one.textContent, one.getAttribute("href"), one.getAttribute("aria-current")]))
+  expect([...document.querySelectorAll(".so-work-tools .k-seg a")].map(one => [one.textContent, one.getAttribute("href"), one.getAttribute("aria-current")]))
     .toEqual([["Needs you19", "/?view=needs-you", null], ["All23", "/", "page"], ["Running1", "/?view=running", null], ["Queued1", "/?view=queued", null], ["Done2", "/?view=completed", null]]);
   // A wide desk opens the first row beside the list.
   expect(selectedRow()).toBe("a");
@@ -125,11 +126,72 @@ test("900px and narrower: one column, Needs you first, no panel, and a row is a 
   expect(document.querySelector("[data-work-panel]")).toBeNull();
   expect(selectedRow()).toBeUndefined();
   const link = document.querySelector<HTMLAnchorElement>('[data-row="r"] .k-row-t')!;
+  expect(link.getAttribute("href")).toBe("/t/r?tab=result&run=3");
+  expect(link.getAttribute("aria-label")).toBe("Task r, Open result");
+  expect(document.querySelectorAll('[data-row="r"] a')).toHaveLength(1);
   const click = new MouseEvent("click", { bubbles: true, cancelable: true });
   await act(async () => { link.dispatchEvent(click); });
   expect(click.defaultPrevented).toBe(false);
   expect(document.querySelector("[data-group]")?.getAttribute("data-group")).toBe("decide");
   expect(document.querySelector(".k-dock")?.textContent).toContain("New task");
+});
+
+test("Work uses the result’s own outcome in All and the review filter, even when its ask says Ready", async () => {
+  const result = { ...taskRow("r", 0, "Checks unavailable", ""), ask: "review" as const, chip: "Ready" as const,
+    need: row("r", { ask: "review", group: "review", line: "Open the result.", action: { label: "Open result", href: "/t/r?tab=result&run=3" } }) };
+  for (const filter of ["all", "ready"]) {
+    await mount(view({ needs: [{ key: "review", label: "Review", count: 1, rows: [] }],
+      list: list({ rows: [result], tabs: list().tabs.map(one => ({ ...one, active: one.key === filter })) }) }));
+    expect(document.querySelector('[data-row="r"] .k-row-d')?.textContent).toBe("Checks unavailable");
+    expect(document.querySelector('[data-row="r"] .k-row-t')?.getAttribute("href")).toBe("/t/r?tab=result&run=3");
+    await act(async () => root!.unmount()); root = null;
+  }
+});
+
+test("phone keeps the main filters one tap away and offers the other views, sorting and selection in menus", async () => {
+  narrow(390);
+  const assign = vi.spyOn(window.location, "assign").mockImplementation(() => {});
+  await mount(view({ swipeDecide: true, list: list({ canMoveToRoadmap: true, rows: [{ ...taskRow("a", 0, "Plan", "ask"), movable: true }] }) }));
+  const tools = document.querySelector(".so-work-tools")!;
+  expect([...tools.querySelectorAll("a")].map(a => a.getAttribute("href"))).toEqual(["/?view=needs-you", "/"]);
+  const press = async (scope: Element, name: string) => act(async () => {
+    const button = [...scope.querySelectorAll("button")].find(one => (one.getAttribute("aria-label") ?? one.textContent) === name);
+    expect(button, name).toBeDefined();
+    button!.click();
+  });
+  await press(tools, "Status");
+  const menu = () => document.querySelector('[role="dialog"]')!;
+  expect(menu().textContent).toContain("Deck");
+  await press(menu(), "Running");
+  expect(assign).toHaveBeenCalledWith("/?view=running");
+  await press(tools, "More task tools");
+  expect(menu().querySelector("[aria-current]")?.textContent).toContain("Newest first");
+  await press(menu(), "Oldest first");
+  expect(assign).toHaveBeenCalledWith("/?order=oldest");
+  document.cookie = "so-needs-order=; Path=/; Max-Age=0";
+  await press(tools, "More task tools");
+  await press(menu(), "Select");
+  expect(document.querySelector('[data-work-pick="a"]')).not.toBeNull();
+  assign.mockRestore();
+});
+
+test("the active phone filter is named and does not navigate a second time", async () => {
+  narrow(390);
+  const assign = vi.spyOn(window.location, "assign").mockImplementation(() => {});
+  await mount(view({ list: list({ tabs: list().tabs.map(one => ({ ...one, active: one.key === "running" })) }) }));
+  const filter = [...document.querySelectorAll<HTMLButtonElement>(".so-work-tools button")].find(button => button.textContent === "Running")!;
+  await act(async () => filter.click());
+  await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] [aria-current]')!.click());
+  expect(assign).not.toHaveBeenCalled();
+  assign.mockRestore();
+});
+
+test("a narrow desk still identifies Work and the current project above the one-column list", async () => {
+  narrow(820);
+  await mount(view());
+  expect(document.querySelector("[data-work] h1")?.textContent).toBe("Work");
+  expect(document.querySelector("[data-work] .k-tb-ctx")?.textContent).toBe("All projects");
+  expect(document.querySelector("[data-work-panel]")).toBeNull();
 });
 
 test("901 to 1149px: nothing opens by itself; a chosen row opens as a drawer over the list, and closes", async () => {
@@ -283,7 +345,7 @@ test("a command to type reads as code, never with its backticks, in a row and in
     row("setup:agent", { ask: "setup", group: "unblock", href: "/welcome", line: "Run `claude auth login` in a terminal.", action: { label: "Open", href: "/welcome" } }),
     row("first", { ask: "wrong", group: "unblock", reason: null, line: say, action: { label: "Open", href: "/t/first" } })] }] }));
   const desc = document.querySelector('[data-row="first"] .k-row-d')!;
-  expect(desc.textContent).toBe("No coding agent is signed in. Run claude auth login, then it starts by itself.");
+  expect(desc.textContent).toBe("Failed · No coding agent is signed in. Run claude auth login, then it starts by itself.");
   expect(desc.querySelector("code")?.textContent).toBe("claude auth login");
   // The setup step opens beside the list (a desk selects the first row): its line, the command as code.
   expect(selectedRow()).toBe("setup:agent");
@@ -300,7 +362,9 @@ const many = (order: "newest" | "oldest" = "newest"): BrowserWorkView => {
   const tasks = served(decide.filter((_, n) => n % 2 === 0)), asks = decide.filter((_, n) => n % 2 === 1).map(one => ({ ...one, id: `flow:${one.id}`, ask: "flow" as const }));
   const review = served([row("r0", { ask: "review", group: "review", at: at(5) }), row("r1", { ask: "review", group: "review", at: at(70) })]);
   return view({ needsCount: 62, list: list({ order, tabs: list().tabs.map(one => ({ ...one, active: one.key === "needs-you" })),
-    rows: [...tasks, ...review].map(need => ({ ...taskRow(need.id, 0, "Plan", "needs"), need })) }),
+    rows: [...tasks.map(need => ({ ...taskRow(need.id, 0, "Plan", "ask"), need })),
+      ...review.map(need => ({ ...taskRow(need.id, 0, need.id === "r1" ? "Checks failed" : "Checks unavailable", need.id === "r1" ? "failed" : ""),
+        ask: "review" as const, need: { ...need, action: { label: "Open result", href: need.href + "?tab=result&run=3" } } }))] }),
     needs: [{ key: "decide", label: "Decide", count: 60, rows: asks }, { key: "review", label: "Review", count: 2, rows: [] }] });
 };
 const order = (group: string) => [...document.querySelectorAll(`[data-group="${group}"] [data-row]`)].map(one => one.getAttribute("data-row")!.replace("flow:", ""));
@@ -323,11 +387,9 @@ test("the sort sits in the views' own row; choosing keeps it in this browser and
   window.history.replaceState(null, "", "/?view=needs-you&cursor=abc");
   const assign = vi.spyOn(window.location, "assign").mockImplementation(() => {});
   await mount(many());
-  const select = document.querySelector<HTMLSelectElement>(".so-work-h .so-work-tools [data-needs-order] select")!;
+  const select = document.querySelector<HTMLSelectElement>(".so-work-tools [data-needs-order] select")!;
   expect([...select.options].map(one => one.textContent)).toEqual(["Newest first", "Oldest first"]);
   expect(select.getAttribute("aria-label")).toBe("Sort: Newest first");
-  // On a phone the same select lies unseen over the arrows (CSS alone, so the markup is one): a tap opens the system's list.
-  expect(select.closest(".so-needs-order-c")?.querySelector(".so-needs-order-i svg")).not.toBeNull();
   // Never a line of its own above the groups.
   expect(document.querySelector(".so-work-list [data-needs-order]")).toBeNull();
   await act(async () => { select.value = "oldest"; select.dispatchEvent(new Event("change", { bubbles: true })); });
@@ -392,6 +454,8 @@ test("the phone's Needs-you sheet lists every waiting task and ask; its sort, in
   // The waiting tasks (on the list's own rows) are listed too, not only the other asks; nothing is cut off.
   expect(titles()).toEqual([...newest, "r1", "r0"]);
   expect(sheet.textContent).not.toContain("See them all in Work");
+  expect(sheet.querySelector('a[href="/t/r1?tab=result&run=3"] .k-chip.failed')?.textContent).toBe("Checks failed");
+  expect(sheet.querySelector('a[href="/t/r0?tab=result&run=3"] .k-chip')?.textContent).toBe("Checks unavailable");
   const select = sheet.querySelector<HTMLSelectElement>(".k-sheet-h [data-needs-order] select")!;
   expect(select.value).toBe("newest");
   await act(async () => { select.value = "oldest"; select.dispatchEvent(new Event("change", { bubbles: true })); });

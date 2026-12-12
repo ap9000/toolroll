@@ -8,10 +8,14 @@ export const KGroup = ({ label, count, right, id }: { label: ReactNode; count?: 
 
 /** A list row: chip · title (the whole row is the link) · one muted line · meta · one action in one column. A row
  * with no `href` (a thing that has no page of its own, such as a computer) shows its title as text: its action is the
- * way in. */
+ * way in. A text action names the link itself. A separate control stays independent. */
 export function KRow({ href, chip, title, desc, meta, action, wait, message }: { href?: string; chip: ReactNode; title: string; desc?: ReactNode; meta?: ReactNode; action?: ReactNode; wait?: boolean; message?: ReactNode }) {
+  const linkAction = href !== undefined && typeof action === "string" ? action : null;
   return <div className={cn("k-row", wait && "wait", href === undefined && "k-row-static")}>
-    <span className="k-row-c">{chip}</span>{href === undefined ? <span className="k-row-t">{title}</span> : <a className="k-row-t" href={href}>{title}</a>}<span className="k-row-d">{desc}</span>
-    <span className="k-row-m">{meta}</span><span className="k-row-a">{action}</span>{message && <div className="k-row-msg">{message}</div>}
+    <span className="k-row-c">{chip}</span>
+    {href === undefined ? <span className="k-row-t">{title}</span>
+      : <a className="k-row-t" href={href} aria-label={linkAction ? `${title}, ${linkAction}` : undefined}>{title}</a>}
+    <span className="k-row-d">{desc}</span>
+    <span className="k-row-m">{meta}</span><span className="k-row-a">{!linkAction && action}</span>{message && <div className="k-row-msg">{message}</div>}
   </div>;
 }

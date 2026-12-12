@@ -84,12 +84,12 @@ export function TaskBoard({ view, match }: { view: BrowserTasksView; match: (row
 }
 
 /** The list's other places (Order the queue, Recipes, the action ledger, Put away old tasks), in one menu. */
-export function ToolsMenu({ view, more = [] }: { view: BrowserTasksView; more?: readonly { label: string; href: string }[] }) {
+export function ToolsMenu({ view, more = [] }: { view: BrowserTasksView; more?: readonly ({ label: string; href: string } | { label: string; current?: boolean; act: () => void })[] }) {
   const menu = useKMenu();
   const items = [...more, ...view.tools, ...(view.putAway ? [view.putAway] : [])];
   if (items.length === 0) return null;
   return <KButton variant="ghost" sm iconOnly="more" label="More task tools" aria-haspopup="dialog"
-    onClick={event => menu(event.currentTarget, "Task tools", items.map(item => ({ label: item.label, act: () => go(item.href) })))} />;
+    onClick={event => menu(event.currentTarget, "Task tools", items.map(item => "href" in item ? { label: item.label, act: () => go(item.href) } : item))} />;
 }
 
 export function TasksView({ view }: { view: BrowserTasksView }) {

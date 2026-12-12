@@ -1,45 +1,43 @@
 /* Work ("/", the one-workspace plan S2a): the list and the selected task. It wears Home's two-pane rules (home.css,
  * `.so-home`) and changes the split: the list is the wide sheet, the selected task the panel beside it (a drawer from
- * 901 to 1149px, none on a phone). Tokens only: ink marks what waits on you, blue only running, green only finished,
- * red only what went wrong; hairlines, not boxes. Scoped under [data-view] like home.css. */
+ * 901 to 1149px, none on a phone). */
 [data-view]:has(> .so-work) { min-height: 0; }
 
-/* The title, the project in view, and the segments of the one list. */
-[data-view] .so-work .so-work-h { flex: none; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--so-space-sm) var(--so-space-2xl); padding: var(--so-space-lg) var(--so-space-2xl) var(--so-space-md); }
-[data-view] .so-work .so-work-hl { display: flex; align-items: baseline; gap: var(--so-space-md); min-width: 0; }
-[data-view] .so-work .so-work-t { margin: 0; font: 600 18px/1.3 var(--so-font-sans); letter-spacing: -0.015em; color: var(--so-ink); }
-[data-view] .so-work .so-work-p { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--so-muted); }
-[data-view] .so-work .so-work-tools { display: flex; align-items: center; gap: var(--so-space-xs); min-width: 0; max-width: 100%; }
-[data-view] .so-work .so-work-h .k-seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+/* The kit top bar owns the title and insets. Long project names give way to the controls. */
+.so-work .k-tb { flex: none; }
+.so-work .k-tb-ctx { min-width: 0; max-width: 25%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.so-work-tools { display: flex; align-items: center; gap: var(--so-space-xs); max-width: 100%; flex-wrap: wrap; }
+.so-work-tools .so-needs-order .k-sel { height: 30px; line-height: 28px; }
 [data-view] .so-work .so-work-setup { margin: 0; padding: 0 var(--so-space-2xl) var(--so-space-sm); font-size: 13px; }
 
 /* The list, wide; the panel beside it. */
-[data-view] .so-work .so-work-split { grid-template-columns: minmax(0, 1fr); }
+[data-view] .so-work .so-work-split { grid-template-columns: minmax(0, 1fr); border-top: 0; }
 [data-view] .so-work .so-work-split.has-panel { grid-template-columns: minmax(0, 1fr) minmax(360px, 440px); }
 [data-view] .so-work .so-work-list { padding: 0 0 var(--so-space-2xl); }
 [data-view] .so-work .so-work-split:not(.has-panel) .so-work-list { border-right: 0; }
-[data-view] .so-work .so-work-grp .k-grp { margin-top: var(--so-space-md); padding: 0 var(--so-space-xl); color: var(--so-muted); font-weight: 500; }
-/* Newest / Oldest first beside the views: the same height as their track. */
-[data-view] .so-work .so-work-tools > [data-needs-order] { flex: none; display: inline-flex; }
-[data-view] .so-work .so-work-tools .so-needs-order .k-sel { height: 30px; line-height: 28px; }
-[data-view] .so-work .so-needs-order-i { display: none; }
-[data-view] .so-work .so-work-row { cursor: pointer; }
+[data-view] .so-work .so-work-grp .k-grp { color: var(--so-muted); font-weight: 500; }
+.so-work-grp .k-count { font: var(--so-typography-mono-count); line-height: 18px; }
+[data-view] .so-work .so-work-row { padding: 0; cursor: pointer; }
 [data-view] .so-work .so-work-row[data-selected] .k-row { background: var(--so-soft); }
-[data-view] .so-work .so-work-more, [data-view] .so-work .so-tri-more { display: block; margin: 0; padding: var(--so-space-sm) var(--so-space-xl); font-size: 12.5px; color: var(--so-muted); }
 [data-view] .so-work .so-work-pages { padding: var(--so-space-md) var(--so-space-xl) 0; }
 [data-view] .so-work .so-work-none { color: var(--so-muted); }
 [data-view] .so-work .so-work-said-t { font-weight: 600; }
 [data-view] .so-work [data-work-said] { padding: 10px var(--so-space-xl) var(--so-space-xs); }
-@media (min-width: 761px) {
-  /* A row: its chip, its title over one quiet line, its project and age, and its one act in a steady column. */
-  [data-view] .so-work .so-work-list .k-row { grid-template-columns: 84px minmax(0, 1fr) auto 156px; grid-template-areas: "c t m a" "c d d a"; row-gap: 0; column-gap: 14px; padding: var(--so-space-sm) var(--so-space-xl); }
-  [data-view] .so-work .so-work-list .k-row-c { grid-area: c; }
-  [data-view] .so-work .so-work-list .k-row-t { grid-area: t; font-size: 13.5px; }
-  [data-view] .so-work .so-work-list .k-row-d { grid-area: d; }
-  [data-view] .so-work .so-work-list .k-row-d:empty { display: none; }
-  [data-view] .so-work .so-work-list .k-row-m { grid-area: m; }
-  [data-view] .so-work .so-work-list .k-row-a { grid-area: a; }
-  [data-view] .so-work .so-work-list .k-row-a .k-btn { min-width: 112px; }
+
+/* KRow stretches the title link over the row. Only real controls sit above that target. */
+.so-work-list .k-row { grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "t m a" "d d a"; gap: 1px var(--so-space-md); min-height: 56px; padding-block: var(--so-space-sm); }
+.so-work-list .k-row-c { display: none; }
+.so-work-list .k-row-t { grid-area: t; font-size: 13.5px; line-height: 20px; overflow-wrap: anywhere; }
+.so-work-list .k-row-m { grid-area: m; max-width: 20ch; overflow: hidden; display: block; text-overflow: ellipsis; }
+.so-work-list .k-row-d { grid-area: d; line-height: 18px; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.so-work-list .k-chip { display: inline; white-space: normal; line-height: inherit; }
+.so-work-list .k-row-msg { grid-column: 1 / -1; }
+.so-work-list .k-row-a { grid-area: a; }
+/* The kit select chevron, turned towards the destination. Reserve its space even when hidden. */
+.so-work-list .k-row-a:empty { display: flex; width: 14px; justify-content: center; pointer-events: none; }
+.so-work-list .k-row-a:empty::after { content: ""; width: 6px; height: 6px; border: solid var(--so-muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+@media (hover: hover) and (pointer: fine) {
+  .so-work-list .k-row:not(:hover, :focus-within) .k-row-a:empty { opacity: 0; }
 }
 
 /* The selected task: the state, the outcome, the caveat and the one act, then the plan. */
@@ -68,29 +66,22 @@
 [data-view] .so-work.so-work-drawer-b { display: grid; gap: var(--so-space-lg); align-content: start; padding: var(--so-space-xl) var(--so-space-2xl) 40px; }
 
 @media (max-width: 900px) {
-  [data-view] .so-work .so-work-h { padding: var(--so-space-sm) var(--so-phone-gutter) var(--so-space-xs); }
+  .so-work > .so-work-tools { padding: var(--so-space-sm) var(--so-phone-gutter) 0; }
+  .so-work-tools .k-seg { margin-right: auto; }
+  .so-work-tools .k-face { flex-direction: row-reverse; gap: var(--so-space-xs); }
   [data-view] .so-work .so-work-setup { padding: 0 var(--so-phone-gutter) var(--so-space-sm); }
   [data-view] .so-work .so-work-list { border-right: 0; overflow: visible; padding: 0 0 var(--so-space-lg); }
-  [data-view] .so-work .so-work-grp .k-grp { padding: 0 var(--so-phone-gutter); }
-  [data-view] .so-work .so-work-row { cursor: auto; }
 }
 @media (max-width: 760px) {
   [data-view]:has(> .so-work) { min-height: auto; }
-  /* The phone header already says Work. */
-  [data-view] .so-work .so-work-hl { display: none; }
-  [data-view] .so-work .so-work-tools { width: 100%; }
-  /* On a phone the sort is the arrows alone, the tabs' height; the select lies over them unseen (the system's list). */
-  [data-view] .so-work .so-work-tools .so-needs-order-c { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 48px; height: 48px; border-radius: 9px; background: var(--so-raised); color: var(--so-ink); }
-  [data-view] .so-work .so-work-tools .so-needs-order-c .so-needs-order-i { display: inline-flex; pointer-events: none; }
-  [data-view] .so-work .so-work-tools .so-needs-order-c .so-needs-order { position: absolute; inset: 0; opacity: 0; }
-  [data-view] .so-work .so-work-tools .so-needs-order-c .so-needs-order::after { display: none; }
-  [data-view] .so-work .so-work-tools .so-needs-order-c .so-needs-order .k-sel { width: 100%; height: 100%; cursor: pointer; }
-  [data-view] .so-work .so-work-tools .so-needs-order-c:has(.k-sel:focus-visible) { outline: 2px solid var(--so-ring); outline-offset: 1px; }
-  [data-view] .so-work .so-work-h .k-seg { flex: 1 1 auto; padding-right: var(--so-space-xl); -webkit-mask-image: linear-gradient(to right, var(--so-ink) 88%, transparent); mask-image: linear-gradient(to right, var(--so-ink) 88%, transparent); }
-  [data-view] .so-work .so-work-split { display: block; flex: none; border-top: 0; }
+  .so-work-list .k-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "t a" "d a"; padding-block: var(--so-space-md); gap: 2px var(--so-space-sm); }
+  .so-work-list .k-row-t { font-size: 14px; }
+  .so-work-list .k-row-m { display: none; }
+  .so-work-tools .k-btn:not(.k-btn-icon) { padding-inline: var(--so-space-sm); }
+  [data-view] .so-work .so-work-split { display: block; flex: none; }
 }
 .so-archive-search { display: flex; gap: var(--so-space-sm); align-items: center; margin: var(--so-space-md) 0; flex-wrap: wrap; }
-.so-work-select-bar { display: flex; align-items: center; gap: var(--so-space-sm); padding: var(--so-space-sm) var(--so-space-xl); border-bottom: 1px solid var(--so-line); background: var(--so-soft); }
+.so-work-select-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--so-space-sm); padding: var(--so-space-sm) var(--so-space-xl); border-bottom: 1px solid var(--so-line); background: var(--so-soft); }
 .so-work-row-pick { display: flex; align-items: center; gap: var(--so-space-sm); }
 .so-work-row-pick > .k-row { flex: 1; min-width: 0; }
 .so-work-check { width: 18px; height: 18px; margin-left: var(--so-space-xl); accent-color: var(--so-ink); cursor: pointer; flex: none; }
