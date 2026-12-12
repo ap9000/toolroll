@@ -70,6 +70,9 @@ function harnessProblemIdOf(rowId: string): number | null {
 }
 
 /** One-click Dismiss button for an agent-reported harness problem (rm-157 B3). */
+// Reports being dismissed right now, shared by the row and the open panel so one press can't send twice.
+const dismissing = new Set<number>();
+
 function DismissHarnessProblemButton({
   problemId,
   rowId,
@@ -88,7 +91,8 @@ function DismissHarnessProblemButton({
   const csrf = useContext(FormToken);
   const [busy, setBusy] = useState(false);
   const dismiss = async () => {
-    if (busy) return;
+    if (busy || dismissing.has(problemId)) return;
+    dismissing.add(problemId);
     setBusy(true);
     onError("");
     try {
@@ -108,6 +112,7 @@ function DismissHarnessProblemButton({
     } catch {
       onError("Couldn’t reach Toolroll. Try again.");
     } finally {
+      dismissing.delete(problemId);
       setBusy(false);
     }
   };
@@ -311,6 +316,9 @@ export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDe
   // The task a link named (?task=), as the page's own address says it: the server's render and the browser's agree.
   const named = searchOf(usePagePath()).get("task");
   const [selected, setSelected] = useState<string | null>(named);
+  // The latest choice, for a late answer: it must not move the person off a row they picked meanwhile.
+  const selectedNow = useRef(selected);
+  selectedNow.current = selected;
   // The drawer opens only for a row the person chose (or one a link named); a wide desk always shows the panel.
   const [open, setOpen] = useState<boolean>(named !== null);
   const list = useRef<HTMLDivElement>(null);
@@ -323,8 +331,10 @@ export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDe
     const next = items.filter(one => one.id !== id)[Math.max(0, at)] ?? null;
     setSaid({ title: items[at]?.title ?? id, words });
     setLeaving(id);
-    setSelected(next?.id ?? null);
-    keepSelection(next?.id ?? null);
+    if (selectedNow.current === id || selectedNow.current === null) {
+      setSelected(next?.id ?? null);
+      keepSelection(next?.id ?? null);
+    }
     if (drawer) setOpen(false);
     // Work re-reads only once the row has gone: a read that landed first would clear `gone` and the row would then stay
     // hidden even where the task still waits on the person for something else.
