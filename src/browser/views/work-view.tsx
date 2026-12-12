@@ -707,7 +707,7 @@ function WorkPanel({ item, onDone, onSettled, onClose }: { item: Item; onDone: (
     <CardFacts item={item} />
     {row.action && <div className="k-acts"><KLinkButton label={row.action.label} href={row.action.href} /></div>}
   </>;
-  if (row?.question) return <>{kicker(false)}<p className="so-open-of">{row.title}</p><Question key={row.question.id} item={item} onDone={onDone} /></>;
+  if (row?.question) return <>{kicker(false)}<p className="so-open-of"><a className="k-link" href={row.href} data-work-open>{row.title}</a></p><Question key={row.question.id} item={item} onDone={onDone} /></>;
   if (row?.ask === "approve") return <HomeApproval row={row}
     header={full => <>{kicker(full)}<CardTitle item={item} /></>}
     preview={answerOf(item.detail) || answerOf(row.plan?.summary)} facts={<CardFacts item={item} />} onApproved={id => onDone(id, "Approved.")} onChanged={nudge} onSettled={(one, words) => onSettled(one.title, words)} />;
