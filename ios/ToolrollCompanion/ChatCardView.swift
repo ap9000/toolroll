@@ -35,7 +35,7 @@ struct ChatCardView: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
                 if let word = stateWord {
-                    StatusDotLabel(word: word.text, tone: word.tone)
+                    StatusLabel(word: word.text, tone: word.tone)
                 }
             }
             if card.truncated {
@@ -188,7 +188,7 @@ struct ChatCardView: View {
         }
     }
 
-    private var stateWord: (text: String, tone: StateTone)? {
+    private var stateWord: (text: String, tone: WorkTone)? {
         if inFlight { return ("Working on it", .live) }
         if outcomeIsDone, card.state == "pending" { return ("Done", .done) }
         switch card.state {
@@ -242,7 +242,7 @@ struct CardApprovalSheet: View {
                             .fixedSize(horizontal: false, vertical: true)
                         VStack(alignment: .leading, spacing: 4) {
                             ForEach(prepared.facts, id: \.self) { fact in
-                                Text(fact).font(.footnote.monospaced()).foregroundStyle(ToolrollTheme.body)
+                                Text(fact).font(.footnote).foregroundStyle(ToolrollTheme.body)
                             }
                         }
                         Divider()

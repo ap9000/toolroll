@@ -8,29 +8,23 @@ import UIKit
 struct RoadmapStatusGlyph: View {
     let role: String
 
+    var needsYou = false
+
     var body: some View {
-        Image(systemName: symbolName)
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(glyphColor)
-            .accessibilityHidden(true)
-    }
-
-    private var symbolName: String {
-        switch role {
-        case "inbox": return "circle.dashed"
-        case "next_up": return "circle"
-        case "in_progress": return "circle.lefthalf.filled"
-        case "done": return "checkmark.circle"
-        default: return "square"
+        Group {
+            if needsYou {
+                StatusGlyph(tone: .needs)
+            } else {
+                switch role {
+                case "inbox": Image(systemName: "tray").foregroundStyle(.secondary)
+                case "in_progress": StatusGlyph(tone: .live)
+                case "done": StatusGlyph(tone: .done)
+                default: StatusGlyph(tone: .neutral)
+                }
+            }
         }
-    }
-
-    private var glyphColor: Color {
-        switch role {
-        case "in_progress": return ToolrollTheme.info
-        case "done": return ToolrollTheme.success
-        default: return ToolrollTheme.muted
-        }
+        .font(.footnote)
+        .accessibilityHidden(true)
     }
 }
 
@@ -97,7 +91,7 @@ struct RoadmapBoardCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 6) {
-                RoadmapStatusGlyph(role: columnRole)
+                RoadmapStatusGlyph(role: columnRole, needsYou: card.needsYou)
                     .padding(.top, 2)
                 Text(card.title)
                     .font(.subheadline.weight(.medium))
@@ -113,7 +107,7 @@ struct RoadmapBoardCardView: View {
 
             HStack(spacing: 6) {
                 if card.needsYou {
-                    InkChip(text: "Needs you")
+                    Text("Needs you").font(.caption).foregroundStyle(.secondary)
                 }
                 if let project = card.projectName, !project.isEmpty {
                     Text(project)
@@ -220,6 +214,7 @@ struct RoadmapDetailView: View {
         .background(ToolrollTheme.paper.ignoresSafeArea())
         .navigationTitle("Item")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .toolbar {
             if let onDismissInspector {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -278,12 +273,12 @@ struct RoadmapDetailView: View {
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                RoadmapStatusGlyph(role: colRole)
+                RoadmapStatusGlyph(role: colRole, needsYou: item.needsYou)
                 Text(item.id)
-                    .font(.caption.monospaced())
+                    .font(.caption)
                     .foregroundStyle(ToolrollTheme.muted)
                 if item.needsYou {
-                    InkChip(text: "Needs you")
+                    Text("Needs you").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button {
@@ -554,7 +549,7 @@ struct RoadmapDetailView: View {
                             }
                             Spacer()
                             if task.needsYou {
-                                InkChip(text: "Open")
+                                StatusLabel(word: "Open", tone: .needs)
                             } else {
                                 Image(systemName: "chevron.right")
                                     .font(.caption)
@@ -1112,7 +1107,7 @@ struct RoadmapShortcutsSheet: View {
                         .foregroundStyle(ToolrollTheme.ink)
                     Spacer()
                     Text(binding.displayKeys)
-                        .font(.caption.monospaced().weight(.medium))
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(ToolrollTheme.muted)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
