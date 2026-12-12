@@ -458,7 +458,7 @@ async function exercise(feature, context) {
     // Building and Enter opens Live (app.rs Action::Open opens Diff only for a review ask). The pipeline's "Ready" stage
     // is drawn on every row, and the title names src/math.js: wait for this task's own list row to read Ready (its list pane only), as a
     // person would, then open it and wait for its change list.
-    await wait(new RegExp(`●\\s+${text.slice(0, 14).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\\n│]*\\sReady\\b`));
+    await wait(new RegExp(`!\\s+${text.slice(0, 14).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\\n│]*\\sReady\\b`));
     await press('enter', /\d+ files?\s+\+\d+/);
     await seen(() => projectView()?.tab === 'diff', 'Enter opened the result on the Diff tab');
   };
