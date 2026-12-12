@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // The lead chat in the revamp look (lead-chat.tsx): message acts, code Copy, proposal rows, Stop, refusals in place,
-// the "/" commands, and the empty state's pills — through the same useWorkspace send path as before.
+// the "/" commands, and the empty state's starters — through the same useWorkspace send path as before.
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
@@ -60,20 +60,20 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-test("the desk top bar: Chat, the lead's name and the project, New chat and Lead settings as quiet acts", async () => {
+test("Chat keeps New chat and settings in the bar and identifies the lead at the composer", async () => {
   await mount(workspace({ conversation: conversation({ messages: [message(1, "operator", "Hi")] }) }));
   const bar = document.querySelector(".k-tb")!;
   expect(bar.querySelector("h1")!.textContent).toBe("Chat");
-  expect(bar.querySelector(".k-tb-ctx")!.textContent).toBe("Ada");
+  expect(bar.textContent).not.toContain("Ada");
   const end = bar.querySelector<HTMLFormElement>('form[action="/chat/mate/end"]')!;
   expect(end.querySelector('button[type="submit"]')!.className).toContain("k-btn-ghost");
   expect(bar.querySelector('a[href="/settings/lead"]')!.className).toContain("k-btn-ghost");
   expect(bar.querySelector(".k-btn-primary")).toBeNull();
 });
 
-test("a project's thread names its project in the bar and as the composer's chip; New chat stays on the main conversation", async () => {
+test("a project's thread identifies its scope beside the lead; New chat stays on the main conversation", async () => {
   await mount(workspace({ conversation: conversation({ project: "/repos/payments-api", messages: [message(1, "operator", "Hi")] }) }));
-  expect(document.querySelector(".k-tb-ctx")!.textContent).toBe("Ada · payments-api");
+  expect(document.querySelector(".k-tb")!.textContent).not.toContain("Ada");
   const chip = document.querySelector(".k-composer-chip")!;
   expect(chip.firstElementChild!.textContent).toBe("payments-api");
   expect(chip.querySelector(".k-chip-sub")!.textContent).toBe("Ada");
@@ -194,15 +194,18 @@ test("the / commands still open, move and apply from the keyboard", async () => 
   expect(posts).toEqual([]);
 });
 
-test("empty: one sentence and suggestion pills that only draft words; the kits stay one click away", async () => {
-  await mount(workspace());
+test.each([null, "/repos/payments-api"])("the two starters keep the draft and never send in scope %s", async project => {
+  await mount(workspace({ conversation: conversation({ project }) }));
   const empty = document.querySelector("[data-chat-empty]")!;
-  expect(empty.querySelector("h2")!.textContent).toBe("What should we work on?");
-  expect(empty.querySelectorAll("p")).toHaveLength(1);
-  await act(async () => button("File a task…", empty)!.click());
-  expect(document.querySelector<HTMLTextAreaElement>("#lead-message")!.value).toBe("File a task: ");
+  const box = document.querySelector<HTMLTextAreaElement>("#lead-message")!;
+  expect(empty.querySelectorAll("button")).toHaveLength(2);
+  await act(async () => button("What needs me?", empty)!.click());
+  expect(box.value).toBe("What needs me?");
+  type("Update release notes");
+  await act(async () => button("File a task", empty)!.click());
+  expect(box.value).toBe("Update release notes\nFile a task: ");
+  await vi.waitFor(() => expect(document.activeElement).toBe(box));
   expect(posts).toEqual([]);
-  expect([...empty.querySelectorAll("[data-kit-links] a")].map(one => one.getAttribute("href"))).toContain("/kits/bug-triage");
 });
 
 test("helpers: the question a reply answers, and a pill's words", () => {
