@@ -3,6 +3,8 @@ import type {
   BrowserCodeShippingView,
   BrowserCodeThreadView,
   BrowserDecisionView,
+  BrowserFastStartView,
+  BrowserImportTaskView,
   BrowserNewTaskView,
   BrowserQueueOrderView,
   BrowserReleaseSheetView,
@@ -1005,7 +1007,12 @@ export function createTasksHandlers(runtime: ServerRuntime) {
   async function addTask(ctx: HandlerContext): Promise<void> {
     const { who, request, response, now, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.tasksAdd);
+    // Same filing and review decisions as a native post. Only the response format changes.
     const project = projectOf(who, request);
+    const composer = request.headers["x-toolroll-act"] === "file-task";
+    const review = (name: string, view: BrowserFastStartView | BrowserImportTaskView) => composer
+      ? respond(response, 200, "application/json", JSON.stringify(view))
+      : sendScreen(response, 200, viewScreen(name, view, { chrome: chromeFor(project ?? null, "tasks") }));
     if (project === undefined) {
       return refuse(response, who, 403, "that project is outside what this server was configured to show");
     }
@@ -1014,6 +1021,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     if (who.via === "cookie") {
       const seen = body.get("projectRevision");
       if (seen !== null && seen !== String(who.session.projectRevision)) {
+        if (composer) return answerActInPlace(response, "refused", "The open project changed. Copy your draft before reloading.", 409);
         return refuse(response, who, 409, "the open project changed since this form was rendered — reload and try again", "/tasks/new");
       }
     }
@@ -1083,7 +1091,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         const read = await readGithubItem(store, { url: fromLink, repo });
         if (!read.ok) return newTaskScreen(ctx, 400, read.message, draft);
         const itemName = read.item.kind === "pull" ? `Pull request #${read.item.number}` : `Issue #${read.item.number}`;
-        return sendScreen(response, 200, viewScreen(itemName, {
+        return review(itemName, {
           kind: "import-task",
           name: itemName,
           repo,
@@ -1091,10 +1099,11 @@ export function createTasksHandlers(runtime: ServerRuntime) {
           title: read.item.title,
           body: read.item.body,
           head: read.item.head,
-        }, { chrome: chromeFor(project ?? null, "tasks") }));
+        });
       }
       const filed = await fileGithubItem(store, { url: fromLink, repo, actor: who.name, shownHead: body.get("from-head") ?? null }, now);
       if (!filed.ok) return newTaskScreen(ctx, filed.reason === "head-moved" ? 409 : 400, filed.message, draft);
+      if (composer) return respond(response, 200, "application/json", JSON.stringify({ outcome: "filed", task: filed.taskId, problem: null }));
       return redirect(response, taskHref(filed.taskId));
     }
     // Small work a person starts themselves: their words become the exact terms, and Build is their yes (fast-start.ts).
@@ -1113,14 +1122,14 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       // The terminal workbench's New task asks for the same offer as data (http.ts refusedInPlace's terminal act).
       if (fast.eligible && requestContext.getStore()?.terminalAct === true) return answerTermsInPlace(response, { preview: fast.preview, digest: fast.digest, terms: fastTermsRows(store, fast.scope, repo) });
       if (fast.eligible) {
-        return sendScreen(response, 200, viewScreen("Build this?", {
+        return review("Build this?", {
           kind: "fast-start",
           title: typed.trim(),
           repo,
           preview: fast.preview,
           digest: fast.digest,
           terms: fastTermsRows(store, fast.scope, repo).map(([k, v]) => [k, v]),
-        }, { chrome: chromeFor(project ?? null, "tasks") }));
+        });
       }
     }
     let chainProblem: string | null = null;
@@ -1171,7 +1180,9 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     // A proved root-mode placement joins the project table (finding 15):
     // the new task's home is openable and admissible from now on.
     if (rootMode && repo !== "") store.upsertProject(repo, projectName(repo), now);
-    if (chainProblem !== null) return taskScreen(response, who, made.id, `the task was created, but could not be made to wait for ${after} — ${chainProblem}`, 200);
+    const problem = chainProblem === null ? null : `the task was created, but could not be made to wait for ${after} — ${chainProblem}`;
+    if (composer) return respond(response, 200, "application/json", JSON.stringify({ outcome: "filed", task: made.id, problem }));
+    if (problem !== null) return taskScreen(response, who, made.id, problem, 200);
     return redirect(response, taskHref(made.id));
   }
 
@@ -3353,6 +3364,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
    * filing's own words and status (the draft keeps the project revision it was written against). */
   function newTaskScreen(ctx: HandlerContext, status: number, problem: string | null, draft: TaskComposerPrefill | null, text: string | null = null): Promise<void> | void {
     const { who, response, project } = ctx;
+    if (problem !== null && ctx.request.headers["x-toolroll-act"] === "file-task") return answerActInPlace(response, "refused", problem, status);
     // A terminal client's act: the refusal's own words, in place (http.ts refusedInPlace).
     if (problem !== null && refusedInPlace(response, status, problem)) return;
     const chainable = store

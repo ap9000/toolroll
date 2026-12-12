@@ -1,5 +1,6 @@
 import { useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import type { ResultSlot } from "./task-view.js";
+import { ACT_TIMEOUT_MS } from "../act.js";
 import { keyed } from "../mutation-key.js";
 import {
   KActs, KButton, KChip, KComposer, KCount, KDisclose, KDoc, KDocHeader, KDock, KEmpty, KFacts, KField,
@@ -864,11 +865,69 @@ export function ArchiveTasksView({ view }: { view: BrowserArchiveTasksView }) {
   );
 }
 
+// Keep the form mounted until we can show the complete review or open a filed task.
+function isTaskReview(reply: Record<string, unknown>): reply is BrowserFastStartView | BrowserImportTaskView {
+  if (typeof reply.title !== "string" || typeof reply.repo !== "string") return false;
+  if (reply.kind === "import-task") {
+    return typeof reply.name === "string" && typeof reply.url === "string" && typeof reply.body === "string"
+      && (reply.head === null || typeof reply.head === "string");
+  }
+  return reply.kind === "fast-start" && typeof reply.preview === "string" && reply.preview !== ""
+    && typeof reply.digest === "string" && reply.digest !== "" && Array.isArray(reply.terms) && reply.terms.length > 0
+    && reply.terms.every(row => Array.isArray(row) && row.length === 2 && row.every(word => typeof word === "string"));
+}
+
 export function NewTaskView({ view }: { view: BrowserNewTaskView }) {
   const [title, setTitle] = useState(view.text);
   const [planOn, setPlanOn] = useState(view.planOn);
   const [permissionMode, setPermissionMode] = useState<string>(view.permissionMode);
   const chosenName = view.projects.find(p => p.value === view.chosenProject)?.label ?? "your project";
+  const [problem, setProblem] = useState(view.problem);
+  const [filing, setFiling] = useState(false);
+  const [review, setReview] = useState<BrowserFastStartView | BrowserImportTaskView | null>(null);
+  const [created, setCreated] = useState<{ href: string; problem: string } | null>(null);
+  const pending = useRef(false);
+  const formRef = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (problem) formRef.current?.querySelector<HTMLElement>('[role="alert"]')?.scrollIntoView?.({ block: "center" });
+  }, [problem, filing]);
+  const label = problem ? "Retry" : "File task";
+  const file = async (form: HTMLFormElement) => {
+    if (pending.current) return;
+    pending.current = true;
+    setFiling(true);
+    setProblem(null);
+    try {
+      const body = new URLSearchParams();
+      new FormData(form).forEach((value, key) => body.append(key, String(value)));
+      const response = await fetch("/tasks/add", {
+        method: "POST", body, mode: "same-origin", redirect: "error", signal: AbortSignal.timeout(ACT_TIMEOUT_MS),
+        headers: keyed({ accept: "application/json", "x-toolroll-act": "file-task" }),
+      });
+      const reply: Record<string, unknown> = await response.json();
+      if (!form.isConnected) return;
+      if (response.ok && reply.outcome === "filed" && typeof reply.task === "string" && reply.task) {
+        const href = `/t/${encodeURIComponent(reply.task)}`;
+        if (typeof reply.problem === "string" && reply.problem) setCreated({ href, problem: reply.problem });
+        else window.location.assign(href);
+        return;
+      }
+      if (response.ok && isTaskReview(reply)) {
+        setReview(reply);
+        return;
+      }
+      if (reply.outcome !== "refused" || typeof reply.words !== "string" || !reply.words.trim()) throw new Error();
+      setProblem(reply.words);
+    } catch {
+      setProblem("Filing wasn’t confirmed. Check Tasks before retrying.");
+    }
+    pending.current = false;
+    setFiling(false);
+  };
+
+  if (review?.kind === "fast-start") return <FastStartView view={review} />;
+  if (review?.kind === "import-task") return <ImportTaskView view={review} />;
+  if (created) return <KDoc><KNotice>{created.problem}</KNotice><KLinkButton href={created.href} label="Open task" /></KDoc>;
 
   return (
     <div data-kit-page="">
@@ -880,7 +939,8 @@ export function NewTaskView({ view }: { view: BrowserNewTaskView }) {
           meta={view.solo ? "Small changes build when you press Build. Anything bigger waits for your yes." : "Nothing is built until you approve its plan."}
           same
         />
-        <PostForm action="/tasks/add" className="k-form k-dock-send" id="nt-form">
+        <PostForm action="/tasks/add" className="k-form k-dock-send" id="nt-form" ref={formRef} inert={filing} aria-busy={filing}
+          onSubmit={event => { event.preventDefault(); void file(event.currentTarget); }}>
           <input type="hidden" name="planning-policy" value="choice" />
           {view.projectRevision !== null && <input type="hidden" name="projectRevision" value={String(view.projectRevision)} />}
           {view.fromTemplate && <KNote>Filled in from a template. Change anything; it still waits for your approval.</KNote>}
@@ -904,11 +964,11 @@ export function NewTaskView({ view }: { view: BrowserNewTaskView }) {
             onSend={() => {}}
             submit
             gate={false}
-            sendLabel="File task"
+            sendLabel={filing ? "Filing…" : label}
             rows={4}
             maxRows={10}
             maxLength={200}
-            error={view.problem}
+            error={problem}
             before={
               <>
                 {!view.typedProject && <KSelect id="nt-project" name="repo" aria-label="Project" defaultValue={view.chosenProject} sm items={view.projects.map(p => [p.value, p.label] as const)} />}
@@ -976,14 +1036,14 @@ export function NewTaskView({ view }: { view: BrowserNewTaskView }) {
             <p className="k-note">Ideas for {chosenName}</p>
             <div className="k-ideas">
               {view.suggestions.map(s => (
-                <a key={s.label} className="k-btn k-btn-outline k-idea" href={s.href} onClick={e => { e.preventDefault(); setTitle(s.draft); }}>{s.label}</a>
+                <a key={s.label} className="k-btn k-btn-outline k-idea" href={s.href} onClick={e => { e.preventDefault(); if (!pending.current) setTitle(s.draft); }}>{s.label}</a>
               ))}
             </div>
           </section>
         )}
         <KNote>Work you do often? <a className="k-link" href="/recipes">Use a saved recipe</a>.</KNote>
       </KDoc>
-      <KDock><KButton variant="primary" type="submit" form="nt-form" label="File task" /></KDock>
+      <KDock><KButton variant="primary" type="submit" form="nt-form" label={label} disabled={filing} busy={filing && "Filing…"} /></KDock>
     </div>
   );
 }

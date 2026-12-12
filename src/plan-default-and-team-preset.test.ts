@@ -162,6 +162,20 @@ describe("plan-first default in fast mode (B7)", () => {
       const form = await serverRequest(server, "/tasks/new", { host: "127.0.0.1:4180", cookie });
       expect(form.status).toBe(200);
       expect(form.body).toContain('"planOn":true');
+
+      store.setPhaseConfig(INSTALLATION_SCOPE, "build", "claude", SONNET, "alex", NOW);
+      // A refused filing, a preview and an actual filing are distinct replies to the same composer.
+      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(form.body)![1]!;
+      const send = (values: Record<string, string>) => serverRequest(server, "/tasks/add", {
+        origin: "http://127.0.0.1:4180", cookie, "content-type": "application/x-www-form-urlencoded", "x-toolroll-act": "file-task",
+      }, { method: "POST", body: new URLSearchParams({ csrf, repo, "planning-policy": "choice", ...values }).toString() });
+      const refused = await send({ title: "", "plan-first": "1" });
+      expect(refused.status).toBe(400);
+      expect(JSON.parse(refused.body)).toMatchObject({ outcome: "refused", words: expect.any(String) });
+      const review = await send({ title: BIG });
+      expect(JSON.parse(review.body)).toMatchObject({ kind: "fast-start", title: BIG, preview: expect.any(String), digest: expect.any(String), terms: expect.any(Array) });
+      const filed = await send({ title: BIG, "plan-first": "1" });
+      expect(JSON.parse(filed.body)).toMatchObject({ outcome: "filed", task: expect.any(String), problem: null });
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
