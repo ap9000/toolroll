@@ -1,12 +1,14 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import enum ToolrollShared.CanvasNote
 import UniformTypeIdentifiers
 import WebKit
 
 struct ScreenFocusLightboxView: View {
     @Bindable var store: WorkbenchStore
     let board: CanvasArtboard
+    let session: UUID
     var startInCompare: Bool = false
     let onClose: () -> Void
     let onSelectBoard: (String) -> Void
@@ -51,6 +53,7 @@ struct ScreenFocusLightboxView: View {
     @State private var selectedKind: CanvasPinKind = .change
     @State private var planFirst: Bool = true
     @State private var taskPrompt: String = ""
+    @State private var isSavingPin = false
     @State private var isAsking: Bool = false
     @State private var askProblem: String? = nil
     @State private var routeDraft: String = ""
@@ -62,7 +65,7 @@ struct ScreenFocusLightboxView: View {
     }
 
     private var pinsOnScreen: [CanvasPin] {
-        store.canvasPins.filter { !$0.isAppPin && ($0.artboardPath == board.path || $0.artboardRoute == board.route) }
+        store.canvasPins(on: board)
     }
 
     private var hasBeforeAfter: Bool {
@@ -98,7 +101,25 @@ struct ScreenFocusLightboxView: View {
     }
 
     private var canSubmitTask: Bool {
-        !taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !activeLiveEdits.isEmpty
+        !isSavingPin && !isAsking && !store.filingCanvasPins && !pinBody.isEmpty && !CanvasNote.tooLong(pinBody)
+    }
+
+    @ViewBuilder
+    private var captureAction: some View {
+        if store.captureRoot != nil && !board.isAppScreen {
+            if store.canvasPage(board) != nil || store.canvasServer?.routes.contains(board.path) == true {
+                Button("Capture screens") { store.captureOrSetUp() }
+                    .buttonStyle(KitButtonStyle(.primary))
+                    .disabled(store.canvasServerProgress != nil || !store.hydratingBoardIds.isEmpty)
+            } else if store.canvasApprovalDigest == nil {
+                Button("Set up capture…") { store.captureOrSetUp() }
+                    .buttonStyle(KitButtonStyle(.primary))
+            } else {
+                Text("Choose this page in the Canvas capture menu.")
+                    .font(.caption)
+                    .foregroundStyle(ToolrollPalette.muted)
+            }
+        }
     }
 
     var body: some View {
@@ -134,10 +155,10 @@ struct ScreenFocusLightboxView: View {
             compareSplit = board.compareSplit
             if startInCompare {
                 Task { await enterCompareMode() }
-            } else if !store.canvasBaseURL.isEmpty {
+            } else if store.canvasPage(board) != nil {
                 viewMode = .live
             } else {
-                viewMode = (board.latestImagePath == nil) ? .live : .cached
+                viewMode = .cached
             }
         }
         .onChange(of: board.id) { _, _ in
@@ -247,13 +268,10 @@ struct ScreenFocusLightboxView: View {
                             isContextMenuOpen = false
                             isEditingCopy = false
                         }
-                        if next == .live && store.canvasBaseURL.isEmpty {
-                            Task { await store.wakePreviewServerAndHydrate(forceAll: false) }
-                        }
                     }
                 }
             )) {
-                ForEach(ViewMode.allCases) { mode in
+                ForEach(ViewMode.allCases.filter { $0 != .live || store.canvasPage(board) != nil }) { mode in
                     Text(mode.rawValue).tag(mode)
                 }
             }
@@ -375,19 +393,21 @@ struct ScreenFocusLightboxView: View {
                         } else {
                             compareEmptyGuideView(width: renderW, height: renderH)
                         }
-                    } else if viewMode == .live && !store.canvasBaseURL.isEmpty {
+                    } else if viewMode == .live, let target = store.canvasTarget, let page = store.canvasPage(board) {
                         let logW = store.canvasViewport.logicalWidth
                         let logH = store.canvasViewport.logicalHeight
                         let scale = renderW / logW
 
-                        let liveURL = resolvedURL(for: board.path)
                         FocusLiveWebView(
                             bridge: bridge,
-                            urlString: liveURL,
+                            target: target, page: page,
                             logicalWidth: logW,
                             logicalHeight: logH,
-                            sessionCookie: store.localSessionCookie,
                             inspectorEnabled: clickToPin,
+                            onLoadFailure: {
+                                viewMode = .cached
+                                store.notice = WorkbenchNotice(kind: .refusal, message: "Couldn’t open the preview. Check the selected HTML files.")
+                            },
                             onElementSelected: { ctx, openMenu in
                                 handleElementSelected(ctx, openContextMenu: openMenu)
                             },
@@ -395,7 +415,7 @@ struct ScreenFocusLightboxView: View {
                                 handleInlineTextChanged(elId: elId, newText: newText, finished: finished)
                             }
                         )
-                        .id(SessionWebViews.consoleOrigin(for: liveURL, cookie: store.localSessionCookie) ?? "preview")
+                        .id(target.digest + page.path)
                         .frame(width: logW, height: logH)
                         .scaleEffect(scale, anchor: .topLeading)
                         .frame(width: renderW, height: renderH, alignment: .topLeading)
@@ -410,14 +430,7 @@ struct ScreenFocusLightboxView: View {
                             Text("Preview not captured yet")
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(ToolrollPalette.ink)
-                            if case .needsStart(let cmd, let folder) = store.previewServer.status {
-                                StartDevServerButton(store: store, command: cmd, folder: folder, compact: false)
-                            } else {
-                                Button("Wake Preview Server") {
-                                    Task { await store.wakePreviewServerAndHydrate(forceAll: true) }
-                                }
-                                .buttonStyle(KitButtonStyle(.primary))
-                            }
+                            captureAction
                         }
                         .frame(width: renderW, height: renderH)
                         .background(ToolrollPalette.codeBg)
@@ -524,12 +537,9 @@ struct ScreenFocusLightboxView: View {
                     HStack(spacing: 8) {
                         if viewMode == .compare {
                             compareFloatingControlBar
-                        } else if viewMode == .cached {
+                        } else if viewMode == .cached && store.canvasPage(board) != nil {
                             Button {
                                 viewMode = .live
-                                if store.canvasBaseURL.isEmpty {
-                                    Task { await store.wakePreviewServerAndHydrate(forceAll: false) }
-                                }
                             } label: {
                                 HStack(spacing: 5) {
                                     Circle()
@@ -1067,7 +1077,7 @@ struct ScreenFocusLightboxView: View {
             Image(systemName: "info.circle")
                 .font(.system(size: 11))
                 .foregroundStyle(ToolrollPalette.muted)
-            Text("Before and After match right now. Tweak elements in Live, run a task, or load a Reference mockup to compare.")
+            Text("Before and After match.")
                 .font(.system(size: 11))
                 .foregroundStyle(ToolrollPalette.muted)
                 .lineLimit(1)
@@ -1077,14 +1087,10 @@ struct ScreenFocusLightboxView: View {
             .buttonStyle(KitButtonStyle(.ghost, compact: true))
             .help("Pick a Figma export or screenshot to compare against the current screen")
 
-            Button("Live Mode") {
-                viewMode = .live
-                if store.canvasBaseURL.isEmpty {
-                    Task { await store.wakePreviewServerAndHydrate(forceAll: false) }
-                }
+            if store.canvasPage(board) != nil {
+                Button("Open preview") { viewMode = .live }
+                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
             }
-            .buttonStyle(KitButtonStyle(.ghost, compact: true))
-            .help("Switch to Live mode to edit spacing, colors, or copy and compare your changes")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
@@ -1140,11 +1146,7 @@ struct ScreenFocusLightboxView: View {
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
                     .help("Save this screen's current snapshot as its Before checkpoint")
                 } else {
-                    Button("Capture Screen First") {
-                        Task { await store.wakePreviewServerAndHydrate(forceAll: true) }
-                    }
-                    .buttonStyle(KitButtonStyle(.primary, compact: true))
-                    .help("Wake the preview server and capture a screenshot of this route")
+                    captureAction
                 }
 
                 Button("Load Reference Image…") {
@@ -1159,14 +1161,10 @@ struct ScreenFocusLightboxView: View {
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 .help("Compare against an image currently on your clipboard")
 
-                Button("Open Live Mode") {
-                    viewMode = .live
-                    if store.canvasBaseURL.isEmpty {
-                        Task { await store.wakePreviewServerAndHydrate(forceAll: false) }
-                    }
+                if store.canvasPage(board) != nil {
+                    Button("Open preview") { viewMode = .live }
+                        .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 }
-                .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                .help("Switch to Live interactive mode to make element edits")
             }
         }
         .padding(22)
@@ -1499,6 +1497,13 @@ struct ScreenFocusLightboxView: View {
                     .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 6))
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
 
+                    if let message = CanvasNote.notice(pinBody) {
+                        Text(message)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(CanvasNote.tooLong(pinBody) ? ToolrollPalette.danger : ToolrollPalette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
                     Picker("", selection: $planFirst) {
                         Text("Plan first").tag(true)
                         Text("Just code").tag(false)
@@ -1507,7 +1512,7 @@ struct ScreenFocusLightboxView: View {
                     .labelsHidden()
 
                     HStack(spacing: 8) {
-                        Button("Add to Batch") {
+                        Button("Save draft") {
                             submitFromFocus(fileImmediately: false)
                         }
                         .buttonStyle(KitButtonStyle(.ghost, compact: true))
@@ -1521,10 +1526,10 @@ struct ScreenFocusLightboxView: View {
                             Label("Ask Lead", systemImage: "bubble.left")
                         }
                         .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                        .disabled(isAsking || taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(isSavingPin || isAsking || taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .help("Ask the Lead about this, with what you selected; the answer opens beside the canvas")
 
-                        Button("File Task (⌘↵)") {
+                        Button(selectedKind == .options ? "Request options" : "Create task") {
                             submitFromFocus(fileImmediately: true)
                         }
                         .buttonStyle(KitButtonStyle(.primary))
@@ -1550,7 +1555,7 @@ struct ScreenFocusLightboxView: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("ON THIS SCREEN (\(pinsOnScreen.count))")
+                        Text("On this screen")
                             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                             .tracking(0.7)
                             .foregroundStyle(ToolrollPalette.muted)
@@ -1920,9 +1925,9 @@ struct ScreenFocusLightboxView: View {
                 Text(pin.kind == .options ? "O" : "#\(index)")
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
                     .foregroundStyle(ToolrollPalette.muted)
-                StatusChip(tone: tone, label: pin.isDraft ? "Draft" : nil)
+                StatusChip(tone: tone, label: store.canvasPinLabel(pin))
                 Spacer()
-                if let taskId = pin.linkedTaskId {
+                if let taskId = store.canvasTask(for: pin)?.id {
                     Button("Open →") {
                         onClose()
                         store.workspaceMode = .workbench
@@ -1931,24 +1936,32 @@ struct ScreenFocusLightboxView: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(ToolrollPalette.ink)
                     .buttonStyle(.plain)
-                } else {
+                } else if pin.canSubmit {
+                    Button(pin.kind == .options ? "Request options" : "Create task") {
+                        Task { await store.submitPins([pin], grouping: .perPin, planFirst: planFirst) }
+                    }
+                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                    .disabled(store.filingCanvasPins)
                     Button("Remove") {
                         store.deleteCanvasPin(id: pin.id)
                     }
+                    .disabled(store.filingCanvasPins)
                     .font(.system(size: 10.5))
                     .foregroundStyle(ToolrollPalette.muted)
                     .buttonStyle(.plain)
                 }
             }
 
+            if pin.layoutUnknown {
+                Text("Layout unknown").font(.caption).foregroundStyle(ToolrollPalette.muted)
+            }
             Text(pin.body)
                 .font(.system(size: 12))
                 .foregroundStyle(ToolrollPalette.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if let shotRel = pin.screenshotPath,
-               let root = store.canvasProjectRoot,
-               let thumb = CanvasThumbnailCache.shared.image(atPath: "\(root)/\(shotRel)", maxPixelDimension: 420) {
+            if let path = store.resolvedPinScreenshotPath(pin, projectName: store.canvasProjectName),
+               let thumb = CanvasThumbnailCache.shared.image(atPath: path, maxPixelDimension: 420) {
                 Image(nsImage: thumb)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
@@ -1962,21 +1975,21 @@ struct ScreenFocusLightboxView: View {
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.line, lineWidth: 1))
     }
 
-    private func submitFromFocus(fileImmediately: Bool) {
-        let userNote = taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        let edits = activeLiveEdits
-        guard !userNote.isEmpty || !edits.isEmpty else { return }
-
+    private var pinBody: String {
         var parts: [String] = []
-        if !userNote.isEmpty {
-            parts.append(userNote)
-        }
+        if !taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { parts.append(taskPrompt) }
+        let edits = activeLiveEdits
         if !edits.isEmpty {
             let diffSummary = edits.map { "• " + $0.formattedForTask() }.joined(separator: "\n")
             parts.append("Visual tweaks previewed on \(board.route):\n\(diffSummary)")
         }
-        let combinedBody = parts.joined(separator: "\n\n")
+        return parts.joined(separator: "\n\n")
+    }
 
+    private func submitFromFocus(fileImmediately: Bool) {
+        guard canSubmitTask else { return }
+        let combinedBody = pinBody
+        let edits = activeLiveEdits
         let pt = pinnedPoint ?? CGPoint(x: 0.5, y: 0.35)
         let capturedEl = selectedElement
         let elName = capturedEl?.displayName ?? edits.first?.elementLabel
@@ -1984,45 +1997,39 @@ struct ScreenFocusLightboxView: View {
         let elFile = capturedEl?.file ?? edits.first?.file ?? board.sourceFile
         let elLine = capturedEl?.line ?? edits.first?.line
         let shouldPlan = planFirst
-        let shouldCropShot = (viewMode == .live && capturedEl != nil && bridge.webView != nil)
+        let kind = selectedKind
+        let shouldCropShot = viewMode == .live && capturedEl != nil
         let cropFrac: CGRect? = capturedEl.map {
             CGRect(x: $0.rectXFrac, y: $0.rectYFrac, width: $0.rectWFrac, height: $0.rectHFrac)
         }
 
-        taskPrompt = ""
-        isStylePopoverOpen = false
-        isContextMenuOpen = false
-        isEditingCopy = false
-        pendingEdits.removeAll()
-
+        guard let draft = store.prepareCanvasPin(
+            session: session, route: board.route, path: board.path, xFrac: Double(pt.x), yFrac: Double(pt.y),
+            kind: kind, body: combinedBody, elementName: elName, elementSelector: elSel, elementFile: elFile, elementLine: elLine
+        ) else {
+            askProblem = store.notice?.message
+            return
+        }
+        isSavingPin = true
+        askProblem = nil
         Task {
-            var shotData: Data? = nil
-            if shouldCropShot {
-                shotData = await bridge.captureSnapshot(cropRectFrac: cropFrac)?.pngData
+            defer { isSavingPin = false }
+            let shot = shouldCropShot ? await bridge.captureSnapshot(cropRectFrac: cropFrac)?.pngData : nil
+            await store.saveCanvasPin(draft, screenshotPNG: shot, requiresScreenshot: shouldCropShot,
+                                      fileImmediately: fileImmediately, planFirst: shouldPlan) {
+                guard pinBody == combinedBody else { return }
+                taskPrompt = ""
+                isStylePopoverOpen = false
+                isContextMenuOpen = false
+                isEditingCopy = false
+                pendingEdits.removeAll()
             }
-            await store.createCanvasPin(
-                route: board.route,
-                path: board.path,
-                xFrac: Double(pt.x),
-                yFrac: Double(pt.y),
-                kind: selectedKind,
-                body: combinedBody,
-                elementName: elName,
-                elementSelector: elSel,
-                elementFile: elFile,
-                elementLine: elLine,
-                screenshotPNG: shotData,
-                fileImmediately: fileImmediately,
-                planFirst: shouldPlan
-            )
+            if session == store.canvasSession, store.notice?.kind == .refusal {
+                askProblem = store.notice?.message
+            }
         }
     }
 
-    private func resolvedURL(for path: String) -> String {
-        let cleanBase = store.canvasBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let cleanPath = path.hasPrefix("/") ? path : "/\(path)"
-        return "\(cleanBase)\(cleanPath)"
-    }
 }
 
 @MainActor
@@ -2108,11 +2115,12 @@ final class FocusWebBridge {
 
 private struct FocusLiveWebView: NSViewRepresentable {
     let bridge: FocusWebBridge
-    let urlString: String
+    let target: CanvasStaticCapture
+    let page: CanvasStaticCapture.Page
     let logicalWidth: Double
     let logicalHeight: Double
-    let sessionCookie: (name: String, value: String, origin: String)?
     let inspectorEnabled: Bool
+    let onLoadFailure: () -> Void
     let onElementSelected: (SelectedElementContext, Bool) -> Void
     let onInlineTextChanged: (String, String, Bool) -> Void
 
@@ -2450,8 +2458,7 @@ private struct FocusLiveWebView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> WKWebView {
-        let config = SessionWebViews.configuration()
-        context.coordinator.consoleOrigin = SessionWebViews.consoleOrigin(for: urlString, cookie: sessionCookie)
+        let config = CanvasWebViews.configuration()
         config.userContentController.add(context.coordinator, name: "trFocusInspect")
         config.userContentController.add(context.coordinator, name: "trFocusTextEdit")
         config.userContentController.addUserScript(WKUserScript(source: Self.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
@@ -2459,7 +2466,11 @@ private struct FocusLiveWebView: NSViewRepresentable {
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = context.coordinator
         bridge.webView = webView
-        context.coordinator.load(webView: webView, urlString: urlString, cookie: sessionCookie)
+        CanvasWebViews.load(webView, target: target, page: page) {
+            guard bridge.webView === webView else { return }
+            bridge.webView = nil
+            onLoadFailure()
+        }
         return webView
     }
 
@@ -2467,16 +2478,11 @@ private struct FocusLiveWebView: NSViewRepresentable {
         bridge.webView = webView
         context.coordinator.onElementSelected = onElementSelected
         context.coordinator.onInlineTextChanged = onInlineTextChanged
-        if context.coordinator.loadedURL != urlString {
-            context.coordinator.load(webView: webView, urlString: urlString, cookie: sessionCookie)
-        }
         webView.evaluateJavaScript("window.__trFocusInspectOn = \(inspectorEnabled ? "true" : "false");", completionHandler: nil)
     }
 
     @MainActor
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
-        var loadedURL: String = ""
-        var consoleOrigin: String?
         var onElementSelected: (SelectedElementContext, Bool) -> Void
         var onInlineTextChanged: (String, String, Bool) -> Void
 
@@ -2488,17 +2494,12 @@ private struct FocusLiveWebView: NSViewRepresentable {
             self.onInlineTextChanged = onInlineTextChanged
         }
 
-        func load(webView: WKWebView, urlString: String, cookie: SessionWebViews.Cookie?) {
-            loadedURL = urlString
-            SessionWebViews.load(webView, urlString: urlString, consoleOrigin: consoleOrigin, cookie: cookie)
-        }
-
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
-            decisionHandler(SessionWebViews.decide(navigationAction, consoleOrigin: consoleOrigin))
+            decisionHandler(CanvasWebViews.decide(navigationAction))
         }
 
         func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
-            SessionWebViews.checkRedirect(webView, consoleOrigin: consoleOrigin)
+            webView.stopLoading()
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {

@@ -26,6 +26,8 @@ say() { printf 'progress: %s\n' "$*"; }
 fail() { printf 'error: %s\n' "$*"; exit 1; }
 
 repo=""
+manifest=""
+build_digest=""
 surface="ios"
 state_key=""
 cache_dir=""
@@ -36,6 +38,8 @@ device_name="Toolroll Canvas"
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --manifest) manifest="${2:?}"; shift 2 ;;
+    --build-digest) build_digest="${2:?}"; shift 2 ;;
     --repo) repo="${2:?}"; shift 2 ;;
     --surface) surface="${2:?}"; shift 2 ;;
     --state-key) state_key="${2:?}"; shift 2 ;;
@@ -54,6 +58,7 @@ if [ -z "$repo" ]; then
   repo="$(cd "$(dirname "$0")/.." && pwd -P)"
 fi
 cd "$repo" || fail "can't open $repo"
+if [ -n "$build_digest" ] && [ "$(pwd -P)" != "$repo" ]; then fail "The project folder changed. Reopen Canvas."; fi
 repo="$(pwd -P)"
 
 case "$surface" in
@@ -83,7 +88,7 @@ git_refuses() {
 }
 
 # ---------------------------------------------------------------- the manifest
-manifest="$repo/.youi/screens/app.json"
+manifest="${manifest:-$repo/.youi/screens/app.json}"
 [ -f "$manifest" ] && [ ! -L "$manifest" ] || fail ".youi/screens/app.json isn't in $repo"
 extract() { plutil -extract "$1" raw -o - "$manifest" 2>/dev/null; }
 
@@ -105,7 +110,15 @@ scheme="$(extract "$S.build.scheme")"
 bundle_id="$(extract "$S.build.bundleId")"
 device_type="$(extract "$S.device")"
 plain_path "$xcode_project" || fail "build.project must be a path inside the project"
-[ -d "$xcode_project" ] || fail "$xcode_project isn't there"
+check_project() {
+  [ "$(cd -P "./$xcode_project" && pwd -P)" = "$repo/$xcode_project" ] || fail "Check the Xcode project folder."
+  if [ -n "$build_digest" ]; then
+    local file="./$xcode_project/project.pbxproj"
+    [ -f "$file" ] && [ ! -L "$file" ] && [ "$(shasum -a 256 < "$file" | cut -d ' ' -f 1)" = "$build_digest" ] ||
+      fail "The Xcode project changed. Reopen Canvas and confirm it again."
+  fi
+}
+check_project
 
 paths=()
 for ((i = 0; i < $(extract "$S.paths" || echo 0); i++)); do
@@ -190,6 +203,7 @@ xcrun simctl status_bar "$udid" override --time "9:41" --dataNetwork wifi --wifi
 # ---------------------------------------------------------------- build and install
 say "Building the app with Xcode…"
 derived="$cache_dir/dd"
+check_project
 if ! xcodebuild build -quiet \
     -project "$xcode_project" -scheme "$scheme" -configuration Debug \
     -destination "platform=iOS Simulator,id=$udid" \

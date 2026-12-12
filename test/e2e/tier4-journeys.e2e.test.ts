@@ -1,3 +1,4 @@
+import { inboxCaptureKey } from "../canvas-fixture.js";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
@@ -132,7 +133,7 @@ describe("Tier 4 — Real-World Multi-Step Application Journeys (1–6)", () => 
     expect(await phone.call("canvas.pin.create", { project: pid, screen: "app:ios/inbox", x: 0.5, y: 0.5, body: `sk-ant-api03-${"z".repeat(32)}` })).toMatchObject({ ok: false, code: "secret_refused" });
 
     // Clamped draft pin -> convert to task
-    const pin = await phone.call("canvas.pin.create", { project: pid, screen: "app:ios/inbox", variant: "light", x: -0.2, y: 1.5, body: "Polish header", createTask: false }) as { ok: true; result: { pin: { id: string } } };
+    const pin = await phone.call("canvas.pin.create", { project: pid, screen: "app:ios/inbox", variant: "light", key: await inboxCaptureKey(phone, pid, "light"), x: -0.2, y: 1.5, body: "Polish header", createTask: false }) as { ok: true; result: { pin: { id: string } } };
     const onDisk = JSON.parse(readFileSync(join(w.repo, ".youi", "requests", `${pin.result.pin.id}.json`), "utf8")) as { canvas: { xFrac: number; yFrac: number } };
     expect(onDisk.canvas).toMatchObject({ xFrac: 0.02, yFrac: 0.98 });
     const filed = await phone.call("canvas.pin.task", { project: pid, pin: pin.result.pin.id }) as { ok: true; result: { task: { id: string } } };

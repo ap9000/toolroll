@@ -22,6 +22,7 @@
  * twice. Trouble reaching a service is retried three times, 5 then 15
  * minutes apart; a check that fails is an answer, not trouble.
  */
+import { cleanupTemporaryCheckout, quarantined } from "./checkout-hold.js";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Runner } from "./backend.js";
@@ -358,7 +359,10 @@ async function runCheck(store: Store, flow: FlowRow, stage: FlowStage, script: F
   const secrets = Object.fromEntries((stage.secrets ?? []).map(name => [name, saved[name]!]));
   mkdirSync(io.scratch, { recursive: true });
   const path = copy ? join(io.scratch, `flow-check-${card.id}-${card.entry}`) : cleanFolder(io.scratch, `flow-run-${card.id}-${card.entry}`);
+  const cleanup = () => cleanupTemporaryCheckout(path, path, copy ? () =>
+    io.git("git", ["-C", flow.repo, "worktree", "remove", "--force", path], { timeoutMs: 60_000 }) : undefined);
   if (copy) {
+    if (quarantined(path)) return { state: "failed", said: `The checkout transfer didn't finish. Inspect ${path} before retrying.` };
     rmSync(path, { recursive: true, force: true });
     const added = await io.git("git", ["-C", flow.repo, "worktree", "add", "--detach", path, commit ?? io.base], { timeoutMs: 120_000 });
     if (added.code !== 0) return { state: "retry", said: `Couldn't make a copy of${where}: ${added.stderr.trim().split("\n")[0]?.slice(0, 160) ?? "git refused"}.` };
@@ -371,8 +375,7 @@ async function runCheck(store: Store, flow: FlowRow, stage: FlowStage, script: F
   const standing = !wantsBrowser ? null : running === null || running.stages.find(one => one.id === stage.id) === undefined || JSON.stringify(running.stages.find(one => one.id === stage.id)) !== JSON.stringify(stage)
     ? { allowed: false as const, said: "This zone changed while it was starting, so it didn't run." } : browserStanding(store, flow.id, stage.id, { definition: running, script });
   if (standing !== null && !standing.allowed) {
-    if (copy) await io.git("git", ["-C", flow.repo, "worktree", "remove", "--force", path], { timeoutMs: 60_000 }).catch(() => undefined);
-    rmSync(path, { recursive: true, force: true });
+    await cleanup();
     return { state: "failed", said: standing.said };
   }
   const launch = await flowLaunch(store, { repo: flow.repo, folder: path, scratch: io.scratch, copy, policy: store.flowFencePolicy(flow.id), ...(standing?.allowed === true ? { browser: true as const } : {}), ...(io.fenceAvailable === undefined ? {} : { available: io.fenceAvailable }), ...(io.home === undefined ? {} : { home: io.home }) });
@@ -418,8 +421,7 @@ async function runCheck(store: Store, flow: FlowRow, stage: FlowStage, script: F
     return { state: "passed", said: `${script.name} ran${where} and picked ${route.answer}.`, log, exitCode: 0, to: route.to, ...(output === undefined ? {} : { output }) };
   } finally {
     if (launch !== null && !("problem" in launch)) launch.dispose();
-    if (copy) await io.git("git", ["-C", flow.repo, "worktree", "remove", "--force", path], { timeoutMs: 60_000 }).catch(() => undefined);
-    rmSync(path, { recursive: true, force: true });
+    await cleanup();
   }
 }
 

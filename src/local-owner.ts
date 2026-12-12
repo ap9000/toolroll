@@ -164,6 +164,7 @@ export const LOCAL_OWNER_ACTS = Object.freeze([
   "roadmap-manage",
   // Shared Browser (`browser.v1`): open, take over, forward human input, trigger host-side 1Password fill, and close.
   "shared-browser",
+  "canvas-capture",
   // Fast mode (plan-v2 §Slice B #2): mode sign, ACP Check agent, PR merge, check-access and sandbox settings.
   // Handlers admit local-owner only when fastOwnerMay(...) holds; secure mode keeps refusing local-owner here.
   "mode-sign",

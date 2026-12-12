@@ -358,6 +358,7 @@ public actor ToolrollClient {
             throw ToolrollClientError.unauthenticated
         }
 
+        let composer = path == "/tasks/add" || path == "/chat" || path.hasSuffix("/steer")
         if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             let words = (obj["words"] as? String)
                 ?? (obj["error"] as? String)
@@ -365,7 +366,8 @@ public actor ToolrollClient {
                 ?? (obj["message"] as? String)
                 ?? ""
             let outcome = obj["outcome"] as? String
-            if outcome == "refused" || http.statusCode >= 400 {
+            let ok = obj["ok"] as? Bool
+            if outcome == "refused" || http.statusCode >= 400 || (composer && (ok == false || (outcome != "done" && ok != true))) {
                 throw Self.refusal(words.isEmpty ? "Action refused (\(http.statusCode))." : words)
             }
             return FormActReply(words: words.isEmpty ? defaultDone : words, landedAt: http.url,
@@ -380,6 +382,16 @@ public actor ToolrollClient {
             throw Self.refusal(problem)
         }
         let location = http.value(forHTTPHeaderField: "Location")
+        if composer {
+            let target = location.flatMap { URL(string: $0, relativeTo: http.url) } ?? http.url
+            let task = Self.filedTaskId(landedAt: http.url, location: location)
+            let sent = target.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: true) }?.queryItems?.first { $0.name == "sent" }?.value
+            let confirmed = path == "/tasks/add" ? task != nil :
+                task.map { "/t/\($0)/steer" } == path && sent != nil && sent == fields.first { $0.0 == "key" }?.1
+            guard confirmed, (200...399).contains(http.statusCode) else {
+                throw ToolrollClientError.refused("Toolroll didn’t confirm delivery. Check before retrying.")
+            }
+        }
         if let said = redirectOutcome.said {
             return FormActReply(words: said, landedAt: http.url, location: location)
         }
@@ -550,7 +562,8 @@ public actor ToolrollClient {
             if http.statusCode == 401 {
                 throw ToolrollClientError.unauthenticated
             }
-            if let decoded = try? decoder.decode(T.self, from: data) {
+            let sending = type == DirectChatStartedResponse.self || type == DirectChatAttachedResponse.self
+            if !sending || (200...299).contains(http.statusCode), let decoded = try? decoder.decode(T.self, from: data) {
                 return decoded
             }
             if !(200...299).contains(http.statusCode) {
@@ -646,14 +659,21 @@ public actor ToolrollClient {
     public func sendDirectChatMessage(
         threadId: String,
         prompt: String,
-        requestId: String = DirectChatDateParser.makeHex32RequestId()
+        requestId: String = DirectChatDateParser.makeHex32RequestId(),
+        expectedPredecessor: String? = nil
     ) async throws -> DirectChatStartedResponse {
         let enc = threadId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? threadId
-        return try await sendDirectChatForm(
+        var fields = [("prompt", prompt), ("request", requestId)]
+        if let expectedPredecessor { fields.append(("expectedPredecessor", expectedPredecessor)) }
+        let reply = try await sendDirectChatForm(
             path: "/engine/direct-chats/\(enc)/messages",
-            fields: [("prompt", prompt), ("request", requestId)],
+            fields: fields,
             as: DirectChatStartedResponse.self
         )
+        guard reply.ok, reply.threadId == threadId, reply.turnId?.isEmpty == false else {
+            throw ToolrollClientError.refused(reply.error ?? "Toolroll didn’t confirm the message.")
+        }
+        return reply
     }
 
     public func stopDirectChat(threadId: String) async throws -> DirectChatMutatedResponse {
@@ -1594,8 +1614,8 @@ public actor ToolrollClient {
             includeMutationKey: true
         )
         let reply = try await send(req, as: LeadAttachmentUploadResponse.self)
-        if !reply.ok, let problem = reply.problem ?? reply.error, !problem.isEmpty {
-            throw ToolrollClientError.refused(problem)
+        guard reply.ok, reply.attachment?.id.isEmpty == false else {
+            throw ToolrollClientError.refused(reply.problem ?? reply.error ?? "Toolroll didn’t confirm the attachment.")
         }
         return reply
     }
@@ -1605,7 +1625,8 @@ public actor ToolrollClient {
         project: String? = nil,
         session: Int? = nil,
         images: [LeadImageUpload] = [],
-        attachmentIds: [String] = []
+        attachmentIds: [String] = [],
+        requestId: String = DirectChatDateParser.makeHex32RequestId()
     ) async throws -> String {
         let imagesJson: String? = {
             guard !images.isEmpty, let data = try? JSONEncoder().encode(images) else { return nil }
@@ -1618,7 +1639,7 @@ public actor ToolrollClient {
         if case .localSession(let s) = transport {
             var fields = [
                 ("message", message),
-                ("request", Self.leadRequestId()),
+                ("request", requestId),
                 ("instant", "1"),
             ]
             if let session { fields.append(("request-session", String(session))) }
@@ -1631,7 +1652,7 @@ public actor ToolrollClient {
         struct ChatReply: Codable { let ok: Bool?; let message: String?; let problem: String?; let error: String? }
         var items = [
             URLQueryItem(name: "message", value: message),
-            URLQueryItem(name: "request", value: Self.leadRequestId()),
+            URLQueryItem(name: "request", value: requestId),
         ]
         if let session { items.append(URLQueryItem(name: "request-session", value: String(session))) }
         if let project, !project.isEmpty {
@@ -1651,6 +1672,7 @@ public actor ToolrollClient {
         if let problem = reply.problem ?? reply.error, !problem.isEmpty {
             throw ToolrollClientError.refused(problem)
         }
+        guard reply.ok == true else { throw ToolrollClientError.refused(reply.message ?? "Lead didn’t confirm delivery.") }
         return reply.message ?? "Sent to Lead."
     }
 
@@ -1952,6 +1974,10 @@ public actor ToolrollClient {
         try await fileTask(title: title, project: project, body: body, planFirst: planFirst).message
     }
 
+    private static func validFiledTaskId(_ id: String) -> Bool {
+        id.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"#, options: .regularExpression) != nil
+    }
+
     /// The task id a filing landed on: the console answers a filing with its new task's page, `…/t/<id>`.
     public static func filedTaskId(landedAt: URL?, location: String?) -> String? {
         let candidates: [URL] = [location.flatMap { URL(string: $0, relativeTo: landedAt) }, landedAt].compactMap { $0 }
@@ -1959,29 +1985,48 @@ public actor ToolrollClient {
             let parts = url.path.split(separator: "/", omittingEmptySubsequences: true)
             guard parts.count >= 2, parts[parts.count - 2] == "t" else { continue }
             let id = String(parts[parts.count - 1])
-            if id.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"#, options: .regularExpression) != nil { return id }
+            if validFiledTaskId(id) { return id }
         }
         return nil
     }
 
-    /// File a task and say which one it is: the id comes from the page the filing landed on; nil when the console
-    /// didn't say (a remote workspace answers through the CLI, which names no page).
+    /// The task ID comes from the local redirect or the remote CLI’s task add envelope.
     /// A local filing always sends `plain`: without it the console may answer a Just code filing with its in-place
     /// Build-this offer, which the Mac can't show, so nothing would be filed. With it the task is filed and keeps the
     /// person's choice (`plan-first` only for Plan first; its absence means planning is skipped), as the remote CLI does.
-    public func fileTask(title: String, project: String?, body: String, planFirst: Bool) async throws -> (message: String, taskId: String?) {
+    public func fileTask(title: String, project: String?, body: String, planFirst: Bool, key: String = DirectChatDateParser.makeHex32RequestId(), canvasKey: String? = nil) async throws -> (message: String, taskId: String?) {
         if !transport.isLocalSession {
             var argv = ["task", "add", title]
             if let project, !project.isEmpty { argv += ["--repo", project] }
             if !body.isEmpty { argv += ["--goal", body] }
             argv.append(planFirst ? "--plan" : "--just-code")
-            return (try await runRemoteCli(argv: argv, defaultDone: "Task filed."), nil)
+            let output = try await runRemoteCli(argv: argv + ["--key", canvasKey ?? key, "--json"], defaultDone: "")
+            struct Filing: Decodable {
+                struct FiledTask: Decodable { let id: String }
+                let ok: Bool
+                let command: String
+                let task: FiledTask?
+                let message: String?
+            }
+            let reply = try? decoder.decode(Filing.self, from: Data(output.utf8))
+            guard let reply, reply.ok, reply.command == "task add",
+                  let id = reply.task?.id, Self.validFiledTaskId(id) else {
+                throw ToolrollClientError.refused(reply?.message ?? "Task creation wasn’t confirmed. Check Tasks before retrying.")
+            }
+            return ("Task filed.", id)
         }
         var fields = [
             ("title", title),
             ("planning-policy", "choice"),
             ("plain", "1"),
         ]
+        if let canvasKey {
+            // Canvas replays by batch ID and exact proposal. Other drafts use the console filing key.
+            fields.append(("id", canvasKey))
+            fields.append(("acceptance", "Requested UI change from the Canvas pin is applied and verified. | manual-review"))
+        } else {
+            fields.append(("filing-key", key))
+        }
         if planFirst {
             fields.append(("plan-first", "1"))
         }
@@ -1990,6 +2035,9 @@ public actor ToolrollClient {
         }
         if !body.isEmpty {
             fields.append(("goal", body))
+            if canvasKey == nil {
+                fields.append(("acceptance", "What the description asks for is done. | manual-review"))
+            }
         }
         let reply = try await renewingStaleSession {
             try await sendFormActReply(path: "/tasks/add", fields: fields, defaultDone: planFirst ? "Filed. A plan comes first." : "Filed.")
@@ -1997,7 +2045,7 @@ public actor ToolrollClient {
         return (reply.words, Self.filedTaskId(landedAt: reply.landedAt, location: reply.location))
     }
 
-    public func steerTask(taskId: String, note: String, liveRun: Int? = nil) async throws -> String {
+    public func steerTask(taskId: String, note: String, liveRun: Int? = nil, key: String = DirectChatDateParser.makeHex32RequestId()) async throws -> String {
         if transport.isLocalSession, let runId = liveRun {
             let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
             return try await sendFormAct(
@@ -2006,22 +2054,26 @@ public actor ToolrollClient {
                     ("note", note),
                     ("return", "task"),
                     ("run", String(runId)),
-                    ("key", UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(24).description),
+                    ("key", key),
                 ],
                 defaultDone: "Steering note delivered."
             )
         }
-        return try await runRemoteCli(argv: ["task", "steer", taskId, note], defaultDone: "Steering note delivered.")
+        return try await runRemoteCli(argv: ["task", "steer", taskId, "--note", note, "--key", key], defaultDone: "Steering note delivered.")
     }
 
     private func runRemoteCli(argv: [String], defaultDone: String) async throws -> String {
-        struct CliReply: Codable { let ok: Bool?; let message: String?; let stdout: String?; let stderr: String?; let error: String?; let exit: Int? }
-        let payload = try JSONSerialization.data(withJSONObject: ["argv": argv, "files": []])
+        struct CliReply: Decodable { let exitCode: Int; let stdout: String; let stderr: String }
+        let payload = try JSONSerialization.data(withJSONObject: ["argv": argv, "files": [String: String]()])
         let res = try await send(try makeRequest(path: "/api/cli", method: "POST", body: payload), as: CliReply.self)
-        if let code = res.exit, code != 0 {
-            throw ToolrollClientError.refused(res.stderr ?? res.error ?? res.message ?? "Command failed.")
+        let output = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard res.exitCode == 0 else {
+            let error = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            let envelope = try? JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any]
+            let reason = envelope?["message"] as? String ?? (error.isEmpty ? output : error)
+            throw ToolrollClientError.refused(reason.isEmpty ? "Command failed." : reason)
         }
-        return res.message ?? res.stdout?.trimmingCharacters(in: .whitespacesAndNewlines) ?? defaultDone
+        return output.isEmpty ? defaultDone : output
     }
 
     // MARK: - Multiplayer & Candidate Mutations

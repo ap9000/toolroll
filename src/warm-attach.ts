@@ -1,7 +1,7 @@
 import { lstatSync } from "node:fs";
 import { detachShared, matchesSharedLinks, readyCopy, sharingFor } from "./shared-deps.js";
 import type { Store } from "./store.js";
-import { cleanSlot, isSlotOccupied, slotIdentity, type SlotCheck } from "./warm-slot.js";
+import { cleanSlot, holdHandoff, isSlotOccupied, slotIdentity, type SlotCheck } from "./warm-slot.js";
 import { safePoolPath, type WorktreePool } from "./worktree.js";
 
 export type WarmClaimResult =
@@ -11,6 +11,7 @@ export type WarmClaimResult =
       baseCommit: string;
       fastForwarded: boolean;
       prelinkedKey: string | null;
+      finishHandoff: () => void;
     }
   | { ok: false; reason: string };
 
@@ -65,20 +66,36 @@ export function verifyWarmSetup(
  * A checkout we cannot account for must block a cold add at the same destination. */
 export async function transferWarmSlot(args: WarmTransfer, path: string, gitdir: string, depsKey: string | null, fastForwarded: boolean): Promise<WarmClaimResult> {
   const { repo, poolRoot, target, oid, branch } = args;
+  let clearSlot: (() => void) | undefined;
+  let clearTarget: (() => void) | undefined;
   try {
     // Branch creation may have outlasted the writer. Occupancy alone misses saved edits.
     if (isSlotOccupied(path, args.occupied) || !await cleanSlot(args, path, gitdir, oid, depsKey)
       || !safePoolPath(poolRoot, target) || lstatSync(target, { throwIfNoEntry: false }) !== undefined) {
       return { ok: false, reason: "slot-changed" };
     }
+    // Both reservations are held. Publish the holds before the rename, including for
+    // another process reconciling while we wait for Git or after a crash.
+    clearSlot = holdHandoff(poolRoot, path, target, repo, branch);
+    clearTarget = holdHandoff(poolRoot, target, path, repo, branch);
     const move = await args.runRepoGit(repo, ["worktree", "move", path, target]);
     if (move.code === 0 && await cleanSlot(args, target, gitdir, oid, depsKey) && !isSlotOccupied(target, args.occupied)) {
       const attach = await args.runCheckoutGit(repo, target, ["symbolic-ref", "HEAD", `refs/heads/${branch}`]);
       if (attach.code === 0 && await cleanSlot(args, target, gitdir, oid, depsKey, branch)) {
-        return { ok: true, slotPath: path, baseCommit: oid, fastForwarded, prelinkedKey: depsKey };
+        clearSlot();
+        return { ok: true, slotPath: path, baseCommit: oid, fastForwarded, prelinkedKey: depsKey, finishHandoff: clearTarget };
       }
     }
   } catch { /* Find the checkout before deciding whether it is safe to retry. */ }
-  const restored = slotIdentity(repo, path, poolRoot)?.gitdir === gitdir || await restoreWarmSlot(args, path, gitdir);
-  return { ok: false, reason: restored ? "attach-failed" : "checkout-kept" };
+  try {
+    const original = slotIdentity(repo, path, poolRoot);
+    const restored = (original?.gitdir === gitdir && original.head === oid)
+      || (clearTarget !== undefined && await restoreWarmSlot(args, path, gitdir));
+    if (restored && safePoolPath(poolRoot, target) && lstatSync(target, { throwIfNoEntry: false }) === undefined) {
+      clearSlot?.();
+      clearTarget?.();
+      return { ok: false, reason: "attach-failed" };
+    }
+  } catch { /* An uncertain return or a hold we cannot clear blocks the retry. */ }
+  return { ok: false, reason: "checkout-kept" };
 }

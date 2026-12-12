@@ -28,7 +28,7 @@ struct CanvasHomeView: View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(appState.canWriteCanvas && (!appState.isOffline || appState.usesDemoData)
+                    Text(appState.canDropCanvasPin && (!appState.isOffline || appState.usesDemoData)
                          ? "Review captured screens. Approvers can add pins."
                          : "Review captured screens and pins.")
                         .font(.subheadline)
@@ -180,8 +180,12 @@ struct CanvasProjectView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.toolrollAppearance) private var appearance
 
-    private var canCapture: Bool {
+    private var captureAccess: Bool {
         store.appState.canWriteCanvas && (!store.appState.isOffline || store.appState.usesDemoData)
+    }
+
+    private var canCapture: Bool {
+        captureAccess && capture?.capabilities.canStart == true
     }
 
     private var capture: CanvasCaptureStatus? {
@@ -199,7 +203,10 @@ struct CanvasProjectView: View {
                 if let capture {
                     if capture.state == .running {
                         captureRunningBanner(capture)
-                    } else if capture.state == .failed, let message = capture.error ?? store.captureError(project.id) {
+                    } else if captureAccess && !capture.capabilities.canStart {
+                        CanvasNotice(symbol: "camera.viewfinder", title: "Set up capture on your Mac",
+                                     message: capture.error ?? "In Canvas, choose Set up capture and approve a server or HTML files.")
+                    } else if canCapture, capture.state == .failed, let message = capture.error ?? store.captureError(project.id) {
                         CanvasInlineError(message: message) {
                             Task { await store.startCapture(project: project.id) }
                         }
@@ -207,40 +214,15 @@ struct CanvasProjectView: View {
                 }
                 if let value = listing.value {
                     if let failure = listing.failure { CanvasInlineError(message: failure) { Task { await store.loadProject(project.id) } } }
-                    if value.sections.allSatisfy({ $0.capturedCount == 0 }) {
+                    if value.sections.allSatisfy({ $0.capturedCount == 0 }), !isCapturing, capture?.state != .failed {
                         if canCapture {
-                            VStack(spacing: 14) {
-                                Image(systemName: "camera.viewfinder")
-                                    .font(.title2)
-                                    .foregroundStyle(appearance.signalText)
-                                    .accessibilityHidden(true)
-                                Text(isCapturing ? "Capturing on your Mac…" : "No captures yet")
-                                    .font(.headline)
-                                    .foregroundStyle(ToolrollTheme.ink)
-                                Text(isCapturing
-                                    ? (capture?.progress ?? "Building and photographing screens on your Mac. They appear here automatically.")
-                                    : "Capture this project's screens right on your Mac so you can inspect and pin changes from here.")
-                                    .font(.subheadline)
-                                    .foregroundStyle(ToolrollTheme.muted)
-                                    .multilineTextAlignment(.center)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                if !isCapturing {
-                                    Button {
-                                        Task { await store.startCapture(project: project.id) }
-                                    } label: {
-                                        Label("Capture screens", systemImage: "camera.viewfinder")
-                                    }
-                                    .buttonStyle(InkButtonStyle(compact: true))
-                                    .frame(maxWidth: 240)
-                                    .padding(.top, 2)
-                                }
-                            }
-                            .padding(24)
-                            .frame(maxWidth: .infinity)
-                            .card()
-                        } else {
                             CanvasNotice(symbol: "camera.viewfinder", title: "No captures yet",
-                                         message: "Open the Canvas on your Mac to capture this project's screens. They show here after that.")
+                                         message: "Use the target approved on your Mac.", actionLabel: "Capture screens") {
+                                Task { await store.startCapture(project: project.id) }
+                            }
+                        } else if !captureAccess || capture == nil {
+                            CanvasNotice(symbol: "camera.viewfinder", title: "No captures yet",
+                                         message: "Open Canvas on your Mac to capture screens.")
                         }
                     }
                     ForEach(value.sections) { section in
@@ -267,7 +249,7 @@ struct CanvasProjectView: View {
         .navigationTitle(project.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if canCapture {
+            if canCapture, listing.value?.sections.contains(where: { $0.capturedCount > 0 }) == true {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         Task { await store.startCapture(project: project.id) }
@@ -327,7 +309,8 @@ struct CanvasProjectView: View {
     }
 
     private func sectionView(_ section: CanvasSection) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let supported = canCapture && capture?.capabilities.permits(section.kind, id: section.id) == true
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(section.title)
                     .font(.title3.weight(.semibold))
@@ -335,7 +318,7 @@ struct CanvasProjectView: View {
                     .accessibilityAddTraits(.isHeader)
                 if section.stale == true { CanvasStaleBadge() }
                 Spacer(minLength: 0)
-                if canCapture {
+                if supported, capture?.capabilities.app.isEmpty == false {
                     Button {
                         let target = section.kind == .web ? "web" : "app"
                         let surface = section.kind == .app ? section.id : nil
@@ -353,9 +336,13 @@ struct CanvasProjectView: View {
                     .font(.footnote)
                     .foregroundStyle(ToolrollTheme.muted)
             }
-            if section.stale == true {
-                Text(canCapture
-                    ? "The code changed since these were captured. Tap Recapture to update them from your Mac."
+            if canCapture && !supported && section.kind == .app {
+                Text("Start Simulator captures in Canvas on your Mac.")
+                    .font(.footnote)
+                    .foregroundStyle(ToolrollTheme.muted)
+            } else if section.stale == true {
+                Text(supported
+                    ? "The code changed since these screens were captured."
                     : "The code changed since these were captured. Recapture on your Mac to update them.")
                     .font(.footnote)
                     .foregroundStyle(ToolrollTheme.muted)
@@ -552,12 +539,14 @@ struct CanvasNotice: View {
     let symbol: String
     let title: String
     let message: String
+    let actionLabel: String
     var retry: (() -> Void)?
 
-    init(symbol: String, title: String, message: String, retry: (() -> Void)? = nil) {
+    init(symbol: String, title: String, message: String, actionLabel: String = "Try again", retry: (() -> Void)? = nil) {
         self.symbol = symbol
         self.title = title
         self.message = message
+        self.actionLabel = actionLabel
         self.retry = retry
     }
 
@@ -577,7 +566,7 @@ struct CanvasNotice: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             if let retry {
-                Button("Try again", action: retry)
+                Button(actionLabel, action: retry)
                     .buttonStyle(OutlineButtonStyle())
                     .padding(.top, 4)
             }

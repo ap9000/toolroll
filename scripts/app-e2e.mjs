@@ -3554,7 +3554,10 @@ async function fileLocally(on, base, words) {
   await on.goto(`${base}/tasks/new`);
   await waitFor(on.locator('form[action="/tasks/add"] textarea[name="title"]'), "New task", { timeoutMs: 15_000, seen: () => saysNow(on) });
   await on.fill('form[action="/tasks/add"] textarea[name="title"]', words);
-  await Promise.all([on.waitForNavigation(), on.click('form[action="/tasks/add"] button.k-send')]);
+  // New task answers in place: either the exact terms (Build / Plan it first) or, once filed, the task page.
+  await on.click('form[action="/tasks/add"] button.k-send');
+  await until("New task to answer", async () => /\/t\//.test(on.url()) || await on.locator('form[action="/tasks/add"] button', { hasText: "Plan it first" }).count() > 0,
+    { timeoutMs: 20_000, everyMs: 150 });
   // Small work shows its exact terms first; these journeys take the plan road.
   const plan = on.locator('form[action="/tasks/add"] button', { hasText: "Plan it first" });
   if (await plan.count() > 0) await Promise.all([on.waitForNavigation(), plan.click()]);
@@ -3632,7 +3635,8 @@ await journey("easy-start", SCRIPTED, "A new laptop install opens signed in with
   await Promise.all([on.waitForNavigation(), starter.click()]);
   const drafted = await on.inputValue('form[action="/tasks/add"] textarea[name="title"]');
   if (!/whole cents/.test(drafted)) throw new Error(`the starter drafted: ${drafted}`);
-  await Promise.all([on.waitForNavigation(), on.click('form[action="/tasks/add"] button.k-send')]);
+  // New task keeps the draft until the console answers, then shows the exact terms in place (no full page load).
+  await on.click('form[action="/tasks/add"] button.k-send');
   // A small task: its exact terms, and Build is the yes, with no password on this computer.
   const buildForm = on.locator("form#fast-build");
   await waitFor(buildForm, "the exact terms and Build", { timeoutMs: 15_000, seen: () => saysNow(on) });
@@ -3687,8 +3691,14 @@ await journey("easy-start", SCRIPTED, "After a restart an open tab says how to r
   const before = laptopRows("SELECT COUNT(*) AS n FROM task")[0].n;
   await on.goto(`${install.base}/tasks/new`);
   await on.fill('form[action="/tasks/add"] textarea[name="title"]', "Refuse a negative discount with a clear error, and test it.");
-  const [answer] = await Promise.all([on.waitForNavigation(), on.click('form[action="/tasks/add"] button.k-send')]);
+  // New task answers in place (the draft stays): wait for the POST's answer and the refusal shown with it.
+  const [answer] = await Promise.all([
+    on.waitForResponse(response => new URL(response.url()).pathname === "/tasks/add" && response.request().method() === "POST"),
+    on.click('form[action="/tasks/add"] button.k-send'),
+  ]);
   if (answer?.status() !== 409) throw new Error(`a change after the restart answered ${answer?.status()}: ${await saysNow(on)}`);
+  await until("the in-place refusal", async () => /Toolroll restarted/.test(await saysNow(on)), { timeoutMs: 10_000, everyMs: 150 });
+  if (!(await on.inputValue('form[action="/tasks/add"] textarea[name="title"]')).includes("negative discount")) throw new Error("the refused draft was not kept");
   if (!(await saysNow(on)).includes("Toolroll restarted — run `toolroll --web` to reconnect.") && !(await saysNow(on)).includes("Toolroll restarted — run toolroll --web to reconnect.")) throw new Error(`the refusal says: ${await saysNow(on)}`);
   if (laptopRows("SELECT COUNT(*) AS n FROM task")[0].n !== before) throw new Error("a task was filed after the restart without reconnecting");
   await bothSizes(on, "7-restarted-refused", "easy-start");

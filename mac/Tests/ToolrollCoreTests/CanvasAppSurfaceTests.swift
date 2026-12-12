@@ -109,28 +109,41 @@ struct CanvasAppSurfaceTests {
 
     @Test("The capture script computes the very same key as the Mac, clean or dirty")
     func scriptKeyParity() throws {
-        let root = try twoSurfaceRepo()
+        let temp = try twoSurfaceRepo()
+        let root = try #require(CanvasStaticCapture.canonical(temp))
         defer { try? FileManager.default.removeItem(atPath: root) }
-        func scriptKey() throws -> String {
+        func scriptKey(_ extra: [String] = [], refused: Bool = false) throws -> String {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/bin/bash")
-            proc.arguments = ["\(repoRoot)/scripts/canvas-capture-ios.sh", "--repo", root, "--print-state-key"]
+            proc.arguments = ["\(repoRoot)/scripts/canvas-capture-ios.sh", "--repo", root, "--print-state-key"] + extra
             let pipe = Pipe()
             proc.standardOutput = pipe
             proc.standardError = FileHandle.nullDevice
             try proc.run()
             proc.waitUntilExit()
-            #expect(proc.terminationStatus == 0)
+            #expect((proc.terminationStatus != 0) == refused)
             return String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         let swiftKey = { AppSurfaceStorage.surfaceStateKey(projectRoot: root, pathspecs: AppSurfaceStorage.pathspecs(including: ["ios"])) }
         #expect(try scriptKey() == swiftKey())
+        let surface = try #require(AppSurfaceStorage.loadManifest(projectRoot: root)?.surfaces.first)
+        let target = try #require(CanvasAppTarget(root: root, surface: surface))
+        #expect(try scriptKey(["--build-digest", target.buildDigest]) == swiftKey())
+        _ = try scriptKey(["--build-digest", String(repeating: "0", count: 64)], refused: true)
         try write("struct V { let edited = true }\n", "\(root)/ios/App/V.swift")
         try write("new file\n", "\(root)/ios/App/New.swift")
         try write("x\n", "\(root)/ios/App/zz é.swift")
         try FileManager.default.removeItem(atPath: "\(root)/ios/App.xcodeproj/project.pbxproj")
         try write("{}\n", "\(root)/ios/App.xcodeproj/other.pbxproj")
         #expect(try scriptKey() == swiftKey())
+        let saved = root + "/confirmed.json"
+        try FileManager.default.moveItem(atPath: root + "/.youi/screens/app.json", toPath: saved)
+        try write("{}", root + "/.youi/screens/app.json")
+        #expect(try scriptKey(["--manifest", saved]) == swiftKey())
+        let project = root + "/ios/App.xcodeproj"
+        try FileManager.default.moveItem(atPath: project, toPath: project + "-other")
+        try FileManager.default.createSymbolicLink(atPath: project, withDestinationPath: project + "-other")
+        _ = try scriptKey(["--manifest", saved], refused: true)
     }
 
     private let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13])
@@ -206,15 +219,15 @@ struct CanvasAppSurfaceTests {
                   captureStateKey: app ? "s-abc" : nil)
     }
 
-    @Test("Nobody signed in by name: the pin says \"you\", never a made-up person")
+    @Test("No author without a named account")
     func authorName() {
-        #expect(CanvasPin.authorName(account: "") == "you")
-        #expect(CanvasPin.authorName(account: nil) == "you")
-        #expect(CanvasPin.authorName(account: "  ") == "you")
+        #expect(CanvasPin.authorName(account: "") == nil)
+        #expect(CanvasPin.authorName(account: nil) == nil)
+        #expect(CanvasPin.authorName(account: "  ") == nil)
         #expect(CanvasPin.authorName(account: "rosa") == "rosa")
     }
 
-    @Test("The author's kind is written and read back, agent pins included")
+    @Test("Requests retain metadata without treating repository authors as verified")
     func authorKindRoundTrip() throws {
         let root = try tempDir("tr-pins")
         defer { try? FileManager.default.removeItem(atPath: root) }
@@ -223,10 +236,11 @@ struct CanvasAppSurfaceTests {
         YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: "p", pin: agent)
         YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: "p", pin: pin(author: "rosa"))
         let read = YouiCanvasStorage.loadPins(projectRoot: root)
-        #expect(read.first(where: { $0.id == "r-aaaaaaaaaa" })?.authorKind == "agent")
-        #expect(read.first(where: { $0.id == "r-aaaaaaaaaa" })?.author == "mcp:planner")
-        #expect(read.first(where: { $0.id == "r-0123456789" })?.authorKind == "person")
-        #expect(read.first(where: { $0.id == "r-0123456789" })?.author == "rosa")
+        #expect(read.count == 2)
+        #expect(read.allSatisfy { $0.author == nil })
+        let saved = try #require(read.first { $0.id == agent.id })
+        let metadata = YouiCanvasStorage.youiRequestPayload(projectName: "p", pin: saved)["author"] as? [String: String]
+        #expect(metadata == ["kind": "agent", "name": "mcp:planner"])
     }
 
     @Test("A draft options pin is marked a draft and asks nothing yet; a filed one carries youiyoux's task and offer")
@@ -250,7 +264,9 @@ struct CanvasAppSurfaceTests {
 
     @Test("The filed options request matches the fixture Toolroll's intake test files (test/fixtures/canvas)")
     func optionsFixture() throws {
-        let payload = YouiCanvasStorage.youiRequestPayload(projectName: "shop", pin: pin(kind: .options, draft: false, author: "Rosa"))
+        var queued = pin(kind: .options, draft: true, author: "Rosa")
+        queued.optionsRequested = true
+        let payload = YouiCanvasStorage.youiRequestPayload(projectName: "shop", pin: queued)
         let made = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
         let fixturePath = "\(repoRoot)/test/fixtures/canvas/mac-options-request.json"
         let fixture = try Data(contentsOf: URL(fileURLWithPath: fixturePath))
@@ -292,6 +308,71 @@ struct CanvasAppSurfaceTests {
         #expect(web.hasPrefix("1. Make the primary button calmer. (route `/flows` at (40%, 30%) · element `Button` · `src/button.tsx:12`"))
     }
 
+    @Test("Mac and phone file the same saved review item, including the capture and source")
+    func savedReviewItem() throws {
+        let root = try tempDir("tr-review")
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let fixture = try Data(contentsOf: URL(fileURLWithPath: "\(repoRoot)/test/fixtures/canvas/review-item.json"))
+        let item = try #require(JSONSerialization.jsonObject(with: fixture) as? [String: Any])
+        let request = try #require(item["request"] as? [String: Any])
+        let json = try JSONSerialization.data(withJSONObject: request)
+        try write(String(decoding: json, as: UTF8.self), "\(root)/.youi/requests/r-123456abcd.json")
+        let saved = try #require(YouiCanvasStorage.loadPins(projectRoot: root).first)
+        #expect(CanvasPinTaskText.body(batch: [saved], surfaces: []) == item["goal"] as? String)
+    }
+
+    @Test("A phone pin reopens only on the original layout and tile, without a repository byline")
+    func exactCapture() throws {
+        let root = try tempDir("tr-pin-version")
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let tile = URL(fileURLWithPath: "\(root)/flows-mobile.png")
+        try Data("first".utf8).write(to: tile)
+        var web = CanvasArtboard(route: "Flows", path: "/flows", x: 0, y: 0, latestImagePath: tile.path)
+        let key = try #require(web.captureKey)
+        let phone = CanvasPin(id: "r-0123456789", artboardRoute: "Flows", artboardPath: "/flows", xFrac: 0.5, yFrac: 0.4,
+                              kind: .change, body: "Align the title", author: "From the repository", isDraft: false,
+                              viewport: "mobile", captureKey: key)
+        try #require(YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: "p", pin: phone))
+        let saved = try #require(YouiCanvasStorage.loadPins(projectRoot: root).first)
+        #expect(saved.author == nil)
+        #expect(saved.captureKey == key)
+        #expect(saved.shows(on: web, viewport: .mobile))
+        #expect(!saved.shows(on: web, viewport: .desktop))
+        let legacy = pin()
+        #expect(legacy.layoutUnknown)
+        #expect(legacy.shows(on: web, viewport: .mobile))
+        #expect(legacy.shows(on: web, viewport: .desktop))
+        try Data("other".utf8).write(to: tile, options: .atomic)
+        web.latestImagePath = tile.path
+        #expect(!saved.shows(on: web, viewport: .mobile))
+        var app = CanvasArtboard(route: "Work", path: "app:ios/inbox", x: 0, y: 0)
+        app.surface = "ios"
+        app.appearance = "dark"
+        #expect(pin(app: true).shows(on: app, viewport: .desktop))
+        app.appearance = "light"
+        #expect(!pin(app: true).shows(on: app, viewport: .desktop))
+    }
+
+    @Test("A long note survives intact and a note over the wire limit is never saved as a prefix")
+    func noteLimit() throws {
+        let root = try tempDir("tr-long-note")
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        func save(_ text: String) -> URL? {
+            let note = CanvasPin(id: "r-0123456789", artboardRoute: "/", artboardPath: "/", xFrac: 0.5, yFrac: 0.4,
+                                 kind: .comment, body: text, author: "Rosa")
+            return YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: "p", pin: note)
+        }
+        let full = String(repeating: "📝", count: 2000)
+        #expect(save(full) != nil)
+        #expect(save(full + "!") == nil)
+        #expect(YouiCanvasStorage.loadPins(projectRoot: root).first?.body == full)
+        let options = CanvasPin(id: "r-0123456789", artboardRoute: "/", artboardPath: "/", xFrac: 0.5, yFrac: 0.4,
+                                kind: .options, body: full, author: "Rosa", isDraft: false)
+        let proposal = YouiCanvasStorage.optionsTask(for: options)
+        #expect(proposal["goal"] as? String == full)
+        #expect(try #require(proposal["title"] as? String).utf16.count <= 120)
+    }
+
     @Test("The filed task's id comes from the page the filing landed on, never from the list")
     func filedTaskId() {
         let base = URL(string: "http://127.0.0.1:4180/tasks/add")
@@ -328,25 +409,30 @@ struct CanvasAppSurfaceTests {
         #expect(!encoded.contains("evil"))
     }
 
-    @Test("The first Recapture of a project asks; the answer is remembered for that folder only, never in the repo")
+    @Test("A Simulator confirmation covers only the displayed project and app settings")
     func captureTrust() throws {
-        let suite = "tr-canvas-trust-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let root = try tempDir("tr-trust")
-        let other = try tempDir("tr-trust-other")
-        defer { try? FileManager.default.removeItem(atPath: root); try? FileManager.default.removeItem(atPath: other) }
-        #expect(!CanvasCaptureTrust.isTrusted(projectRoot: root, defaults: defaults))
-        CanvasCaptureTrust.trust(projectRoot: root, defaults: defaults)
-        #expect(CanvasCaptureTrust.isTrusted(projectRoot: root, defaults: defaults))
-        #expect(CanvasCaptureTrust.isTrusted(projectRoot: root + "/", defaults: defaults))
-        #expect(!CanvasCaptureTrust.isTrusted(projectRoot: other, defaults: defaults))
-        let link = other + "-link"
+        let tmp = try twoSurfaceRepo()
+        defer { try? FileManager.default.removeItem(atPath: tmp) }
+        let root = try #require(CanvasStaticCapture.canonical(tmp))
+        let surface = try #require(AppSurfaceStorage.loadManifest(projectRoot: root)?.surfaces.first)
+        let confirmed = try #require(CanvasAppTarget(root: root, surface: surface))
+        let bytes = try confirmed.snapshot()
+        #expect(AppSurfaceStorage.parseManifest(bytes)?.surfaces == [surface])
+        let link = root + "-link"
         try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: root)
         defer { try? FileManager.default.removeItem(atPath: link) }
-        #expect(CanvasCaptureTrust.isTrusted(projectRoot: link, defaults: defaults))
-        #expect(!FileManager.default.fileExists(atPath: "\(root)/.youi"))
-        #expect(CanvasCaptureTrust.question(projectName: "shop") == "Recapture builds and runs shop in the Simulator. Only do this for projects you trust.")
+        #expect(CanvasAppTarget(root: link, surface: surface) == nil)
+        let build = root + "/" + surface.build.project + "/project.pbxproj"
+        try write("changed build phases", build)
+        #expect(!confirmed.isCurrent)
+        try write("{}\n", build)
+        #expect(confirmed.isCurrent)
+        let manifest = root + "/" + AppSurfaceStorage.manifestPath
+        let source = try String(contentsOfFile: manifest, encoding: .utf8)
+        try write(source.replacingOccurrences(of: "--demo", with: "--other"), manifest)
+        #expect(!confirmed.isCurrent)
+        #expect(throws: (any Error).self) { try confirmed.snapshot() }
+        #expect(AppSurfaceStorage.parseManifest(bytes)?.surfaces == [surface])
     }
 
     @Test("Capture images are read only from the cache folder: no links, no outside paths, PNGs under 20 MB with one link")
@@ -414,9 +500,9 @@ struct CanvasAppSurfaceTests {
         #expect(!FileManager.default.fileExists(atPath: (root as NSString).appendingPathComponent("escaped.json")))
 
         let dir = (root as NSString).appendingPathComponent(".youi/requests")
-        try write(#"{"id":"../../planted","body":"x"}"#, (dir as NSString).appendingPathComponent("r-aaaaaaaaaa.json"))
-        try write(#"{"id":"r-bbbbbbbbbb","body":"x"}"#, (dir as NSString).appendingPathComponent("r-cccccccccc.json"))
-        try write(#"{"id":"r-dddddddddd","body":"ok"}"#, (dir as NSString).appendingPathComponent("r-dddddddddd.json"))
+        try write(#"{"schema":"youi.request/v1","kind":"change","status":"open","id":"../../planted","body":"x"}"#, (dir as NSString).appendingPathComponent("r-aaaaaaaaaa.json"))
+        try write(#"{"schema":"youi.request/v1","kind":"change","status":"open","id":"r-bbbbbbbbbb","body":"x"}"#, (dir as NSString).appendingPathComponent("r-cccccccccc.json"))
+        try write(#"{"schema":"youi.request/v1","kind":"change","status":"open","id":"r-dddddddddd","body":"ok"}"#, (dir as NSString).appendingPathComponent("r-dddddddddd.json"))
         #expect(YouiCanvasStorage.loadPins(projectRoot: root).map(\.id) == ["r-dddddddddd"])
     }
 

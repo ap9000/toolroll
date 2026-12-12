@@ -196,7 +196,7 @@ function fileAllocatedBytes(path: string): { isDir: boolean; mtimeMs: number; by
 export function storageReportCached(
   store: Store,
   databaseFile: string,
-  options: { checkoutNote?: string; cache?: StorageSizes; checkoutTotalBytes?: number; budgetMs?: number; cacheOnly?: boolean } = {},
+  options: { checkoutNote?: string; cache?: StorageSizes; checkoutTotalBytes?: number; checkoutCount?: number; budgetMs?: number; cacheOnly?: boolean } = {},
 ): { folder: string; total: number; lines: StorageLine[]; scanning: boolean } {
   const folder = dirname(databaseFile);
   const base = basename(databaseFile);
@@ -249,12 +249,12 @@ export function storageReportCached(
     for (const [name, size] of sizes) if (match(name)) { bytes += size; sizes.delete(name); }
     return bytes;
   };
-  const checkouts = store.listWorktrees();
+  const checkoutCount = options.checkoutCount ?? store.listWorktrees().length;
   let staged = 0;
   try { staged = readdirSync(join(folder, "staged-upgrades")).length; } catch { staged = 0; }
   const lines: StorageLine[] = [
     { what: "Database", bytes: take(name => name.startsWith(base)) },
-    { what: "Build checkouts", bytes: take(name => name === "worktrees"), count: checkouts.length, ...(options.checkoutNote === undefined ? {} : { note: options.checkoutNote }) },
+    { what: "Build checkouts", bytes: take(name => name === "worktrees"), count: checkoutCount, ...(options.checkoutNote === undefined ? {} : { note: options.checkoutNote }) },
     { what: "Shared dependencies", bytes: take(name => name === DEPS_FOLDER), count: sharedCopies(join(folder, DEPS_FOLDER)).length, note: "one install per lockfile, linked into checkouts; one unused for a week goes" },
     { what: "Staged releases", bytes: take(name => name === "staged-upgrades"), count: staged, note: "kept: the one running, the one before it and the newest" },
     { what: "Evidence", bytes: take(name => name === "evidence"), note: "the audit record of every run; kept" },

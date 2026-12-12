@@ -9,8 +9,8 @@ public protocol CanvasDataSource: Sendable {
     func thumbnail(project: String, screen: String, variant: CanvasVariant, key: String?) async throws -> CanvasImageData
     /// The whole capture, read in pieces and checked against the Mac's digest.
     func image(project: String, screen: String, variant: CanvasVariant, key: String?) async throws -> CanvasImageData
-    /// Drops a new pin on a Canvas screen (`canvas.v2`).
-    func createPin(project: String, screen: String, variant: CanvasVariant?, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult
+    /// Drops a pin on a specific capture. Retries of this draft use the same key (`canvas.v3`).
+    func createPin(project: String, screen: String, variant: CanvasVariant, key: String, idempotencyKey: String, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult
     /// Files a planned task from an existing open pin (`canvas.v2`).
     func createTaskFromPin(project: String, pin: String) async throws -> CanvasPinActionResult
     /// Marks a pin addressed (done) or reopens it (`canvas.v2`).
@@ -22,7 +22,7 @@ public protocol CanvasDataSource: Sendable {
 }
 
 public extension CanvasDataSource {
-    func createPin(project: String, screen: String, variant: CanvasVariant?, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult {
+    func createPin(project: String, screen: String, variant: CanvasVariant, key: String, idempotencyKey: String, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult {
         throw CompanionRPCError(code: CompanionRPCError.routeNotAllowed, message: "Update Toolroll on your Mac to drop Canvas pins.")
     }
 
@@ -98,9 +98,12 @@ public struct LiveCanvasSource: CanvasDataSource {
     }
 
     struct CreatePinParams: Encodable, Sendable {
+        let version = 3
         let project: String
         let screen: String
-        let variant: String?
+        let variant: String
+        let key: String
+        let idempotencyKey: String
         let kind: String
         let body: String
         let x: Double
@@ -119,10 +122,13 @@ public struct LiveCanvasSource: CanvasDataSource {
         let status: String
     }
 
-    public func createPin(project: String, screen: String, variant: CanvasVariant?, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult {
-        try await client.call("canvas.pin.create", params: CreatePinParams(
-            project: project, screen: screen, variant: variant?.rawValue,
-            kind: kind == .comment ? "comment" : "change", body: body, x: x, y: y, createTask: createTask
+    public func createPin(project: String, screen: String, variant: CanvasVariant, key: String, idempotencyKey: String, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult {
+        guard kind == .change || kind == .comment else {
+            throw CompanionRPCError(code: CompanionRPCError.routeNotAllowed, message: "Request options from Canvas on your Mac.")
+        }
+        return try await client.call("canvas.pin.create", params: CreatePinParams(
+            project: project, screen: screen, variant: variant.rawValue, key: key,
+            idempotencyKey: idempotencyKey, kind: kind.rawValue, body: body, x: x, y: y, createTask: createTask
         ))
     }
 
@@ -170,5 +176,17 @@ public struct LiveCanvasSource: CanvasDataSource {
             if piece.length == 0 { break }
         } while !assembler.isComplete
         return try assembler.finish()
+    }
+}
+
+public extension CanvasCaptureCapabilities {
+    var canStart: Bool { web || !app.isEmpty }
+
+    func permits(_ kind: CanvasSectionKind, id: String) -> Bool {
+        switch kind {
+        case .web: web
+        case .app: app.contains(id)
+        case .other: false
+        }
     }
 }

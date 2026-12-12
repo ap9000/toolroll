@@ -44,6 +44,7 @@ import { endedInterrupted } from "./run-ending.js";
 import { removeCheckoutBuildCache } from "./agent-fence.js";
 import { sharedDepsRoot } from "./shared-deps.js";
 import { verifyWarmSetup } from "./warm-attach.js";
+import { quarantined } from "./checkout-hold.js";
 import { checkoutBusy, checkoutGit, gitIncidentRecord, teardownGit, type Git } from "./teardown-git.js";
 import {
   applyWorktreeInclude,
@@ -313,6 +314,18 @@ export function worktreePath(root: string, repo: string, branch: string): string
   return join(root, safeSegment(basenameOf(repo)), `${safeSegment(branch)}-${digest}`);
 }
 
+/** The console and chat use this pool unless an explicit root was provided. */
+export function defaultWorktreeRoot(store: Store): string | null {
+  const file = store.databaseFile();
+  if (!file || file === ":memory:") return null;
+  try { return join(dirname(realpathSync(file)), "worktrees"); } catch { return null; }
+}
+
+/** A transfer hold can outlive both the checkout and its lease record. */
+export function taskBranchHeld(store: Store, repo: string, branch: string, root = defaultWorktreeRoot(store)): boolean {
+  return root === null || quarantined(worktreePath(root, repo, branch));
+}
+
 /** The pool root a checkout at `path` of `repo` was made under (worktreePath's layout), or null for one it didn't make. */
 export function poolRootOf(path: string, repo: string): string | null {
   const project = dirname(path);
@@ -567,6 +580,8 @@ export class WorktreePool {
     const path = worktreePath(this.options.root, request.repo, request.branch);
     const unsafe = (): LeaseResult => ({ ok: false, reason: "git", message: "The checkout pool contains a symlink or an unreadable folder." });
     if (!safePoolPath(this.options.root, path)) return unsafe();
+    const held = (): LeaseResult => ({ ok: false, reason: "git", message: `${path} needs inspection after a failed checkout transfer.` });
+    if (quarantined(path)) return held();
     const existing = this.store.getWorktree(path);
 
     // The machine outranks the database here. A row can say "released" while a
@@ -667,7 +682,7 @@ export class WorktreePool {
     let granted = false;
     try {
       const created = existing === null;
-      let warmClaimed = false;
+      let finishHandoff: (() => void) | undefined;
       let prelinkedKey: string | null = null;
       let includedFiles: string[] = [];
       if (created) {
@@ -702,21 +717,22 @@ export class WorktreePool {
             ...(this.options.warmOccupied === undefined ? {} : { occupied: this.options.warmOccupied }),
           });
           if (claimed.ok) {
-            warmClaimed = true;
+            finishHandoff = claimed.finishHandoff;
             prelinkedKey = claimed.prelinkedKey;
           } else if (claimed.reason === "checkout-kept") {
-            return { ok: false, reason: "git", message: `${path} could not be safely returned to the pool. The checkout was kept for inspection.` };
+            return held();
           } else {
             const branch = await this.git(request.repo, ["update-ref", "--create-reflog", "-m", branchCreatedMessage(request.branch), `refs/heads/${request.branch}`, oid, "0".repeat(oid.length)]);
             if (branch.code !== 0) return { ok: false, reason: "git", message: firstLine(branch.stderr) };
             made = oid;
           }
         }
-        if (!warmClaimed) {
+        if (!finishHandoff) {
           if (!safePoolPath(this.options.root, path)) return unsafe();
+          if (quarantined(path)) return held();
           const add = await this.git(request.repo, ["worktree", "add", path, request.branch]);
           if (add.code !== 0) {
-            if (made !== null) await this.teardown(request.repo, ["update-ref", "-d", `refs/heads/${request.branch}`, made]);
+            if (made !== null) await this.teardown(request.repo, ["update-ref", "-d", `refs/heads/${request.branch}`, made], () => !quarantined(path));
             return { ok: false, reason: "git", message: firstLine(add.stderr) };
           }
         }
@@ -772,17 +788,33 @@ export class WorktreePool {
       if (setup === null) {
         return { ok: false, reason: "git", message: `Dependency links changed in ${path}. The checkout was kept for inspection.` };
       }
-      this.store.saveWorktree(row);
-      if (setup.digest !== null) {
-        this.store.stampWorktreeSetup(path, setup.digest);
-        row.setupDigest = setup.digest;
+      if (finishHandoff === undefined) {
+        if (quarantined(path)) return held();
+        this.store.saveWorktree(row);
+      } else {
+        this.store.transact(() => {
+          this.store.saveWorktree(row);
+          if (setup.digest !== null) {
+            this.store.stampWorktreeSetup(path, setup.digest);
+            row.setupDigest = setup.digest;
+          }
+        });
+        // A failed COMMIT must leave the hold intact. Still under the reservation,
+        // withdraw only our own new lease if the hold cannot be cleared.
+        try { finishHandoff(); }
+        catch {
+          this.store.transact(() => {
+            if (this.store.getWorktree(path)?.leaseEpoch === leaseEpoch) this.store.forgetWorktree(path);
+          });
+          return held();
+        }
       }
       granted = true;
       return {
         ok: true,
         worktree: row,
         created,
-        ...(warmClaimed ? { warmClaimed: true } : {}),
+        ...(finishHandoff ? { warmClaimed: true } : {}),
         ...(includedFiles.length > 0 ? { includedFiles } : {}),
         resources: allocated.resources,
         ...(reclaimed === undefined ? {} : { reclaimed }),
@@ -906,9 +938,9 @@ export class WorktreePool {
 
   /** Back to HEAD, untracked gone, our lease note kept; proven clean after. */
   private async resetTree(path: string): Promise<{ ok: true } | { ok: false; message: string }> {
-    const checkout = await this.teardown(path, ["checkout", "--", "."]);
+    const checkout = await this.teardown(path, ["checkout", "--", "."], () => !quarantined(path));
     if (checkout.code !== 0) return { ok: false, message: `${path}: git checkout failed while resetting (${firstLine(checkout.stderr)})` };
-    const clean = await this.teardown(path, ["clean", "-fd", "-e", MARKER]);
+    const clean = await this.teardown(path, ["clean", "-fd", "-e", MARKER], () => !quarantined(path));
     if (clean.code !== 0) return { ok: false, message: `${path}: git clean failed while resetting (${firstLine(clean.stderr)})` };
     const dirty = await this.isDirty(path);
     if (dirty !== false) return { ok: false, message: `${path} is still not clean after the reset — leaving it for a person` };
@@ -1042,10 +1074,12 @@ export class WorktreePool {
       }
       const occupiedNow = this.inUse(path);
       if (occupiedNow.held) return { ok: false, message: `${path} is being used by process ${occupiedNow.by} — leaving it alone` };
+      if (quarantined(path)) return { ok: false, message: `${path} needs inspection after a failed checkout transfer.` };
       const removed = await this.teardown(existing.repo, ["worktree", "remove", "--force", path]);
       if (removed.code !== 0) return { ok: false, message: `git worktree remove: ${removed.stderr.trim() || `exit ${removed.code}`}` };
       // The branch is disposable too; a failure here is bookkeeping, not custody.
-      await this.teardown(existing.repo, ["branch", "-D", existing.branch]);
+      await this.teardown(existing.repo, ["branch", "-D", existing.branch], () =>
+        !quarantined(path) && !taskBranchHeld(this.store, existing.repo, existing.branch, this.root));
       forgetIncludedRecord(path);
       removeCheckoutBuildCache(existing.repo, path);
       const leftover = readVerifiedCheckoutResources(path);
@@ -1138,7 +1172,7 @@ export class WorktreePool {
       const adopted: string[] = [];
       const forgotten: string[] = [];
       for (const path of adoptable) {
-        if (this.store.getWorktree(path) !== null || this.inUse(path).held) continue;
+        if (this.store.getWorktree(path) !== null || quarantined(path) || this.inUse(path).held) continue;
         this.store.saveWorktree({
           path,
           repo,
@@ -1273,7 +1307,7 @@ export class WorktreePool {
     const removed: WorktreeRow[] = [];
     const kept: { path: string; why: KeptWhy }[] = [];
     const idle = (row: WorktreeRow | null, releasedAt: string) =>
-      row !== null && row.runner === null && row.releasedAt === releasedAt && !this.inUse(row.path).held;
+      row !== null && row.runner === null && row.releasedAt === releasedAt && !quarantined(row.path) && !this.inUse(row.path).held;
     // Hundreds of rows, each judged and some read with git: the loop gets a turn between them (loop-yield.ts).
     const slice = loopSlicer();
     for (const row of rows) {
@@ -1321,7 +1355,7 @@ export class WorktreePool {
    * false keeps node_modules (no setup would restore it).
    */
   async slim(row: WorktreeRow, wanted: (row: WorktreeRow) => boolean, deps = true): Promise<{ ok: true; dropped: string[]; bytes: number } | { ok: false; message: string }> {
-    const idle = (now: WorktreeRow | null) => now !== null && now.runner === null && now.releasedAt !== null && now.releasedAt === row.releasedAt && !this.inUse(row.path).held;
+    const idle = (now: WorktreeRow | null) => now !== null && now.runner === null && now.releasedAt !== null && now.releasedAt === row.releasedAt && !quarantined(row.path) && !this.inUse(row.path).held;
     if (busy.has(row.path) || !existsSync(row.path) || !idle(this.store.getWorktree(row.path))) return { ok: false, message: `${row.path} is in use` };
     const listed = await this.teardown(row.path, [...READ_ONLY, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]);
     if (listed.code !== 0) return { ok: false, message: `git couldn't list ${row.path}` };
@@ -1343,7 +1377,10 @@ export class WorktreePool {
       // Held while it slims: another process's lease sees this process in it.
       try { writeFileSync(note, `${process.pid} storage-retention slimming ${currentBootId() ?? "unknown"} ${hostname()} ${currentMachineId() ?? "unknown"}\n`, "utf8"); held = true; } catch { return { ok: false, message: `${row.path} couldn't be held` }; }
       this.store.forgetWorktreeSetup(row.path);
-      for (const one of targets) await rm(one, { recursive: true, force: true, maxRetries: 3 });
+      for (const one of targets) {
+        if (quarantined(row.path)) return { ok: false, message: `${row.path} needs inspection after a failed checkout transfer.` };
+        await rm(one, { recursive: true, force: true, maxRetries: 3 });
+      }
       storageSizes.forget(targets);
       return { ok: true, dropped: drop, bytes };
     } finally {
@@ -1367,6 +1404,7 @@ export class WorktreePool {
     const release = await reserveCheckout(path);
     if (release === null) { busy.delete(path); return { ok: false, message: `${path} is in use` }; }
     try {
+      if (quarantined(path)) return { ok: false, message: `${path} needs inspection after a failed checkout transfer.` };
       const fresh = this.store.getWorktree(path);
       if (fresh === null || fresh.runner !== null || fresh.releasedAt !== row.releasedAt || this.inUse(path).held) return { ok: false, message: `${path} is in use` };
       if (!existsSync(path)) {
@@ -1477,7 +1515,7 @@ export class WorktreePool {
 
   /** Remove one clean warm standby worktree without `--force`, so git itself refuses any concurrent edit. */
   async removeCleanWarmWorktree(repo: string, path: string, beforeRemove?: () => boolean): Promise<boolean> {
-    const gone = await this.teardown(repo, ["worktree", "remove", path], beforeRemove);
+    const gone = await this.teardown(repo, ["worktree", "remove", path], () => !quarantined(path) && (beforeRemove?.() ?? true));
     return gone.code === 0;
   }
 

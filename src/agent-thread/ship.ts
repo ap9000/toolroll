@@ -24,7 +24,7 @@ import type { Store } from "../store.js";
 import { validateTaskText } from "../task-text.js";
 import { hardenedGit } from "../teardown-git.js";
 import { verificationEvidence } from "../verification-evidence.js";
-import type { Runner } from "../worktree.js";
+import { taskBranchHeld, type Runner } from "../worktree.js";
 import { unsettledLaunch } from "./custody.js";
 import {
   assertTrustedCloneGit, fetchTrustedSnapshotIntoMainRepo, flexibleImportRef, flexibleLeftover, flexibleTaskBranch, flexibleThread, flexibleThreadBranch,
@@ -687,7 +687,10 @@ export function executeDirectChatShip(store: Store, input: { stateRoot: string; 
       return readDcShipRow(sqlGet(store, "SELECT * FROM direct_chat_ship WHERE id = ?", shipId))!;
     });
     return { ok: true, ship: sealedShip };
-  } catch (e) { try { runHardenedMainGit(["branch", "-D", branch], repo, { write: true }); } catch {} return dcFail(409, e instanceof Error ? e.message : String(e)); }
+  } catch (e) {
+    try { if (!taskBranchHeld(store, repo, branch)) runHardenedMainGit(["branch", "-D", branch], repo, { write: true }); } catch { /* keep the original failure */ }
+    return dcFail(409, e instanceof Error ? e.message : String(e));
+  }
 }
 function cancelDcShipRow(store: Store, i: { id: string; repo: string; taskId: string | null; actor: string; source: "work" | "policy"; detail: string; actionDetail: string; taskReason: string; states: string; now: Date; cancelTask?: boolean }) {
   const stamp = i.now.toISOString();

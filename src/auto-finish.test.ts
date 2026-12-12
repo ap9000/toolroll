@@ -77,17 +77,100 @@ test("two green results finish automatically, recorded as such, and dispatch wak
   expect(completions()).toHaveLength(2);
 });
 
-test("a malformed later review leaves the earlier finish committed and the page retryable", () => {
+test.each(["review", "run"])("an unreadable %s is skipped once in the audit log and can finish after repair", kind => {
   greenBuild(world, "t1");
   const run = greenBuild(world, "t2");
-  const review = world.store.handle.prepare("UPDATE build_review SET findings_json = ? WHERE run = ?");
-  review.run(JSON.stringify({ version: 1, findings: [null] }), run);
-  expect(pass).toThrow(TypeError);
-  expect(completions().map(one => one.task)).toEqual(["t1"]);
+  greenBuild(world, "t3");
+  const { store, root } = world;
+  const change = (bad: boolean) => {
+    if (kind === "review") store.handle.prepare("UPDATE build_review SET findings_json = ? WHERE run = ?")
+      .run(JSON.stringify({ version: 1, findings: bad ? [null] : [] }), run);
+    else store.handle.prepare("UPDATE run SET tokens_in = ? WHERE id = ?").run(bad ? 9223372036854775807n : 12, run);
+  };
+  change(true);
+  const report = pass();
+  expect(report.finished).toEqual(["t1", "t3"]);
+  expect(report.kept).toEqual([{ taskId: "t2", why: expect.any(String) }]);
+  const skipped = () => store.actionLedger({ repos: [REPO], taskId: "t2", outcome: "skipped" });
+  expect(skipped()).toMatchObject([{ actor: AUTO_FINISH_ACTOR, runId: run, detail: report.kept[0]!.why }]);
+  // The completions woke the worker. After that cycle it sleeps until a wake or the fallback.
+  expect(pass().kept).toEqual(report.kept);
+  expect(pass()).toEqual({ finished: [], kept: [] });
+  expect(skipped()).toHaveLength(1);
+  change(false);
+  expect(finishGreenResults(store, new Date(NOW.getTime() + SWEEP_FALLBACK_MS), [REPO], root).finished).toEqual(["t2"]);
+  expect(completions().map(one => one.task)).toEqual(["t1", "t3", "t2"]);
+});
 
-  review.run(JSON.stringify({ version: 1, findings: [] }), run);
-  expect(pass().finished).toEqual(["t2"]);
-  expect(completions().map(one => one.task)).toEqual(["t1", "t2"]);
+test("a failed completion transaction is never reported as a skipped read", () => {
+  const { store } = world;
+  greenBuild(world, "t1");
+  vi.spyOn(store, "transact").mockImplementationOnce(() => { throw new Error("write failed"); });
+  expect(pass).toThrow("write failed");
+  expect(store.actionLedger({ repos: [REPO], taskId: "t1", outcome: "skipped" })).toEqual([]);
+  expect(pass().finished).toEqual(["t1"]);
+});
+
+test("an unreadable run on a full page cannot starve the next page before expiry", () => {
+  const { store, root } = world;
+  const bad = greenBuild(world, "broken");
+  store.handle.prepare("UPDATE run SET tokens_in = ? WHERE id = ?").run(9223372036854775807n, bad);
+  // Fill out the first page with tasks that are no longer done.
+  for (let i = 1; i < 50; i++) {
+    const id = "filler-" + i;
+    store.createTask({ id, title: id }, NOW);
+    const taskRef = store.refFor("built-in", id).id;
+    store.placeTask(taskRef, REPO);
+    const run = store.startRun({ taskRef, runner: "r", leaseId: id, branch: id, worktree: "/pool/" + id,
+      route: { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" }, now: NOW });
+    store.finishRun(run, { outcome: "built", now: NOW });
+  }
+  greenBuild(world, "last");
+  const end = NOW.getTime() + 7 * 86_400_000;
+  expect(finishGreenResults(store, new Date(end - 2), [REPO], root).kept.map(row => row.taskId)).toEqual(["broken"]);
+  expect(finishGreenResults(store, new Date(end - 1), [REPO], root)).toEqual({ finished: ["last"], kept: [] });
+});
+
+test("a later unreadable run does not cancel a same-pass recheck of an earlier refusal", () => {
+  const first = greenBuild(world, "t1");
+  greenBuild(world, "t2");
+  const bad = greenBuild(world, "t3");
+  const { store, root } = world;
+  const restore = removeReceipt(first);
+  store.handle.prepare("UPDATE run SET tokens_in = ? WHERE id = ?").run(9223372036854775807n, bad);
+  const stop = store.onCommit(() => {
+    if (completions()[0]?.task !== "t2") return;
+    stop();
+    restore();
+  });
+  const report = finishGreenResults(store, new Date(NOW.getTime() + 7 * 86_400_000 - 1), [REPO], root);
+  expect(report.finished).toEqual(["t2", "t1"]);
+  expect(report.kept.map(one => one.taskId)).toEqual(["t3"]);
+});
+
+test.each(["pending", "not-reviewed"])("a %s review turning green during the page is seen before the cutoff", state => {
+  const first = greenBuild(world, "t1");
+  const second = greenBuild(world, "t2");
+  const { store, root } = world;
+  store.handle.prepare("UPDATE build_review SET state = ?, findings_json = NULL WHERE run IN (?, ?)").run(state, first, second);
+  const artifacts = store.artifactsFor.bind(store);
+  const read = vi.spyOn(store, "artifactsFor").mockImplementation(run => {
+    if (run === second) {
+      read.mockRestore();
+      // Independent writer, after the first projection and the page's batched review read. No local write or wake.
+      const other = new DatabaseSync(world.db);
+      try {
+        other.prepare("UPDATE build_review SET state = 'reviewed', findings_json = ? WHERE run IN (?, ?)")
+          .run(JSON.stringify({ version: 1, findings: [] }), first, second);
+      } finally { other.close(); }
+    }
+    return artifacts(run);
+  });
+  const lastChance = new Date(NOW.getTime() + 7 * 86_400_000 - 1);
+  const report = finishGreenResults(store, lastChance, [REPO], root);
+  expect(report.finished.sort()).toEqual(["t1", "t2"]);
+  expect(report.kept).toEqual([]);
+  expect(completions()).toHaveLength(2);
 });
 
 test("a receipt restored when the first result finishes is read in the same pass before it expires", () => {
@@ -130,22 +213,31 @@ test("a missing check needs no writer lock, and restoring it is seen on the fall
   expect(finishGreenResults(store, new Date(NOW.getTime() + SWEEP_FALLBACK_MS), [REPO], root).finished).toEqual(["t1"]);
 });
 
-test("a review changed after the page read blocks the finish until a fresh wake", () => {
+test.each(["during the pass", "after a wake"])("a review pending at the write only permits completion once green %s", when => {
   const run = greenBuild(world, "t1");
   const { store } = world;
+  const restore = (db: DatabaseSync | typeof store.handle) => db.prepare("UPDATE build_review SET state = 'reviewed', findings_json = ?, finished_at = ? WHERE run = ?")
+    .run(JSON.stringify({ version: 1, findings: [] }), NOW.toISOString(), run);
   const transact = store.transact.bind(store);
   vi.spyOn(store, "transact").mockImplementationOnce(work => {
     // Another connection can commit within this turn without invalidating the page's in-process read cache.
     const other = new DatabaseSync(world.db);
     try {
       other.prepare("UPDATE build_review SET state = 'pending', findings_json = NULL, finished_at = NULL WHERE run = ?").run(run);
+      const result = transact(work);
+      expect(completions()).toEqual([]);
+      if (when === "during the pass") restore(other);
+      return result;
     } finally { other.close(); }
-    return transact(work);
   });
+  if (when === "during the pass") {
+    expect(pass()).toEqual({ finished: ["t1"], kept: [] });
+    expect(completions()).toHaveLength(1);
+    return;
+  }
   expect(pass().finished).toEqual([]);
   expect(completions()).toEqual([]);
-  store.handle.prepare("UPDATE build_review SET state = 'reviewed', findings_json = ?, finished_at = ? WHERE run = ?")
-    .run(JSON.stringify({ version: 1, findings: [] }), NOW.toISOString(), run);
+  restore(store.handle);
   store.bumpWake();
   expect(pass().finished).toEqual(["t1"]);
 });

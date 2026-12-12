@@ -8,6 +8,9 @@ import { WORKSPACE_REVISION_KEY } from "./workspace-revision.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { handleCliHttp, type CliReply } from "./cli-http.js";
+import { serverRequest } from "../test/server-request.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -141,6 +144,31 @@ function triggerFor(flow: number): number {
 }
 
 describe("runOperateAs", () => {
+  it("accepts the Mac CLI transport and returns the same filed task and steering note after a lost reply", async () => {
+    const server = createServer((request, response) => {
+      void handleCliHttp(request, response, {
+        authenticate: () => sam, store,
+        run: async () => (argv, opts) => runOperateAs(argv, { ...opts, options: { now: NOW } }),
+      });
+    });
+    const execute = async (argv: string[]) => {
+      const res = await serverRequest(server, "/api/cli", { authorization: "Bearer so_test", "content-type": "application/json" },
+        { method: "POST", body: JSON.stringify({ argv, files: {} }) });
+      expect(res.status, res.body).toBe(200);
+      const reply = JSON.parse(res.body) as CliReply;
+      expect(reply, reply.stdout).toMatchObject({ exitCode: 0, stderr: "" });
+      return reply.stdout;
+    };
+    const add = ["task", "add", "Check totals", "--repo", A, "--plan", "--key", "a".repeat(32), "--json"];
+    const filed = JSON.parse(await execute(add));
+    expect(filed).toMatchObject({ command: "task add", ok: true, task: { id: expect.any(String) } });
+    expect(JSON.parse(await execute(add)).task.id).toBe(filed.task.id);
+    const steer = ["task", "steer", filed.task.id, "--note", "Keep cents", "--key", "b".repeat(32)];
+    await execute(steer);
+    await execute(steer);
+    expect(store.listSteerNotes(store.lookupRef(filed.task.id)!.id)).toMatchObject([{ note: "Keep cents" }]);
+  });
+
   it.each([
     ["--goal", "--plan"], ["--body", "--just-code"],
   ])("remote filing preserves %s and %s", async (goalFlag, planFlag) => {

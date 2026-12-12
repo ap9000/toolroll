@@ -21,7 +21,11 @@ extension CompanionAppState {
         return CanvasFeature.supported(features) ? .yes : .macTooOld
     }
 
-    /// Whether the paired Mac supports dropping Canvas pins and creating tasks from them (`canvas.v2`).
+    var canDropCanvasPin: Bool {
+        usesDemoData || CanvasFeature.supportsCapturePins(macFeatures)
+    }
+
+    /// Existing pins and remote capture remain available with canvas.v2.
     var canWriteCanvas: Bool {
         if usesDemoData { return true }
         return CanvasFeature.supportsWrites(macFeatures)
@@ -83,6 +87,8 @@ final class CanvasStore {
     private(set) var projects = Loadable<[CanvasProject]>()
     private(set) var listings: [String: Loadable<CanvasListing>] = [:]
     private(set) var pins: [String: Loadable<CanvasPins>] = [:]
+    // Only receipts created in this sheet. Published reads never bring back private drafts.
+    private var drafts: [String: [CanvasPin]] = [:]
     private(set) var captures: [String: CanvasCaptureStatus] = [:]
     private(set) var captureErrors: [String: String] = [:]
     @ObservationIgnored private var capturePollers: [String: Task<Void, Never>] = [:]
@@ -114,6 +120,7 @@ final class CanvasStore {
         projects = Loadable()
         listings = [:]
         pins = [:]
+        drafts = [:]
         captures = [:]
         captureErrors = [:]
         memory.removeAllObjects()
@@ -139,7 +146,12 @@ final class CanvasStore {
 
     func pins(project: String, screen: String) -> [CanvasPin] {
         guard isCurrent else { return [] }
-        return (pins[project]?.value?.pins ?? []).filter { $0.screen == screen }
+        let published = pins[project]?.value?.pins ?? []
+        return (published + (drafts[project] ?? [])).filter { $0.screen == screen }
+    }
+
+    func isDraft(_ pin: CanvasPin, project: String) -> Bool {
+        drafts[project]?.contains { $0.id == pin.id } == true
     }
 
     func loadProjects(quiet: Bool = false) async {
@@ -168,30 +180,39 @@ final class CanvasStore {
         }
         do {
             let value = try await pinRead
-            if lands(ticket) { pins[project] = Loadable(value: value, phase: .loaded) }
+            if lands(ticket) {
+                let published = Set(value.pins.map(\.id))
+                drafts[project]?.removeAll { published.contains($0.id) }
+                pins[project] = Loadable(value: value, phase: .loaded)
+            }
         } catch {
             if lands(ticket) { pins[project, default: Loadable()].phase = Self.failure(error, keeping: pins[project]?.value != nil) }
         }
     }
 
-    // MARK: Pin writes (canvas.v2)
+    // MARK: Pin writes
 
     func createPin(
         project: String,
         screen: String,
-        variant: CanvasVariant?,
+        variant: CanvasVariant,
+        key: String,
+        idempotencyKey: String,
         kind: CanvasPinKind,
         body: String,
         x: Double,
         y: Double,
         createTask: Bool
     ) async throws -> CanvasPinActionResult {
-        guard let ticket = begin() else { throw CancellationError() }
+        guard appState.canDropCanvasPin, let ticket = begin() else { throw CancellationError() }
         let result = try await appState.canvasFetch {
-            try await $0.createPin(project: project, screen: screen, variant: variant, kind: kind, body: body, x: x, y: y, createTask: createTask)
+            try await $0.createPin(project: project, screen: screen, variant: variant, key: key, idempotencyKey: idempotencyKey, kind: kind, body: body, x: x, y: y, createTask: createTask)
         }
         guard lands(ticket) else { throw CancellationError() }
-        if let pin = result.pin { upsertLocalPin(pin, project: project) }
+        if let pin = result.pin {
+            if createTask { upsertLocalPin(pin, project: project) }
+            else if !isDraft(pin, project: project) { drafts[project, default: []].append(pin) }
+        }
         Task { await self.loadProject(project, quiet: true) }
         return result
     }
@@ -219,6 +240,7 @@ final class CanvasStore {
     }
 
     private func upsertLocalPin(_ pin: CanvasPin, project: String) {
+        drafts[project]?.removeAll { $0.id == pin.id }
         if let existing = pins[project]?.value {
             var next = existing.pins
             if let idx = next.firstIndex(where: { $0.id == pin.id }) {

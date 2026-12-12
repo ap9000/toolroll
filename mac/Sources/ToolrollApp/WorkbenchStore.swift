@@ -1,7 +1,10 @@
 import AppKit
+import CryptoKit
 import Foundation
 import Observation
+import SwiftUI
 import ToolrollCore
+import enum ToolrollShared.CanvasNote
 import UniformTypeIdentifiers
 
 public enum SidebarGrouping: String, CaseIterable, Identifiable, Sendable {
@@ -105,6 +108,8 @@ public final class WorkbenchStore {
         didSet {
             guard oldValue.origin != activeProfile.origin || oldValue.account != activeProfile.account else { return }
             projectsRead = nil
+            canvasDraftProblem = nil
+            resetCanvasProject()
             refreshTouchIDState()
         }
     }
@@ -212,41 +217,52 @@ public final class WorkbenchStore {
     public var selectedCliThreadId: String? = nil
     public private(set) var selectedCliThreadMessages: [LocalCliMessage] = []
     public var pendingComposerDraft: String? = nil
-    public var workDraftText: String = ""
+    public var workDraft = ComposerDraft()
+    public var workDraftText: String {
+        get { workDraft.text }
+        set { workDraft.text = newValue }
+    }
     public var leadDraft: String {
         get { workDraftText }
         set { workDraftText = newValue }
     }
     public var workDraftPlanFirst: Bool = true
-    public var workDraftAttachments: [ComposerAttachment] = []
+    public var workDraftAttachments: [ComposerAttachment] {
+        get { workDraft.attachments }
+        set { workDraft.attachments = newValue }
+    }
     public var pendingDroppedFolderURL: URL? = nil
     public private(set) var isTakingBackLeadMessage: Bool = false
     public var liveLeadTurn: LiveLeadTurn? = nil
     public var leadTurnStartedAt: Date? = nil
     public var lastNotifiedTaskId: String? = nil
-    public var chatReplyDrafts: [String: String] = [:]
-    public var chatReplyAttachments: [String: [ComposerAttachment]] = [:]
-    public var taskSteerDrafts: [String: String] = [:]
-    public var taskSteerAttachments: [String: [ComposerAttachment]] = [:]
+    public var chatReplyDrafts: [String: ComposerDraft] = [:]
+    public var taskSteerDrafts: [String: ComposerDraft] = [:]
     private var preZenSidebar: Bool = true
     private var preZenInspector: Bool = false
 
-    public let previewServer = PreviewServerManager()
+    public private(set) var canvasTarget: CanvasStaticCapture?
+    private(set) var canvasServer: CanvasServerCapture?
+    var canvasServerProgress: String?
+    private(set) var canvasApprovalDigest: String?
     public private(set) var canvasArtboards: [CanvasArtboard] = []
     public private(set) var discoveredCanvasRoutes: [YouiScreenEntry] = []
+    public private(set) var canvasSession = UUID()
     public private(set) var canvasPins: [CanvasPin] = []
+    public private(set) var filingCanvasPins = false
+    var canvasDraftProblem: String?
+    private var interruptedCanvasDrafts: [CanvasProject: [CanvasPin]] = [:]
     public private(set) var canvasProjectName: String = ""
     public private(set) var canvasProjectRoot: String? = nil
     public private(set) var canvasStateKey: String = "latest"
     public private(set) var canvasBaselineKey: String = "baseline"
     public private(set) var canvasViewport: CanvasViewportPreset = .desktop
-    public private(set) var canvasBaseURL: String = ""
     public private(set) var hydratingBoardIds: Set<String> = []
     public internal(set) var canvasAppSections: [CanvasAppSection] = []
     public internal(set) var canvasAppArtboards: [CanvasArtboard] = []
     public internal(set) var canvasAppCaptureRuns: [String: AppCaptureRunState] = [:]
     public internal(set) var canvasHeadCommit: String = ""
-    public internal(set) var canvasCaptureConfirmation: (surfaceId: String, root: String)? = nil
+    public internal(set) var canvasCaptureConfirmation: CanvasAppTarget? = nil
     public private(set) var activeAgentSetupTitle: String? = nil
     public private(set) var missingRuntimeInstallCommand: String? = nil
     private var attemptedAutoBootstrap: Bool = false
@@ -367,13 +383,17 @@ public final class WorkbenchStore {
     public let decideController = DecideDeckController()
 
     private let profileStore: ProfileStore
-    private(set) var client: ToolrollClient?
+    private(set) var client: ToolrollClient? {
+        didSet {
+            if oldValue !== client { cancelQueuedReplies() }
+        }
+    }
     private var sseTask: Task<Void, Never>?
     private var sseRooms: [String] = []
     private var lastLiveFrameAt = Date.distantPast
     private var demoApprovedTasks: Set<String> = []
 
-    public init(profileStore: ProfileStore = ProfileStore()) {
+    public init(profileStore: ProfileStore = ProfileStore(), demoMode: Bool = CommandLine.arguments.contains("--demo")) {
         self.profileStore = profileStore
         self.isSetupOpen = !UserDefaults.standard.bool(forKey: "toolroll.setupCompletedV1")
         if UserDefaults.standard.object(forKey: "toolroll.sidebarVisible") != nil {
@@ -387,7 +407,7 @@ public final class WorkbenchStore {
             self.workspaceMode = parsed
         }
         let loaded = profileStore.load()
-        if CommandLine.arguments.contains("--demo") {
+        if demoMode {
             let demo = ProfileStore.demoProfile()
             self.profiles = [demo]
             self.activeProfile = demo
@@ -571,8 +591,38 @@ public final class WorkbenchStore {
         }
     }
 
+    private var canvasTargetProject: String {
+        selectedProject ?? activeProject ?? selectedRow?.project ?? allProjects.first ?? "toolroll"
+    }
+
+    private var canvasIsCurrent: Bool {
+        canvasProjectName.isEmpty ? selectedProject == nil : canvasProjectName == canvasTargetProject
+    }
+
     public var draftCanvasPins: [CanvasPin] {
-        canvasPins.filter(\.isDraft)
+        guard canvasIsCurrent else { return [] }
+        return canvasPins.filter { $0.isDraft && !$0.awaitingOptions }
+    }
+
+    private func resetCanvasProject() {
+        canvasSession = UUID()
+        canvasPins = []
+        canvasArtboards = []
+        canvasAppArtboards = []
+        canvasAppSections = []
+        discoveredCanvasRoutes = []
+        canvasProjectName = ""
+        canvasProjectRoot = nil
+        clearCanvasTarget()
+        canvasApprovalDigest = nil
+        canvasCaptureConfirmation = nil
+    }
+
+    private func bindPin(_ pin: CanvasPin) -> CanvasPin {
+        var bound = pin
+        bound.canvasSession = canvasSession
+        bound.projectRoot = canvasProjectRoot
+        return bound
     }
 
     public var remainingDiscoveredRoutes: [YouiScreenEntry] {
@@ -580,14 +630,15 @@ public final class WorkbenchStore {
         return discoveredCanvasRoutes.filter { !activePaths.contains($0.path) }
     }
 
-    public func loadCanvasForCurrentProject(forceRefresh: Bool = false) async {
-        let targetProject = selectedProject ?? activeProject ?? selectedRow?.project ?? allProjects.first ?? "toolroll"
+    public func loadCanvasForCurrentProject(captureDigest: String? = nil, reloadTiles: Bool = false) async {
+        let targetProject = canvasTargetProject
         let root = resolveLocalProjectRoot(for: targetProject)
 
         let projectChanged = (canvasProjectRoot != root) || (canvasProjectName != targetProject)
+        if projectChanged { resetCanvasProject() }
         canvasProjectName = targetProject
         canvasProjectRoot = root
-        if projectChanged { canvasBaseURL = ""; canvasCaptureConfirmation = nil }
+        let session = canvasSession
 
         let facts = await Task.detached(priority: .userInitiated) { () -> (git: String, baseline: String, routes: [YouiScreenEntry]?, pins: [CanvasPin], app: [CanvasAppSection], head: String) in
             guard let root else { return ("latest", "baseline", nil, [], [], "") }
@@ -597,8 +648,21 @@ public final class WorkbenchStore {
                     YouiCanvasStorage.discoverRoutes(projectRoot: root), YouiCanvasStorage.loadPins(projectRoot: root), app,
                     HardenedGit.refusal(in: root) == nil ? (HardenedGit.text(["rev-parse", "--short=10", "HEAD"], in: root) ?? "") : "")
         }.value
-        guard canvasProjectRoot == root else { return }
-        canvasGitKey = facts.git
+        guard session == canvasSession, canvasProjectRoot == root, canvasIsCurrent, !Task.isCancelled else { return }
+        let oldDigest = canvasServer?.digest ?? canvasTarget?.digest
+        canvasApprovalDigest = captureRoot.flatMap { CanvasStaticCapture.savedDigest(project: $0) }
+        canvasTarget = captureRoot.flatMap { CanvasStaticCapture.load(project: $0, matching: captureDigest) }
+        canvasServer = captureRoot.flatMap { CanvasServerCapture.load(project: $0, consolePort: canvasConsolePort ?? 0) }
+        let activeDigest = canvasServer?.digest ?? canvasTarget?.digest
+        if let captureDigest, activeDigest != captureDigest {
+            clearCanvasTarget()
+            notice = WorkbenchNotice(kind: .refusal, message: "Capture settings or files changed. Set up capture again.")
+            return
+        }
+        if let activeDigest, let root {
+            UserDefaults.standard.set(canvasServer?.routes ?? canvasTarget?.pages.map(\.path), forKey: "toolroll.canvasSavedPaths|" + root)
+            UserDefaults.standard.set(String(activeDigest.prefix(12)), forKey: "toolroll.canvasSavedTag|" + root)
+        }
         canvasHeadCommit = facts.head
         canvasAppSections = facts.app
         let stateKey = facts.git + canvasOriginTag(for: root)
@@ -606,12 +670,17 @@ public final class WorkbenchStore {
         canvasStateKey = stateKey
         canvasBaselineKey = baselineKey
 
-        if projectChanged || canvasArtboards.isEmpty || forceRefresh {
+        if projectChanged || canvasArtboards.isEmpty || captureDigest != nil || reloadTiles || oldDigest != activeDigest {
             hydratingBoardIds.removeAll()
             let rawDiscovered = facts.routes ?? [YouiScreenEntry(route: "/", path: "/")]
-            let discovered = resolveDynamicTaskRoutes(rawDiscovered)
+            let saved = root.flatMap { UserDefaults.standard.stringArray(forKey: "toolroll.canvasSavedPaths|" + $0) } ?? []
+            let routes = resolveDynamicTaskRoutes(rawDiscovered)
+            let selected = saved.map { path in
+                YouiScreenEntry(route: path, path: path, sourceFile: routes.first { $0.path == path }?.sourceFile)
+            }
+            let discovered = selected + routes.filter { !saved.contains($0.path) }
             discoveredCanvasRoutes = discovered
-            let initial = Array(discovered.prefix(8))
+            let initial = Array(discovered.prefix(max(8, saved.count)))
             canvasArtboards = YouiCanvasStorage.layoutArtboards(
                 from: initial,
                 projectRoot: root,
@@ -621,89 +690,132 @@ public final class WorkbenchStore {
                 viewport: canvasViewport,
                 originY: webOriginY
             )
-            canvasPins = facts.pins
+            canvasPins = facts.pins.map(bindPin)
+            for draft in interruptedCanvasDrafts[canvasProject] ?? [] where !canvasPins.contains(where: { $0.id == draft.id }) {
+                canvasPins.append(bindPin(draft))
+            }
+        } else {
+            updateOptionsReceipts(facts.pins)
         }
         layoutCanvasAppArtboards()
 
-        let needsHydration = forceRefresh || canvasArtboards.contains(where: { $0.latestImagePath == nil || $0.cachedStateKey != stateKey })
-        if needsHydration {
-            await wakePreviewServerAndHydrate(forceAll: forceRefresh)
+        if captureDigest != nil {
+            if let canvasServer { await captureRunningApp(canvasServer) }
+            else { captureApprovedPages() }
         }
     }
 
+    private func updateOptionsReceipts(_ saved: [CanvasPin]) {
+        for index in canvasPins.indices where canvasPins[index].awaitingOptions {
+            if let accepted = saved.first(where: { $0.id == canvasPins[index].id && $0.kind == .options && !$0.isDraft && $0.linkedTaskId != nil }) {
+                canvasPins[index] = bindPin(accepted)
+            }
+        }
+    }
+
+    private func loadOptionsReceipts() async {
+        guard canvasPins.contains(where: \.awaitingOptions), let root = canvasProjectRoot else { return }
+        let session = canvasSession
+        let saved = await Task.detached { YouiCanvasStorage.loadPins(projectRoot: root) }.value
+        guard session == canvasSession else { return }
+        updateOptionsReceipts(saved)
+    }
+
     private static let canvasOriginKeyPrefix = "toolroll.canvasOrigin|"
-    var canvasGitKey: String = "latest"
 
     func canvasOriginTag(for root: String?) -> String {
+        if let root, let tag = UserDefaults.standard.string(forKey: "toolroll.canvasSavedTag|" + root),
+           tag.range(of: #"^[0-9a-f]{12}\z"#, options: .regularExpression) != nil { return "-o" + tag }
         guard let root, let origin = UserDefaults.standard.string(forKey: Self.canvasOriginKeyPrefix + root) else { return "-o0" }
         var hash: UInt32 = 2_166_136_261
         for byte in origin.utf8 { hash = (hash ^ UInt32(byte)) &* 16_777_619 }
         return "-o" + String(hash, radix: 16)
     }
 
-    func adoptCanvasOrigin(_ url: String) {
-        guard let root = canvasProjectRoot else { return }
-        let key = Self.canvasOriginKeyPrefix + root
-        guard UserDefaults.standard.string(forKey: key) != url else { return }
-        UserDefaults.standard.set(url, forKey: key)
-        canvasStateKey = canvasGitKey + canvasOriginTag(for: root)
-        for idx in canvasArtboards.indices { canvasArtboards[idx].cachedStateKey = nil }
+    var captureRoot: String? {
+        guard isLocalSession, let root = canvasProjectRoot,
+              projectsRead?.projects.contains(where: { $0.path == root }) == true else { return nil }
+        return root
     }
 
-    public func wakePreviewServerAndHydrate(forceAll: Bool = false) async {
-        guard let root = canvasProjectRoot else { return }
-        let isToolrollRepo = (root as NSString).lastPathComponent.lowercased() == "toolroll"
-        let preferredOrigin: String? = (isToolrollRepo && isLocalSession) ? activeProfile.origin : nil
+    func chooseCanvasFiles() {
+        guard let root = captureRoot else {
+            notice = WorkbenchNotice(kind: .refusal, message: "Open a local project to choose HTML files.")
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: root)
+        panel.allowedContentTypes = [.html]
+        panel.allowsMultipleSelection = true
+        panel.resolvesAliases = false
+        panel.message = "Choose up to 10 self-contained HTML files in this project."
+        guard panel.runModal() == .OK, captureRoot == root else { return }
+        do {
+            let target = try CanvasStaticCapture(project: root, files: panel.urls)
+            let alert = NSAlert()
+            alert.messageText = "Allow static captures?"
+            let paths = target.pages.map { "\($0.path)  →  \($0.file)" }.joined(separator: "\n")
+            alert.accessoryView = Self.captureDetails(root + "\n" + paths)
+            alert.informativeText = """
+            Canvas renders these files offline. Project approvers on web and iPhone can capture both sizes (1440 × 900 and 390 × 844) in Chrome on this Mac. Changed files need approval again.
 
-        if let url = await previewServer.ensureRunning(projectRoot: root, preferredOrigin: preferredOrigin) {
-            canvasBaseURL = url
-            adoptCanvasOrigin(url)
-            if forceAll {
-                for idx in canvasArtboards.indices {
-                    canvasArtboards[idx].cachedStateKey = nil
-                }
-            }
-            pumpHydrationPool()
-        } else {
-            canvasBaseURL = ""
+            This replaces any previous capture target.
+            """
+            alert.addButton(withTitle: "Allow and capture")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn, captureRoot == root else { return }
+            try target.approve()
+            Task { await loadCanvasForCurrentProject(captureDigest: target.digest) }
+        } catch {
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
     }
 
-    public func startPreviewServerAndHydrate() async {
-        guard previewServer.consentToPendingStart() else { return }
-        await wakePreviewServerAndHydrate(forceAll: false)
-    }
-
-    public func installPreviewDependenciesAndHydrate() async {
-        guard let root = canvasProjectRoot else { return }
-        let isToolrollRepo = (root as NSString).lastPathComponent.lowercased() == "toolroll"
-        let preferredOrigin: String? = (isToolrollRepo && isLocalSession) ? activeProfile.origin : nil
-
-        if let url = await previewServer.installDependenciesAndRun(projectRoot: root, preferredOrigin: preferredOrigin) {
-            canvasBaseURL = url
-            adoptCanvasOrigin(url)
-            for idx in canvasArtboards.indices {
-                canvasArtboards[idx].cachedStateKey = nil
-            }
-            pumpHydrationPool()
+    func revokeCanvasFiles() {
+        guard let root = captureRoot, let digest = canvasApprovalDigest else { return }
+        do {
+            try CanvasStaticCapture.revoke(project: root, digest: digest)
+            canvasApprovalDigest = nil
+        } catch {
+            notice = WorkbenchNotice(kind: .refusal, message: "Couldn’t remove access. Reopen Canvas and try again.")
         }
+        clearCanvasTarget()
     }
 
-    public func sleepPreviewServer() {
+    private func clearCanvasTarget() {
+        canvasTarget = nil
+        canvasServer = nil
         hydratingBoardIds.removeAll()
         for idx in canvasArtboards.indices {
             canvasArtboards[idx].isHydrating = false
             canvasArtboards[idx].isLiveInteractive = false
         }
-        previewServer.stopManagedServer()
+    }
+
+    func captureApprovedPages() {
+        guard let target = canvasTarget, captureRoot == target.project,
+              CanvasStaticCapture.load(project: target.project)?.digest == target.digest else {
+            clearCanvasTarget()
+            notice = WorkbenchNotice(kind: .refusal, message: "Choose static HTML files to capture.")
+            return
+        }
+        for idx in canvasArtboards.indices where canvasPage(canvasArtboards[idx]) != nil {
+            canvasArtboards[idx].cachedStateKey = nil
+        }
+        pumpHydrationPool()
+    }
+
+    func canvasPage(_ board: CanvasArtboard) -> CanvasStaticCapture.Page? {
+        guard !board.isAppScreen, let target = canvasTarget, target.project == captureRoot else { return nil }
+        return target.pages.first { $0.path == board.path && $0.path == board.route }
     }
 
     public func pumpHydrationPool() {
-        guard !canvasBaseURL.isEmpty else { return }
+        guard canvasTarget != nil else { return }
         let maxPool = 2
         while hydratingBoardIds.count < maxPool {
             guard let nextIdx = canvasArtboards.firstIndex(where: {
-                !hydratingBoardIds.contains($0.id)
+                canvasPage($0) != nil && !hydratingBoardIds.contains($0.id)
                     && ($0.latestImagePath == nil || $0.cachedStateKey != canvasStateKey)
             }) else { break }
             let id = canvasArtboards[nextIdx].id
@@ -738,7 +850,8 @@ public final class WorkbenchStore {
         }
         layoutCanvasAppArtboards()
         if viewportChanged {
-            Task { await wakePreviewServerAndHydrate(forceAll: false) }
+            hydratingBoardIds.removeAll()
+            pumpHydrationPool()
         }
     }
 
@@ -766,7 +879,7 @@ public final class WorkbenchStore {
         canvasArtboards.append(board)
         layoutCanvasAppArtboards()
         if board.latestImagePath == nil {
-            Task { await wakePreviewServerAndHydrate(forceAll: false) }
+            pumpHydrationPool()
         }
     }
 
@@ -788,22 +901,17 @@ public final class WorkbenchStore {
         canvasArtboards[idx].route = clean
         canvasArtboards[idx].cachedStateKey = nil
         canvasArtboards[idx].latestImagePath = nil
-        Task { await wakePreviewServerAndHydrate(forceAll: false) }
+        pumpHydrationPool()
     }
 
     public func toggleArtboardLive(id: String) {
         guard let idx = canvasArtboards.firstIndex(where: { $0.id == id }) else { return }
+        guard canvasPage(canvasArtboards[idx]) != nil else { return }
         let turningOn = !canvasArtboards[idx].isLiveInteractive
         for i in canvasArtboards.indices {
             canvasArtboards[i].isLiveInteractive = false
         }
         canvasArtboards[idx].isLiveInteractive = turningOn
-        if turningOn {
-            previewServer.touchActivity()
-            if canvasBaseURL.isEmpty {
-                Task { await wakePreviewServerAndHydrate(forceAll: false) }
-            }
-        }
     }
 
     public func setArtboardCompareSplit(id: String, split: Double) {
@@ -811,25 +919,33 @@ public final class WorkbenchStore {
         canvasArtboards[idx].compareSplit = split
     }
 
-    public func saveArtboardSnapshot(boardId: String, pngData: Data) {
-        guard let idx = canvasArtboards.firstIndex(where: { $0.id == boardId }) else { return }
-        let root = canvasProjectRoot ?? NSTemporaryDirectory()
+    func saveArtboardSnapshot(boardId: String, digest: String, state: String, viewport: CanvasViewportPreset, pngData: Data?) {
+        guard let root = captureRoot, let idx = canvasArtboards.firstIndex(where: { $0.id == boardId }),
+              canvasPage(canvasArtboards[idx]) != nil, canvasTarget?.digest == digest,
+              state == canvasStateKey, viewport == canvasViewport else { return }
+        guard let pngData, CanvasStaticCapture.load(project: root)?.digest == digest else {
+            clearCanvasTarget()
+            notice = WorkbenchNotice(kind: .refusal, message: "Capture stopped. Check the selected HTML files.")
+            return
+        }
         let slug = canvasArtboards[idx].slug
-        if let saved = YouiCanvasStorage.saveTilePNG(
+        guard let saved = YouiCanvasStorage.saveTilePNG(
             pngData,
             projectRoot: root,
             stateKey: canvasStateKey,
             baselineKey: canvasBaselineKey,
             slug: slug,
             viewport: canvasViewport
-        ) {
-            canvasArtboards[idx].baselineImagePath = saved.baseline
-            canvasArtboards[idx].latestImagePath = saved.latest
-            canvasArtboards[idx].cachedStateKey = canvasStateKey
+        ) else {
+            clearCanvasTarget()
+            notice = WorkbenchNotice(kind: .refusal, message: "Couldn’t save this screen. Check available disk space and try again.")
+            return
         }
+        canvasArtboards[idx].baselineImagePath = saved.baseline
+        canvasArtboards[idx].latestImagePath = saved.latest
+        canvasArtboards[idx].cachedStateKey = canvasStateKey
         canvasArtboards[idx].isHydrating = false
         hydratingBoardIds.remove(boardId)
-        previewServer.touchActivity()
         pumpHydrationPool()
     }
 
@@ -881,23 +997,23 @@ public final class WorkbenchStore {
     }
 
     public func linkedCanvasPins(forTaskId taskId: String, projectName: String?) -> [CanvasPin] {
-        let inMemory = canvasPins.filter { $0.linkedTaskId == taskId }
-        if !inMemory.isEmpty { return inMemory }
-        guard let projectName, let root = localFolderPath(for: projectName) else { return [] }
-        return YouiCanvasStorage.loadPins(projectRoot: root).filter { $0.linkedTaskId == taskId }
+        guard let projectName, !projectName.isEmpty else { return [] }
+        if let row = taskRowForCanvas(taskId), row.project != projectName { return [] }
+        let root = localFolderPath(for: projectName)
+        if canvasProjectName == projectName && canvasProjectRoot == root {
+            let cached = canvasPins.filter { !$0.isDraft && $0.linkedTaskId == taskId }
+            if !cached.isEmpty { return cached }
+        }
+        guard let root else { return [] }
+        return YouiCanvasStorage.loadPins(projectRoot: root).filter { !$0.isDraft && $0.linkedTaskId == taskId }
     }
 
     public func linkedCanvasArtboard(for pin: CanvasPin, projectName: String?) -> CanvasArtboard? {
-        if pin.isAppPin {
-            if let board = canvasAppArtboards.first(where: {
-                $0.surface == pin.surface && $0.path == pin.artboardPath && ($0.appearance == pin.appearance || pin.appearance == nil)
-            }) {
-                return board
-            }
-        } else if let board = canvasArtboards.first(where: { $0.path == pin.artboardPath || $0.route == pin.artboardRoute }) {
-            return board
+        guard let projectName, let root = localFolderPath(for: projectName), pin.projectRoot == root else { return nil }
+        if canvasProjectName == projectName && canvasProjectRoot == root {
+            let boards = pin.isAppPin ? canvasAppArtboards : canvasArtboards
+            if let board = boards.first(where: { pin.shows(on: $0, viewport: canvasViewport) }) { return board }
         }
-        guard let projectName, let root = localFolderPath(for: projectName) else { return nil }
         if pin.isAppPin, let surfaceId = pin.surface, let appearance = pin.appearance {
             let screen = pin.artboardPath.split(separator: "/").last.map(String.init) ?? pin.artboardRoute
             let baseline = AppSurfaceStorage.baselineCheckpointPath(projectRoot: root, surface: surfaceId, screen: screen, appearance: appearance).path
@@ -919,16 +1035,16 @@ public final class WorkbenchStore {
                     )
                     board.surface = surfaceId
                     board.appearance = appearance
-                    return board
+                    return pin.shows(on: board, viewport: canvasViewport) ? board : nil
                 }
             }
-        } else {
+        } else if !pin.isAppPin, let viewport = CanvasViewportPreset.allCases.first(where: { $0.rawValue.lowercased() == pin.viewport }) {
             var stub = CanvasArtboard(route: pin.artboardRoute, path: pin.artboardPath, x: 0, y: 0)
             let stateKey = YouiCanvasStorage.gitStateKey(projectRoot: root) + canvasOriginTag(for: root)
             let baselineKey = YouiCanvasStorage.mainBranchKey(projectRoot: root)
-            let latest = YouiCanvasStorage.cachedTilePath(projectRoot: root, stateKey: stateKey, slug: stub.slug, viewport: canvasViewport).path
-            let checkpoint = YouiCanvasStorage.baselineCheckpointPath(projectRoot: root, slug: stub.slug, viewport: canvasViewport).path
-            let base = YouiCanvasStorage.cachedTilePath(projectRoot: root, stateKey: baselineKey, slug: stub.slug, viewport: canvasViewport).path
+            let latest = YouiCanvasStorage.cachedTilePath(projectRoot: root, stateKey: stateKey, slug: stub.slug, viewport: viewport).path
+            let checkpoint = YouiCanvasStorage.baselineCheckpointPath(projectRoot: root, slug: stub.slug, viewport: viewport).path
+            let base = YouiCanvasStorage.cachedTilePath(projectRoot: root, stateKey: baselineKey, slug: stub.slug, viewport: viewport).path
             if FileManager.default.fileExists(atPath: latest) {
                 stub.latestImagePath = latest
             }
@@ -940,19 +1056,18 @@ public final class WorkbenchStore {
                 stub.baselineImagePath = stub.latestImagePath
             }
             if stub.latestImagePath != nil || stub.baselineImagePath != nil {
-                return stub
+                return pin.shows(on: stub, viewport: viewport) ? stub : nil
             }
         }
         return nil
     }
 
     public func resolvedPinScreenshotPath(_ pin: CanvasPin, projectName: String?) -> String? {
-        guard let rel = pin.screenshotPath, !rel.isEmpty else { return nil }
-        if rel.hasPrefix("/") {
-            return FileManager.default.fileExists(atPath: rel) ? rel : nil
-        }
-        guard let projectName, let root = localFolderPath(for: projectName) else { return nil }
-        let full = URL(fileURLWithPath: root).appendingPathComponent(rel).path
+        guard let rel = pin.screenshotPath, !rel.isEmpty, let projectName,
+              let root = localFolderPath(for: projectName), pin.projectRoot == root else { return nil }
+        let folder = URL(fileURLWithPath: root).resolvingSymlinksInPath()
+        let full = URL(fileURLWithPath: rel, relativeTo: folder).resolvingSymlinksInPath().path
+        guard full.hasPrefix(folder.path + "/") else { return nil }
         return FileManager.default.fileExists(atPath: full) ? full : nil
     }
 
@@ -982,7 +1097,26 @@ public final class WorkbenchStore {
         }
     }
 
+    fileprivate struct CanvasProject: Hashable {
+        let workspace: String
+        let account: String
+        let name: String
+        let root: String?
+    }
+
+    private var canvasProject: CanvasProject {
+        CanvasProject(workspace: localDatabasePath ?? activeProfile.workspaceId ?? activeProfile.origin,
+                      account: activeProfile.account, name: canvasProjectName, root: canvasProjectRoot)
+    }
+
+    struct CanvasDraft {
+        fileprivate let project: CanvasProject
+        fileprivate let pin: CanvasPin
+        fileprivate let screenshot: Data?
+    }
+
     public func createCanvasPin(
+        session: UUID,
         route: String,
         path: String,
         xFrac: Double,
@@ -998,17 +1132,29 @@ public final class WorkbenchStore {
         fileImmediately: Bool,
         planFirst: Bool = true
     ) async {
+        guard let draft = prepareCanvasPin(session: session, route: route, path: path, xFrac: xFrac, yFrac: yFrac,
+                                           kind: kind, body: body, elementName: elementName, elementSelector: elementSelector,
+                                           elementFile: elementFile, elementLine: elementLine, appBoardId: appBoardId) else { return }
+        await saveCanvasPin(draft, screenshotPNG: screenshotPNG, fileImmediately: fileImmediately, planFirst: planFirst)
+    }
+
+    func prepareCanvasPin(
+        session: UUID, route: String, path: String, xFrac: Double, yFrac: Double, kind: CanvasPinKind, body: String,
+        elementName: String? = nil, elementSelector: String? = nil, elementFile: String? = nil,
+        elementLine: Int? = nil, appBoardId: String? = nil
+    ) -> CanvasDraft? {
+        guard session == canvasSession, canvasIsCurrent else {
+            notice = WorkbenchNotice(kind: .refusal, message: "The project changed. Reopen the original screen to add this pin.")
+            return nil
+        }
+        if CanvasNote.tooLong(body) {
+            notice = WorkbenchNotice(kind: .refusal, message: CanvasNote.overLimit)
+            return nil
+        }
         let appBoard = appBoardId.flatMap { id in canvasAppArtboards.first(where: { $0.id == id }) }
         let appSection = appBoard.flatMap { board in canvasAppSections.first(where: { $0.id == board.surface }) }
         let fallbackFile = elementFile ?? canvasArtboards.first(where: { $0.path == path })?.sourceFile ?? appBoard?.sourceFile
-        let pinId = CanvasPin.newRequestId()
-        var savedShot: String? = nil
-        let png = screenshotPNG ?? appBoard.flatMap { appCaptureImage($0) }
-        if let png, let root = canvasProjectRoot {
-            savedShot = YouiCanvasStorage.savePinScreenshot(png, projectRoot: root, pinId: pinId)
-        }
-        let pin = CanvasPin(
-            id: pinId,
+        let pin = bindPin(CanvasPin(
             artboardRoute: route,
             artboardPath: path,
             xFrac: xFrac,
@@ -1021,31 +1167,65 @@ public final class WorkbenchStore {
             elementSelector: elementSelector,
             elementFile: fallbackFile,
             elementLine: elementLine,
-            screenshotPath: savedShot,
-            isDraft: !fileImmediately,
+            isDraft: true,
             surface: appBoard?.surface,
             appearance: appBoard?.appearance,
             device: appSection?.surface.device,
-            captureStateKey: appBoard?.cachedStateKey
-        )
-        canvasPins.append(pin)
+            captureStateKey: appBoard?.cachedStateKey,
+            viewport: appBoard == nil ? canvasViewport.rawValue.lowercased() : nil,
+            captureKey: appBoard?.captureKey
+        ))
+        return CanvasDraft(project: canvasProject, pin: pin, screenshot: appBoard.flatMap { appCaptureImage($0) })
+    }
 
-        if let root = canvasProjectRoot {
-            _ = YouiCanvasStorage.writeYouiRequest(
-                projectRoot: root,
-                projectName: canvasProjectName.isEmpty ? "toolroll" : canvasProjectName,
-                pin: pin
-            )
+    func saveCanvasPin(_ draft: CanvasDraft, screenshotPNG: Data? = nil, requiresScreenshot: Bool = false,
+                       fileImmediately: Bool, planFirst: Bool = true, onSaved: () -> Void = {}) async {
+        var pin = draft.pin
+        let project = draft.project
+        guard pin.canvasSession == canvasSession, canvasIsCurrent, project == canvasProject else {
+            let sameAccount = project.workspace == canvasProject.workspace && project.account == canvasProject.account
+            let saved = project.root.map { root in
+                sameAccount && resolveLocalProjectRoot(for: project.name) == root
+                    && YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: project.name, pin: pin) != nil
+            } ?? false
+            if !saved { interruptedCanvasDrafts[project, default: []].append(pin) }
+            if project == canvasProject && canvasIsCurrent { canvasPins.append(bindPin(pin)) }
+            let original = sameAccount ? project.name : "the original workspace"
+            let message = saved
+                ? "Project changed. Your feedback is an unsent draft in \(original)."
+                : "Feedback wasn’t sent. Return to \(original) before quitting to recover your draft."
+            canvasDraftProblem = message
+            notice = WorkbenchNotice(kind: .refusal, message: message)
+            return
         }
-
+        let png = screenshotPNG ?? draft.screenshot
+        if requiresScreenshot || png != nil {
+            guard let png, let root = project.root,
+                  let path = YouiCanvasStorage.savePinScreenshot(png, projectRoot: root, pinId: pin.id) else {
+                notice = WorkbenchNotice(kind: .refusal, message: "Couldn’t save the screenshot. Try again.")
+                return
+            }
+            pin.screenshotPath = path
+        }
+        if let root = project.root,
+           YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: project.name, pin: pin) == nil {
+            notice = WorkbenchNotice(kind: .refusal, message: "Couldn’t save the draft. Try again.")
+            return
+        }
+        canvasPins.append(pin)
+        canvasDraftProblem = nil
+        onSaved()
         if fileImmediately {
             await submitPins([pin], grouping: .perPin, planFirst: planFirst)
         } else {
-            notice = WorkbenchNotice(kind: .info, message: "Saved draft pin on \(route) — click Create Tasks when ready.")
+            notice = WorkbenchNotice(kind: .info, message: "Draft saved on \(pin.artboardRoute).")
         }
     }
 
     public func deleteCanvasPin(id: String) {
+        guard !filingCanvasPins else { return }
+        canvasDraftProblem = nil
+        interruptedCanvasDrafts[canvasProject]?.removeAll { $0.id == id }
         canvasPins.removeAll { $0.id == id }
     }
 
@@ -1055,22 +1235,66 @@ public final class WorkbenchStore {
         await submitPins(drafts, grouping: grouping)
     }
 
-    public func submitPins(_ pins: [CanvasPin], grouping: PinBatchGrouping, planFirst: Bool = true) async {
-        let targetProj = canvasProjectName.isEmpty ? selectedProject : canvasProjectName
-        let optionPins = pins.filter { $0.kind == .options }
-        for p in optionPins {
-            guard let i = canvasPins.firstIndex(where: { $0.id == p.id }) else { continue }
-            canvasPins[i].isDraft = false
-            if let root = canvasProjectRoot {
-                _ = YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: targetProj ?? "toolroll", pin: canvasPins[i])
+    private struct CanvasFiling: Codable {
+        let feedbackDigest: Data
+        let title: String
+        let body: String
+        let planFirst: Bool
+    }
+
+    private func pendingCanvasFiling(project: String, batch: [CanvasPin], label: String,
+                                     surfaces: [AppSurface], planFirst: Bool) throws -> (CanvasFiling, URL) {
+        let scope = [canvasProject.workspace, activeProfile.account, canvasProjectRoot ?? "", project].joined(separator: "\0")
+        let name = CanvasPinTaskText.filingKey(project: scope, batch: batch)
+        let notes = batch.sorted { $0.id < $1.id }.map { [$0.id, $0.artboardRoute, $0.artboardPath, $0.body] }
+        let digest = Data(SHA256.hash(data: try JSONEncoder().encode(notes)))
+        let folder = profileStore.fileURL.deletingLastPathComponent().appendingPathComponent("canvas-filings", isDirectory: true)
+        let file = folder.appendingPathComponent(name + ".json")
+        if FileManager.default.fileExists(atPath: file.path) {
+            let filing = try JSONDecoder().decode(CanvasFiling.self, from: Data(contentsOf: file))
+            guard filing.feedbackDigest == digest else {
+                throw ToolrollClientError.refused("The feedback changed. Review it and create a new pin.")
             }
+            return (filing, file)
+        }
+        let filing = CanvasFiling(feedbackDigest: digest, title: CanvasPinTaskText.title(label: label, batch: batch, surfaces: surfaces),
+                                  body: CanvasPinTaskText.body(batch: batch, surfaces: surfaces), planFirst: planFirst)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try JSONEncoder().encode(filing).write(to: file, options: .withoutOverwriting)
+        return (filing, file)
+    }
+
+    public func submitPins(_ pins: [CanvasPin], grouping: PinBatchGrouping, planFirst: Bool = true) async {
+        guard !filingCanvasPins, canvasIsCurrent, !canvasProjectName.isEmpty else { return }
+        let session = canvasSession
+        guard pins.allSatisfy({ $0.canvasSession == session && $0.projectRoot == canvasProjectRoot && canvasPins.contains($0) }) else { return }
+        let pending = canvasPins.filter { $0.canSubmit && pins.contains($0) }
+        guard !pending.isEmpty else { return }
+        canvasDraftProblem = nil
+        filingCanvasPins = true
+        defer { filingCanvasPins = false }
+        let root = canvasProjectRoot
+        let name = canvasProjectName
+        let project = isLocalSession ? root ?? name : name
+        let surfaces = canvasAppSections.map(\.surface)
+
+        let owner = canvasProject
+        let optionPins = pending.filter { $0.kind == .options }
+        for var pin in optionPins {
+            pin.optionsRequested = true
+            guard let root, YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: name, pin: pin) != nil else {
+                notice = WorkbenchNotice(kind: .refusal, message: "Couldn’t send the options request. The pin is still a draft.")
+                return
+            }
+            interruptedCanvasDrafts[owner]?.removeAll { $0.id == pin.id }
+            if let i = canvasPins.firstIndex(where: { $0.id == pin.id }) { canvasPins[i] = pin }
         }
         if !optionPins.isEmpty {
             notice = WorkbenchNotice(kind: .info, message: optionPins.count == 1
-                ? "Options request sent. It becomes a task waiting for your approval within a minute."
-                : "\(optionPins.count) options requests sent. Each becomes a task waiting for your approval within a minute.")
+                ? "Options requested. Waiting for a task."
+                : "\(optionPins.count) options requests sent. Waiting for tasks.")
         }
-        let changePins = pins.filter { $0.kind != .options }
+        let changePins = pending.filter { $0.kind != .options }
 
         let groups: [(String, [CanvasPin])]
         switch grouping {
@@ -1084,34 +1308,64 @@ public final class WorkbenchStore {
         }
 
         for (label, batch) in groups where !batch.isEmpty {
-            let title = CanvasPinTaskText.title(label: label, batch: batch, surfaces: canvasAppSections.map(\.surface))
-
-            let touchedPaths = Set(batch.filter { !$0.isAppPin }.map(\.artboardPath))
-            for board in canvasArtboards where touchedPaths.contains(board.path) {
-                setArtboardBaselineCheckpoint(boardId: board.id)
+            guard canvasSession == session, canvasIsCurrent else { return }
+            let (filing, file): (CanvasFiling, URL)
+            do {
+                (filing, file) = try pendingCanvasFiling(project: project, batch: batch, label: label,
+                                                        surfaces: surfaces, planFirst: planFirst)
+            } catch {
+                let message = (error as? ToolrollClientError)?.errorDescription ?? "Couldn’t save or read the task details. Check your disk and try again."
+                canvasDraftProblem = message
+                notice = WorkbenchNotice(kind: .refusal, message: message)
+                return
             }
+            let key = CanvasPinTaskText.filingKey(project: project, batch: batch)
+            guard let taskId = await createTask(title: filing.title, project: project, body: filing.body,
+                                                planFirst: filing.planFirst, canvasKey: key) else { return }
 
-            let details = CanvasPinTaskText.body(batch: batch, surfaces: canvasAppSections.map(\.surface))
-            let createdTaskId = await createTask(title: title, project: targetProj, body: details, planFirst: planFirst)
-            for p in batch {
-                if let i = canvasPins.firstIndex(where: { $0.id == p.id }) {
-                    canvasPins[i].isDraft = false
-                    canvasPins[i].linkedTaskId = createdTaskId
-                    if let root = canvasProjectRoot {
-                        _ = YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: targetProj ?? "toolroll", pin: canvasPins[i])
-                    }
+            var saved = true
+            for var pin in batch {
+                interruptedCanvasDrafts[owner]?.removeAll { $0.id == pin.id }
+                pin.isDraft = false
+                pin.linkedTaskId = taskId
+                if let root, YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: name, pin: pin) == nil {
+                    saved = false
                 }
+                if canvasSession == session, let i = canvasPins.firstIndex(where: { $0.id == pin.id }) {
+                    canvasPins[i] = pin
+                }
+            }
+            if !saved {
+                notice = WorkbenchNotice(kind: .refusal, message: "Task \(taskId) was created, but its pin link couldn’t be saved.")
+                return
+            }
+            try? FileManager.default.removeItem(at: file)
+            guard canvasSession == session, canvasIsCurrent else { return }
+            for board in canvasArtboards where batch.contains(where: { $0.shows(on: board, viewport: canvasViewport) }) {
+                setArtboardBaselineCheckpoint(boardId: board.id)
             }
         }
     }
 
+    private func taskRowForCanvas(_ id: String) -> WorkRow? {
+        workRowsResponse.rows.first { $0.id == id } ?? archivedRows.first { $0.id == id }
+    }
+
+    func canvasTask(for pin: CanvasPin) -> WorkRow? {
+        guard !pin.isDraft, pin.canvasSession == canvasSession, let id = pin.linkedTaskId,
+              let row = taskRowForCanvas(id), row.project == canvasProjectName else { return nil }
+        return row
+    }
+
+    func canvasPinLabel(_ pin: CanvasPin) -> String? {
+        if pin.awaitingOptions { return "Waiting for task" }
+        if pin.isDraft { return "Draft" }
+        if pin.linkedTaskId == nil { return "Open" }
+        return canvasTask(for: pin) == nil ? "Task unavailable" : nil
+    }
+
     public func statusTone(forPin pin: CanvasPin) -> TaskStatusTone {
-        if pin.isDraft { return .queued }
-        if let taskId = pin.linkedTaskId,
-           let row = workRowsResponse.rows.first(where: { $0.id == taskId }) {
-            return row.status
-        }
-        return .queued
+        canvasTask(for: pin)?.status ?? .queued
     }
 
     private func resolveLocalProjectRoot(for projectName: String) -> String? {
@@ -1567,9 +1821,10 @@ public final class WorkbenchStore {
             return
         }
         guard let client, isLocalSession else { return }
+        let queued = chatReplyDrafts[threadId]?.queueID
         do {
             let detail = try await client.fetchDirectChatDetail(threadId: threadId)
-            guard !deletingChatThreadIds.contains(threadId) else { return }
+            guard detail.thread.id == threadId, self.client === client, !deletingChatThreadIds.contains(threadId) else { return }
             let updated = AgentChatThread(detail: detail)
             if selectedChatThreadId == threadId {
                 try? await refreshDirectChatPicker(project: updated.projectName)
@@ -1583,18 +1838,43 @@ public final class WorkbenchStore {
             if chatDiffScope == .turn, let turnDetail = try? await client.fetchDirectChatDetail(threadId: threadId, diffScope: .turn) {
                 chatTurnDiffs[threadId] = AgentChatGitDiff(dto: turnDetail.diff)
             }
+            guard self.client === client, !deletingChatThreadIds.contains(threadId) else { return }
             if updated.running {
                 runningChatThreadIds.insert(threadId)
             } else {
                 runningChatThreadIds.remove(threadId)
+                if let queued, queued == chatReplyDrafts[threadId]?.queueID,
+                   let sent = chatReplyDrafts[threadId]?.turnEnded(
+                       running: updated.running, turn: detail.turns.last?.id, status: detail.turns.last?.status,
+                       held: detail.queuedSwitch?.held ?? detail.queuedFollowUp?.held
+                   ) {
+                    deliverChatMessage(threadId: threadId, sent: sent)
+                }
             }
             ensureDirectChatPolling()
         } catch {
+            guard let queued, chatReplyDrafts[threadId]?.queueID == queued else { return }
+            switch error {
+            case ToolrollClientError.unauthenticated, ToolrollClientError.refused, ToolrollClientError.httpStatus(404, _):
+                chatReplyDrafts[threadId]?.failQueue(error.localizedDescription)
+            default:
+                break
+            }
+        }
+    }
+
+    private var queuedChatIDs: [String] {
+        chatReplyDrafts.compactMap { id, draft in draft.isQueued && !id.hasPrefix("pending-") ? id : nil }
+    }
+
+    private func cancelQueuedReplies() {
+        for id in chatReplyDrafts.keys where chatReplyDrafts[id]?.isQueued == true {
+            chatReplyDrafts[id]?.failQueue("The connection changed. Review your message before retrying.")
         }
     }
 
     private func ensureDirectChatPolling() {
-        let shouldPoll = !activeProfile.isDemo && isLocalSession && !runningChatThreadIds.isEmpty
+        let shouldPoll = !activeProfile.isDemo && isLocalSession && (!runningChatThreadIds.isEmpty || !queuedChatIDs.isEmpty)
         if !shouldPoll {
             directChatPollTask?.cancel()
             directChatPollTask = nil
@@ -1606,14 +1886,19 @@ public final class WorkbenchStore {
                 let connected = self?.sseConnected ?? false
                 try? await Task.sleep(for: .milliseconds(connected ? 1500 : 350))
                 guard let self, !Task.isCancelled else { break }
-                if self.runningChatThreadIds.isEmpty { break }
+                let queued = self.queuedChatIDs
+                for id in queued {
+                    await self.refreshDirectChatDetail(threadId: id)
+                }
+                if self.runningChatThreadIds.isEmpty && self.queuedChatIDs.isEmpty { break }
+                if let sel = self.selectedChatThreadId, queued.contains(sel) { continue }
                 if let sel = self.selectedChatThreadId, self.runningChatThreadIds.contains(sel) {
                     await self.refreshDirectChatDetail(threadId: sel)
                 } else {
                     await self.refreshDirectChats()
                 }
             }
-            if let self {
+            if let self, !Task.isCancelled {
                 self.directChatPollTask = nil
             }
         }
@@ -1631,16 +1916,19 @@ public final class WorkbenchStore {
         showBackgroundServiceBanner = false
     }
 
+    @discardableResult
     public func startChatThread(
         prompt: String,
         project: String?,
         provider: AgentChatProvider? = nil,
         modelId: String? = nil,
         effort: String? = nil,
-        attachments: [ComposerAttachment] = []
-    ) async {
+        attachments: [ComposerAttachment] = [],
+        homeRequestID: String? = nil
+    ) async -> String? {
+        let fromHome = homeRequestID != nil
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !attachments.isEmpty else { return }
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return "Enter a message." }
         let chosenProvider = provider ?? defaultChatProvider
         let chosenModel = modelId ?? (provider == nil ? defaultChatModelId : chosenProvider.defaultModelId)
         let allowedEfforts = directChatAvailableEfforts(provider: chosenProvider, modelId: chosenModel)
@@ -1671,12 +1959,13 @@ public final class WorkbenchStore {
             )
             chatThreads.insert(thread, at: 0)
             selectChatThread(thread.id)
-            return
+            return nil
         }
 
         guard let client, isLocalSession else {
-            notice = WorkbenchNotice(kind: .refusal, message: directChatProblem ?? "Connect to your local Toolroll engine to start a chat.")
-            return
+            let reason = directChatProblem ?? "Connect to your local Toolroll engine to start a chat."
+            if !fromHome { notice = WorkbenchNotice(kind: .refusal, message: reason) }
+            return reason
         }
 
         let resolvedProject = localFolderPath(for: projName)
@@ -1720,9 +2009,11 @@ public final class WorkbenchStore {
                 ),
             ]
         )
-        chatThreads.insert(optimisticThread, at: 0)
-        runningChatThreadIds.insert(tempId)
-        selectChatThread(tempId)
+        if !fromHome {
+            chatThreads.insert(optimisticThread, at: 0)
+            runningChatThreadIds.insert(tempId)
+            selectChatThread(tempId)
+        }
         maybePromptBackgroundOnFirstChat()
 
         do {
@@ -1731,32 +2022,27 @@ public final class WorkbenchStore {
                 prompt: initialPrompt,
                 provider: chosenProvider,
                 modelId: chosenModel,
-                effort: chosenEffort
+                effort: chosenEffort,
+                requestId: homeRequestID ?? DirectChatDateParser.makeHex32RequestId()
             )
-            guard started.ok, let threadId = started.threadId else {
-                let err = started.error ?? "Could not start chat."
-                if let idx = chatThreads.firstIndex(where: { $0.id == tempId }) {
-                    chatThreads[idx].running = false
-                    chatThreads[idx].lastStatus = "failed"
-                    if let mIdx = chatThreads[idx].messages.lastIndex(where: { $0.role == .assistant }) {
-                        chatThreads[idx].messages[mIdx].isStreaming = false
-                        chatThreads[idx].messages[mIdx].isError = true
-                        chatThreads[idx].messages[mIdx].text = err
-                        chatThreads[idx].messages[mIdx].tools = [
-                            AgentChatToolEvent(id: "setup-workspace", ordinal: 1, name: "Workspace", detail: "Could not prepare clone", status: "error")
-                        ]
-                    }
+            guard started.ok, let threadId = started.threadId, !threadId.isEmpty, started.turnId?.isEmpty == false else {
+                throw ToolrollClientError.refused(started.error ?? "Could not start chat.")
+            }
+
+            let images = attachments.filter { $0.kind == .image }
+            if !images.isEmpty {
+                do {
+                    try await uploadImageAttachments(images, to: threadId, client: client)
+                } catch {
+                    if fromHome { return "Chat started. " + error.localizedDescription }
+                    var draft = chatReplyDrafts[tempId] ?? ComposerDraft()
+                    draft.attachments.append(contentsOf: images)
+                    draft.failQueue(error.localizedDescription)
+                    chatReplyDrafts[tempId] = draft
                 }
-                runningChatThreadIds.remove(tempId)
-                notice = WorkbenchNotice(kind: .refusal, message: err)
-                return
             }
-
-            if !attachments.isEmpty {
-                await uploadImageAttachments(attachments, to: threadId, client: client)
-            }
-
-            let wasSelected = selectedChatThreadId == tempId
+            if let draft = chatReplyDrafts.removeValue(forKey: tempId) { chatReplyDrafts[threadId] = draft }
+            let wasSelected = selectedChatThreadId == tempId || (fromHome && selectedChatThreadId == nil && selectedTaskId == nil)
             chatThreads.removeAll { $0.id == tempId }
             runningChatThreadIds.remove(tempId)
             runningChatThreadIds.insert(threadId)
@@ -1780,6 +2066,7 @@ public final class WorkbenchStore {
                 restartSSE()
             }
             ensureDirectChatPolling()
+            return nil
         } catch {
             let err = error.localizedDescription
             if let idx = chatThreads.firstIndex(where: { $0.id == tempId }) {
@@ -1792,79 +2079,60 @@ public final class WorkbenchStore {
                 }
             }
             runningChatThreadIds.remove(tempId)
-            notice = WorkbenchNotice(kind: .refusal, message: err)
+            chatReplyDrafts[tempId]?.failQueue(err)
+            if !fromHome { notice = WorkbenchNotice(kind: .refusal, message: err) }
+            return err
         }
     }
 
-    public func sendChatMessage(threadId: String, text: String, attachments: [ComposerAttachment] = []) async {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !attachments.isEmpty,
-              !runningChatThreadIds.contains(threadId)
-        else { return }
-
-        if activeProfile.isDemo {
-            guard let idx = chatThreads.firstIndex(where: { $0.id == threadId }) else { return }
-            let composed = ComposerAttachmentStore.composeSubmission(text: trimmed, attachments: attachments)
-            chatThreads[idx].messages.append(AgentChatMessage(role: .user, text: composed.combinedMessage))
-            chatThreads[idx].messages.append(AgentChatMessage(
-                role: .assistant,
-                text: "Demo reply recorded in isolated clone `\(chatThreads[idx].branch)`."
-            ))
-            chatThreads[idx].updatedAt = Date()
-            return
-        }
-
-        guard let client, isLocalSession else {
-            notice = WorkbenchNotice(kind: .refusal, message: "Connect to your local Toolroll engine to send a message.")
-            return
-        }
-
-        let uploadedPaths = await uploadImageAttachments(attachments, to: threadId, client: client)
-        let nonImageAttachments = attachments.filter { $0.kind != .image }
-        var promptParts: [String] = []
-        if !trimmed.isEmpty { promptParts.append(trimmed) }
-        if !uploadedPaths.isEmpty {
-            promptParts.append("Attached images in this workspace:\n" + uploadedPaths.map { "- \($0)" }.joined(separator: "\n"))
-        }
-        if !nonImageAttachments.isEmpty {
-            promptParts.append(ComposerAttachmentStore.formatContextBlock(for: nonImageAttachments))
-        }
-        let finalPrompt = promptParts.joined(separator: "\n\n")
-        guard !finalPrompt.isEmpty else { return }
-
-        let optimisticUserId = "opt-user-\(UUID().uuidString)"
-        let optimisticAssistantId = "opt-assistant-\(UUID().uuidString)"
-        if let idx = chatThreads.firstIndex(where: { $0.id == threadId }) {
-            chatThreads[idx].messages.append(AgentChatMessage(id: optimisticUserId, role: .user, text: finalPrompt))
-            chatThreads[idx].messages.append(AgentChatMessage(id: optimisticAssistantId, role: .assistant, text: "", isStreaming: true, status: "running"))
-            chatThreads[idx].running = true
-            chatThreads[idx].updatedAt = Date()
-        }
-        runningChatThreadIds.insert(threadId)
-
-        do {
-            let reply = try await client.sendDirectChatMessage(threadId: threadId, prompt: finalPrompt)
-            if !reply.ok {
-                let err = reply.error ?? "Could not send message."
-                if let idx = chatThreads.firstIndex(where: { $0.id == threadId }) {
-                    chatThreads[idx].messages.removeAll { $0.id == optimisticUserId || $0.id == optimisticAssistantId }
-                    chatThreads[idx].running = false
-                }
-                runningChatThreadIds.remove(threadId)
-                recordChatGitErrorIfRelevant(threadId: threadId, error: err)
-                notice = WorkbenchNotice(kind: .refusal, message: err)
-                return
-            }
-            await refreshDirectChatDetail(threadId: threadId)
+    public func sendChatMessage(threadId: String) {
+        guard let thread = chatThreads.first(where: { $0.id == threadId }) else { return }
+        let running = runningChatThreadIds.contains(threadId) || thread.running
+        let turn = thread.messages.last.flatMap { running && $0.isStreaming && !threadId.hasPrefix("pending-") ? $0.turnID : nil }
+        guard let sent = chatReplyDrafts[threadId]?.begin(running: running, turn: turn) else {
             ensureDirectChatPolling()
-        } catch {
-            if let idx = chatThreads.firstIndex(where: { $0.id == threadId }) {
-                chatThreads[idx].messages.removeAll { $0.id == optimisticUserId || $0.id == optimisticAssistantId }
-                chatThreads[idx].running = false
+            return
+        }
+        deliverChatMessage(threadId: threadId, sent: sent)
+    }
+
+    private func deliverChatMessage(threadId: String, sent: ComposerDraft.Submission) {
+        if activeProfile.isDemo, let idx = chatThreads.firstIndex(where: { $0.id == threadId }) {
+            let composed = ComposerAttachmentStore.composeSubmission(text: sent.text, attachments: sent.attachments)
+            chatThreads[idx].messages.append(AgentChatMessage(role: .user, text: composed.combinedMessage))
+            chatThreads[idx].messages.append(AgentChatMessage(role: .assistant, text: "Demo reply recorded in isolated clone `\(chatThreads[idx].branch)`."))
+            chatThreads[idx].updatedAt = Date()
+            chatReplyDrafts[threadId]?.finish(sent, error: nil)
+            return
+        }
+        guard let client, isLocalSession, !threadId.hasPrefix("pending-") else {
+            chatReplyDrafts[threadId]?.finish(sent, error: "Connect to your local Toolroll engine to send a message.")
+            return
+        }
+
+        Task {
+            do {
+                let images = sent.attachments.filter { $0.kind == .image }
+                let paths = try await uploadImageAttachments(images, to: threadId, client: client)
+                let other = sent.attachments.filter { $0.kind != .image }
+                let prompt = [
+                    sent.text.trimmingCharacters(in: .whitespacesAndNewlines),
+                    paths.isEmpty ? "" : "Attached images in this workspace:\n" + paths.map { "- \($0)" }.joined(separator: "\n"),
+                    ComposerAttachmentStore.formatContextBlock(for: other),
+                ].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                guard self.client === client, !deletingChatThreadIds.contains(threadId) else {
+                    throw ToolrollClientError.refused("The chat is no longer connected.")
+                }
+                _ = try await client.sendDirectChatMessage(threadId: threadId, prompt: prompt, requestId: sent.key, expectedPredecessor: sent.expectedPredecessor)
+                chatReplyDrafts[threadId]?.finish(sent, error: nil)
+                guard self.client === client, !deletingChatThreadIds.contains(threadId) else { return }
+                runningChatThreadIds.insert(threadId)
+                ensureDirectChatPolling()
+                await refreshDirectChatDetail(threadId: threadId)
+            } catch {
+                recordChatGitErrorIfRelevant(threadId: threadId, error: error.localizedDescription)
+                chatReplyDrafts[threadId]?.finish(sent, error: error.localizedDescription)
             }
-            runningChatThreadIds.remove(threadId)
-            recordChatGitErrorIfRelevant(threadId: threadId, error: error.localizedDescription)
-            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
     }
 
@@ -1873,10 +2141,12 @@ public final class WorkbenchStore {
         _ attachments: [ComposerAttachment],
         to threadId: String,
         client: ToolrollClient
-    ) async -> [String] {
+    ) async throws -> [String] {
         var clonePaths: [String] = []
         for item in attachments where item.kind == .image {
-            guard let bytes = try? Data(contentsOf: URL(fileURLWithPath: item.path)), !bytes.isEmpty else { continue }
+            guard let bytes = try? Data(contentsOf: URL(fileURLWithPath: item.path)), !bytes.isEmpty else {
+                throw ToolrollClientError.refused("Couldn’t read \(item.displayName).")
+            }
             let ext = URL(fileURLWithPath: item.path).pathExtension.lowercased()
             let mime: String? = switch ext {
             case "png": "image/png"
@@ -1886,16 +2156,16 @@ public final class WorkbenchStore {
             default: nil
             }
             let filename = URL(fileURLWithPath: item.path).lastPathComponent
-            if let res = try? await client.attachDirectChatFile(
+            let res = try await client.attachDirectChatFile(
                 threadId: threadId,
                 filename: filename,
                 mimeType: mime,
                 data: bytes
-            ), res.ok {
-                if let rel = res.cloneRelativePath, !rel.isEmpty {
-                    clonePaths.append(rel)
-                }
+            )
+            guard res.ok, let rel = res.cloneRelativePath, !rel.isEmpty else {
+                throw ToolrollClientError.refused(res.error ?? "Couldn’t upload \(item.displayName).")
             }
+            clonePaths.append(rel)
         }
         return clonePaths
     }
@@ -1908,8 +2178,12 @@ public final class WorkbenchStore {
     }
 
     public func stopChatThread(threadId: String) {
+        if chatReplyDrafts[threadId]?.isQueued == true {
+            chatReplyDrafts[threadId]?.failQueue("You requested a stop.")
+        }
         if activeProfile.isDemo {
             runningChatThreadIds.remove(threadId)
+            if let i = chatThreads.firstIndex(where: { $0.id == threadId }) { chatThreads[i].running = false }
             return
         }
         guard let client, isLocalSession else { return }
@@ -1929,6 +2203,7 @@ public final class WorkbenchStore {
     }
 
     public func stopAllRunningChatsAndWait() async {
+        cancelQueuedReplies()
         guard let client, isLocalSession else { return }
         let ids = Array(runningChatThreadIds)
         for id in ids {
@@ -2017,6 +2292,7 @@ public final class WorkbenchStore {
         }
 
         let shouldOptimisticallyHide = discardChanges || keepBranch || (existingThread?.running != true)
+        chatReplyDrafts[id]?.cancelQueue()
         deletingChatThreadIds.insert(id)
         if chatDeleteConfirmationThread?.id == id {
             chatDeleteConfirmationThread = nil
@@ -3567,7 +3843,7 @@ public final class WorkbenchStore {
         case "send-back":
             let trimmed = step.prefill?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !trimmed.isEmpty {
-                taskSteerDrafts[taskId] = trimmed
+                taskSteerDrafts[taskId, default: ComposerDraft()].text = trimmed
                 pendingSendBackPrefill = trimmed
             } else {
                 pendingSendBackPrefill = ""
@@ -3590,7 +3866,7 @@ public final class WorkbenchStore {
             } else if stepCards?.planStopped?.again != nil || stepCards?.plan != nil {
                 await planAgainSelectedTask()
             } else if let prefill = step.prefill, !prefill.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                taskSteerDrafts[taskId] = prefill
+                taskSteerDrafts[taskId, default: ComposerDraft()].text = prefill
                 composerFocusTick &+= 1
             }
         default:
@@ -3668,8 +3944,13 @@ public final class WorkbenchStore {
         let queued = pendingChatReviewComments[threadId] ?? []
         guard !queued.isEmpty else { return }
         let prompt = DiffReviewEngine.formatBatchPrompt(comments: queued)
+        guard chatReplyDrafts[threadId]?.isEmpty != false else {
+            notice = WorkbenchNotice(kind: .info, message: "Send or clear your draft before sending comments.")
+            return
+        }
+        chatReplyDrafts[threadId] = ComposerDraft(text: prompt)
         pendingChatReviewComments.removeValue(forKey: threadId)
-        await sendChatMessage(threadId: threadId, text: prompt)
+        sendChatMessage(threadId: threadId)
     }
 
     public var availableDiffRuns: [Int] {
@@ -4057,29 +4338,53 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    public func createTask(title: String, project: String?, body: String, planFirst: Bool) async -> String? {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        busyLabel = "Filing task…"
-        defer { busyLabel = nil }
-
-        if activeProfile.isDemo {
-            isNewTaskSheetOpen = false
-            notice = WorkbenchNotice(kind: .info, message: "Filed demo task \"\(trimmed)\".")
-            return nil
-        }
-        guard let client else { return nil }
+    public func createTask(title: String, project: String?, body: String, planFirst: Bool, canvasKey: String? = nil) async -> String? {
         do {
-            let reply = try await client.fileTask(title: trimmed, project: project, body: body, planFirst: planFirst)
-            isNewTaskSheetOpen = false
-            isComposingNewWork = false
-            notice = WorkbenchNotice(kind: .info, message: reply.message)
-            await refreshAll()
-            return reply.taskId
+            return try await fileTask(title: title, project: project, body: body, planFirst: planFirst, canvasKey: canvasKey)
         } catch {
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
             return nil
         }
+    }
+
+    @discardableResult
+    func submitTaskDraft(_ draft: Binding<ComposerDraft>, project: String?, planFirst: Bool, details: String? = nil) -> Task<Void, Never>? {
+        let destination = ["task", activeProfile.origin, activeProfile.account, project, String(planFirst), details]
+        guard let sent = draft.wrappedValue.begin(destination: destination) else { return nil }
+        let composed = ComposerAttachmentStore.composeSubmission(text: sent.text, attachments: sent.attachments)
+        return Task { [client] in
+            do {
+                guard self.client === client else { throw ToolrollClientError.refused("The connection changed. Check the project and retry.") }
+                _ = try await fileTask(title: composed.title, project: project, body: details ?? composed.goal, planFirst: planFirst, key: sent.key)
+                draft.wrappedValue.finish(sent, error: nil)
+            } catch {
+                draft.wrappedValue.finish(sent, error: error.localizedDescription)
+            }
+        }
+    }
+
+    func fileTask(title: String, project: String?, body: String, planFirst: Bool, key: String = DirectChatDateParser.makeHex32RequestId(), canvasKey: String? = nil) async throws -> String? {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw ToolrollClientError.refused("Enter a task title.") }
+        busyLabel = "Filing task…"
+        defer { busyLabel = nil }
+
+        if activeProfile.isDemo {
+            if canvasKey != nil { throw ToolrollClientError.refused("Connect to a workspace to create the task.") }
+            isNewTaskSheetOpen = false
+            notice = WorkbenchNotice(kind: .info, message: "Filed demo task \"\(trimmed)\".")
+            return nil
+        }
+        guard let client else { throw ToolrollClientError.refused("Not connected to Toolroll.") }
+        let reply = try await client.fileTask(title: trimmed, project: project, body: body, planFirst: planFirst, key: key, canvasKey: canvasKey)
+        if canvasKey != nil && reply.taskId == nil {
+            throw ToolrollClientError.refused("Task creation wasn’t confirmed. Check Tasks before retrying the pin.")
+        }
+        isNewTaskSheetOpen = false
+        isComposingNewWork = false
+        notice = WorkbenchNotice(kind: .info, message: reply.message)
+        await refreshAll()
+        return reply.taskId
     }
 
     public func handOffTask(taskId: String, to person: String) async {
@@ -4388,23 +4693,41 @@ public final class WorkbenchStore {
     }
 
     public func steerTask(taskId: String, note: String) async {
-        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        busyLabel = "Delivering note…"
-        defer { busyLabel = nil }
-
-        if activeProfile.isDemo {
-            notice = WorkbenchNotice(kind: .info, message: "Delivered steering note to \(taskId).")
-            return
-        }
-        guard let client else { return }
+        let run = stepCards?.task.id == taskId ? stepCards?.liveRun : nil
         do {
-            let reply = try await client.steerTask(taskId: taskId, note: trimmed, liveRun: stepCards?.liveRun)
-            notice = WorkbenchNotice(kind: .info, message: reply)
-            await loadSelectedTaskDetails(taskId: taskId)
+            try await deliverSteer(taskId: taskId, note: note, run: run, key: DirectChatDateParser.makeHex32RequestId())
         } catch {
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
+    }
+
+    @discardableResult
+    func submitSteerDraft(taskId: String) -> Task<Void, Never>? {
+        let run = stepCards?.task.id == taskId ? stepCards?.liveRun : nil
+        guard let sent = taskSteerDrafts[taskId]?.begin(run: run) else { return nil }
+        let note = ComposerAttachmentStore.composeSubmission(text: sent.text, attachments: sent.attachments).combinedMessage
+        return Task {
+            do {
+                try await deliverSteer(taskId: taskId, note: note, run: sent.run, key: sent.key)
+                taskSteerDrafts[taskId]?.finish(sent, error: nil)
+            } catch {
+                taskSteerDrafts[taskId]?.finish(sent, error: error.localizedDescription)
+            }
+        }
+    }
+
+    private func deliverSteer(taskId: String, note: String, run: Int?, key: String) async throws {
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw ToolrollClientError.refused("Enter a note.") }
+        busyLabel = "Delivering note…"
+        defer { busyLabel = nil }
+        if activeProfile.isDemo {
+            throw ToolrollClientError.refused("Demo mode can’t send steering notes.")
+        }
+        guard let client else { throw ToolrollClientError.refused("Not connected to Toolroll.") }
+        let reply = try await client.steerTask(taskId: taskId, note: trimmed, liveRun: run, key: key)
+        notice = WorkbenchNotice(kind: .info, message: reply)
+        if selectedTaskId == taskId { await loadSelectedTaskDetails(taskId: taskId) }
     }
 
     public func pingApproval(taskId: String) async {
@@ -4649,8 +4972,9 @@ public final class WorkbenchStore {
 
     private func uploadLeadAttachments(
         _ attachments: [ComposerAttachment],
-        using client: ToolrollClient
-    ) async -> (attachmentIds: [String], endpointMissing: Bool, unuploaded: [ComposerAttachment]) {
+        using client: ToolrollClient,
+        requireUpload: Bool
+    ) async throws -> (attachmentIds: [String], endpointMissing: Bool, unuploaded: [ComposerAttachment]) {
         var ids: [String] = []
         var unuploaded: [ComposerAttachment] = []
         let uploadable = attachments.filter { $0.kind != .folder }.prefix(8)
@@ -4672,6 +4996,7 @@ public final class WorkbenchStore {
                 mime = leadAttachmentMimeType(for: item)
             }
             guard let data = uploadData, !data.isEmpty else {
+                if requireUpload { throw ToolrollClientError.refused("Couldn’t attach \(item.displayName). Check the file and its size.") }
                 unuploaded.append(item)
                 continue
             }
@@ -4682,22 +5007,61 @@ public final class WorkbenchStore {
                 } else {
                     unuploaded.append(item)
                 }
-            } catch ToolrollClientError.httpStatus(404, _) {
+            } catch ToolrollClientError.httpStatus(404, _) where !requireUpload {
                 return (attachmentIds: [], endpointMissing: true, unuploaded: attachments)
             } catch {
+                if requireUpload { throw error }
                 unuploaded.append(item)
             }
         }
         return (attachmentIds: ids, endpointMissing: false, unuploaded: unuploaded)
     }
 
+    private func leadDestination(_ message: String, project: String?) -> (path: String?, message: String) {
+        guard !activeProfile.isDemo else { return (nil, message) }
+        let path = resolvedProjectPath(for: selectedProject)
+        guard path == nil,
+              let name = (project ?? activeProject ?? selectedProject)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty, !message.localizedCaseInsensitiveContains(name), !message.hasPrefix("[Project:") else {
+            return (path, message)
+        }
+        return (nil, "[Project: \(name)] \(message)")
+    }
+
     @discardableResult
-    public func sendLeadMessage(_ text: String, attachments: [ComposerAttachment] = [], projectOverride: String? = nil) async -> String? {
+    func submitLeadDraft(_ draft: Binding<ComposerDraft>, text: String? = nil, project: String? = nil) -> Task<Void, Never>? {
+        let message = ComposerAttachmentStore.composeSubmission(text: text ?? draft.wrappedValue.text,
+                                                               attachments: draft.wrappedValue.attachments).combinedMessage
+        let target = leadDestination(message, project: project)
+        let destination = ["lead", activeProfile.origin, activeProfile.account, target.path, target.message]
+        guard leadChat.canSend || activeProfile.isDemo,
+              let sent = draft.wrappedValue.begin(destination: destination, leadSession: leadChat.session ?? 0) else { return nil }
+        return Task { [client] in
+            guard self.client === client else {
+                draft.wrappedValue.finish(sent, error: "The connection changed. Check the conversation and retry.")
+                return
+            }
+            let problem = await sendLeadMessage(target, attachments: sent.attachments,
+                                                homeRequestID: sent.key, draftSession: sent.leadSession)
+            draft.wrappedValue.finish(sent, error: problem)
+        }
+    }
+
+    @discardableResult
+    public func sendLeadMessage(_ text: String, attachments: [ComposerAttachment] = [], projectOverride: String? = nil,
+                                homeRequestID: String? = nil, draftSession: Int? = nil) async -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return nil }
         let baseMessage = trimmed.isEmpty
             ? ComposerAttachmentStore.composeSubmission(text: "", attachments: attachments).combinedMessage
             : trimmed
+        return await sendLeadMessage(leadDestination(baseMessage, project: projectOverride), attachments: attachments,
+                                     homeRequestID: homeRequestID, draftSession: draftSession)
+    }
+
+    private func sendLeadMessage(_ target: (path: String?, message: String), attachments: [ComposerAttachment],
+                                 homeRequestID: String?, draftSession: Int?) async -> String? {
+        let (scopedProjectPath, baseMessage) = target
         busyLabel = "Sending to Lead…"
         defer { busyLabel = nil }
 
@@ -4710,27 +5074,21 @@ public final class WorkbenchStore {
             return nil
         }
         guard let client else { return "Not connected to Toolroll." }
-        let scopedProjectPath = resolvedProjectPath(for: selectedProject)
-        let composerProjectName = (projectOverride ?? activeProject ?? selectedProject)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
 
         var attachmentIds: [String] = []
         var fallbackAttachments = attachments
         if !attachments.isEmpty {
-            let upload = await uploadLeadAttachments(attachments, using: client)
-            attachmentIds = upload.attachmentIds
-            fallbackAttachments = upload.endpointMissing ? attachments : upload.unuploaded
+            do {
+                let upload = try await uploadLeadAttachments(attachments, using: client, requireUpload: homeRequestID != nil)
+                attachmentIds = upload.attachmentIds
+                fallbackAttachments = upload.endpointMissing ? attachments : upload.unuploaded
+            } catch {
+                return error.localizedDescription
+            }
         }
 
         let imageUploads = encodeLeadImages(from: fallbackAttachments)
         var finalMessage = baseMessage
-        if scopedProjectPath == nil,
-           let proj = composerProjectName,
-           !proj.isEmpty,
-           !finalMessage.localizedCaseInsensitiveContains(proj),
-           !finalMessage.hasPrefix("[Project:") {
-            finalMessage = "[Project: \(proj)] \(finalMessage)"
-        }
         if !fallbackAttachments.isEmpty && !finalMessage.contains("Attached context:") {
             let block = ComposerAttachmentStore.formatContextBlock(for: fallbackAttachments)
             if !block.isEmpty {
@@ -4743,9 +5101,10 @@ public final class WorkbenchStore {
             _ = try await client.sendLeadMessage(
                 message: finalMessage,
                 project: scopedProjectPath,
-                session: leadChat.session,
+                session: draftSession ?? leadChat.session,
                 images: imageUploads,
-                attachmentIds: attachmentIds
+                attachmentIds: attachmentIds,
+                requestId: homeRequestID ?? DirectChatDateParser.makeHex32RequestId()
             )
             if let refreshed = try? await client.fetchLeadChat(project: scopedProjectPath) {
                 leadChat = refreshed
@@ -4759,7 +5118,7 @@ public final class WorkbenchStore {
         } catch {
             leadTurnStartedAt = nil
             let words = error.localizedDescription
-            notice = WorkbenchNotice(kind: .refusal, message: words)
+            if homeRequestID == nil { notice = WorkbenchNotice(kind: .refusal, message: words) }
             return words
         }
     }
@@ -5669,6 +6028,7 @@ public final class WorkbenchStore {
             await refreshAll()
         case .workList:
             await refreshWorkList()
+            await loadOptionsReceipts()
         case .fleet:
             await refreshLiveFleet()
         case .run(let runId):
@@ -5693,13 +6053,14 @@ public final class WorkbenchStore {
                 await decideController.reload()
             }
         case .task(let taskId):
+            await loadOptionsReceipts()
             if taskId == selectedTaskId {
                 await loadSelectedTaskDetails(taskId: taskId)
             }
             if let client, let rows = await rowsInOrder(client) {
                 workRowsResponse = rows
                 processTaskNotifications(rows.rows)
-                if let row = rows.rows.first(where: { $0.id == taskId }),
+                if let row = rows.rows.first(where: { $0.id == taskId }), row.project == canvasProjectName,
                    (row.status == .finished || row.status == .needs) {
                     let linkedPaths = Set(canvasPins.filter { $0.linkedTaskId == taskId }.map(\.artboardPath))
                     var invalidated = false
@@ -5707,9 +6068,7 @@ public final class WorkbenchStore {
                         canvasArtboards[i].cachedStateKey = nil
                         invalidated = true
                     }
-                    if invalidated && !canvasBaseURL.isEmpty {
-                        pumpHydrationPool()
-                    }
+                    if invalidated { await loadCanvasForCurrentProject() }
                 }
             }
             if let client, let pres = try? await client.fetchPresence() {

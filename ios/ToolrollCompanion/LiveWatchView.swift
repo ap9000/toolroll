@@ -30,6 +30,7 @@ struct LiveWatchView: View {
     @State private var hasUnseen = false
     @State private var wasBackgrounded = false
     @State private var steerDraft = ""
+    @State private var steerFeedback: (text: String, isError: Bool)?
     @State private var steerInFlight = false
     @State private var pauseInFlight = false
     @State private var isPaused = false
@@ -110,6 +111,7 @@ struct LiveWatchView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
+                        .disabled(steerInFlight)
                         .fontWeight(.semibold)
                         .foregroundStyle(ToolrollTheme.terminalInk)
                 }
@@ -152,11 +154,12 @@ struct LiveWatchView: View {
             }
             .discardingLinks()
         }
+        .interactiveDismissDisabled(steerInFlight)
         .preferredColorScheme(.dark)
     }
 
     private var shouldShowControlBar: Bool {
-        phase == .watching || isPaused || stopRequested || controlFeedback != nil
+        phase == .watching || isPaused || stopRequested || controlFeedback != nil || steerFeedback != nil || !steerDraft.isEmpty
     }
 
     // MARK: - 2-Segment Picker (`Activity` | `Changes`)
@@ -483,7 +486,7 @@ struct LiveWatchView: View {
     private var liveControlBar: some View {
         VStack(alignment: .leading, spacing: 8) {
             Divider().overlay(ToolrollTheme.terminalBorder)
-            if let feedback = controlFeedback {
+            if let feedback = steerFeedback ?? controlFeedback {
                 HStack(spacing: 6) {
                     Image(systemName: feedback.isError ? "exclamationmark.circle" : "checkmark.circle.fill")
                         .font(.caption)
@@ -549,18 +552,21 @@ struct LiveWatchView: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 14)
-                .padding(.top, controlFeedback == nil ? 6 : 0)
+                .padding(.top, controlFeedback == nil && steerFeedback == nil ? 6 : 0)
             }
 
-            if appState.supportsWorkV2 && phase == .watching {
+            let watching = appState.supportsWorkV2 && phase == .watching
+            if watching || !steerDraft.isEmpty {
                 if steer?.canSteer == false {
                     Text(steer?.reason ?? "This attempt doesn't take steering notes while running.")
                         .font(.caption)
                         .foregroundStyle(ToolrollTheme.terminalMuted)
                         .padding(.horizontal, 16)
                         .padding(.bottom, 10)
-                } else {
-                    let sendDisabled = steerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || steerInFlight || !appState.canRunActions
+                }
+                if steer?.canSteer != false || !steerDraft.isEmpty {
+                    let steerFailed = steerFeedback?.isError == true
+                    let sendDisabled = !watching || steer?.canSteer == false || steerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || steerInFlight || !appState.canRunActions
                     HStack(alignment: .bottom, spacing: 8) {
                         TextField("Guide this agent…", text: $steerDraft, axis: .vertical)
                             .lineLimit(1...4)
@@ -570,13 +576,22 @@ struct LiveWatchView: View {
                             .padding(.vertical, 9)
                             .background(ToolrollTheme.terminalBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.terminalBorder, lineWidth: 1))
-                            .disabled(steerInFlight || !appState.canRunActions)
+                            .disabled(steerInFlight)
+                            .onChange(of: steerDraft) { _, words in
+                                if !words.isEmpty || steerFeedback?.isError == true { steerFeedback = nil }
+                            }
                         Button {
                             Task { await sendSteer() }
                         } label: {
                             if steerInFlight {
                                 ProgressView().controlSize(.small).tint(appearance.onSignal)
                                     .frame(width: 44, height: 44)
+                            } else if steerFailed {
+                                Text("Retry")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(appearance.onSignal)
+                                    .padding(.horizontal, 14)
+                                    .frame(minHeight: 44)
                             } else {
                                 Image(systemName: "arrow.up")
                                     .font(.subheadline.weight(.bold))
@@ -586,10 +601,10 @@ struct LiveWatchView: View {
                         }
                         .background(
                             sendDisabled ? ToolrollTheme.terminalMuted.opacity(0.4) : appearance.signal,
-                            in: Circle()
+                            in: Capsule()
                         )
                         .disabled(sendDisabled)
-                        .accessibilityLabel("Send steering note")
+                        .accessibilityLabel(steerFailed ? "Retry steering note" : "Send steering note")
                     }
                     .padding(.horizontal, 14)
                     .padding(.bottom, 10)
@@ -607,6 +622,7 @@ struct LiveWatchView: View {
         guard !pauseInFlight else { return }
         pauseInFlight = true
         controlFeedback = nil
+        steerFeedback = nil
         defer { pauseInFlight = false }
         do {
             if isPaused {
@@ -625,16 +641,18 @@ struct LiveWatchView: View {
 
     private func sendSteer() async {
         let note = steerDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !note.isEmpty, !steerInFlight else { return }
+        guard !note.isEmpty, !steerInFlight, phase == .watching, appState.supportsWorkV2,
+              steer?.canSteer != false, appState.canRunActions else { return }
         steerInFlight = true
         controlFeedback = nil
+        steerFeedback = nil
         defer { steerInFlight = false }
         do {
             _ = try await appState.steerTask(taskId: taskId, run: run, note: note)
             steerDraft = ""
-            controlFeedback = ("Note sent to run #\(run).", false)
+            steerFeedback = (appState.usesDemoData ? "Demo note recorded." : "Delivered to run #\(run).", false)
         } catch {
-            controlFeedback = (loadFailureMessage(error), true)
+            steerFeedback = ((error as? CompanionRPCError)?.message ?? loadFailureMessage(error), true)
         }
     }
 
@@ -642,6 +660,7 @@ struct LiveWatchView: View {
         guard !stopInFlight else { return }
         stopInFlight = true
         controlFeedback = nil
+        steerFeedback = nil
         defer { stopInFlight = false }
         do {
             _ = try await appState.stopTask(taskId: taskId, run: run)

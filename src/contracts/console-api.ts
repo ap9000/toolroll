@@ -254,7 +254,7 @@ export const CONSOLE_FORMS = {
   keepGrown: formContract("POST /t/<id>/keep-grown", []),
   followThrough: formContract("POST /t/<id>/follow-through", ["act", "note", "file", "line", "finding", "round", "run", "head", "scope_digest", "pointer", "capture", "label"]),
   releaseGoOn: formContract("POST /t/<id>/release/go-on", ["password"]),
-  tasksAdd: formContract("POST /tasks/add", ["projectRevision", "plain", "from", "from-head", "from-read", "id", "title", "repo", "goal", "not", "touches", "scout", "permission-mode", "quality-mode", "after", "acceptance", "planning-policy", "plan-first"]),
+  tasksAdd: formContract("POST /tasks/add", ["filing-key", "projectRevision", "plain", "from", "from-head", "from-read", "id", "title", "repo", "goal", "not", "touches", "scout", "permission-mode", "quality-mode", "after", "acceptance", "planning-policy", "plan-first"]),
   queue: formContract("POST /queue/move, /queue/note", ["runner", "note", "from", "projectRevision", "respond", "task", "column", "before", "queueRevision"]),
   runnerRegister: formContract("POST /fleet/runner/register", ["token", "name", "capacity", "nonce"]),
   mode: formContract("POST /mode/confirm, /mode/sign", ["name", "days", "auto-approve", "plan-auto", "chat-approve", "publication", "expiry", "nonce", "digest", "token", "review-auto", "review-retry-auto", "repair-auto"]),
@@ -289,6 +289,7 @@ export const CONSOLE_FORMS = {
   // Standing Directions (a form or a JSON body; the shared mutation guard runs either way). Update and remove are
   // PATCH and DELETE rows, outside this POST inventory.
   directionsAdd: formContract("POST /api/directions, /engine/directions", ["text", "scope", "enabled", "source"]),
+  canvasCapture: formContract("POST /engine/canvas/capture", ["repo", "digest"]),
   // The Shared Browser (browser.v1): an approver's, instance-wide. A takeover may carry one human input; a fill names a
   // 1Password item and field, never a secret.
   browserOpen: formContract("POST /api/browser/open, /engine/browser/open", ["profile", "url", "takeover"]),
@@ -363,7 +364,7 @@ export const CONSOLE_FORMS = {
   taskPause: formContract("POST /t/<task>/pause", ["run", "request", "note", "mode", "return", "key"]),
   taskResume: formContract("POST /t/<task>/resume|resume-arm", ["run", "token", "nonce", "return"]),
   directChatStart: formContract("POST /engine/direct-chats", ["project", "prompt", "provider", "model", "effort", "request"]),
-  directChatSend: formContract("POST /engine/direct-chats/<id>/messages", ["prompt", "request", "queueIfRunning"]),
+  directChatSend: formContract("POST /engine/direct-chats/<id>/messages", ["prompt", "request", "queueIfRunning", "expectedPredecessor"]),
   directChatModel: formContract("POST /engine/direct-chats/<id>/model", ["provider", "model", "effort"]),
   directChatDelete: formContract("POST /engine/direct-chats/<id>/delete", ["discard", "keepBranch"]),
   directChatAttach: formContract("POST /engine/direct-chats/<id>/attachments", ["filename", "mimeType", "dataBase64"]),

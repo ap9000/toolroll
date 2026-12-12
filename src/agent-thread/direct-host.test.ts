@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { HANDOFF_HOLD } from "../checkout-hold.js";
+import { unlinkSync, appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
@@ -90,6 +91,33 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       custody.kill(fakePid(110)); hostB.reconcileRunningTurns(); detail = hostB.getThread("alex", started.thread.id)!;
       expect(detail.running).toBe(false); expect(detail.turns[0]?.status).toBe("completed"); expect(detail.turns[0]?.assistantText).toContain("All tests passed."); expect(notes).toContain("change");
     } finally { hostB.close(); storeB.close(); }
+  });
+
+  test("a queued reply requires its completed predecessor at admission, but its receipt can still replay", async () => {
+    const root = tempDir(), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), custody = new FakeCustody();
+    let launches = 0;
+    const host = makeHost(store, join(root, "state"), custody, i => {
+      mkdirSync(dirname(i.logPath), { recursive: true });
+      writeFileSync(i.logPath, JSON.stringify({ type: "result", subtype: "success", result: "Done" }) + "\n");
+      const pid = fakePid(300 + ++launches);
+      custody.add(pid, pid, "start");
+      return { pid, pgid: pid, startIdentity: "start" };
+    });
+    try {
+      const started = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "1".repeat(32), repo, provider: "claude", prompt: "Check totals" });
+      if (!started.ok) throw new Error(started.error);
+      custody.kill(fakePid(301));
+      host.reconcileRunningTurns();
+      const reply = { owner: "alex", threadId: started.thread.id, requestId: "2".repeat(32), expectedPredecessor: started.turn.id, prompt: "Keep cents" };
+      expect(await host.sendMessage({ ...reply, expectedPredecessor: "" })).toMatchObject({ ok: false, status: 400 });
+      const second = await host.sendMessage(reply);
+      if (!second.ok) throw new Error(second.error);
+      custody.kill(fakePid(302));
+      host.reconcileRunningTurns();
+      expect(await host.sendMessage(reply)).toMatchObject({ ok: true, created: false, turn: { id: second.turn.id } });
+      expect(await host.sendMessage({ ...reply, requestId: "3".repeat(32) })).toMatchObject({ ok: false, status: 409 });
+      expect(launches).toBe(2);
+    } finally { host.close(); store.close(); }
   });
 
   test("idempotent requestId, queued mid-turn switchModel while running, stopThread SIGTERM, switchModel handoff, and deleteThread 409/keepClone", async () => {
@@ -256,11 +284,19 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       expect(host.refreshDiffCache(host.getThreadRecord("alex", rec.id)!)).toEqual({ changedFiles: ["src/h.tsx"], diffText: "+export const H=1;\n", dirty: true, unread: true });
       const nm = join(s.thread.clonePath, "node_modules");
       for (let p = 0; p < 20; p++) { mkdirSync(join(nm, `pkg-${p}`), { recursive: true }); for (let f = 0; f < 10; f++) writeFileSync(join(nm, `pkg-${p}`, `f-${f}.js`), "export default 1;\n"); }
+      writeFileSync(s.thread.clonePath + HANDOFF_HOLD, "");
+      expect(host.deleteThread({ owner: "alex", threadId: s.thread.id, discardChanges: true })).toMatchObject({ ok: false, status: 409 });
+      expect(existsSync(nm)).toBe(true);
+      unlinkSync(s.thread.clonePath + HANDOFF_HOLD);
       readDiffCalls = 0; const t0 = performance.now();
       expect(host.deleteThread({ owner: "alex", threadId: s.thread.id, discardChanges: true })).toMatchObject({ ok: true, removedClone: true });
       expect(readDiffCalls).toBe(0); expect(performance.now() - t0).toBeLessThan(150); await host.drainPendingCleanups();
       const trashRoot = join(root, "state", "direct-chat", "trash"); mkdirSync(join(trashRoot, "crash-leftover"), { recursive: true });
+      const held = join(trashRoot, "held-leftover");
+      mkdirSync(held);
+      writeFileSync(held + HANDOFF_HOLD, "");
       host.startPolling(1000); await host.drainPendingCleanups(); expect(existsSync(join(trashRoot, "crash-leftover"))).toBe(false);
+      expect([held, held + HANDOFF_HOLD].map(path => existsSync(path))).toEqual([true, true]);
     } finally { host.close(); }
     const host2 = makeHost(store, join(root, "state2"), custody, ({ logPath }) => { const pid = fakePid(++pidSeq); custody.add(pid, pid, `s-${pid}`); writeDirectChatLogFixture(logPath, [JSON.stringify({ type: "system", subtype: "init", session_id: "s-diff" }), JSON.stringify({ type: "result", subtype: "success", is_error: false })]); return { pid, pgid: pid, startIdentity: `s-${pid}` }; });
     try {

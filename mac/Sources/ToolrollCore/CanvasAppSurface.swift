@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import ToolrollShared
 
 public struct AppScreen: Codable, Sendable, Equatable, Identifiable {
     public let id: String
@@ -419,23 +420,55 @@ public enum AppSurfaceStorage {
     }
 }
 
-public enum CanvasCaptureTrust {
-    static let keyPrefix = "toolroll.canvasCaptureTrusted|"
+public struct CanvasAppTarget: Sendable {
+    public let root: String
+    public let surface: AppSurface
+    let buildDigest: String
 
-    public static func key(projectRoot: String) -> String {
-        keyPrefix + URL(fileURLWithPath: projectRoot).resolvingSymlinksInPath().standardizedFileURL.path
+    private static func buildHash(root: String, surface: AppSurface) -> String? {
+        guard AppSurfaceStorage.isPlainRelativePath(surface.build.project) else { return nil }
+        let file = root + "/" + surface.build.project + "/project.pbxproj"
+        guard CanvasStaticCapture.canonical(file) == file,
+              let data = AppSurfaceStorage.readPlainFile(path: file, cap: 16 * 1024 * 1024) else { return nil }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    public static func isTrusted(projectRoot: String, defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: key(projectRoot: projectRoot))
+    public init?(root: String, surface: AppSurface) {
+        guard let digest = Self.buildHash(root: root, surface: surface) else { return nil }
+        buildDigest = digest
+        self.root = root
+        self.surface = surface
+        guard isCurrent else { return nil }
     }
 
-    public static func trust(projectRoot: String, defaults: UserDefaults = .standard) {
-        defaults.set(true, forKey: key(projectRoot: projectRoot))
+    public var isCurrent: Bool {
+        let manifest = root + "/" + AppSurfaceStorage.manifestPath
+        let project = root + "/" + surface.build.project
+        guard CanvasStaticCapture.canonical(root) == root,
+              CanvasStaticCapture.canonical(manifest) == manifest,
+              CanvasStaticCapture.canonical(project) == project,
+              Self.buildHash(root: root, surface: surface) == buildDigest,
+              surface.build.project.hasSuffix(".xcodeproj"),
+              !surface.screens.isEmpty,
+              [surface.build.project, surface.build.scheme, surface.build.bundleId, surface.device].allSatisfy({
+                  !$0.isEmpty && $0.count <= 300 && !$0.hasPrefix("-") && $0.rangeOfCharacter(from: .controlCharacters) == nil
+              }),
+              let loaded = AppSurfaceStorage.loadManifest(projectRoot: root) else { return false }
+        return loaded.surfaces.filter { $0.id == surface.id } == [surface]
     }
 
-    public static func question(projectName: String) -> String {
-        "Recapture builds and runs \(projectName) in the Simulator. Only do this for projects you trust."
+    public var question: String {
+        """
+        Xcode will build \(surface.build.scheme) and run \(surface.screens.count) screens on \(surface.device).
+        \(root)/\(surface.build.project)
+
+        Build scripts run on your Mac with your access. Continue only if you trust this project.
+        """
+    }
+
+    func snapshot() throws -> Data {
+        guard isCurrent else { throw CanvasStaticCapture.Problem.changed }
+        return try JSONEncoder().encode(AppScreensManifest(schema: AppScreensManifest.schemaName, project: root, surfaces: [surface]))
     }
 }
 
@@ -541,8 +574,21 @@ public final class AppCaptureRunner: @unchecked Sendable {
         ["-c", CanvasCaptureScript.source, CanvasCaptureScript.name] + arguments
     }
 
-    public func run(arguments: [String], cwd: String, onLine: @escaping @Sendable (AppCaptureLine) -> Void) async -> Outcome {
-        await withCheckedContinuation { continuation in
+    public func run(target: CanvasAppTarget, stateKey: String, onLine: @escaping @Sendable (AppCaptureLine) -> Void) async -> Outcome {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = folder.appendingPathComponent("surface.json")
+        guard mkdir(folder.path, 0o700) == 0 else {
+            return Outcome(status: -1, error: "Couldn’t prepare a private capture folder.", tail: [])
+        }
+        defer { try? FileManager.default.removeItem(at: folder) }
+        do { try target.snapshot().write(to: file, options: .withoutOverwriting) } catch {
+            return Outcome(status: -1, error: "The app settings changed or couldn’t be read. Reopen Canvas and try again.", tail: [])
+        }
+        let cwd = target.root
+        let cache = AppSurfaceStorage.surfaceCacheDir(projectRoot: cwd, surface: target.surface.id)
+        let arguments = ["--repo", cwd, "--surface", target.surface.id, "--manifest", file.path, "--build-digest", target.buildDigest,
+                         "--state-key", stateKey, "--cache-dir", cache.path]
+        return await withCheckedContinuation { continuation in
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/bin/bash")
             proc.arguments = Self.bashArguments(arguments: arguments)
@@ -629,11 +675,46 @@ public enum CanvasPinTaskText {
     public static func title(label: String, batch: [CanvasPin], surfaces: [AppSurface]) -> String {
         if batch.count == 1, let only = batch.first {
             let prefix = only.kind == .options ? "[UI Options A/B/C/D] " : "[UI] "
-            return String("\(prefix)\(screenName(only, surfaces: surfaces)): \(only.body)".prefix(118))
+            let summary = only.body.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return YouiCanvasStorage.clip("\(prefix)\(screenName(only, surfaces: surfaces)): \(summary)", 118)
         }
         let screens = Set(batch.map(screenLabel))
         let named = screens.count == 1 ? screenName(batch[0], surfaces: surfaces) : label
-        return String("[UI] \(named) (\(batch.count) changes)".prefix(118))
+        return YouiCanvasStorage.clip("[UI] \(named) (\(batch.count) changes)", 118)
+    }
+
+    public static func filingKey(project: String?, batch: [CanvasPin]) -> String {
+        let parts = [project ?? ""] + batch.map(\.id).sorted()
+        let digest = SHA256.hash(data: Data(parts.joined(separator: "\0").utf8))
+        return "canvas-" + digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func hint(_ value: String?, limit: Int = 500) -> String? {
+        guard let value else { return nil }
+        var line = ""
+        var space = false
+        for scalar in value.unicodeScalars {
+            let category = scalar.properties.generalCategory
+            if scalar.properties.isWhitespace || category == .control || category == .format {
+                space = !line.isEmpty
+                continue
+            }
+            if space { line.append(" ") }
+            space = false
+            line.unicodeScalars.append(scalar)
+            if line.utf16.count > limit {
+                while line.utf16.count >= limit { line.unicodeScalars.removeLast() }
+                if line.last == " " { line.removeLast() }
+                return line + "…"
+            }
+        }
+        return line.isEmpty ? nil : line
+    }
+
+    private static func percent(_ fraction: Double) -> String {
+        let units = Int((CanvasCoordinate.clamp(fraction) * 10_000).rounded())
+        if units % 100 == 0 { return "\(units / 100)%" }
+        return "\(Double(units) / 100)%"
     }
 
     public static func body(batch: [CanvasPin], surfaces: [AppSurface]) -> String {
@@ -641,19 +722,23 @@ public enum CanvasPinTaskText {
             var meta: String
             if p.isAppPin {
                 let surface = surfaces.first(where: { $0.id == p.surface })
-                meta = AppSurfaceStorage.placeWords(surface: surface, appearance: p.appearance)
-                meta += " · screen `\(p.artboardRoute)` (`\(p.artboardPath)`) at (\(Int(p.xFrac * 100))%, \(Int(p.yFrac * 100))%)"
-                if let device = p.device { meta += " · captured on \(device)" }
+                meta = (surface?.deviceWord ?? "iPhone") + (p.appearance.map { " · \($0)" } ?? "")
+                meta += " · screen `\(p.artboardRoute)` (`\(p.artboardPath)`) at (\(percent(p.xFrac)), \(percent(p.yFrac)))"
+                if let device = hint(p.device, limit: 80) { meta += " · captured on \(device)" }
             } else {
-                meta = "route `\(p.artboardPath)` at (\(Int(p.xFrac * 100))%, \(Int(p.yFrac * 100))%)"
+                meta = "route `\(p.artboardPath)` at (\(percent(p.xFrac)), \(percent(p.yFrac)))"
             }
-            if let el = p.elementName { meta += " · element `\(el)`" }
-            if let f = p.elementFile {
-                meta += p.elementLine.map { " · `\(f):\($0)`" } ?? " · `\(f)`"
+            if let el = hint(p.elementName, limit: 200) { meta += " · element `\(el)`" }
+            if let selector = hint(p.elementSelector) { meta += " · selector `\(selector)`" }
+            if let f = hint(p.elementFile) {
+                meta += p.elementLine.flatMap { (1...9_007_199_254_740_991).contains($0) ? $0 : nil }.map { " · `\(f):\($0)`" } ?? " · `\(f)`"
             }
-            if let shot = p.screenshotPath {
+            if let shot = hint(p.screenshotPath) {
                 meta += p.isAppPin ? " · screenshot `\(shot)`" : " · element screenshot `\(shot)`"
             }
+            if !p.isAppPin, let viewport = p.viewport { meta += " · \(viewport)" }
+            if let key = p.captureKey { meta += " · capture `\(key)`" }
+            meta += " · pin `\(p.id)`"
             let kindTag = p.kind == .options ? "[Options A/B/C/D] " : ""
             return "\(idx + 1). \(kindTag)\(p.body) (\(meta))"
         }.joined(separator: "\n")

@@ -29,6 +29,7 @@ export { validateTaskText } from "./task-text.js";
  * and stays inert until the operator's own ceremony says otherwise.
  */
 
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { canonicalProject } from "./project.js";
 import type { Store } from "./store.js";
@@ -186,7 +187,7 @@ export function fileTaskProposal(
   store: Store,
   input: TaskProposalInput,
   now: Date,
-): { ok: true; id: string; planning: boolean; sizing: TaskSizing } | ProposalRefusal {
+): { ok: true; id: string; planning: boolean; sizing: TaskSizing; replayed?: true } | ProposalRefusal {
   if (!FILED_VIA.test(input.filedVia)) {
     return refuse("bad-provenance", "filedVia is an audit token: lowercase letters, digits, dashes, colons");
   }
@@ -199,19 +200,43 @@ export function fileTaskProposal(
   if (committee && input.deliverable === "report") {
     return refuse("bad-plan-mode", "committee planning applies to code builds, not research reports");
   }
+  const repo = checkRepo(input.repo, input.admittedRepos);
+  if (!repo.ok) return repo;
+  const insert = () => insertProposal(store, input, repo.repo, now);
+  // Mac uses a stable task ID for a Canvas batch. Recheck admission on every attempt.
+  // A duplicate ID without a receipt for this exact filing is still a conflict.
+  if (input.filedVia !== "console" || input.filedBy?.kind !== "person" || input.filedBy.name === null || repo.repo === undefined
+    || !/^canvas-[0-9a-f]{32}$/.test(input.id ?? "")) return insert();
+  const { admittedRepos: _ceiling, ...terms } = input;
+  const digest = createHash("sha256").update(JSON.stringify({ ...terms, repo: repo.repo })).digest("hex");
+  const actor = input.filedBy.name;
+  return store.transact(() => {
+    let replayed = true;
+    const result = store.replay({ idempotencyKey: `canvas-filing:${digest}`, actor, at: now }, "canvas-filing", () => {
+      replayed = false;
+      return insert();
+    }, made => made.ok);
+    if (!result.ok || !replayed) return result;
+    if (result.id !== input.id || store.lookupRef(result.id)?.repo !== repo.repo) {
+      return refuse("duplicate", "That filing no longer belongs to this project.");
+    }
+    return { ...result, replayed: true as const };
+  });
+}
+
+function insertProposal(store: Store, input: TaskProposalInput, repo: string | undefined, now: Date): ReturnType<typeof fileTaskProposal> {
+  const committee = input.planMode === "committee";
   // Sized at once from the description; filing never waits for a model.
   const sizing = input.sizing ?? filingSizing(store, input);
   const outOfScope = input.outOfScope ?? null;
   const touches = input.touches ?? [];
-  const repo = checkRepo(input.repo, input.admittedRepos);
-  if (!repo.ok) return repo;
 
   // Exact allowlist — built field by field, never spread from the input.
   const made = store.createConsoleTask(
     {
       ...(input.id === undefined ? {} : { id: input.id }),
       title: input.title,
-      ...(repo.repo === undefined ? {} : { repo: repo.repo }),
+      ...(repo === undefined ? {} : { repo }),
       ...(input.goal === undefined ? {} : { goal: input.goal }),
       ...(input.permissionMode === undefined ? {} : { permissionMode: input.permissionMode }),
       ...(input.qualityMode === undefined ? {} : { qualityMode: input.qualityMode }),
@@ -244,10 +269,10 @@ export function fileTaskProposal(
   let planning = false;
   const placed = {
     ...input,
-    ...(repo.repo === undefined ? {} : { repo: repo.repo }),
+    ...(repo === undefined ? {} : { repo }),
     ...(committee ? { planning: "required" as const } : {}),
   };
-  const fastPlanDefault = repo.repo !== undefined && ownerMode(store, now) === "fast" && hasExplicitPlanner(store, repo.repo);
+  const fastPlanDefault = repo !== undefined && ownerMode(store, now) === "fast" && hasExplicitPlanner(store, repo);
   if (committee || shouldPlanTask(placed, sizing, { fastPlanDefault })) {
     const ref = store.lookupRef(made.id);
     if (ref !== null) {
@@ -263,7 +288,7 @@ export function fileTaskProposal(
   // The classifier (when this process has one) answers within five seconds
   // and re-files the still-unapproved scope with its size. Never for work
   // that builds nothing, or for an untrusted remote proposal.
-  if (input.sizing === undefined && repo.repo !== undefined && input.goal !== undefined && input.deliverable !== "report" &&
+  if (input.sizing === undefined && repo !== undefined && input.goal !== undefined && input.deliverable !== "report" &&
       input.proposedVia !== "coordinator" && !input.filedVia.startsWith("mcp:") && input.filedVia !== "grok") {
     void refineFiledSizing(store, made.id, placed, !fastPlanDefault && (input.planning === undefined || input.planning === "auto"));
   }

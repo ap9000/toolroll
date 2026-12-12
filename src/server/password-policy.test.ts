@@ -28,6 +28,7 @@ const COOKIE_ONLY_POSTS = [
   'agents.seen', 'agents.watch',
   // The shared browser: a person's own session only (its frames are the human view; takeover and fill act as the person).
   'api.browser.open', 'api.browser.takeover', 'api.browser.fill', 'api.browser.close',
+  'engine.canvas.capture',
   'engine.browser.open', 'engine.browser.takeover', 'engine.browser.fill', 'engine.browser.close',
   // A Flexible thread's owner answering its agent's request, and starting a thread (refused while Flexible is off).
   'agents.live.thread.answer', 'agents.live.thread.start', 'agents.live.thread.turn', 'agents.live.thread.stop', 'agents.live.thread.end', 'agents.live.thread.ship', 'agents.live.thread.ship-cancel', 'agents.live.thread.ship-send-back', 'agents.live.thread.save',

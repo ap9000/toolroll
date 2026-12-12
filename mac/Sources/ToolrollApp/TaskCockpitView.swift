@@ -51,7 +51,7 @@ public struct TaskCockpitView: View {
     @State private var selectedAgentStepKey: String? = nil
     @State private var setupCommandDraft: String = ""
     @State private var showAgentWorkLog: Bool = false
-    @State private var filedFollowUpTitles: Set<String> = []
+    @State private var followUpDrafts: [[String]: ComposerDraft] = [:]
     @State private var selectedEvidenceShot: TaskEvidenceShotPreview? = nil
     @State private var confirmIrreversible: CockpitIrreversibleConfirmation? = nil
     @State private var stepUpPrompt: CockpitStepUpPrompt? = nil
@@ -199,7 +199,7 @@ public struct TaskCockpitView: View {
             expandedCheckIds.removeAll()
             selectedAgentStepKey = nil
             showAgentWorkLog = false
-            filedFollowUpTitles.removeAll()
+            followUpDrafts.removeAll()
             selectedEvidenceShot = nil
             confirmIrreversible = nil
             stepUpPrompt = nil
@@ -1377,6 +1377,47 @@ public struct TaskCockpitView: View {
         return false
     }
 
+    private func followUpRow(row: WorkRow, title: String, goal: String) -> some View {
+        let key = [row.id, title, goal]
+        let draft = Binding(get: { followUpDrafts[key] ?? ComposerDraft(text: title) },
+                            set: { followUpDrafts[key] = $0 })
+        let alreadyFiled = draft.wrappedValue.delivered
+        let action = draft.wrappedValue.problem == nil ? "Create task" : "Retry"
+        let label = alreadyFiled ? "Filed" : draft.wrappedValue.isSending ? "Filing…" : action
+        return HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(ToolrollPalette.ink)
+                    .textSelection(.enabled)
+                Text(goal)
+                    .font(.system(size: 12))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let problem = draft.wrappedValue.problem {
+                    Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
+                }
+            }
+            Spacer(minLength: 8)
+            Button {
+                store.submitTaskDraft(draft, project: row.project, planFirst: true, details: goal)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: alreadyFiled ? "checkmark" : "plus")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Text(label).fixedSize()
+                }
+            }
+            .buttonStyle(KitButtonStyle(alreadyFiled ? .ghost : .primary, compact: true))
+            .disabled(alreadyFiled || draft.wrappedValue.isSending)
+        }
+        .padding(11)
+        .background(ToolrollPalette.ground.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+    }
+
     private func scoutReportSection(row: WorkRow, result: TaskResultResponse, report: TaskResultReport) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .center, spacing: 6) {
@@ -1562,44 +1603,7 @@ public struct TaskCockpitView: View {
                             .foregroundStyle(ToolrollPalette.muted)
                             .padding(.top, 2)
                         ForEach(report.followUps) { followUp in
-                            let alreadyFiled = filedFollowUpTitles.contains(followUp.title)
-                            HStack(alignment: .top, spacing: 12) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(followUp.title)
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(ToolrollPalette.ink)
-                                        .textSelection(.enabled)
-                                    Text(followUp.goal)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(ToolrollPalette.muted)
-                                        .lineSpacing(3)
-                                        .textSelection(.enabled)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                Spacer(minLength: 8)
-                                Button {
-                                    filedFollowUpTitles.insert(followUp.title)
-                                    Task {
-                                        await store.createTask(
-                                            title: followUp.title,
-                                            project: row.project,
-                                            body: followUp.goal,
-                                            planFirst: true
-                                        )
-                                    }
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: alreadyFiled ? "checkmark" : "plus")
-                                            .font(.system(size: 9.5, weight: .semibold))
-                                        Text(alreadyFiled ? "Filed" : "Create Task")
-                                    }
-                                }
-                                .buttonStyle(KitButtonStyle(alreadyFiled ? .ghost : .primary, compact: true))
-                                .disabled(alreadyFiled)
-                            }
-                            .padding(11)
-                            .background(ToolrollPalette.ground.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                            followUpRow(row: row, title: followUp.title, goal: followUp.goal)
                         }
                     }
                 }
@@ -3601,36 +3605,39 @@ public struct TaskCockpitView: View {
 
     private func steerDraftBinding(for taskId: String) -> Binding<String> {
         Binding(
-            get: { store.taskSteerDrafts[taskId] ?? "" },
-            set: { store.taskSteerDrafts[taskId] = $0 }
+            get: { store.taskSteerDrafts[taskId]?.text ?? "" },
+            set: { store.taskSteerDrafts[taskId, default: ComposerDraft()].text = $0 }
         )
     }
 
     private func steerAttachments(for taskId: String) -> [ComposerAttachment] {
-        store.taskSteerAttachments[taskId] ?? []
+        store.taskSteerDrafts[taskId]?.attachments ?? []
     }
 
     private func addSteerAttachments(_ incoming: [ComposerAttachment], for taskId: String) {
-        var list = store.taskSteerAttachments[taskId] ?? []
+        var list = store.taskSteerDrafts[taskId]?.attachments ?? []
         appendUniqueAttachments(incoming, to: &list)
-        store.taskSteerAttachments[taskId] = list
+        store.taskSteerDrafts[taskId, default: ComposerDraft()].attachments = list
     }
 
     private func removeSteerAttachment(_ id: UUID, for taskId: String) {
-        var list = store.taskSteerAttachments[taskId] ?? []
+        var list = store.taskSteerDrafts[taskId]?.attachments ?? []
         list.removeAll { $0.id == id }
-        store.taskSteerAttachments[taskId] = list
-    }
-
-    private func canSubmitSteer(for taskId: String) -> Bool {
-        let text = store.taskSteerDrafts[taskId] ?? ""
-        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !steerAttachments(for: taskId).isEmpty
+        store.taskSteerDrafts[taskId, default: ComposerDraft()].attachments = list
     }
 
     private func composerBar(taskId: String) -> some View {
         let taskAttachments = steerAttachments(for: taskId)
-        let canSubmit = canSubmitSteer(for: taskId)
+        let draft = store.taskSteerDrafts[taskId] ?? ComposerDraft()
+        let canSubmit = !draft.isEmpty && !draft.isSending
         return VStack(alignment: .leading, spacing: 8) {
+            if let problem = draft.problem {
+                Text(verbatim: problem)
+                    .font(.callout)
+                    .foregroundStyle(ToolrollPalette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
             if !taskAttachments.isEmpty {
                 ComposerAttachmentStrip(attachments: taskAttachments) { removedId in
                     removeSteerAttachment(removedId, for: taskId)
@@ -3655,7 +3662,7 @@ public struct TaskCockpitView: View {
                     .focused($steerFocused)
                     .frame(minWidth: 110)
                     .onSubmit {
-                        submitSteer(taskId: taskId)
+                        store.submitSteerDraft(taskId: taskId)
                     }
 
                 Button {
@@ -3687,20 +3694,18 @@ public struct TaskCockpitView: View {
                 }
 
                 Button {
-                    submitSteer(taskId: taskId)
+                    store.submitSteerDraft(taskId: taskId)
                 } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(ToolrollPalette.inverseInk)
-                        .frame(width: 26, height: 26)
-                        .background(
-                            canSubmit
-                                ? ToolrollPalette.ink
-                                : ToolrollPalette.muted.opacity(0.32),
-                            in: Circle()
-                        )
+                    if draft.isSending {
+                        ProgressView().controlSize(.small)
+                    } else if draft.problem != nil {
+                        Text("Retry").fixedSize()
+                    } else {
+                        Image(systemName: "arrow.up")
+                    }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KitButtonStyle(.primary, compact: true))
+                .accessibilityLabel(draft.problem == nil ? "Send note" : "Retry")
                 .disabled(!canSubmit)
             }
         }
@@ -3726,16 +3731,6 @@ public struct TaskCockpitView: View {
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 14)
-    }
-
-    private func submitSteer(taskId: String) {
-        guard canSubmitSteer(for: taskId) else { return }
-        let draft = store.taskSteerDrafts[taskId] ?? ""
-        let list = steerAttachments(for: taskId)
-        let composed = ComposerAttachmentStore.composeSubmission(text: draft, attachments: list)
-        store.taskSteerDrafts[taskId] = ""
-        store.taskSteerAttachments[taskId] = []
-        Task { await store.steerTask(taskId: taskId, note: composed.combinedMessage) }
     }
 
     private var emptyState: some View {

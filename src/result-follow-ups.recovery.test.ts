@@ -1,7 +1,8 @@
 import { quickVerifyKey } from "./check-levels.js";
 /** CH1a direct-road admission only. Recording runners do not prove native fences or stop custody. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { HANDOFF_HOLD } from "./checkout-hold.js";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
@@ -73,6 +74,23 @@ describe("CH1a direct check recovery hold", () => {
     const git = vi.fn(async () => ok), runner = vi.fn(async () => ok);
     expect(await runFollowUpCheck(store, root, q, { now: () => now, git, runner })).toMatchObject({ state: "recovery-held" });
     expect(actionCount("checks started")).toBe(1); expect(git).not.toHaveBeenCalled(); expect(runner).not.toHaveBeenCalled(); noOutcome(t.run);
+  });
+  it("a transfer hold preserves the checkout even through recursive scratch cleanup", async () => {
+    const t = built("held-copy"), q = ask(t);
+    let checkout = "";
+    const git = vi.fn(async (_file, args: readonly string[]) => {
+      if (args.includes("add")) {
+        checkout = args.at(-2)!;
+        mkdirSync(checkout);
+        writeFileSync(checkout + HANDOFF_HOLD, "");
+        hold(t, q);
+      }
+      return ok;
+    });
+    await runFollowUpCheck(store, root, q, { now: () => now, scratch: root, git, runner: async () => ok });
+    expect(existsSync(checkout)).toBe(true);
+    expect(existsSync(checkout + HANDOFF_HOLD)).toBe(true);
+    expect(git.mock.calls.some(([, args]) => args.includes("remove"))).toBe(false);
   });
   it("holds between checkout and setup; only exact owned cleanup remains", async () => {
     const t = built("before-setup"), q = ask(t);

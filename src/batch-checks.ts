@@ -18,12 +18,13 @@
  * The queue is the follow-up check ledger (result-follow-ups.ts), with `batch` requests: the same
  * claim, receipts, abandoned-check reading, status projection and Merge gate. The policy is an
  * append-only ledger entry, like the check level. */
+import { cleanupTemporaryCheckout } from "./checkout-hold.js";
 import { keepCheckScreenshots } from "./check-screenshots.js";
 import { readCheckRecoveryHoldsForRun, type ReadCheckRecoveryHolds } from "./check-recovery-hold.js";
 import type { Runner } from "./backend.js";
 import type { CheckAccess } from "./check-access.js";
 import { checkoutRunner, ranAtLine, widestRan } from "./invoke.js";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Store, VerifyCommand } from "./store.js";
@@ -218,8 +219,8 @@ async function checkCohort(store: Store, root: string, repo: string, cohort: Mem
       return { conflict: false, tested, setupFailed: false,
         outcome: ran.timedOut ? { ran: false, failure: "The check ran out of time." } : ran.notFound ? { ran: false, failure: "The check couldn't start." } : { ran: true, exitCode: ran.code } };
     } finally {
-      if (checkoutCreated) await cleanupGit("git", ["-C", repo, "worktree", "remove", "--force", checkout], { timeoutMs: 120_000 }).catch(() => null);
-      rmSync(folder, { recursive: true, force: true });
+      await cleanupTemporaryCheckout(checkout, folder, checkoutCreated ? () =>
+        cleanupGit("git", ["-C", repo, "worktree", "remove", "--force", checkout], { timeoutMs: 120_000 }) : undefined);
     }
   };
 

@@ -5,7 +5,8 @@
   },
   "body" : "Make the primary button calmer.",
   "canvas" : {
-    "isDraft" : false,
+    "isDraft" : true,
+    "optionsRequested" : true,
     "linkedTaskId" : null,
     "route" : "/flows",
     "screenshot" : null,

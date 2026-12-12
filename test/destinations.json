@@ -29,6 +29,7 @@
     "work.rows": {"kind":"data","path":"/work/rows","what":"Work's list rows and Needs-you groups (JSON, the engine API)"},
     "engine.hello": {"kind":"data","path":"/engine/hello","what":"the engine API's handshake: build and contract digest (JSON)"},
     "engine.agents": {"kind":"data","path":"/engine/agents","what":"the coding agents on this computer and who the first task goes to (JSON, the engine API)"},
+    "engine.canvas.status": {"kind":"data","path":"/engine/canvas/status","what":"a project's approved Canvas capture target and the current capture's state (JSON, Settings → project → Canvas)"},
     "engine.models": {"kind":"data","path":"/engine/models","what":"which agent and model each step uses (JSON, the engine API; Settings → Models' own view)"},
     "api.directions.list": {"kind":"data","path":"/api/directions","what":"the Standing Directions, global and per project (JSON)"},
     "engine.directions.list": {"kind":"data","path":"/engine/directions","what":"the Standing Directions, global and per project (JSON, the engine API)"},

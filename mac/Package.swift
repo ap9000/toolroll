@@ -52,6 +52,7 @@ let package = Package(
         .testTarget(
             name: "ToolrollMacUITests",
             dependencies: [
+                "ToolrollApp",
                 "ToolrollRoadmapUI",
                 "ToolrollCore",
                 .product(name: "ToolrollShared", package: "ToolrollShared"),

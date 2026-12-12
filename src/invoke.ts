@@ -2816,3 +2816,24 @@ export function probeGrants(grants: FenceGrants): FenceGrants {
   const { network: _network, ...files } = grants;
   return files;
 }
+
+/** Canvas runs project code with a review's read-only checkout and private writes. Even
+ * an open project or a less restricted project check cannot open this server's egress. */
+export async function canvasServerFence(store: Store, repo: string, own: string, port: number, evidenceRoot?: string) {
+  const databaseFile = store.databaseFile();
+  if (!databaseFile || databaseFile === ":memory:" || !macosFenceAvailable()) {
+    throw new Error("This Mac can’t isolate the capture server. Check the sandbox in Toolroll.");
+  }
+  const home = homedir();
+  const storage = await prepareProtectedStorage(home, process.env, process.platform, undefined, undefined, {
+    sandboxEnforced: true, databaseFile, store,
+  });
+  const boundary = taskBoundary({ worktree: repo, provider: "command", home, binding: null, policy: 1, storage });
+  const poolRoots = [join(dirname(databaseFile), "worktrees"), ...store.listWorktrees().map(record => poolRootOf(record.path, record.repo))];
+  return fenceFor("review", {
+    databaseFile, home, storage, boundary, policy: 1, provider: "command", evidenceRoot: evidenceRoot ?? null,
+    worktree: repo, binding: null, runFolders: runFolders(own), poolRoots,
+    readDeny: store.projectSandbox(repo).readDeny.map(one => readDenyPath(one, home)),
+    network: { mode: "allowlist", loopback: "proxy-only", proxyPort: 0, brokerPorts: [], socketRoots: [], listenPort: port },
+  });
+}
