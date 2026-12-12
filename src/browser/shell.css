@@ -81,3 +81,22 @@ html.so-nav-shallower::view-transition-new(so-page) { animation: so-page-shallow
 @keyframes so-page-arrive { from { opacity: 0; } }
 @keyframes so-page-deeper { from { opacity: 0; transform: translateX(8px); } }
 @keyframes so-page-shallower { from { opacity: 0; transform: translateX(-8px); } }
+
+/* The project summary also powers Activity, including changes while it is open. */
+.so-rail .so-activity .k-btn { width: 100%; justify-content: start; padding-inline: var(--so-space-sm); gap: var(--so-space-sm); color: var(--so-nav-ink); }
+.so-rail .so-activity .k-btn::after { content: "⌘."; margin-left: auto; font: var(--so-typography-mono); color: var(--so-muted); }
+.so-project-state { display: grid; place-content: center; width: 16px; }
+.so-project-state .so-glyph { scale: .8; }
+.k-pop:has(.so-activity-list) { border: none; box-shadow: var(--so-shadow-overlay); }
+.so-activity-list { max-height: 64dvh; overflow: auto; padding: var(--so-space-xs); }
+.so-activity-list .k-grp { height: auto; padding: var(--so-space-xs); margin-block: var(--so-space-xs); border: none; color: var(--so-muted); }
+.so-activity-list .so-ti { grid-template-columns: auto minmax(0, 1fr); gap: 2px var(--so-space-sm); padding: var(--so-space-sm) var(--so-space-xs); overflow-wrap: anywhere; border-radius: var(--so-radius-md); min-height: 44px; }
+.so-activity-list .so-ti-m { grid-column: 2; display: block; }
+.so-activity-list .so-ti:is(:hover, :focus-visible) { background: var(--so-soft); }
+.so-activity-list > .k-link { display: inline-flex; align-items: center; min-height: 44px; }
+
+.so-main-column:has(.so-work) { border-left: none; }
+.so-workspace:has(.so-work) :is(.so-ph, .so-acct, .so-kbd) { border: none; }
+.so-workspace:has(.so-work) :is(.so-ph, .so-rail-top, .so-work-tools) .k-btn-icon {
+  background: var(--so-soft); box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none;
+}
