@@ -591,7 +591,11 @@ function locate(deps: CanvasReadDeps, scope: CanvasScope | null, repo: string, k
     const counts = new Map<string, number>();
     // Count before the response byte limit for full notes and task titles.
     const visible = scanPins(repo, listing, undefined, file => {
-      if (file.pendingOptions && !acceptedOptions(deps, repo, file.fields.id)) return null;
+      if (file.pendingOptions) {
+        const filed = deps.filed?.(repo, file.fields.id);
+        if (!matchesOptionsFiling(file.pendingOptions, filed?.kind, filed?.taskId)
+          || deps.task?.(filed.taskId, repo) == null) return null;
+      }
       return file.fields.screen;
     });
     for (const id of visible.pins) counts.set(id, (counts.get(id) ?? 0) + 1);
@@ -899,7 +903,7 @@ type PinFile = {
   bytes: Buffer;
   done: boolean;
   named: string | null;
-  pendingOptions: boolean;
+  pendingOptions: { linkedChange: string | null } | null;
 };
 
 /** Only submitted options can pass the draft filter, pending confirmation in the project ledger.
@@ -929,9 +933,12 @@ function scanPins<T>(repo: string, listing: CanvasListing, screen: string | unde
       if (raw === null || raw["id"] !== id || body === null || raw["schema"] !== "youi.request/v1") continue;
       const kind = raw["kind"], done = raw["status"] === "addressed" || raw["status"] === "closed";
       const canvas = record(raw["canvas"]), draft = canvas?.["isDraft"];
+      const linked = str(canvas?.["linkedTaskId"], 200);
       // Older Mac clients cleared the draft flag when writing the offer, before intake accepted it.
-      const pendingOptions = kind === "options" && ((draft === true && canvas?.["optionsRequested"] === true)
-        || (draft === false && raw["task"] !== undefined));
+      const oldOffer = draft === false && raw["task"] !== undefined;
+      const submitted = draft === true && canvas?.["optionsRequested"] === true;
+      const pendingOptions = kind === "options" && (submitted || oldOffer)
+        ? { linkedChange: oldOffer ? linked : null } : null;
       if ((kind !== "change" && kind !== "comment" && kind !== "options") || (raw["status"] !== "open" && !done)
         || (raw["canvas"] !== undefined && canvas === null) || (draft !== undefined && draft !== false && !pendingOptions)) continue;
       const item = canvasReviewItem(raw);
@@ -940,7 +947,7 @@ function scanPins<T>(repo: string, listing: CanvasListing, screen: string | unde
         : SLUG.test(surface) && path?.startsWith(`app:${surface}/`) && appScreens.has(path) ? path : undefined;
       if (on === undefined || !SCREEN_ID.test(on) || (screen !== undefined && on !== screen)) continue;
       // Legacy requests without a flag are drafts unless the request or its task file names a task.
-      const named = str(canvas?.["linkedTaskId"], 200) ?? taskFileTask(dirs, folder, id);
+      const named = linked ?? taskFileTask(dirs, folder, id);
       if (draft === undefined && named === null) continue;
       const fields = { id, screen: on, variant, captureKey, kind, body: paragraphs(body), author: null,
         element, x, y, createdAt: str(raw["createdAt"], 40) } as const;
@@ -954,9 +961,10 @@ function scanPins<T>(repo: string, listing: CanvasListing, screen: string | unde
   });
 }
 
-function acceptedOptions(deps: CanvasReadDeps, repo: string, id: string): boolean {
-  const filed = deps.filed?.(repo, id);
-  return filed?.kind === "options" && filed.taskId !== null && deps.task?.(filed.taskId, repo) != null;
+/** Older phones filed an offer as a change and wrote the task ID directly on the published pin. */
+export function matchesOptionsFiling(offer: NonNullable<PinFile["pendingOptions"]>, kind: unknown, taskId: unknown): taskId is string {
+  return typeof taskId === "string" && CANVAS_TASK_ID.test(taskId)
+    && (kind === "options" || (kind === "change" && offer.linkedChange === taskId));
 }
 
 function readPins(deps: CanvasReadDeps, repo: string, listing: CanvasListing, screen?: string): { pins: CanvasPin[]; more: boolean } {
@@ -964,7 +972,7 @@ function readPins(deps: CanvasReadDeps, repo: string, listing: CanvasListing, sc
     const filed = deps.filed?.(repo, fields.id) ?? null;
     const named = filed?.taskId ?? claimed;
     const found = named !== null && CANVAS_TASK_ID.test(named) ? deps.task?.(named, repo) ?? null : null;
-    if (pendingOptions && (filed?.kind !== "options" || filed.taskId === null || found === null)) return null;
+    if (pendingOptions && (!matchesOptionsFiling(pendingOptions, filed?.kind, filed?.taskId) || found === null)) return null;
     const task = found === null ? null : { id: found.id, title: found.title === null ? null : line(found.title, 200), status: filed?.status ?? found.status };
     return { ...fields, task, status: done || task?.status === "done" ? "done" : task !== null ? "filed" : "open" };
   });

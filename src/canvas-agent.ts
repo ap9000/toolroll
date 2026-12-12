@@ -2,7 +2,7 @@
 import { basename, dirname, join } from "node:path";
 import type { z } from "zod";
 import { fence, fenceLines } from "./brief-fence.js";
-import { CANVAS_TASK_ID, CanvasReadError, canvasCandidates } from "./canvas-reads.js";
+import { CANVAS_TASK_ID, CanvasReadError, canvasCandidates, matchesOptionsFiling } from "./canvas-reads.js";
 import { CANVAS_INPUTS, type CANVAS_OUTPUTS, type CanvasTool } from "./contracts/canvas.js";
 import { parseContract } from "./contracts/contract.js";
 import { authenticateCoordinator } from "./coordinator.js";
@@ -83,7 +83,7 @@ function visibleTasks(store: Store, repo: string, files: Files) {
   const known = new Map<string, Pin["task"]>();
   return files.pins.map(pin => {
     const filed = ledger.get(repo, pin.id);
-    if (pin.pendingOptions && (filed?.["kind"] !== "options" || filed["task_id"] === null)) return null;
+    if (pin.pendingOptions && !matchesOptionsFiling(pin.pendingOptions, filed?.["kind"], filed?.["task_id"])) return null;
     const id = filed?.["task_id"] ?? pin.named;
     if (typeof id !== "string" || !CANVAS_TASK_ID.test(id)) return null;
     if (!known.has(id)) {

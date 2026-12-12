@@ -565,6 +565,36 @@ describe("published Canvas reads on an unpaired host", () => {
     expect(canvasPins(deps, scope, { project: project() }).pins).toMatchObject([{ id, task: { id: "options-task" } }]);
   });
 
+  test("older phone filings publish only the options pin linked to the recorded project change", async () => {
+    const folder = join(w.repo, ".youi", "requests"), taskId = "phone-change";
+    store.createTask({ id: taskId, title: "Compare filters" }, time);
+    store.placeTask(store.refFor("built-in", taskId, "ours").id, w.repo);
+    const id = "r-0000000001";
+    store.handle.prepare("INSERT INTO youiyoux_request (repo, request, task_id, kind, filed_at) VALUES (?, ?, ?, 'change', ?)")
+      .run(w.repo, id, taskId, time.toISOString());
+    deps.filed = () => ({ taskId, status: "queued", kind: "change" });
+    deps.task = task => ({ id: task, title: "Compare filters", status: "queued" });
+    const write = (canvas: object) => writeFileSync(join(folder, id + ".json"), JSON.stringify({
+      schema: "youi.request/v1", id, kind: "options", status: "open", body: "Compare filters",
+      target: { route: "/work" }, task: { offer: {} }, canvas,
+    }));
+    for (const canvas of [{ isDraft: true, optionsRequested: true, linkedTaskId: taskId },
+      { isDraft: false, linkedTaskId: "different" }, { isDraft: false }]) {
+      write(canvas);
+      expect(pins()).toMatchObject({ body: { pins: [] } });
+      expect(canvasPins(deps, scope, { project: project() }).pins).toEqual([]);
+      expect((await screen("web", "web:work")).pins).toBe(0);
+    }
+    write({ isDraft: false, linkedTaskId: taskId });
+    const visible = [{ id, kind: "options", task: { id: taskId } }];
+    expect.soft(pins()).toMatchObject({ body: { pins: visible } });
+    expect.soft(screens()).toMatchObject({ body: { screens: expect.arrayContaining([
+      expect.objectContaining({ id: "web:work", pins: 1, outstanding: 1 }),
+    ]) } });
+    expect.soft(canvasPins(deps, scope, { project: project() }).pins).toMatchObject(visible);
+    expect((await screen("web", "web:work")).pins).toBe(1);
+  });
+
   test("a finished task keeps its pin outstanding until its result is accepted", () => {
     const history = outcomeFixture(store, w.repo, time);
     const task = history.built("t-spacing");
