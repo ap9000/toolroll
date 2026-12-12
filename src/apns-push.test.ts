@@ -11,7 +11,6 @@ import {
   ApnsJwtCache,
   ApnsSender,
   DEFAULT_APNS_BUNDLE_ID,
-  DEFAULT_APNS_KEY_ID,
   DEFAULT_APNS_TEAM_ID,
   isTimeSensitiveNotification,
   loadApnsConfig,
@@ -43,17 +42,27 @@ const VALID_TOKEN = "a".repeat(64);
 const VALID_LA_TOKEN = "b".repeat(128);
 
 describe("loadApnsConfig", () => {
-  test("auto-discovers ~/.toolroll/keys/AuthKey_ZD3WH3M3Q5.p8 with default IDs", () => {
+  test("does not guess between several key files in ~/.toolroll/keys", () => {
     const home = tempDir();
     const { privateKeyPem } = makeTestKeyPair();
     const keyDir = join(home, ".toolroll", "keys");
     mkdirSync(keyDir, { recursive: true });
-    const keyPath = join(keyDir, `AuthKey_${DEFAULT_APNS_KEY_ID}.p8`);
+    writeFileSync(join(keyDir, "AuthKey_KEYID12345.p8"), privateKeyPem, { mode: 0o600 });
+    writeFileSync(join(keyDir, "AuthKey_OTHER67890.p8"), privateKeyPem, { mode: 0o600 });
+    expect(loadApnsConfig({ homeDir: home, env: {} })).toBeNull();
+  });
+
+  test("auto-discovers ~/.toolroll/keys/AuthKey_KEYID12345.p8 with default IDs", () => {
+    const home = tempDir();
+    const { privateKeyPem } = makeTestKeyPair();
+    const keyDir = join(home, ".toolroll", "keys");
+    mkdirSync(keyDir, { recursive: true });
+    const keyPath = join(keyDir, `AuthKey_${"KEYID12345"}.p8`);
     writeFileSync(keyPath, privateKeyPem, { mode: 0o600 });
 
     const cfg = loadApnsConfig({ homeDir: home, env: {} });
     expect(cfg).toEqual({
-      keyId: DEFAULT_APNS_KEY_ID,
+      keyId: "KEYID12345",
       teamId: DEFAULT_APNS_TEAM_ID,
       bundleId: DEFAULT_APNS_BUNDLE_ID,
       keyPath,
@@ -112,7 +121,7 @@ describe("loadApnsConfig", () => {
     const { privateKeyPem } = makeTestKeyPair();
     const keyDir = join(home, ".toolroll", "keys");
     mkdirSync(keyDir, { recursive: true });
-    writeFileSync(join(keyDir, `AuthKey_${DEFAULT_APNS_KEY_ID}.p8`), privateKeyPem);
+    writeFileSync(join(keyDir, `AuthKey_${"KEYID12345"}.p8`), privateKeyPem);
     expect(loadApnsConfig({ homeDir: home, env: { TOOLROLL_APNS_DISABLED: "1" } })).toBeNull();
   });
 });
@@ -123,7 +132,7 @@ describe("ApnsJwtCache", () => {
     let now = 1_760_000_000_000;
     const cache = new ApnsJwtCache({
       privateKeyPem,
-      keyId: "ZD3WH3M3Q5",
+      keyId: "KEYID12345",
       teamId: "R2LSGQ532L",
       clock: () => now,
     });
@@ -134,7 +143,7 @@ describe("ApnsJwtCache", () => {
 
     const header = JSON.parse(Buffer.from(parts[0]!, "base64url").toString("utf8")) as Record<string, unknown>;
     const payload = JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8")) as Record<string, unknown>;
-    expect(header).toEqual({ alg: "ES256", kid: "ZD3WH3M3Q5" });
+    expect(header).toEqual({ alg: "ES256", kid: "KEYID12345" });
     expect(payload).toEqual({ iss: "R2LSGQ532L", iat: Math.floor(now / 1000) });
 
     // Verify P-256 IEEE-P1363 signature
@@ -167,7 +176,7 @@ describe("ApnsSender", () => {
     let now = 1_760_000_000_000;
     const sender = new ApnsSender({
       config: {
-        keyId: DEFAULT_APNS_KEY_ID,
+        keyId: "KEYID12345",
         teamId: DEFAULT_APNS_TEAM_ID,
         bundleId: DEFAULT_APNS_BUNDLE_ID,
         privateKeyPem,
