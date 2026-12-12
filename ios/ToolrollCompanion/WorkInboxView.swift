@@ -580,13 +580,13 @@ struct WorkInboxView: View {
                         ForEach(NeedsEntry.sorted(tasks: rows, asks: value.otherNeeds, order: appState.needsOrder)) { entry in
                             switch entry {
                             case .task(let row): rowLink(row)
-                            case .ask(let need): NeedOnlyRow(need: need, onDismiss: need.id.hasPrefix("harness-problem:") ? { Task { _ = await appState.dismissHarnessProblem(needId: need.id) } } : nil)
+                            case .ask(let need): NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:))
                             }
                         }
                     } else {
                         ForEach(rows) { row in rowLink(row) }
                         ForEach(value.otherNeeds) { need in
-                            NeedOnlyRow(need: need, onDismiss: need.id.hasPrefix("harness-problem:") ? { Task { _ = await appState.dismissHarnessProblem(needId: need.id) } } : nil)
+                            NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:))
                         }
                     }
                 }
@@ -1220,7 +1220,8 @@ struct WorkProjectMenu: View {
 /// A waiting ask inside the grouped Needs you card that isn't a task.
 struct NeedOnlyRow: View {
     let need: NeedRow
-    var onDismiss: (() -> Void)? = nil
+    var onDismiss: (@MainActor (String) async -> (ok: Bool, message: String))? = nil
+    @State private var dismissal: LoadPhase = .idle
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1272,17 +1273,20 @@ struct NeedOnlyRow: View {
                     .lineLimit(2)
             }
             if let onDismiss, need.id.hasPrefix("harness-problem:") {
-                Button("Dismiss") {
-                    onDismiss()
+                Button(dismissal == .loading ? "Dismissing…" : "Dismiss") {
+                    dismissal = .loading
+                    Task {
+                        let result = await onDismiss(need.id)
+                        dismissal = result.ok ? .idle : .failed(result.message)
+                    }
                 }
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(ToolrollTheme.ink)
-                .padding(.horizontal, 12)
-                .frame(minHeight: 36)
-                .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(ToolrollTheme.controlLine, lineWidth: 1)
+                .buttonStyle(OutlineButtonStyle(compact: true))
+                .disabled(dismissal == .loading)
+                if case .failed(let message) = dismissal {
+                    Text(verbatim: message)
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollTheme.danger)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
                 Label("Open Toolroll on your Mac to answer", systemImage: "lock")
@@ -1294,7 +1298,7 @@ struct NeedOnlyRow: View {
         .padding(.vertical, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: need.id.hasPrefix("harness-problem:") ? .contain : .combine)
     }
 
     private var word: String {

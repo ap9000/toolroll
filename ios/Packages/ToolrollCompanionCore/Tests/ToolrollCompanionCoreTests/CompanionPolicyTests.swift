@@ -67,6 +67,21 @@ func rpcCopy() {
     #expect(CompanionCopy.loadFailure(CompanionConnectionError.unreachable(.generic)) == "Can't reach your Mac.")
 }
 
+@Test("Inbox Dismiss returns the Mac's refusal and only succeeds after confirmation for this report")
+func inboxDismissFailure() async {
+    let request = HarnessProblemDismissRequest(id: 77, idempotencyKey: UUID().uuidString)
+    let words = "Only an approver can dismiss a harness problem."
+    let refused = await request.submit { _ in throw CompanionRPCError(code: "forbidden", message: words) }
+    #expect(!refused.ok && refused.message == words)
+    let unconfirmed = await request.submit { _ in HarnessProblemDismissResult(ok: true, id: 78, resolved: 1) }
+    #expect(!unconfirmed.ok && !unconfirmed.message.isEmpty)
+    let retry = await request.submit { sent in
+        #expect(sent == request)
+        return HarnessProblemDismissResult(ok: true, id: sent.id, resolved: 1)
+    }
+    #expect(retry.ok)
+}
+
 // MARK: - Inbox merge (C2)
 
 private func row(_ id: String) -> WorkRow {
