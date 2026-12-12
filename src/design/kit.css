@@ -66,16 +66,13 @@
 /* ---------- Status: five words, one tone each ----------
  * Status is type, not a capsule: a word in the line's own rhythm, coloured only where colour carries meaning
  * (a failure, something live). No tinted backgrounds, no dots, no pills. Counts are plain tabular numerals. */
-.k-chip { display: inline-flex; align-items: baseline; height: auto; padding: 0; border-radius: 0; background: none; font: 500 13px/1.4 var(--so-font-sans); letter-spacing: -0.003em; color: var(--so-muted); white-space: nowrap; flex: none; }
-.k-chip::before { display: none; }
-.k-chip.needs { background: none; color: var(--so-ink); font-weight: 600; }
-.k-chip.ask { background: none; color: var(--so-ink); }
-.k-chip.live { background: none; color: var(--so-live-ink); }
-.k-chip.done { background: none; color: var(--so-muted); }
-.k-chip.failed { background: none; color: var(--so-fail-ink); }
-.k-count { display: inline-flex; align-items: baseline; min-width: 0; height: auto; padding: 0; border-radius: 0; background: none; font: 500 13px/1.4 var(--so-font-sans); font-variant-numeric: tabular-nums; color: var(--so-muted); }
-.k-count.ink { background: none; color: var(--so-ink); font-weight: 600; }
-.k-count.zero { background: none; color: var(--so-muted); }
+.k-chip { display: inline-flex; align-items: baseline; font: 500 13px/1.4 var(--so-font-sans); color: var(--so-muted); white-space: nowrap; flex: none; }
+.k-chip.needs { color: var(--so-ink); font-weight: 600; }
+.k-chip.ask { color: var(--so-ink); }
+.k-chip.live { color: var(--so-live-ink); }
+.k-chip.failed { color: var(--so-fail-ink); }
+.k-count { font: 500 13px/1.4 var(--so-font-sans); font-variant-numeric: tabular-nums; color: var(--so-muted); }
+.k-count.ink { color: var(--so-ink); font-weight: 600; }
 .k-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dot, var(--so-muted)); flex: none; display: inline-block; }
 .k-dot.needs { --dot: var(--so-needs); }
 
@@ -83,8 +80,8 @@
 .k-seg { display: inline-flex; padding: 2px; gap: 2px; border-radius: 9px; background: var(--so-raised); }
 .k-seg > a, .k-seg > button { display: inline-flex; align-items: center; gap: 6px; height: 26px; min-height: 0; margin: 0; padding: 0 9px; border: 0; border-radius: 7px; background: transparent; color: var(--so-muted); font: var(--so-typography-label); font-size: 12.5px; white-space: nowrap; text-decoration: none; cursor: pointer; box-shadow: none; }
 .k-seg > [aria-current], .k-seg > [aria-pressed="true"], .k-seg > [aria-selected="true"] { background: var(--so-paper); color: var(--so-ink); box-shadow: inset 0 0 0 1px var(--so-field-line); }
-.k-seg .k-count { background: transparent; padding: 0 1px; min-width: 0; color: inherit; height: auto; line-height: 1; }
-.k-seg .k-count.ink { background: none; color: inherit; font-weight: 600; padding: 0 1px; min-width: 0; height: auto; line-height: 1; }
+.k-seg .k-count { color: inherit; line-height: 1; }
+.k-seg .k-count.ink { color: inherit; font-weight: 600; }
 .k-tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--so-line); margin: 0; padding: 0; }
 .k-tabs > button, .k-tabs > a { display: inline-flex; align-items: center; gap: 6px; min-height: 0; margin: 0 0 -1px; padding: 10px 0; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--so-muted); font: var(--so-typography-label); text-decoration: none; cursor: pointer; box-shadow: none; transition: color var(--m-quick) var(--m-ease), border-color var(--m-quick) var(--m-ease); }
 .k-tabs > [aria-selected="true"], .k-tabs > [aria-current] { color: var(--so-ink); border-bottom-color: var(--so-ink); }
