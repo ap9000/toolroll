@@ -599,8 +599,9 @@ export type BrowserTaskSectionContent =
   | { kind: 'record'; pack: import('./evidence-pack.js').EvidencePack };
 /** A structured section or manage panel on the task page. */
 export type BrowserTaskSection = { id: string; title: string; content: BrowserTaskSectionContent; open: boolean; count: number | null };
-/** `at`: a moment, shown in the reader's own time ("16:39", "Yesterday 16:39", "Sep 28"). */
-export type BrowserTaskFact = { label: string; parts: (string | BrowserLink | { seal: string } | { at: string })[] };
+/** `at`: a moment, shown in the reader's own time ("16:39", "Yesterday 16:39", "Sep 28").
+ * `vital`: the short label to use when this fact also matters above the plan or result. */
+export type BrowserTaskFact = { label: string; vital?: string; parts: (string | BrowserLink | { seal: string } | { at: string })[] };
 /** One entry in a task's thread, in time order beside the task's own
  * conversation: the plan, the agent's progress notes and results, its
  * questions, and the person's replies. */
