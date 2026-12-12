@@ -19,6 +19,13 @@ public final class WorkspaceThemeEngine {
     private init() {
         if preview {
             self.config = WorkspaceAppearanceConfig()
+            #if DEBUG
+            let args = CommandLine.arguments
+            if args.contains("--screen"), let index = args.firstIndex(of: "--appearance"),
+               args.indices.contains(index + 1), ["light", "dark"].contains(args[index + 1]) {
+                config.activeTheme = args[index + 1]
+            }
+            #endif
             return
         }
         self.config = WorkspaceThemeStore.load()
@@ -244,7 +251,7 @@ struct StatusGlyph: View {
     let tone: TaskStatusTone
 
     var body: some View {
-        WorkStatusSymbol(tone.workTone)
+        WorkStatusSymbol(tone.workTone, animate: !WorkspaceThemeEngine.shared.config.reducedMotion)
     }
 }
 
@@ -313,10 +320,6 @@ private struct KitButtonBody: View {
             .padding(.vertical, compact ? 4.5 : 6)
             .foregroundStyle(foreground)
             .background(background, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(border, lineWidth: variant == .primary ? 0 : 1)
-            )
             .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
             .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1.0) : 0.36)
             .onHover { hovering in
@@ -326,7 +329,7 @@ private struct KitButtonBody: View {
 
     private var foreground: Color {
         switch variant {
-        case .primary: return ToolrollPalette.onSignal
+        case .primary: return ToolrollPalette.inverseInk
         case .ghost: return ToolrollPalette.ink
         case .danger: return ToolrollPalette.danger
         }
@@ -335,23 +338,14 @@ private struct KitButtonBody: View {
     private var background: Color {
         switch variant {
         case .primary:
-            if configuration.isPressed { return ToolrollPalette.signal.opacity(0.85) }
-            if isHovered && isEnabled { return ToolrollPalette.signal.opacity(0.92) }
-            return ToolrollPalette.signal
+            if configuration.isPressed { return ToolrollPalette.ink.opacity(0.85) }
+            if isHovered && isEnabled { return ToolrollPalette.ink.opacity(0.92) }
+            return ToolrollPalette.ink
         case .ghost:
             if configuration.isPressed { return ToolrollPalette.selection }
-            if isHovered && isEnabled { return ToolrollPalette.raised }
-            return ToolrollPalette.paper
+            return ToolrollPalette.ink.opacity(isHovered && isEnabled ? 0.14 : 0.09)
         case .danger:
             return configuration.isPressed ? ToolrollPalette.danger.opacity(0.18) : ToolrollPalette.danger.opacity(isHovered && isEnabled ? 0.13 : 0.08)
-        }
-    }
-
-    private var border: Color {
-        switch variant {
-        case .primary: return .clear
-        case .ghost: return isHovered && isEnabled ? ToolrollPalette.muted : ToolrollPalette.inputLine
-        case .danger: return ToolrollPalette.danger.opacity(0.45)
         }
     }
 }
@@ -513,10 +507,6 @@ private struct ToolrollIconButtonBody: View {
                     : (isHovered && isEnabled ? ToolrollPalette.raised : Color.clear),
                 in: RoundedRectangle(cornerRadius: 5, style: .continuous)
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(isActive ? ToolrollPalette.line : Color.clear, lineWidth: 1)
-            )
             .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
             .opacity(isEnabled ? (configuration.isPressed ? 0.78 : 1.0) : 0.35)
             .onHover { isHovered = $0 }
@@ -537,12 +527,10 @@ public extension View {
             } else {
                 self
                     .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
             }
         } else {
             self
                 .background(ToolrollPalette.paper, in: Capsule())
-                .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
         }
     }
 
@@ -555,18 +543,10 @@ public extension View {
             } else {
                 self
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .strokeBorder(ToolrollPalette.inputLine, lineWidth: 1)
-                    )
             }
         } else {
             self
                 .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(ToolrollPalette.inputLine, lineWidth: 1)
-                )
         }
     }
 }

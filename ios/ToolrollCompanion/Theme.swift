@@ -124,9 +124,7 @@ extension EnvironmentValues {
     @Entry var showsStaleData = false
 }
 
-/// Unified Signal Design Language for iOS: calm graphite/paper neutrals, machined 1px hairlines with dark top-edge
-/// light catch, one customizable Signal accent (Ink by default), dedicated dark terminal surface, and semantic status hues.
-/// No amber or yellow anywhere.
+/// Native surfaces and semantic status colors.
 enum ToolrollTheme {
     private static func dynamic(_ light: UInt32, _ dark: UInt32, lightAlpha: Double = 1, darkAlpha: Double = 1) -> Color {
         ToolrollColor.dynamic(light: light, dark: dark, lightAlpha: lightAlpha, darkAlpha: darkAlpha)
@@ -195,41 +193,21 @@ struct SectionLabel: View {
     }
 }
 
-/// Quiet machined surface card: 12pt radius, subtle 1px hairline (never a bright white wireframe box),
-/// plus a razor-thin dark-mode top-edge light catch.
+/// Grouped content is separated from the window by its fill.
 struct CardBackground: ViewModifier {
     var radius: CGFloat = NativeTokens.Radius.sheet
-    @Environment(\.showsStaleData) private var stale
 
     func body(content: Content) -> some View {
-        content
-            .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(ToolrollTheme.border, lineWidth: 1)
-                    .opacity(stale ? 0.6 : 1)
-            )
+        content.background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
 }
 
-/// Dedicated dark terminal surface with quiet hairline and machined top-edge light catch.
+/// Terminal output keeps its own dark surface.
 struct TerminalCardBackground: ViewModifier {
     var radius: CGFloat = 12
 
     func body(content: Content) -> some View {
-        content
-            .background(ToolrollTheme.terminalBg, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.14), Color.white.opacity(0.06)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 1
-                    )
-            )
+        content.background(ToolrollTheme.terminalBg, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
 }
 
@@ -286,8 +264,7 @@ struct SignalButtonStyle: ButtonStyle {
     }
 }
 
-/// A deliberate act that always asks for the passkey (protected work, exceptions): a Signal outline, not a fill, so the
-/// hand slows down.
+/// Protected work and exceptions still require a passkey.
 struct DeliberateButtonStyle: ButtonStyle {
     var compact = false
     @Environment(\.isEnabled) private var isEnabled
@@ -298,16 +275,15 @@ struct DeliberateButtonStyle: ButtonStyle {
             .font(compact ? .subheadline.weight(.semibold) : .body.weight(.semibold))
             .frame(maxWidth: .infinity, minHeight: compact ? 44 : 52)
             .padding(.horizontal, 12)
-            .foregroundStyle(isEnabled ? appearance.signalText : ToolrollTheme.subtle)
-            .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(isEnabled ? appearance.signal : ToolrollTheme.controlLine, lineWidth: 2))
+            .foregroundStyle(isEnabled ? ToolrollTheme.ink : ToolrollTheme.subtle)
+            .background(isEnabled ? appearance.signalSoft : ToolrollTheme.disabledFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
             .opacity(configuration.isPressed ? 0.84 : 1)
             .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
 
-/// Secondary: surface fill, a thin control outline, ink label.
+/// Secondary actions use a quiet fill.
 struct OutlineButtonStyle: ButtonStyle {
     var compact = false
     @Environment(\.isEnabled) private var isEnabled
@@ -318,8 +294,7 @@ struct OutlineButtonStyle: ButtonStyle {
             .frame(maxWidth: .infinity, minHeight: compact ? 44 : 52)
             .padding(.horizontal, 16)
             .foregroundStyle(isEnabled ? ToolrollTheme.ink : ToolrollTheme.subtle)
-            .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ToolrollTheme.controlLine, lineWidth: 1))
+            .background(ToolrollTheme.ink.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
             .opacity(configuration.isPressed ? 0.84 : 1)
             .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
@@ -337,8 +312,7 @@ struct PillButtonStyle: ButtonStyle {
             .padding(.horizontal, 14)
             .frame(minHeight: 34)
             .foregroundStyle(filled ? appearance.onSignal : ToolrollTheme.ink)
-            .background(Capsule().fill(filled ? appearance.signal : ToolrollTheme.surface))
-            .overlay { if !filled { Capsule().strokeBorder(ToolrollTheme.controlLine, lineWidth: 1) } }
+            .background(Capsule().fill(filled ? appearance.signal : ToolrollTheme.ink.opacity(0.09)))
             .opacity(configuration.isPressed ? 0.8 : 1)
             .contentShape(Capsule())
     }
@@ -351,8 +325,7 @@ struct RoundIconButtonStyle: ButtonStyle {
             .font(.body.weight(.medium))
             .foregroundStyle(ToolrollTheme.ink)
             .frame(width: 44, height: 44)
-            .background(Circle().fill(ToolrollTheme.surface))
-            .overlay(Circle().strokeBorder(ToolrollTheme.border, lineWidth: 1))
+            .background(Circle().fill(ToolrollTheme.ink.opacity(0.09)))
             .opacity(configuration.isPressed ? 0.75 : 1)
             .contentShape(Circle())
     }
