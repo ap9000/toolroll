@@ -33,7 +33,6 @@
     { "path": "scripts/settings-journey/allowlist.json", "why": "known settings-journey findings that don't fail it" },
     { "path": "test/fixtures/engine-api/**", "why": "the engine API contract the terminal workbench is built against" },
     { "path": "test/timings.json", "report": true, "why": "shard timings, rewritten by tooling" },
-    { "path": "tui/crates/toolroll-tui/tests/snapshots/**", "report": true, "why": "the workbench's screen snapshots" },
-    { "path": "youi.baseline.json", "report": true, "why": "youiyoux's recorded design baseline" }
+    { "path": "tui/crates/toolroll-tui/tests/snapshots/**", "report": true, "why": "the workbench's screen snapshots" }
   ]
 }
