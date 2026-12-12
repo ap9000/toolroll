@@ -20,7 +20,8 @@ import { ENV, ENV_ALLOWLIST } from "../remote-main.js";
 import { readProjectRegistryNow } from "../repos.js";
 import { projectRowKnown, type Store } from "../store.js";
 import { checkoutGit, hardenedGit, lazyFetchSetting, recordedCommonDir, refusal, resolveGitExecutable, TEARDOWN_FLAGS, viewedGitSync } from "../teardown-git.js";
-import type { Runner } from "../worktree.js";
+import { quarantined } from "../checkout-hold.js";
+import { taskBranchHeld, type Runner } from "../worktree.js";
 import { settleLaunch, unsettledLaunch, type CustodyIO } from "./custody.js";
 import { FLEXIBLE_UNAVAILABLE, flexibleAvailable } from "./guards.js";
 
@@ -134,8 +135,8 @@ function freshInit(repo: string, branch: string): void {
   });
   if (ran.status !== 0) throw new Error(`git init failed${ran.stderr ? `: ${ran.stderr.trim().slice(0, 200)}` : ""}`);
 }
-type ThreadGit = (cwd: string, args: readonly string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
-const threadGitIn = (inner: Runner, mode: "build" | "read"): ThreadGit => async (cwd, args) => hardenedGit(inner, mode, { repo: cwd })("git", ["--no-replace-objects", ...args], { cwd, timeoutMs: 60_000 });
+type ThreadGit = (cwd: string, args: readonly string[], beforeRemove?: () => boolean) => Promise<{ code: number; stdout: string; stderr: string }>;
+const threadGitIn = (inner: Runner, mode: "build" | "read"): ThreadGit => async (cwd, args, beforeRemove) => hardenedGit(inner, mode, { repo: cwd, beforeRemove })("git", ["--no-replace-objects", ...args], { cwd, timeoutMs: 60_000 });
 const BASE_NAME = /^(?:[0-9a-f]{40}|[0-9a-f]{64}|(?!-)[A-Za-z0-9._/-]{1,200})$/;
 function gitSaid(stderr: string): string {
   const line = stderr.split("\n").map(o => o.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "").trim()).find(Boolean);
@@ -192,7 +193,8 @@ export async function prepareFlexibleThread<R extends { ok: false; reason: strin
     return { ok: true, thread: flexibleThread(store, id)!, paths };
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error); try { input.release?.(id, why); } catch {}
-    if (madeRef) await build(project, ["update-ref", "--no-deref", "-d", keepRef, baseSha]); if (madeFolder) rmSync(paths.folder, { recursive: true, force: true });
+    if (madeRef) await build(project, ["update-ref", "--no-deref", "-d", keepRef, baseSha]);
+    if (madeFolder && !quarantined(paths.repo)) rmSync(paths.folder, { recursive: true, force: true });
     store.transact(() => { store.handle.prepare("UPDATE flexible_thread SET state = 'failed', ended_at = ?, end_detail = ? WHERE id = ? AND state = 'preparing'").run(input.now.toISOString(), why.slice(0, 2000), id); });
     return refuse("setup-failed", why);
   }
@@ -204,6 +206,7 @@ export async function removeFlexibleThread(store: Store, input: { id: string; by
     const state = stateFolderOf(store); if (state === null) return refuse("no-state-folder");
     const thread = flexibleThread(store, input.id); if (thread === null) return refuse("thread-unknown");
     const paths = flexibleThreadPaths(state, thread.id), launch = unsettledLaunch(store, thread.id);
+    if (quarantined(paths.repo)) return refuse("thread-folder-changed", "the checkout transfer didn't finish");
     if (launch !== null) {
       if (launch.leaderPid !== null && launch.state === "live" && processMayBeAlive(launch.leaderPid, true)) return refuse("thread-running");
       const settled = await settleLaunch(store, { thread: thread.id, folder: paths.folder, reason: "the thread is being removed", stop: true, clock: () => input.now, ...(input.io === undefined ? {} : { io: input.io }) });
@@ -220,11 +223,18 @@ export async function removeFlexibleThread(store: Store, input: { id: string; by
       const removed = await build(project, ["update-ref", "--no-deref", "-d", thread.keepRef, thread.baseSha]);
       keepRef = removed.code === 0 ? "removed" : (await read(project, ["rev-parse", "--verify", "--quiet", "--end-of-options", thread.keepRef])).code === 0 ? "moved" : "already-gone";
       const ships = store.handle.prepare("SELECT import_ref, candidate, state, json_extract(terms_json, '$.kind') AS kind FROM flexible_ship WHERE thread = ? ORDER BY seq").all(thread.id);
-      const delRef = async (ref: string, sha: string) => { if ((await build(project!, ["update-ref", "--no-deref", "-d", ref, sha])).code === 0) shipRefs++; else if ((await read(project!, ["rev-parse", "--verify", "--quiet", "--end-of-options", ref])).code === 0) shipRefsLeft++; };
+      const delRef = async (ref: string, sha: string, beforeRemove?: () => boolean) => {
+        if ((await build(project!, ["update-ref", "--no-deref", "-d", ref, sha], beforeRemove)).code === 0) shipRefs++;
+        else if ((await read(project!, ["rev-parse", "--verify", "--quiet", "--end-of-options", ref])).code === 0) shipRefsLeft++;
+      };
       for (const s of ships.filter(o => ["imported", "merged", "cancelled", "sent-back"].includes(String(o["state"])))) await delRef(String(s["import_ref"]), String(s["candidate"]));
       const standing = [...ships].reverse().find(o => ["imported", "merged", "cancelled", "sent-back"].includes(String(o["state"])));
-      if (standing !== undefined && standing["kind"] !== "flexible-save") await delRef(`refs/heads/${flexibleThreadBranch(thread.id)}`, String(standing["candidate"]));
+      if (standing !== undefined && standing["kind"] !== "flexible-save") {
+        const branch = flexibleThreadBranch(thread.id);
+        await delRef(`refs/heads/${branch}`, String(standing["candidate"]), () => !quarantined(paths.repo) && !taskBranchHeld(store, project!, branch));
+      }
     }
+    if (quarantined(paths.repo)) return refuse("thread-folder-changed", "the checkout transfer didn't finish");
     if (thread.folder === paths.folder && ownFolder(paths.root)) rmSync(paths.folder, { recursive: true, force: true });
     store.transact(() => {
       store.handle.prepare("UPDATE flexible_thread SET state = 'removed', ended_at = ?, end_detail = ? WHERE id = ? AND state = 'removing'").run(input.now.toISOString(), keepRef === "moved" ? "the keep-ref had been moved by someone else and was left as it was" : null, thread.id);
@@ -270,14 +280,14 @@ export const FLEXIBLE_IMPORTS_DIR = ".imports";
 const FLEXIBLE_CHANGES_LIMITS = Object.freeze({ readMs: 30_000, patchBytes: 4 * 1024 * 1024 });
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export const flexibleImportRef = (thread: string, seq: number): string => `refs/toolroll/import/${thread}/${seq}`;
-type ImportGit = (cwd: string, args: readonly string[], options?: { maxBuffer?: number; timeoutMs?: number; stdin?: string }) => Promise<ExecResult>;
+type ImportGit = (cwd: string, args: readonly string[], options?: { beforeRemove?: () => boolean; maxBuffer?: number; timeoutMs?: number; stdin?: string }) => Promise<ExecResult>;
 class DeadlinePassed extends Error {}
 const IMPORT_FLAGS: readonly string[] = ["--no-replace-objects", "-c", "core.commitGraph=false", "-c", "core.multiPackIndex=false"];
 function importGitIn(inner: Runner, mode: "build" | "read", deadline = Number.POSITIVE_INFINITY): ImportGit {
   return async (cwd, args, options = {}) => {
     const left = deadline - Date.now();
     if (left <= 0) throw new DeadlinePassed("the import's time ran out");
-    const ran = await hardenedGit(inner, mode, { repo: cwd })("git", [...IMPORT_FLAGS, ...args], { cwd, timeoutMs: Math.max(1, Math.min(options.timeoutMs ?? 60_000, left)), ...(options.maxBuffer === undefined ? {} : { maxBuffer: options.maxBuffer }), ...(options.stdin === undefined ? {} : { stdin: options.stdin, processGroup: true }) });
+    const ran = await hardenedGit(inner, mode, { repo: cwd, beforeRemove: options.beforeRemove })("git", [...IMPORT_FLAGS, ...args], { cwd, timeoutMs: Math.max(1, Math.min(options.timeoutMs ?? 60_000, left)), ...(options.maxBuffer === undefined ? {} : { maxBuffer: options.maxBuffer }), ...(options.stdin === undefined ? {} : { stdin: options.stdin, processGroup: true }) });
     if (ran.timedOut && Date.now() >= deadline) throw new DeadlinePassed("the import's time ran out");
     return ran;
   };
@@ -381,7 +391,7 @@ async function withQuarantine<T>(source: Source, work: (repo: string) => Promise
     writeFileSync(join(gitdir, "config"), `[core]\n\trepositoryformatversion = ${sha256 ? 1 : 0}\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = false\n\tcommitGraph = false\n\tmultiPackIndex = false\n${sha256 ? "[extensions]\n\tobjectFormat = sha256\n" : ""}`, { mode: 0o600, flag: "wx" });
     writeFileSync(join(gitdir, "objects", "info", "alternates"), `${source.objects}\n${source.threadObjects}\n`, { mode: 0o600, flag: "wx" });
     return await work(repo);
-  } finally { rmSync(folder, { recursive: true, force: true }); }
+  } finally { if (!quarantined(join(folder, "repo"))) rmSync(folder, { recursive: true, force: true }); }
 }
 
 type DiffEntry = { oldMode: string; newMode: string; oldSha: string; newSha: string; status: string; path: string };
@@ -650,8 +660,10 @@ function projectRepoOf(store: Store, id: string): { thread: FlexibleThreadRow; p
 
 const refVal = async (read: ImportGit, repo: string, ref: string) => { const o = await read(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", ref]); return o.code === 0 ? o.stdout.trim() : null; };
 const delRefCas = (build: ImportGit, project: string, ref: string, sha: string) => build(project, ["update-ref", "--no-deref", "-d", ref, sha]);
-const restoreOrDeleteCas = (build: ImportGit, project: string, ref: string, candidate: string, before: string | null, reason: string) =>
-  before === null ? delRefCas(build, project, ref, candidate) : build(project, ["update-ref", "--no-deref", "-m", reason, ref, before, candidate]);
+function restoreOrDeleteCas(store: Store, build: ImportGit, project: string, ref: string, candidate: string, before: string | null, reason: string) {
+  const args = before === null ? ["-d", ref, candidate] : ["-m", reason, ref, before, candidate];
+  return build(project, ["update-ref", "--no-deref", ...args], { beforeRemove: () => !taskBranchHeld(store, project, ref.slice("refs/heads/".length)) });
+}
 const pCheck = (store: Store, input: { thread: string; candidate?: string; branchBefore?: string | null }) => {
   const p = projectRepoOf(store, input.thread);
   if (p === "unknown") return pre("thread-unknown");
@@ -664,17 +676,20 @@ export async function removeFlexibleImportRefs(store: Store, input: { thread: st
     const p = pCheck(store, input); if ("ok" in p) return p;
     const inner = input.runner ?? run, read = importGitIn(inner, "read"), build = importGitIn(inner, "build"), branch = `refs/heads/${flexibleThreadBranch(p.thread.id)}`;
     if ((await refVal(read, p.project, branch)) !== input.candidate) return refused("branch-moved");
-    if ((await restoreOrDeleteCas(build, p.project, branch, input.candidate, input.branchBefore, "toolroll: Flexible import removed")).code !== 0) return refused("branch-moved");
+    if ((await restoreOrDeleteCas(store, build, p.project, branch, input.candidate, input.branchBefore, "toolroll: Flexible import removed")).code !== 0) return refused("branch-moved");
     await delRefCas(build, p.project, flexibleImportRef(p.thread.id, input.seq), input.candidate);
     return { ok: true };
   });
   return locked.ok === false && (locked.reason === "not-available" || locked.reason === "thread-unknown") ? pre(locked.reason) : locked as { ok: true } | FlexibleImportRefusal;
 }
+
 export async function flexibleTaskBranch(store: Store, input: { thread: string; branch: string; at: string; make: boolean; runner?: Runner }): Promise<boolean> {
   const p = projectRepoOf(store, input.thread);
   if (typeof p === "string" || !SHA.test(input.at) || !/^toolroll\/flexible-[0-9a-f]{32}$/.test(input.branch)) return false;
   const ref = `refs/heads/${input.branch}`, args = input.make ? ["update-ref", "--no-deref", "--create-reflog", "-m", "toolroll: Flexible check task", ref, input.at, "0".repeat(input.at.length)] : ["update-ref", "--no-deref", "-d", ref, input.at];
-  return (await importGitIn(input.runner ?? run, "build")(p.project, args)).code === 0;
+  return (await importGitIn(input.runner ?? run, "build")(p.project, args, {
+    beforeRemove: () => input.make || !taskBranchHeld(store, p.project, input.branch),
+  })).code === 0;
 }
 export async function projectThreadBranch(store: Store, input: { thread: string; runner?: Runner }): Promise<string | null | "unreadable"> {
   const p = projectRepoOf(store, input.thread); if (typeof p === "string") return "unreadable";
@@ -696,7 +711,7 @@ export async function settleInterruptedImport(store: Store, input: { thread: str
   if (heldImport === input.candidate && (await delRefCas(build, p.project, importRef, input.candidate)).code === 0) importState = "removed";
   const heldBranch = await refVal(read, p.project, branch);
   let branchState: "restored" | "untouched" | "moved" = heldBranch === input.branchBefore ? "untouched" : "moved";
-  if (heldBranch === input.candidate && input.candidate !== input.branchBefore && (await restoreOrDeleteCas(build, p.project, branch, input.candidate, input.branchBefore, "toolroll: interrupted Flexible import put back")).code === 0) branchState = "restored";
+  if (heldBranch === input.candidate && input.candidate !== input.branchBefore && (await restoreOrDeleteCas(store, build, p.project, branch, input.candidate, input.branchBefore, "toolroll: interrupted Flexible import put back")).code === 0) branchState = "restored";
   return { ok: true, importRef: importState, branch: branchState };
 }
 

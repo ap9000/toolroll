@@ -9,6 +9,8 @@ import {
   removeFlexibleImportRefs, type FlexibleThreadPaths, type FlexibleThreadRow,
 } from "./git-workspace.js";
 import { patchFiles, threadDiffFileOf, threadDiffOf } from "../engine-reads.js";
+import { HANDOFF_HOLD } from "../checkout-hold.js";
+import { worktreePath } from "../worktree.js";
 import { HIDDEN_LINE } from "../live-records.js";
 import { run, type ExecResult, type RunOptions } from "../exec.js";
 import { THREAD_GIT_ENV, tgit, threadWorld, type ThreadWorld } from "../../test/flexible-thread-world.js";
@@ -95,6 +97,13 @@ describe("a clean import", () => {
     expect(await removeFlexibleImportRefs(world.store, { thread: thread.id, seq: 2, candidate: second, branchBefore: candidate, runner: spy })).toEqual({ ok: true });
     expect(tgit(world.project, "rev-parse", `refs/heads/toolroll/code-${thread.id}`)).toBe(candidate);
     expect(projectRefs()).not.toContain(flexibleImportRef(thread.id, 2));
+
+    const branch = `toolroll/code-${thread.id}`;
+    const held = worktreePath(join(world.state, "worktrees"), world.project, branch);
+    mkdirSync(held, { recursive: true });
+    writeFileSync(held + HANDOFF_HOLD, "");
+    expect(await removeFlexibleImportRefs(world.store, { thread: thread.id, seq: 1, candidate, branchBefore: null, runner: spy })).toMatchObject({ ok: false });
+    expect(tgit(world.project, "rev-parse", `refs/heads/${branch}`)).toBe(candidate);
   });
 
   test("foreign ref change is flagged in ledger without refusing", async () => {
