@@ -23,6 +23,8 @@
   flex-wrap: wrap;
 }
 
+.dd-nav [data-deck-next] .k-i { transform: rotate(180deg); }
+
 :is([data-view], body) .dd-shell .dd-nav {
   display: inline-flex;
   align-items: center;
@@ -216,7 +218,7 @@
   border: 1px solid var(--so-line);
   border-radius: var(--so-radius-sheet);
   background: var(--so-paper);
-  box-shadow: var(--so-sheet-shadow);
+  box-shadow: none;
   cursor: grab;
   user-select: none;
   will-change: transform;
@@ -251,6 +253,7 @@
 :is([data-view], body) .dd-shell .dd-meta {
   font: var(--so-typography-caption);
   color: var(--so-muted);
+  overflow-wrap: anywhere;
 }
 
 :is([data-view], body) .dd-shell .dd-title {
@@ -281,6 +284,7 @@
 :is([data-view], body) .dd-shell .dd-agent-quote-by {
   font: var(--so-typography-caption);
   color: var(--so-muted);
+  overflow-wrap: anywhere;
 }
 
 :is([data-view], body) .dd-shell .dd-agent-quote-body {
@@ -302,9 +306,12 @@
 :is([data-view], body) .dd-shell .dd-fact {
   font: var(--so-typography-caption);
   color: var(--so-neutral-ink);
-  background: var(--so-neutral-soft);
-  border-radius: var(--so-radius-badge);
-  padding: 2px var(--so-space-sm);
+  overflow-wrap: anywhere;
+}
+
+:is([data-view], body) .dd-shell .dd-fact + .dd-fact::before {
+  content: "·";
+  margin-right: var(--so-space-xs);
 }
 
 :is([data-view], body) .dd-shell .dd-caveats {
@@ -345,6 +352,7 @@
   text-align: center;
   font: var(--so-typography-caption);
   color: var(--so-muted);
+  overflow-wrap: anywhere;
 }
 
 :is([data-view], body) .k-sheet-b .dd-sheet-stack {
@@ -383,6 +391,7 @@
   margin: 0;
   font: var(--so-typography-caption);
   color: var(--so-muted);
+  overflow-wrap: anywhere;
 }
 
 :is([data-view], body) .k-sheet-b .dd-sheet-stack .dd-choice-blocked {

@@ -614,7 +614,7 @@ export function SharedBrowserPanel({
         onClick={handleViewportClick}
         onWheel={handleViewportWheel}
         className={cn(
-          "relative flex min-h-[320px] flex-1 items-center justify-center overflow-hidden rounded-lg !border !border-[var(--so-line)] !bg-[#0b0b0c]",
+          "relative flex min-h-[320px] flex-1 items-center justify-center overflow-hidden rounded-lg !border !border-line !bg-ground",
           activeSession?.takeover ? "cursor-crosshair" : "cursor-default",
         )}
       >

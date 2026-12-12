@@ -1,5 +1,7 @@
 import { useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import type { ResultSlot } from "./task-view.js";
+import { useBrowserState } from "../render-env.js";
+import { askDraft, keepAskDraft } from "../workspace-client.js";
 import { keyed } from "../mutation-key.js";
 import {
   KActs, KButton, KChip, KComposer, KCount, KDisclose, KDoc, KDocHeader, KDock, KEmpty, KFacts, KField,
@@ -880,7 +882,22 @@ function isTaskReview(reply: Record<string, unknown>): reply is BrowserFastStart
 }
 
 export function NewTaskView({ view }: { view: BrowserNewTaskView }) {
+  const csrf = useContext(FormToken);
+  // A Home request stays in the originating tab and sign-in. Never put the words into a URL
+  // or fill a different project's form after the project selection changes.
+  const [home] = useBrowserState(() => null, () => {
+    if (window.location.hash !== "#home" || view.text) return null;
+    const project = new URLSearchParams(window.location.search).get("project");
+    if (project !== null && project !== view.chosenProject) return null;
+    const text = askDraft(csrf, project);
+    return text && text.length <= 200 ? { project, text } : null;
+  });
   const [title, setTitle] = useState(view.text);
+  useEffect(() => { if (home) setTitle(home.text); }, [home]);
+  const editTitle = (value: string) => {
+    setTitle(value);
+    if (home) keepAskDraft(csrf, home.project, value);
+  };
   const [planOn, setPlanOn] = useState(view.planOn);
   const [permissionMode, setPermissionMode] = useState<string>(view.permissionMode);
   const chosenName = view.projects.find(p => p.value === view.chosenProject)?.label ?? "your project";
@@ -920,6 +937,7 @@ export function NewTaskView({ view }: { view: BrowserNewTaskView }) {
           .querySelector(".problem, [role=alert], .k-notice")?.textContent?.trim() ?? "" };
       if (!form.isConnected) return;
       if (response.ok && reply.outcome === "filed" && typeof reply.task === "string" && reply.task) {
+        if (home && askDraft(csrf, home.project) === title) keepAskDraft(csrf, home.project, "");
         const href = `/t/${encodeURIComponent(reply.task)}`;
         if (typeof reply.problem === "string" && reply.problem) setCreated({ href, problem: reply.problem });
         else window.location.assign(href);
@@ -975,7 +993,7 @@ export function NewTaskView({ view }: { view: BrowserNewTaskView }) {
             label="What should change?"
             placeholder="What should change? One or two sentences is enough."
             value={title}
-            onChange={setTitle}
+            onChange={editTitle}
             onSend={() => {}}
             submit
             gate={false}
@@ -1051,7 +1069,7 @@ export function NewTaskView({ view }: { view: BrowserNewTaskView }) {
             <p className="k-note">Ideas for {chosenName}</p>
             <div className="k-ideas">
               {view.suggestions.map(s => (
-                <a key={s.label} className="k-btn k-btn-outline k-idea" href={s.href} onClick={e => { e.preventDefault(); if (!pending.current) setTitle(s.draft); }}>{s.label}</a>
+                <a key={s.label} className="k-btn k-btn-outline k-idea" href={s.href} onClick={e => { e.preventDefault(); if (!pending.current) editTitle(s.draft); }}>{s.label}</a>
               ))}
             </div>
           </section>

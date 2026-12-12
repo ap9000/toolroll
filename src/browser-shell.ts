@@ -359,7 +359,7 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
   drawn: { markup: Html; env: { now: number; zone: string; locale: string; width: number } } | null = null): Html {
   // The kit's script runs here (html.k-js, kit.css): said before the first paint, so a page the server drew is laid out
   // as the app will keep it (a gated form's idle save bar hidden), never re-laid out once the bundle arrives.
-  // And the browser's date formatting (ICU, some 30 ms on a phone the first time anything formats a date or reads the time
+  // The browser's date formatting (ICU, some 30 ms on a phone the first time anything formats a date or reads the time
   // zone) is warmed right after the first paint, while the scripts are still on the way, rather than inside the app's
   // own start, where it would hold up the hydration.
   const scripted = drawn === null ? "" : `document.documentElement.classList.add('k-js');${WARM_DATES}`;

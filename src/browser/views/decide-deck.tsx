@@ -1175,8 +1175,8 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
           <KButton
             variant="ghost"
             sm
-            label="←"
-            aria-label="Previous card"
+            iconOnly="back"
+            label="Previous card"
             disabled={visibleCards.length <= 1}
             data-deck-prev=""
             onClick={() => stepCard(-1)}
@@ -1193,8 +1193,8 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
           <KButton
             variant="ghost"
             sm
-            label="→"
-            aria-label="Next card"
+            iconOnly="back"
+            label="Next card"
             disabled={visibleCards.length <= 1 && !hasMoreCursor}
             data-deck-next=""
             onClick={() => stepCard(1)}
@@ -1358,13 +1358,13 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
             onPointerCancel={event => endDrag(event, true)}
           >
             <div className="dd-kicker">
-              <KChip word={currentCard.chip} tone={currentCard.chipTone} />
+              <KChip word={currentCard.chip} tone={currentCard.chipTone} dot={false} />
               {currentCard.source === "roadmap" && <KChip word="Roadmap" tone="" dot={false} />}
               {meta && <span className="dd-meta">{meta}</span>}
             </div>
 
             <h2 className="dd-title">{currentCard.title}</h2>
-            {currentCard.summary && <p className="dd-summary">{currentCard.summary}</p>}
+            {currentCard.summary && currentCard.summary !== currentCard.title && <p className="dd-summary">{currentCard.summary}</p>}
             {currentCard.agentQuote != null && (
               <figure className="dd-agent-quote" data-agent-quote="">
                 <figcaption className="dd-agent-quote-by">

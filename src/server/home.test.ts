@@ -2,11 +2,16 @@
  * past the rows the page lists; a row no other group fits is under Needs you; what finished today is filtered before
  * the limit; the lead's last message is one plain line. Over a throwaway store, never a person's setup. */
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseNumstat, storeEvidence } from "../evidence.js";
 import { register } from "../runner.js";
 import { addApprover, approve, propose } from "../scope.js";
 import { openStore, type Store } from "../store.js";
 import { workIndexPage } from "../work-index.js";
 import { HOME_ASK_ORDER, HOME_NEEDS_SHOWN, homeView, leadLineOf, startOfToday, WORK_GROUP_OF_ASK, workNeeds, type HomeFacts } from "./home.js";
+import { listOptions, readWork } from "./work-read.js";
 import { NO_HOME_ASKS, releaseAsks, type HomeAsks } from "./home-asks.js";
 import { releaseFixture, RELEASE_NOW, VERSION, type ReleaseFixture } from "../../test/release-fixture.js";
 import { recordReleaseCi } from "../release-approval.js";
@@ -19,6 +24,15 @@ const facts = (store: Store, repos: readonly string[], over: Partial<HomeFacts> 
   store, now: NOW, access: { principal: "operator", repos }, project: null, projects: repos.map(path => ({ name: path.split("/").pop()!, path })),
   chat: true, canAnswer: true, closedDoor: () => null, ...over,
 });
+
+function homeRows(store: Store, evidenceRoot = "/unused") {
+  const result = readWork(store, NOW, { kind: "list", options: listOptions(new URL("https://work.test/"), undefined)!,
+    access: { principal: "operator", repos: [REPO], includeUnplaced: false, viewer: "sam" }, asks: null, project: null, evidenceRoot,
+    role: "approver", approver: true, swipe: false, welcome: false, projects: [{ path: REPO, name: "home-groups" }],
+    projectScoped: false, chat: true, crew: null, rows: false, operator: true, localOwner: true, showLimits: false });
+  if (result.kind !== "list") throw new Error("expected Work");
+  return result.view.list.rows;
+}
 
 describe("the groups", () => {
   let store: Store;
@@ -45,6 +59,13 @@ describe("the groups", () => {
     filed("unplanned", NOW);
   });
   afterAll(() => store.close());
+
+  test("Home previews only the current plan's goal and scope counts on its own task", () => {
+    const rows = homeRows(store);
+    expect(rows.find(row => row.id === "plan-0")?.need).toMatchObject({ plan: { summary: "Do 0", facts: ["1 path", "1 check"] } });
+    expect(rows.find(row => row.id === "plan-1")?.project).toBe("home-groups");
+    expect(rows.find(row => row.id === "unplanned")?.need).not.toHaveProperty("plan");
+  });
 
   test("each group's count is the exact total for its ask, past the rows listed", () => {
     const view = homeView(facts(store, [REPO]));
@@ -165,6 +186,27 @@ describe("finished today", () => {
     completed("yesterday-2", new Date(startOfToday(NOW).getTime() - 2 * 60 * 60_000));
   });
   afterAll(() => store.close());
+
+  test("Work includes verified totals only for the saved result's own commit", () => {
+    const root = mkdtempSync(join(tmpdir(), "work-stats-"));
+    const run = (id: string) => store.runsFor(store.lookupRef(id)!.id)[0]!.id;
+    const save = (id: string, head: string) => {
+      const stat = parseNumstat("519\t259\tmain.ts\0", "b".repeat(40), head);
+      storeEvidence(store, root, run(id), "diff-stat", "stat.json", Buffer.from(JSON.stringify(stat)), "numstat (exit 0)", NOW);
+    };
+    store.handle.exec("SAVEPOINT work_stats");
+    try {
+      save("today-0", "a".repeat(40));
+      save("today-1", "c".repeat(40));
+      const rows = homeRows(store, root);
+      expect(rows.find(row => row.id === "today-0")?.diff).toEqual({ additions: 519, deletions: 259 });
+      expect(rows.filter(row => row.diff)).toHaveLength(1);
+      expect(homeRows(store, join(root, "missing")).some(row => row.diff)).toBe(false);
+    } finally {
+      store.handle.exec("ROLLBACK TO work_stats; RELEASE work_stats");
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   test("the Completed list is filtered to today before its limit, and the figure counts every one", () => {
     const access = { principal: "operator" as const, repos: [REPO] };

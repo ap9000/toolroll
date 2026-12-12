@@ -1015,7 +1015,10 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
   const items: KStepRowItem[] = (rows ?? []).map(row => {
     const here = row.state === "current" || row.state === "stuck";
     const rowNeedsYou = decide !== null && row.key === "approve" ? false : row.needsYou;
-    return { key: row.key, label: row.label, mark: row.mark, sentence: row.sentence, needsYou: rowNeedsYou, current: here,
+    const building = row.key === "build" && row.mark === "live" && row.state === "current";
+    const waiting = building && (view.progress?.stuck != null || view.pause?.state != null || view.progress?.steps?.some(step => step.state === "blocked"));
+    const sentence = !building ? row.sentence : waiting ? null : <span role="status" className="so-shimmer">Working…</span>;
+    return { key: row.key, label: row.label, mark: waiting ? "wait" : row.mark, sentence, needsYou: rowNeedsYou, current: here,
       at: row.at, when: row.at === null ? "" : threadWhen(row.at), body: row.opens || here ? bodyOf(row) : undefined,
       toggle: row.opens && !here && !(row.key === "approve" && approve !== null && decide === null), open: here || opened.has(row.key) || (row.key === "approve" && approve !== null && decide === null) };
   });

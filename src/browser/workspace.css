@@ -418,16 +418,33 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .so-task-plan { min-width: 0; }
 /* A row waiting on the viewer already carries the Needs-you chip: the task's status box in it doesn't say it again. */
 .k-steprow.needs > .k-steprow-main > .k-steprow-body > [data-task-status] > .k-slots .k-slot-status > .k-chip { display: none; }
-/* The plan's steps in the live Build row: done steps an ink disc, the one in progress ink, the rest muted. */
-.so-build-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--so-space-sm); font-size: 14px; line-height: 1.5; }
-.so-build-steps > li { display: flex; gap: var(--so-space-md); color: var(--so-muted); }
-.so-build-steps > li[data-state="current"], .so-build-steps > li[data-state="blocked"] { color: var(--so-ink); font-weight: 500; }
+/* The same rail connects planned checkpoints, recorded actions and streamed tool steps.
+ * Keep the rail attached to the next mark even when a title wraps or output expands. */
+[data-view] .so-task-page ol.so-build-steps, .so-live-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--so-space-md); font-size: 14px; line-height: 1.5; }
+:is(.so-build-steps, .so-live-steps) > li, .so-task-page .k-work-step { position: relative; overflow-wrap: anywhere; }
+:is(.so-build-steps, .so-live-steps) > li { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: var(--so-space-md); }
+:is(.so-build-steps, .so-live-steps) > li:not(:last-child)::after, .so-task-page .k-work-step:not(:last-child)::after {
+  content: ""; position: absolute; left: 10px; width: 1px; top: 23px; bottom: calc(-1 * var(--so-space-sm)); background: var(--so-line);
+}
+.so-build-steps > li { color: var(--so-muted); }
+.so-build-steps > li:is([data-state="current"], [data-state="blocked"]) { color: var(--so-ink); font-weight: 600; }
 .so-build-steps > li[data-state="completed"] { color: var(--so-ink); }
-.so-build-step-mark { flex: 0 0 22px; box-sizing: border-box; width: 22px; height: 22px; border: 1px solid var(--so-line); border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 400; color: var(--so-muted); font-variant-numeric: tabular-nums; }
-.so-build-steps > li[data-state="current"] .so-build-step-mark { border: 2px solid var(--so-info); color: var(--so-ink); }
-.so-build-steps > li[data-state="blocked"] .so-build-step-mark { border: 2px solid var(--so-danger); background: var(--so-danger-soft); color: var(--so-fail-ink); font-weight: 600; }
-.so-build-steps > li[data-state="completed"] .so-build-step-mark { border-color: var(--so-ink); background: var(--so-ink); }
-.so-build-steps > li[data-state="completed"] .so-build-step-mark::after { content: ""; width: 4px; height: 8px; margin-top: -2px; border: solid var(--so-paper); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.so-build-step-mark, .so-live-steps li::before { display: grid; place-items: center; height: 20px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.so-build-steps > li[data-state="blocked"] .so-build-step-mark { color: var(--so-fail-ink); }
+.so-build-steps > li[data-state="completed"] .so-build-step-mark::after { content: ""; width: 5px; height: 10px; border: solid var(--so-done-ink); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.so-task-page .k-work-steps { gap: var(--so-space-md); counter-reset: action; }
+.so-task-page .k-work-step { padding-left: 32px; counter-increment: action; }
+.so-task-page .k-work-step::before { content: counter(action); position: absolute; width: 20px; top: 3px; text-align: center; font-variant-numeric: tabular-nums; left: 0; }
+.so-task-page .k-work-step.running::before { color: var(--so-ink); font-weight: 600; }
+.so-task-page .k-work-dot { display: none; }
+.so-task-page .k-work-step-l { flex-wrap: wrap; }
+.so-task-page .k-work-step-t { flex-basis: min(12ch, 100%); }
+.so-task-page .k-work-step-s { max-width: 100%; }
+.so-task-page .k-steprow:is(.live, .wait, .needs, .stuck) .k-steprow-mark { border: 0; color: var(--so-ink); }
+.so-task-page .k-steprow:is(.live, .wait, .needs, .stuck) .k-steprow-mark::after { background: none; width: auto; height: auto; border-radius: 0; font-weight: 700; content: "!"; }
+.so-task-page .k-steprow.live .k-steprow-mark::after { content: ""; width: 0; height: 0; border: 6px solid transparent; border-left: 10px solid; margin-left: var(--so-space-sm); }
+.so-task-page .k-steprow.wait .k-steprow-mark::after { content: ""; width: 8px; height: 12px; border-inline: 3px solid; }
+.so-task-page .k-steprow.stuck .k-steprow-mark { color: var(--so-fail-ink); }
 /* Under the rows: More about this task. */
 .so-task-more { padding-top: var(--so-space-sm); border-top: 1px solid var(--so-line); }
 .so-task-more-h { margin: 0; font: 600 14px/1.4 var(--so-font-sans); color: var(--so-ink); }
@@ -531,20 +548,13 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 }
 
 /* The live reply (chat streaming): what the lead is doing, then its words. */
-/* One bordered list, a row per step: a spinner while it runs, a check when done, a cross when it failed. */
-.so-live-steps { display: flex; flex-direction: column; margin: 0 0 12px; padding: 0; list-style: none; font-size: 13px; color: var(--so-ink); border: 1px solid var(--so-line); border-radius: var(--so-radius-card); overflow: hidden; }
-.so-live-steps li { display: flex; align-items: flex-start; gap: 10px; padding: 9px 12px; overflow-wrap: anywhere; }
-.so-live-steps li + li { border-top: 1px solid var(--so-line); }
-.so-live-steps li[data-state="running"] { background: var(--so-code-bg); }
-.so-live-steps li > div { min-width: 0; }
-.so-live-steps li::before { content: ""; flex: none; box-sizing: border-box; width: 12px; height: 12px; margin-top: 4px; border-radius: 50%; background: var(--so-line); }
-.so-live-steps li[data-state="running"]::before { background: none; border: 2px solid var(--so-info-soft); border-top-color: var(--so-live); animation: so-step-spin .8s linear infinite; }
-.so-live-steps li[data-state="succeeded"]::before { width: 7px; height: 11px; margin: 2px 3px 0 2px; border-radius: 0; background: none; border: solid var(--so-success); border-width: 0 2px 2px 0; transform: rotate(45deg); }
-.so-live-steps li[data-state="failed"]::before { background: var(--so-danger); }
-.so-live-steps li[data-state="running"] .so-tool-status { color: var(--so-live); }
+.so-live-steps { margin-bottom: var(--so-space-md); font-size: 13px; color: var(--so-ink); }
+.so-live-steps li::before { content: "–"; color: var(--so-muted); }
+.so-live-steps li[data-state="running"]::before { content: "→"; color: var(--so-ink); }
+.so-live-steps li[data-state="succeeded"]::before { content: "✓"; color: var(--so-done-ink); }
+.so-live-steps li[data-state="failed"]::before { content: "×"; color: var(--so-fail-ink); }
+.so-live-steps li[data-state="running"] .so-tool-status { color: var(--so-live-ink); }
 .so-live-steps .so-tool-status { color: var(--so-muted); }
-@keyframes so-step-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .so-live-steps li[data-state="running"]::before { animation: none; } }
 .so-live-steps li[data-state="failed"] .so-tool-status, .so-tool-reason { color: var(--so-danger); }
 .so-tool-status { white-space: nowrap; }
 .so-tool-reason { margin: 2px 0 0; white-space: pre-wrap; }

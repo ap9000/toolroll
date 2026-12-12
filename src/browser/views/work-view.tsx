@@ -1,9 +1,6 @@
 /**
- * Work ("/", the one-workspace plan S2a): the list and the selected task on one screen. The list leads with what needs
- * you, grouped Decide / Review / Unblock (every ask Home admitted: tasks, held publications, flow cards, setup steps),
- * then Running, Queued and Done; segments narrow it (Needs you · All · Running · Queued · Done), all real addresses. At a
- * desk a row opens beside the list, in place (`?task=`); from 901 to 1149px wide it opens as a drawer over the list; on
- * a phone (900px and narrower) a row is a link to the task's own page.
+ * Work ("/"): one waiting item at a time in priority order. Selecting a desktop row or snapping to a phone
+ * slide mounts just that task's controls. Other tasks keep their desktop panel, drawer or direct phone link.
  *
  * The panel reads the selected task through the task's own page (`/t/:id` as data, a prefetch read: never minted), so
  * that page's own admission decides what this person may see, never Work's list. It leads with the state, the outcome,
@@ -12,9 +9,9 @@
  * those terms with no password field, a press whose selection moved on reports against its own task, and an act that
  * asks for a password or SSO is a link that loads the task page as its own document.
  */
-import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import type { BrowserHomeAsk, BrowserHomeRow, BrowserTaskRow, BrowserTaskView, BrowserWorkspace, BrowserWorkView } from "../../browser-workspace.js";
-import { KButton, KChip, KComposer, KCount, KDisclose, KDock, KEmpty, KGroup, KLinkButton, KLinkSeg, KNotice, KPageHeader, KRadios, KRow, RowStatusGlyph, pressedByPerson, useKMenu } from "../ui/kit/index.js";
+import { KButton, KChip, KField, KTextarea, KCount, KDisclose, KEmpty, KGroup, KLinkButton, KLinkSeg, KNotice, KPageHeader, KRadios, KRow, RowStatusGlyph, pressedByPerson, useKMenu } from "../ui/kit/index.js";
 import { FormToken, PostForm } from "../ui/index.js";
 import { WORKSPACE_NUDGE } from "../live-task.js";
 import { matchesTeamFilter, presenceSummary, useWorkspacePresence, type TeamFilter } from "../presence.js";
@@ -22,6 +19,8 @@ import { keyed } from "../mutation-key.js";
 import { ACT_TIMEOUT_MS, mintedNonce, mintRead, postInPlace, REDRAW_HOLD_MS, selectionRead, sentence, snapshotOf, taskViewOf } from "../act.js";
 import type { DecideDeckActApi } from "./decide-deck.js";
 import type { MoveTaskRef } from "./move-to-roadmap-dialog.js";
+import { answerOf, CardFacts, cardIdentity, CardPictures, CardTitle, factsOf, kindOf, WorkCards, type Item } from "./work-cards.js";
+import { HomeComposer } from "./home-composer.js";
 import { HomeApproval, SELECTION_SETTLE_MS } from "./home-approval.js";
 import { AgentReport } from "./agent-report.js";
 import { ShellOverlay, useNeeds } from "../shell.js";
@@ -144,38 +143,43 @@ function AgentQuoteBlock({ quote, inline = false }: { quote: NonNullable<Browser
   );
 }
 
+type Answers = Record<string, { choice: string; busy: boolean; error: string | null }>;
+const QuestionState = createContext<[Answers, Dispatch<SetStateAction<Answers>>] | null>(null);
+
 /** An agent's question, answered in place: the options as radio cards, Answer is one click (the same act as its page). */
-function Question({ row }: { row: BrowserHomeRow }) {
+function Question({ item, onDone }: { item: Item; onDone: (id: string, words: string) => void }) {
+  const row = item.home!;
   const question = row.question!;
   const csrf = useContext(FormToken);
-  const [choice, setChoice] = useState(question.options.find(one => one.recommended)?.id ?? question.options[0]?.id ?? "");
-  const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [answers, setAnswers] = useContext(QuestionState)!;
+  const key = JSON.stringify([csrf, row.id, question]);
+  const { choice, busy, error } = answers[key] ?? { choice: "", busy: false, error: null };
+  const update = (choice: string, busy = false, error: string | null = null) =>
+    setAnswers(previous => ({ ...previous, [key]: { choice, busy, error } }));
   const answer = async () => {
-    if (busy || done || choice === "") return;
-    setBusy(true); setError(null);
+    if (busy || !question.options.some(one => one.id === choice)) return;
+    update(choice, true);
     try {
       const response = await fetch(`/d/${question.id}/answer`, { method: "POST", credentials: "same-origin", headers: keyed({}), body: new URLSearchParams({ csrf, choice }), signal: AbortSignal.timeout(15_000) });
       if (!response.ok) {
         const said = await refusalWords(response);
-        setError(said ? `${sentence(`Couldn’t answer: ${said}`)} Nothing changed.` : "Couldn’t answer. Nothing changed.");
+        update(choice, false, said ? `${sentence(`Couldn’t answer: ${said}`)} Nothing changed.` : "Couldn’t answer. Nothing changed.");
         return;
       }
-      setDone(true);
-      // The row leaves once the page reads itself again.
-      window.setTimeout(nudge, 500);
+      update("");
+      onDone(row.id, "Answered.");
     } catch {
-      setError("Couldn’t reach Toolroll. Nothing changed; try again.");
-    } finally { setBusy(false); }
+      update(choice, false, "Couldn’t confirm the answer. Check the question before trying again.");
+    }
   };
   return <>
-    <h2 className="so-open-t">{question.text}</h2>
-    {question.recap && <p className="so-open-x">{question.recap}</p>}
-    <KRadios name={`answer-${question.id}`} legend="Choose one" current={choice} onChange={setChoice}
+    <CardTitle item={item} title={question.text} />
+    {question.recap && <p className="so-open-x">{answerOf(question.recap)}</p>}
+    <KRadios name={`answer-${question.id}`} legend="Choose one" current={choice} onChange={value => { if (!busy) update(value); }}
       items={question.options.map(one => ({ value: one.id, label: one.label, text: one.consequence, ...(one.recommended ? { tag: <KChip word="Recommended" dot={false} /> } : {}) }))} />
+    <CardFacts item={item} />
     <div className="k-acts">
-      <KButton variant="primary" label={done ? "Answered" : "Answer"} busy={busy ? "Sending…" : false} onClick={() => { void answer(); }} aria-disabled={done ? true : undefined} />
+      <KButton variant="primary" label="Answer" disabled={!choice || busy} busy={busy ? "Sending…" : false} onClick={() => { void answer(); }} />
       <KLinkButton variant="ghost" label="Open the question" href={`/d/${question.id}`} />
     </div>
     {error && <KNotice>{error}</KNotice>}
@@ -189,12 +193,9 @@ const OWN_PAGE: ReadonlySet<BrowserHomeAsk> = new Set(["release", "flow", "setup
 const ASK_CHIP: Readonly<Record<BrowserHomeAsk, string>> = { release: "Release", approve: "Plan ready", answer: "Question", flow: "Flow", wrong: "Failed", review: "Review needed", setup: "Setup", other: "Needs you" };
 const ASK_ACT: Readonly<Record<BrowserHomeAsk, string>> = { release: "Review", approve: "Review plan", answer: "Answer", flow: "Open", wrong: "Open", review: "Open result", setup: "Open", other: "Open" };
 
-/** One row of the list: a waiting ask (Home's row) or a task (the Tasks list's row). */
-type Item = { id: string; title: string; href: string; meta: string; detail: string | null; chip: BrowserTaskRow["word"]; act: string;
-  home: BrowserHomeRow | null; task: BrowserTaskRow | null };
 type Section = { key: string; label: string; count: number; items: Item[] };
 
-const metaOf = (project: string | null, age: string): string => [project, age].filter(Boolean).join(" · ");
+const metaOf = (project: string | null, age: string): string => [project, age.replace(/ ago$/, "")].filter(Boolean).join(" · ");
 /** A task carries its projected outcome even inside Needs you. Keep an approval refusal or a changed route
  * visible, and drop only the ordinary plan prompt. Non-task asks have their own line and action. */
 function homeItem(row: BrowserHomeRow, task?: BrowserTaskRow): Item {
@@ -202,8 +203,10 @@ function homeItem(row: BrowserHomeRow, task?: BrowserTaskRow): Item {
   const act = row.action?.label ?? ASK_ACT[ask];
   const plan = ask === "approve" && act === "Review plan" && (!task?.chip || task.chip === "Plan");
   const chip: Item["chip"] = task && !plan ? task.word : { word: ASK_CHIP[ask], tone: ask === "wrong" ? "failed" : "ask" };
-  const detail = task?.ask === "review" ? task.detail ?? task.reviewCheck ?? null : plan && !task?.detail ? null : row.agentQuote ? row.line : row.reason ?? row.line;
-  return { id: row.id, title: row.title, href: row.href, meta: metaOf(row.project, row.age), detail, chip, act, home: row, task: task ?? null };
+  const detail = task?.ask === "review" ? task.detail ?? task.reviewCheck ?? null
+    : plan ? row.plan?.summary ?? task?.detail ?? null
+    : row.agentQuote ? row.line : row.reason ?? row.line;
+  return { id: row.id, title: row.title, href: row.href, meta: metaOf(row.project ?? task?.project ?? null, row.age), detail: plan ? answerOf(detail) || null : detail, chip, act, home: row, task: task ?? null };
 }
 const taskItem = (row: BrowserTaskRow, act: string): Item => ({ id: row.id, title: row.title, href: row.href, meta: metaOf(row.project, row.age), detail: row.detail ?? row.reviewCheck ?? null,
   chip: row.word, act, home: null, task: row });
@@ -214,6 +217,10 @@ const REST: readonly { key: string; label: string; ranks: readonly number[]; act
   { key: "done", label: "Complete", ranks: [3], act: "Open" }, { key: "stopped", label: "Stopped", ranks: [4], act: "Open" },
 ];
 
+function stillListed(sections: Section[], item: Item) {
+  return sections.some(section => section.items.some(one => one.id === item.id && cardIdentity(one) === cardIdentity(item)));
+}
+
 /** The sections this view shows: All leads with Needs you, then the rest; Needs you is its groups; any other view is
  * the list's own rows. */
 function sectionsOf(view: BrowserWorkView, gone: ReadonlySet<string>): Section[] {
@@ -221,7 +228,8 @@ function sectionsOf(view: BrowserWorkView, gone: ReadonlySet<string>): Section[]
   // Every group lists every row it holds, in the person's order (no cap: the list's own pages hold later tasks).
   const needs: Section[] = workNeedGroups(view).map(group => {
     const all = group.rows;
-    const items = all.filter(row => !gone.has(row.id)).map(row => homeItem(row, row.task));
+    const items = all.filter(row => !gone.has(row.id)).map(row =>
+      homeItem(!row.project && view.project ? { ...row, project: view.projectName } : row, row.task));
     return { key: group.key, label: group.label, count: Math.max(0, group.count - (all.length - items.length)), items };
   }).filter(section => section.items.length > 0 || section.count > 0);
   if (current === "needs-you") return needs;
@@ -261,15 +269,20 @@ function WorkNeedsCount({ workspace }: { workspace: BrowserWorkspace }) {
   return <><KCount n={count} ink />{saturated && "+"}</>;
 }
 
+// Unsent notes live for this signed-in Home view only. A different version never inherits feedback.
+const FeedbackDrafts = createContext<Map<string, string> | null>(null);
+
 export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkView; DecideDeck?: DecideDeckSlot; workspace?: BrowserWorkspace | null }) {
   const csrf = useContext(FormToken);
+  const [drafts] = useState(() => new Map<string, string>());
+  const questions = useState<Answers>({});
   const phone = useMedia("(max-width: 760px)");
   const oneColumn = useMedia(WORK_ONE_COLUMN);
   const menu = useKMenu();
   const drawer = useMedia(WORK_DRAWER) && !oneColumn;
   // Rows acted on here leave at once; Work's own re-read then agrees (or puts one back if it still waits).
   const [gone, setGone] = useState<ReadonlySet<string>>(() => new Set());
-  const [leaving, setLeaving] = useState<string | null>(null);
+  const [departing, setDeparting] = useState<Item | null>(null);
   const [said, setSaid] = useState<Said>(null);
   const [dismissErrors, setDismissErrors] = useState<Record<number, string>>({});
   const [selecting, setSelecting] = useState(false);
@@ -304,7 +317,9 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
       void import("./move-to-roadmap-dialog.js").then(mod => { setMoveDialog(() => mod.MoveToRoadmapDialog); });
     }
   };
-  const rawSections = sectionsOf(view, gone);
+  const rawSections = useMemo(() => sectionsOf(view, gone), [view, gone]);
+  const latestSections = useRef(rawSections);
+  useLayoutEffect(() => { latestSections.current = rawSections; }, [rawSections]);
   const sections = teamFilter === "everyone" || presence === null || presence.seeded === true
     ? rawSections
     : rawSections
@@ -316,30 +331,65 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   const items = sections.flatMap(section => section.items);
   // The task a link named (?task=), as the page's own address says it: the server's render and the browser's agree.
   const named = searchOf(usePagePath()).get("task");
-  const [selected, setSelected] = useState<string | null>(named);
+  const cards = sections.filter(section => view.needs.some(group => group.key === section.key));
+  const rest = sections.filter(section => !cards.includes(section));
+  const leaving = departing && stillListed(rawSections, departing) ? departing.id : null;
+  const waiting = cards.flatMap(section => section.items).filter(item => item.id !== leaving);
+  const count = cards.reduce((sum, section) => sum + section.count, 0) - Number(cards.some(section => section.items.some(one => one.id === leaving)));
+  const [selected, setSelected] = useState<string | null>(named ?? waiting[0]?.id ?? null);
   // The latest choice, for a late answer: it must not move the person off a row they picked meanwhile.
   const selectedNow = useRef(selected);
   selectedNow.current = selected;
   // The drawer opens only for a row the person chose (or one a link named); a wide desk always shows the panel.
   const [open, setOpen] = useState<boolean>(named !== null);
   const list = useRef<HTMLDivElement>(null);
-  const choose = (id: string, opened = true) => { setSelected(id); setSaid(null); if (opened) { setOpen(true); keepSelection(id); } };
-  // A wide desk shows the first row when nothing is chosen, and the first again when a re-read took the chosen one away.
-  const shownId = selected !== null && (items.some(one => one.id === selected) || selected === named) ? selected : drawer || oneColumn ? null : items[0]?.id ?? null;
-  const shown = shownId === null ? null : items.find(one => one.id === shownId) ?? namedItem(shownId);
+  const [collapsed, collapse] = useState<string | null>(null);
+  const choose = (id: string, opened = true) => { collapse(null); setSelected(id); setSaid(null); if (opened) { setOpen(true); keepSelection(id); } };
+  // A named task outside this page can still be opened. A card that just left the deck has already
+  // been handled, so advance in place and keep the replacement selected across live reordering.
+  const lastCard = useRef<{ id: string; index: number } | null>(null);
+  const previous = lastCard.current;
+  const advanced = previous?.id === selected && !waiting.some(one => one.id === selected);
+  const selectedItem = advanced ? waiting[previous.index] ?? waiting[0] : items.find(one => one.id === selected && one.id !== leaving);
+  const outside = !advanced && named !== null && named === selected && !gone.has(named) && named !== leaving && !selectedItem;
+  const shown = selectedItem ?? (outside ? namedItem(named) : waiting[0] ?? (drawer || oneColumn ? null : items.find(one => one.id !== leaving) ?? null));
+  const shownId = shown?.id ?? null;
+  const active = shown?.home ? shown : waiting[0];
+  useLayoutEffect(() => {
+    lastCard.current = shown?.home ? { id: shown.id, index: waiting.indexOf(shown) } : null;
+    if (advanced || (selected === null && shown?.home)) {
+      const next = shown?.home ? shown.id : null;
+      setSelected(next);
+      if (advanced) keepSelection(next);
+    }
+  });
+  const stage = useRef<HTMLDivElement>(null);
+  const pickCard = (id: string) => {
+    choose(id);
+    const top = stage.current?.getBoundingClientRect().top;
+    if (top != null && list.current && top < list.current.getBoundingClientRect().top) stage.current?.scrollIntoView?.({ block: "start" });
+  };
   const done = (id: string, words: string) => {
     const at = items.findIndex(one => one.id === id);
-    const next = items.filter(one => one.id !== id)[Math.max(0, at)] ?? null;
+    const remaining = items.filter(one => one.id !== id);
+    const next = remaining[at]?.home ? remaining[at] : remaining.find(one => one.home) ?? remaining[at] ?? null;
     setSaid({ title: items[at]?.title ?? id, words });
-    setLeaving(id);
-    if (selectedNow.current === id || selectedNow.current === null) {
+    // A late reply can belong to a previous question or run on this very same task.
+    const handled = items[at];
+    if (handled && !stillListed(latestSections.current, handled)) { nudge(); return; }
+    setDeparting(handled ?? null);
+    if (selectedNow.current === id || selectedNow.current === null || shownId === id && selectedNow.current === selected) {
       setSelected(next?.id ?? null);
       keepSelection(next?.id ?? null);
+      if (drawer) setOpen(false);
     }
-    if (drawer) setOpen(false);
     // Work re-reads only once the row has gone: a read that landed first would clear `gone` and the row would then stay
     // hidden even where the task still waits on the person for something else.
-    window.setTimeout(() => { setGone(previous => new Set([...previous, id])); setLeaving(current => current === id ? null : current); nudge(); }, reducedMotion() ? 0 : LEAVE_MS);
+    window.setTimeout(() => {
+      if (!handled || stillListed(latestSections.current, handled)) setGone(previous => new Set([...previous, id]));
+      setDeparting(current => current === handled ? null : current);
+      nudge();
+    }, reducedMotion() ? 0 : LEAVE_MS);
   };
   const settled = (title: string, words: string) => { setSaid({ title, words }); };
   const move = (step: number) => {
@@ -359,12 +409,13 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
     if (!tab) return [];
     const count = key === "needs-you" && workspace?.needsYou?.scope === view.project
       ? <WorkNeedsCount workspace={workspace} /> : <KCount n={tab.count} ink={key === "needs-you"} />;
-    return [{ key, label, href: tab.href, count }];
+    const tone = key === "needs-you" ? "ask" : key === "running" ? "live" : key === "completed" ? "done" : null;
+    return [{ key, label, href: tab.href, count: <>{tone && tab.count > 0 && <RowStatusGlyph tone={tone} />}{count}</> }];
   });
   const segments = view.swipeDecide === true
     ? [...baseSegments.slice(0, 1), { key: "deck", label: "Deck", href: deckHref }, ...baseSegments.slice(1)]
     : baseSegments;
-  const panel = shown === null ? null
+  const panel = shown === null || shown.home ? null
     : <WorkPanel key={shown.id} item={shown} onDone={done} onSettled={settled} onClose={drawer ? () => setOpen(false) : null} />;
   const board = !deckOn && view.list.layout === "board";
   // Newest / Oldest first, beside the views, wherever two or more decisions are listed (never a line of its own).
@@ -379,13 +430,14 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   };
   const selectable = !deckOn && !board && view.list.canMoveToRoadmap === true && movableById.size > 0;
   const select = { label: selecting ? "Done selecting" : "Select", act: () => { setSelecting(!selecting); setPicked(new Set()); } };
-  const active = board ? "" : deckOn ? "deck" : current;
+  const home = !board && !deckOn && (current === "all" || current === "needs-you");
+  const activeFilter = board ? "" : deckOn ? "deck" : current;
   const filters = segments.filter(one => one.key !== "needs-you" && one.key !== "all");
   const tools = <div className="so-work-tools">
-    <KLinkSeg label="Show" current={active} items={oneColumn ? baseSegments.slice(0, 2) : segments} />
-    {oneColumn && filters.length > 0 && <KButton variant="ghost" lead="chevron" label={filters.find(one => one.key === active)?.label ?? "Status"}
+    <KLinkSeg label="Show" current={activeFilter} items={oneColumn ? baseSegments.slice(0, 2) : segments} />
+    {oneColumn && filters.length > 0 && <KButton variant="ghost" lead="chevron" label={filters.find(one => one.key === activeFilter)?.label ?? "Status"}
       aria-haspopup="dialog" onClick={event => menu(event.currentTarget, "Status", filters.map(one => ({
-        label: one.label, current: one.key === active, act: () => { if (one.key !== active) window.location.assign(one.href); },
+        label: one.label, current: one.key === activeFilter, act: () => { if (one.key !== activeFilter) window.location.assign(one.href); },
       })))} />}
     {!oneColumn && sortable && <span data-needs-order={order}><NeedsOrderSelect order={order} onChange={sort} /></span>}
     {!oneColumn && selectable && <KButton sm variant={selecting ? "outline" : "ghost"} label={select.label}
@@ -396,8 +448,45 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
       board ? { label: "List", href: view.list.layouts.list } : { label: "Board", href: view.list.layouts.board },
     ]} />
   </div>;
-  return <div className="so-home so-work" data-kit-page data-work data-work-view={deckOn ? "deck" : current}>
-    {phone ? tools : <KPageHeader title="Work" ctx={view.projectName} right={tools} />}
+  const sectionView = (section: Section) => <section key={section.key} className="so-work-grp" aria-label={`${section.label}, ${section.count}`} data-group={section.key}>
+    <KGroup label={section.label} count={<KCount n={section.count} />} />
+    {section.items.map(item => {
+      const canPick = selecting && movableById.has(item.id);
+      const checked = canPick && picked.has(item.id);
+      const problemId = harnessProblemIdOf(item.id);
+      const error = problemId === null ? undefined : dismissErrors[problemId];
+      return <div key={item.id} data-row={item.id} data-selected={item.id === shownId && !oneColumn ? "" : undefined}
+        className={`so-work-row${item.home ? " so-wait-row" : ""}${item.id === leaving ? " so-ti-leave" : ""}${canPick ? " so-work-row-pick" : ""}`}
+        onClick={event => {
+          const target = event.target as HTMLElement;
+          if (target.closest("input, form, button")) return;
+          if (canPick) {
+            if (target.closest("a")) event.preventDefault();
+            togglePick(item.id);
+            return;
+          }
+          if ((oneColumn && !item.home) || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+          // The row is one choice: its title and its act both select it, in place.
+          if (target.closest("a")) event.preventDefault();
+          if (item.home) { pickCard(item.id); return; }
+          if (drawer) event.currentTarget.querySelector<HTMLElement>(".k-row-t")?.focus({ preventScroll: true });
+          choose(item.id);
+        }}>
+        {canPick && (
+          <input type="checkbox" className="so-work-check" aria-label={`Select ${item.title}`}
+            checked={checked} data-work-pick={item.id} onChange={() => togglePick(item.id)} />
+        )}
+        <WorkRowBody item={item} section={section.label} project={view.project ? view.projectName : null}
+          presence={presenceSummary(presence?.tasks[item.id])} error={error}
+          dismiss={problemId === null ? null : <DismissHarnessProblemButton problemId={problemId} rowId={item.id} onDone={done}
+            onError={message => setDismissErrors(previous => ({ ...previous, [problemId]: message }))} />} />
+      </div>;
+    })}
+  </section>;
+  return <FeedbackDrafts.Provider value={drafts}><QuestionState.Provider value={questions}><div className="so-home so-work" data-kit-page data-work data-work-view={deckOn ? "deck" : current}>
+    {phone ? tools : home ? <div className="k-tb">
+      <span className="k-tb-ctx">{view.projectName}</span><span className="k-grow" />{tools}
+    </div> : <KPageHeader title="Work" ctx={view.projectName} right={tools} />}
     {view.setup && <p className="so-work-setup" data-work-setup><a className="k-link" href={view.setup}>Finish setup</a></p>}
     {deckOn ? (
       view.swipeDecide === true && DecideDeck !== undefined ? (
@@ -414,86 +503,57 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
       <div className="so-work-team-filter" role="group" aria-label="Team filter" data-team-filter={teamFilter}
         style={{ display: "flex", gap: "6px", alignItems: "center", padding: "0 0 8px", flexWrap: "wrap" }}>
         {([["everyone", "Everyone"], ["mine", "Assigned to me"], ["team", "Waiting on team"], ["unassigned", "Unassigned"]] as const).map(([key, label]) => (
-          <KButton key={key} sm variant={teamFilter === key ? "primary" : "ghost"} label={label}
+          <KButton key={key} sm variant={teamFilter === key ? "outline" : "ghost"} label={label}
             aria-pressed={teamFilter === key} onClick={() => setTeamFilter(key)} />
         ))}
       </div>
     )}
-    <div className={`so-triage so-work-split${shown !== null && !drawer && !oneColumn ? " has-panel" : ""}`}>
-      <div className="so-tri-list so-work-list so-inset" ref={list} aria-label="Tasks" onKeyDown={event => {
-        if (oneColumn || board) return;
-        if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); move(event.key === "ArrowDown" ? 1 : -1); }
-      }}>
-        {said && <p className="so-home-approved" role="status" data-work-said><span className="so-work-said-t">{said.title}</span> {said.words}</p>}
-        {selecting && !board && (
-          <div className="so-work-select-bar" role="region" aria-label="Bulk actions" data-work-select-bar="">
-            <span className="k-note">{picked.size} selected</span>
-            <span className="k-grow" />
-            <KButton sm variant="outline" label="Move to Roadmap" disabled={picked.size === 0} data-work-bulk-move=""
-              onClick={event => openMoveDialog(event.currentTarget)} />
-            <KButton sm variant="ghost" label="Clear" onClick={() => { setPicked(new Set()); setSelecting(false); }} />
-          </div>
-        )}
-        {view.empty ? <KEmpty title={view.empty.title} text={view.empty.text} action={<KLinkButton sm variant="primary" lead="plus" label="New task" href={view.list.newTask.href} />} />
-          : board ? <TaskBoard view={view.list} match={() => true} />
-          : sections.length === 0 ? <KEmpty title={current === "needs-you" ? "Nothing needs you." : view.list.empty?.text ?? "Nothing here."}
-            {...(view.list.empty?.action && current !== "needs-you" ? { action: <KLinkButton sm label={view.list.empty.action.label} href={view.list.empty.action.href} /> } : {})} />
-          : sections.map(section => <section key={section.key} className="so-work-grp" aria-label={`${section.label}, ${section.count}`} data-group={section.key}>
-            <KGroup label={section.label} count={<KCount n={section.count} />} />
-            {section.items.map(item => {
-              const canPick = selecting && movableById.has(item.id);
-              const checked = canPick && picked.has(item.id);
-              const problemId = harnessProblemIdOf(item.id);
-              const error = problemId === null ? undefined : dismissErrors[problemId];
-              const quote = item.home?.agentQuote;
-              const action = item.home?.action ?? item.task?.need?.action ?? item.task?.action;
-              const link = item.act === "Open result" && action ? action.href : item.href;
-              const navigate = item.act === "Open result" || item.act === "Open";
-              return <div key={item.id} data-row={item.id} data-selected={item.id === shownId && !oneColumn ? "" : undefined}
-                className={`so-work-row${item.id === leaving ? " so-ti-leave" : ""}${canPick ? " so-work-row-pick" : ""}`}
-                onClick={event => {
-                  const target = event.target as HTMLElement;
-                  if (target.closest("input, form, button")) return;
-                  if (canPick) {
-                    if (target.closest("a")) event.preventDefault();
-                    togglePick(item.id);
-                    return;
-                  }
-                  if (oneColumn || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
-                  // The row is one choice: its title and its act both select it, in place.
-                  if (target.closest("a")) event.preventDefault();
-                  if (drawer) event.currentTarget.querySelector<HTMLElement>(".k-row-t")?.focus({ preventScroll: true });
-                  choose(item.id);
-                }}>
-                {canPick && (
-                  <input type="checkbox" className="so-work-check" aria-label={`Select ${item.title}`}
-                    checked={checked} data-work-pick={item.id} onChange={() => togglePick(item.id)} />
-                )}
-                <KRow href={link} chip={<RowStatusGlyph tone={item.chip.tone} verified={item.detail?.startsWith("Checks passed") ?? false} />} title={item.title}
-                  desc={<><KChip word={item.chip.word} tone={item.chip.tone} />
-                    {item.detail && item.detail !== item.chip.word && <> · {quote ? item.detail : <WithCode text={item.detail} />}</>}</>}
-                  meta={[item.meta, presenceSummary(presence?.tasks[item.id])].filter(Boolean).join(" · ")}
-                  action={item.task?.tidy?.label === "Restore"
-                    ? <RestoreAct tidy={item.task.tidy} />
-                    : problemId !== null
-                      ? <DismissHarnessProblemButton problemId={problemId} rowId={item.id} onDone={done}
-                          onError={message => setDismissErrors(previous => ({ ...previous, [problemId]: message }))} />
-                      : navigate ? item.act
-                      : <KLinkButton sm label={item.act} href={action?.href ?? item.href} />}
-                  message={error || quote ? <>
-                    {error && <KNotice>{error}</KNotice>}
-                    {quote && <AgentQuoteBlock quote={quote} inline />}
-                  </> : undefined} />
-              </div>;
-            })}
-          </section>)}
-        {usageTiles && <p className="k-foot so-work-pages" data-usage-summary>Usage: <a href="/spend">{usageTiles.map((one, idx) => <Fragment key={one.key}>{idx > 0 && " · "}<span data-limit={one.key}>{one.text}</span></Fragment>)}</a></p>}
-        {!board && current === "completed" && view.list.archived && !view.list.archived.active && <p className="k-foot so-work-pages"><a href={view.list.archived.href}>Archived tasks · {view.list.archived.count}</a></p>}
-        {!board && (view.list.pages.first || view.list.pages.next) && <p className="k-foot so-work-pages">
-          {view.list.pages.first && <a href={view.list.pages.first}>First page</a>}{view.list.pages.first && view.list.pages.next && " · "}{view.list.pages.next && <a href={view.list.pages.next} rel="next">Next page</a>}
-        </p>}
+    <div className={`so-triage so-work-split${panel !== null && !drawer && !oneColumn ? " has-panel" : ""}`}>
+      <div className="so-work-feed">
+        <div className="so-tri-list so-work-list so-inset" ref={list} aria-label="Tasks" onKeyDown={event => {
+          const target = event.target as HTMLElement;
+          if (board || target.closest("input,textarea,select,button")) return;
+          if (oneColumn) return;
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); move(event.key === "ArrowDown" ? 1 : -1); }
+        }}>
+          {home && <div className="so-work-hero">
+            <h1>Work</h1>
+            {count > 0 && <span>{count === 1 ? "1 needs you" : `${count} need you`}</span>}
+          </div>}
+          {said && <p className="so-home-approved" role="status" data-work-said><span className="so-work-said-t">{said.title}</span> {said.words}</p>}
+          {selecting && !board && (
+            <div className="so-work-select-bar" role="region" aria-label="Bulk actions" data-work-select-bar="">
+              <span className="k-note">{picked.size} selected</span>
+              <span className="k-grow" />
+              <KButton sm variant="outline" label="Move to Roadmap" disabled={picked.size === 0} data-work-bulk-move=""
+                onClick={event => openMoveDialog(event.currentTarget)} />
+              <KButton sm variant="ghost" label="Clear" onClick={() => { setPicked(new Set()); setSelecting(false); }} />
+            </div>
+          )}
+          {view.empty ? <KEmpty title={view.empty.title} action={<KLinkButton sm variant="ghost" label="New task" href={view.list.newTask.href} />} />
+            : board ? <TaskBoard view={view.list} match={() => true} />
+            : sections.length === 0 ? <KEmpty title={current === "needs-you" ? "Nothing needs you." : view.list.empty?.text ?? "Nothing here."}
+              {...(view.list.empty?.action && current !== "needs-you" ? { action: <KLinkButton sm label={view.list.empty.action.label} href={view.list.empty.action.href} /> } : {})} />
+            : <>
+              {cards.length > 0 && <div className="so-work-stage" ref={stage}>
+                {active && !selecting && <WorkCards items={waiting} active={active} narrow={oneColumn} choose={pickCard} collapsed={collapsed} collapse={collapse}>
+                  {shown === active || oneColumn || drawer
+                    ? <WorkPanel key={active.id} item={active} onDone={done} onSettled={settled} onClose={null} />
+                    : <><CardTitle item={active} /><KButton label="Show card" onClick={() => pickCard(active.id)} /></>}
+                </WorkCards>}
+                {(!oneColumn || selecting) && <div className="so-card-index">{cards.map(sectionView)}</div>}
+              </div>}
+              {rest.map(sectionView)}
+            </>}
+          {usageTiles && <p className="k-foot so-work-pages" data-usage-summary>Usage: <a href="/spend">{usageTiles.map((one, idx) => <Fragment key={one.key}>{idx > 0 && " · "}<span data-limit={one.key}>{one.text}</span></Fragment>)}</a></p>}
+          {!board && current === "completed" && view.list.archived && !view.list.archived.active && <p className="k-foot so-work-pages"><a href={view.list.archived.href}>Archived tasks · {view.list.archived.count}</a></p>}
+          {!board && (view.list.pages.first || view.list.pages.next) && <p className="k-foot so-work-pages">
+            {view.list.pages.first && <a href={view.list.pages.first}>First page</a>}{view.list.pages.first && view.list.pages.next && " · "}{view.list.pages.next && <a href={view.list.pages.next} rel="next">Next page</a>}
+          </p>}
+        </div>
+        <HomeComposer key={JSON.stringify([csrf, view.project])} view={view} user={workspace?.user ?? ""} />
       </div>
-      {!oneColumn && !drawer && <section className="so-tri-open so-work-panel" aria-label="Selected task" aria-live="polite" data-work-panel>{panel ?? <p className="so-open-x so-work-none">Choose a task to see it here.</p>}</section>}
+      {panel && !oneColumn && !drawer && <section className="so-tri-open so-work-panel" aria-label="Selected task" aria-live="polite" data-work-panel>{panel}</section>}
     </div>
     {drawer && open && panel !== null && <WorkDrawer onClose={() => setOpen(false)}>{panel}</WorkDrawer>}
     {moveOpen !== null && MoveDialog !== null && (
@@ -516,10 +576,46 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
         }}
       />
     )}
-    <KDock><KLinkButton variant="primary" lead="plus" label="New task" href={view.list.newTask.href} /></KDock>
     </>}
-  </div>;
+  </div></QuestionState.Provider></FeedbackDrafts.Provider>;
 }
+
+/** Paging changes the selected row, not the contents of every row in the index. */
+const WorkRowBody = memo(function WorkRowBody({ item, section, project, presence, error, dismiss }: {
+  item: Item; section: string; project: string | null; presence: string | null; error: string | undefined; dismiss: ReactNode;
+}) {
+  const diff = item.task?.diff;
+  const working = item.home === null && item.chip.tone === "live" && item.task?.rank === 1 && !item.task.blocked;
+  const check = item.home && item.task?.reviewCheck;
+  const showWord = !item.task?.blocked && (item.home !== null || item.chip.word !== section) && !item.detail?.startsWith(item.chip.word + " ");
+  const detail = item.detail !== item.chip.word && item.detail !== item.title && !(working && item.detail === "An agent is working on it.") ? item.detail : null;
+  const meta = [
+    ...(item.home?.plan?.facts ?? []),
+    check && check !== item.detail && check !== item.chip.word ? check : null,
+    !item.home?.project && !item.task?.project ? project : null,
+    item.meta, presence,
+  ].filter(Boolean).join(" · ");
+  const quote = item.home?.agentQuote;
+  const action = item.home?.action ?? item.task?.need?.action ?? item.task?.action;
+  const link = item.act === "Open result" && action ? action.href : item.href;
+  const navigate = item.act === "Open result" || item.act === "Open";
+  return <KRow href={link} chip={<RowStatusGlyph tone={item.task?.blocked ? "ask" : item.chip.tone || (item.home ? "ask" : "")} verified={item.chip.tone !== "failed" && !!item.task?.reviewCheck} />} title={item.title}
+    desc={<>{working ? <span role="status" aria-label={item.chip.word}>Working…</span>
+      : showWord && <KChip word={item.chip.word} tone={item.chip.tone} dot={false} />}
+      {detail && !item.home?.plan && <>{(working || showWord) && " · "}{quote ? detail : <WithCode text={detail} />}</>}</>}
+    meta={<>
+      {diff && <><span className="so-work-diff"><span>+{diff.additions}</span> <span>−{diff.deletions}</span></span>{meta && " · "}</>}
+      {meta}
+    </>}
+    action={item.task?.tidy?.label === "Restore"
+      ? <RestoreAct tidy={item.task.tidy} />
+      : dismiss ?? (item.home ? undefined : navigate ? item.act
+        : <KLinkButton sm label={item.act} href={action?.href ?? item.href} />)}
+    message={error || quote ? <>
+      {error && <KNotice>{error}</KNotice>}
+      {quote && <AgentQuoteBlock quote={quote} inline />}
+    </> : undefined} />
+});
 
 /** The segments, in Work's order and words. */
 const SEGMENTS: readonly (readonly [key: string, label: string])[] = [["needs-you", "Needs you"], ["all", "All"], ["running", "Running"], ["queued", "Queued"], ["completed", "Done"]];
@@ -537,23 +633,24 @@ function WorkDrawer({ onClose, children }: { onClose: () => void; children: Reac
 
 /** Selected harness-problem panel: Toolroll heading, attributed quote block, recovery copy, Dismiss + Open link. */
 function HarnessProblemPanel({
-  row,
+  item,
   problemId,
   kicker,
   onDone,
 }: {
-  row: BrowserHomeRow;
+  item: Item;
   problemId: number | null;
   kicker: ReactNode;
   onDone: (id: string, words: string) => void;
 }) {
+  const row = item.home!;
   const [error, setError] = useState<string>("");
   return <>
     {kicker}
-    <h2 className="so-open-t">{row.title}</h2>
-    <p className="so-open-chip"><KChip word="Needs you" tone="needs" /><span>Harness problem</span></p>
+    <CardTitle item={item} />
+    {row.line && <p className="so-open-x">{answerOf(row.line)}</p>}
     {row.agentQuote != null && <AgentQuoteBlock quote={row.agentQuote} />}
-    {row.line && <p className="so-open-x">{row.line}</p>}
+    <CardFacts item={item} />
     <div className="k-acts">
       {problemId !== null && (
         <DismissHarnessProblemButton
@@ -577,18 +674,19 @@ function HarnessProblemPanel({
 function WorkPanel({ item, onDone, onSettled, onClose }: { item: Item; onDone: (id: string, words: string) => void; onSettled: (title: string, words: string) => void; onClose: (() => void) | null }) {
   const row = item.home;
   const close = onClose === null ? null : <KButton variant="ghost" sm iconOnly="x" label="Close" onClick={onClose} />;
-  const kicker = (full: boolean) => <div className="so-open-k"><span>{item.meta}</span><span className="k-grow" />{full && <a className="k-link" href={item.href} data-work-open>Open full page</a>}{close}</div>;
+  const kicker = (full: boolean, href = item.act === "Open result" ? row?.action?.href ?? item.href : item.href) => <div className="so-open-k"><span>{row ? kindOf(item) : item.meta}</span><span className="k-grow" />
+    {full && <a className="k-link" href={href} data-work-open>{href === item.href ? "Open full page" : "Inspect changes"}</a>}{close}</div>;
   if (row !== null && row.id.startsWith("harness-problem:")) {
     const problemId = harnessProblemIdOf(row.id);
-    return <HarnessProblemPanel row={row} problemId={problemId} kicker={kicker(false)} onDone={onDone} />;
+    return <HarnessProblemPanel item={item} problemId={problemId} kicker={kicker(false)} onDone={onDone} />;
   }
   if (row !== null && row.id.startsWith("project-access:")) {
     const repoPath = row.id.slice("project-access:".length);
     return <>
       {kicker(false)}
-      <h2 className="so-open-t">{row.title}</h2>
-      <p className="so-open-chip"><KChip word="Needs you" tone="needs" /><span>Folder access</span></p>
-      {row.line && <p className="so-open-x"><WithCode text={row.line} /></p>}
+      <CardTitle item={item} />
+      {row.line && <p className="so-open-x"><WithCode text={answerOf(row.line)} /></p>}
+      <CardFacts item={item} />
       <div className="k-acts">
         <PostForm action="/projects/retry-access">
           <input type="hidden" name="repo" value={repoPath} />
@@ -601,15 +699,16 @@ function WorkPanel({ item, onDone, onSettled, onClose }: { item: Item; onDone: (
   }
   if (row !== null && OWN_PAGE.has(row.ask ?? "other")) return <>
     {kicker(false)}
-    <h2 className="so-open-t">{row.title}</h2>
-    <p className="so-open-chip"><KChip word="Needs you" tone="needs" /><span>{ASK_CHIP[row.ask ?? "other"]}</span></p>
-    {row.line && <p className="so-open-x"><WithCode text={row.line} /></p>}
-    {row.action && <div className="k-acts"><KLinkButton variant="primary" label={row.action.label} href={row.action.href} /></div>}
+    <CardTitle item={item} />
+    {row.line && <p className="so-open-x"><WithCode text={answerOf(row.line)} /></p>}
+    <CardFacts item={item} />
+    {row.action && <div className="k-acts"><KLinkButton label={row.action.label} href={row.action.href} /></div>}
   </>;
-  if (row?.question) return <>{kicker(true)}<p className="so-open-of">{row.title}</p><Question key={row.question.id} row={row} /></>;
-  if (row?.ask === "approve") return <>{kicker(true)}<h2 className="so-open-t">{row.title}</h2>
-    <HomeApproval row={row} onApproved={id => onDone(id, "Approved.")} onChanged={nudge} onSettled={(one, words) => onSettled(one.title, words)} /></>;
-  return <TaskPanel item={item} kicker={kicker(true)} onDone={onDone} onSettled={onSettled} />;
+  if (row?.question) return <>{kicker(false)}<p className="so-open-of">{row.title}</p><Question key={row.question.id} item={item} onDone={onDone} /></>;
+  if (row?.ask === "approve") return <HomeApproval row={row}
+    header={full => <>{kicker(full)}<CardTitle item={item} /></>}
+    preview={answerOf(item.detail) || answerOf(row.plan?.summary)} facts={<CardFacts item={item} />} onApproved={id => onDone(id, "Approved.")} onChanged={nudge} onSettled={(one, words) => onSettled(one.title, words)} />;
+  return <TaskPanel item={item} kicker={kicker} onDone={onDone} onSettled={onSettled} />;
 }
 
 type Read = { phase: "reading" } | { phase: "shown"; workspace: BrowserWorkspace } | { phase: "unread" };
@@ -628,6 +727,7 @@ function useTaskRead(href: string): [Read, () => Promise<BrowserWorkspace | null
   }, [href]);
   const again = async () => {
     const mine = ++generation.current;
+    if (read.phase === "unread") setRead({ phase: "reading" });
     const workspace = await selectionRead(href);
     if (mine !== generation.current) return undefined;
     setRead(workspace === null || taskViewOf(workspace) === null ? { phase: "unread" } : { phase: "shown", workspace });
@@ -644,25 +744,44 @@ function stateOf(view: BrowserTaskView): { headline: string; sentence: string } 
 }
 
 /** A task the person selected: the state, the outcome, the caveat and the one act, then the plan in one line. */
-function TaskPanel({ item, kicker, onDone, onSettled }: { item: Item; kicker: ReactNode; onDone: (id: string, words: string) => void; onSettled: (title: string, words: string) => void }) {
+function TaskPanel({ item, kicker, onDone, onSettled }: { item: Item; kicker: (full: boolean, href?: string) => ReactNode; onDone: (id: string, words: string) => void; onSettled: (title: string, words: string) => void }) {
   const [read, again] = useTaskRead(item.href);
-  if (read.phase === "reading") return <>{kicker}<h2 className="so-open-t">{item.title}</h2><p className="so-open-x so-home-reading">Reading the task…</p></>;
-  if (read.phase === "unread") return <>{kicker}<h2 className="so-open-t">{item.title}</h2>
-    <p className="so-open-x" data-work-unread>This task can’t be shown here. It may have moved out of your projects.</p>
-    <div className="k-acts"><KLinkButton variant="primary" label="Open the task" href={item.href} data-full-load="" /></div></>;
+  if (read.phase === "reading") return <>{kicker(true)}<CardTitle item={item} />
+    <p className="so-open-x so-home-reading">{answerOf(item.detail) || "Reading the task…"}</p>
+    {item.home && <CardFacts item={item} />}</>;
+  if (read.phase === "unread") return <>{kicker(false)}<CardTitle item={item} />
+    <p className="so-open-x" role="status" data-work-unread>Couldn’t load this task.</p>
+    {item.home && <CardFacts item={item} />}
+    <div className="k-acts"><KButton label="Retry" onClick={() => void again()} />
+      <KLinkButton label="Open the task" href={item.href} data-full-load="" /></div></>;
   const view = taskViewOf(read.workspace)!;
   const state = stateOf(view);
   const result = view.result?.current === true && view.historical == null ? view.result.selected : null;
-  const outcome = result?.panel?.outcome ?? null;
-  // Every machine-reported failure and caveat is on screen before the act (plan criterion 5).
+  const outcome = answerOf(result?.panel?.outcome) || answerOf(result?.panel?.summary?.agentAccount?.conclusion)
+    || answerOf(state?.sentence) || answerOf(item.detail) || answerOf(item.home?.line);
+  const status = result?.panel?.status ?? view.status?.status ?? null;
+  const facts = factsOf(item, status, view);
+  const run = result?.build;
+  const figures = result?.panel?.summary?.screenshots;
+  const shots = figures?.length ? figures : result?.panel?.checks?.screenshots?.shown ?? [];
+  const href = result && result.taskId === view.id && run != null ? `${item.href}?tab=result&run=${run}` : item.href;
+  const changes = result?.panel?.tabs?.find(tab => tab.key === "changes")?.href;
+  const listedRun = item.home?.ask === "review" && item.home.action ? searchOf(item.home.action.href).get("run") : null;
+  // The list's diff and the task's decision must refer to the same build. Keep a lost reply's
+  // recovery controls mounted until the original request is accounted for.
+  if (listedRun && String(run) !== listedRun && pendingAct(item.id) === null) return <>
+    {kicker(false)}<CardTitle item={item} status={null} />
+    <p className="so-home-changed" role="status" data-work-changed>The result changed.</p>
+    <div className="k-acts"><KLinkButton label="Review the latest result" href={href} data-full-load="" /></div>
+  </>;
   // Every machine-reported failure, disagreement and limitation, before the act (plan criterion 5): nothing is cut.
-  const caveats = caveatsOf(view);
+  const caveats = caveatsOf(view).filter(line => line !== outcome);
   const checks = result?.checks ?? null;
   const live = view.work?.live === true;
   const act = result !== null
-    ? <ResultDecision item={item} workspace={read.workspace} again={again} onDone={onDone} onSettled={onSettled} />
-    : live ? <div className="k-acts"><KLinkButton variant="primary" label="Watch the work" href={`${item.href}?tab=activity`} data-work-watch="" /></div>
-    : view.status?.action ? <div className="k-acts"><KLinkButton variant="primary" label={view.status.action.label} href={view.status.action.href} {...(read.workspace.sensitive ? { "data-full-load": "" } : {})} /></div>
+    ? <ResultDecision item={item} href={href} workspace={read.workspace} again={again} onDone={onDone} onSettled={onSettled} />
+    : live ? <div className="k-acts"><KLinkButton label="Watch the work" href={`${item.href}?tab=activity`} data-work-watch="" /></div>
+    : view.status?.action ? <div className="k-acts"><KLinkButton label={view.status.action.label} href={view.status.action.href} {...(read.workspace.sensitive ? { "data-full-load": "" } : {})} /></div>
     : null;
   const vitalsExtra: { label: string; value: ReactNode }[] = [];
   if (view.progress?.steps && view.progress.steps.length > 0) {
@@ -676,21 +795,23 @@ function TaskPanel({ item, kicker, onDone, onSettled }: { item: Item; kicker: Re
     vitalsExtra.push({ label: `PR #${view.ship.pr}`, value: view.ship.summary });
   }
   return <div className="so-work-task" data-work-task={view.id}>
-    {kicker}
-    <h2 className="so-open-t">{view.title}</h2>
-    {state && <p className="so-open-chip" data-work-state><KChip word={state.headline} tone={toneOf(view)} /><span><WithCode text={state.sentence} /></span></p>}
-    <TaskVitals details={view.details} extra={vitalsExtra} className="so-work-vitals" dataAttr="data-work-vitals" />
-    {outcome && <p className="so-open-x" data-work-outcome>{outcome}</p>}
-    {view.progress?.line && view.progress.line !== state?.sentence && <p className="so-open-x" data-work-progress>{view.progress.line}</p>}
+    {kicker(!result || resultSnapshotOf(read.workspace) !== null, changes ?? href)}
+    <CardTitle item={item} title={view.title} status={status} facts={facts} />
+    {!item.home && state && <p className="so-open-chip" data-work-state><KChip word={state.headline} tone={toneOf(view)} /><span><WithCode text={state.sentence} /></span></p>}
+    {!item.home && <TaskVitals details={view.details} extra={vitalsExtra} className="so-work-vitals" dataAttr="data-work-vitals" />}
+    {outcome && (item.home || result) && <p className="so-open-x" data-work-outcome>{outcome}</p>}
+    {run != null && shots.length > 0 && <CardPictures key={run} run={run} shots={shots} />}
+    {!item.home && view.progress?.line && view.progress.line !== state?.sentence && <p className="so-open-x" data-work-progress>{view.progress.line}</p>}
     {caveats.length > CAVEATS_SHOWN
       ? <KDisclose summary={`${caveats.length} things to know before you decide`} open><div className="so-work-caveats">{caveats.map(one => <p key={one} className="so-work-caveat" data-work-caveat>{one}</p>)}</div></KDisclose>
       : caveats.map(one => <p key={one} className="so-work-caveat" data-work-caveat>{one}</p>)}
-    {checks && <p className={`so-work-checks${checks.problem ? " is-problem" : ""}`} data-work-checks>{checks.detail}</p>}
+    {!item.home && checks && <p className={`so-work-checks${checks.problem ? " is-problem" : ""}`} data-work-checks>{checks.detail}</p>}
     {/* What the agent says about its own work, and what a person said (one-workspace S5): before the act. */}
     {result !== null && <AgentReport report={result.agentReport} said={result.youSaid} selfCheck={result.selfCheck} />}
+    {item.home && <CardFacts item={item} view={view} status={status} facts={facts} />}
     {act !== null && <div className="so-work-act-dock" data-work-act-dock="">{act}</div>}
-    {view.plan?.lead && <section className="so-work-sec" aria-label="Plan"><h3 className="so-work-sec-h">Plan</h3><p className="so-open-x">{view.plan.lead}</p></section>}
-    {view.progress?.steps && view.progress.steps.length > 0 && <ol className="so-work-steps" aria-label="Steps">{view.progress.steps.map((step, at) =>
+    {!item.home && view.plan?.lead && <section className="so-work-sec" aria-label="Plan"><h3 className="so-work-sec-h">Plan</h3><p className="so-open-x">{view.plan.lead}</p></section>}
+    {!item.home && view.progress?.steps && view.progress.steps.length > 0 && <ol className="so-work-steps" aria-label="Steps">{view.progress.steps.map((step, at) =>
       <li key={at} data-step-state={step.state}>{step.title}</li>)}</ol>}
   </div>;
 }
@@ -740,7 +861,7 @@ function resultSnapshotOf(workspace: BrowserWorkspace | null): ResultSnapshot | 
   if (view === null || loaded === null || !loaded.current || view.historical != null || workspace!.sensitive) return null;
   const selected = loaded.selected;
   const run = selected.build;
-  if (run === null) return null;
+  if (run === null || selected.taskId !== view.id) return null;
   const complete = selected.complete;
   const openChecks = (selected.panel?.youCheck?.items.length ?? 0) > 0;
   const acceptOk = complete !== null && complete.action === `/t/${encodeURIComponent(view.id)}/complete` && complete.run === run && RECEIPT.test(complete.receipt)
@@ -760,8 +881,8 @@ function resultSnapshotOf(workspace: BrowserWorkspace | null): ResultSnapshot | 
 /** Whether two snapshots are the same terms: the same task, run, result and routes (the request token may be fresh). */
 function sameTerms(a: ResultSnapshot, b: ResultSnapshot | null): boolean {
   return b !== null && a.taskId === b.taskId && a.run === b.run && a.revision === b.revision
-    && a.accept?.action === b.accept?.action && a.accept?.receipt === b.accept?.receipt && a.accept?.withAcceptance === b.accept?.withAcceptance
-    && a.sendBack?.action === b.sendBack?.action && a.sendBack?.batch === b.sendBack?.batch && a.sendBack?.source === b.sendBack?.source
+    && a.accept?.action === b.accept?.action && a.accept?.receipt === b.accept?.receipt && a.accept?.withAcceptance === b.accept?.withAcceptance && a.accept?.label === b.accept?.label
+    && a.sendBack?.action === b.sendBack?.action && a.sendBack?.batch === b.sendBack?.batch && a.sendBack?.source === b.sendBack?.source && a.sendBack?.buildNow === b.sendBack?.buildNow
     && a.notesWaiting === b.notesWaiting;
 }
 
@@ -790,7 +911,7 @@ async function postAct(action: string, body: URLSearchParams): Promise<ActAnswer
  * the fresh read's request token) and never a password. A press whose selection moved on says its outcome above the
  * list, against its own task.
  */
-function ResultDecision({ item, workspace, again, onDone, onSettled }: { item: Item; workspace: BrowserWorkspace; again: () => Promise<BrowserWorkspace | null | undefined>;
+function ResultDecision({ item, href, workspace, again, onDone, onSettled }: { item: Item; href: string; workspace: BrowserWorkspace; again: () => Promise<BrowserWorkspace | null | undefined>;
   onDone: (id: string, words: string) => void; onSettled: (title: string, words: string) => void }) {
   const csrf = useContext(FormToken);
   const [snapshot, setSnapshot] = useState<ResultSnapshot | null>(() => resultSnapshotOf(workspace));
@@ -800,7 +921,10 @@ function ResultDecision({ item, workspace, again, onDone, onSettled }: { item: I
   const [busy, setBusy] = useState<null | "accepting" | "sending" | "checking">(null);
   const [said, setSaid] = useState<{ tone: "refused" | "words"; text: string } | null>(null);
   const [changed, setChanged] = useState(false);
-  const [note, setNote] = useState("");
+  const drafts = useContext(FeedbackDrafts);
+  const draftKey = JSON.stringify([csrf, workspace.user, snapshot?.taskId, snapshot?.run, snapshot?.revision, snapshot?.sendBack?.source]);
+  const [note, setNote] = useState(() => drafts?.get(draftKey) ?? "");
+  useLayoutEffect(() => setNote(drafts?.get(draftKey) ?? ""), [draftKey, drafts]);
   // A press still on its way, or whose answer was lost: kept for this task outside the panel (pendingActs), so leaving and
   // coming back never offers a second press while the first may have been kept.
   const pending = usePendingAct(item.id);
@@ -857,6 +981,7 @@ function ResultDecision({ item, workspace, again, onDone, onSettled }: { item: I
     const identity: PendingAct = { task: item.id, run: shown.run, act: kind, action, fields: [...body].filter(([key]) => key !== "csrf"), state: "in-flight" };
     setPendingAct(item.id, identity);
     const answer = await postAct(action, body);
+    if (answer.kind === "answer" && answer.outcome === "done") drafts?.delete(draftKey);
     setPendingAct(item.id, answer.kind === "lost" ? { ...identity, state: "unconfirmed" } : null);
     // The selection moved while the answer was on its way: this panel is gone. Say what became of it, for its own task.
     if (!alive.current) {
@@ -891,6 +1016,7 @@ function ResultDecision({ item, workspace, again, onDone, onSettled }: { item: I
     setBusy("sending"); setSaid(null);
     setPendingAct(item.id, { ...held, state: "in-flight" });
     const answer = await postAct(held.action, new URLSearchParams([["csrf", csrf], ...held.fields]));
+    if (answer.kind === "answer" && answer.outcome === "done") drafts?.delete(draftKey);
     setPendingAct(item.id, answer.kind === "lost" ? { ...held, state: "unconfirmed" } : null);
     if (!alive.current) { pressing.current = false; return; }
     pressing.current = false; setBusy(null);
@@ -908,25 +1034,40 @@ function ResultDecision({ item, workspace, again, onDone, onSettled }: { item: I
     <div className="k-acts">
       {pending.act === "send" && <KButton variant="primary" label="Send it again" busy={busy === "sending" ? "Sending…" : false} data-work-replay=""
         onClick={event => { if (pressedByPerson(event)) void replay(); }} />}
-      <KLinkButton variant={pending.act === "send" ? "outline" : "primary"} label="Check the task" href={item.href} data-full-load="" data-work-check=""
+      <KLinkButton label="Check the task" href={item.href} data-full-load="" data-work-check=""
         onClick={() => setPendingAct(item.id, null)} />
     </div>
   </div>;
-  if (snapshot === null) return <div className="k-acts" ref={pane}><KLinkButton variant="primary" label="Review the result" href={item.href} data-full-load="" data-work-review="" /></div>;
+  const task = taskViewOf(workspace)!;
+  const result = task.result!.selected;
+  const check = result.panel?.status?.check ?? task.status?.status.check;
+  const offer = result.runChecks ?? (check === "failed" ? task.runChecks : null);
+  const checks = !workspace.sensitive && offer && result.taskId === task.id && result.build !== null &&
+    offer.action === `/r/${result.build}/checks` && snapshot?.accept == null && busy === null
+    ? <PostForm action={offer.action}>
+        <input type="hidden" name="level" value={offer.level} />
+        <input type="hidden" name="return" value={offer.returnTo} />
+        <KButton variant="primary" type="submit" label={check === "failed" ? "Retry checks" : "Run checks"} />
+      </PostForm> : null;
+  if (snapshot === null) return <div className="k-acts" ref={pane}>{checks}
+    <KLinkButton label="Review the result" href={href} data-full-load="" data-work-review="" /></div>;
   return <div className="so-work-decide" ref={pane} data-work-decide={snapshot.accept !== null ? "accept" : "send-back"}>
     {changed && <p className="so-home-changed" role="status" data-work-changed>The result changed. Read it again.</p>}
-    {snapshot.accept !== null && <div className="k-acts">
-      <KButton variant="primary" label={snapshot.accept.label} busy={busy === "accepting" ? "Accepting…" : busy === "checking" ? "Checking…" : false}
-        aria-disabled={!armed || busy !== null ? true : undefined} data-work-accept="" onClick={event => { if (pressedByPerson(event)) void press("accept"); }} />
-    </div>}
     {snapshot.notesWaiting > 0 && <div className="so-work-notes" data-work-notes-waiting={snapshot.notesWaiting}>
       <p className="so-open-x">{snapshot.notesWaiting === 1 ? "1 saved note waits" : `${snapshot.notesWaiting} saved notes wait`} to go with a send back. Read them on the result first.</p>
-      <div className="k-acts"><KLinkButton label="Review and send back" href={`${item.href}?tab=result#request-changes`} data-work-review-send="" /></div>
+      <div className="k-acts"><KLinkButton label="Review and send back" href={`${href}#request-changes`} data-work-review-send="" /></div>
     </div>}
     {snapshot.sendBack !== null && <form className="so-work-send" onSubmit={event => { event.preventDefault(); void press("send"); }} data-work-send-back="">
-      <KComposer id={`send-back-${snapshot.taskId}`} label="What should change?" placeholder="What should change?" value={note} onChange={setNote}
-        onSend={() => { void press("send"); }} line rows={1} sendLabel={snapshot.sendBack.buildNow ? "Send back and build" : "Send back"} disabled={busy !== null} sendDisabled={!armed} />
+      <KField label="What should change?">{({ id }) => <KTextarea id={id} rows={1} value={note} disabled={busy !== null}
+        onChange={event => { setNote(event.target.value); drafts?.set(draftKey, event.target.value); }} />}</KField>
+      <KButton type="submit" variant={snapshot.accept || checks ? "outline" : "primary"} busy={busy === "sending" ? "Sending…" : false}
+        label={snapshot.sendBack.buildNow ? "Send back and build" : "Send back"}
+        aria-disabled={!armed || busy !== null ? true : undefined} disabled={!note.trim() || busy !== null} />
     </form>}
+    {checks}
+    {snapshot.accept !== null && <KButton variant="primary" label={snapshot.accept.label === "Accept" ? "Accept result" : snapshot.accept.label}
+      busy={busy === "accepting" ? "Accepting…" : busy === "checking" ? "Checking…" : false}
+      aria-disabled={!armed || busy !== null ? true : undefined} data-work-accept="" onClick={event => { if (pressedByPerson(event)) void press("accept"); }} />}
     {said && <p className={`so-home-said${said.tone === "refused" ? " is-refused" : ""}`} role="status" data-work-said-act={said.tone}>{said.text}</p>}
   </div>;
 }

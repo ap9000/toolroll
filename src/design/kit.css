@@ -19,6 +19,8 @@
  * stays here: status words on their soft wash, mixed toward ink so they read at 4.5:1 or better, and the motion
  * vocabulary (three durations, one curve; nothing longer, no bounce). */
 :root {
+  --font-sans: var(--tr-font-sans);
+  --font-mono: var(--tr-font-mono);
   --so-needs-ink: var(--so-ink);
   --so-live-ink: color-mix(in srgb, var(--so-info) 82%, var(--so-ink));
   --so-done-ink: color-mix(in srgb, var(--so-success) 80%, var(--so-ink));
@@ -785,3 +787,17 @@ pre.k-scode { white-space: pre-wrap; }
 @media (max-width: 760px) {
   .k-phone-code { font-size: 28px; }
 }
+
+:is(.so-ph, .so-rail-top, .so-work-tools, .dd-nav, .so-task-tools) .k-btn-icon {
+  background: var(--tr-surface-raised);
+  border-radius: var(--tr-radius-sm);
+}
+.so-home-ask .k-composer-field { background: var(--tr-surface-cell); }
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .so-home-ask .k-composer-field {
+    background: var(--tr-surface-float);
+    -webkit-backdrop-filter: var(--tr-backdrop);
+    backdrop-filter: var(--tr-backdrop);
+  }
+}
+.so-shimmer { color: var(--tr-text-secondary); font-weight: 500; }

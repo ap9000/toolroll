@@ -11,7 +11,7 @@ test("the workspace paints with system fonts and serves no bundled faces", () =>
     writeHead() {}, end(body: Buffer) { sheet = body.toString(); },
   }));
   expect(sheet.length).toBeGreaterThan(0);
-  expect(sheet).not.toMatch(/@font-face|\/fonts\/|data-font-wait/);
+  expect(sheet).not.toMatch(/@font-face|\/fonts\/|data-font-wait|url\([^)]*\.woff2?/);
   const response = new ServerResponse(new IncomingMessage(new Socket()));
   for (const face of ["sans", "mono"]) for (const weight of [400, 500, 600]) {
     expect(serveInstallAsset(response, `/fonts/geist-${face}-${weight}.woff2`, () => {})).toBe(false);

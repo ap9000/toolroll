@@ -89,7 +89,8 @@ export function buildTasksView(
           { key: "", label: "All", href: query({ project: "all" }), active: lens === null },
           ...known.map(one => ({ key: one.path, label: one.name, href: query({ project: one.path }), active: lens === one.path })),
         ];
-  const rowOf = (row: WorkIndexItem): BrowserTasksView["rows"][number] => {
+  type TaskRow = BrowserTasksView["rows"][number];
+  const rowOf = (row: WorkIndexItem & Pick<TaskRow, "diff" | "blocked"> & { progress?: string }): TaskRow => {
     const act = tidyAct(row);
     const tidy = act === null ? null : { action: act.action, label: act.label, returnTo };
     const chip = workRowChip(row);
@@ -148,6 +149,8 @@ export function buildTasksView(
       href: taskHref(row.rootId),
       project: projectOf(row),
       age: relativeAge(row.listedAt, data.now),
+      ...(row.diff ? { diff: row.diff } : {}),
+      ...(row.blocked ? { blocked: true } : {}),
       status: { label: row.status.label, tone: row.status.tone, token: row.status.token },
       chip: row.chip,
       word: chip,
@@ -157,7 +160,7 @@ export function buildTasksView(
       ...(row.check === undefined ? {} : { check: row.check }),
       action: actionHref === null || row.primaryAction === null || row.ask === null ? null : { label: row.primaryAction.label, href: actionHref },
       ...(row.review?.detail ? { reviewCheck: row.review.detail } : {}),
-      detail: needsYouDetail ? row.status.detail : (row as { progress?: string }).progress ?? (row.ask === null && row.status.detail !== row.status.label ? row.status.detail : null),
+      detail: needsYouDetail ? row.status.detail : row.progress ?? (row.ask === null && row.status.detail !== row.status.label ? row.status.detail : null),
       problem: row.familyProblem,
       notes: (row.status.diagnostics ?? []).map(one => `${one.label} · ${one.detail}`),
       tidy,

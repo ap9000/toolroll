@@ -556,6 +556,14 @@ export function evaluateRoadmapInboxCard(input: RoadmapInboxCardInput): DecideCa
   };
 }
 
+/** Home and the swipe deck show the same short plan preview. The review still owns consent. */
+export function planCardDetails(scope: Scope | null): Pick<DecideCard, "summary" | "facts"> {
+  const facts: string[] = [];
+  if (scope?.touches.length) facts.push(`${scope.touches.length} ${scope.touches.length === 1 ? "path" : "paths"}`);
+  if (scope?.acceptance.length) facts.push(`${scope.acceptance.length} ${scope.acceptance.length === 1 ? "check" : "checks"}`);
+  return { summary: scope?.goal ? oneLineOf(scope.goal, 220) : null, facts };
+}
+
 function buildPlanCard(input: {
   store: Store;
   item: WorkIndexItem;
@@ -709,9 +717,7 @@ function buildPlanCard(input: {
   });
 
   const protectedInBanner = protectedWork && (blockCode === "auth-required" || alreadyVoted);
-  const facts: string[] = [];
-  if (scope?.touches.length) facts.push(`${scope.touches.length} ${scope.touches.length === 1 ? "path" : "paths"}`);
-  if (scope?.acceptance.length) facts.push(`${scope.acceptance.length} ${scope.acceptance.length === 1 ? "check" : "checks"}`);
+  const { summary, facts } = planCardDetails(scope);
   if (paid) facts.push("API key (paid)");
   if (protectedWork && !protectedInBanner) facts.push("Protected work");
 
@@ -726,7 +732,7 @@ function buildPlanCard(input: {
     kind: isRelease ? "release" : "plan",
     source: "needs-you",
     title: item.title,
-    summary: scope?.goal ? oneLineOf(scope.goal, 220) : item.status.detail,
+    summary: summary ?? item.status.detail,
     project,
     repo: item.repo,
     age,
