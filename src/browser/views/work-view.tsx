@@ -489,7 +489,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
                   <input type="checkbox" className="so-work-check" aria-label={`Select ${item.title}`}
                     checked={checked} data-work-pick={item.id} onChange={() => togglePick(item.id)} />
                 )}
-                <KRow href={link} chip={<StatusGlyph tone={item.chip.tone} verified={/^Checks passed/.test(item.detail ?? "")} />} title={item.title}
+                <KRow href={link} chip={<StatusGlyph tone={item.chip.tone} verified={(item.detail ?? "").startsWith("Checks passed")} />} title={item.title}
                   desc={<><KChip word={item.chip.word} tone={item.chip.tone} />
                     {item.detail && item.detail !== item.chip.word && <> · {quote ? item.detail : <WithCode text={item.detail} />}</>}</>}
                   meta={[item.meta, presenceSummary(presence?.tasks[item.id])].filter(Boolean).join(" · ")}
