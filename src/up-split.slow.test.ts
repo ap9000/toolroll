@@ -9,7 +9,7 @@ import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { execFileSync, fork, type Serializable } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { runOperate, runUpRole } from "./operate.js";
+import { runUpRole } from "./operate.js";
 import { buildIdentity, memoryChannel, type RoleToParent } from "./up-processes.js";
 import { register } from "./runner.js";
 import { PACKAGE_VERSION } from "./version.js";
@@ -20,6 +20,10 @@ import { shortTempDir } from "../test/short-temp.js";
 import { freePort, freePorts } from "../test/free-port.js";
 import { addRepos, updateRepos } from "./repos.js";
 import { installUpdateGate, removeUpdateGate } from "./update-gate.js";
+
+// Exercise the installed layout for the split process tree. Both roles must match the parent
+// build. Loading the built modules avoids compiling the whole console twice inside the handoff wait.
+const { runOperate } = await import(new URL("../dist/operate.js", import.meta.url).href) as typeof import("./operate.js");
 
 /** This test's own port, chosen at run time (test/free-port.ts). */
 let PORT: number;
@@ -139,7 +143,7 @@ describe("toolroll up as two processes", () => {
       const store = openStore(db);
       try { expect(readInstance(store)?.pid ?? found.console!.pid).toBe(found.console!.pid); } finally { store.close(); }
       // The runner token travels only over the private channel: each command line is the entry and its role, nothing more.
-      for (const [role, one] of Object.entries(found)) expect(one.command.trim().endsWith(`up-role-child.ts ${role}`), one.command).toBe(true);
+      for (const [role, one] of Object.entries(found)) expect(one.command.trim().endsWith(`${fileURLToPath(new URL("../dist/up-role-child.js", import.meta.url))} ${role}`), one.command).toBe(true);
       for (const one of Object.values(found)) expect(one.command).not.toMatch(/--token|tok-|--runner/);
 
       // The longest synchronous task there is: the worker's whole process stopped. The console still answers at once.
