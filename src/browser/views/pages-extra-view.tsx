@@ -913,7 +913,11 @@ export function NewTaskView({ view }: { view: BrowserNewTaskView }) {
         method: "POST", body, mode: "same-origin", redirect: "error", signal: AbortSignal.timeout(ACT_TIMEOUT_MS),
         headers: keyed({ accept: "application/json", "x-toolroll-act": "file-task" }),
       });
-      const reply: Record<string, unknown> = await response.json();
+      // A refusal can come back as the console's HTML page (a restart, a signed-out session): show its own words.
+      const json = (response.headers.get("content-type") ?? "").includes("application/json");
+      const reply: Record<string, unknown> = json ? await response.json()
+        : { outcome: "refused", words: new DOMParser().parseFromString(await response.text(), "text/html")
+          .querySelector(".problem, [role=alert], .k-notice")?.textContent?.trim() ?? "" };
       if (!form.isConnected) return;
       if (response.ok && reply.outcome === "filed" && typeof reply.task === "string" && reply.task) {
         const href = `/t/${encodeURIComponent(reply.task)}`;
@@ -925,8 +929,10 @@ export function NewTaskView({ view }: { view: BrowserNewTaskView }) {
         setReview({ view: reply, key: submission.current.key });
         return;
       }
-      if (reply.outcome !== "refused" || typeof reply.words !== "string" || !reply.words.trim()) throw new Error();
-      setProblem(reply.words);
+      const said = typeof reply.words === "string" && reply.words.trim() ? reply.words
+        : typeof reply.message === "string" && reply.message.trim() ? reply.message : "";
+      if (response.ok || !said) throw new Error();
+      setProblem(said);
     } catch {
       setProblem("Filing wasn’t confirmed. You can retry safely.");
     }
