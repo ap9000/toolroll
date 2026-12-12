@@ -155,6 +155,7 @@ const ABSENT: Record<string, { status: number; why: string }> = {
 };
 /** Each mixed row's two answers, as the demo gives them (welcome's page: the empty console's first run). */
 const MIXED: Record<string, { page: { world: "demo" | "operator"; path: string }; alias: { world: "demo" | "operator"; path: string } }> = {
+  kits: { page: { world: "demo", path: "/kits" }, alias: { world: "demo", path: "/kits?problem=Retry" } },
   "task.evidence": { page: { world: "demo", path: "/t/fix-payout-rounding/evidence?print=1" }, alias: { world: "demo", path: "/t/fix-payout-rounding/evidence" } },
   "run.page": { page: { world: "demo", path: "/r/5" }, alias: { world: "demo", path: "/r/6" } },
   welcome: { page: { world: "operator", path: "/welcome" }, alias: { world: "demo", path: "/welcome" } },

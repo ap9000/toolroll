@@ -21,6 +21,7 @@ const mode = { minify: !development, define: { "process.env.NODE_ENV": developme
 // (`chunk-<name>.<sha256>.css`), linked in <head> and preloaded only on pages showing one of `parts` (browser-shell.ts),
 // and attached before render on in-place loads (e.g. roadmap-shared.tsx ensureRoadmapStyles).
 const LAZY_STYLES = {
+  "kit-gallery": { source: "src/browser/views/kit-gallery.css", parts: ["kit-gallery"], define: "__SO_KIT_GALLERY_CSS__" },
   roadmap: { source: "src/browser/views/roadmap.css", parts: ["roadmap", "roadmap-item"], define: "__SO_ROADMAP_CSS__" },
   "decide-deck": { source: "src/browser/views/decide-deck.css", parts: ["decide-deck"], define: "__SO_DECIDE_DECK_CSS__" },
 };
@@ -42,7 +43,6 @@ for (const [name, spec] of Object.entries(LAZY_STYLES)) {
     sourcemap: false,
     charset: "utf8",
     legalComments: "eof",
-    external: ["/fonts/*"],
     write: false,
     logLevel: "info",
   });
@@ -72,8 +72,6 @@ const browserOptions = {
   charset: "utf8",
   legalComments: "eof",
   metafile: true,
-  // Typefaces are the console's own pre-auth assets (pages-assets.ts), never bundled.
-  external: ["/fonts/*"],
   define: { ...mode.define, ...lazyStyleDefines },
   banner: { js: "/*! Third-party notices: /assets/THIRD_PARTY_NOTICES.txt */" },
   logLevel: "info",
@@ -94,7 +92,7 @@ for (const built of [result, terminalBuild]) {
 // the server serves a file only under the name its bytes prove. A file's bytes name the chunks it imports, so a chunk is
 // named after every chunk it imports has its final name (the import graph has no cycles: esbuild's chunks never import
 // an entry point). The workspace entry keeps its plain name here and is hashed with the other bundles below.
-const LAZY_VIEWS = { "src/browser/views/bundle.ts": "views", "src/browser/views/more-views.ts": "more-views", "src/browser/views/task-view.tsx": "task", "src/browser/views/settings-view.tsx": "settings", "src/browser/views/flows-extra-view.tsx": "flows", "src/browser/views/pages-bundle.ts": "pages", "src/browser/views/flow-view.tsx": "flow", "src/browser/views/result-view.tsx": "result", "src/browser/views/agents-live-view.tsx": "agents-live", "src/browser/team-chat.tsx": "team-chat", "src/browser/chat-parts.tsx": "chat", "src/browser/views/roadmap-view.tsx": "roadmap", "src/browser/views/roadmap-detail.tsx": "roadmap-item", "src/browser/views/decide-deck.tsx": "decide-deck", "src/browser/views/archive-view.tsx": "archive" };
+const LAZY_VIEWS = { "src/browser/views/kit-gallery.tsx": "kit-gallery", "src/browser/views/bundle.ts": "views", "src/browser/views/more-views.ts": "more-views", "src/browser/views/task-view.tsx": "task", "src/browser/views/settings-view.tsx": "settings", "src/browser/views/flows-extra-view.tsx": "flows", "src/browser/views/pages-bundle.ts": "pages", "src/browser/views/flow-view.tsx": "flow", "src/browser/views/result-view.tsx": "result", "src/browser/views/agents-live-view.tsx": "agents-live", "src/browser/team-chat.tsx": "team-chat", "src/browser/chat-parts.tsx": "chat", "src/browser/views/roadmap-view.tsx": "roadmap", "src/browser/views/roadmap-detail.tsx": "roadmap-item", "src/browser/views/decide-deck.tsx": "decide-deck", "src/browser/views/archive-view.tsx": "archive" };
 const chunks = {};
 const lazy = {};
 let workspaceImports = [];
@@ -228,7 +226,6 @@ const ssr = await build({
   // build, which can't be tree-shaken, so every icon (~750 KB) went in. Each icon renders the same markup from either.
   mainFields: ["module", "main"],
   loader: { ".css": "empty" },
-  external: ["/fonts/*"],
   define: { ...mode.define, ...Object.fromEntries(Object.values(LAZY_STYLES).map(spec => [spec.define, '""'])) },
   // React's Node server renderer requires Node built-ins (util, stream), which an ESM bundle has no `require` for.
   banner: { js: 'import { createRequire as __ssrCreateRequire } from "node:module"; const require = __ssrCreateRequire(import.meta.url); /*! Third-party notices: browser/THIRD_PARTY_NOTICES.txt */' },

@@ -27,6 +27,7 @@ import {
   FlowView,
   GalleryUseView,
   ImportTaskView,
+  KitGallery,
   KitView,
   LedgerView,
   LiveGrid,
@@ -159,6 +160,8 @@ function renderView(
       return <NewFlowView view={view} />;
     case "gallery-use":
       return <GalleryUseView view={view} />;
+    case "kit-gallery":
+      return <KitGallery theme={view.theme} />;
     case "kit":
       return <KitView view={view} />;
     case "subagents":

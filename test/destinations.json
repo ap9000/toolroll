@@ -6,7 +6,7 @@
     "destinations = page rows + mixed rows. It must stay at or under ceiling.destinations: a slice that removes a page lowers the ceiling in the same change. Ceremonies are counted apart and are never in-place pages.",
     "src/server/destinations.test.ts fails when a route row has no entry here (declare new pages), when an entry names no row, and when a demo or an operator console answers a row differently from its kind."
   ],
-  "ceiling": {"destinations":83,"ceremonies":13},
+  "ceiling": {"destinations":84,"ceremonies":13},
   "routes": {
     "code.page": {"kind":"page","path":"/code"},
     "code.session": {"kind":"page","path":"/code/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
@@ -104,7 +104,7 @@
     "flows.new": {"kind":"page","path":"/flows/new"},
     "flows.gallery": {"kind":"page","path":"/flows/new/triage"},
     "flows.page": {"kind":"page","path":"/flows"},
-    "kits": {"kind":"alias","path":"/kits","to":"/flows/new?group=kits"},
+    "kits": {"kind":"mixed","path":"/kits","when":[{"if":"opening the signed-in kit gallery","kind":"page"},{"if":"returning a starter kit error","kind":"alias","to":"/flows/new?group=kits"}]},
     "kit.page": {"kind":"alias","path":"/kits/support","to":"/flows/new?group=kits"},
     "subagents": {"kind":"page","path":"/settings/lead/subagents"},
     "subagents.legacy": {"kind":"alias","path":"/teammates/1","to":"/settings/lead/subagents/:n"},

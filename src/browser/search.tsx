@@ -51,7 +51,7 @@ export const DESTINATIONS: readonly (readonly [title: string, href: string, wher
 /** Old names people still type, and where each thing lives now. */
 export const LEGACY: readonly (readonly [title: string, href: string, now: string, also?: string])[] = [
   ["Recipes", "/flows/new", "Flows → New flow", "recipe one-time work"],
-  ["Kits", "/kits", "Flows → New flow", "kit starter"],
+  ["Kits", "/flows/new?group=kits", "Flows → New flow", "kit starter"],
   ["Limits", "/spend", "Spend → Monthly limits", "budget"],
   ["Live", "/agents", "Agents", "live view peek"],
   ["Builders", "/settings/computers?section=builders", "Settings → Computers", "builder runner fleet workers"],

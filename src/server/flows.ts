@@ -256,7 +256,18 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     const { url, response } = ctx;
     // Starter kits live under New flow → With an agent now; a refusal sent here still shows there.
     const problem = url.searchParams.get("problem");
-    return redirect(response, `/flows/new?group=kits${problem === null ? "" : `&problem=${encodeURIComponent(problem.slice(0, 400))}`}`);
+    if (problem !== null) return redirect(response, `/flows/new?group=kits&problem=${encodeURIComponent(problem.slice(0, 400))}`);
+    const scheme = url.searchParams.get("theme");
+    const theme = scheme === "light" || scheme === "dark" ? scheme : "auto";
+    const context = requestContext.getStore();
+    if (context) {
+      context.theme = theme === "auto" ? null : theme;
+      context.accent = null;
+    }
+    return sendScreen(response, 200, {
+      title: "Kit gallery", body: html``, chrome: chromeFor(ctx.project, "settings"),
+      workspace: { view: { kind: "kit-gallery", theme } },
+    });
   }
 
   async function kitPage(ctx: HandlerContext): Promise<void> {

@@ -1,6 +1,6 @@
 /**
  * The work (docs/plans/task-page-steps.md "Watch the work"; docs/plans/live-conversation.md §7): one agent's work as a
- * chat. Rules: src/design/KIT.md "The work"; the frame is the same markup as src/server/kit.ts `work`.
+ * chat. Rules: DESIGN.md "The work"; the frame is the same markup as src/server/kit.ts `work`.
  *
  * - `KWork`: the frame — a header (title, who is working, a blue dot while it runs, close), the scrolling body, and the
  *   message box at the foot.
@@ -394,10 +394,16 @@ function savedView(): "conversation" | "terminal" {
 
 /** One run's work, followed and drawn, with the Conversation / Terminal choice (kept in this browser). The Agents page's
  * view; a panel follows the conversation itself (`useConversation`) and draws it with `KWorkRecords`. */
-export function KWorkConversation({ url, live, paused = false, runId = null }: { url: string | null; live: boolean; paused?: boolean; runId?: number | null }) {
+export function KWorkConversation({ url, live, paused = false, runId = null, rememberView = true }: {
+  url: string | null; live: boolean; paused?: boolean; runId?: number | null; rememberView?: boolean;
+}) {
   const conversation = useConversation(url, live, paused);
-  const [view, setView] = useBrowserState<"conversation" | "terminal">(() => "conversation", savedView);
-  const choose = (next: "conversation" | "terminal") => { setView(next); try { window.localStorage.setItem(VIEW_SETTING, next); } catch { /* this browser keeps no settings */ } };
+  const [view, setView] = useBrowserState<"conversation" | "terminal">(() => "conversation", () => rememberView ? savedView() : "conversation");
+  const choose = (next: "conversation" | "terminal") => {
+    setView(next);
+    if (!rememberView) return;
+    try { window.localStorage.setItem(VIEW_SETTING, next); } catch { /* this browser keeps no settings */ }
+  };
   return <section aria-label="Conversation" className="k-work-conv">
     <div className="k-work-conv-h">
       <h3 className="k-sr">{view === "terminal" ? "Terminal" : "Conversation"}</h3>
@@ -578,8 +584,11 @@ function SubagentNode({ child, all }: { child: WorkSubagent; all: readonly WorkS
 }
 
 /** Nested Claude subagent helper tree for TaskView Activity and /agents?run=N. Renders nothing when no helpers exist. */
-export function KWorkSubagents({ runId, live, paused = false }: { runId: number | null; live: boolean; paused?: boolean }) {
-  const subagents = useRunSubagents(runId, live, paused);
+export function KWorkSubagents({ runId, live, paused = false, snapshot }: {
+  runId: number | null; live: boolean; paused?: boolean; snapshot?: WorkSubagent[];
+}) {
+  const current = useRunSubagents(runId, live, paused);
+  const subagents = runId === null && snapshot ? snapshot : current;
   if (subagents.length === 0) return null;
   const active = subagents.filter(one => !one.ended).length;
   const top = subagents.filter(one => one.via === undefined || !subagents.some(other => other.s === one.via));
