@@ -302,15 +302,10 @@ describe("A2 — the live peek over real HTTP: guards, fence, and the names-only
     expect((await fetch(url("/apple-touch-icon.png"))).status).toBe(200);
   });
 
-  test("the typefaces serve pre-auth as woff2, exact names only, and the page CSP admits them", async () => {
-    const font = await fetch(url("/fonts/geist-sans-400.woff2"));
-    expect(font.status).toBe(200);
-    expect(font.headers.get("content-type")).toBe("font/woff2");
-    expect(font.headers.get("x-content-type-options")).toBe("nosniff");
-    expect(font.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
-    const bytes = Buffer.from(await font.arrayBuffer());
-    expect(bytes.subarray(0, 4).toString("latin1")).toBe("wOF2");
-    expect((await fetch(url("/fonts/geist-mono-600.woff2"))).status).toBe(200);
+  test("retired font URLs follow the ordinary unauthenticated refusal", async () => {
+    for (const name of ["geist-sans-400", "geist-mono-600"]) {
+      expect((await fetch(url(`/fonts/${name}.woff2`), { redirect: "manual" })).status).toBe(303);
+    }
     // Unknown names fall through to the ordinary unauthenticated refusal —
     // a redirect to sign-in, never a read and never a server error.
     expect((await fetch(url("/fonts/other.woff2"), { redirect: "manual" })).status).toBe(303);

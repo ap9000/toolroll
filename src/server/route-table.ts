@@ -390,7 +390,6 @@ export const EDGE_LOCAL: Readonly<Record<string, { local: "allow" | "deny"; why:
   "edge.browser-asset": { local: "allow", why: "public asset" },
   "edge.workspace-style": { local: "allow", why: "public asset" },
   "edge.install-asset": { local: "allow", why: "public asset" },
-  "edge.font": { local: "allow", why: "public asset" },
   "edge.desktop-health": { local: "allow", why: "public read" },
   "edge.login-page": { local: "allow", why: "before sign-in" },
   "edge.login-link": { local: "allow", why: "before sign-in: a one-time link" },
@@ -488,7 +487,6 @@ edge("remote", "edge.teams", "POST", "/teams/messages", { callers: ["service"], 
 edge("pages", "edge.browser-asset", "GET,HEAD", "^\\/assets\\/((workspace|terminal)(\\.[0-9a-f]{64})?\\.(js|css)|chunk-[a-z0-9-]{1,40}\\.[0-9a-f]{64}\\.(js|css)|THIRD_PARTY_NOTICES\\.txt)$", { sample: `/assets/workspace.${"0".repeat(64)}.js` });
 edge("pages", "edge.workspace-style", "GET,HEAD", "^\\/assets\\/workspace-[0-9a-f]{64}\\.css$", { sample: `/assets/workspace-${"0".repeat(64)}.css` });
 edge("pages", "edge.install-asset", "GET", "^\\/(manifest\\.webmanifest|favicon\\.ico|icon\\.svg|icon-attention\\.svg|icon-192\\.png|icon-512\\.png|apple-touch-icon\\.png|sw\\.js)$", { sample: "/sw.js" });
-edge("pages", "edge.font", "GET", "^\\/fonts\\/geist-(sans|mono)-(400|500|600)\\.woff2$", { sample: "/fonts/geist-sans-400.woff2" });
 edge("pages", "edge.desktop-health", "GET", "/desktop/health");
 edge("people", "edge.login-page", "GET", "/login");
 edge("people", "edge.login-link", "GET", "^\\/login\\/once\\/[^/]+$", { sample: "/login/once/abc" });

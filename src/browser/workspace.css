@@ -1,15 +1,11 @@
-/* Toolroll workspace, "Signal" (2026-09-27): a neutral frame the
-   sidebar sits on, with the work on paper sheets inset into it (Arc's
-   window, Linear's canvas), at Raycast's compact density. Ink is every act
-   a person can take; the accent (ink by default; a person can pick a colour) is only what waits on a person, plus focus and
-   selection. Geist for words, Geist Mono for machine facts. */
+/* The workspace reads the generated design tokens in the server stylesheet. */
 :root {
-  /* Colors, shadows and radii are Signal's generated tokens (src/design/tokens.css),
+  /* Colors, shadows and radii are generated tokens (src/design/tokens.css),
      defined once in the server's sheet; this sheet only reads them. */
   --so-radius: var(--so-radius-card);
   --so-sheet-radius: var(--so-radius-sheet);
-  --so-font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
-  --so-mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
+  --so-font: var(--tr-font-sans);
+  --so-mono: var(--tr-font-mono);
 }
 
 /* The server-rendered page is the fallback. While the workspace script loads,
@@ -47,7 +43,7 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .so-workspace :where(input, textarea, select) { font: inherit; caret-color: var(--so-signal); }
 .so-workspace ::selection { background: var(--so-selection); color: var(--so-ink); }
 .so-workspace :focus-visible { outline: 2px solid var(--so-ring); outline-offset: 2px; }
-/* A kit composer shows focus on its box, never on its textarea (src/design/KIT.md "Composer"). */
+/* A kit composer shows focus on its box, never on its textarea (DESIGN.md "Composer"). */
 .so-workspace .k-composer-ta:focus-visible { outline: none; }
 .so-workspace :where([tabindex="-1"]):focus { outline: none; }
 .so-workspace * { scrollbar-width: thin; scrollbar-color: var(--so-scroll) transparent; }
@@ -98,7 +94,7 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 
 .so-workspace .so-main-content { flex: 1; min-height: 0; min-width: 0; max-width: none; width: 100%; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .so-page-content { padding: var(--so-space-2xl) var(--so-space-3xl); overflow: auto; min-height: 0; }
-/* A kit page (src/design/KIT.md) owns its spacing and its top bar: no page padding, and at a desk no header (search
+/* A kit page (DESIGN.md) owns its spacing and its top bar: no page padding, and at a desk no header (search
  * lives in the rail). On a phone the shell's header stays the phone header, so the kit's own is not drawn twice. */
 .so-workspace--kit .so-page-content { padding: 0; display: flex; flex-direction: column; flex: 1; }
 .so-workspace--kit .so-page-content > [data-view] { flex: 1; display: flex; flex-direction: column; }
@@ -445,7 +441,7 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .so-report-line > .k-chip { min-width: 64px; justify-content: center; }
 .so-report-text, .so-report-quote { min-width: 0; overflow-wrap: anywhere; }
 .so-report .k-disclose > summary { font-size: 12px; }
-/* The work panel (KIT.md "The work"; opened from the header's Activity, the Build row's Watch the work or ?tab=activity):
+/* The work panel (DESIGN.md "The work"; opened from the header's Activity, the Build row's Watch the work or ?tab=activity):
  * beside the rows at 1100px and wider, a sheet over the page below that, the whole screen on a phone. Over the page it
  * is a kit overlay: it sits just above its scrim (25), and the page under it is inert. */
 @media (min-width: 1100px) {
@@ -872,7 +868,7 @@ details.result-request-open > summary::marker { content: ""; }
 .so-task-vital > dd a { color: inherit; text-decoration: underline var(--so-field-line); text-underline-offset: 3px; }
 .so-task-vital > dd a:hover { text-decoration-color: var(--so-ink); }
 
-/* The result inside a task page (views/result-view.tsx): hairlines, no sheets or shadows (src/design/KIT.md). */
+/* The result inside a task page (views/result-view.tsx): hairlines, no sheets or shadows (DESIGN.md). */
 @media (min-width: 901px) {
   /* Keep Summary / Changes / Checks reachable while scrolling a long diff. */
   .so-result-panel > .k-tabs { position: sticky; top: 0; z-index: 2; background: var(--so-paper); }

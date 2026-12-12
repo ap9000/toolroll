@@ -1,9 +1,5 @@
 /* Terminals (UI revamp wave B): the kit's look on the standalone page. Tokens (tokens.css) and the kit (kit.css) are
  * bundled ahead of this sheet; colour comes only from --so-* tokens, so the page follows the system's light or dark. */
-@font-face { font-family: "Geist"; src: url("/fonts/geist-sans-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
-@font-face { font-family: "Geist"; src: url("/fonts/geist-sans-500.woff2") format("woff2"); font-weight: 500; font-display: swap; }
-@font-face { font-family: "Geist"; src: url("/fonts/geist-sans-600.woff2") format("woff2"); font-weight: 600; font-display: swap; }
-@font-face { font-family: "Geist Mono"; src: url("/fonts/geist-mono-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--so-paper); color: var(--so-ink); font: 400 13px/1.5 var(--so-font-sans); -webkit-font-smoothing: antialiased; }
 body { overscroll-behavior: none; }

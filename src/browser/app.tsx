@@ -43,7 +43,6 @@ import { ActionCards, FirstRun, FocusTaskCard, LeadChat, LineSteer, lazyPartsRea
 import { installLazyDiffs } from "./lazy-diff.js";
 import { installShortcuts } from "./shortcuts.js";
 import { PresenceSeed } from "./presence.js";
-import { fetchLateFonts, showLateFonts } from "./late-fonts.js";
 import { differsFromBrowser, hydrated, ON_SERVER, releaseHydration, PagePath, pathnameOf, pinForHydration, rememberViewport, rememberZone, renderMatches, renderNow, renderNowMs, renderPinned, searchOf, useBrowserState, whenHydrated, type RenderEnv } from "./render-env.js";
 
 
@@ -768,7 +767,7 @@ const KIT_VIEWS = new Set([
   "settings-chat-app", "settings-chat-approval", "settings-skills", "settings-phone", "settings-sessions",
   "people", "caps",
   // ExtraBrowserView kinds that draw KPageHeader, KPhoneHeader, KDoc, or KNotFound
-  "flows-list", "flow-import", "new-flow", "gallery-use", "kit", "subagents", "subagent",
+  "flows-list", "flow-import", "new-flow", "gallery-use", "kit", "kit-gallery", "subagents", "subagent",
   "ledger", "not-found", "project-detail", "project-browse", "project-github", "project-pick", "project-outside-add",
   "code-map", "flaky-tests", "new-task", "fast-start", "import-task", "run", "decision", "evidence", "release-sheet", "welcome",
 ]);
@@ -857,7 +856,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   // Pages that are themselves a list of work, or need the width (the board's columns, a coding session), go without the side panel.
   const pathname = pathnameOf(workspace.path);
   const settingsPath = !workspace.team && !workspace.conversation && isSettingsFrame(pathname);
-  // A page built from the revamp kit (src/design/KIT.md) brings its own top bar and spacing: no page padding, no side
+  // A page built from the revamp kit (DESIGN.md) brings its own top bar and spacing: no page padding, no side
   // panel, and no desk header (search lives in the rail); on a phone the shell's header is the phone header.
   const kitPage = isKitPage(workspace);
   // The older settings frame (docs/plans/settings-revamp.md §4): one column, no Crew sheet, the breadcrumb in the header.
@@ -903,8 +902,6 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
     accept: (next, href, replace, how) => acceptWorkspace(next, how, href, replace),
     ready: lazyPartsReady,
     show: (next, ahead) => flushSync(() => {
-      // A first visit's typefaces, fetched meanwhile, go on screen with the next page rather than under the reader's eyes.
-      showLateFonts();
       closeAll();
       adopt(next, ahead);
       setTeamSnapshot(next.team);
@@ -1051,7 +1048,7 @@ export function documentRenderEnv(mount: HTMLElement): RenderEnv | null {
 }
 
 /** The page's own behaviour beyond React: the revamp kit's (composer, keyboard, overlays, switches) for kit markup from
- * React views and from the server pages the workspace places (src/design/KIT.md), a result's other changed files,
+ * React views and from the server pages the workspace places (DESIGN.md), a result's other changed files,
  * read when opened (lazy-diff.ts), and the keyboard shortcuts (shortcuts.ts). */
 function installPageBehavior(): void {
   installKitBehavior();
@@ -1102,8 +1099,6 @@ function start(): void {
       // they are let go once the page has hydrated, and it renders again with this browser's own if they differ.
       pinForHydration(env, mount, () => {
         installPageBehavior();
-        // The typefaces a first visit held back (late-fonts.ts): fetched once the page answers, in a task of their own.
-        setTimeout(fetchLateFonts, 0);
         rememberScriptsCached();
         if (differsFromBrowser(env, width)) redrawWorkspace?.();
         window.dispatchEvent(new CustomEvent(WORKSPACE_HYDRATED));

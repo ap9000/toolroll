@@ -34,6 +34,7 @@
  *   node scripts/speed-budget.mjs [--tasks 1000] [--samples 5] [--output folder] [--playwright <index.mjs>]
  *     [--protocols h1,h2] [--profiles slow,recent] [--pages "Work,Chat"] [--trace] [--strict-timings] [--write-reference] [--write-resource-ceilings]
  *
+ * --assets-only reports bundled workspace bytes without a browser. It cannot judge a page or its timing.
  * --profiles slow,recent times every page a second way, as a recent iPhone on good Wi-Fi (RECENT below), reported beside
  * the slow phone under each page's `recent` and never judged.
  * --pages times only the pages named (by label; the resource gate then judges only those, and refuses to rewrite the
@@ -170,6 +171,20 @@ function serverRead(base, path, cookie) {
   });
 }
 
+if (flag("--assets-only")) {
+  const { brotliCompressSync, gzipSync } = await import("node:zlib");
+  const { WORKSPACE_STYLE } = await import("../dist/browser-shell.js");
+  const folder = join(here, "dist", "browser");
+  const { assets } = JSON.parse(readFileSync(join(folder, "manifest.json"), "utf8"));
+  function reportBytes(name, bytes) {
+    console.log(name, bytes.length, gzipSync(bytes).length, brotliCompressSync(bytes).length);
+  }
+  console.log("Workspace assets only (raw, gzip, Brotli bytes). No page budget or timing verdict.");
+  WORKSPACE_STYLE.serve({ headers: {} }, { writeHead() {}, end(bytes) { reportBytes("workspace style", bytes); } });
+  for (const name of ["workspace.css", "workspace.js"]) reportBytes(name, readFileSync(join(folder, assets[name].file)));
+  process.exit(0);
+}
+
 const root = realpathSync(makeTempRoot("so-speed-"));
 ownRoot(root);
 const iso = isolatedEnvironment({ root });
@@ -226,11 +241,9 @@ try {
       await page0.fill("#login-password", facts.people.alex);
       await Promise.all([page0.waitForURL(url => !url.pathname.startsWith("/login")), page0.press("#login-password", "Enter")]);
       await page0.waitForFunction(() => document.cookie.includes("so-vw="), null, { timeout: 30_000 });
-      // A cold visit has an empty cache, so it goes without the cookie that says the typefaces are cached (late-fonts.ts):
-      // the signing-in page fetched them into its own context's cache, never the cold contexts'.
       const signedIn = await login.storageState();
-      // Likewise the note that this build's scripts are cached (browser-shell.ts SCRIPTS_CACHED_KEY, in localStorage).
-      const storageState = { ...signedIn, cookies: signedIn.cookies.filter(one => one.name !== "so-fonts"),
+      // A cold visit has no note that this build's scripts are cached (browser-shell.ts SCRIPTS_CACHED_KEY, in localStorage).
+      const storageState = { ...signedIn,
         origins: signedIn.origins.map(origin => ({ ...origin, localStorage: origin.localStorage.filter(one => one.name !== "so-scripts") })) };
       await login.close();
       const cookie = storageState.cookies.map(one => `${one.name}=${one.value}`).join("; ");
@@ -279,9 +292,7 @@ try {
         // What was on the way before the page was taken over; a chunk the app asks for afterwards (the toasts' host) isn't.
         const origin = await page.evaluate(() => performance.timeOrigin + window.__rendered);
         const critical = fetched.filter(({ one }) => one.timing().startTime < origin);
-        // The layout shift counts until the typefaces have arrived too (a first visit fetches them once the page has
-        // hydrated and keeps them off screen until the next page: src/late-fonts.ts), and a frame has been drawn since.
-        await page.waitForFunction(() => (!document.documentElement.hasAttribute("data-font-wait") || document.cookie.includes("so-fonts=1")) && document.fonts.status === "loaded", null, { timeout: 30_000 });
+        await page.waitForFunction(() => document.fonts.status === "loaded", null, { timeout: 30_000 });
         await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
         // A page on a group's sheet adds today's two in idle time once interactive (src/browser/styles.ts upgradeWhenIdle):
         // waited for, so every sheet it links is checked as loaded.

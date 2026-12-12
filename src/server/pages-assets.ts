@@ -1,9 +1,7 @@
 /**
- * The pages domain's install assets (moved from serve.ts unchanged): the web app manifest, icons, service worker and
- * typefaces, declared in the route table's edge stage and answered before authentication.
+ * The pages domain's install assets (moved from serve.ts unchanged): the web app manifest, icons, service worker, declared in the route table's edge stage and answered before authentication.
  */
 import type { ServerResponse } from "node:http";
-import { GEIST_SANS_400, GEIST_SANS_500, GEIST_SANS_600, GEIST_MONO_400, GEIST_MONO_500, GEIST_MONO_600 } from "../fonts.js";
 
 // ---- the phone (arc 3): install assets, served BEFORE authentication — they
 // contain nothing secret, and a background service-worker update that met a
@@ -15,15 +13,6 @@ const PWA_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 1
 /** The icon with the attention dot (cockpit §3): a tab whose reader has something waiting shows it. Same origin, so
  * the page's img-src 'self' allows it; nothing about the reader rides the asset. */
 const PWA_ICON_ATTENTION_SVG = PWA_ICON_SVG.replace("</svg>", `<circle cx="78" cy="22" r="20" fill="#bb2649" stroke="#ffffff" stroke-width="6"/></svg>`);
-/** The typefaces by route: exact names only, served pre-auth like the icons. */
-const FONT_FILES: Record<string, string> = {
-  "/fonts/geist-sans-400.woff2": GEIST_SANS_400,
-  "/fonts/geist-sans-500.woff2": GEIST_SANS_500,
-  "/fonts/geist-sans-600.woff2": GEIST_SANS_600,
-  "/fonts/geist-mono-400.woff2": GEIST_MONO_400,
-  "/fonts/geist-mono-500.woff2": GEIST_MONO_500,
-  "/fonts/geist-mono-600.woff2": GEIST_MONO_600,
-};
 const PWA_MANIFEST = JSON.stringify({
   name: "Toolroll",
   short_name: "Toolroll",
@@ -82,15 +71,13 @@ self.addEventListener("notificationclick", function (event) {
 `;
 
 /**
- * Answers one install asset or typeface (GET only; the caller checks the method), with nosniff and its own
+ * Answers one install asset (GET only; the caller checks the method), with nosniff and its own
  * conservative caching/CSP. False for any other path: unknown names fall through to the router's refusal.
  */
 export function serveInstallAsset(response: ServerResponse, pathname: string, respond: (response: ServerResponse, status: number, type: string, body: string) => void): boolean {
   const asset = (type: string, body: string | Buffer, csp?: string): true => {
     response.setHeader("x-content-type-options", "nosniff");
-    // The typefaces are kept for a year: their bytes are fixed (fonts.ts, a pinned Geist; a new one takes a new address),
-    // and a page paints in Geist from its first frame only while they are cached (late-fonts.ts).
-    response.setHeader("cache-control", pathname === "/sw.js" ? "no-store" : pathname.startsWith("/fonts/") ? "public, max-age=31536000, immutable" : "public, max-age=3600");
+    response.setHeader("cache-control", pathname === "/sw.js" ? "no-store" : "public, max-age=3600");
     if (csp !== undefined) response.setHeader("content-security-policy", csp);
     respond(response, 200, type, body as string);
     return true;
@@ -103,8 +90,5 @@ export function serveInstallAsset(response: ServerResponse, pathname: string, re
   if (pathname === "/icon-512.png") return asset("image/png", Buffer.from(PWA_ICON_512, "base64"));
   if (pathname === "/apple-touch-icon.png") return asset("image/png", Buffer.from(PWA_ICON_APPLE, "base64"));
   if (pathname === "/sw.js") return asset("text/javascript; charset=utf-8", PWA_WORKER, "default-src 'none'");
-  // The typefaces: exact-allowlisted like the icons — nothing dynamic rides the path.
-  const font = FONT_FILES[pathname];
-  if (font !== undefined) return asset("font/woff2", Buffer.from(font, "base64"));
   return false;
 }
