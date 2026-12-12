@@ -112,7 +112,6 @@ details[open]>summary:not(:has(>svg))::before { transform: rotate(45deg) !import
 .kit-problem { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--so-danger); border-radius: 8px; color: var(--so-danger); }
 .kit-hint { margin: 2px 0 0; font-size: 13px; color: var(--so-muted); }
 .kit-save-state { color: var(--so-muted); font-size: 14px; }
-.kit-save-bar[data-changed] .kit-save-state { color: var(--so-ink); }
 @media (max-width:900px) {
   .kit-save-bar button, .kit-crumbs a { min-height: 44px; }
   .kit-crumbs a { display: inline-flex; align-items: center; }
