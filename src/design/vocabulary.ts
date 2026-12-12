@@ -117,6 +117,7 @@ export const VOCABULARY = {
     }
   },
   "groups": {
+    "blocked": "Blocked",
     "you": "Needs you",
     "working": "Working",
     "done": "Done"

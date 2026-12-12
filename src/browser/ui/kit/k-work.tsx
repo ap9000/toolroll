@@ -2,7 +2,7 @@
  * The work (docs/plans/task-page-steps.md "Watch the work"; docs/plans/live-conversation.md §7): one agent's work as a
  * chat. Rules: DESIGN.md "The work"; the frame is the same markup as src/server/kit.ts `work`.
  *
- * - `KWork`: the frame — a header (title, who is working, a blue dot while it runs, close), the scrolling body, and the
+ * - `KWork`: the frame — a header (title, who is working, a progress ring while it runs, close), the scrolling body, and the
  *   message box at the foot.
  * - `useConversation` follows one run's records window (`/r/<run>?fragment=transcript&shape=records`) from a byte offset
  *   every 2 s while the agent runs, and to the end once it has finished. It makes no request while `paused` (a password
@@ -14,6 +14,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { KButton } from "./k-button.js";
+import { VOCABULARY } from "../../../design/vocabulary.js";
 import { KIcon } from "./k-icon.js";
 import { KSeg } from "./k-seg.js";
 import { cn } from "./utils.js";
@@ -218,21 +219,21 @@ function StepLine({ item, final }: { item: Extract<ConversationItem, { kind: "st
   const done = item.done;
   // How it ended: running while it can still answer; an unknown end is never shown as success.
   const status = item.once ? null
-    : done === null ? (final ? { words: "No result", tone: "muted" } : { words: "Running", tone: "running" })
-      : done.ok === true ? { words: "Done", tone: "ok" } : done.ok === false ? { words: "Failed", tone: "failed" } : { words: "Ended without a result", tone: "muted" };
+    : done === null ? (final ? { words: "No result", tone: "muted" } : { words: VOCABULARY.marks.running.word, tone: "running" })
+      : done.ok === true ? { words: VOCABULARY.groups.done, tone: "ok" } : done.ok === false ? { words: VOCABULARY.marks.failed.word, tone: "failed" } : { words: "Ended without a result", tone: "muted" };
   const time = done === null || done.ok === null ? null : lasted(item.at, done.at);
   const out = done?.out ?? [];
   const [open, setOpen] = useState(false);
   return <li className={cn("k-work-step", status?.tone === "running" && "running")} data-step={item.step}>
     <span className="k-work-step-l">
-      {status?.tone === "running" && <span className="k-work-dot" aria-hidden="true" />}
+      {status?.tone === "running" && <span className="k-work-dot" aria-hidden="true"><KIcon mark={VOCABULARY.marks.running} /></span>}
       <span className="k-work-step-t">
         {item.target === null ? KIND_WORDS[item.step]
           : command ? <code className="k-mono" data-step-target>{item.target}</code>
             : <>{verb ?? KIND_WORDS[item.step]} <code className="k-mono" data-step-target>{item.target}</code></>}
       </span>
       {status !== null && <span className={cn("k-work-step-s", status.tone)} data-step-status={status.tone}>
-        {status.tone === "ok" ? <KIcon name="check" small /> : status.tone === "failed" ? <KIcon name="x" small /> : null}
+        {status.tone === "ok" ? <KIcon mark={VOCABULARY.marks.passed} small /> : status.tone === "failed" ? <KIcon mark={VOCABULARY.marks.failed} small /> : null}
         <span className={status.tone === "ok" ? "k-sr" : undefined}>{status.words}</span>{time !== null && <span className="k-num">{time}</span>}
       </span>}
       {out.length > 0 && <KButton variant="ghost" sm label={open ? "Hide output" : "Show output"} aria-expanded={open} onClick={() => setOpen(value => !value)} data-step-toggle />}
@@ -496,7 +497,7 @@ export function applySubagentWindow(previous: Map<number, WorkSubagent>, answer:
     } else if (one.k === "done") {
       const open = child.open.filter(([id]) => id !== one.id);
       const out = (one.out ?? []).map(line => `  ${line}`);
-      const lines = [...child.lines, ...out, ...(one.ok === false ? ["✗ failed"] : [])].slice(-SUB_KEEP_LINES);
+      const lines = [...child.lines, ...out, ...(one.ok === false ? [VOCABULARY.marks.failed.word] : [])].slice(-SUB_KEEP_LINES);
       next.set(one.s, { ...child, open, lines });
     }
   }
@@ -566,12 +567,13 @@ function useRunSubagents(runId: number | null, live: boolean, paused = false): W
 function SubagentNode({ child, all }: { child: WorkSubagent; all: readonly WorkSubagent[] }) {
   const nested = all.filter(one => one.via === child.s);
   const state = !child.ended ? "working" : child.ok === false ? "failed" : child.ok === true ? "done" : "ended";
-  const label = !child.ended ? "Working" : child.ok === false ? "Failed" : child.ok === true ? "Done" : "Ended";
+  const label = !child.ended ? VOCABULARY.groups.working : child.ok === false ? VOCABULARY.marks.failed.word : child.ok === true ? VOCABULARY.groups.done : "Ended";
   const now = !child.ended ? child.open.at(-1)?.[1] ?? null : null;
   const tail = child.lines.slice(-4);
   return <li className="k-work-sub-item" data-work-subagent={child.s} data-subagent-state={state}>
     <div className="k-work-sub-head">
-      <span className={cn("k-work-sub-dot", state)} aria-hidden="true" />
+      {state !== "ended" && <KIcon mark={state === "working" ? VOCABULARY.marks.running :
+        state === "failed" ? VOCABULARY.marks.failed : VOCABULARY.marks.passed} />}
       <span className="k-work-sub-desc" title={child.desc}>{child.desc}</span>
       <span className="k-work-sub-state">{label}</span>
     </div>
@@ -607,7 +609,7 @@ export function KWorkSubagents({ runId, live, paused = false, snapshot }: {
 }
 
 /**
- * The work's frame: a header (the title, who is working with a blue dot while it runs, Close), the body that scrolls,
+ * The work's frame: a header (the title, who is working with a progress ring while it runs, Close), the body that scrolls,
  * and the message box at the foot. `hidden` keeps it mounted and out of sight. Same markup as the server's `work`.
  */
 export function KWork({ id, title, who, live = false, onClose, closeLabel = "Close", closeData = {}, hidden = false, foot, children, onClick, ...data }: {
@@ -620,7 +622,7 @@ export function KWork({ id, title, who, live = false, onClose, closeLabel = "Clo
   return <aside className="k-work" id={id} aria-labelledby={`${id}-h`} hidden={hidden} onClick={onClick} {...data}>
     <header className="k-work-head">
       <div className="k-work-title"><h2 id={`${id}-h`}>{title}</h2>
-        {who !== undefined && who !== null && who !== "" && <p className="k-work-who">{live && <span className="k-work-dot" aria-hidden="true" />}<span>{who}</span></p>}</div>
+        {who !== undefined && who !== null && who !== "" && <p className="k-work-who">{live && <span className="k-work-dot" aria-hidden="true"><KIcon mark={VOCABULARY.marks.running} /></span>}<span>{who}</span></p>}</div>
       {onClose !== undefined && <KButton variant="ghost" sm iconOnly="x" label={closeLabel} onClick={onClose} {...closeData} />}
     </header>
     <div className="k-work-body" data-agent-scroll="">{children}</div>

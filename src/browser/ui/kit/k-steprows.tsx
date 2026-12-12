@@ -2,8 +2,14 @@
  * `stepRows`. */
 import type { ReactNode } from "react";
 import { STEP_ROW_WORDS, stepRowBodyId, type StepRowMark } from "../../../design/kit.js";
+import { VOCABULARY } from "../../../design/vocabulary.js";
+import { KIcon } from "./k-icon.js";
 import { KChip } from "./k-chip.js";
 import { cn } from "./utils.js";
+
+const { status } = VOCABULARY;
+const steps = { done: status.complete, needs: status.needsYou, live: status.building, wait: status.waiting,
+  stuck: status.failed, todo: status.queued };
 
 /** One row: its marker, label, one sentence and a time (`at` ISO, `when` its words), and its body. `toggle`: the head is
  * a disclosure button for the body (a finished row); `open` shows the body. A closed body is hidden, never unmounted. */
@@ -20,7 +26,7 @@ export function KStepRows({ label = "Steps", rows, onToggle }: { label?: string;
       <span className="k-steprow-say">{item.needsYou && <KChip word="Needs you" tone="needs" />}{item.sentence !== "" && <span>{item.sentence}</span>}</span>
       {item.at ? <time className="k-steprow-time k-num" dateTime={item.at}>{item.when ?? ""}</time> : null}</>;
     return <li key={item.key} className={cn("k-steprow", item.mark)} data-step-row={item.key} aria-current={item.current ? "step" : undefined}>
-      <span className="k-steprow-mark" aria-hidden="true" />
+      <span className="k-steprow-mark" aria-hidden="true">{item.mark === "skipped" ? <KIcon name="minus" /> : <KIcon mark={steps[item.mark]} />}</span>
       <div className="k-steprow-main">
         {item.toggle && hasBody
           ? <button className="k-steprow-head" type="button" aria-expanded={item.open ? "true" : "false"} aria-controls={id} onClick={() => onToggle?.(item.key)}>{head}</button>

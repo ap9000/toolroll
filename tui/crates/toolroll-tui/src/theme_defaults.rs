@@ -107,6 +107,7 @@ pub mod marks {
     pub const RUNNING: super::Mark = super::Mark { word: "Running", sf: "circle.dotted", web: "loader-circle", tui: "◐◓◑◒", role: super::Role::Running, filled: false };
 }
 pub mod groups {
+    pub const BLOCKED: &str = "Blocked";
     pub const YOU: &str = "Needs you";
     pub const WORKING: &str = "Working";
     pub const DONE: &str = "Done";

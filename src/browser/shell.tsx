@@ -7,6 +7,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { VOCABULARY } from "../design/vocabulary.js";
 import { LIBRARY_LABEL } from "../contracts/library-types.js";
 import type { BrowserProjectState, BrowserTaskRow, BrowserTasksView, BrowserWorkspace, BrowserWorkView } from "../browser-workspace.js";
 import { KButton, KChip, KCount, KDockNeeds, KGroup, KIcon, KOverlay, RowStatusGlyph } from "./ui/kit/index.js";
@@ -65,7 +66,7 @@ export function publishNeeds(states: readonly BrowserProjectState[], total: numb
   if (count !== null) publish(value.href, count);
 }
 
-const NAV_ICONS: Record<string, KitIcon> = { Work: "tasks", [LIBRARY_LABEL]: "file", Home: "home", Tasks: "tasks", Flows: "flows", Agents: "agents", Projects: "projects", Settings: "settings" };
+const NAV_ICONS: Record<string, KitIcon> = { Chat: "chat", Work: "tasks", [LIBRARY_LABEL]: "file", Home: "home", Tasks: "tasks", Flows: "flows", Agents: "agents", Projects: "projects", Settings: "settings" };
 export const OPEN_SEARCH_EVENT = "so:open-search";
 const openSearch = (trigger?: HTMLElement | null): void => { window.dispatchEvent(new CustomEvent(OPEN_SEARCH_EVENT, { detail: trigger ?? null })); };
 
@@ -83,14 +84,15 @@ function Destinations({ workspace, needs }: { workspace: BrowserWorkspace; needs
     const counted = (item.label === "Work" || item.label === "Home") && needs.count > 0
       && (workspace.projects.length > 1 || !hasNeedsFilter(workspace));
     return <a key={item.href} className="so-nav" href={item.href} aria-current={item.active ? "page" : undefined}>
-      {item.label === "Chat" ? <ChatIcon /> : <KIcon name={NAV_ICONS[item.label] ?? "more"} />}<span className="so-nav-l">{item.label}</span>
+      {<KIcon name={NAV_ICONS[item.label] ?? "more"} />}<span className="so-nav-l">{item.label}</span>
       {counted && <><span className="k-count ink" title={needs.label} aria-hidden="true" data-needs-count>{needs.count}{needs.saturated ? "+" : ""}</span><span className="k-sr">{`, ${needs.label}`}</span></>}
     </a>;
   })}</>;
 }
 
 const stateTone = { "needs-you": "needs", failed: "failed", stuck: "ask", paused: "ask", working: "live", done: "done", waiting: "", idle: "" } as const;
-const activityGroups = ["Blocked", "Working", "Done"] as const;
+const { groups } = VOCABULARY;
+const activityGroups = [groups.blocked, groups.working, groups.done] as const;
 
 /** Use the same permission-filtered live snapshot as the project list, including its limit. */
 function Activity({ states, phone = false }: { states: BrowserProjectState[]; phone?: boolean }) {
@@ -109,7 +111,7 @@ function Activity({ states, phone = false }: { states: BrowserProjectState[]; ph
   }, [phone, trigger]);
   const rows = trigger ? states.flatMap(project => project.tasks.flatMap(task =>
     task.state === "idle" || task.state === "waiting" ? [] : [{ project, task,
-      group: task.state === "working" ? "Working" : task.state === "done" ? "Done" : "Blocked" }])) : [];
+      group: task.state === "working" ? groups.working : task.state === "done" ? groups.done : groups.blocked }])) : [];
   const more = states.some(one => one.more > 0 || one.others);
   return <span className="so-activity" data-live ref={anchor}>
     <KButton variant="ghost" {...(phone ? { iconOnly: "bolt" } : { lead: "bolt" })} label="Activity"
@@ -152,7 +154,7 @@ function RailProjects({ workspace, states, current }: { workspace: BrowserWorksp
     {rows.map(row => <a key={row.key} className="so-nav so-nav-sub" href={row.href} aria-current={row.key === current ? "true" : undefined} title={row.name}>
       {row.state && row.state !== "idle"
         ? <span className="so-project-state" title={STATE_WORDS[row.state]}><RowStatusGlyph tone={stateTone[row.state]} /><span className="k-sr">{STATE_WORDS[row.state]}</span></span>
-        : <span className="so-pdot" aria-hidden="true" />}<span className="so-nav-l">{row.name}</span>
+        : <KIcon name="folder" />}<span className="so-nav-l">{row.name}</span>
       {row.needs > 0 && !workspace.sensitive && row.key !== repeated && <span className="so-nav-n k-num" aria-label={`${row.needs} ${row.needs === 1 ? "needs" : "need"} you`}>{row.needs}</span>}
     </a>)}
     <a className="so-nav so-nav-sub so-nav-manage" href="/projects" aria-current={managing ? "page" : undefined} data-manage-projects><KIcon name="projects" small /><span className="so-nav-l">Manage projects</span></a>
@@ -187,7 +189,7 @@ function Account({ workspace }: { workspace: BrowserWorkspace }) {
   </div>;
 }
 
-/** The desk rail: the brand with New task as a plus beside it, Search (⌘K), the destinations (Chat under Home), the
+/** The desk rail: the brand with New task as a plus beside it, Search (⌘K), the destinations (Library after Home), the
  * projects, and the account. */
 export function Rail({ workspace, states, current }: { workspace: BrowserWorkspace; states: BrowserProjectState[] | null; current: string | null }) {
   const needs = useNeeds(workspace);
@@ -336,9 +338,6 @@ export function NeedsDock({ workspace }: { workspace: BrowserWorkspace }) {
     {sheet && <NeedsSheet needs={needs} trigger={sheet} onClose={() => setSheet(null)} />}
   </>;
 }
-
-/** Chat's icon: a speech bubble, drawn like the kit's icons (the kit's set has none for it yet). */
-const ChatIcon = () => <svg className="k-i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>;
 
 /** A dropped line is often back within a second or two: say "Reconnecting…" only once it has lasted this long. */
 const LIVE_STATE_DELAY_MS = 1_500;

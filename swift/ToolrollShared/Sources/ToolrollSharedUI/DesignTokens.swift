@@ -153,6 +153,7 @@ public enum DesignTokens {
     public static let motionQuick: TimeInterval = 0.2
     public static let motionPage: TimeInterval = 0.3
     public static let motionArrive: TimeInterval = 0.42
+    public static let motionWorking: TimeInterval = 1.2
 }
 
 public enum InterfaceStyle: String, Sendable {
@@ -333,6 +334,7 @@ public enum Vocabulary {
         public static let running = Mark(word: "Running", sf: "circle.dotted", web: "loader-circle", tui: "◐◓◑◒", role: "status.working", filled: false)
     }
     public enum Groups {
+        public static let blocked = "Blocked"
         public static let you = "Needs you"
         public static let working = "Working"
         public static let done = "Done"

@@ -18,6 +18,7 @@
     "running": {"word": "Running", "sf": "circle.dotted", "web": "loader-circle", "tui": "◐◓◑◒", "role": "status.working", "filled": false}
   },
   "groups": {
+    "blocked": "Blocked",
     "you": "Needs you",
     "working": "Working",
     "done": "Done"

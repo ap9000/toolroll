@@ -20,6 +20,7 @@ import { ACT_TIMEOUT_MS, mintedNonce, mintRead, postInPlace, REDRAW_HOLD_MS, sel
 import type { DecideDeckActApi } from "./decide-deck.js";
 import type { MoveTaskRef } from "./move-to-roadmap-dialog.js";
 import { answerOf, CardFacts, cardIdentity, CardPictures, CardTitle, factsOf, kindOf, WorkCards, type Item } from "./work-cards.js";
+import { VOCABULARY } from "../../design/vocabulary.js";
 import { HomeComposer } from "./home-composer.js";
 import { HomeApproval, SELECTION_SETTLE_MS } from "./home-approval.js";
 import { AgentReport } from "./agent-report.js";
@@ -190,8 +191,9 @@ function Question({ item, onDone }: { item: Item; onDone: (id: string, words: st
 const OWN_PAGE: ReadonlySet<BrowserHomeAsk> = new Set(["release", "flow", "setup"]);
 /** Each ask's chip under Needs you, and the word its row's act says, when its source names none of its own. A link that
  * only opens a page says where it goes (Review plan, Open result), never an act that hasn't happened. */
-const ASK_CHIP: Readonly<Record<BrowserHomeAsk, string>> = { release: "Release", approve: "Plan ready", answer: "Question", flow: "Flow", wrong: "Failed", review: "Review needed", setup: "Setup", other: "Needs you" };
-const ASK_ACT: Readonly<Record<BrowserHomeAsk, string>> = { release: "Review", approve: "Review plan", answer: "Answer", flow: "Open", wrong: "Open", review: "Open result", setup: "Open", other: "Open" };
+const { groups, verbs } = VOCABULARY;
+const ASK_CHIP: Readonly<Record<BrowserHomeAsk, string>> = { release: "Release", approve: "Plan ready", answer: "Question", flow: "Flow", wrong: "Failed", review: "Review needed", setup: "Setup", other: groups.you };
+const ASK_ACT: Readonly<Record<BrowserHomeAsk, string>> = { release: "Review", approve: verbs.reviewPlan, answer: "Answer", flow: "Open", wrong: "Open", review: verbs.openResult, setup: "Open", other: "Open" };
 
 type Section = { key: string; label: string; count: number; items: Item[] };
 
@@ -201,7 +203,7 @@ const metaOf = (project: string | null, age: string): string => [project, age.re
 function homeItem(row: BrowserHomeRow, task?: BrowserTaskRow): Item {
   const ask = row.ask ?? "other";
   const act = row.action?.label ?? ASK_ACT[ask];
-  const plan = ask === "approve" && act === "Review plan" && (!task?.chip || task.chip === "Plan");
+  const plan = ask === "approve" && act === verbs.reviewPlan && (!task?.chip || task.chip === "Plan");
   const chip: Item["chip"] = task && !plan ? task.word : { word: ASK_CHIP[ask], tone: ask === "wrong" ? "failed" : "ask" };
   const detail = task?.ask === "review" ? task.detail ?? task.reviewCheck ?? null
     : plan ? row.plan?.summary ?? task?.detail ?? null
@@ -236,7 +238,7 @@ function sectionsOf(view: BrowserWorkView, gone: ReadonlySet<string>): Section[]
   if (current !== "all") {
     const rows = view.list.rows.filter(row => !gone.has(row.id));
     return rows.length === 0 ? [] : [{ key: current, label: view.list.tabs.find(tab => tab.active)?.label ?? "", count: rows.length,
-      items: rows.map(row => taskItem(row, row.action?.label ?? (row.ask === "decide" ? "Review plan" : row.ask === "review" ? "Open result" : REST.find(one => one.ranks.includes(row.rank))?.act ?? "Open"))) }];
+      items: rows.map(row => taskItem(row, row.action?.label ?? (row.ask === "decide" ? verbs.reviewPlan : row.ask === "review" ? verbs.openResult : REST.find(one => one.ranks.includes(row.rank))?.act ?? "Open"))) }];
   }
   // A row that waits on you is listed once, under its Needs-you group.
   const grouped = new Set(view.needs.flatMap(group => group.rows.map(row => row.id)));
@@ -598,9 +600,9 @@ const WorkRowBody = memo(function WorkRowBody({ item, section, project, presence
   ].filter(Boolean).join(" · ");
   const quote = item.home?.agentQuote;
   const action = item.home?.action ?? item.task?.need?.action ?? item.task?.action;
-  const link = item.act === "Open result" && action ? action.href : item.href;
-  const navigate = item.act === "Open result" || item.act === "Open";
-  return <KRow href={link} chip={<RowStatusGlyph tone={item.task?.blocked ? "ask" : item.chip.tone || (item.home ? "ask" : "")} verified={item.chip.tone !== "failed" && !!item.task?.reviewCheck} />} title={item.title}
+  const link = item.act === verbs.openResult && action ? action.href : item.href;
+  const navigate = item.act === verbs.openResult || item.act === "Open";
+  return <KRow href={link} chip={<RowStatusGlyph word={item.task?.blocked ? groups.you : item.chip.word} tone={item.task?.blocked ? "ask" : item.chip.tone || (item.home ? "ask" : "")} verified={item.chip.tone !== "failed" && !!item.task?.reviewCheck} />} title={item.title}
     desc={<>{working ? <span role="status" aria-label={item.chip.word}>Working…</span>
       : showWord && <KChip word={item.chip.word} tone={item.chip.tone} dot={false} />}
       {detail && !item.home?.plan && <>{(working || showWord) && " · "}{quote ? detail : <WithCode text={detail} />}</>}</>}
@@ -619,7 +621,7 @@ const WorkRowBody = memo(function WorkRowBody({ item, section, project, presence
 });
 
 /** The segments, in Work's order and words. */
-const SEGMENTS: readonly (readonly [key: string, label: string])[] = [["needs-you", "Needs you"], ["all", "All"], ["running", "Running"], ["queued", "Queued"], ["completed", "Done"]];
+const SEGMENTS: readonly (readonly [key: string, label: string])[] = [["needs-you", groups.you], ["all", "All"], ["running", "Running"], ["queued", "Queued"], ["completed", groups.done]];
 /** How long an acted-on row takes to leave the list (none with reduced motion). */
 const LEAVE_MS = 200;
 const reducedMotion = (): boolean => matches("(prefers-reduced-motion: reduce)");
@@ -675,7 +677,7 @@ function HarnessProblemPanel({
 function WorkPanel({ item, onDone, onSettled, onClose }: { item: Item; onDone: (id: string, words: string) => void; onSettled: (title: string, words: string) => void; onClose: (() => void) | null }) {
   const row = item.home;
   const close = onClose === null ? null : <KButton variant="ghost" sm iconOnly="x" label="Close" onClick={onClose} />;
-  const kicker = (full: boolean, href = item.act === "Open result" ? row?.action?.href ?? item.href : item.href) => <div className="so-open-k"><span>{row ? kindOf(item) : item.meta}</span><span className="k-grow" />
+  const kicker = (full: boolean, href = item.act === verbs.openResult ? row?.action?.href ?? item.href : item.href) => <div className="so-open-k"><span>{row ? kindOf(item) : item.meta}</span><span className="k-grow" />
     {full && <a className="k-link" href={href} data-work-open>{href === item.href ? "Open full page" : "Inspect changes"}</a>}{close}</div>;
   if (row !== null && row.id.startsWith("harness-problem:")) {
     const problemId = harnessProblemIdOf(row.id);
@@ -1048,7 +1050,7 @@ function ResultDecision({ item, href, workspace, again, onDone, onSettled }: { i
     ? <PostForm action={offer.action}>
         <input type="hidden" name="level" value={offer.level} />
         <input type="hidden" name="return" value={offer.returnTo} />
-        <KButton variant="primary" type="submit" label={check === "failed" ? "Retry checks" : "Run checks"} />
+        <KButton variant="primary" type="submit" label={check === "failed" ? "Retry checks" : verbs.runChecks} />
       </PostForm> : null;
   if (snapshot === null) return <div className="k-acts" ref={pane}>{checks}
     <KLinkButton label="Review the result" href={href} data-full-load="" data-work-review="" /></div>;
@@ -1062,7 +1064,7 @@ function ResultDecision({ item, href, workspace, again, onDone, onSettled }: { i
       <KField label="What should change?">{({ id }) => <KTextarea id={id} rows={1} value={note} disabled={busy !== null}
         onChange={event => { setNote(event.target.value); drafts?.set(draftKey, event.target.value); }} />}</KField>
       <KButton type="submit" variant={snapshot.accept || checks ? "outline" : "primary"} busy={busy === "sending" ? "Sending…" : false}
-        label={snapshot.sendBack.buildNow ? "Send back and build" : "Send back"}
+        label={snapshot.sendBack.buildNow ? "Send back and build" : verbs.sendBack}
         aria-disabled={!armed || busy !== null ? true : undefined} disabled={!note.trim() || busy !== null} />
     </form>}
     {checks}

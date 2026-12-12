@@ -1,15 +1,21 @@
 /** List rows between hairlines under group headings. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import type { ReactNode } from "react";
 import type { ChipTone } from "../../../design/kit.js";
+import { VOCABULARY } from "../../../design/vocabulary.js";
 import { cn } from "./utils.js";
+import { KIcon } from "./k-icon.js";
 
-/** The row's leading status symbol (SF Symbols' circle family): its shape is scannable, its colour only where it means
- * something. Decorative: the row's words say the same thing. */
-export function RowStatusGlyph({ tone: given, verified }: { tone: ChipTone; verified?: boolean }) {
-  // Verified work is the check; anything unknown is a quiet minus (an empty ring would read as a checkbox to tick).
-  const tone = verified ? "done" : given || "muted";
-  // Both the interactive and no-script lists use the same drawing from the stylesheet.
-  return <span className={`so-glyph so-glyph-${tone}`} aria-hidden="true" />;
+const { status } = VOCABULARY;
+const byTone = { needs: status.needsYou, ask: status.needsYou, live: status.building,
+  done: status.complete, failed: status.failed, "": status.waiting };
+
+/** Keep a machine check distinct from a person's completion. */
+export function RowStatusGlyph({ tone, verified, word }: { tone: ChipTone; verified?: boolean; word?: string }) {
+  const state = Object.values(status).find(one => one.word === word);
+  const mark = tone === "failed" ? status.failed : state ?? (verified ? status.ready : byTone[tone]);
+  return <span className={`so-glyph so-glyph-${verified ? "done" : tone || "muted"}`} aria-hidden="true">
+    <KIcon mark={mark} />
+  </span>;
 }
 
 /** A group heading with its count; `right` puts one quiet tool at its end (an Add button, a window choice). */

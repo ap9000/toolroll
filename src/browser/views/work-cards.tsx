@@ -2,7 +2,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { BrowserHomeRow, BrowserResultPanel, BrowserResultShot, BrowserTaskRow, BrowserTaskView } from "../../browser-workspace.js";
 import type { DetailMark, TaskStatus } from "../../task-status.js";
-import { KButton, KOverlay, RowStatusGlyph } from "../ui/kit/index.js";
+import { VOCABULARY } from "../../design/vocabulary.js";
+import { KIcon, KButton, KOverlay, RowStatusGlyph } from "../ui/kit/index.js";
 import { WithCode } from "./task-facts.js";
 
 export type Item = { id: string; title: string; href: string; meta: string; detail: string | null; chip: BrowserTaskRow["word"]; act: string;
@@ -34,7 +35,7 @@ export function CardTitle({ item, title = item.title, status, facts }: {
   const failed = item.chip.tone === "failed" || status?.check === "failed" || status?.headline === "Failed" || facts?.some(one => one.mark === "failed");
   const verified = status === undefined ? !!item.task?.reviewCheck :
     status?.check === "passed" && !facts?.some(one => one.mark !== "ok" && one.mark !== "none");
-  return <h2 className="so-open-t"><RowStatusGlyph tone={failed ? "failed" : item.chip.tone || (item.home ? "ask" : "")} verified={!failed && verified} /><span>{title}</span></h2>;
+  return <h2 className="so-open-t"><RowStatusGlyph tone={failed ? "failed" : item.chip.tone || (item.home ? "ask" : "")} word={status?.headline ?? item.chip.word} verified={!failed && verified} /><span>{title}</span></h2>;
 }
 
 export function kindOf(item: Item) {
@@ -43,7 +44,8 @@ export function kindOf(item: Item) {
 }
 
 const priority = { failed: 0, note: 1, running: 2, none: 2, ok: 3 };
-const tones = { failed: "failed", note: "ask", running: "live", none: "", ok: "done" } as const;
+const { marks, status: states } = VOCABULARY;
+const factsByMark = { failed: marks.failed, note: states.needsYou, running: marks.running, ok: marks.passed };
 
 export function factsOf(item: Item, status?: TaskStatus | null, view?: BrowserTaskView): Fact[] {
   const facts: Fact[] = (status?.details ?? [])
@@ -82,7 +84,7 @@ export function CardFacts({ item, view, status, facts = factsOf(item, status, vi
   return <>
     <div className="so-card-facts">
       {facts.map(({ mark, label, text }, i) => <span key={i} data-fact={mark} title={[label, text].filter(Boolean).join(" · ")}>
-        <RowStatusGlyph tone={tones[mark]} />
+        {mark !== "none" && <KIcon mark={factsByMark[mark]} small />}
         {label === "Checks" && text && mark !== "failed" ? <span data-work-checks>{text}</span>
           : <>{label}{text && mark !== "failed" && <span className={mark === "ok" ? "k-sr" : undefined}> {text}</span>}</>}
       </span>)}
@@ -189,7 +191,7 @@ export function WorkCards({ items, active, narrow, choose, collapsed, collapse, 
   });
   return <section className="so-card-deck" aria-label="Decisions">
     <Pager noun="card" index={index} count={items.length} go={go}>
-      {unseen.length > 0 && <KButton className="so-card-new" data-new-cards="" label={`${unseen.length} new`} onClick={() => go(items.indexOf(unseen[0]!))} />}
+      {unseen.length > 0 && <KButton data-new-cards="" label={`${unseen.length} new`} onClick={() => go(items.indexOf(unseen[0]!))} />}
       <span className="k-grow" />
       <KButton variant="ghost" iconOnly={small ? "plus" : "minus"} label={small ? "Expand card" : "Minimise card"} aria-expanded={!small} onClick={() => collapse(small ? null : current)} />
     </Pager>

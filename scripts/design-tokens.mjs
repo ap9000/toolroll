@@ -114,6 +114,8 @@ function web(themes) {
       else vars["--tr-" + kebab(key)] = value;
     }
   }
+  light["--tr-shadow-float"] = tokens.floatingShadow.light;
+  dark["--tr-shadow-float"] = tokens.floatingShadow.dark;
   for (const [key, value] of Object.entries(tokens.webCompatibility)) {
     const [day, night] = Array.isArray(value) ? value : [value];
     if (day !== null) light["--so-"+key] = day;

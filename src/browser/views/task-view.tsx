@@ -7,6 +7,7 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type MouseEvent, type ReactNode, type SyntheticEvent } from "react";
 import type { MoveTaskRef } from "./move-to-roadmap-dialog.js";
 import { freshDraft, loadDraft, saveDraft, SteerNote, UnsentNote, type SteerDraft } from "./steer-composer.js";
+import { VOCABULARY } from "../../design/vocabulary.js";
 import { HEADLINES, type Headline } from "../../task-status.js";
 import { PlanSheet, PostForm, StepUpContext } from "../ui/index.js";
 import { CheckProgressLine, CompletionReceiptCard, MilestoneProgress, TaskStatusFallbackCard } from "../ui/task-parts.js";
@@ -20,7 +21,7 @@ import { useApprovalPost } from "./approval-form.js";
 import { DecisionCard, type TaskDecideData } from "./decision-card.js";
 import { PlanEditor, TaskApprovalCard, TaskCancelForm, TaskLeadCard, TaskPlanCard, TaskSectionBody } from "./task-view-parts.js";
 import {
-  KApprove, KButton, KChip, KCount, KDisclose, KDocHeader, KDock, KEmpty, KFacts, KHeadlineChip, KInfoLine, KLinkButton, KNote, KOverlay, KRow, KSelect,
+  KApprove, KButton, KChip, KCount, KDisclose, KDocHeader, KDock, KEmpty, KFacts, KHeadlineChip, KIcon, KInfoLine, KLinkButton, KNote, KOverlay, KRow, KSelect,
   KNotice, KSlots, KStepRows, KTextarea, KTiming, KWork, KWorkRecords, KWorkSubagents, openOverlay, useConversation, useKMenu, usePasswordAsked, type KStepRowItem,
 } from "../ui/kit/index.js";
 import { RETRY_NOTE_LIMIT } from "../../needs-you.js";
@@ -699,7 +700,7 @@ function BuildSteps({ steps }: { steps: NonNullable<NonNullable<BrowserTaskView[
   const WORD = { pending: "not started", current: "in progress", completed: "done", blocked: "stuck" } as const;
   return <ol className="so-build-steps" aria-label="Plan steps" data-build-steps="">
     {steps.map((step, index) => <li key={index} data-state={step.state} aria-current={step.state === "current" ? "step" : undefined}>
-      <span className="so-build-step-mark" aria-hidden="true">{step.state === "completed" ? "" : index + 1}</span>
+      <span className="so-build-step-mark" aria-hidden="true">{step.state === "completed" ? <KIcon mark={VOCABULARY.marks.passed} /> : index + 1}</span>
       <span>{step.title}<span className="k-sr">, {WORD[step.state]}</span></span>
     </li>)}
   </ol>;

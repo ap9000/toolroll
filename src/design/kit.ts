@@ -169,6 +169,13 @@ const path = (d: string): IconShape => ["path", { d }];
 const circle = (cx: number, cy: number, r: number): IconShape => ["circle", { cx, cy, r }];
 /** The icons the kit draws (lucide shapes). */
 export const KIT_ICONS = {
+  "alert-circle": [circle(12, 12, 10), path("M12 7v6 M12 17h.01")],
+  "check-circle": [circle(12, 12, 10), path("m7 12 3 3 7-7")],
+  "x-circle": [circle(12, 12, 10), path("m8 8 8 8 M16 8l-8 8")],
+  "pause-circle": [circle(12, 12, 10), path("M9 9v6 M15 9v6")],
+  "loader-circle": [circle(12, 12, 10)],
+  clock: [circle(12, 12, 10), path("M12 6v6l4 2")],
+  chat: [path("M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z")],
   // The app shell's destinations (the rail and the phone menu) and its New task pen.
   home: [path("m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"), path("M9 22V12h6v10")],
   tasks: [path("m3 17 2 2 4-4"), path("m3 7 2 2 4-4"), path("M13 6h8"), path("M13 12h8"), path("M13 18h8")],

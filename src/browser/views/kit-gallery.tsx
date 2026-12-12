@@ -72,7 +72,7 @@ export const samples: Record<string, ReactNode> = {
   KChip: <kit.KChip word="Offline" />,
   KStatus: <kit.KStatus status="running" />,
   KHeadlineChip: <div className="gallery-marks">{Object.values(VOCABULARY.status).map(({ word }) => <kit.KHeadlineChip key={word} headline={word} />)}</div>,
-  RowStatusGlyph: <kit.RowStatusGlyph tone="done" />,
+  RowStatusGlyph: <div className="gallery-marks">{Object.values(VOCABULARY.status).map(({ word }) => <span key={word}><kit.RowStatusGlyph tone="" word={word} /> {word}</span>)}</div>,
   KNotice: <kit.KNotice>Couldn’t save the draft. Try again.</kit.KNotice>,
   KInfoLine: <kit.KInfoLine>Draft saved</kit.KInfoLine>,
   KNote: <kit.KNote>Last edited yesterday</kit.KNote>,

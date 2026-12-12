@@ -1,3 +1,4 @@
+import { VOCABULARY } from "../../design/vocabulary.js";
 import { useState } from "react";
 import { LIBRARY_KINDS, LIBRARY_LABEL, type LibraryItemView, type LibraryDetail } from "../../contracts/library-types.js";
 import { KDisclose, KDoc, KDocHeader, KEmpty, KLinkButton, KNotice, KNote } from "../ui/kit/index.js";
@@ -49,7 +50,7 @@ function Content({ detail, endpoint }: { detail: LibraryDetail; endpoint: string
       const screens = detail.listing.sections.flatMap(section => section.screens);
       const pins = (screen: string | null) => detail.notes.pins.filter(pin => pin.screen === screen).map(pin =>
         <article key={pin.id} id={pin.id} className="library-pin">
-          <KNote>{[pin.status === "filed" ? "Task filed" : pin.status === "done" ? "Done" : "Open", pin.variant, pin.element].filter(Boolean).join(" · ")}</KNote>
+          <KNote>{[pin.status === "filed" ? "Task filed" : pin.status === "done" ? VOCABULARY.groups.done : "Open", pin.variant, pin.element].filter(Boolean).join(" · ")}</KNote>
           <p className="library-text">{pin.body}</p>
           {screen && pin.captureKey && pin.variant && !screens.find(s => s.id === screen)?.variants.some(v => v.key === pin.captureKey) &&
             <p><a className="k-link" target="_blank" rel="noopener noreferrer"
