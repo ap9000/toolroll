@@ -63,6 +63,9 @@ function initRepo(dir: string): string {
   const repo = join(dir, "repo");
   mkdirSync(repo, { recursive: true });
   git(repo, "init", "-q", "-b", "main");
+  // The build's own commit reads the repository's identity (CI has no global one).
+  git(repo, "config", "user.name", "Test");
+  git(repo, "config", "user.email", "test@example.invalid");
   writeFileSync(join(repo, "README.md"), "hello\n");
   git(repo, "add", ".");
   git(repo, "commit", "-q", "-m", "init");
