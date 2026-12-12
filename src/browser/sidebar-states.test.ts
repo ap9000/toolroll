@@ -106,7 +106,16 @@ test("a large snapshot fits one live frame with every count kept: tasks become m
   const long = "漢字\"かな".repeat(40);
   const many = Array.from({ length: 20 }, (_, p) => project(`/r/p${p}`, { working: 6 }, "working",
     Array.from({ length: 6 }, (_, t) => ({ ...task(`t${p}-${t}`, "working", long), title: long }))));
+  // Re-encoding the whole rail for each removal outlived the five-second snapshot on the benchmark.
+  // Count full encodes, independent of the machine's speed. Check the exact double-escaped byte boundary too.
+  const encode = vi.spyOn(JSON, "stringify");
   const bounded = boundProjectSummary(many);
+  const full = encode.mock.calls.filter(([value]) => Array.isArray(value) && value.length === many.length).length;
+  encode.mockRestore();
+  expect(full).toBeLessThanOrEqual(2);
+  const exact = Buffer.byteLength(JSON.stringify({ at: JSON.stringify(bounded) })) + 512;
+  expect(boundProjectSummary(many, exact)).toEqual(bounded);
+  expect(boundProjectSummary(many, exact - 1).flatMap(one => one.tasks)).toHaveLength(bounded.flatMap(one => one.tasks).length - 1);
   expect(size(bounded)).toBeLessThanOrEqual(SUMMARY_BUDGET);
   expect(bounded).toHaveLength(20);
   // Every task is listed or counted.

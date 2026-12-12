@@ -55,38 +55,46 @@ const clip = (text: string, max: number) => text.length <= max ? text : `${text.
  * summed. Nothing is dropped silently: whatever is not listed is counted.
  */
 export function boundProjectSummary(rows: readonly BrowserProjectState[], budget = SUMMARY_BUDGET): BrowserProjectState[] {
-  const size = summaryFrameBytes;
+  // JSON array members are escaped independently. Subtract their encoded bytes and a comma when
+  // another member remains. The two outer quotes are not part of the member inside the frame.
+  const memberBytes = (value: unknown) => utf8.encode(JSON.stringify(JSON.stringify(value))).length - 2;
   const out = rows.map(one => ({ ...one, name: clip(one.name, 80), tasks: one.tasks.map(task => ({ ...task, title: clip(task.title, 120), line: clip(task.line, 120) })) }));
-  while (size(out) > budget) {
+  let bytes = summaryFrameBytes(out);
+  while (bytes > budget) {
     const fullest = out.reduce((best, one, index) => one.tasks.length > (out[best]?.tasks.length ?? -1) ? index : best, -1);
     if (fullest === -1 || out[fullest]!.tasks.length === 0) break;
     const one = out[fullest]!;
-    out[fullest] = { ...one, tasks: one.tasks.slice(0, -1), more: one.more + 1 };
+    bytes -= memberBytes(one.tasks.pop()) + Number(one.tasks.length > 0);
+    bytes += String(one.more + 1).length - String(one.more).length;
+    one.more++;
   }
-  if (size(out) <= budget) return out;
+  if (bytes <= budget) return out;
   // Fold the quietest projects (weakest state last in the list) into one entry until it fits.
   const strength = (one: BrowserProjectState) => DISPLAY_ORDER.indexOf(one.state);
   const order = out.map((one, index) => ({ one, index })).sort((a, b) => strength(b.one) - strength(a.one) || b.index - a.index);
   const folded = new Set<number>();
-  const othersOf = (): BrowserProjectState | null => {
-    if (folded.size === 0) return null;
-    const counts = Object.fromEntries(DISPLAY_ORDER.map(key => [key, [...folded].reduce((sum, index) => sum + out[index]!.counts[key], 0)])) as StateCounts;
-    const state = DISPLAY_ORDER.find(key => key !== 'idle' && counts[key] > 0) ?? 'idle';
-    return { path: null, name: `${folded.size} more ${folded.size === 1 ? 'project' : 'projects'}`, href: '/projects', state, counts, tasks: [], more: folded.size, others: true,
-      asks: [...folded].flatMap(index => out[index]!.asks) };
-  };
-  const assemble = () => { const others = othersOf(); return [...out.filter((_, index) => !folded.has(index)), ...(others === null ? [] : [others])]; };
-  for (const { index } of order) {
-    if (size(assemble()) <= budget) break;
+  const counts = Object.fromEntries(DISPLAY_ORDER.map(key => [key, 0])) as StateCounts;
+  const asks: BrowserAsk[] = [];
+  let others: BrowserProjectState | undefined, priorBytes = 0, askBytes = 0;
+  for (const { one, index } of order) {
+    if (bytes <= budget) break;
+    // The first folded project is replaced. Each subsequent one also removes a separator.
+    bytes -= memberBytes(one) + priorBytes + Number(folded.size > 0);
     folded.add(index);
+    for (const key of DISPLAY_ORDER) counts[key] += one.counts[key];
+    for (const ask of one.asks) {
+      askBytes += memberBytes(ask) + Number(asks.length > 0);
+      asks.push(ask);
+    }
+    const state = DISPLAY_ORDER.find(key => key !== 'idle' && counts[key] > 0) ?? 'idle';
+    others = { path: null, name: `${folded.size} more ${folded.size === 1 ? 'project' : 'projects'}`, href: '/projects', state, counts, tasks: [], more: folded.size, others: true, asks: [] };
+    priorBytes = memberBytes(others) + askBytes;
+    bytes += priorBytes;
   }
-  // Still too large: the oldest asks go last (their counts stay; only their chimes are lost).
-  let assembled = assemble();
-  while (size(assembled) > budget) {
-    const fullest = assembled.reduce((best, one, index) => one.asks.length > (assembled[best]?.asks.length ?? -1) ? index : best, -1);
-    if (fullest === -1 || assembled[fullest]!.asks.length === 0) break;
-    assembled = assembled.map((one, index) => index === fullest ? { ...one, asks: one.asks.slice(0, -1) } : one);
-  }
+  const assembled: BrowserProjectState[] = out.filter((_, index) => !folded.has(index));
+  if (others) assembled.push({ ...others, asks });
+  // Still too large: every project has folded. Only their chimes can be lost.
+  while (bytes > budget && asks.length) bytes -= memberBytes(asks.pop()) + Number(asks.length > 0);
   return assembled;
 }
 /** One thing that needs this person, as the chime knows it: an opaque key (never words), and what it is about. */
