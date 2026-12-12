@@ -23,7 +23,8 @@ export type ReadJob =
   | { kind: 'work-counts'; now: string; access: WorkSummaryAccess }
   | { kind: 'project-summary'; now: string; access: WorkSummaryAccess; actor: string; projects: SidebarProject[]; evidenceRoot: string | null }
   | { kind: 'snapshot'; now: string; job: SnapshotJob }
-  | { kind: 'lead-observations'; now: string; job: LeadObservationJob };
+  | { kind: 'lead-observations'; now: string; job: LeadObservationJob }
+  | { kind: 'warm'; now: string };
 export type ReadReply = { id: number; ok: true; value: unknown } | { id: number; ok: false; error: { name: string; message: string } };
 
 /** More queued reads than this fail at once instead of growing without bound. */
@@ -61,7 +62,7 @@ function readCacheKey(job: ReadJob): string {
   if (job.kind === 'work-counts') {
     return JSON.stringify(['wc', secondBucket, canonicalAccess(job.access)]);
   }
-  if (job.kind === 'snapshot' || job.kind === 'lead-observations') throw new Error('Snapshots and lead observations are never cached by data version.');
+  if (job.kind === 'snapshot' || job.kind === 'lead-observations' || job.kind === 'warm') throw new Error('Snapshots, lead observations and warm-ups are never cached by data version.');
   return JSON.stringify(['ps', secondBucket, canonicalAccess(job.access), job.actor, job.projects, job.evidenceRoot]);
 }
 
@@ -145,6 +146,22 @@ export class ReadExecutor {
    * cached or coalesced: each root carries the workspace revision it was read at, and the write is decided on that. */
   async leadObservations(job: LeadObservationJob): Promise<LeadObservation[]> {
     return await this.#run({ kind: 'lead-observations', now: job.now, job }) as LeadObservation[];
+  }
+
+  /** Start every reader now and run one discarded, read-only Work count on each, so the first person to open Work
+   * after a start or an update doesn't pay for the thread, the connection and cold caches (0.9.172 measured ~1 s).
+   * Best effort and fire-and-forget: a failure only means the first real read warms that reader instead. */
+  warm(now: Date): void {
+    if (this.#closed) return;
+    // Two readers cover a normal visit's list and chrome; more start on demand, as before.
+    while (this.#slots.length < Math.min(this.#size, 2)) {
+      let slot: Slot;
+      try { slot = this.#spawn(); } catch { return; }
+      const id = this.#next++;
+      const done = () => {};
+      slot.busy = { id, job: { kind: 'warm', now: now.toISOString() }, resolve: done, reject: done };
+      try { slot.worker.postMessage({ id, job: slot.busy.job }); } catch { slot.busy = null; }
+    }
   }
 
   #run(job: ReadJob, signal?: AbortSignal): Promise<unknown> {

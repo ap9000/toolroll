@@ -352,6 +352,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     : options.readWorkers && options.readWorkers > 0 ? options.readWorkers : defaultReadWorkers();
   const reads = readFile === null || readWorkers < 1 ? null : new ReadExecutor(readFile, readWorkers);
   const detachReads = reads === null ? () => {} : attachReadExecutor(store, reads);
+  // Warm the readers off the request path so the first Work visit after a start doesn't pay for them.
+  if (reads !== null && process.env["VITEST"] === undefined) setImmediate(() => reads.warm(clock()));
   /** Task checkouts, for Settings → Storage: the pool's own root, or the folder beside the database. */
   const storagePool = (databaseFile: string) => new WorktreePool(store, { root: options.poolRoot ?? join(dirname(databaseFile), "worktrees") });
   const install = installMethod(options.installBin);

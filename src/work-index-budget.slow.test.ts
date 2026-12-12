@@ -208,7 +208,7 @@ test("a kept list expires at the original heartbeat and age, and is never used f
   expect(calls).toHaveBeenCalledTimes(9);
 });
 
-test("a commit outside revision tracking invalidates even during fill, and placement and scope still gate every hit", async () => {
+test("a commit during a fill is never kept, the next visit sees it, and placement and scope still gate every hit", async () => {
   const reader = readExecutorOf(store)!, snapshot = reader.snapshot.bind(reader);
   const calls = await listJobs();
   const other = new DatabaseSync(join(dir, "orders.db"));
@@ -219,7 +219,9 @@ test("a commit outside revision tracking invalidates even during fill, and place
       return answer;
     });
     const path = "/work/rows";
-    expect((await get(path)).body).toContain("During fill");
+    // The first visit serves its own consistent read (taken before the commit landed) and does not keep it;
+    // the next visit reads again and sees the commit, then later identical visits reuse that newer read.
+    expect((await get(path)).body).not.toContain("During fill");
     expect((await get(path)).body).toContain("During fill");
     expect((await get(path)).body).toContain("During fill");
     expect(calls).toHaveBeenCalledTimes(2);

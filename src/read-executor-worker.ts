@@ -32,6 +32,8 @@ parentPort!.on('message', ({ id, job }: { id: number; job: ReadJob }) => {
       : job.kind === 'project-summary' ? projectSummaryOf(connection(), now, job.access, job.actor, job.projects, job.evidenceRoot ?? undefined)
       : job.kind === 'snapshot' ? readSnapshot(connection(), job.job)
       : job.kind === 'lead-observations' ? leadObservations(connection(), job.job)
+      // Warm-up (read-executor.ts warm): open the connection and run one Work count that is thrown away.
+      : job.kind === 'warm' ? (workCountsByProject(connection(), now, { principal: 'operator', repos: null, includeUnplaced: true }), null)
       : (() => { throw new Error('Unknown read.'); })();
     reply = { id, ok: true, value };
   } catch (error) {
