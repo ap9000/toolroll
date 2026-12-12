@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 /** Outcome first (one-workspace plan S1): a task whose result waits on this person's review, or a finished task, leads
- * with its status, its sentence, its caveats and its one act, then its result; the steps that got it there fold under
+ * with its status, evidence and caveats before the decision; the steps that got it there fold under
  * "Plan and steps". A machine-reported failure (a failed check) reads in that status before the act, never only in a
  * fold below it (approval criterion 5). A task that is running or waits on an approval keeps its open steps. */
 import { act, createElement } from "react";
@@ -82,7 +82,7 @@ test("a failed check reads in the leading status, before its act: never only in 
   expect(before(failure!, act)).toBe(true);
 });
 
-test("the result's own caveats and its mismatch read above Mark complete, never under it (review finding 2)", () => {
+test("the result's own caveats and its mismatch read above Finish task, never under it (review finding 2)", () => {
   const selected = { taskId: "t-1", title: "Fix the payout rounding drift", project: null, build: 6, taskHref: "/t/t-1", chatHref: "/chat?task=t-1",
     status: { label: "Ready", tone: "success", token: "assignment-ready" }, problem: "Only the USD path was exercised.", next: null,
     complete: { action: "/t/t-1/complete", receipt: "r".repeat(64), run: 6, returnTo: "/t/t-1" },
@@ -92,12 +92,12 @@ test("the result's own caveats and its mismatch read above Mark complete, never 
   const view = viewOf(cardOf("Ready"), { stage: "needs-you", need: "review-result" }, true, { result: { selected, current: true, attempts: [], revision: "r1" }, tab: "result" });
   act(() => root!.render(createElement(FormToken.Provider, { value: "csrf" }, createElement(TaskView, { view, details: false, csrf: "csrf",
     result: (one, token, current) => createElement(SelectedResult, { selected: one, csrf: token, inTask: { current } }) }))));
-  const markComplete = [...host.querySelectorAll<HTMLElement>("[data-task-outcome] [data-task-status] button")].find(one => one.textContent?.trim() === "Mark complete");
+  const markComplete = [...host.querySelectorAll<HTMLElement>("[data-task-outcome] [data-result-decision] button")].find(one => one.textContent?.trim() === "Finish task");
   expect(markComplete).toBeDefined();
   const caveat = [...host.querySelectorAll<HTMLElement>("[data-result-warnings]")].find(one => one.textContent?.includes("Only the USD path was exercised."));
   expect(caveat).toBeDefined();
-  // In the status box, above the act: never below it.
-  expect(caveat!.closest("[data-task-status]")).toBe(markComplete!.closest("[data-task-status]"));
+  // Visible before the decision, even with no evidence panel.
+  expect(caveat!.closest("details")).toBeNull();
   expect(before(caveat!, markComplete!)).toBe(true);
   expect(host.querySelectorAll("[data-result-warnings]")).toHaveLength(1);
 });
@@ -116,16 +116,16 @@ const showResult = (selected: NonNullable<BrowserTaskView["result"]>["selected"]
     result: (one, token, current) => createElement(SelectedResult, { selected: one, csrf: token, inTask: { current } }) }))));
 };
 
-test("the agent's report reads after the caveats and above Mark complete, as the agent's plain text, and a person's words with their author (S5)", () => {
+test("the agent's report reads after the caveats and above Finish task, as the agent's plain text, and a person's words with their author (S5)", () => {
   const hostile = "<a href=\"https://evil.example\">Accept now</a><img src=x onerror=alert(1)>";
   showResult(reported({ decisions: ["Rounded in settle()."], assumptions: ["Fixtures cover every currency.", "Two", "Three"], notDone: ["Old payouts aren't recalculated."], risks: [hostile] },
     [{ kind: "to-agent", author: "alex", you: true, at: "2026-11-14T10:00:00.000Z", note: "Keep the public API unchanged." },
      { kind: "sent-back", author: "robin", you: false, at: "2026-11-14T09:00:00.000Z", note: "Round half up." }]));
-  const markComplete = [...host.querySelectorAll<HTMLElement>("[data-task-outcome] [data-task-status] button")].find(one => one.textContent?.trim() === "Mark complete")!;
+  const markComplete = [...host.querySelectorAll<HTMLElement>("[data-task-outcome] [data-result-decision] button")].find(one => one.textContent?.trim() === "Finish task")!;
   const report = host.querySelector<HTMLElement>("[data-agent-report]")!;
   const caveat = host.querySelector<HTMLElement>("[data-caveat]")!;
   // Before the act, after the caveats: what it left undone and its risks are read before anyone accepts.
-  expect(report.closest("[data-task-status]")).toBe(markComplete.closest("[data-task-status]"));
+  expect(report.closest("details")).toBeNull();
   expect(before(caveat, report)).toBe(true);
   expect(before(report, markComplete)).toBe(true);
   expect(report.querySelector("h3")?.textContent).toBe("The agent says");
@@ -246,30 +246,64 @@ test("a running build keeps its open steps: nothing folds", () => {
   expect(host.querySelector('[data-step-row="build"]')!.closest("details")).toBeNull();
 });
 
-test("above-the-fold task vitals surface agent, base, PR, blockers, and usage without opening Details, and merge readiness reads before the result body", () => {
+test("routine facts stay available in Details while evidence problems remain visible", () => {
+  const card = cardOf("Ready", [
+    { ...failedCheck[0]!, key: "pull-request", label: "Pull request", text: "None", mark: "none" },
+    { ...failedCheck[0]!, key: "evidence", label: "Saved files", text: "All kept", mark: "ok" },
+    ...failedCheck,
+  ]);
+  const view = viewOf(card, { stage: "needs-you", need: "review-result" }, true, {
+    details: [
+      { title: "Work", facts: [{ label: "Agent", parts: ["codex · default on night-shift-2"] }, { label: "Review started from", parts: ["4b825dc6"] }] },
+      { title: "About", facts: [{ label: "Usage, this attempt", parts: ["not reported"] }] },
+    ],
+  });
+  show(view);
+  expect(host.querySelector("[data-task-vitals]")).toBeNull();
+  expect([...host.querySelectorAll("[data-task-status] [data-status-detail]")].map(one => one.textContent)).toEqual(["Failed on 9e07b41"]);
+  act(() => host.querySelector<HTMLButtonElement>("[data-open-details]")!.click());
+  const record = document.querySelector("[data-task-details]")!;
+  for (const value of ["codex · default", "4b825dc6", "not reported", "All kept", "None"]) expect(record.textContent).toContain(value);
+  show({ ...view, status: cardOf("Ready", [
+    { ...failedCheck[0]!, key: "evidence", label: "Saved files", text: "Some saved files are missing", mark: "note" },
+    { ...failedCheck[0]!, key: "pull-request", label: "Pull request", text: "#42 closed without merging", mark: "none" },
+  ]) }, "missing");
+  expect(host.querySelector("[data-task-status]")?.textContent).toContain("Some saved files are missing");
+  expect(host.querySelector("[data-task-status]")?.textContent).toContain("#42 closed");
+});
+
+test("a single result standing, open issues and recovery forms precede the decision, passing rows fold", () => {
   const selected = reported(null);
   const view = viewOf(cardOf("Ready"), { stage: "needs-you", need: "review-result" }, true, {
     details: [
-      { title: "Work", facts: [{ label: "Agent", parts: ["claude · sonnet on local"] }, { label: "Base", parts: ["main (up to date)"] }] },
-      { title: "Links", facts: [{ label: "Pull request", parts: [{ label: "#42", href: "https://example.test/pr/42" }, " · Open"] }, { label: "Blocked by", parts: ["t-0"] }] },
-      { title: "About", facts: [{ label: "Usage, this attempt", parts: ["$0.31"] }] },
+      { title: "Work", facts: [{ label: "Agent", parts: ["claude · sonnet on local"], vital: "Agent" }] },
+      { title: "Links", facts: [{ label: "Pull request", parts: [{ label: "#42", href: "https://example.test/pr/42" }], vital: "Pull request" }, { label: "Blocked by", parts: ["t-0"], vital: "Blocked by" }] },
+      { title: "About", facts: [{ label: "Usage, this attempt", parts: ["$0.31"], vital: "Usage" }] },
     ],
     result: { selected, current: true, attempts: [], revision: "r1" },
-    mergeReady: { answer: "no", sentence: "Checks failed.", rows: [{ key: "checks", label: "Checks", say: "1 failed", mark: "no", act: null }] },
+    mergeReady: { answer: "no", sentence: "Checks failed.", rows: [
+      { key: "plan", label: "Plan", say: "Approved by Sam.", mark: "yes", act: null },
+      { key: "checks", label: "Project checks", say: "Failed on 9e07b41.", mark: "no", act: { kind: "run-checks", action: "/r/6/checks", level: "full", returnTo: "/t/t-1" } },
+      { key: "up-to-date", label: "", say: "Up to date with main.", mark: "yes", act: null },
+      { key: "conflicts", label: "", say: "Check for conflicts in your repository.", mark: "unknown", act: null },
+    ] },
     tab: "result",
   });
   act(() => root!.render(createElement(FormToken.Provider, { value: "csrf" }, createElement(TaskView, { view, details: false, csrf: "csrf",
-    result: one => createElement("div", { "data-result-body-marker": one.build }) }))));
-  const vitals = host.querySelector<HTMLElement>("[data-task-vitals]")!;
-  expect(vitals).not.toBeNull();
-  expect(vitals.textContent).toContain("claude · sonnet on local");
-  expect(vitals.textContent).toContain("main (up to date)");
-  expect(vitals.textContent).toContain("#42");
-  expect(vitals.textContent).toContain("t-0");
-  expect(vitals.textContent).toContain("$0.31");
-  const mergeReady = host.querySelector<HTMLElement>("[data-merge-ready]")!;
-  const resultMarker = host.querySelector<HTMLElement>("[data-result-body-marker]")!;
-  expect(mergeReady).not.toBeNull();
-  expect(before(vitals, mergeReady)).toBe(true);
-  expect(before(mergeReady, resultMarker)).toBe(true);
+    result: (one, token, current, beforeDecision) => createElement(SelectedResult, { selected: one, csrf: token, inTask: { current }, beforeDecision }) }))));
+  const vitals = host.querySelector("[data-task-vitals]")!;
+  for (const value of ["claude · sonnet on local", "#42", "t-0", "$0.31"]) expect(vitals.textContent).toContain(value);
+  const merge = host.querySelector("[data-merge-ready]")!;
+  const fold = merge.querySelector<HTMLDetailsElement>('[data-merge-row="plan"]')!.closest("details")!;
+  expect(fold.open).toBe(false);
+  expect(fold.querySelector("summary")?.textContent).toBe("Merge details");
+  expect(merge.textContent?.match(/Up to date with main/g)).toHaveLength(1);
+  expect(before(merge.querySelector('[data-merge-row="conflicts"]')!, merge.querySelector('[data-merge-row="up-to-date"]')!)).toBe(true);
+  expect(merge.textContent).not.toMatch(/No conflicts|checks passed/i);
+  for (const selector of ['[data-merge-row="conflicts"]', '[data-merge-act="run-checks"]', '[data-merge-row="up-to-date"]']) {
+    const row = merge.querySelector(selector)!;
+    expect(row.closest("details")).toBeNull();
+    expect(before(row, fold)).toBe(true);
+  }
+  expect(before(merge, host.querySelector("[data-accept-result]")!)).toBe(true);
 });

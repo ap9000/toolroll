@@ -1,14 +1,14 @@
 /**
  * The app shell (UI revamp wave B; prototype app.js `rail`, `phoneHeader`, `dock`): the slim rail at a desk, the
- * phone header (menu · title · search) and the phone dock with the Needs-you button beside the screen's one primary.
+ * phone header (menu · title · Needs you · search). The phone dock is reserved for the page’s own primary action.
  * Every Needs-you figure here reads the one count the server sends (`workspace.needsYou`, the Tasks list's own count
- * for its scope), so the rail, the header, the dock and Home never disagree.
+ * for its scope), so the rail, the header and Home never disagree.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { BrowserProjectState, BrowserTasksView, BrowserWorkspace, BrowserWorkView } from "../browser-workspace.js";
-import { KButton, KChip, KCount, KDockNeeds, KIcon, KNote } from "./ui/kit/index.js";
+import type { BrowserProjectState, BrowserTaskRow, BrowserTasksView, BrowserWorkspace, BrowserWorkView } from "../browser-workspace.js";
+import { KButton, KChip, KCount, KDockNeeds, KIcon } from "./ui/kit/index.js";
 import { openMenu, openOverlay } from "./ui/kit/behavior.js";
 import type { KitIcon } from "../design/kit.js";
 import { PostForm } from "./ui/index.js";
@@ -31,7 +31,7 @@ function needsOf(workspace: BrowserWorkspace): Needs {
 /**
  * The one Needs-you count, kept current on every page (UI revamp wave B): the page's own read sets it, a page that
  * re-reads its workspace sets it again, and when work moves the summary room's snapshot carries the same count (the
- * Tasks list's own figure: every project's in `needsYou`, each project's on its row), so the rail, the dock, its sheet
+ * Tasks list's own figure: every project's in `needsYou`, each project's on its row), so the rail, the phone shortcut, its sheet
  * and the tab title never disagree or go stale, and no page reads a whole list again just for its number. A sensitive
  * page holds no live connection, so there it changes only with the page.
  */
@@ -71,13 +71,18 @@ function Brand() {
   return <a className="so-rail-brand" href="/"><span className="so-brand-mark" aria-hidden="true"><i /><i /><i /></span>Toolroll</a>;
 }
 
-/** The destinations, each with its icon; Work wears the ink Needs-you count. */
+/** Work already offers this count and destination in its filters. */
+function hasNeedsFilter({ view }: BrowserWorkspace) {
+  return view?.kind === "work" && view.list.tabs.some(tab => tab.key === "needs-you");
+}
 function Destinations({ workspace, needs }: { workspace: BrowserWorkspace; needs: Needs }) {
   return <>{workspace.navigation.map(item => {
-    const counted = (item.label === "Work" || item.label === "Home") && needs.count > 0;
+    // Across projects the rail needs its total alongside the individual project counts.
+    const counted = (item.label === "Work" || item.label === "Home") && needs.count > 0
+      && (workspace.projects.length > 1 || !hasNeedsFilter(workspace));
     return <a key={item.href} className="so-nav" href={item.href} aria-current={item.active ? "page" : undefined}>
       {item.label === "Chat" ? <ChatIcon /> : <KIcon name={NAV_ICONS[item.label] ?? "more"} />}<span className="so-nav-l">{item.label}</span>
-      {counted && <><span className="k-count ink" title={needs.label} data-needs-count>{needs.count}{needs.saturated ? "+" : ""}</span><span className="k-sr">{`, ${needs.label}`}</span></>}
+      {counted && <><span className="k-count ink" title={needs.label} aria-hidden="true" data-needs-count>{needs.count}{needs.saturated ? "+" : ""}</span><span className="k-sr">{`, ${needs.label}`}</span></>}
     </a>;
   })}</>;
 }
@@ -91,12 +96,15 @@ function RailProjects({ workspace, states, current }: { workspace: BrowserWorksp
   const rows = states !== null && states.length > 0
     ? states.filter(one => one.path !== null && !one.others).map(one => ({ key: one.path!, name: one.name, href: workHrefOf(one.path!), needs: one.needsYou ?? pageNeeds(one.path!) }))
     : workspace.projects.map(one => ({ key: one.path, name: one.name, href: workHrefOf(one.path), needs: pageNeeds(one.path) }));
+  // Keep the breakdown where it adds information beyond the Work total.
+  const scope = workspace.needsYou?.scope;
+  const repeated = scope === null && rows.length === 1 ? rows[0]?.key : scope === current ? scope : null;
   const managing = new URL(workspace.path, "http://local").pathname.startsWith("/projects");
   return <nav aria-label="Projects" className="so-rail-projects" data-live data-sidebar-slot="projects">
     <p className="so-rail-h">Projects</p>
     {rows.map(row => <a key={row.key} className="so-nav so-nav-sub" href={row.href} aria-current={row.key === current ? "true" : undefined} title={row.name}>
       <span className="so-pdot" aria-hidden="true" /><span className="so-nav-l">{row.name}</span>
-      {row.needs > 0 && !workspace.sensitive && <span className="so-nav-n k-num" aria-label={`${row.needs} ${row.needs === 1 ? "needs" : "need"} you`}>{row.needs}</span>}
+      {row.needs > 0 && !workspace.sensitive && row.key !== repeated && <span className="so-nav-n k-num" aria-label={`${row.needs} ${row.needs === 1 ? "needs" : "need"} you`}>{row.needs}</span>}
     </a>)}
     <a className="so-nav so-nav-sub so-nav-manage" href="/projects" aria-current={managing ? "page" : undefined} data-manage-projects><KIcon name="projects" small /><span className="so-nav-l">Manage projects</span></a>
   </nav>;
@@ -180,20 +188,27 @@ function NavSheet({ workspace, trigger, onClose, states, current }: { workspace:
 /** The phone header: the menu (or Back), the screen's title, and Search. Hidden at a desk. */
 export function PhoneHeader({ workspace, title, back, states, current, trailing }: { workspace: BrowserWorkspace; title: string; back?: string | null; states: BrowserProjectState[] | null; current: string | null; trailing?: ReactNode }) {
   const [sheet, setSheet] = useState<HTMLElement | null>(null);
+  const view = workspace.view;
+  const Title = (!view && workspace.conversation) || view?.kind === "work" || view?.kind === "roadmap" || view?.kind === "roadmap-item" ||
+    view?.kind === "archive" || (view?.kind === "agents" && !view.selected) ? "h1" : "p";
   return <header className="so-ph">
     {back ? <a className="k-btn k-btn-ghost k-btn-icon" href={back} aria-label="Back" title="Back"><KIcon name="back" /></a>
       : <KButton variant="ghost" iconOnly="menu" label="Open navigation" aria-haspopup="dialog" onClick={event => setSheet(event.currentTarget)} />}
-    <p className="so-ph-t">{title}</p>
+    <Title className="so-ph-t">{title}
+      {workspace.projects.length > 1 && workspace.needsYou && <span className="k-dock-needs-s">{workspace.needsYou.scope === null
+        ? "All projects" : workspace.projects.find(one => one.path === workspace.needsYou?.scope)?.name}</span>}
+    </Title>
     {trailing}
+    <NeedsDock workspace={workspace} />
     {!workspace.sensitive && <KButton variant="ghost" iconOnly="search" label="Search" onClick={event => openSearch(event.currentTarget)} />}
     {sheet && <NavSheet workspace={workspace} trigger={sheet} onClose={() => setSheet(null)} states={states} current={current} />}
   </header>;
 }
 
-type SheetRow = { id: string; title: string; href: string; project: string | null; age: string; word: string; group: string };
+type SheetRow = { id: string; title: string; href: string; project: string | null; age: string; word: BrowserTaskRow["word"]; group: string };
 type SheetRead = { state: "loading" } | { state: "failed" } | { state: "ready"; rows: SheetRow[]; more: boolean; order: NeedsOrder };
 
-const ASK_WORD: Record<string, string> = { decide: "Decision", review: "Ready", unblock: "Blocked" };
+const ASK_WORD: Record<string, string> = { decide: "Decision", review: "Review needed", unblock: "Blocked" };
 /** What the Needs-you list holds, read from the Tasks list it opens (the same rows, in the same groups), in the order
  * asked (null: this browser's own). */
 async function readNeeds(href: string, order: NeedsOrder | null): Promise<{ rows: SheetRow[]; more: boolean; order: NeedsOrder }> {
@@ -208,17 +223,16 @@ async function readNeeds(href: string, order: NeedsOrder | null): Promise<{ rows
     publish(href, read.list.needsYou);
     // The waiting tasks ride the list's own rows (`need`), the other asks the groups: the sheet lists both.
     const groups = workNeedGroups(read);
-    return { rows: groups.flatMap(group => group.rows.map(row => ({ id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, group: group.label,
-      word: ASK_WORD[group.key] ?? "Needs you" }))), more: groups.some(group => group.count > group.rows.length), order: read.list.order ?? "newest" };
+    return { rows: groups.flatMap(group => group.rows.map(row => ({ ...row, group: group.label,
+      href: row.action?.label === "Open result" ? row.action.href : row.href,
+      word: row.task?.word ?? { word: ASK_WORD[group.key] ?? "Needs you", tone: "ask" as const } }))), more: groups.some(group => group.count > group.rows.length), order: read.list.order ?? "newest" };
   }
   const view = read;
   if (!view || view.kind !== "tasks") throw new Error("unavailable");
   const label = (group: string): string => group in ASK_LABEL ? ASK_LABEL[group as keyof typeof ASK_LABEL] : "Waiting on you";
   publish(href, view.needsYou);
   return {
-    rows: view.rows.map(row => ({ id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, group: label(row.group),
-      // The specific ask, never the list's own name again (the same words Home uses).
-      word: row.chip ?? (row.status.label === "Needs you" ? ASK_WORD[row.group] ?? row.status.label : row.status.label) })),
+    rows: view.rows.map(row => ({ ...row, group: label(row.group) })),
     more: view.pages.next !== null, order: view.order ?? "newest",
   };
 }
@@ -240,7 +254,7 @@ function NeedsSheet({ needs, trigger, onClose }: { needs: Needs; trigger: HTMLEl
     if (group) group.rows.push(row); else groups.push({ label: row.group, rows: [row] });
   }
   return <ShellOverlay className="k-sheet so-needs-sheet" label="Needs you" trigger={trigger} onClose={onClose}>
-    <div className="k-sheet-h"><div className="k-sheet-ht"><h2>Needs you <KCount n={needs.count} ink /></h2><KNote>{needs.label}</KNote></div>
+    <div className="k-sheet-h"><div className="k-sheet-ht"><h2 aria-label={needs.label}>Needs you <KCount n={needs.count} ink />{needs.saturated && "+"}</h2></div>
       {(read.state === "ready" ? read.rows.length > 1 : asked !== null) && <span data-needs-order={order}><NeedsOrderSelect order={order} onChange={next => { keepNeedsOrder(next); setAsked(next); setRead({ state: "loading" }); }} /></span>}
       <KButton variant="ghost" iconOnly="x" label="Close" data-k-close="" /></div>
     <div className="k-sheet-b">
@@ -251,7 +265,7 @@ function NeedsSheet({ needs, trigger, onClose }: { needs: Needs; trigger: HTMLEl
         <p className="so-tri-g">{group.label}</p>
         {group.rows.map(row => <a key={row.id} className="so-ti" href={row.href}>
           <span className="so-ti-t">{row.title}</span>
-          <span className="so-ti-m"><KChip word={row.word} tone="ask" />{row.project && <span>{row.project}</span>}<span className="k-num">{row.age}</span></span>
+          <span className="so-ti-m"><KChip {...row.word} />{row.project && <span>{row.project}</span>}<span className="k-num">{row.age}</span></span>
         </a>)}
       </div>)}
       {read.state === "ready" && read.more && <p className="so-sheet-line"><a className="k-link" href={needs.href}>See them all in Work</a></p>}
@@ -259,18 +273,15 @@ function NeedsSheet({ needs, trigger, onClose }: { needs: Needs; trigger: HTMLEl
   </ShellOverlay>;
 }
 
-/** The phone dock: the Needs-you button (always one tap away) beside the screen's one primary, which the page's own
- * `KDock` / `dock()` draws into the same bar. */
+/** One tap in the phone header. A read failure still offers the full list in Work. */
 export function NeedsDock({ workspace }: { workspace: BrowserWorkspace }) {
   const needs = useNeeds(workspace);
   const [sheet, setSheet] = useState<HTMLElement | null>(null);
-  const close = useCallback(() => setSheet(null), []);
-  // Shown on a sensitive page too: the count and its list are reads, like the rail's own count (no form, no room).
-  if (needs.count === 0) return null;
-  return <div className="so-dock" data-needs-dock>
-    <KDockNeeds count={needs.count} label={needs.label} scope={needs.scope === null ? "All projects" : needs.label} onOpen={event => setSheet(event.currentTarget)} />
-    {sheet && <NeedsSheet needs={needs} trigger={sheet} onClose={close} />}
-  </div>;
+  if (hasNeedsFilter(workspace) || (!needs.count && !sheet)) return null;
+  return <>
+    <KDockNeeds count={needs.count} saturated={needs.saturated} label={needs.label} onOpen={event => setSheet(event.currentTarget)} />
+    {sheet && <NeedsSheet needs={needs} trigger={sheet} onClose={() => setSheet(null)} />}
+  </>;
 }
 
 /** Chat's icon: a speech bubble, drawn like the kit's icons (the kit's set has none for it yet). */

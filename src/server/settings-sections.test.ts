@@ -20,7 +20,7 @@ import { SCRIPT_INVENTORY } from "./settings-scripts.js";
 import { CHANGE_DOCUMENTS, SETTINGS_SECTIONS, type SectionDeclaration, type SectionPolicy } from "./settings-section-table.js";
 import { computersSections } from "./settings-computers.js";
 import {
-  PROJECT_NOT_AVAILABLE, admitSection, askedSection, changeDocumentData, generalSections, renderAreaData, resolveSettingsProject, sessionProjectCheck,
+  PROJECT_NOT_AVAILABLE, admitSection, askedSection, changeDocumentData, generalSections, renderAreaData, resolveSettingsProject, sessionProjectCheck, systemVersion,
   type GeneralDeps, type SectionImpl, type SectionImpls, type SectionPerson,
 } from "./settings-sections.js";
 
@@ -93,7 +93,6 @@ const READS: Record<string, readonly string[]> = {
   appearance: Object.keys(PERSONAS),
   "this-browser": ["operator", "installation approver", "project-limited approver", "viewer", "API token", "read-only token"],
   "your-password": ["operator", "installation approver", "project-limited approver", "viewer", "API token", "read-only token"],
-  version: Object.keys(PERSONAS),
   "install-mode": Object.keys(PERSONAS),
   "owner-mode": Object.keys(PERSONAS),
   "task-sizing": ["operator", "installation approver", "viewer", "API token", "read-only token", "local owner"],
@@ -102,7 +101,7 @@ const READS: Record<string, readonly string[]> = {
   advanced: Object.keys(PERSONAS),
   "local-mode": ["operator", "installation approver", "project-limited approver", "viewer", "local owner"],
 };
-const DEPS: GeneralDeps = { updatesVersion: () => "9.9.9", packageVersion: "9.9.9", firstResult: () => null, passwordless: () => true, localModeOn: () => true,
+const DEPS: GeneralDeps = { passwordless: () => true, localModeOn: () => true,
   installMode: () => ({ mode: "team", facts: ["existing-install"], declared: null }), taskSizing: () => ({ on: false, chosen: false, sizer: null, available: "claude", byEnv: false }), flexible: () => ({ on: false }),
   flexibleSignIn: () => ({ state: "none" }), passwordFree: () => false };
 
@@ -166,26 +165,24 @@ describe("admission runs before any loader: a denied section is never read", () 
     expect(admitSection(synthetic({ scope: "act" }), PERSONAS["read-only token"]!)).toEqual({ ok: false, why: "scope" });
   });
   test("Version: an operator's browser session reads the package's own version with no installation data (no Telegram file)", () => {
-    const updatesVersion = vi.fn(() => "9.9.9");
-    const read = (person: SectionPerson) => render(() => renderAreaData("general", generalSections({ ...DEPS, updatesVersion, packageVersion: "1.2.3" }), base(person), { section: null, open: false }).sections);
-    const operator = serialized(read({ ...OPERATOR, installation: false }));
-    expect(operator).toContain('"id":"version"');
-    expect(operator).toContain("1.2.3");
-    expect(updatesVersion).not.toHaveBeenCalled();
-    expect(serialized(read({ ...PERSONAS["installation approver"]!, installation: false }))).not.toContain('"id":"version"');
-    expect(updatesVersion).not.toHaveBeenCalled();
+    const load = vi.fn(() => ({ current: "9.9.9" }));
+    const read = (person: SectionPerson) => systemVersion({ ...person, installation: false }, "1.2.3", load, () => null);
+    expect(read(OPERATOR).version).toBe("1.2.3");
+    expect(read(PERSONAS["installation approver"]!).version).toBeNull();
+    expect(read(PERSONAS["API token"]!).version).toBeNull();
+    expect(load).not.toHaveBeenCalled();
   });
   test("Version says when the service and the toolroll command run different builds, with the command, to whoever reads installation data", () => {
     const words = "Your Toolroll service runs 0.9.116, but `toolroll` is 0.9.127. Run `toolroll update --yes` to bring them together.";
     const runtimeDrift = vi.fn(() => words);
-    const read = (person: SectionPerson) => render(() => serialized(renderAreaData("general", generalSections({ ...DEPS, runtimeDrift }), base(person), { section: null, open: false }).sections));
-    const operator = read(OPERATOR);
-    expect(operator).toContain("toolroll update --yes");
+    const read = (person: SectionPerson) => systemVersion(person, "1.2.3", () => ({ current: "9.9.9" }), runtimeDrift);
+    expect(read(OPERATOR)).toMatchObject({ version: "9.9.9", runtimeDrift: words });
+    expect(read(PERSONAS["viewer"]!).runtimeDrift).toBe(words);
     runtimeDrift.mockClear();
-    expect(read({ ...OPERATOR, installation: false })).not.toContain("toolroll update --yes");
-    expect(read(PERSONAS["project-limited approver"]!)).not.toContain("toolroll update --yes");
+    expect(read({ ...OPERATOR, installation: false }).runtimeDrift).toBeNull();
+    expect(read(PERSONAS["project-limited approver"]!).runtimeDrift).toBeNull();
     expect(runtimeDrift).not.toHaveBeenCalled();
-    expect(render(() => serialized(renderAreaData("general", generalSections({ ...DEPS, runtimeDrift: () => null }), base(OPERATOR), { section: null, open: false }).sections))).not.toContain("toolroll update --yes");
+    expect(systemVersion(OPERATOR, "1.2.3", () => ({ current: "9.9.9" }), () => null).runtimeDrift).toBeNull();
   });
 });
 
@@ -194,7 +191,7 @@ describe("what each persona reads and may do on General", () => {
     render(() => serialized(renderAreaData("general", generalSections(DEPS), base(person, advanced), { section: open ? "advanced" : null, open }).sections));
   test("a viewer keeps every read they have today; controls follow what they may change", () => {
     const viewer = page(PERSONAS["viewer"]!);
-    for (const id of ["appearance", "this-browser", "your-password", "version", "advanced"]) expect(viewer).toContain(`"id":"${id}"`);
+    for (const id of ["appearance", "this-browser", "your-password", "advanced"]) expect(viewer).toContain(`"id":"${id}"`);
     expect(viewer).toContain("Forget now");
     expect(viewer).toContain('"advanced":"on"');
     expect(viewer).toContain("/settings/passwordless");
@@ -214,7 +211,7 @@ describe("what each persona reads and may do on General", () => {
   });
   test("an operator's full session turns local mode off on its change document; the local owner is offered a password", () => {
     expect(page(OPERATOR)).toContain('/settings/change/local-mode');
-    expect(page(OPERATOR)).toContain("Open updates");
+    expect(page(OPERATOR)).not.toContain('"id":"version"');
     const owner = page(PERSONAS["local owner"]!);
     expect(owner).toContain("Set a password");
     expect(owner).not.toContain("/settings/change/local-mode");

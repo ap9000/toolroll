@@ -848,7 +848,6 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/run-closeout.ts#closeOutCheckouts@1": 4,
     "src/runner.ts#recoverDead@1>recovery:store.transact(_)@1": 3,
     "src/scope.ts#proveAccountNow@1": 4,
-    "src/serve.ts#buildDecisionServer@1>checkLocalAgents@1": 2,
     "src/serve.ts#buildDecisionServer@1>connectionCheck@1": 2,
     "src/serve.ts#buildDecisionServer@1>handle@1": 4,
     "src/serve.ts#buildDecisionServer@1>sendScreen@1": 2,

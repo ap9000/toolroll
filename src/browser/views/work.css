@@ -1,45 +1,35 @@
 /* Work ("/", the one-workspace plan S2a): the list and the selected task. It wears Home's two-pane rules (home.css,
  * `.so-home`) and changes the split: the list is the wide sheet, the selected task the panel beside it (a drawer from
- * 901 to 1149px, none on a phone). Tokens only: ink marks what waits on you, blue only running, green only finished,
- * red only what went wrong; hairlines, not boxes. Scoped under [data-view] like home.css. */
+ * 901 to 1149px, none on a phone). */
 [data-view]:has(> .so-work) { min-height: 0; }
 
-/* The title, the project in view, and the segments of the one list. */
-[data-view] .so-work .so-work-h { flex: none; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--so-space-sm) var(--so-space-2xl); padding: var(--so-space-lg) var(--so-space-2xl) var(--so-space-md); }
-[data-view] .so-work .so-work-hl { display: flex; align-items: baseline; gap: var(--so-space-md); min-width: 0; }
-[data-view] .so-work .so-work-t { margin: 0; font: 600 18px/1.3 var(--so-font-sans); letter-spacing: -0.015em; color: var(--so-ink); }
-[data-view] .so-work .so-work-p { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--so-muted); }
-[data-view] .so-work .so-work-tools { display: flex; align-items: center; gap: var(--so-space-xs); min-width: 0; max-width: 100%; }
-[data-view] .so-work .so-work-h .k-seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+/* The kit top bar owns the title and insets. Long project names give way to the controls. */
+.so-work .k-tb { flex: none; }
+.so-work .k-tb-ctx { min-width: 0; max-width: 25%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.so-work-tools { display: flex; align-items: center; gap: var(--so-space-xs); max-width: 100%; flex-wrap: wrap; }
+.so-work-tools .so-needs-order .k-sel { height: 30px; line-height: 28px; border-color: transparent; background-color: transparent; color: var(--so-muted); }
+@media (hover: hover) and (pointer: fine) { .so-work-tools .so-needs-order .k-sel:hover { background-color: var(--so-soft); color: var(--so-ink); } }
 [data-view] .so-work .so-work-setup { margin: 0; padding: 0 var(--so-space-2xl) var(--so-space-sm); font-size: 13px; }
 
 /* The list, wide; the panel beside it. */
-[data-view] .so-work .so-work-split { grid-template-columns: minmax(0, 1fr); }
+[data-view] .so-work .so-work-split { grid-template-columns: minmax(0, 1fr); border-top: 0; }
 [data-view] .so-work .so-work-split.has-panel { grid-template-columns: minmax(0, 1fr) minmax(360px, 440px); }
-[data-view] .so-work .so-work-list { padding: 0 0 var(--so-space-2xl); }
 [data-view] .so-work .so-work-split:not(.has-panel) .so-work-list { border-right: 0; }
-[data-view] .so-work .so-work-grp .k-grp { margin-top: var(--so-space-md); padding: 0 var(--so-space-xl); color: var(--so-muted); font-weight: 500; }
-/* Newest / Oldest first beside the views: the same height as their track. */
-[data-view] .so-work .so-work-tools > [data-needs-order] { flex: none; display: inline-flex; }
-[data-view] .so-work .so-work-tools .so-needs-order .k-sel { height: 30px; line-height: 28px; }
-[data-view] .so-work .so-needs-order-i { display: none; }
-[data-view] .so-work .so-work-row { cursor: pointer; }
-[data-view] .so-work .so-work-row[data-selected] .k-row { background: var(--so-soft); }
-[data-view] .so-work .so-work-more, [data-view] .so-work .so-tri-more { display: block; margin: 0; padding: var(--so-space-sm) var(--so-space-xl); font-size: 12.5px; color: var(--so-muted); }
+.so-work-grp .k-count { font: var(--so-typography-mono-count); line-height: 18px; }
+[data-view] .so-inset .so-work-row { padding: 0; cursor: pointer; }
 [data-view] .so-work .so-work-pages { padding: var(--so-space-md) var(--so-space-xl) 0; }
 [data-view] .so-work .so-work-none { color: var(--so-muted); }
 [data-view] .so-work .so-work-said-t { font-weight: 600; }
 [data-view] .so-work [data-work-said] { padding: 10px var(--so-space-xl) var(--so-space-xs); }
-@media (min-width: 761px) {
-  /* A row: its chip, its title over one quiet line, its project and age, and its one act in a steady column. */
-  [data-view] .so-work .so-work-list .k-row { grid-template-columns: 84px minmax(0, 1fr) auto 156px; grid-template-areas: "c t m a" "c d d a"; row-gap: 0; column-gap: 14px; padding: var(--so-space-sm) var(--so-space-xl); }
-  [data-view] .so-work .so-work-list .k-row-c { grid-area: c; }
-  [data-view] .so-work .so-work-list .k-row-t { grid-area: t; font-size: 13.5px; }
-  [data-view] .so-work .so-work-list .k-row-d { grid-area: d; }
-  [data-view] .so-work .so-work-list .k-row-d:empty { display: none; }
-  [data-view] .so-work .so-work-list .k-row-m { grid-area: m; }
-  [data-view] .so-work .so-work-list .k-row-a { grid-area: a; }
-  [data-view] .so-work .so-work-list .k-row-a .k-btn { min-width: 112px; }
+
+/* KRow stretches the title link over the row. Only real controls sit above that target. */
+.so-work-list .k-row-m { max-width: 20ch; overflow: hidden; display: block; text-overflow: ellipsis; }
+.so-work-list .k-row-msg { grid-column: 1 / -1; }
+/* The kit select chevron, turned towards the destination. Reserve its space even when hidden. */
+.so-work-list .k-row-a:empty { display: flex; width: 14px; justify-content: center; pointer-events: none; }
+.so-work-list .k-row-a:empty::after { content: ""; width: 6px; height: 6px; border: solid var(--so-muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+@media (hover: hover) and (pointer: fine) {
+  .so-work-list .k-row:not(:hover, :focus-within) .k-row-a:empty { opacity: 0; }
 }
 
 /* The selected task: the state, the outcome, the caveat and the one act, then the plan. */
@@ -68,30 +58,75 @@
 [data-view] .so-work.so-work-drawer-b { display: grid; gap: var(--so-space-lg); align-content: start; padding: var(--so-space-xl) var(--so-space-2xl) 40px; }
 
 @media (max-width: 900px) {
-  [data-view] .so-work .so-work-h { padding: var(--so-space-sm) var(--so-phone-gutter) var(--so-space-xs); }
+  .so-work { background: var(--so-raised); }
+  .so-work > .so-work-tools { padding: var(--so-space-sm) var(--so-phone-gutter) 0; }
+  /* The segment track sits a shade darker than the grouped background, like iOS. */
+  .so-work-tools .k-seg { background: color-mix(in srgb, var(--so-ink) 7%, var(--so-raised)); }
+  .so-work-tools .k-seg { margin-right: auto; }
+  .so-work-tools .k-face { flex-direction: row-reverse; gap: var(--so-space-xs); }
   [data-view] .so-work .so-work-setup { padding: 0 var(--so-phone-gutter) var(--so-space-sm); }
-  [data-view] .so-work .so-work-list { border-right: 0; overflow: visible; padding: 0 0 var(--so-space-lg); }
-  [data-view] .so-work .so-work-grp .k-grp { padding: 0 var(--so-phone-gutter); }
-  [data-view] .so-work .so-work-row { cursor: auto; }
+  [data-view] .so-work .so-work-list { border-right: 0; overflow: visible; }
 }
 @media (max-width: 760px) {
   [data-view]:has(> .so-work) { min-height: auto; }
-  /* The phone header already says Work. */
-  [data-view] .so-work .so-work-hl { display: none; }
-  [data-view] .so-work .so-work-tools { width: 100%; }
-  /* On a phone the sort is the arrows alone, the tabs' height; the select lies over them unseen (the system's list). */
-  [data-view] .so-work .so-work-tools .so-needs-order-c { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 48px; height: 48px; border-radius: 9px; background: var(--so-raised); color: var(--so-ink); }
-  [data-view] .so-work .so-work-tools .so-needs-order-c .so-needs-order-i { display: inline-flex; pointer-events: none; }
-  [data-view] .so-work .so-work-tools .so-needs-order-c .so-needs-order { position: absolute; inset: 0; opacity: 0; }
-  [data-view] .so-work .so-work-tools .so-needs-order-c .so-needs-order::after { display: none; }
-  [data-view] .so-work .so-work-tools .so-needs-order-c .so-needs-order .k-sel { width: 100%; height: 100%; cursor: pointer; }
-  [data-view] .so-work .so-work-tools .so-needs-order-c:has(.k-sel:focus-visible) { outline: 2px solid var(--so-ring); outline-offset: 1px; }
-  [data-view] .so-work .so-work-h .k-seg { flex: 1 1 auto; padding-right: var(--so-space-xl); -webkit-mask-image: linear-gradient(to right, var(--so-ink) 88%, transparent); mask-image: linear-gradient(to right, var(--so-ink) 88%, transparent); }
-  [data-view] .so-work .so-work-split { display: block; flex: none; border-top: 0; }
+  .so-work-tools .k-btn:not(.k-btn-icon) { padding-inline: var(--so-space-sm); }
+  [data-view] .so-work .so-work-split { display: block; flex: none; }
 }
-.so-archive-search { display: flex; gap: var(--so-space-sm); align-items: center; margin: var(--so-space-md) 0; flex-wrap: wrap; }
-.so-work-select-bar { display: flex; align-items: center; gap: var(--so-space-sm); padding: var(--so-space-sm) var(--so-space-xl); border-bottom: 1px solid var(--so-line); background: var(--so-soft); }
-.so-work-row-pick { display: flex; align-items: center; gap: var(--so-space-sm); }
+[data-view] .so-archive .so-archive-search { display: flex; align-items: center; gap: var(--so-space-sm); padding: var(--so-space-md) var(--so-space-xl); flex-wrap: wrap; }
+.so-archive .k-row-a .k-btn { white-space: nowrap; }
+.so-archive-search .k-selw { max-width: min(240px, 100%); }
+.so-archive-search .k-filter { width: 320px; max-width: 100%; height: 36px; }
+@media (max-width: 760px) {
+  [data-view] .so-archive .so-archive-search { padding: var(--so-phone-row) var(--so-phone-gutter); }
+  .so-archive-search .k-filter { width: 100%; height: 44px; }
+  .so-archive-search .k-filter > input { font-size: 16px; }
+}
+.so-work-select-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--so-space-sm); padding: var(--so-space-sm) var(--so-space-xl); border-bottom: 1px solid var(--so-line); background: var(--so-soft); }
+.so-work-row.so-work-row-pick { display: flex; align-items: center; gap: var(--so-space-sm); }
 .so-work-row-pick > .k-row { flex: 1; min-width: 0; }
 .so-work-check { width: 18px; height: 18px; margin-left: var(--so-space-xl); accent-color: var(--so-ink); cursor: pointer; flex: none; }
 .so-move-dialog { display: flex; flex-direction: column; gap: var(--so-space-md); }
+
+/* Native lists in Work, Agents, Archive and Roadmap. The first column holds the symbol, not an extra action. */
+[data-view] :is(.so-home, #agents-view) .so-inset { background: var(--so-raised); padding: var(--so-space-md) var(--so-space-xl) var(--so-space-2xl); }
+:where(.so-work, #agents-view) .so-inset > section { margin-bottom: var(--so-space-xl); }
+.so-inset .k-grp { padding: 0 var(--so-space-xs) 6px; border: 0; font: 600 12.5px/1.4 var(--so-font-sans); letter-spacing: .01em; color: var(--so-muted); height: auto; min-height: 36px; }
+.so-inset > section > div:first-of-type .k-row { border-radius: var(--so-radius-sheet) var(--so-radius-sheet) 0 0; }
+.so-inset > section > div:last-of-type .k-row { border-bottom-left-radius: var(--so-radius-sheet); border-bottom-right-radius: var(--so-radius-sheet); }
+.so-inset .k-row { background: var(--so-paper); border: 0; grid-template-columns: 22px minmax(0, 1fr) auto auto; grid-template-areas: "c t m a" "c d d a"; gap: 1px var(--so-space-md); padding: 11px var(--so-space-lg); min-height: 60px; --so-sep-x: calc(var(--so-space-lg) + 22px + var(--so-space-md)); }
+/* Hairline between rows, starting at the title like an inset grouped list (16 + 22 + 12 = 50px). */
+.so-inset > section > div + div .k-row { background-image: linear-gradient(var(--so-line), var(--so-line)); background-repeat: no-repeat; background-size: calc(100% - var(--so-sep-x, 50px)) 1px; background-position: right top; }
+.so-inset [data-selected] .k-row { background-color: color-mix(in srgb, var(--so-info) 9%, var(--so-paper)); }
+.so-inset .k-row-c { display: flex; grid-area: c; align-self: start; padding-top: 1px; pointer-events: none; }
+.so-inset .k-row-t { grid-area: t; font: 600 14px/20px var(--so-font-sans); letter-spacing: -.012em; overflow-wrap: anywhere; }
+.so-inset .k-row-d { grid-area: d; font-size: 13px; line-height: 18px; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.so-inset .k-row-m { grid-area: m; }
+.so-inset .k-row-a { grid-area: a; }
+.so-inset .k-chip { display: inline; white-space: normal; line-height: inherit; }
+@media (max-width: 760px) {
+  [data-view] :is(.so-home, #agents-view) .so-inset { padding: var(--so-space-sm) var(--so-space-lg) var(--so-space-2xl); }
+  .so-inset .k-row { grid-template-columns: 22px minmax(0, 1fr) auto; grid-template-areas: "c t a" "c d a"; padding: var(--so-phone-card) var(--so-phone-block); row-gap: 2px; --so-sep-x: calc(var(--so-phone-block) + 22px + var(--so-space-md)); }
+  .so-inset .k-row-m { display: none; }
+}
+
+/* Draw the decorative status mark once per stylesheet. The adjacent chip supplies its words. */
+.so-glyph { display: inline-grid; place-items: center; width: 18px; height: 18px; color: var(--so-ink); }
+.so-glyph::before, .so-glyph::after { content: ""; grid-area: 1 / 1; box-sizing: border-box; }
+.so-glyph::before { width: 16px; height: 16px; border: 2px solid; border-radius: 50%; }
+.so-glyph:is(.so-glyph-failed, .so-glyph-done, .so-glyph-needs)::before { background: currentColor; }
+.so-glyph:is(.so-glyph-failed, .so-glyph-done, .so-glyph-needs)::after { color: var(--so-paper); }
+.so-glyph-failed { color: var(--so-danger); }
+.so-glyph-failed::after {
+  width: 10px; height: 10px; transform: rotate(45deg);
+  background: linear-gradient(currentColor, currentColor) center / 2px 100% no-repeat,
+              linear-gradient(currentColor, currentColor) center / 100% 2px no-repeat;
+}
+.so-glyph-done { color: var(--so-success); }
+.so-glyph-done::after { width: 5px; height: 9px; border: solid; border-width: 0 2px 2px 0; transform: translateY(-1px) rotate(45deg); }
+.so-glyph:is(.so-glyph-ask, .so-glyph-needs)::after { width: 2px; height: 9px; border-block: 5px solid; border-block-end-width: 2px; }
+.so-glyph-live { color: var(--so-info); }
+.so-glyph-live::before { opacity: .25; }
+.so-glyph-live::after { width: 10px; height: 10px; border: 2px solid; border-left-color: transparent; border-radius: 50%; transform: rotate(45deg); }
+.so-glyph-muted { color: var(--so-muted); }
+.so-glyph-muted::before { opacity: .45; }
+.so-glyph-muted::after { width: 8px; border-top: 2px solid; }

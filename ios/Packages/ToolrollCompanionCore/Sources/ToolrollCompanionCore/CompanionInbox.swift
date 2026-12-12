@@ -146,3 +146,195 @@ public enum NeedsEntry: Identifiable, Equatable, Sendable {
         }.map(\.element)
     }
 }
+
+/// What a Work row is, in the phone's words. One mapping for every screen, so a state keeps its word and colour.
+public enum RowKind: Equatable, Sendable {
+    case decide
+    case review
+    case unblock
+    case running
+    case queued
+    case done
+    case failed
+    case stopped(String)
+
+    init(row: WorkRow) {
+        if row.rank == 0 || row.need != nil {
+            switch row.group {
+            case .decide: self = .decide
+            case .review: self = .review
+            case .unblock: self = .unblock
+            default:
+                switch row.need?.group {
+                case .review: self = .review
+                case .unblock: self = .unblock
+                default: self = .decide
+                }
+            }
+            return
+        }
+        if row.group == .building || row.status.tone == .live {
+            self = .running
+        } else if row.word.tone == .failed || row.status.tone == .problem {
+            self = .failed
+        } else if row.rank == 3 || row.status.tone == .done {
+            self = .done
+        } else if row.rank == 2 {
+            self = .queued
+        } else {
+            self = .stopped(row.status.label)
+        }
+    }
+
+    public var isNeedsYou: Bool {
+        switch self {
+        case .decide, .review, .unblock: return true
+        default: return false
+        }
+    }
+
+    var tone: WorkTone {
+        switch self {
+        case .decide, .review, .unblock: return .needs
+        case .running: return .live
+        case .done: return .done
+        case .failed: return .failed
+        case .queued, .stopped: return .neutral
+        }
+    }
+
+    public func word(for row: WorkRow? = nil) -> String {
+        switch self {
+        case .decide: return row?.need?.ask == .answer ? "Answer" : "Approve plan"
+        case .review: return "Review result"
+        case .unblock: return "Unblock"
+        case .running: return "Running"
+        case .queued: return row?.waiting != nil ? "Retrying" : "Queued"
+        case .done: return "Done"
+        case .failed: return "Failed"
+        case .stopped(let label): return label
+        }
+    }
+}
+
+public extension WorkRow {
+    var kind: RowKind { RowKind(row: self) }
+
+    /// The one line that says what the row asks or where it stands.
+    var askLine: String? {
+        need?.line ?? need?.reason ?? problem ?? detail
+    }
+
+    /// Both the text and the symbol must reflect a failed check even when one read still shows an older pass.
+    private func checkIssue(_ steps: StepCards?) -> WorkCheck? {
+        if check == .failed || steps?.check == .failed { return .failed }
+        if let issue = check ?? steps?.check { return issue }
+        if kind == .review, let step = steps?.cards?.first(where: { $0.key == .checks && $0.state == .stuck }) {
+            return step.mark == .stuck ? .failed : .other
+        }
+        return nil
+    }
+
+    func workStatus(steps: StepCards?) -> WorkTone {
+        if let issue = checkIssue(steps) { return issue == .failed ? .failed : .neutral }
+        if word.tone == .failed || status.tone == .problem { return .failed }
+        if kind == .review, steps?.passedChecks != nil { return .done }
+        return kind.tone
+    }
+
+    /// The status and the most useful fact. The full scope stays on the task.
+    func workSummary(steps: StepCards?, diff: ResultDiff?) -> String {
+        switch checkIssue(steps) {
+        case .failed: return kind == .done ? "Checks failed after acceptance" : "Checks failed"
+        case .stale: return "Checks are out of date"
+        case .unreadable: return "Checks couldn’t be read"
+        case .other: return "Check status unknown"
+        case nil: break
+        }
+        if word.tone == .failed || status.tone == .problem { return problem ?? status.label }
+        let action = kind.word(for: self)
+        let fact: String?
+        switch kind {
+        case .running:
+            if let progress = steps.flatMap(PlanSteps.progress) { return progress.label }
+            fact = project
+        case .review:
+            if let passed = steps?.passedChecks {
+                let summary = passed.hasPrefix("All ") ? String(passed.dropFirst(4)) : passed
+                guard let count = diff?.files.count, count > 0 else { return summary }
+                return summary + (count == 1 ? " · 1 file" : " · \(count) files")
+            }
+            fact = steps?.review?.accept?.blockers.first ?? problem ?? project
+        case .decide:
+            if let terms = steps?.waitingTerms,
+               let count = terms.decision?.planFiles ?? terms.rows.first(where: { $0.label.lowercased() == "files" })?.lines.count,
+               count > 0 {
+                fact = count == 1 ? "1 file" : "\(count) files"
+            } else {
+                fact = project
+            }
+        case .done:
+            fact = landed ?? detail ?? project
+        case .queued:
+            fact = waiting?.lastFailure ?? project
+        case .unblock, .failed, .stopped:
+            fact = problem ?? askLine ?? project
+        }
+        guard let fact, !fact.isEmpty, fact != action else { return action }
+        return "\(action) · \(fact)"
+    }
+}
+
+public extension StepCards {
+    var passedChecks: String? {
+        guard check == nil, review?.accept?.blockers.isEmpty != false,
+              let sentence = cards?.first(where: { $0.key == .checks && $0.state == .done && $0.mark == .done })?.sentence,
+              let label = WorkCheck.passedLabel(sentence)
+        else { return nil }
+        return label
+    }
+}
+
+public struct InboxSection: Identifiable, Sendable {
+    public enum Kind: String, CaseIterable, Sendable {
+        case decide = "Decide"
+        case review = "Review"
+        case running = "Running"
+        case queued = "Queued"
+        case finished = "Finished"
+    }
+
+    public let id: Kind
+    public let entries: [NeedsEntry]
+}
+
+public extension InboxPage {
+    /// Keep the Mac's page order outside the waiting groups. Running comes from a separate read in Needs you.
+    func sections(needsOnly: Bool, running: [WorkRow], order: NeedsOrder) -> [InboxSection] {
+        let waiting = rows.filter { $0.kind.isNeedsYou }
+        var groups = [InboxSection.Kind: [NeedsEntry]]()
+        for entry in NeedsEntry.sorted(tasks: waiting, asks: otherNeeds, order: order) {
+            let review: Bool
+            switch entry {
+            case .task(let row): review = row.kind == .review
+            case .ask(let need): review = need.group == .review
+            }
+            groups[review ? .review : .decide, default: []].append(entry)
+        }
+        var seen = Set(waiting.map(\.id))
+        for row in needsOnly ? running : rows {
+            guard seen.insert(row.id).inserted else { continue }
+            if needsOnly && row.kind != .running { continue }
+            let group: InboxSection.Kind
+            switch row.kind {
+            case .running: group = .running
+            case .queued: group = .queued
+            default: group = .finished
+            }
+            groups[group, default: []].append(.task(row))
+        }
+        return InboxSection.Kind.allCases.compactMap { id in
+            groups[id].map { InboxSection(id: id, entries: $0) }
+        }
+    }
+}

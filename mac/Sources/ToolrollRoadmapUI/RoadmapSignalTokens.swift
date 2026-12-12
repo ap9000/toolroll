@@ -69,27 +69,13 @@ public struct RoadmapColumnGlyph: View {
     }
 
     public var body: some View {
-        Image(systemName: symbolName)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(glyphColor)
-            .accessibilityHidden(true)
-    }
-
-    private var symbolName: String {
         switch role {
-        case "inbox": return "circle.dashed"
-        case "next_up": return "circle"
-        case "in_progress": return "circle.lefthalf.filled"
-        case "done": return "checkmark.circle"
-        default: return "square"
-        }
-    }
-
-    private var glyphColor: Color {
-        switch role {
-        case "in_progress": return RoadmapSignal.live
-        case "done": return RoadmapSignal.success
-        default: return RoadmapSignal.muted
+        case "inbox": Image(systemName: "tray").accessibilityHidden(true)
+        case "next_up": Image(systemName: "text.line.first.and.arrowtriangle.forward").accessibilityHidden(true)
+        case "in_progress": WorkStatusSymbol(.live)
+        case "done": WorkStatusSymbol(.done)
+        case "needs": WorkStatusSymbol(.needs)
+        default: WorkStatusSymbol(.neutral)
         }
     }
 }

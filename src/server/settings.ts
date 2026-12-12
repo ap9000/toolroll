@@ -99,7 +99,7 @@ import {
   type SuggestedView,
 } from "../settings-data.js";
 import { routePrincipalOf } from "./route-policy.js";
-import { askedSection, changeDocumentData, generalSections, renderAreaData, resolveSettingsProject, type SectionBase, type SectionImpls, type SectionPerson } from "./settings-sections.js";
+import { askedSection, changeDocumentData, generalSections, renderAreaData, resolveSettingsProject, systemVersion, type SectionBase, type SectionImpls, type SectionPerson } from "./settings-sections.js";
 import { computersSections,RUNNER_REGISTER,type ComputersSubject } from "./settings-computers.js";
 import { computersOf } from "./agents-computers.js";
 import { buildersFor } from "../dispatch.js";
@@ -234,7 +234,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
   }, { chrome: chromeFor(ctx.project, chrome), sensitive }));
 
   // What agent work cost, by month: API dollars, plan usage and unknown cost apart (spend-report.ts), with this
-  // month's limits first. An instance operator's page. A limit opens its form in place (?edit=<scope:key>) and saves
+  // month's limits below the totals. An instance operator's page. A limit opens its form in place (?edit=<scope:key>) and saves
   // to /spend/budget with a step-up.
   async function spendPage(ctx: HandlerContext): Promise<void> {
     const { url, who, response, now } = ctx;
@@ -1064,7 +1064,9 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       return { everyMs: cadence.everyMs, held: store.countRoutinePending() };
     })();
     const chosen = minimal || csrf === "" ? null : store.notificationPreference(who.name);
-    const updates = minimal ? null : settingsUpdates(who.name, csrf);
+    const system = group === "system"
+      ? systemVersion({ installation: !minimal, operator, via: who.via }, PACKAGE_VERSION, () => settingsUpdates(who.name, csrf), runtimeDriftNow)
+      : { version: null, updates: null };
     const lastBackup = operator ? store.backupRuns(1)[0] ?? null : null;
     const accounts = minimal || !operator ? null : store.accountFacts().filter(one => one.revokedAt === null);
     const passwordless = minimal ? null : sessionStandsIn(store);
@@ -1072,13 +1074,12 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       name: who.name, approver: who.role === "approver", operator, browser: who.via === "cookie", installation: !minimal,
       said: url.searchParams.get("said"), problem: url.searchParams.get("problem"),
       theme: requestContext.getStore()?.theme ?? "system", accent: requestContext.getStore()?.accent ?? DEFAULT_ACCENT,
-      version: updates?.current ?? (operator ? PACKAGE_VERSION : null),
+      ...system,
       permission: minimal ? null : (() => { const one = store.permissionDefault(); return { mode: one.mode, canManage: who.role === "approver" && csrf !== "", changed: one.updatedAt === null ? null : `Changed ${when(one.updatedAt)}${one.updatedBy === null ? "" : ` by ${one.updatedBy}`}` }; })(),
       quality: minimal ? null : (() => { const one = store.qualityDefault(); return { mode: one.mode, canManage: who.role === "approver" && csrf !== "", changed: one.updatedAt === null ? null : `Changed ${when(one.updatedAt)}${one.updatedBy === null ? "" : ` by ${one.updatedBy}`}` }; })(),
       providers: providerKeys,
       workers: minimal ? null : settingsWorkers(store, now),
-      updates,
-      firstResult: (() => {
+      firstResult: system.version === null ? null : (() => {
         // The installation fact: when the first Ready result arrived, measured from the first account.
         const at = store.firstSuccessAt(now), since = store.installationStartedAt();
         return at === null || since === null ? null : firstResultWords(since, at);
@@ -3727,10 +3728,6 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
   }
   /** What General's sections read, none of it from the request. */
   const generalImpls = generalSections({
-    updatesVersion: name => settingsUpdates(name, "")?.current ?? null,
-    runtimeDrift: runtimeDriftNow,
-    packageVersion: PACKAGE_VERSION,
-    firstResult: now => { const at = store.firstSuccessAt(now), since = store.installationStartedAt(); return at === null || since === null ? null : firstResultWords(since, at); },
     passwordless: () => sessionStandsIn(store),
     localModeOn: () => localModeOf(store)?.enabled === true,
     savedLogin: savedLoginOf.bind(null, store),
@@ -4165,8 +4162,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const detected = runtime.localAgents?.agents ?? [];
     const detectedReady = (id: string) => detected.some(a => a.id === id && a.state === "signed-in");
     return [
-      { provider: "claude-subscription", agent: "claude", label: "Claude Code", billing: "subscription", ready: states?.claude === "connected" || detectedReady("claude") },
-      { provider: "codex-subscription", agent: "codex", label: "Codex", billing: "subscription", ready: states?.codex === "connected" || detectedReady("codex") },
+      { provider: "claude-subscription", agent: "claude", label: "Claude Code", billing: "subscription", ready: states?.claude === "connected" || (states?.claude !== "unverified" && detectedReady("claude")) },
+      { provider: "codex-subscription", agent: "codex", label: "Codex", billing: "subscription", ready: states?.codex === "connected" || (states?.codex !== "unverified" && detectedReady("codex")) },
       { provider: "gemini-subscription", agent: "gemini", label: "Gemini", billing: "subscription", ready: detectedReady("gemini") || detectedReady("antigravity") },
       { provider: "grok-subscription", agent: "grok", label: "Grok", billing: "subscription", ready: detectedReady("grok") },
       { provider: "openrouter-api", agent: "openrouter", label: "OpenRouter", billing: "metered", ready: chatKeyFor("openrouter-api") !== null },

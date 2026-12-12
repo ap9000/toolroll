@@ -4,7 +4,7 @@
  * holds the one action, a step not reached is one grey line. Under the rows, "More about this task". Forms, ceremonies
  * and ledgers stay the server's own HTML (same ids, same page scripts); this page only frames them. A task with no
  * road (cancelled) keeps its status block. */
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type MouseEvent, type ReactNode, type SyntheticEvent } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type MouseEvent, type ReactNode, type SyntheticEvent } from "react";
 import type { MoveTaskRef } from "./move-to-roadmap-dialog.js";
 import { freshDraft, loadDraft, saveDraft, SteerNote, UnsentNote, type SteerDraft } from "./steer-composer.js";
 import { HEADLINES, type Headline } from "../../task-status.js";
@@ -28,7 +28,7 @@ import { TEXT_LIMITS } from "../../text-limits.js";
 import { pausedWords } from "../../steer-status.js";
 import { fullWhen, shortWhen } from "../../when.js";
 import { threadWhen, whenTitle } from "./when.js";
-import { TaskDetails, TaskVitals, WithCode } from "./task-facts.js";
+import { routineDetail, TaskDetails, TaskVitals, WithCode } from "./task-facts.js";
 import { ActivityLine, AlsoViewing, useLiveTask } from "../live-task.js";
 import { presenceSummary, useWorkspacePresence } from "../presence.js";
 import { TaskMultiplayerBar } from "../multiplayer-bar.js";
@@ -364,17 +364,14 @@ function ReleaseBox({ release }: { release: NonNullable<BrowserTaskView["release
  * own field and the person's own note starting empty; Run checks and Retry post exactly as their own boxes do. Nothing
  * here acts on its own. */
 function MergeReadyBox({ ready, retry }: { ready: NonNullable<BrowserTaskView["mergeReady"]>; retry: BrowserTaskView["retry"] }) {
-  const MARK: Readonly<Record<string, string>> = { yes: "✓", no: "✗", waiting: "…", unknown: "?", note: "–" };
-  const chip = ready.answer === "yes" || ready.answer === "merged" ? <KChip word={ready.answer === "merged" ? "Merged" : "Ready"} tone="done" />
-    // "Not yet" is an answer, not a request: a plain chip (the ink one is only for what waits on the viewer).
-    : <KChip word="Not yet" />;
-  return <section className="k-sec so-merge-ready" aria-label="Can I merge?" data-merge-ready={ready.answer}>
-    <div className="so-merge-head">{chip}<h3>Can I merge?</h3></div>
-    <p className="so-merge-say">{ready.sentence}</p>
-    <ul className="so-merge-rows">
-      {ready.rows.map(row => <li key={row.key} data-merge-row={row.key} data-mark={row.mark}>
-        <span className="so-merge-mark" aria-hidden="true">{MARK[row.mark] ?? ""}</span>
-        <span><strong>{row.label}</strong> <span className="meta">{row.say}</span></span>
+  // Lead with what still needs attention. A known blocker stays ahead of the conflict prompt.
+  const standing = ready.rows.find(row => row.key === "up-to-date" && row.mark !== "no" && ready.answer !== "merged");
+  const visible = ready.rows.filter(row => row !== standing && row.mark !== "yes");
+  if (standing) visible.push(standing);
+  const passed = ready.rows.filter(row => row !== standing && row.mark === "yes");
+  const rows = (items: typeof ready.rows) => <ul className="so-merge-rows">
+      {items.map(row => <li key={row.key} data-merge-row={row.key} data-mark={row.mark}>
+        <span>{row.label && <strong>{row.label} </strong>}{row.say}</span>
         {row.act?.kind === "run-checks" && <PostForm action={row.act.action} className="inline" data-merge-act="run-checks">
           <input type="hidden" name="level" value={row.act.level} />
           <input type="hidden" name="return" value={row.act.returnTo} />
@@ -399,11 +396,15 @@ function MergeReadyBox({ ready, retry }: { ready: NonNullable<BrowserTaskView["m
           </PostForm>
         </KDisclose>}
       </li>)}
-    </ul>
+    </ul>;
+  return <section className="k-sec so-merge-ready" aria-label="Merge" data-merge-ready={ready.answer}>
+    {(ready.answer === "merged" || ready.rows.length === 0) && <p>{ready.sentence}</p>}
+    {visible.length > 0 && rows(visible)}
+    {passed.length > 0 && <KDisclose summary="Merge details">{rows(passed)}</KDisclose>}
   </section>;
 }
 
-/** The status box's heading: the specific thing it is about, the chip already saying its status. */
+/** Use the status itself as the heading unless a more specific explanation helps. */
 function headingOf(card: AssignmentCard, failure: BrowserTaskView["failure"]): string {
   const need = card.status.need?.key ?? null;
   switch (card.status.headline) {
@@ -436,12 +437,10 @@ function approvedWords(approved: NonNullable<BrowserTaskView["approved"]>): stri
  * slots). A live build says the step it is on, or the step it is stuck on with the act that helps; Pause, Resume and
  * Stop sit beside it. A failed task says what it missed and offers Retry with its note. The recorded reasons sit
  * under More. */
-function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere = false, resultHere = false, unsent = true, resultAct = null, lead = false, resultWarnings = null }: { view: BrowserTaskView; card: AssignmentCard; csrf: string; approved: BrowserTaskView["approved"];
-  /** Leading the page (outcome first): no step row above says Needs you, so the box does, once, beside its heading; its
-   * facts and the result's warnings read before its act. */
+function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere = false, resultHere = false, unsent = true, lead = false, outcome }: { view: BrowserTaskView; card: AssignmentCard; csrf: string; approved: BrowserTaskView["approved"];
   lead?: boolean;
-  /** Where the result below puts its own warnings (ResultStatusWarnings), above this box's act. */
-  resultWarnings?: ((node: HTMLElement | null) => void) | null;
+  /** Only the outcome belonging to the mounted result. A newer result waits for Reload. */
+  outcome?: string | null;
   /** An unsent note shows here (the work panel, when open, shows it instead: one place at a time). */
   unsent?: boolean;
   /** "Watch the work": opens the Activity panel beside the live build's acts. */
@@ -449,9 +448,8 @@ function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere =
   /** The Checks row shows the project checks fact itself. */
   checksElsewhere?: boolean;
   /** The result is right under this box (the Ready row): its link to the result is not offered again. */
-  resultHere?: boolean;
-  /** Where the result below puts this box's one act (ResultStatusAct): Mark complete, or Review and accept. */
-  resultAct?: ((node: HTMLElement | null) => void) | null }) {
+  resultHere?: boolean }) {
+  const heading = headingOf(card, view.failure);
   const failed = card.status.headline === "Failed";
   const confirm = view.recheckStopped ?? null, rebuild = view.rebuild ?? null, retry = view.retry ?? null, failure = view.failure ?? null;
   const stuck = view.progress?.stuck ?? null;
@@ -473,27 +471,22 @@ function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere =
       {pause !== null && !steering && <KButton label={pause.state === "paused" ? "Continue with a note" : "Pause and steer"} onClick={() => setSteering(true)} data-pause-steer="" />}
       {view.stop != null && csrf !== "" && <StopForm stop={view.stop} />}
       {watch !== null && <KButton label="Watch the work" onClick={watch} data-watch-work="" />}
-      {/* The result below fills this with the status's one act, kept in step with the person's own checks. */}
-      {resultHere && waits && resultAct !== null && <span className="contents" data-result-status-act="" ref={resultAct} />}
     </>;
   const terms: ReactNode = failed && failure != null && !retrying ? <span data-failure-suggestion>What to change: {failure.suggestion}</span>
     : view.record != null ? <a className="k-link" href={view.record.href} data-build-record>{view.record.label}</a>
     : approved != null ? approvedWords(approved) : "";
   const why = statusWhyLines(card.status, [...card.reasons, ...card.diagnostics.map(one => `${one.label} · ${one.detail}`), ...(card.notices?.lines ?? [])]);
   return <div className="k-sec" data-task-status data-work-status={card.token} data-headline={card.status.headline} aria-label="Task status">
-    <KSlots wait={waits} status={<>{lead && waits ? <KChip word="Needs you" tone="needs" /> : headingOf(card, failure) !== card.status.headline && <KHeadlineChip headline={card.status.headline} />}<h2>{headingOf(card, failure)}</h2></>}
+    <KSlots wait={waits && heading !== "Ready"} status={<>{heading !== "Ready" && heading !== card.status.headline && <KHeadlineChip headline={card.status.headline} />}<h2>{heading}</h2></>}
       text={<>
         <span {...(failed ? { "data-failure-reason": "" } : {})} {...(view.progress != null ? { "data-build-progress": "" } : {})} {...(stuck !== null ? { "data-build-stuck": stuck.step } : {})}>
-          {pausedLine !== null ? <span role="status" data-live-pause={pause!.state}>{pausedLine}</span> : <WithCode text={card.status.sentence} />}
+          {pausedLine !== null ? <span role="status" data-live-pause={pause!.state}>{pausedLine}</span> : card.status.headline === "Ready" && outcome ? outcome : <WithCode text={card.status.sentence} />}
         </span>
         {view.activity != null && <ActivityLine activity={view.activity} />}
         {failed && failure != null && <FailureEvidence failure={failure} />}
         {view.planning != null && <span data-plan-backoff="">{view.planning.line}</span>}
       </>}
-      {...(lead ? { body: <>
-        <StatusFacts card={card} runChecks={view.runChecks ?? null} only={checksElsewhere ? key => key !== "checks" : null} />
-        {resultHere && resultWarnings !== null && <div data-result-status-warnings="" ref={resultWarnings} />}
-      </> } : {})}
+      {...(lead ? { body: <StatusFacts card={card} runChecks={view.runChecks ?? null} /> } : {})}
       acts={acts} terms={terms} />
     {pause !== null && steering && <PauseSteerForm key={pause.run} pause={pause} onCancel={() => setSteering(false)} />}
     {/* A note written for an attempt that ended before it went: shown, with a way to send it to the next one. The note
@@ -507,7 +500,7 @@ function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere =
 
 /** The status's detail rows (Project checks, Requirements, Pull request…) as facts; Run checks runs in place. */
 function StatusFacts({ card, runChecks, only = null }: { card: AssignmentCard; runChecks: BrowserTaskView["runChecks"]; only?: ((key: string) => boolean) | null }) {
-  const details = only === null ? card.status.details : card.status.details.filter(one => only(one.key));
+  const details = card.status.details.filter(one => !routineDetail(one) && (only === null || only(one.key)));
   if (details.length === 0) return null;
   return <KFacts rows={details.map(detail => {
     const inPlace = runChecks != null && detail.action?.href === runChecks.action;
@@ -517,7 +510,7 @@ function StatusFacts({ card, runChecks, only = null }: { card: AssignmentCard; r
           <KButton type="submit" variant="ghost" sm label={detail.action.label} data-detail-action="" /></PostForm>
       : detail.action.href === null ? <span>{detail.action.label}</span>
       : <a className="k-link" href={detail.action.href} data-detail-action>{detail.action.label}</a>;
-    return [detail.label, <span key={detail.key} data-status-detail={detail.key} data-mark={detail.mark}>{text}{act !== null && <> · {act}</>}</span>] as const;
+    return [detail.label, <span key={detail.key} data-status-detail={detail.key} data-long={detail.text.length > 60 || undefined} data-mark={detail.mark}>{text}{act !== null && <> · {act}</>}</span>] as const;
   })} />;
 }
 
@@ -590,7 +583,7 @@ function MoreAboutTask({ view, approval }: { view: BrowserTaskView; approval: Br
 
 /** The Result tab: the chosen attempt's result as its result page shows it — evidence, your checks, the decision —
  * with the attempts to pick from. Nothing yet: one line saying so. */
-function ResultPanel({ view, loaded, csrf, result }: { view: BrowserTaskView; loaded: BrowserTaskView["result"]; csrf: string; result: ResultSlot | undefined }) {
+function ResultPanel({ view, loaded, csrf, result, beforeDecision }: { beforeDecision?: ReactNode; view: BrowserTaskView; loaded: BrowserTaskView["result"]; csrf: string; result: ResultSlot | undefined }) {
   // The result this page loaded stays as it was: its evidence, its checks and its decision always agree, and the
   // result's own script stays bound to the forms it found. A newer one (another run, the same run's checks finishing,
   // a first result) is announced with Reload; never swapped in under the person's hands.
@@ -605,7 +598,7 @@ function ResultPanel({ view, loaded, csrf, result }: { view: BrowserTaskView; lo
     <KInfoLine>{checksChanged ? "Its checks changed since you opened this." : shown === null ? "A result is ready." : now!.selected.build !== shown.selected.build ? "A newer result is ready." : "This result was updated."}</KInfoLine>
     <KButton sm label="Reload" onClick={() => window.location.reload()} />
   </div>;
-  if (shown === null || result === undefined) return <div className="k-sec" data-task-result="none">{notice || <KEmpty title="No result yet." text="It shows here once a build finishes." />}</div>;
+  if (shown === null || result === undefined) return <div className="k-sec" data-task-result="none">{notice || <KEmpty title="No result yet." text="It shows here once a build finishes." />}{beforeDecision}</div>;
   const picked = shown.attempts.find(one => one.current) ?? null;
   return <div className="k-sec" data-task-result={shown.selected.build ?? "none"}>
     {notice}
@@ -614,12 +607,12 @@ function ResultPanel({ view, loaded, csrf, result }: { view: BrowserTaskView; lo
       <KSelect sm aria-label="Result of attempt" value={picked?.href ?? ""} onChange={event => { if (event.target.value !== "") window.location.assign(event.target.value); }}
         items={[...(picked === null ? [["", "Pick an attempt"] as const] : []), ...shown.attempts.map(one => [one.href, one.label] as const)]} data-result-attempt-picker="" />
     </div>}
-    {result(shown.selected, csrf, shown.current)}
+    {result(shown.selected, csrf, shown.current, beforeDecision)}
   </div>;
 }
 
 /** The Result tab's body, given by the page that hosts it (the result view's own component, kept out of this module). */
-export type ResultSlot = (selected: NonNullable<BrowserTaskView["result"]>["selected"], csrf: string, current: boolean) => ReactNode;
+export type ResultSlot = (selected: NonNullable<BrowserTaskView["result"]>["selected"], csrf: string, current: boolean, beforeDecision?: ReactNode) => ReactNode;
 
 /** The Attempts tab: every version of the task and the builds that stopped before this one. */
 function AttemptsPanel({ view }: { view: BrowserTaskView }) {
@@ -784,8 +777,6 @@ function WorkPanel({ view, chat, csrf, open, onClose, onClick }: { view: Browser
  * part (the plan, the approval and the plan it signs, the build and its attempts, the checks, the result); then More
  * about this task, and the Activity panel. Details opens as a drawer. */
 export function TaskView({ view, chat = null, csrf = "", result }: { view: BrowserTaskView; chat?: ThreadChat | null; details?: boolean; csrf?: string; result?: ResultSlot }) {
-  // The Ready status box's act slot: the result below renders its one act there (ResultStatusAct).
-  const [statusAct, setStatusAct] = useState<HTMLElement | null>(null);
   const [moveOpen, setMoveOpen] = useState<HTMLElement | null | false>(false);
   const [MoveDialog, setMoveDialog] = useState<ComponentType<{
     tasks: readonly MoveTaskRef[];
@@ -801,8 +792,6 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
       void import("./move-to-roadmap-dialog.js").then(mod => { setMoveDialog(() => mod.MoveToRoadmapDialog); });
     }
   };
-  // The leading status box's place for the current result's own warnings, above its act (ResultStatusWarnings).
-  const [statusWarnings, setStatusWarnings] = useState<HTMLElement | null>(null);
   // The result the page loaded with (a later one is announced in its row, never swapped in).
   const loadedResult = useRef(view.result ?? null);
   const hasResult = loadedResult.current !== null;
@@ -826,7 +815,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
     return keys;
   });
   // Outcome first (one-workspace plan S1): a result waiting on this person's review, or a finished task, leads with its
-  // status, its one sentence, its caveats and its one act, then the result itself; the steps that got it there fold
+  // status, the evidence and its caveats before the decision; the steps that got it there fold
   // under "Plan and steps" (opened by a link to anything in them). Never while an approval waits here.
   // Once a result is mounted on this page (`hasResult`), keep its layout slot pinned just like `loadedResult` so a live
   // check/status refresh never unmounts ResultPanel and detaches `resultWork` listeners under the person's hands.
@@ -968,20 +957,20 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
   const statusKey = currentKey ?? rows?.find(row => row.open)?.key ?? null;
   const readyOpens = rows?.some(row => row.key === "ready" && row.opens) ?? false;
   const checksOpens = rows?.some(row => row.key === "checks" && row.opens) ?? false;
-  const resultBody = (hasResult || view.result != null) ? <ResultPanel view={view} loaded={loadedResult.current} csrf={csrf} result={result} /> : null;
-  // "Can I merge?" belongs to a result: it shows with one (in the Ready row), never loose under the rows, and never
-  // on a research task (a report has nothing to merge).
+  // Merge, release and PR checks travel with the result, after its evidence and before any decision.
   const readyExtras = (withResult: boolean) => <>
     {view.release != null && <ReleaseBox release={view.release} />}
     {withResult && view.mergeReady != null && !view.scout && <MergeReadyBox ready={view.mergeReady} retry={view.retry ?? null} />}
     {view.ship != null && <ShipBox ship={view.ship} />}
   </>;
+  const resultBody = (hasResult || view.result != null)
+    ? <ResultPanel view={view} loaded={loadedResult.current} csrf={csrf} result={result} beforeDecision={readyExtras(true)} /> : null;
   const statusBox = (key: string | null, top = false) => approve !== null ? null : view.status !== null
     // In a row, the Approval row says who approved: the status box doesn't repeat it. Leading the page, it says every
     // fact itself (a failed check included): nothing it would warn about waits in a fold below its act.
     ? <StatusBox view={view} card={view.status} csrf={csrf} approved={key === null ? view.approved ?? null : null} watch={key === "build" && view.stop != null ? openActivity : null} unsent={!activity}
-      checksElsewhere={!top && checksOpens && key !== "checks"} resultHere={key === "ready" && resultBody !== null} resultAct={setStatusAct} lead={top}
-      resultWarnings={top ? setStatusWarnings : null} />
+      checksElsewhere={!top && checksOpens && key !== "checks"} resultHere={key === "ready" && resultBody !== null} lead={top}
+      outcome={top && loadedResult.current?.current ? loadedResult.current.selected.panel?.outcome ?? null : null} />
     : view.statusCard != null ? <TaskStatusFallbackCard data={view.statusCard} /> : null;
   const bodyOf = (row: StepRow): ReactNode => {
     // Leading the page, the status and the result are above the steps: the Ready row holds nothing more.
@@ -1020,7 +1009,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
       case "checks":
         return <>{status}{!here && view.status !== null && <StatusFacts card={view.status} runChecks={view.runChecks ?? null} only={key => key === "checks"} />}{leadCards(leadOf("checks"))}</>;
       case "ready":
-        return <>{status}{readyExtras(resultBody !== null)}{resultBody}{leadCards(leadOf("ready"))}</>;
+        return <>{status}{resultBody ?? readyExtras(false)}{leadCards(leadOf("ready"))}</>;
     }
   };
   const items: KStepRowItem[] = (rows ?? []).map(row => {
@@ -1050,18 +1039,17 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
   const terminalHref = terminalRunId === null
     ? null
     : `/term?task=${encodeURIComponent(view.id)}&run=${terminalRunId}&program=${terminalProgram}`;
-  return <ResultStatusAct.Provider value={statusAct}><ResultStatusWarnings.Provider value={outcomeFirst ? statusWarnings : null}><div data-kit-page data-task-page={view.id} data-archived={view.archived != null ? "" : undefined} data-moved-to-roadmap={view.movedToRoadmap != null ? view.movedToRoadmap.itemId : undefined} className={cn("so-task-page", activity && "so-task-page--work")}>
+  return <div data-kit-page data-task-page={view.id} data-archived={view.archived != null ? "" : undefined} data-moved-to-roadmap={view.movedToRoadmap != null ? view.movedToRoadmap.itemId : undefined} className={cn("so-task-page", activity && "so-task-page--work")}>
     <div className="k-doc" onClick={inPage}>
       <KDocHeader back={["/", "Work"]} title={view.title} meta={meta}
         right={<nav className="k-acts so-task-tools" aria-label="Task tools">
           {record !== null && <KLinkButton variant="ghost" sm className="k-desk-only" label={record.label} href={record.href} />}
           {terminalHref !== null && <KLinkButton variant="ghost" sm className="k-desk-only" label="Terminal" href={terminalHref} data-open-terminal="" />}
           <KButton ref={activityButton} variant="ghost" sm label="Activity" aria-expanded={activity} aria-controls="task-activity" onClick={() => activity ? closeActivity() : openActivity()} data-open-activity="" />
-          <KButton ref={detailsButton} variant="ghost" sm lead="panel" label="Details" className="k-desk-only" aria-haspopup="dialog" onClick={event => setDetails(event.currentTarget)} data-open-details="" />
-          <KButton variant="ghost" sm iconOnly="panel" label="Details" className="k-phone-only" aria-haspopup="dialog" onClick={event => setDetails(event.currentTarget)} />
+          <KButton ref={detailsButton} variant="ghost" sm label="Details" aria-haspopup="dialog" onClick={event => setDetails(event.currentTarget)} data-open-details="" />
           <MoreMenu items={[...(view.more ?? []), ...(view.everyTime ? [{ group: "share" as const, label: "Do this every time…", kind: "link" as const, href: view.everyTime.href }] : [])]} show={show} onMoveToRoadmap={openMoveDialog} />
         </nav>} />
-      <TaskVitals details={view.details} />
+      <TaskVitals details={view.details} hasPr={outcomeFirst && view.status?.status.details.some(one => one.key === "pull-request" && !routineDetail(one)) === true} />
       <TaskMultiplayerBar taskId={view.id} csrf={csrf} presence={workspacePresence} />
       {view.version !== null && <KInfoLine>{view.version.label} · <a className="k-link" href={view.version.current.href}>{view.version.current.label}</a></KInfoLine>}
       {view.promotedFromRoadmap != null && (
@@ -1095,8 +1083,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
       {decide !== null && <ApprovalBox key={`decide:${decide.approve.fields["digest"] ?? ""}`} approve={decide.approve} latest={view.approve ?? null} onEdit={null} decide={decide} onApproved={() => setDecideApproved(true)} />}
       {outcomeFirst && <div className="k-sec so-task-outcome" data-task-outcome="">
         {statusBox("ready", true)}
-        {readyExtras(resultBody !== null)}
-        {resultBody}
+        {resultBody ?? readyExtras(false)}
         {leadCards(leadOf("ready"))}
       </div>}
       {rows !== null ? (outcomeFirst || decide !== null)
@@ -1107,8 +1094,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
         {approve !== null && approve.editor != null && <PlanEditor editor={approve.editor} className="so-task-plan so-approval-editor" />}
         {approve !== null ? null : view.status !== null ? <StatusBox view={view} card={view.status} csrf={csrf} approved={view.approved ?? null} unsent={!activity} /> : view.statusCard != null ? <TaskStatusFallbackCard data={view.statusCard} /> : null}
         {approvalHere && view.approval !== null && <TaskApprovalCard key={approvalIdentity(view.approval)} approval={view.approval} className="so-task-approval" />}
-        {readyExtras(resultBody !== null)}
-        {resultBody}
+        {resultBody ?? readyExtras(false)}
         {view.plan != null && (view.plan.card != null || view.plan.sheet != null || view.plan.docEditor != null) && <TaskPlanCard key={view.plan.key} plan={view.plan} className="so-task-plan" />}
       </>}
       {rows !== null && statusKey === null && !outcomeFirst && statusBox(null)}
@@ -1129,7 +1115,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
       />
     )}
     {primary !== null && <KDock>{primary}</KDock>}
-  </div></ResultStatusWarnings.Provider></ResultStatusAct.Provider>;
+  </div>;
 }
 
 /** An earlier result (one-workspace plan S1): that result, with what it is and a way to the current work, and nothing
@@ -1147,15 +1133,6 @@ function HistoricalResult({ view, loaded, csrf, result }: { view: BrowserTaskVie
     </div>
   </div>;
 }
-
-/** The Ready status box's act slot on a task page: the current result (result-view.tsx) puts the status's one act there —
- * its own Accept form as Mark complete when nothing more is owed, else Review and accept, which takes the person to
- * their check or the decision. Null anywhere else (the result page alone, tests): the result keeps its acts below. */
-export const ResultStatusAct = createContext<HTMLElement | null>(null);
-
-/** Where a task page's leading status box takes the current result's own warnings (its mismatch and caveats): above
- * the status's one act, so nothing the result warns about is under the act that completes it. Null anywhere else. */
-export const ResultStatusWarnings = createContext<HTMLElement | null>(null);
 
 export { TaskDetails };
 

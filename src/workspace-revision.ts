@@ -6,8 +6,8 @@
  * meaningful write: inside a transaction at its outer COMMIT (a rollback, or a
  * savepoint rolled back to, moves nothing), and right after an autocommit
  * statement. Quiet writes (heartbeats, cursors, receipts) move nothing; a beat
- * after a liveness or lease gap is a revival and does. Readers in another
- * process see the commit through PRAGMA data_version. No trigger is installed:
+ * after a liveness or lease gap is a revival and does. Readers on every
+ * connection see the committed cursor. No trigger is installed:
  * the schema stays the schema (v114 dropped the 801 per-table triggers). */
 import type { Database, Statement } from './store.js';
 import { DEFAULT_LIVENESS_MS } from './runner.js';
@@ -156,13 +156,9 @@ export function statementEffect(sql: string): Effect {
   return { kind: 'write', table: target.table, quiet: columns !== null && columns.every(column => quietColumns.includes(column)) };
 }
 
-/** How many times this connection has moved the revision; read through any wrapper around it. */
-const BUMPS = Symbol('workspace revision bumps');
-
 /** Wrap one connection so each committed meaningful write moves the workspace revision exactly once. Native
  * extensions (scalar functions, isTransaction) pass through; a test spy on prepare/exec replaces only the facade's. */
 export function trackWorkspaceWrites(db: Database): Database {
-  const state = { bumps: 0 };
   const effects = new Map<string, Effect>();
   const effectOf = (sql: string): Effect => {
     let effect = effects.get(sql);
@@ -181,7 +177,7 @@ export function trackWorkspaceWrites(db: Database): Database {
   let totals: Statement | null = null;
   const total = (): number => Number((totals ??= db.prepare('SELECT total_changes() AS n')).get()?.['n'] ?? 0);
   const bump = (placement = placed): void => {
-    try { db.exec(placement ? `${BUMP};${PLACEMENT_BUMP}` : BUMP); state.bumps++; } catch { /* a file without the cursor (an old shape opened bare) has no revision to move */ }
+    try { db.exec(placement ? `${BUMP};${PLACEMENT_BUMP}` : BUMP); } catch { /* a file without the cursor (an old shape opened bare) has no revision to move */ }
   };
   const reset = (): void => { open = false; dirty = false; placed = false; bySavepoint = false; savepoints = []; };
   /** A meaningful write changed a row: its transaction's commit moves the revision, or this autocommit does now.
@@ -318,7 +314,7 @@ export function trackWorkspaceWrites(db: Database): Database {
     },
     close() { db.close(); },
   };
-  return passThrough(db, Object.assign(methods, { [BUMPS]: () => state.bumps }));
+  return passThrough(db, methods);
 }
 
 function runControl(effect: Effect, control: (effect: Effect, run: () => void) => void, body: () => ReturnType<Statement['run']>): ReturnType<Statement['run']> {
@@ -360,22 +356,9 @@ export class WorkspaceValidatorCache {
 export function prepareWorkspaceRevision(store: Store): Required<WorkspaceRevision> {
   const db = store.raw();
   db.prepare('INSERT OR IGNORE INTO service_cursor(key,value,updated_at) VALUES (?,0,?)').run(KEY, new Date().toISOString());
-  // Another connection's commit moves data_version; this connection's own moves its bump count. Neither moved: the
-  // revision read last is still the revision.
-  const dataVersion = db.prepare('PRAGMA data_version');
-  const counted = (db as { [BUMPS]?: () => number })[BUMPS];
-  const read = workspaceRevisionOf(db);
-  let seen: { data: unknown; bumps: number; revision: string; placement: string } | null = null;
-  const latest = () => {
-    const data = dataVersion.get()?.['data_version'], bumps = counted?.() ?? -1;
-    if (seen !== null && counted !== undefined && seen.data === data && seen.bumps === bumps) return seen;
-    return seen = { data, bumps, revision: read.current(), placement: read.placement() };
-  };
-  return {
-    current: () => latest().revision,
-    placement: () => latest().placement,
-    expiresAt: now => read.expiresAt(now),
-  };
+  // Read the indexed cursors themselves. PRAGMA data_version misses a direct cursor update
+  // on this connection, leaving the console permanently behind its read workers.
+  return workspaceRevisionOf(db);
 }
 
 /** The revision and its clock boundary as this connection reads them now, with no memo: a read worker's snapshot reads

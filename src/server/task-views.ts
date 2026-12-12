@@ -128,7 +128,126 @@ function redactTaskViewHolds(runtime: Pick<TaskViewsRuntime, "store" | "visible"
   return holds.map(hold => redactParentWaitHold(runtime.store, hold, runtime.visible));
 }
 
+/** Read-only facts shared with the list worker. No session, nonce issuer or response crosses that boundary. */
+export function workRowReads(runtime: Pick<TaskViewsRuntime, "store" | "evidenceRoot">) {
+  /** The Agents view (v47): the task's route from the ONE resolver dispatch
+   * uses — sealed, proposed, live, a proven pre-routing profile, or
+   * unreadable — projected with the readiness its runners have reported,
+   * and the edit posture an approver's controls need. The scope digest
+   * rides along so every change form can CAS against exactly what was
+   * rendered (an empty value means "I saw no scope"). */
+  function routeViewOf(taskId: string, ref: TaskRef | null, scope: Scope | null, now: Date, who: Pick<Who, "role">): RouteView | null {
+    if (ref === null) return null;
+    const routed = routeOfTask(runtime.store, taskId, ref, now);
+    if (routed === null) return null;
+    const live = runtime.store.hasLiveClaim(ref.id, now);
+    const shared = {
+      overrides: ref.routeOverrides ?? [],
+      editable: who.role === "approver" && !live,
+      editableWhy: who.role !== "approver" ? "your login can watch — choosing agents is an approver's act" : live ? "this task is running — its agents cannot change under a live claim" : null,
+      replanOnPlanChange: ref.plan === "drafted" && scope !== null && !approvalOf(scope).approved,
+      digest: scope?.digest ?? null,
+      choices: agentChoicesFor(runtime.store, ref.repo, routed.kind === "route" ? routed.route : null),
+      // Results routing: why an earned rule's model builds it, from the records as they stand now.
+      evidence: routed.kind === "route" ? selectionEvidenceWords(runtime.store, routed.route, now) : null,
+    } as const;
+    if (routed.kind === "route") {
+      return { kind: "route", source: routed.source, projection: projectRoute(routed.route, runtime.store.readinessLookupFor(ref.repo, ref.assignedRunner, now)), legacy: null, problem: null, ...shared };
+    }
+    if (routed.kind === "legacy") {
+      return { kind: "legacy", source: null, projection: null, legacy: { provider: routed.profile.provider, model: routed.profile.model, repairModel: routed.profile.repairModel === "inherit" ? routed.profile.model : routed.profile.repairModel, approved: routed.approved }, problem: null, ...shared };
+    }
+    return { kind: "unreadable", source: null, projection: null, legacy: null, problem: routed.problem, ...shared };
+  }
+
+  /** What went wrong with the latest finished attempt (whatever its outcome, never an older failure). */
+  function failureOf(runs: readonly Run[], assignment: AssignmentSnapshot | null, readLog = true): FailureExplanation {
+    const last = latestFinishedAttempt(runs);
+    if (last === null) return { kind: "reason", line: NO_REASON_RECORDED, evidence: null, suggestion: GENERAL_SUGGESTION, link: null };
+    const full = runtime.store.getRun(last.id);
+    return full === null ? { kind: "reason", line: failedAttemptSentence(last.reason), evidence: null, suggestion: stopSuggestionOf(last.reason), link: null }
+      : explainAttempt(full, assignment?.receipt?.runId === last.id ? assignment.receipt : null, readLog);
+  }
+
+  /** One finished attempt's failure in plain words: a failing check's last error line (linked to that line in its
+   * saved log), else the first signed requirement it missed with the evidence line behind it, else its recorded reason
+   * in plain words (or that none was recorded). Each comes with one suggestion of what to change, and a link to the
+   * attempt's own result page, where its changes, checks and failure are; machine output reads as an internal error,
+   * its detail behind a link to that line of the attempt's record. `readLog` false (a list's rows) reads no saved
+   * check log: the requirement or the reason, from the database alone. */
+  function explainAttempt(run: Run, receipt: AssignmentSnapshot["receipt"] | null, readLog = true): FailureExplanation {
+    const taskId = runtime.store.externalIdFor(run.taskRef) ?? "";
+    const page = taskLinkOf({ task: taskId, run: run.id });
+    const see = taskId === "" ? null : { label: `See build #${run.id}`, href: page };
+    const artifacts = runtime.store.artifactsFor(run.id);
+    const logArtifact = !readLog ? null : receipt?.checks.status === "failed" && receipt.checks.logArtifactId !== null
+      ? artifacts.find(one => one.id === receipt.checks.logArtifactId) ?? null
+      : [...artifacts].reverse().find(one => one.kind === "check-log") ?? null;
+    if (logArtifact !== null) {
+      let read: ReturnType<typeof readVerifiedArtifact> | null = null;
+      try { read = readVerifiedArtifact(runtime.evidenceRoot, logArtifact); } catch { read = null; }
+      const text = read !== null && read.ok ? read.content.toString("utf8") : null;
+      const exit = text === null ? null : /^\(exit (-?[0-9]+)\)$/m.exec(text);
+      const failedCheck = receipt?.checks.status === "failed" || (exit !== null && exit !== undefined && Number(exit[1]) !== 0);
+      const found = text !== null && failedCheck ? lastErrorLineOf(text) : null;
+      if (found !== null) {
+        const line = oneLineOf(found.text, 140);
+        return { kind: "check", line: `The check failed: ${line}`, evidence: null, suggestion: failingCheckSuggestion(line),
+          link: taskId === "" ? null : { label: `Check output, line ${found.line}`, href: taskLinkOf({ task: taskId, run: run.id, section: "checks", anchor: `check-log-L${found.line}` }) } };
+      }
+    }
+    const verdict = runtime.store.proofVerdictFor(run.id);
+    const missed = verdict === null ? null : missedRequirementOf(verdict.matrix);
+    if (missed !== null) {
+      return { kind: "requirement", line: missedRequirementLine(missed.statement), evidence: missed.evidence === null ? null : oneLineOf(missed.evidence, 240),
+        suggestion: missedRequirementSuggestion(missed.statement), link: see };
+    }
+    const internal = isInternalErrorReason(run.reason);
+    let codexHint: string | null = null;
+    if (run.provider === "codex") {
+      const repo = taskId === "" ? null : runtime.store.lookupRef(taskId)?.repo ?? null;
+      codexHint = codexOfflineDependencySuggestion({
+        provider: run.provider,
+        agentSaid: agentSaidOf(runtime.store, run.id),
+        hasSetup: repo !== null && runtime.store.liveWorktreeSetup(repo) !== null,
+      });
+    }
+    return { kind: "reason", line: failedAttemptSentence(run.reason), evidence: null, suggestion: codexHint ?? stopSuggestionOf(run.reason),
+      link: internal ? { label: "The recorded error", href: `/r/${run.id}?record=1#run-reason-detail` } : see };
+  }
+
+  function revisionDocOf(row: PlanRevision): RevisionDocView | null {
+    const artifact = runtime.store.getArtifact(row.artifact);
+    if (artifact === null) return null;
+    try {
+      const verified = readVerifiedArtifact(runtime.evidenceRoot, artifact);
+      if (!verified.ok) return null;
+      return {
+        id: row.id,
+        revision: row.revision,
+        status: row.status,
+        reason: row.reason,
+        evidenceLink: row.evidenceLink,
+        author: row.author,
+        kind: row.kind,
+        authorityKind: row.authorityKind,
+        changedFields: row.changedFields,
+        document: verified.content.toString("utf8"),
+        sha256: artifact.sha256,
+        createdAt: row.createdAt,
+        resolvedAt: row.resolvedAt,
+        resolvedBy: row.resolvedBy,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  return { routeViewOf, failureOf, explainAttempt, revisionDocOf };
+}
+
 export function createTaskViews(runtime: TaskViewsRuntime) {
+  const { routeViewOf, failureOf, explainAttempt, revisionDocOf } = workRowReads(runtime);
   // The task page's base line reads Git through a frozen view of the project (~0.2-0.5 s on a large repository) and
   // the page renders it twice per view and again on every live refresh: its answers are kept for a moment.
   const baseGit = recentGitReads();
@@ -295,7 +414,10 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
 
   /** The task view's facts, shared by the full screen and the workbench
    * pane (attended A1): one assembly, one authorization story. */
-  function taskViewData(taskId: string, who: Who, problem: string | null, render: { mintNonce?: boolean } = {}): TaskViewInput | null {
+  type ApprovalFields = Pick<TaskViewInput, "approvalDigest" | "approvalFresh" | "approvalLocal">;
+  function taskViewData(taskId: string, who: Who, problem: null, render: { mintNonce: false; approvalOnly: true }): ApprovalFields | null;
+  function taskViewData(taskId: string, who: Who, problem: string | null, render?: { mintNonce?: boolean }): TaskViewInput | null;
+  function taskViewData(taskId: string, who: Who, problem: string | null, render: { mintNonce?: boolean; approvalOnly?: boolean } = {}): TaskViewInput | ApprovalFields | null {
     const found = runtime.store.getTask(taskId);
     if (found === null) return null;
     const ref = runtime.store.lookupRef(taskId);
@@ -318,272 +440,300 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     const approvalSummary = scope === null ? null : approvalSummaryOf(scope, summaryContextOf(runtime.store, taskId, scope, now, routeView?.evidence ?? null));
     const approvalDigest =
       scope === null ? null : approvalFormDigest(scope.digest, planView?.sha256 ?? null, approvalSummary?.key ?? null);
-    // A read-only refresh (package 2) reads the same facts WITHOUT minting:
-    // a five-second poll must never churn the bounded nonce store, and a
-    // fragment carries no password form to bind a nonce to.
-    const nonce =
-      who.via === "cookie" && scope !== null && approvalDigest !== null && !approvalOf(scope).approved && !revisionBroken && ref?.plan !== "requested" && consentDoorOf(scope, routeView).open
-        ? render.mintNonce === false ? "unminted" : runtime.mintApprovalNonce(who.name, taskId, approvalDigest)
-        : "";
-    const runs = ref === null ? [] : runtime.store.runsFor(ref.id);
-    const completion = (() => {
-      // v40 fix: a reviewer run finishes AFTER the build it reviews and
-      // carries no proof verdict of its own — without this filter, its
-      // "no-change" outcome would hijack the task's own completion card
-      // the instant a review lands, showing "proof missing" for a proof
-      // that is right there on the builder's run.
-      const latest = runs.find(runIsTaskResult);
-      if (latest === undefined) return null;
-      const artifacts = runtime.store.artifactsFor(latest.id);
-      const verdict = runtime.store.proofVerdictFor(latest.id);
-      const review = runtime.reviewFactsFor(latest.id);
+    // The deck asks only for the session's approval terms. A task page additionally reads the
+    // family, attempts and result, and may mint a nonce. Keep one approval rule for both.
+    const page = render.approvalOnly ? { approvalDigest } : ((): TaskViewInput => {
+      // A read-only refresh (package 2) reads the same facts WITHOUT minting:
+      // a five-second poll must never churn the bounded nonce store, and a
+      // fragment carries no password form to bind a nonce to.
+      const nonce =
+        who.via === "cookie" && scope !== null && approvalDigest !== null && !approvalOf(scope).approved && !revisionBroken && ref?.plan !== "requested" && consentDoorOf(scope, routeView).open
+          ? render.mintNonce === false ? "unminted" : runtime.mintApprovalNonce(who.name, taskId, approvalDigest)
+          : "";
+      const runs = ref === null ? [] : runtime.store.runsFor(ref.id);
+      const completion = (() => {
+        // v40 fix: a reviewer run finishes AFTER the build it reviews and
+        // carries no proof verdict of its own — without this filter, its
+        // "no-change" outcome would hijack the task's own completion card
+        // the instant a review lands, showing "proof missing" for a proof
+        // that is right there on the builder's run.
+        const latest = runs.find(runIsTaskResult);
+        if (latest === undefined) return null;
+        const artifacts = runtime.store.artifactsFor(latest.id);
+        const verdict = runtime.store.proofVerdictFor(latest.id);
+        const review = runtime.reviewFactsFor(latest.id);
+        return {
+          runId: latest.id,
+          outcome: latest.outcome,
+          hasTerminalDiff: artifacts.some(one => one.kind === "terminal-diff"),
+          hasHandoff: artifacts.some(one => one.kind === "handoff"),
+          // The closed machine-authored verdict (Priority 2), computed once
+          // at completion by adjudicate() and never re-inferred here — null
+          // only for a run that predates the proof system.
+          proofVerdict: verdict?.verdict ?? null,
+          machineVerdict: verdict?.machineVerdict ?? null,
+          proofReasons: verdict?.reasons ?? [],
+          proofMatrix: verdict?.matrix ?? [],
+          proofMatrixLinks: evidenceLinksFor(artifacts),
+          proofAccepted: runtime.store.proofAcceptance(latest.id) !== null,
+          qualityMode: latest.qualityMode ?? "default",
+          // Either direction: the ORIGINAL task's page finds the chain by
+          // its own latest run (the one that triggered a draft); a DRAFT
+          // task's page finds the SAME chain by being named as the draft.
+          repairChain: runtime.store.repairChainFor(latest.id) ?? runtime.store.repairChainForDraft(taskId),
+          // v50: the bounded review-retry history of this exact result —
+          // the same projection the CLI and dispatch diagnosis read.
+          reviewRetry: runtime.store.reviewRetryStateOf(latest.id),
+          // The same review facts every other surface projects for this run.
+          review,
+          receipt:
+            latest.outcome === "built" || latest.outcome === "no-change"
+              ? completionReceiptView(runtime.store, latest, artifacts, runtime.evidenceRoot, review)
+              : null,
+        };
+      })();
+      // Adaptive execution plans (v44): the plan-revision ledger and live
+      // milestone projection, both null for a task with no plan at all.
+      // taskChatFocus below reads the SAME two calls, so the task page and
+      // focused chat always render identical facts (c2).
+      const planRevisions = ref === null ? null : revisionLedgerOf(ref.id);
+      const planApproved = scope !== null && approvalOf(scope).approved;
+      const milestoneProgress = ref === null ? null : progressOf(ref.id, planRevisions?.current?.document ?? null, !planApproved);
+      const family = runtime.familyOf(taskId);
+      const recordedAssignment = family?.current.id !== taskId ? null : assignmentOf(runtime.store, taskId, now, runtime.workAccess(), runtime.evidenceRoot);
+      const assignment = freshAssignment(recordedAssignment, completion?.receipt ?? null);
+      const progressRun = runs.find(one => runIsLive(one))?.id ?? completion?.runId ?? null;
+      // The decision card is about a waiting approval: an approved task (a build, its result) never pays for it.
+      const approvalDecisionRead = scope === null || approvalOf(scope).approved
+        ? { decision: null, next: null }
+        : approvalDecisionWithNext(runtime.store, taskId, scope, now, {
+            evidenceRoot: runtime.evidenceRoot, access: runtime.workAccess(), viewer: who.name, canSee: repo => runtime.visible(repo),
+          });
+      const planBundle = ref === null || planView === null ? null : runtime.store.latestPlanContractBundle(ref.id);
       return {
-        runId: latest.id,
-        outcome: latest.outcome,
-        hasTerminalDiff: artifacts.some(one => one.kind === "terminal-diff"),
-        hasHandoff: artifacts.some(one => one.kind === "handoff"),
-        // The closed machine-authored verdict (Priority 2), computed once
-        // at completion by adjudicate() and never re-inferred here — null
-        // only for a run that predates the proof system.
-        proofVerdict: verdict?.verdict ?? null,
-        machineVerdict: verdict?.machineVerdict ?? null,
-        proofReasons: verdict?.reasons ?? [],
-        proofMatrix: verdict?.matrix ?? [],
-        proofMatrixLinks: evidenceLinksFor(artifacts),
-        proofAccepted: runtime.store.proofAcceptance(latest.id) !== null,
-        qualityMode: latest.qualityMode ?? "default",
-        // Either direction: the ORIGINAL task's page finds the chain by
-        // its own latest run (the one that triggered a draft); a DRAFT
-        // task's page finds the SAME chain by being named as the draft.
-        repairChain: runtime.store.repairChainFor(latest.id) ?? runtime.store.repairChainForDraft(taskId),
-        // v50: the bounded review-retry history of this exact result —
-        // the same projection the CLI and dispatch diagnosis read.
-        reviewRetry: runtime.store.reviewRetryStateOf(latest.id),
-        // The same review facts every other surface projects for this run.
-        review,
-        receipt:
-          latest.outcome === "built" || latest.outcome === "no-change"
-            ? completionReceiptView(runtime.store, latest, artifacts, runtime.evidenceRoot, review)
+          guide: guided(family?.root.id ?? taskId, now),
+          assignment,
+          checkProgress: progressRun === null ? null : runtime.store.checkProgress(progressRun),
+          task: found,
+          status: workRowOf({ ...found, repo: ref?.repo ?? null }, now, completion?.receipt).status,
+          dispatch: diagnoseTaskDispatch(runtime.store, taskId, now, runtime.admissionList()),
+          // v52: the exact-run control — the same projection the focused
+          // chat and `task show` read.
+          control: ref === null ? { kind: "none" as const } : taskControlOf(runtime.store, ref.id, now),
+          canRetryReview: who.via === "cookie" && who.role === "approver",
+          strikes: ref?.strikes ?? 0,
+          filer: runtime.store.taskFiler(taskId),
+          // v105: a waiting task whose monthly budget is used up says so.
+          budgetHold: (() => {
+            if (ref === null || found.state !== "queued") return null;
+            // Only work billed to an API key waits on a budget (its approved agent's, or Claude's by default).
+            const hold = runtime.store.budgetGate(now)({ ...runtime.store.budgetSubject(ref.id),
+              agents: runtime.store.agentsFor([runtime.store.getScope(taskId)?.approvedProfile?.provider ?? "claude"]) });
+            if (hold.over === null) return null;
+            return hold.why === "unpriced" ? `${budgetHoldWords(hold, monthOf(now).name)}; this waits until then`
+              : `${budgetLabel(hold.over)} monthly budget is used up, so this waits until next month or a higher budget`;
+          })(),
+          // Sprint 8: a waiting task the organisation policy stops says which rule, or that it runs lowered.
+          policyHold: (() => {
+            if (ref === null || found.state !== "queued") return null;
+            const base = runtime.store.getScope(taskId)?.approvedProfile ?? null;
+            if (base === null) return null;
+            const verdict = runtime.store.runPolicy(base);
+            return !verdict.ok ? `${verdict.message.replace(/ An instance operator can change it in Settings → Policy\.$/, "")} It waits until the policy allows it.` : verdict.lowered;
+          })(),
+          approvalRules: (() => {
+            const repo = ref?.repo ?? null;
+            if (repo === null) return null;
+            const rules = runtime.store.approvalRules(repo);
+            if (!rules.notRequester && !rules.protectProject && rules.protectedPaths.length === 0) return null;
+            const gate = runtime.store.approvalGate(taskId, "\u0000nobody", "person");
+            return { words: rulesSummary(rules), votes: runtime.store.approvalVotes(taskId).map(one => one.approver), needsTwo: gate.verdict === "vote" || (gate.verdict === "seal" && gate.protectedWork) };
+          })(),
+          plan: ref?.plan ?? null,
+          planAuto: planAutoPending(runtime.store, taskId, now),
+          planSource: planSourceOf(runtime.store, taskId),
+          retryPins: retryPinsOf(runtime.store, taskId),
+          // A plan that stopped on its checks (engine-reads.ts planStoppedFor): its words and what Plan again binds to.
+          planStopped: planStoppedFor(runtime.store, taskId),
+          // A planner's own backoff: the last attempt's reason and what its agent said, while it waits to plan again.
+          planBackoff: planBackoffFor(runtime.store, taskId, now),
+          planDocument: planView?.document ?? null,
+          planSha: planView?.sha256 ?? null,
+          planContract: ref === null || planBundle === null ? null : planContractViewOf(ref.id, scope, planBundle.contract),
+          planCommittee: ref === null || planBundle === null ? null : planCommitteeRecordOf(runtime.store, runtime.evidenceRoot, ref.id, planBundle.committee),
+          deliverable: ref?.deliverable ?? "branch",
+          report: ref === null ? null : readVerifiedReport(runtime.store, runtime.evidenceRoot, ref.id),
+          revision,
+          planRevisions,
+          milestoneProgress,
+          // v40: the fallback for a task page with no completed run yet (a
+          // freshly drafted, unapproved repair) — completion's own branches
+          // cover every case once a run exists.
+          repairChain: completion !== null ? null : runtime.store.repairChainForDraft(taskId),
+          repo: ref?.repo ?? null,
+          filedVia: runtime.store.filedViaOf(taskId),
+          // v126: where the work came from (a flow, an outside event), from what was kept when it was filed.
+          origin: (() => { const repos = runtime.workAccess().repos; return originOf(runtime.store, taskId, repo => repos === null || repos.includes(repo)); })(),
+          coordinator: (() => {
+            const who = runtime.store.coordinatorProvenanceOf(taskId);
+            if (who === null) return null;
+            // RELATIVE age (round-2 finding 5): "12m ago" reads at a glance;
+            // an absolute stamp makes the operator do arithmetic.
+            const ago =
+              who.filedAt === null
+                ? null
+                : (() => {
+                    const minutes = Math.max(0, Math.round((now.getTime() - new Date(who.filedAt).getTime()) / 60_000));
+                    if (minutes < 60) return `${minutes}m ago`;
+                    if (minutes < 60 * 24) return `${Math.round(minutes / 60)}h ago`;
+                    return `${Math.round(minutes / (60 * 24))}d ago`;
+                  })();
+            return { label: who.label, filedAgo: ago };
+          })(),
+          holds: ref === null ? [] : redactTaskViewHolds(runtime, runtime.store.activeHolds(ref.id, now)),
+          claimed: ref === null ? false : runtime.store.hasLiveClaim(ref.id, now),
+          // The chain, both directions of trust: blockers outside the ceiling
+          // are named but wear no state and no link (same redaction the board
+          // applies to blockerState).
+          waitsFor: runtime.store.blockerEdges(taskId).map(({ blocker: blockerId, untilLanded }) => {
+            const blockerRef = runtime.store.lookupRef(blockerId);
+            const admitted = blockerRef !== null && runtime.visible(blockerRef.repo);
+            const blocker = admitted ? runtime.store.getTask(blockerId) : null;
+            const waitingToLand = admitted && untilLanded && !taskVersionLanded(runtime.store, blockerId);
+            return { id: !admitted && runtime.restricted() ? "restricted task" : blockerId, title: blocker === null ? null : blocker.title, state: blocker === null ? null : blocker.state, admitted, ...(waitingToLand ? { untilLanded: true } : {}) };
+          }),
+          // Candidates a "wait for" or replacement select may offer: this
+          // TASK's own project, even when the sidebar is in all-project mode.
+          // That keeps repair complete without ever mixing unrelated projects.
+          waitCandidates: (() => {
+            if (who.via !== "cookie") return [];
+            const candidateRepo = ref?.repo ?? who.session.project;
+            return candidateRepo === null
+              ? []
+              : runtime.store
+                  .listTasksScoped(candidateRepo, undefined, 100, null)
+                  .filter(one => one.id !== taskId && (one.state === "queued" || one.state === "running") && runtime.visible(one.repo))
+                  .map(one => ({ id: one.id, title: one.title }));
+          })(),
+          // The one liveness fact, computed here where the store is: the run
+          // whose lease is the task's CURRENT claim — not merely the first
+          // unfinished run (round-4 finding, A1).
+          liveRunId: (() => {
+            if (ref === null) return null;
+            const found = runtime.store.runsFor(ref.id).find(one => runIsLive(one));
+            return found === undefined ? null : found.id;
+          })(),
+          // Live steering: the Claude build that takes Pause right now, and where its latest pause stands.
+          livePause: (() => {
+            const run = ref === null ? null : runtime.store.liveInputRun(ref.id, now);
+            if (run === null) return null;
+            const pause = runtime.store.livePauseOf(run);
+            const until = pause?.pausedAt == null || pause.limitMs === null ? null : new Date(Date.parse(pause.pausedAt) + pause.limitMs).toISOString();
+            return { run, state: pause?.state ?? null, until, limitMs: pause?.limitMs ?? null };
+          })(),
+          worker: (() => {
+            const runners = runtime.store.listRunners().filter(one => one.retiredAt === null);
+            const eligible = ref?.repo === null || ref?.repo === undefined
+              ? []
+              : runners.filter(one => one.repos.includes(ref.repo as string));
+            const answering = eligible.filter(one => runnerAlive(one, now));
+            return {
+              answering: answering.length,
+              registered: eligible.length,
+              totalRegistered: runtime.restricted() ? eligible.length : runners.length,
+              lastHeard: eligible.map(one => one.heartbeatAt).sort().at(-1) ?? null,
+            };
+          })(),
+          gaps:
+            ref?.repo === null || ref?.repo === undefined
+              ? []
+              : computeGaps(runtime.store, ref.repo, now).filter(one =>
+                  one.unblocks.includes(taskId) || one.alsoBlocks.includes(taskId),
+                ),
+          peekable: runtime.options.localRunner !== undefined,
+          position: runtime.store.queuePosition(taskId),
+          mirror: runtime.store.mirrorByTask(taskId),
+          scope,
+          approvalDigest,
+          approvalSummary,
+          approvalDecision: approvalDecisionRead.decision,
+          approvalNext: approvalDecisionRead.next,
+          // The phase route (v47): one projection for the card, the ceremony,
+          // and the focused chat, with the readiness this task's runners report.
+          route: routeView,
+          chosenAgents: ref !== null && ((ref.builderProvider != null && ref.builderModel != null) || (ref.reviewerProvider != null && ref.reviewerModel != null))
+            ? {
+                builder: ref.builderProvider != null && ref.builderModel != null ? { provider: ref.builderProvider, model: ref.builderModel } : null,
+                reviewer: ref.reviewerProvider != null && ref.reviewerModel != null ? { provider: ref.reviewerProvider, model: ref.reviewerModel } : null,
+              }
             : null,
-      };
-    })();
-    // Adaptive execution plans (v44): the plan-revision ledger and live
-    // milestone projection, both null for a task with no plan at all.
-    // taskChatFocus below reads the SAME two calls, so the task page and
-    // focused chat always render identical facts (c2).
-    const planRevisions = ref === null ? null : revisionLedgerOf(ref.id);
-    const planApproved = scope !== null && approvalOf(scope).approved;
-    const milestoneProgress = ref === null ? null : progressOf(ref.id, planRevisions?.current?.document ?? null, !planApproved);
-    const family = runtime.familyOf(taskId);
-    const recordedAssignment = family?.current.id !== taskId ? null : assignmentOf(runtime.store, taskId, now, runtime.workAccess(), runtime.evidenceRoot);
-    const assignment = freshAssignment(recordedAssignment, completion?.receipt ?? null);
-    const progressRun = runs.find(one => runIsLive(one))?.id ?? completion?.runId ?? null;
-    // The decision card is about a waiting approval: an approved task (a build, its result) never pays for it.
-    const approvalDecisionRead = scope === null || approvalOf(scope).approved
-      ? { decision: null, next: null }
-      : approvalDecisionWithNext(runtime.store, taskId, scope, now, {
-          evidenceRoot: runtime.evidenceRoot, access: runtime.workAccess(), viewer: who.name, canSee: repo => runtime.visible(repo),
-        });
-    const planBundle = ref === null || planView === null ? null : runtime.store.latestPlanContractBundle(ref.id);
-    return {
-        guide: guided(family?.root.id ?? taskId, now),
-        assignment,
-        checkProgress: progressRun === null ? null : runtime.store.checkProgress(progressRun),
-        task: found,
-        status: workRowOf({ ...found, repo: ref?.repo ?? null }, now, completion?.receipt).status,
-        dispatch: diagnoseTaskDispatch(runtime.store, taskId, now, runtime.admissionList()),
-        // v52: the exact-run control — the same projection the focused
-        // chat and `task show` read.
-        control: ref === null ? { kind: "none" as const } : taskControlOf(runtime.store, ref.id, now),
-        canRetryReview: who.via === "cookie" && who.role === "approver",
-        strikes: ref?.strikes ?? 0,
-        filer: runtime.store.taskFiler(taskId),
-        // v105: a waiting task whose monthly budget is used up says so.
-        budgetHold: (() => {
-          if (ref === null || found.state !== "queued") return null;
-          // Only work billed to an API key waits on a budget (its approved agent's, or Claude's by default).
-          const hold = runtime.store.budgetGate(now)({ ...runtime.store.budgetSubject(ref.id),
-            agents: runtime.store.agentsFor([runtime.store.getScope(taskId)?.approvedProfile?.provider ?? "claude"]) });
-          if (hold.over === null) return null;
-          return hold.why === "unpriced" ? `${budgetHoldWords(hold, monthOf(now).name)}; this waits until then`
-            : `${budgetLabel(hold.over)} monthly budget is used up, so this waits until next month or a higher budget`;
-        })(),
-        // Sprint 8: a waiting task the organisation policy stops says which rule, or that it runs lowered.
-        policyHold: (() => {
-          if (ref === null || found.state !== "queued") return null;
-          const base = runtime.store.getScope(taskId)?.approvedProfile ?? null;
-          if (base === null) return null;
-          const verdict = runtime.store.runPolicy(base);
-          return !verdict.ok ? `${verdict.message.replace(/ An instance operator can change it in Settings → Policy\.$/, "")} It waits until the policy allows it.` : verdict.lowered;
-        })(),
-        approvalRules: (() => {
-          const repo = ref?.repo ?? null;
-          if (repo === null) return null;
-          const rules = runtime.store.approvalRules(repo);
-          if (!rules.notRequester && !rules.protectProject && rules.protectedPaths.length === 0) return null;
-          const gate = runtime.store.approvalGate(taskId, "\u0000nobody", "person");
-          return { words: rulesSummary(rules), votes: runtime.store.approvalVotes(taskId).map(one => one.approver), needsTwo: gate.verdict === "vote" || (gate.verdict === "seal" && gate.protectedWork) };
-        })(),
-        plan: ref?.plan ?? null,
-        planAuto: planAutoPending(runtime.store, taskId, now),
-        planSource: planSourceOf(runtime.store, taskId),
-        retryPins: retryPinsOf(runtime.store, taskId),
-        // A plan that stopped on its checks (engine-reads.ts planStoppedFor): its words and what Plan again binds to.
-        planStopped: planStoppedFor(runtime.store, taskId),
-        // A planner's own backoff: the last attempt's reason and what its agent said, while it waits to plan again.
-        planBackoff: planBackoffFor(runtime.store, taskId, now),
-        planDocument: planView?.document ?? null,
-        planSha: planView?.sha256 ?? null,
-        planContract: ref === null || planBundle === null ? null : planContractViewOf(ref.id, scope, planBundle.contract),
-        planCommittee: ref === null || planBundle === null ? null : planCommitteeRecordOf(runtime.store, runtime.evidenceRoot, ref.id, planBundle.committee),
-        deliverable: ref?.deliverable ?? "branch",
-        report: ref === null ? null : readVerifiedReport(runtime.store, runtime.evidenceRoot, ref.id),
-        revision,
-        planRevisions,
-        milestoneProgress,
-        // v40: the fallback for a task page with no completed run yet (a
-        // freshly drafted, unapproved repair) — completion's own branches
-        // cover every case once a run exists.
-        repairChain: completion !== null ? null : runtime.store.repairChainForDraft(taskId),
-        repo: ref?.repo ?? null,
-        filedVia: runtime.store.filedViaOf(taskId),
-        // v126: where the work came from (a flow, an outside event), from what was kept when it was filed.
-        origin: (() => { const repos = runtime.workAccess().repos; return originOf(runtime.store, taskId, repo => repos === null || repos.includes(repo)); })(),
-        coordinator: (() => {
-          const who = runtime.store.coordinatorProvenanceOf(taskId);
-          if (who === null) return null;
-          // RELATIVE age (round-2 finding 5): "12m ago" reads at a glance;
-          // an absolute stamp makes the operator do arithmetic.
-          const ago =
-            who.filedAt === null
-              ? null
-              : (() => {
-                  const minutes = Math.max(0, Math.round((now.getTime() - new Date(who.filedAt).getTime()) / 60_000));
-                  if (minutes < 60) return `${minutes}m ago`;
-                  if (minutes < 60 * 24) return `${Math.round(minutes / 60)}h ago`;
-                  return `${Math.round(minutes / (60 * 24))}d ago`;
-                })();
-          return { label: who.label, filedAgo: ago };
-        })(),
-        holds: ref === null ? [] : redactTaskViewHolds(runtime, runtime.store.activeHolds(ref.id, now)),
-        claimed: ref === null ? false : runtime.store.hasLiveClaim(ref.id, now),
-        // The chain, both directions of trust: blockers outside the ceiling
-        // are named but wear no state and no link (same redaction the board
-        // applies to blockerState).
-        waitsFor: runtime.store.blockerEdges(taskId).map(({ blocker: blockerId, untilLanded }) => {
-          const blockerRef = runtime.store.lookupRef(blockerId);
-          const admitted = blockerRef !== null && runtime.visible(blockerRef.repo);
-          const blocker = admitted ? runtime.store.getTask(blockerId) : null;
-          const waitingToLand = admitted && untilLanded && !taskVersionLanded(runtime.store, blockerId);
-          return { id: !admitted && runtime.restricted() ? "restricted task" : blockerId, title: blocker === null ? null : blocker.title, state: blocker === null ? null : blocker.state, admitted, ...(waitingToLand ? { untilLanded: true } : {}) };
-        }),
-        // Candidates a "wait for" or replacement select may offer: this
-        // TASK's own project, even when the sidebar is in all-project mode.
-        // That keeps repair complete without ever mixing unrelated projects.
-        waitCandidates: (() => {
-          if (who.via !== "cookie") return [];
-          const candidateRepo = ref?.repo ?? who.session.project;
-          return candidateRepo === null
-            ? []
-            : runtime.store
-                .listTasksScoped(candidateRepo, undefined, 100, null)
-                .filter(one => one.id !== taskId && (one.state === "queued" || one.state === "running") && runtime.visible(one.repo))
-                .map(one => ({ id: one.id, title: one.title }));
-        })(),
-        // The one liveness fact, computed here where the store is: the run
-        // whose lease is the task's CURRENT claim — not merely the first
-        // unfinished run (round-4 finding, A1).
-        liveRunId: (() => {
-          if (ref === null) return null;
-          const found = runtime.store.runsFor(ref.id).find(one => runIsLive(one));
-          return found === undefined ? null : found.id;
-        })(),
-        // Live steering: the Claude build that takes Pause right now, and where its latest pause stands.
-        livePause: (() => {
-          const run = ref === null ? null : runtime.store.liveInputRun(ref.id, now);
-          if (run === null) return null;
-          const pause = runtime.store.livePauseOf(run);
-          const until = pause?.pausedAt == null || pause.limitMs === null ? null : new Date(Date.parse(pause.pausedAt) + pause.limitMs).toISOString();
-          return { run, state: pause?.state ?? null, until, limitMs: pause?.limitMs ?? null };
-        })(),
-        worker: (() => {
-          const runners = runtime.store.listRunners().filter(one => one.retiredAt === null);
-          const eligible = ref?.repo === null || ref?.repo === undefined
-            ? []
-            : runners.filter(one => one.repos.includes(ref.repo as string));
-          const answering = eligible.filter(one => runnerAlive(one, now));
-          return {
-            answering: answering.length,
-            registered: eligible.length,
-            totalRegistered: runtime.restricted() ? eligible.length : runners.length,
-            lastHeard: eligible.map(one => one.heartbeatAt).sort().at(-1) ?? null,
-          };
-        })(),
-        gaps:
-          ref?.repo === null || ref?.repo === undefined
-            ? []
-            : computeGaps(runtime.store, ref.repo, now).filter(one =>
-                one.unblocks.includes(taskId) || one.alsoBlocks.includes(taskId),
-              ),
-        peekable: runtime.options.localRunner !== undefined,
-        position: runtime.store.queuePosition(taskId),
-        mirror: runtime.store.mirrorByTask(taskId),
-        scope,
-        approvalDigest,
-        approvalSummary,
-        approvalDecision: approvalDecisionRead.decision,
-        approvalNext: approvalDecisionRead.next,
-        // The phase route (v47): one projection for the card, the ceremony,
-        // and the focused chat, with the readiness this task's runners report.
-        route: routeView,
-        chosenAgents: ref !== null && ((ref.builderProvider != null && ref.builderModel != null) || (ref.reviewerProvider != null && ref.reviewerModel != null))
-          ? {
-              builder: ref.builderProvider != null && ref.builderModel != null ? { provider: ref.builderProvider, model: ref.builderModel } : null,
-              reviewer: ref.reviewerProvider != null && ref.reviewerModel != null ? { provider: ref.reviewerProvider, model: ref.reviewerModel } : null,
+          canEditRoute: who.role === "approver",
+          // Results routing (slice 1): the family's saved record, or the one its rows give now; never a reason to fail the page.
+          resultRecord: resultRecordWordsOf(runtime.store, taskId, runtime.evidenceRoot, now),
+          spendDefaults: runtime.store.getSpendDefaults(),
+          permissionDefault: runtime.store.permissionDefault().mode,
+          permissionMode: ref?.permissionMode ?? null,
+          qualityDefault: runtime.store.qualityDefault().mode,
+          qualityMode: ref?.qualityMode ?? null,
+          publication: (() => {
+            // The latest publication across this task's runs, with its
+            // OBSERVED CI state (audit SD-5): the reviewer learns PR and CI
+            // here instead of spelunking run pages.
+            if (ref === null) return null;
+            for (const one of runtime.store.runsFor(ref.id)) {
+              const found = runtime.store.publicationForRun(one.id);
+              if (found !== null) return found;
             }
-          : null,
-        canEditRoute: who.role === "approver",
-        // Results routing (slice 1): the family's saved record, or the one its rows give now; never a reason to fail the page.
-        resultRecord: resultRecordWordsOf(runtime.store, taskId, runtime.evidenceRoot, now),
-        spendDefaults: runtime.store.getSpendDefaults(),
-        permissionDefault: runtime.store.permissionDefault().mode,
-        permissionMode: ref?.permissionMode ?? null,
-        qualityDefault: runtime.store.qualityDefault().mode,
-        qualityMode: ref?.qualityMode ?? null,
-        publication: (() => {
-          // The latest publication across this task's runs, with its
-          // OBSERVED CI state (audit SD-5): the reviewer learns PR and CI
-          // here instead of spelunking run pages.
-          if (ref === null) return null;
-          for (const one of runtime.store.runsFor(ref.id)) {
-            const found = runtime.store.publicationForRun(one.id);
-            if (found !== null) return found;
-          }
-          return null;
-        })(),
-        runs,
-        completion,
-        decisions: ref === null ? [] : runtime.store.decisionsForTask(ref.id),
-        incidents: ref === null ? [] : runtime.store.incidentsForTask(ref.id),
-        coordinatorProposals: (() => {
-          if (ref === null || ref.repo === null || who.role !== "approver") return null;
-          const rows = runtime.store.listCoordinatorProposals({ repos: [ref.repo], taskId });
-          return { rows, decisions: decisionsFor(runtime.store, rows), now };
-        })(),
-        steering: ref === null ? [] : runtime.store.listSteerNotes(ref.id),
-        base: taskBaseOf(runtime.store, taskId, baseGit),
-        steeringLive: ref !== null && runtime.store.steeringLiveBuild(ref.id, now) !== null,
-        steeringRun: ref === null ? null : runtime.store.steeringLiveBuild(ref.id, now),
-        release: ref === null ? null : releaseViewOf(runtime.store, ref.externalId, now, authority => releaseObligationsOf(runtime.store, runtime.evidenceRoot, authority)),
-        canStopRelease: who.role === "approver" && who.via === "cookie",
-        autoRelease: ref === null ? null : autoReleaseOf(runtime.store.getScope(ref.externalId)),
-        releaseCiRunning: ref !== null && releaseCiRunningOf(runtime.store, ref.externalId) !== null,
-        approvalProof: (() => {
-          // The proof of the approval shown: its approver, its exact sealed digest (approvedDigest === digest when approved).
-          const scope = ref === null ? null : runtime.store.getScope(ref.externalId);
-          return scope === null || scope.approvedBy === null || scope.approvedDigest === null ? null
-            : approvalProofOf(runtime.store, ref!.externalId, scope.approvedBy, scope.approvedDigest);
-        })(),
+            return null;
+          })(),
+          runs,
+          completion,
+          decisions: ref === null ? [] : runtime.store.decisionsForTask(ref.id),
+          incidents: ref === null ? [] : runtime.store.incidentsForTask(ref.id),
+          coordinatorProposals: (() => {
+            if (ref === null || ref.repo === null || who.role !== "approver") return null;
+            const rows = runtime.store.listCoordinatorProposals({ repos: [ref.repo], taskId });
+            return { rows, decisions: decisionsFor(runtime.store, rows), now };
+          })(),
+          steering: ref === null ? [] : runtime.store.listSteerNotes(ref.id),
+          base: taskBaseOf(runtime.store, taskId, baseGit),
+          steeringLive: ref !== null && runtime.store.steeringLiveBuild(ref.id, now) !== null,
+          steeringRun: ref === null ? null : runtime.store.steeringLiveBuild(ref.id, now),
+          release: ref === null ? null : releaseViewOf(runtime.store, ref.externalId, now, authority => releaseObligationsOf(runtime.store, runtime.evidenceRoot, authority)),
+          canStopRelease: who.role === "approver" && who.via === "cookie",
+          autoRelease: ref === null ? null : autoReleaseOf(runtime.store.getScope(ref.externalId)),
+          releaseCiRunning: ref !== null && releaseCiRunningOf(runtime.store, ref.externalId) !== null,
+          approvalProof: (() => {
+            // The proof of the approval shown: its approver, its exact sealed digest (approvedDigest === digest when approved).
+            const scope = ref === null ? null : runtime.store.getScope(ref.externalId);
+            return scope === null || scope.approvedBy === null || scope.approvedDigest === null ? null
+              : approvalProofOf(runtime.store, ref!.externalId, scope.approvedBy, scope.approvedDigest);
+          })(),
+          routeChange: ref === null ? null : routeChangeOf(runtime.store, ref.externalId),
+          followThroughData: who === undefined || familyInWebReach(runtime.store, who, taskId, runtime.visible) === null ? null : followThroughData(runtime.store, runtime.evidenceRoot, taskId, taskHref(taskId), who.role === "approver" && who.via === "cookie" && !runtime.store.isDemo(), runtime.clock()),
+          fastGrown: (() => {
+            if (ref === null || runtime.store.getTask(ref.externalId)?.state !== "done" || !fastStarted(runtime.store, ref.externalId)) return null;
+            const last = runtime.store.lastBuilderRun(ref.id);
+            return last === null ? null : fastChangeProblem(runtime.store, ref.externalId, last.id);
+          })(),
+          steerRecent: ref === null ? [] : runtime.store.runsFor(ref.id).filter(one => one.outcome !== null).map(one => one.id).sort((a, b) => b - a).slice(0, 5),
+          // The running attempt's composer, for an approver on a browser session (steer-controls.ts).
+          steerComposer: (() => {
+            const run = ref === null ? null : liveAttemptOf(runtime.store, ref.id, now);
+            return run === null ? null : steerControlsFor(runtime.store, ref!.externalId, run, now, who?.role === "approver");
+          })(),
+          // "publishes as" reads ONLY publicationGrantFor(repo) — the grant
+          // the publisher would act under — never listGrants(), which is
+          // dispatch authority (slice 1c).
+          grant: ref === null || ref.repo === null ? null : runtime.store.publicationGrantFor(ref.repo),
+          csrf: who.via === "cookie" ? who.session.csrf : "",
+          nonce,
+          problem,
+          now,
+        };
+    })();
+    return {
+        ...page,
         // Cockpit B2: whether this person's remembered password may approve these exact terms (the same rule approve()
         // applies), and since when.
         // The one password rule every approve form reads (approval-password.ts): remembered since when, or a local
@@ -598,58 +748,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
             approvalLocal: field.field === "none" && field.why === "local-owner" ? { eligible: true as const }
               : field.field === "local-refused" ? { eligible: false as const, message: field.message, href: field.href, action: field.action } : null };
         })(),
-        routeChange: ref === null ? null : routeChangeOf(runtime.store, ref.externalId),
-        followThroughData: who === undefined || familyInWebReach(runtime.store, who, taskId, runtime.visible) === null ? null : followThroughData(runtime.store, runtime.evidenceRoot, taskId, taskHref(taskId), who.role === "approver" && who.via === "cookie" && !runtime.store.isDemo(), runtime.clock()),
-        fastGrown: (() => {
-          if (ref === null || runtime.store.getTask(ref.externalId)?.state !== "done" || !fastStarted(runtime.store, ref.externalId)) return null;
-          const last = runtime.store.lastBuilderRun(ref.id);
-          return last === null ? null : fastChangeProblem(runtime.store, ref.externalId, last.id);
-        })(),
-        steerRecent: ref === null ? [] : runtime.store.runsFor(ref.id).filter(one => one.outcome !== null).map(one => one.id).sort((a, b) => b - a).slice(0, 5),
-        // The running attempt's composer, for an approver on a browser session (steer-controls.ts).
-        steerComposer: (() => {
-          const run = ref === null ? null : liveAttemptOf(runtime.store, ref.id, now);
-          return run === null ? null : steerControlsFor(runtime.store, ref!.externalId, run, now, who?.role === "approver");
-        })(),
-        // "publishes as" reads ONLY publicationGrantFor(repo) — the grant
-        // the publisher would act under — never listGrants(), which is
-        // dispatch authority (slice 1c).
-        grant: ref === null || ref.repo === null ? null : runtime.store.publicationGrantFor(ref.repo),
-        csrf: who.via === "cookie" ? who.session.csrf : "",
-        nonce,
-        problem,
-        now,
-      };
-  }
-
-  /** The Agents view (v47): the task's route from the ONE resolver dispatch
-   * uses — sealed, proposed, live, a proven pre-routing profile, or
-   * unreadable — projected with the readiness its runners have reported,
-   * and the edit posture an approver's controls need. The scope digest
-   * rides along so every change form can CAS against exactly what was
-   * rendered (an empty value means "I saw no scope"). */
-  function routeViewOf(taskId: string, ref: TaskRef | null, scope: Scope | null, now: Date, who: Who): RouteView | null {
-    if (ref === null) return null;
-    const routed = routeOfTask(runtime.store, taskId, ref, now);
-    if (routed === null) return null;
-    const live = runtime.store.hasLiveClaim(ref.id, now);
-    const shared = {
-      overrides: ref.routeOverrides ?? [],
-      editable: who.role === "approver" && !live,
-      editableWhy: who.role !== "approver" ? "your login can watch — choosing agents is an approver's act" : live ? "this task is running — its agents cannot change under a live claim" : null,
-      replanOnPlanChange: ref.plan === "drafted" && scope !== null && !approvalOf(scope).approved,
-      digest: scope?.digest ?? null,
-      choices: agentChoicesFor(runtime.store, ref.repo, routed.kind === "route" ? routed.route : null),
-      // Results routing: why an earned rule's model builds it, from the records as they stand now.
-      evidence: routed.kind === "route" ? selectionEvidenceWords(runtime.store, routed.route, now) : null,
-    } as const;
-    if (routed.kind === "route") {
-      return { kind: "route", source: routed.source, projection: projectRoute(routed.route, runtime.store.readinessLookupFor(ref.repo, ref.assignedRunner, now)), legacy: null, problem: null, ...shared };
-    }
-    if (routed.kind === "legacy") {
-      return { kind: "legacy", source: null, projection: null, legacy: { provider: routed.profile.provider, model: routed.profile.model, repairModel: routed.profile.repairModel === "inherit" ? routed.profile.model : routed.profile.repairModel, approved: routed.approved }, problem: null, ...shared };
-    }
-    return { kind: "unreadable", source: null, projection: null, legacy: null, problem: routed.problem, ...shared };
+    };
   }
 
   /** Resolve a task-scoped chat lens without trusting its query string.
@@ -781,62 +880,6 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     const kept = complete && (record === null || record.undone) ? keptHandoffOf(runtime.store, repo, rootId, assignment?.receipt?.head ?? null) : null;
     return { taskId: rootId, landed: standing?.words ?? null, onBranch: standing?.landed === true, canLand: person && complete && (record === null || record.undone), canUndo: person && record !== null && !record.undone && standing?.reverted !== true,
       ...(kept === null ? {} : { kept }) };
-  }
-
-  /** What went wrong with the latest finished attempt (whatever its outcome, never an older failure). */
-  function failureOf(runs: readonly Run[], assignment: AssignmentSnapshot | null, readLog = true): FailureExplanation {
-    const last = latestFinishedAttempt(runs);
-    if (last === null) return { kind: "reason", line: NO_REASON_RECORDED, evidence: null, suggestion: GENERAL_SUGGESTION, link: null };
-    const full = runtime.store.getRun(last.id);
-    return full === null ? { kind: "reason", line: failedAttemptSentence(last.reason), evidence: null, suggestion: stopSuggestionOf(last.reason), link: null }
-      : explainAttempt(full, assignment?.receipt?.runId === last.id ? assignment.receipt : null, readLog);
-  }
-
-  /** One finished attempt's failure in plain words: a failing check's last error line (linked to that line in its
-   * saved log), else the first signed requirement it missed with the evidence line behind it, else its recorded reason
-   * in plain words (or that none was recorded). Each comes with one suggestion of what to change, and a link to the
-   * attempt's own result page, where its changes, checks and failure are; machine output reads as an internal error,
-   * its detail behind a link to that line of the attempt's record. `readLog` false (a list's rows) reads no saved
-   * check log: the requirement or the reason, from the database alone. */
-  function explainAttempt(run: Run, receipt: AssignmentSnapshot["receipt"] | null, readLog = true): FailureExplanation {
-    const taskId = runtime.store.externalIdFor(run.taskRef) ?? "";
-    const page = taskLinkOf({ task: taskId, run: run.id });
-    const see = taskId === "" ? null : { label: `See build #${run.id}`, href: page };
-    const artifacts = runtime.store.artifactsFor(run.id);
-    const logArtifact = !readLog ? null : receipt?.checks.status === "failed" && receipt.checks.logArtifactId !== null
-      ? artifacts.find(one => one.id === receipt.checks.logArtifactId) ?? null
-      : [...artifacts].reverse().find(one => one.kind === "check-log") ?? null;
-    if (logArtifact !== null) {
-      let read: ReturnType<typeof readVerifiedArtifact> | null = null;
-      try { read = readVerifiedArtifact(runtime.evidenceRoot, logArtifact); } catch { read = null; }
-      const text = read !== null && read.ok ? read.content.toString("utf8") : null;
-      const exit = text === null ? null : /^\(exit (-?[0-9]+)\)$/m.exec(text);
-      const failedCheck = receipt?.checks.status === "failed" || (exit !== null && exit !== undefined && Number(exit[1]) !== 0);
-      const found = text !== null && failedCheck ? lastErrorLineOf(text) : null;
-      if (found !== null) {
-        const line = oneLineOf(found.text, 140);
-        return { kind: "check", line: `The check failed: ${line}`, evidence: null, suggestion: failingCheckSuggestion(line),
-          link: taskId === "" ? null : { label: `Check output, line ${found.line}`, href: taskLinkOf({ task: taskId, run: run.id, section: "checks", anchor: `check-log-L${found.line}` }) } };
-      }
-    }
-    const verdict = runtime.store.proofVerdictFor(run.id);
-    const missed = verdict === null ? null : missedRequirementOf(verdict.matrix);
-    if (missed !== null) {
-      return { kind: "requirement", line: missedRequirementLine(missed.statement), evidence: missed.evidence === null ? null : oneLineOf(missed.evidence, 240),
-        suggestion: missedRequirementSuggestion(missed.statement), link: see };
-    }
-    const internal = isInternalErrorReason(run.reason);
-    let codexHint: string | null = null;
-    if (run.provider === "codex") {
-      const repo = taskId === "" ? null : runtime.store.lookupRef(taskId)?.repo ?? null;
-      codexHint = codexOfflineDependencySuggestion({
-        provider: run.provider,
-        agentSaid: agentSaidOf(runtime.store, run.id),
-        hasSetup: repo !== null && runtime.store.liveWorktreeSetup(repo) !== null,
-      });
-    }
-    return { kind: "reason", line: failedAttemptSentence(run.reason), evidence: null, suggestion: codexHint ?? stopSuggestionOf(run.reason),
-      link: internal ? { label: "The recorded error", href: `/r/${run.id}?record=1#run-reason-detail` } : see };
   }
 
   /** Run checks in place on a result's commit: an approver's browser session, outside the demo, when the project has a
@@ -1155,33 +1198,6 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       };
     } catch {
       return { run: artifact.run, problem: "the contract record could not be read" };
-    }
-  }
-
-  function revisionDocOf(row: PlanRevision): RevisionDocView | null {
-    const artifact = runtime.store.getArtifact(row.artifact);
-    if (artifact === null) return null;
-    try {
-      const verified = readVerifiedArtifact(runtime.evidenceRoot, artifact);
-      if (!verified.ok) return null;
-      return {
-        id: row.id,
-        revision: row.revision,
-        status: row.status,
-        reason: row.reason,
-        evidenceLink: row.evidenceLink,
-        author: row.author,
-        kind: row.kind,
-        authorityKind: row.authorityKind,
-        changedFields: row.changedFields,
-        document: verified.content.toString("utf8"),
-        sha256: artifact.sha256,
-        createdAt: row.createdAt,
-        resolvedAt: row.resolvedAt,
-        resolvedBy: row.resolvedBy,
-      };
-    } catch {
-      return null;
     }
   }
 

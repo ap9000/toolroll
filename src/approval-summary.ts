@@ -27,7 +27,7 @@ import { approvalOf, chainTermsLines, describeApproval, liveChainFromJson, relea
 import { writesWords } from "./writes-mode.js";
 import { quotaRoutingReasonForRoute } from "./model-routing.js";
 import type { RevisionLineage, Store } from "./store.js";
-import { parseExecutionPlanDocument } from "./plan.js";
+import { parseExecutionPlanDocument, type ExecutionPlanDocument } from "./plan.js";
 
 /** What a yes binds, field by field: the digest's own inputs, and each key of the sealed profile. */
 export type BoundField =
@@ -126,6 +126,33 @@ export type DecisionContext = {
   changesDefaultBranch?: boolean;
 };
 
+const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
+
+/** Skip the title already on screen, retaining the outcome in “<title> so …”.
+ * The goal, approach and every milestone stay whole on the plan sheet. */
+function decisionLines(title: string, goal: string, plan: ExecutionPlanDocument | null): string[] {
+  const prefix = `${title} so `;
+  const first = (text: string): string => {
+    for (const { segment } of sentences.segment(text.trim().replace(/\s+/g, " "))) {
+      const line = segment.trim();
+      if (line.startsWith(prefix)) {
+        const rest = line.slice(prefix.length);
+        return rest.charAt(0).toUpperCase() + rest.slice(1);
+      }
+      if (line.replace(/[.!?]$/, "") !== title.replace(/[.!?]$/, "")) return line;
+    }
+    return "";
+  };
+  const outcome = (plan && first(plan.approach)) || first(goal);
+  const lines = outcome ? [outcome] : [];
+  for (const milestone of plan?.milestones ?? []) {
+    const step = first(milestone);
+    if (step && !lines.includes(step)) lines.push(step);
+    if (lines.length === 3) break;
+  }
+  return lines;
+}
+
 /** One deterministic reading of the scope and verified plan, shared by phone and web. */
 export function approvalDecisionOf(scope: Scope, context: DecisionContext, terms: SummaryContext = NO_CONTEXT): ApprovalDecision {
   const parsed = context.planDocument === null ? null : parseExecutionPlanDocument(context.planDocument);
@@ -165,12 +192,10 @@ export function approvalDecisionOf(scope: Scope, context: DecisionContext, terms
   if (mach !== null) unusual.push(`It ${mach}.`);
   const chain = chainTermsLines(scope);
   if (chain.length > 0) unusual.push([...chain, ...fallbackDifferences(scope)].join(" "));
-  const lines = (plan?.approach ?? scope.goal).split(/\n+|(?<=[.!?])\s+/).map(one => one.trim()).filter(Boolean).slice(0, 3)
-    .map(one => one.length <= 80 ? one : `${one.slice(0, 79).replace(/[\uD800-\uDBFF]$/, "")}…`);
   return {
     question: context.replan ? `Approve the new plan for “${context.title}”?` : `Build “${context.title}”?`,
     from: context.planner === null ? null : agentModelName(context.planner.provider, context.planner.model),
-    summary: lines,
+    summary: decisionLines(context.title, scope.goal, plan),
     planSteps: plan?.milestones.length ?? null,
     planFiles: plan === null ? null : scope.touches.length,
     agents: { plan: name("plan"), build: name("build") ?? (scope.profile == null ? null : agentModelName(scope.profile.provider, scope.profile.model)), review: context.reviewOn ? name("review") : null },

@@ -151,8 +151,7 @@ func stepCardsWaitingTermsCarriesDecision() throws {
         risk: .init(reach: .low, undo: .low, proof: .low, secrets: .low)
     )
     #expect(emptyExec.executionLine == nil)
-    #expect(DecisionRiskLevel.low.barFraction < DecisionRiskLevel.medium.barFraction)
-    #expect(DecisionRiskLevel.medium.barFraction < DecisionRiskLevel.high.barFraction)
+    #expect(emptyExec.risk.notable.isEmpty)
 }
 
 @Test("iPhone demo waiting plan shows Decision Card by default and preserves exact approval digest binding")
@@ -209,4 +208,13 @@ func consentSurfaceKeepsConsentCriticalTermsVisible() {
     // Keeps cost/no spend cap, revision diff, files, risky writes, and deviations visible; omits summary-only & routine usual settings.
     #expect(surface.rows.map(\.label) == ["Network", "Files", "May cost", "Writes", "Checks"])
     #expect(!surface.rows.contains { $0.label == "Reads" || $0.label == "Time limit" || $0.label == "Goal" || $0.label == "Agent" })
+}
+
+@Test("Only routine low risks fold away. Unknown levels remain visible as unknown")
+func notableDecisionRisks() throws {
+    let decision = try #require(CompanionDemoFixtures.steps(task: CompanionDemoFixtures.decideTask).waitingTerms?.decision)
+    #expect(decision.risk.notable.isEmpty)
+    let risk = ApprovalDecision.Risk(reach: .low, undo: .high, proof: .other, secrets: .medium)
+    #expect(risk.notable.map(\.level) == [.high, .other, .medium])
+    #expect(DecisionRiskLevel.other.spokenWord == "unknown")
 }

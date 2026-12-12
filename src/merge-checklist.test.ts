@@ -1,12 +1,13 @@
 /** "Can I merge?" (docs/plans/plain-toolroll.md P1.6): each row reads its one source and changes only when that source
  * does; a blocker carries its existing act; `toolroll task ready` and the task page's panel say the same; and Ask the
  * agent to fix is Send back: the same post, the same note batch and source terms, landing the same revision. */
-import { listenLocal } from "../test/test-world.js";
+import { serverRequest } from "../test/server-request.js";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { request as httpRequest, type Server } from "node:http";
+import type { Server } from "node:http";
+import type { BrowserTaskView } from "./browser-workspace.js";
 import { openStore, type Store } from "./store.js";
 import { register } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
@@ -28,7 +29,7 @@ import { stepCardsOf } from "./engine-reads.js";
 const NOW = new Date("2026-11-05T12:00:00.000Z");
 const ago = (minutes: number) => new Date(NOW.getTime() - minutes * 60_000);
 const REPO = "/repos/merge-ready";
-let dir: string, ev: string, file: string, store: Store, server: Server, base: string, password: string, cookie: string;
+let dir: string, ev: string, file: string, store: Store, server: Server, password: string, cookie: string;
 const runs: Record<string, number> = {};
 
 function filed(id: string, at: Date, approved = true): number {
@@ -71,16 +72,13 @@ function built(id: string, at: Date, kind: "verified" | "refuted" | "failed" | "
 }
 const listOf = (id: string): MergeChecklist => mergeChecklistOf(store, id, NOW, { principal: "operator", repos: [REPO] }, ev)!;
 const rowOf = (id: string, key: ChecklistKey) => listOf(id).rows.find(one => one.key === key)!;
-function http(path: string, init: { method?: string; body?: string } = {}): Promise<{ status: number; body: string; location: string | null; setCookie: string }> {
-  return new Promise((resolve, reject) => {
-    const req = httpRequest(`${base}${path}`, { method: init.method ?? "GET", headers: { ...(cookie === undefined ? {} : { cookie }), ...(init.body === undefined ? {} : { "content-type": "application/x-www-form-urlencoded" }) } }, res => {
-      let body = ""; res.setEncoding("utf8"); res.on("data", chunk => { body += chunk; });
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, body, location: res.headers.location ?? null, setCookie: String(res.headers["set-cookie"] ?? "") }));
-    });
-    req.on("error", reject);
-    if (init.body !== undefined) req.write(init.body);
-    req.end();
-  });
+async function http(path: string, init: { method?: string; body?: string } = {}) {
+  const { status, headers, body } = await serverRequest(server, path, {
+    origin: "http://127.0.0.1:4180",
+    ...(cookie === undefined ? {} : { cookie }),
+    ...(init.body === undefined ? {} : { "content-type": "application/x-www-form-urlencoded" }),
+  }, init);
+  return { status, body, location: headers.get("location"), setCookie: headers.get("set-cookie") ?? "" };
 }
 
 beforeAll(async () => {
@@ -102,8 +100,7 @@ beforeAll(async () => {
   built("unchecked", ago(45), "unchecked");
   built("noted", ago(40));
   built("person", ago(35), "person");
-  server = createDecisionServer({ store, evidenceRoot: ev, repo: REPO, clock: () => NOW });
-  base = await listenLocal(server);
+  server = createDecisionServer({ store, evidenceRoot: ev, repo: REPO, allowedHosts: ["127.0.0.1:4180"], clock: () => NOW });
   const login = await http("/login", { method: "POST", body: new URLSearchParams({ name: "sam", token: password }).toString() });
   cookie = login.setCookie.split(";")[0]!;
 });
@@ -120,8 +117,8 @@ describe("each row reads its one source", () => {
     expect(marks).toEqual({ plan: "yes", build: "yes", checks: "yes", requirements: "yes", "pull-request": "skip", "pr-ci": "skip", "up-to-date": "unknown", conflicts: "unknown", comments: "yes", release: "skip" });
     // This project opens no pull requests, so nothing points at GitHub.
     expect(list.rows.find(one => one.key === "up-to-date")!.say).toBe(NOT_RECORDED_LOCAL);
-    expect(list.answer).toBe("yes");
-    expect(list.sentence).toBe("Yes, as far as Toolroll records. Check up to date with main and no conflicts in your repository.");
+    expect(list.answer).toBe("not-yet");
+    expect(list.sentence).toBe("Check for conflicts in your repository. Confirm the branch is up to date.");
     expect(checklistLines(list).join("\n")).not.toMatch(/GitHub|\[/);
     expect(list.rows.every(one => one.act === null)).toBe(true);
   });
@@ -134,8 +131,10 @@ describe("each row reads its one source", () => {
     const git = (missing: string | null) => (_cwd: string, args: readonly string[]) =>
       args[0] === "rev-list" ? args[2] === `${head}..refs/heads/main` ? missing : "2" : null;
     const row = (missing: string | null, main: string | null = "main") => checklistFromAssignment(store, "ready", assignment, null, { main }, git(missing)).rows.find(one => one.key === "up-to-date")!;
+    expect(checklistFromAssignment(store, "ready", assignment, null, { main: "main" }, git("0")))
+      .toMatchObject({ answer: "not-yet", sentence: "Check for conflicts in your repository." });
     expect(row("0")).toMatchObject({ mark: "yes", say: "Up to date with main." });
-    expect(row("2")).toMatchObject({ mark: "no", act: { kind: "fix", run: runs["ready"] } });
+    expect(row("2")).toMatchObject({ mark: "no", say: expect.stringContaining("Behind main by 2 commits"), act: { kind: "fix", run: runs["ready"] } });
     expect(row(null)).toMatchObject({ mark: "unknown", say: NOT_RECORDED_LOCAL });
     expect(row("0", null)).toMatchObject({ mark: "unknown", say: NOT_RECORDED_LOCAL });
     const landed = checklistFromAssignment(store, "ready", assignment, "Landed on main (abc1234).");
@@ -198,6 +197,7 @@ describe("each row reads its one source", () => {
     expect(rowOf("ready", "pr-ci")).toMatchObject({ mark: "no", act: { kind: "fix", run } });
     store.handle.prepare("UPDATE publication SET last_check_state = 'passing' WHERE id = ?").run(publication);
     store.handle.prepare("UPDATE pull_request_follow SET ready_head = ? WHERE publication = ?").run(head, publication);
+    expect(listOf("ready")).toMatchObject({ answer: "not-yet", sentence: expect.stringMatching(/^Check for conflicts .*GitHub/) });
     expect(rowOf("ready", "pr-ci")).toMatchObject({ mark: "yes", say: `Passed on ${head.slice(0, 7)}.`, act: null });
   });
 });
@@ -220,17 +220,24 @@ describe("one checklist on every surface", () => {
   test("the task page's panel shows the same rows, and Ask the agent to fix is Send back: the same terms and the same revision", async () => {
     const page = await http("/t/refuted");
     expect(page.status).toBe(200);
-    const view = workspaceOf(page.body).view as { kind: string; mergeReady?: { answer: string; rows: { key: string; mark: string; act: { kind: string; action?: string; note?: string; batch?: string; source?: string; request?: string } | null }[] } };
+    const view = workspaceOf(page.body).view as BrowserTaskView;
+    const details = view.details!.flatMap(group => group.facts);
+    expect(details).toContainEqual({ label: "Review started from", parts: ["11111111"] });
+    expect(details.filter(one => one.vital)).toEqual([]);
     const list = listOf("refuted");
     expect(view.mergeReady?.answer).toBe(list.answer);
     expect(view.mergeReady?.rows.map(one => [one.key, one.mark])).toEqual(list.rows.filter(one => one.mark !== "skip").map(one => [one.key, one.mark]));
-    const fix = view.mergeReady!.rows.find(one => one.key === "requirements")!.act!;
+    const conflict = view.mergeReady!.rows.find(one => one.key === "conflicts")!;
+    expect(conflict.mark).toBe("unknown");
+    expect(conflict.label).not.toMatch(/no conflicts/i);
+    const fix = view.mergeReady!.rows.find(one => one.key === "requirements")!.act;
+    if (fix?.kind !== "fix") throw new Error("Expected a revision action for the unmet requirement");
     expect(fix).toMatchObject({ kind: "fix", action: `/r/${runs["refuted"]}/comment` });
     // The result's own Send back form binds the same note batch and source terms.
     const result = await http(`/t/refuted?tab=result&run=${runs["refuted"]}`);
     expect({ batch: fix.batch, source: fix.source }).toEqual(revisionFormOf(result.body));
     const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(result.body)![1]!;
-    const sent = await http(fix.action!, { method: "POST", body: new URLSearchParams({ csrf, intent: "revise", batch: fix.batch!, source: fix.source!, request: fix.request!, return: "/t/refuted", note: fix.note! }).toString() });
+    const sent = await http(fix.action, { method: "POST", body: new URLSearchParams({ csrf, intent: "revise", batch: fix.batch, source: fix.source, request: fix.request, return: "/t/refuted", note: fix.note }).toString() });
     expect(sent.status).toBe(303);
     // The revision it filed carries the blocker's note as its feedback, exactly as Send back's would.
     const family = store.taskFamilyOf("refuted", [REPO], false)!;
@@ -280,7 +287,7 @@ describe("accepted work reads as accepted (stranger 17)", () => {
     expect(rowOf("accepted", "requirements").mark).toBe("waiting");
     accept("accepted", ago(14));
     expect(rowOf("accepted", "requirements")).toMatchObject({ mark: "yes", say: "Accepted by sam.", act: null });
-    expect(listOf("accepted").answer).toBe("yes");
+    expect(listOf("accepted").answer).toBe("not-yet");
     // The check command changed since: Land refuses until they run again, and so does the answer, with the reason.
     const live = store.liveVerifyCommand(REPO)!;
     try {
@@ -372,7 +379,7 @@ describe("accepted work reads as accepted (stranger 17)", () => {
     expect(lines.join("\n")).not.toMatch(/awaiting|not all requirements shown yet|doesn't match/);
   });
 
-  test("no check set is a note, not a blocker: accepted work with no check answers yes, as Land lands it", () => {
+  test("no check set is a note, not a blocker: only the unknowns remain after acceptance", () => {
     const live = store.liveVerifyCommand(REPO)!;
     try {
       store.clearVerifyCommand(REPO, "sam", ago(8.5));
@@ -381,7 +388,7 @@ describe("accepted work reads as accepted (stranger 17)", () => {
       accept("accepted-no-check", ago(7));
       const list = listOf("accepted-no-check");
       expect(list.rows.filter(one => one.mark === "no")).toEqual([]);
-      expect(list.answer).toBe("yes");
+      expect(list.answer).toBe("not-yet");
       expect(checklistLines(list).join("\n")).toContain(`– Project checks passed on this commit: ${noCheckSetWords(REPO)}`);
     } finally {
       store.setVerifyCommand({ repo: REPO, command: live.command, timeoutMs: live.timeoutMs, approvedBy: "sam" }, ago(5));

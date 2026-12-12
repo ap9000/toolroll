@@ -50,12 +50,16 @@ import { type ServeOptions } from "./http.js";
 import { type ChatEnablement,type LiveTurn,type ReplacedThread,type TaskChatFocus } from "./chat-projection.js";
 import { type ProjectPeek, type PlanContractView, type PlanRevisionLedgerView, type RevisionDocView, type RevisionView, type RouteView } from "../task-projection.js";
 import { type ResultDetail } from "../result-projection.js";
-import { type TaskViewInput } from "./task-view-data.js";
+
 import { type FastOwnerPrincipal } from "../owner-mode.js";
 import { type FastOwnerTransport } from "../public-access.js";
 import { PersistentSessions,type Session,type SsoIntent,type Who } from "./session.js";
 
 export interface ServerRuntime {
+  workSnapshots: import("../work-snapshots.js").WorkSnapshots | null;
+  workReader: import("../read-executor.js").ReadExecutor | null;
+  workRevision: Required<import("../workspace-revision.js").WorkspaceRevision>;
+  sidebarProjects: () => { path: string; name: string }[];
   codingActorAllowed: (actor: { name: string; generation: number; }) => boolean;
   coding: CodingWorkspace | null;
   codingProjectAllowed: (repo: string) => boolean;
@@ -70,7 +74,7 @@ export interface ServerRuntime {
   routeViewOf: (taskId: string, ref: TaskRef | null, scope: Scope | null, now: Date, who: Who) => RouteView | null;
   workAccess: () => { principal: "operator"; repos: string[] | null; includeUnplaced: boolean; viewer: string | null; };
   evidenceRoot: string;
-  firstRunStepsNow: (now: Date) => FirstRunStep[] | null;
+  firstRunStepsNow: (now: Date, deferHistory?: boolean) => FirstRunStep[] | null;
   restricted: () => boolean;
   revisionDocOf: (row: PlanRevision) => RevisionDocView | null;
   familyOf: (taskId: string) => TaskFamily | null;
@@ -103,7 +107,7 @@ export interface ServerRuntime {
   resultDetailOf: (run: Run, who: Who, now: Date) => ResultDetail;
   taskRepoOf: (taskRef: number) => string | null;
   ceiling: ProjectCeiling;
-  taskViewData: (taskId: string, who: Who, problem: string | null, render?: { mintNonce?: boolean; }) => TaskViewInput | null;
+  taskViewData: ReturnType<typeof import("./task-views.js").createTaskViews>["taskViewData"];
   consoleProjects: () => string[];
   /** Whether an unavailable deferred project belongs to this `up` console and this account (never widens `liveCeiling`). */
   deferredProjectVisible: (repo: string) => boolean;

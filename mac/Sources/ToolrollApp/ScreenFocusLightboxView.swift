@@ -767,9 +767,8 @@ struct ScreenFocusLightboxView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("STYLE PREVIEW")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .tracking(0.6)
+                Text("Style preview")
+                    .font(.headline)
                     .foregroundStyle(ToolrollPalette.muted)
                 Spacer()
                 if edit?.hasChanges == true {
@@ -1030,6 +1029,10 @@ struct ScreenFocusLightboxView: View {
     }
 
     private func pickReferenceCompareImage() {
+        guard !store.activeProfile.isDemo else {
+            flashFeedback("Connect a workspace to compare local images.")
+            return
+        }
         let panel = NSOpenPanel()
         panel.title = "Choose Reference Image or Mockup"
         panel.prompt = "Compare"
@@ -1048,6 +1051,10 @@ struct ScreenFocusLightboxView: View {
     }
 
     private func pasteReferenceCompareImage() {
+        guard !store.activeProfile.isDemo else {
+            flashFeedback("Connect a workspace to compare local images.")
+            return
+        }
         let pasted = ComposerClipboardHelper.extractAttachmentsFromPasteboard(forceImageCheck: true)
         if let firstImg = pasted.first(where: { $0.kind == .image }),
            let img = NSImage(contentsOfFile: firstImg.path) {
@@ -1457,9 +1464,8 @@ struct ScreenFocusLightboxView: View {
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 11) {
                     HStack {
-                        Text("EDIT & CREATE TASK")
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                            .tracking(0.7)
+                        Text("Edit and create task")
+                            .font(.headline)
                             .foregroundStyle(ToolrollPalette.muted)
                         Spacer()
                         Text("\(Int(store.canvasViewport.logicalWidth))×\(Int(store.canvasViewport.logicalHeight))")
@@ -1556,8 +1562,7 @@ struct ScreenFocusLightboxView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("On this screen")
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                            .tracking(0.7)
+                            .font(.headline)
                             .foregroundStyle(ToolrollPalette.muted)
                         Spacer()
                     }
@@ -1766,9 +1771,8 @@ struct ScreenFocusLightboxView: View {
     private var pendingLiveEditsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("LIVE EDITS (\(activeLiveEdits.count))")
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                    .tracking(0.7)
+                Text("Live edits (\(activeLiveEdits.count))")
+                    .font(.headline)
                     .foregroundStyle(ToolrollPalette.live)
                 Spacer()
                 Button("Reset all") {

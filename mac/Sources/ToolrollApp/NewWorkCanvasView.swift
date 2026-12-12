@@ -34,51 +34,20 @@ public struct NewWorkCanvasView: View {
         resolvedProject ?? "Workspace"
     }
 
-    private var activeModelBadge: String {
-        if mode == .chat { return store.directChatModelLabel(provider: store.defaultChatProvider, modelId: store.defaultChatModelId) }
+    private var activeModelName: String {
         if mode == .askLead { return "Central Lead" }
         let key = (mode == .planFirst) ? "plan" : "build"
-        if let role = store.modelsRead.roles.first(where: { $0.key == key }), !role.words.isEmpty {
-            return role.words
+        if let role = store.modelsRead.roles.first(where: { $0.key == key }), !role.selectedName.isEmpty {
+            return role.selectedName
         }
         return store.agentsRead.firstTask?.name ?? "Default agent"
-    }
-
-    private var workspacePulse: (dot: Color, label: String, actionTaskId: String?) {
-        if let firstNeed = store.needsRows.first {
-            let count = store.needsRows.count
-            return (
-                ToolrollPalette.warning,
-                count == 1 ? "1 task waiting on you" : "\(count) tasks waiting on you",
-                firstNeed.id
-            )
-        }
-        if !store.runningRows.isEmpty {
-            let count = store.runningRows.count
-            return (
-                ToolrollPalette.live,
-                count == 1 ? "1 agent run active" : "\(count) agent runs active",
-                store.runningRows.first?.id
-            )
-        }
-        if let proj = resolvedProject {
-            let repoCount = store.allProjects.count
-            return (
-                ToolrollPalette.success,
-                repoCount > 1 ? "\(proj) · \(repoCount) repos connected" : "\(proj) ready",
-                nil
-            )
-        }
-        return (ToolrollPalette.success, "Workspace ready", nil)
     }
 
     public var body: some View {
         VStack(spacing: 0) {
             if let notice = store.notice {
                 HStack(spacing: 8) {
-                    Circle()
-                        .fill(notice.kind == .refusal ? ToolrollPalette.danger : ToolrollPalette.live)
-                        .frame(width: 6, height: 6)
+                    Image(systemName: notice.kind == .refusal ? "xmark.circle.fill" : "info.circle")
                     Text(notice.message)
                         .font(.system(size: 12))
                         .foregroundStyle(notice.kind == .refusal ? ToolrollPalette.danger : ToolrollPalette.ink)
@@ -104,41 +73,8 @@ public struct NewWorkCanvasView: View {
                     Spacer(minLength: 48)
 
                     VStack(spacing: 16) {
-                        VStack(spacing: 10) {
-                            let pulse = workspacePulse
-                            Button {
-                                if let taskId = pulse.actionTaskId {
-                                    Task { await store.selectTask(taskId) }
-                                }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Circle()
-                                        .fill(pulse.dot)
-                                        .frame(width: 6, height: 6)
-                                    Text(pulse.label)
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(ToolrollPalette.muted)
-                                        .lineLimit(1)
-                                    if pulse.actionTaskId != nil {
-                                        Image(systemName: "arrow.right")
-                                            .font(.system(size: 9, weight: .semibold))
-                                            .foregroundStyle(ToolrollPalette.muted)
-                                    }
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .toolrollGlassCapsule(interactive: pulse.actionTaskId != nil)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(pulse.actionTaskId == nil)
-
-                            Text(resolvedProject.map { "Direct \($0)" } ?? "Direct your workspace")
-                                .font(.system(size: 25, weight: .semibold))
-                                .tracking(-0.3)
-                                .foregroundStyle(ToolrollPalette.ink)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                        }
+                        Text(mode == .chat || mode == .askLead ? "New conversation" : "New task")
+                            .font(.title2.weight(.semibold))
 
                         VStack(alignment: .leading, spacing: 10) {
                             if let problem = composer.problem {
@@ -169,7 +105,7 @@ public struct NewWorkCanvasView: View {
                             ViewThatFits(in: .horizontal) {
                                 HStack(spacing: 8) {
                                     attachButton
-                                    modeGlassPicker
+                                    modePicker
                                     Spacer(minLength: 8)
                                     modelPickerButton
                                     sendButton
@@ -178,7 +114,7 @@ public struct NewWorkCanvasView: View {
                                 VStack(spacing: 8) {
                                     HStack(spacing: 8) {
                                         attachButton
-                                        modeGlassPicker
+                                        modePicker
                                         Spacer()
                                     }
                                     HStack {
@@ -199,10 +135,10 @@ public struct NewWorkCanvasView: View {
                                 )
                         )
                         .shadow(color: Color.black.opacity(0.24), radius: 14, y: 4)
-                        .onComposerPaste(isActive: promptFocused) { incoming in
+                        .onComposerPaste(isActive: !store.activeProfile.isDemo && promptFocused) { incoming in
                             appendUniqueAttachments(incoming, to: &composer.attachments)
                         }
-                        .onDrop(of: ComposerDropHelper.acceptedTypes, isTargeted: $isComposerDropTargeted) { providers in
+                        .onDrop(of: store.activeProfile.isDemo ? [] : ComposerDropHelper.acceptedTypes, isTargeted: $isComposerDropTargeted) { providers in
                             ComposerDropHelper.handleDrop(providers: providers) { incoming in
                                 appendUniqueAttachments(incoming, to: &composer.attachments)
                             }
@@ -213,17 +149,24 @@ public struct NewWorkCanvasView: View {
                             projectFolderMenu
                                 .disabled(composer.isSending)
                             Spacer(minLength: 8)
-                            Text(modeHint)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(ToolrollPalette.muted)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
+                            if mode == .planFirst || mode == .justCode {
+                                Text(mode == .planFirst ? "Review the plan before building" : "Build immediately in a separate worktree")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                         .padding(.horizontal, 4)
 
                         if let waiting = store.needsRows.first {
                             needsYouResumeCard(waiting)
                                 .padding(.top, 4)
+                        } else if let running = store.runningRows.first {
+                            Button {
+                                Task { await store.selectTask(running.id) }
+                            } label: {
+                                StatusChip(tone: .running, label: "\(store.runningRows.count) running")
+                            }
+                            .buttonStyle(.plain)
                         }
 
                         launchEntryPointsStrip
@@ -261,6 +204,7 @@ public struct NewWorkCanvasView: View {
             }
         }
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            guard !store.activeProfile.isDemo else { return false }
             for provider in providers {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     guard let url, url.hasDirectoryPath else { return }
@@ -304,41 +248,35 @@ public struct NewWorkCanvasView: View {
         }
     }
 
-    private var modeGlassPicker: some View {
-        HStack(spacing: 2) {
-            ForEach(ComposeMode.allCases) { item in
-                let selected = mode == item
-                Button {
-                    withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
-                        mode = item
-                    }
-                } label: {
-                    Text(item.rawValue)
-                        .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
-                        .foregroundStyle(selected ? ToolrollPalette.ink : ToolrollPalette.muted)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 10)
-                        .frame(height: 24)
-                        .background(selected ? Color.white.opacity(0.14) : Color.clear, in: Capsule())
-                }
-                .buttonStyle(.plain)
-            }
+    private var modePicker: some View {
+        Picker("Mode", selection: $mode) {
+            ForEach(ComposeMode.allCases) { item in Text(item.rawValue).tag(item) }
         }
-        .padding(2)
-        .background(Color.white.opacity(0.05), in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.09), lineWidth: 1))
+        .labelsHidden()
+        .pickerStyle(.segmented)
         .fixedSize()
     }
 
+    @ViewBuilder
     private var modelPickerButton: some View {
+        if mode == .chat {
+            ChatModelMenu(store: store)
+        } else {
+            rolePickerButton
+        }
+    }
+
+    private var rolePickerButton: some View {
         Button {
             isModelPickerOpen.toggle()
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: "cpu")
-                    .font(.system(size: 10))
-                Text(activeModelBadge)
+                if mode == .askLead {
+                    ToolrollBrandMark(height: 20)
+                } else if let id = store.modelsRead.roles.first(where: { $0.key == (mode == .planFirst ? "plan" : "build") })?.providerID {
+                    ProviderBrandGlyph(provider: id, size: 20)
+                }
+                Text(activeModelName)
                     .font(.system(size: 11.5, weight: .medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -349,8 +287,6 @@ public struct NewWorkCanvasView: View {
             .padding(.horizontal, 9)
             .frame(height: 26)
             .frame(maxWidth: 175)
-            .background(Color.white.opacity(0.07), in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
         }
         .buttonStyle(.plain)
         .fixedSize()
@@ -365,6 +301,7 @@ public struct NewWorkCanvasView: View {
 
     private var attachButton: some View {
         ComposerAttachMenuButton(
+            demoMode: store.activeProfile.isDemo,
             compact: false,
             onAddAttachments: { incoming in
                 appendUniqueAttachments(incoming, to: &composer.attachments)
@@ -483,9 +420,7 @@ public struct NewWorkCanvasView: View {
             Task { await store.selectTask(row.id) }
         } label: {
             HStack(spacing: 10) {
-                Circle()
-                    .fill(ToolrollPalette.ink)
-                    .frame(width: 6, height: 6)
+                StatusGlyph(tone: row.displayTone)
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
@@ -494,7 +429,7 @@ public struct NewWorkCanvasView: View {
                             .foregroundStyle(ToolrollPalette.ink.opacity(0.85))
                         if let proj = row.project, !proj.isEmpty {
                             Text("· \(proj)")
-                                .font(.system(size: 10.5, design: .monospaced))
+                                .font(.system(size: 10.5))
                                 .foregroundStyle(ToolrollPalette.muted)
                         }
                     }
@@ -513,19 +448,11 @@ public struct NewWorkCanvasView: View {
                     Image(systemName: "arrow.right")
                         .font(.system(size: 10, weight: .semibold))
                 }
-                .foregroundStyle(ToolrollPalette.ink)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Color.white.opacity(0.08), in: Capsule())
+                .foregroundStyle(Color.accentColor)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(ToolrollPalette.inputLine, lineWidth: 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.horizontal, 4)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -564,7 +491,7 @@ public struct NewWorkCanvasView: View {
                     .fixedSize(horizontal: true, vertical: false)
                 if !compact {
                     Text("⌘3")
-                        .font(.system(size: 10, design: .monospaced))
+                        .font(.system(size: 10))
                         .foregroundStyle(ToolrollPalette.muted)
                 }
             }
@@ -630,7 +557,7 @@ public struct NewWorkCanvasView: View {
                     .fixedSize(horizontal: true, vertical: false)
                 if !compact {
                     Text("⌘L")
-                        .font(.system(size: 10, design: .monospaced))
+                        .font(.system(size: 10))
                         .foregroundStyle(ToolrollPalette.muted)
                 }
             }
@@ -642,15 +569,6 @@ public struct NewWorkCanvasView: View {
         .toolrollGlassCapsule(interactive: true)
         .fixedSize()
         .help("Open Central Lead to coordinate across repos or customize your workspace (⌘L)")
-    }
-
-    private var modeHint: String {
-        switch mode {
-        case .chat: return "Interactive back-and-forth thread (promote to Task anytime)"
-        case .planFirst: return "Review plan & checks in-app before building"
-        case .justCode: return "Starts straight in an isolated worktree"
-        case .askLead: return "Opens in Lead Thread"
-        }
     }
 
     private func submit() {

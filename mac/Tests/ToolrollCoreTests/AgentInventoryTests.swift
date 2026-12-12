@@ -98,3 +98,20 @@ func buildRolesComeFromTheInventory() {
     #expect(!read.offersBuild(provider: "antigravity", roleKey: "review"))
     #expect(read.offersBuild(provider: "codex", roleKey: "plan"))
 }
+
+@Test("Demo roles and presets use the same defaults and catalog as chat")
+func demoModelCatalog() throws {
+    let models = DemoFixtures.models
+    for role in models.roles {
+        let provider: AgentChatProvider = role.key == "build" ? .codex : .claude
+        #expect(role.current == "\(provider.id)|\(provider.defaultModelId)")
+        #expect(role.words == provider.label(for: provider.defaultModelId))
+        let preset = try #require(models.presets.first { $0.agent == provider.id })
+        #expect(preset.fields[role.key] == role.current && preset.words == role.words)
+        for choice in role.choices {
+            let options = AgentChatProvider.fallbackCatalogModels.filter { $0.provider.id == choice.provider }
+            #expect(choice.models.map(\.value) == options.map { "\(choice.provider)|\($0.modelId)" })
+            #expect(choice.models.map(\.label) == options.map(\.label))
+        }
+    }
+}

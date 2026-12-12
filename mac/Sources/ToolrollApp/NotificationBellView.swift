@@ -24,11 +24,8 @@ public struct NotificationBellPopover: View {
                     .foregroundStyle(ToolrollPalette.ink)
                 if store.notificationBellBadgeCount > 0 {
                     Text("\(store.notificationBellBadgeCount)")
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(ToolrollPalette.paper)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(ToolrollPalette.ink, in: Capsule())
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
                 if store.directChatAlerts.contains(where: { !$0.isRead }) {
@@ -65,7 +62,7 @@ public struct NotificationBellPopover: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         if !waitingTasks.isEmpty {
-                            sectionHeader("NEEDS YOUR ATTENTION")
+                            sectionHeader("Needs your attention")
                             ForEach(waitingTasks) { row in
                                 taskAlertRow(row)
                                 HairlineDivider()
@@ -73,7 +70,7 @@ public struct NotificationBellPopover: View {
                         }
 
                         if !store.pendingAgentRequests.isEmpty {
-                            sectionHeader("AGENT REQUESTS")
+                            sectionHeader("Agent requests")
                             ForEach(store.pendingAgentRequests) { req in
                                 agentRequestRow(req)
                                 HairlineDivider()
@@ -81,7 +78,7 @@ public struct NotificationBellPopover: View {
                         }
 
                         if !store.directChatAlerts.isEmpty {
-                            sectionHeader("DIRECT CHATS")
+                            sectionHeader("Direct chats")
                             ForEach(store.directChatAlerts) { alert in
                                 directChatAlertRow(alert)
                                 HairlineDivider()
@@ -98,8 +95,7 @@ public struct NotificationBellPopover: View {
 
     private func sectionHeader(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-            .tracking(0.7)
+            .font(.headline)
             .foregroundStyle(ToolrollPalette.muted)
             .padding(.horizontal, 14)
             .padding(.top, 10)
@@ -112,10 +108,7 @@ public struct NotificationBellPopover: View {
             Task { await store.selectTask(row.id) }
         } label: {
             HStack(alignment: .top, spacing: 9) {
-                Circle()
-                    .fill(ToolrollPalette.warning)
-                    .frame(width: 7, height: 7)
-                    .padding(.top, 5)
+                StatusGlyph(tone: row.displayTone)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(row.title)
                         .font(.system(size: 12.5, weight: .semibold))
@@ -124,7 +117,7 @@ public struct NotificationBellPopover: View {
                     HStack(spacing: 6) {
                         if let proj = row.project, !proj.isEmpty {
                             Text(proj)
-                                .font(.system(size: 10.5, design: .monospaced))
+                                .font(.system(size: 10.5))
                                 .foregroundStyle(ToolrollPalette.muted)
                         }
                         Text(row.ask ?? row.need?.ask ?? row.word)
@@ -148,17 +141,14 @@ public struct NotificationBellPopover: View {
 
     private func agentRequestRow(_ req: AgentRequest) -> some View {
         HStack(alignment: .top, spacing: 9) {
-            Circle()
-                .fill(ToolrollPalette.live)
-                .frame(width: 7, height: 7)
-                .padding(.top, 5)
+            StatusGlyph(tone: .needs)
             VStack(alignment: .leading, spacing: 2) {
                 Text(req.summary)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
                     .lineLimit(2)
                 Text("\(req.requester) · \(req.projectName)")
-                    .font(.system(size: 10.5, design: .monospaced))
+                    .font(.system(size: 10.5))
                     .foregroundStyle(ToolrollPalette.muted)
             }
             Spacer(minLength: 6)
@@ -170,26 +160,20 @@ public struct NotificationBellPopover: View {
     private func directChatAlertRow(_ alert: DirectChatAlert) -> some View {
         let isFailure = alert.status == "failed" || alert.status == "interrupted"
         return HStack(alignment: .top, spacing: 9) {
-            ZStack(alignment: .topTrailing) {
-                ProviderBrandGlyph(provider: alert.provider.rawValue, size: 14, tinted: true, inTile: true)
-                if !alert.isRead {
-                    Circle()
-                        .fill(isFailure ? ToolrollPalette.danger : ToolrollPalette.live)
-                        .frame(width: 6, height: 6)
-                        .offset(x: 2, y: -2)
-                }
-            }
-            .padding(.top, 2)
+            ProviderBrandGlyph(provider: alert.provider.rawValue, size: 20)
+                .padding(.top, 2)
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
+                    if isFailure { StatusGlyph(tone: .failed) }
                     Text(alert.title)
+                        .accessibilityLabel(alert.isRead ? alert.title : "Unread, \(alert.title)")
                         .font(.system(size: 12.5, weight: alert.isRead ? .medium : .semibold))
                         .foregroundStyle(ToolrollPalette.ink)
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     Text(alert.relativeAge)
-                        .font(.system(size: 10, design: .monospaced))
+                        .font(.system(size: 10))
                         .foregroundStyle(ToolrollPalette.muted)
                 }
 

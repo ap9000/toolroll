@@ -251,6 +251,7 @@ export type SettingsFacts = {
   workers: WorkerFacts[] | null;
   updates: BrowserUpdates | null;
   firstResult: string | null;
+  runtimeDrift?: string | null;
   chat: { mode: "quiet" | "all"; digestAt: string | null; screenshots?: ResultScreenshots; projects?: { repo: string; name: string; muted: boolean }[] } | null;
   messaging: { channel: string | null; implicit: boolean; configured: string[]; legacyWarning?: string } | null;
   push: { available: boolean; devices: { id: number; words: string; state: "ok" | "failing" | "expired"; removable: boolean }[] } | null;

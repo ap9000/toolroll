@@ -320,7 +320,7 @@ export function createSharedGuards(runtime: GuardsRuntime) {
 
   // ---- identity ------------------------------------------------------------
 
-  function identify(request: IncomingMessage, touch = true, limited = false, refusedToken?: { principal?: Principal; elsewhere?: boolean }): Who | null {
+  function identify(request: IncomingMessage, touch = true, limited = false, refusedToken?: { principal?: Principal; elsewhere?: boolean }, recordTokenUse = true): Who | null {
     // v101: an API token. Wrong ones spend the address's tries like a wrong password; expired or revoked ones, and a removed account's, name no one.
     const presented = /^Bearer (so_\S+)$/.exec(request.headers.authorization ?? "")?.[1];
     if (presented !== undefined) {
@@ -343,7 +343,8 @@ export function createSharedGuards(runtime: GuardsRuntime) {
         if (refusedToken !== undefined) refusedToken.principal = principal;
         return null;
       }
-      runtime.store.touchApiToken(kept.row.id, new Date(at));
+      // A second proof after waiting is still the same use. Cookie touch and token accounting are independent.
+      if (recordTokenUse) runtime.store.touchApiToken(kept.row.id, new Date(at));
       return { name: kept.row.account, via: "bearer", role: kept.row.access === "read" ? "viewer" : account.role, token: kept.row.name, generation: account.generation, principal };
     }
     const bearer = /^Bearer (.+):(.+)$/.exec(request.headers.authorization ?? "");

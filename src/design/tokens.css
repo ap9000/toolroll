@@ -195,6 +195,7 @@
     --so-paper: #161616;
     --so-pill-shadow: 0px 0px 0px 1px #2a2a2a, 0px 1px 2px 0px rgb(0 0 0 / .5);
     --so-raised: #1c1c1c;
+    --so-seg-thumb: #3a3a3a;
     --so-scrim: rgb(0 0 0 / .5);
     --so-scroll: #333333;
     --so-selection: #3a3a3a;
@@ -246,6 +247,7 @@
   --so-paper: #161616;
   --so-pill-shadow: 0px 0px 0px 1px #2a2a2a, 0px 1px 2px 0px rgb(0 0 0 / .5);
   --so-raised: #1c1c1c;
+  --so-seg-thumb: #3a3a3a;
   --so-scrim: rgb(0 0 0 / .5);
   --so-scroll: #333333;
   --so-selection: #3a3a3a;

@@ -556,3 +556,33 @@ describe("order and synced, for a page handing over", () => {
     one.close(); two.close();
   });
 });
+
+test("a summary waits for its reader, coalesces changes, and drops late or revoked deliveries", async () => {
+  const pending: Array<(data: string) => void> = [];
+  const rooms = createLiveRooms<string, LiveViewer>({ read: () => new Promise<string>(resolve => pending.push(resolve)) }, null, { bus });
+  const page = new Page(), connection = new LiveConnection(response(page), { frames: true });
+  let valid = true;
+  const join = (connection: LiveConnection) => rooms.join("scope", { name: "alex", room: "summary", connection, valid: () => valid });
+  try {
+    join(connection);
+    connection.synced();
+    expect(page.sent).toEqual([]);
+    for (let i = 0; i < 5; i++) bus.publish({ revision: String(i) });
+    expect(pending).toHaveLength(1);
+    pending[0]!("obsolete");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(page.sent).toEqual([]);
+    expect(pending).toHaveLength(2);
+    pending[1]!("current");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(page.sent.map(one => /^event: (\S+)/.exec(one)?.[1])).toEqual(["change", "synced"]);
+    const next = new Page();
+    join(new LiveConnection(response(next)));
+    expect(next.sent).toEqual([]);
+    valid = false;
+    pending[2]!("private");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(next.sent.join("")).not.toMatch(/private|current/);
+    expect(rooms.size()).toBe(0);
+  } finally { rooms.close(); }
+});

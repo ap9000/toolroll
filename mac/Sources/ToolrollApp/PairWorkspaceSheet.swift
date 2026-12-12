@@ -48,8 +48,8 @@ public struct PairWorkspaceSheet: View {
 
             if store.isLocalSession {
                 HStack(spacing: 7) {
-                    Circle().fill(ToolrollPalette.success).frame(width: 6, height: 6)
-                    Text("Already connected to this Mac (\(store.activeProfile.origin.replacingOccurrences(of: "http://", with: ""))). You only need this for a remote or team server.")
+                    StatusGlyph(tone: .finished)
+                    Text("Connected to this Mac (\(store.activeProfile.origin.replacingOccurrences(of: "http://", with: ""))).")
                         .font(.system(size: 11.5))
                         .foregroundStyle(ToolrollPalette.muted)
                 }
@@ -204,7 +204,7 @@ public struct PairWorkspaceSheet: View {
 
         pollTask = Task {
             do {
-                let started = try await ToolrollClient.startDevicePairing(origin: targetOrigin, label: Host.current().localizedName ?? "Toolroll Mac")
+                let started = try await ToolrollClient.startDevicePairing(origin: targetOrigin, label: store.activeProfile.isDemo ? "Toolroll Mac" : (Host.current().localizedName ?? "Toolroll Mac"))
                 pairCode = started.userCode
                 if let base = try? ToolrollClient.normalizedOrigin(targetOrigin),
                    let verifyURL = URL(string: started.verifyPath, relativeTo: base) {

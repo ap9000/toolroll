@@ -3,56 +3,17 @@
  * iPhone card (`src/approval-decision.ts`) and reuses the existing approve, plan and cancel doors. Built only
  * from kit components (`src/browser/ui/kit`) and Signal tokens.
  */
-import { useEffect, useId, useState, type MutableRefObject } from "react";
+import { useEffect, useState, type MutableRefObject } from "react";
 import type { ApprovalDecision } from "../../approval-summary.js";
 import type { BrowserPlanSheet, BrowserTaskView } from "../../browser-workspace.js";
 import { TEXT_LIMITS } from "../../text-limits.js";
 import { ACT_TIMEOUT_MS, sentence } from "../act.js";
 import { keyed } from "../mutation-key.js";
-import { PlanSheet, PlanTermRow, PostForm } from "../ui/index.js";
-import { KApprove, KButton, KChip, KDisclose, KIcon, KLinkButton, KSlots, KTextarea } from "../ui/kit/index.js";
-import { cn } from "../ui/kit/utils.js";
+import { planRows, PlanSheet, PlanTermRow, PostForm } from "../ui/index.js";
+import { KApprove, KButton, KChip, KDisclose, KFacts, KIcon, KLinkButton, KSlots, KTextarea } from "../ui/kit/index.js";
 import type { ApprovalController } from "./approval-form.js";
 
 export type TaskDecideData = NonNullable<BrowserTaskView["decide"]>;
-
-const RISK_ROWS: readonly { key: keyof ApprovalDecision["risk"]; label: string }[] = [
-  { key: "reach", label: "Reach" },
-  { key: "undo", label: "Undo" },
-  { key: "proof", label: "Checks" },
-  { key: "secrets", label: "Secrets" },
-];
-
-/** Compact 4-row risk chart (Reach, Undo, Checks, Secrets), neutral ink and grey tokens only. */
-function DecisionRiskChart({ risk }: { risk: ApprovalDecision["risk"] }) {
-  return (
-    <ul className="so-risk-chart" aria-label="Risk summary" data-risk-chart="">
-      {RISK_ROWS.map(row => {
-        const level = risk[row.key];
-        const filled = level === "high" ? 3 : level === "medium" ? 2 : 1;
-        return (
-          <li key={row.key} className="so-risk-row" data-risk-key={row.key} data-risk-level={level}>
-            <span className="so-risk-label">{row.label}</span>
-            <span
-              className="so-risk-meter"
-              role="meter"
-              aria-label={`${row.label} risk: ${level}`}
-              aria-valuemin={1}
-              aria-valuemax={3}
-              aria-valuenow={filled}
-              aria-valuetext={level}
-            >
-              {[1, 2, 3].map(step => (
-                <span key={step} className={cn("so-risk-step", step <= filled && `so-risk-step--${level}`)} aria-hidden="true" />
-              ))}
-            </span>
-            <span className="so-risk-word">{level}</span>
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
 
 /** Consent-critical terms from a `BrowserPlanSheet` (amendments, warnings, risky access, deviations, release terms,
  * and what it may do/cost), shown directly above Approve on the Decision Card so nothing consent-critical is folded.
@@ -64,13 +25,14 @@ function PlanConsentTerms({
   sheet: BrowserPlanSheet;
   omitWarnings?: readonly string[];
 }) {
-  const { before, mayDo } = sheet;
+  const { before } = sheet;
+  const { decisions } = planRows(sheet.mayDo);
   const hiddenWarnings = new Set(omitWarnings);
   const summaryWarnings = before.summaryWarnings.filter(one => !hiddenWarnings.has(one));
   const hasBefore = before.amendment !== null || summaryWarnings.length > 0 || before.revisionNotes.length > 0
     || before.revisionChanges.length > 0 || before.warnings.length > 0 || before.riskyRows.length > 0
-    || before.contractNote !== null || before.committee != null;
-  if (sheet.coordinator === null && sheet.release === null && !hasBefore && mayDo.decisions.length === 0) return null;
+    || before.risks.length > 0 || before.contractNote !== null || before.committee != null;
+  if (sheet.coordinator === null && sheet.release === null && !hasBefore && decisions.length === 0) return null;
 
   return <div className="so-decide-terms" data-decide-terms="">
     {sheet.coordinator !== null && <p className="approval-note">
@@ -92,6 +54,8 @@ function PlanConsentTerms({
         {before.amendment !== null && <div className="approval-amendment" id="contract-amendment">
           <p><strong>{before.amendment.heading}</strong></p>
           <ul>{before.amendment.lines.map((line, index) => <li key={index}>{line.prefix}{line.mono !== null && <> <span className="mono">{line.mono}</span></>}</li>)}</ul>
+          <p>Goal: {sheet.goalShown ?? sheet.lead}</p>
+          {sheet.briefShown && <p>{sheet.briefShown}</p>}
           {before.amendment.why !== null && <p className="meta">Why: {before.amendment.why}</p>}
         </div>}
         {summaryWarnings.map((one, index) => <p key={`sw-${index}`} className="plan-sheet-warn" data-terms-warning="">{one}</p>)}
@@ -103,6 +67,7 @@ function PlanConsentTerms({
         {before.riskyRows.length > 0 && <dl className="approval-rows" data-terms-risky="">
           {before.riskyRows.map((row, index) => <PlanTermRow key={index} row={row} />)}
         </dl>}
+        {before.risks.length > 0 && <ul className="plan-sheet-list">{before.risks.map((one, index) => <li key={index}>{one}</li>)}</ul>}
         {before.committee != null && <div className="approval-amendment" data-plan-committee="">
           <p><strong>{before.committee.disagreements.length > 0 ? "Committee disagreement" : "Committee plan"}</strong> — {before.committee.agreementSummary}</p>
           {before.committee.disagreements.length > 0 && <ul>
@@ -114,10 +79,10 @@ function PlanConsentTerms({
         {before.contractNote !== null && <p className="meta">{before.contractNote.text}{before.contractNote.run !== null && <> · <a href={`/r/${before.contractNote.run}`}>Planner&apos;s record</a></>}</p>}
       </div>
     </section>}
-    {mayDo.decisions.length > 0 && <section className="plan-group" data-plan-group="may-do">
+    {decisions.length > 0 && <section className="plan-group" data-plan-group="may-do">
       <h3 className="plan-sheet-h">What it may do</h3>
       <dl className="approval-rows" data-terms-summary="">
-        {mayDo.decisions.map((row, index) => <PlanTermRow key={index} row={row} />)}
+        {decisions.map((row, index) => <PlanTermRow key={index} row={row} />)}
       </dl>
     </section>}
   </div>;
@@ -197,7 +162,6 @@ export function DecisionCard({
   onApproved?: (() => void) | undefined;
 }) {
   const { decision, approve, cancel, planAction, next } = decide;
-  const noteId = useId();
   const [note, setNote] = useState("");
   noteRef.current = note.trim();
   const [cardError, setCardError] = useState<string | null>(null);
@@ -205,8 +169,6 @@ export function DecisionCard({
   const [replanStale, setReplanStale] = useState(false);
   const [busyAct, setBusyAct] = useState<"replan" | "decline" | null>(null);
   const [confirmingDecline, setConfirmingDecline] = useState(false);
-  // Consent-critical terms (amendments, deviations, costs, risky access) sit openly above Approve; Plan details folds only the routine settings and full plan prose.
-  const [detailsOpen, setDetailsOpen] = useState(false);
 
   const { formRef, csrf, answered, changed, rememberedNow, facts, terms, taskPage, approveNow } = controller;
   // Once this plan is answered, the next one waiting on this person is where the card goes: the deck advances in place.
@@ -216,8 +178,8 @@ export function DecisionCard({
   const approvedNow = answered?.done === true && answered.words === "Approved.";
   useEffect(() => { if (approvedNow) { setNote(""); onApproved?.(); } }, [approvedNow]);
 
-  const summaryBullets = decision.summary.map(one => one.trim()).filter(Boolean).slice(0, 3);
-  const waitingLine = decision.waiting.index > 0 && decision.waiting.total > 0
+  const [outcome, ...steps] = decision.summary;
+  const waitingLine = decision.waiting.index > 0 && decision.waiting.total > 1
     ? `${decision.waiting.index} of ${decision.waiting.total} waiting`
     : null;
   const detailsMeta = planDetailsMeta(decision);
@@ -271,26 +233,28 @@ export function DecisionCard({
   const approveRec = decision.recommended === "approve";
   const replanRec = decision.recommended === "replan";
 
-  const statusNode = (
-    <div className="so-decide-head">
-      <div className="so-decide-top">
-        <KChip word="Needs you" tone="needs" />
-        {waitingLine !== null && <span className="k-muted k-mono k-num so-decide-waiting" data-decide-waiting="">{waitingLine}</span>}
-        {decision.from !== null && decision.from.trim() !== "" && <span className="k-muted so-decide-from">From {decision.from}</span>}
-      </div>
-      <h2 className="so-decide-question" data-decide-question="">{decision.question}</h2>
-    </div>
+  const statusNode = approvedNow ? <h2>{answered.words}</h2> : (
+    <>
+      {live && !replanStale && <span className="so-decide-top"><KChip word="Needs you" tone="needs" /></span>}
+      <h2>{changed || replanStale ? "Plan changed" : approve.heading}</h2>
+      {live && waitingLine && <span className="k-muted k-num" data-decide-waiting="">{waitingLine}</span>}
+      {decision.from && <span className="k-muted">From {decision.from}</span>}
+    </>
   );
 
   const bodyNode = (
     <div className="so-decide-body">
-      <div className={cn("so-decide-overview", summaryBullets.length === 0 && "so-decide-overview--risk-only")}>
-        {summaryBullets.length > 0 && (
-          <ul className="so-decide-summary" data-decide-summary="">
-            {summaryBullets.map((line, index) => <li key={index}>{line}</li>)}
-          </ul>
-        )}
-        <DecisionRiskChart risk={decision.risk} />
+      <div className="so-decide-overview">
+        {outcome && <div className="so-decide-summary" data-decide-summary="">
+          <p>{outcome}</p>
+          {steps.length > 0 && <ol>{steps.map((step, index) => <li key={index}>{step}</li>)}</ol>}
+        </div>}
+        <KFacts rows={[
+          ["Change impact", decision.risk.reach],
+          ["Rollback risk", decision.risk.undo],
+          ["Verification risk", decision.risk.proof],
+          ["Sensitive access", decision.risk.secrets],
+        ]} />
       </div>
 
       {decision.unusual.length > 0 && (
@@ -308,34 +272,31 @@ export function DecisionCard({
         <PlanConsentTerms sheet={approve.sheet} omitWarnings={decision.unusual} />
       )}
 
+      {approve.sheet != null && (
+        <div data-decide-details="">
+          <KDisclose summary="Plan details">
+            <div className="so-decide-details-body">
+              {detailsMeta !== null && <p className="k-note so-decide-meta" data-decide-plan-meta="">{detailsMeta}</p>}
+              <PlanSheet sheet={approve.sheet} className="so-task-plan" omitConsentTerms />
+            </div>
+          </KDisclose>
+        </div>
+      )}
+
       {live && (
-        <div className="k-field so-decide-note">
-          <label htmlFor={noteId} className="k-label">Anything to add?</label>
-          {/* Named so a native (password) submit of this card's approve form carries the note; the one-click post sends
-              it too. Either way the server files it in the approval's own transaction, or refuses the approval. */}
+        <KDisclose summary={note.trim() ? "Edit note" : "Add note"}>
+          {/* Keep the named field mounted even when closed. Native and one-click approvals send the same draft. */}
           <KTextarea
-            id={noteId}
+            aria-label="Note"
             name="note"
             rows={2}
             maxLength={TEXT_LIMITS.note}
-            placeholder="Optional note"
             value={note}
             disabled={disabled}
             onChange={event => setNote(event.target.value)}
             data-decide-note=""
           />
-        </div>
-      )}
-
-      {approve.sheet != null && (
-        <div className="so-decide-details" data-decide-details="">
-          <KDisclose summary="Plan details" open={detailsOpen} onToggle={setDetailsOpen}>
-            <div className="so-decide-details-body">
-              {detailsMeta !== null && <p className="k-note k-mono so-decide-meta" data-decide-plan-meta="">{detailsMeta}</p>}
-              <PlanSheet sheet={approve.sheet} className="so-task-plan" omitConsentTerms />
-            </div>
-          </KDisclose>
-        </div>
+        </KDisclose>
       )}
     </div>
   );
@@ -431,7 +392,7 @@ export function DecisionCard({
         text=""
         body={bodyNode}
         acts={actsNode}
-        terms={termsNode}
+        terms={approvedNow ? "" : termsNode}
         err={errNode}
       />
     </PostForm>

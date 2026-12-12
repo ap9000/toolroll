@@ -103,6 +103,18 @@ public enum TaskStatusTone: String, Codable, Sendable, Equatable {
     }
 }
 
+public extension TaskStatusTone {
+    var workTone: WorkTone {
+        switch self {
+        case .needs: .needs
+        case .running: .live
+        case .finished: .done
+        case .failed: .failed
+        case .queued, .unknown: .neutral
+        }
+    }
+}
+
 public struct QuestionOption: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let label: String
@@ -185,6 +197,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
     public let problem: String?
     public let need: NeedRow?
     public let archived: WorkRowArchived?
+    public let check: WorkCheck?
     public let movedToRoadmap: WorkRowMovedToRoadmap?
 
     public init(
@@ -203,6 +216,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
         problem: String? = nil,
         need: NeedRow? = nil,
         archived: WorkRowArchived? = nil,
+        check: WorkCheck? = nil,
         movedToRoadmap: WorkRowMovedToRoadmap? = nil
     ) {
         self.id = id
@@ -220,6 +234,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
         self.problem = problem
         self.need = need
         self.archived = archived
+        self.check = check
         self.movedToRoadmap = movedToRoadmap
     }
 
@@ -235,7 +250,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, href, project, age, status, word, ask, chip, group, rank, detail, problem, need, archived, movedToRoadmap
+        case id, title, href, project, age, status, word, ask, chip, group, rank, detail, problem, need, archived, check, movedToRoadmap
     }
 
     public init(from decoder: Decoder) throws {
@@ -253,6 +268,7 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
         problem = try c.decodeIfPresent(String.self, forKey: .problem)
         need = try? c.decodeIfPresent(NeedRow.self, forKey: .need)
         archived = try? c.decodeIfPresent(WorkRowArchived.self, forKey: .archived)
+        check = try c.decodeIfPresent(WorkCheck.self, forKey: .check)
         movedToRoadmap = try? c.decodeIfPresent(WorkRowMovedToRoadmap.self, forKey: .movedToRoadmap)
 
         if let sObj = try? c.decode(WireStatus.self, forKey: .status) {
@@ -898,10 +914,11 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
     public let retry: RetryPins?
     public let held: TaskHold?
     public let question: TaskQuestion?
+    public let check: WorkCheck?
     public let movedToRoadmap: StepMovedToRoadmap?
 
     enum CodingKeys: String, CodingKey {
-        case version, task, headline, cards, review, failure, plan, retry, held, question, models, scopeDigest, agentChoices, pendingAgentChange, movedToRoadmap
+        case version, task, headline, cards, review, failure, plan, retry, held, question, models, scopeDigest, agentChoices, pendingAgentChange, check, movedToRoadmap
         case liveRun = "live_run"
         case latestRun = "latest_run"
         case planStopped = "plan_stopped"
@@ -927,6 +944,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
         retry: RetryPins? = nil,
         held: TaskHold? = nil,
         question: TaskQuestion? = nil,
+        check: WorkCheck? = nil,
         movedToRoadmap: StepMovedToRoadmap? = nil
     ) {
         self.version = version
@@ -946,6 +964,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
         self.retry = retry
         self.held = held
         self.question = question
+        self.check = check
         self.movedToRoadmap = movedToRoadmap
     }
 
@@ -972,6 +991,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
         retry = try? c.decodeIfPresent(RetryPins.self, forKey: .retry)
         held = try? c.decodeIfPresent(TaskHold.self, forKey: .held)
         question = try? c.decodeIfPresent(TaskQuestion.self, forKey: .question)
+        check = try c.decodeIfPresent(WorkCheck.self, forKey: .check)
         movedToRoadmap = try? c.decodeIfPresent(StepMovedToRoadmap.self, forKey: .movedToRoadmap)
     }
 
@@ -981,6 +1001,50 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
 
     public var shownRunForCancel: Int? {
         latestRun ?? (cards.flatMap(\.runs) + [liveRun].compactMap { $0 }).max()
+    }
+}
+
+public extension StepCard {
+    var displayTone: TaskStatusTone {
+        if mark == "stuck" || mark == "failed" || state == "failed" { return .failed }
+        if needsYou || mark == "needs" { return .needs }
+        if mark == "wait" || mark == "todo" { return .queued }
+        switch state {
+        case "done" where mark == "done": return .finished
+        case "running", "working": return .running
+        case "current" where mark == "live": return .running
+        case "stuck": return .failed
+        default: return .unknown
+        }
+    }
+}
+
+public extension WorkRow {
+    var displayTone: TaskStatusTone {
+        if status == .failed || check == .failed { return .failed }
+        if check != nil { return .unknown }
+        return status
+    }
+
+    func checkSummary(steps: StepCardsResponse?) -> (tone: TaskStatusTone, label: String) {
+        let card = steps?.cards.first { $0.key == "checks" }
+        if check == .failed || steps?.check == .failed || (card?.state == "stuck" && card?.mark == "stuck") {
+            return (.failed, "Checks failed")
+        }
+        switch check ?? steps?.check {
+        case .stale: return (.unknown, "Checks are out of date")
+        case .unreadable: return (.unknown, "Checks couldn’t be read")
+        case .some: return (.unknown, "Check status unknown")
+        case nil: break
+        }
+        if let blocker = steps?.review?.accept.blockers.first { return (.needs, blocker) }
+        guard let card, card.state == "done", card.mark == "done" else {
+            return (.unknown, "Check status unknown")
+        }
+        guard let label = WorkCheck.passedLabel(card.sentence) else {
+            return (.unknown, card.sentence.isEmpty ? "Check status unknown" : card.sentence)
+        }
+        return (.finished, label)
     }
 }
 

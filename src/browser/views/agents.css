@@ -7,32 +7,23 @@
 
 /* ---------- the list ---------- */
 #agents-view { min-width: 0; padding-bottom: 96px; }
-#agents-view .agents-pad { padding: var(--so-space-lg) var(--so-space-2xl) 0; max-width: 808px; }
-#agents-view .agents-none, #agents-view .agents-line { margin: 0; padding: 10px var(--so-space-2xl); font-size: 12.5px; color: var(--so-muted); }
-#agents-view .agents-sec { margin-top: var(--so-space-lg); }
+#agents-view:has(> .so-inset) { background: var(--so-raised); flex: 1; }
+#agents-view .agents-none, #agents-view .agents-line { margin: 0; padding: 10px var(--so-space-xs); font-size: 13px; color: var(--so-muted); }
 #agents-view .k-slot-status h2 { color: var(--so-ink); }
-/* A long project name gives way before the row's own line does. */
+#agents-view [data-agent-group="idle"] .k-row-t { font-weight: 500; }
+#agents-view .k-row-m { max-width: 40vw; overflow: hidden; }
 #agents-view .k-row-m > span:first-child { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
-#agents-view .agents-unread { display: inline-block; width: var(--so-space-sm); height: var(--so-space-sm); border-radius: 50%; background: var(--so-success); }
-.agents-chip { display: inline-flex; align-items: center; gap: var(--so-space-sm); }
-.agents-copy { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--so-space-sm); }
+#agents-view .agents-offline { background: var(--so-paper); border-radius: var(--so-radius-sheet); padding: var(--so-space-md) var(--so-space-lg); overflow-wrap: anywhere; font-size: 13px; }
+#agents-view .agents-offline h2 { font: 600 14px/20px var(--so-font-sans); }
+#agents-view .agents-offline p { color: var(--so-muted); margin: 2px 0 var(--so-space-sm); }
+.agents-copy { display: flex; flex-wrap: wrap; align-items: center; gap: var(--so-space-sm); }
 .agents-copy .k-btn { min-width: 0; }
+#agents-view .agents-offline summary { min-height: 32px; }
 
-/* Add a computer: inline under the computers. */
-#agents-view .agents-reg { display: grid; gap: 14px; max-width: 520px; margin: var(--so-space-md) var(--so-space-2xl) 0; padding: var(--so-space-xs) 0 var(--so-space-sm); }
-
-/* A computer's details, in its drawer (outside the view). */
-.agents-cpanel { display: grid; gap: 22px; }
-.agents-cpanel .k-sec { display: grid; gap: var(--so-space-sm); margin: 0; }
-.agents-fact-line { display: block; }
 .agents-list { display: grid; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--so-line); }
 .agents-list > li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--so-space-sm) var(--so-space-md); min-height: 40px; padding: 6px 0; border-bottom: 1px solid var(--so-line); font-size: 13px; }
-.agents-list-t { min-width: 0; overflow-wrap: anywhere; }
-.agents-list a, .agents-cpanel .k-facts a { color: var(--so-ink); text-decoration: underline; text-decoration-color: var(--so-field-line); text-underline-offset: 3px; }
-.agents-move { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
-
 /* Model per phase and the installation's other parts: one line each until opened. */
-#agents-view .agents-models { display: grid; padding: 0 var(--so-space-2xl); }
+#agents-view .agents-models { display: grid; padding: 0 var(--so-space-xs); }
 #agents-view .agents-models > .k-disclose { padding: var(--so-space-md) 0; border-bottom: 1px solid var(--so-line); }
 #agents-view .agents-models > .k-disclose > summary { font-weight: 600; text-decoration: none; }
 #agents-view .agents-phases { display: grid; gap: 10px; margin-top: 10px; font-size: 13px; }
@@ -133,13 +124,10 @@
 .agents-term-link:focus-visible { outline: 2px solid var(--so-signal); outline-offset: 2px; }
 
 @media (max-width: 760px) {
-  #agents-view .agents-pad { padding: var(--so-phone-card) var(--so-phone-gutter) 0; }
-  #agents-view .agents-none, #agents-view .agents-line { padding: 10px var(--so-phone-gutter); }
-  #agents-view .agents-reg { margin: var(--so-phone-card) var(--so-phone-gutter) 0; }
-  #agents-view .agents-models { padding: 0 var(--so-phone-gutter); }
+  #agents-view .agents-offline summary, #agents-view .agents-offline a { display: inline-flex; align-items: center; min-height: 44px; }
+  #agents-view .k-row-d { display: block; }
   #agents-view .agents-phase { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   #agents-view .agents-live { padding: var(--so-phone-card) var(--so-phone-gutter); }
-  .agents-move { width: 100%; }
   .agents-inspector-drawer.ui-dialog-content { top: auto; left: 0; right: 0; bottom: 0; width: 100%; height: min(92dvh, 760px); border-left: 0; border-top: 1px solid var(--so-overlay-line); border-radius: 16px 16px 0 0; padding: 16px; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
   .agents-live-act-btn { min-height: 36px; }
 }

@@ -1,11 +1,12 @@
 /** Needs you, newest or oldest raised first (work-index.ts `order`): the server sorts and pages by when each began
  * waiting (its ask's own time, never a later edit), so every page continues the one before it in either order, with no
  * row twice and none missed. Over a throwaway store. */
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { register } from "./runner.js";
 import { addApprover, propose } from "./scope.js";
 import { openStore, type Store } from "./store.js";
 import { WorkIndexCursorError, workIndexPage, workOrderOf, type WorkOrder } from "./work-index.js";
+import { withWorkReads } from "./work-reads.js";
 
 const NOW = new Date("2026-11-29T12:00:00.000Z");
 const REPO = "/repos/order";
@@ -53,6 +54,23 @@ test("100 decisions page 40 at a time in either order: each page continues the l
   // The default is newest first, and the first page of Oldest first holds the truly oldest, not the oldest of the newest 40.
   expect(workIndexPage(store, NOW, access, { view: "needs-you", limit: 40 }).items.map(item => item.rootId)).toEqual(newest[0]);
   expect(oldest[0]![0]).toBe("plan-99");
+});
+
+test("a kept projection materializes only the page and its cursor lookahead, in either order", () => {
+  let numbered = 0;
+  const db = store.handle as Store["handle"] & { function(name: string, callback: (n: number) => number): void };
+  db.function("count_picked", n => { numbered++; return n; });
+  const prepare = db.prepare.bind(db);
+  // Count rows SQLite actually puts in picked, including any the subsequent join would discard.
+  const spy = vi.spyOn(db, "prepare").mockImplementation(sql => prepare(sql.includes("picked AS MATERIALIZED")
+    ? sql.replace(/(ROW_NUMBER\(\) OVER \(ORDER BY .*?\)) page_order/, "count_picked($1) page_order") : sql));
+  try {
+    for (const order of ["newest", "oldest"] as const) {
+      numbered = 0;
+      expect(withWorkReads(() => pages(order))).toEqual(pages(order));
+      expect(numbered).toBe(41 + 41 + 20);
+    }
+  } finally { spy.mockRestore(); }
 });
 
 test("a row is listed and aged by when its ask was raised, never by a later edit", () => {

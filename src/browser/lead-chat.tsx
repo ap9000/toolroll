@@ -22,9 +22,6 @@ import { takeBackMessage, type ChatAttachment } from "./workspace-client.js";
 
 type Controller = ReturnType<typeof useWorkspace>;
 
-/** v99: the starter kits, offered where a first conversation starts. */
-const KIT_LINKS: readonly [string, string][] = [["support-desk", "Support desk"], ["bug-triage", "Bug triage"], ["sales-follow-up", "Sales follow-up"], ["ops-requests", "Ops requests"]];
-
 /** What to ask first, by the page the Ask panel sits beside. A trailing
  * space means the words start a message for the person to finish. */
 const DOCKED_SUGGESTIONS: Record<string, { title: string; hint: string; placeholder: string; suggestions: string[] }> = {
@@ -35,17 +32,6 @@ const DOCKED_SUGGESTIONS: Record<string, { title: string; hint: string; placehol
   tasks: { title: "Ask about this project", hint: "Plan work, file tasks and check progress. Actions come back as cards you confirm.", placeholder: "Ask about this project…",
     suggestions: ["What needs my attention here?", "What should we build next?", "File a task: "] },
 };
-
-/** The empty lead chat's pills: the "/" quick starts that ask something, each only drafting words in the composer. */
-const EMPTY_SUGGESTIONS: Record<string, string[]> = {
-  lead: ["What needs my attention right now?", "What should we work on next?", "File a task: ", "Make a flow for "],
-  tasks: ["What needs my attention here?", "What should we build next?", "File a task: ", "Make a flow for "],
-};
-
-/** Settings → Advanced off: the pills leave out the flow starter (flows are an advanced feature). */
-function advancedPills(words: readonly string[], advanced: boolean): readonly string[] {
-  return advanced ? words : words.filter(one => one !== "Make a flow for ");
-}
 
 /** The words a thread replaced by a change in reachable projects (mate arc ruling 9) sit above this line. */
 export const REPLACED_THREAD_DIVIDER = "New conversation — the projects I can reach changed";
@@ -248,8 +234,8 @@ function ChatControls({ controls }: { controls: BrowserChatControls }) {
 /** ↓ "Jump to the latest message": shown while the reader is above it; at the bottom the thread follows new words. */
 function JumpToLatest() {
   const { isAtBottom, scrollToBottom } = useStickToBottomContext();
-  return <KButton variant="outline" iconOnly="chevron" label="Jump to the latest message" className={isAtBottom ? "lc-jump" : "lc-jump show"}
-    tabIndex={isAtBottom ? -1 : 0} aria-hidden={isAtBottom ? true : undefined} onClick={() => { void scrollToBottom({ animation: "instant" }); }} />;
+  return isAtBottom ? null : <KButton variant="outline" iconOnly="chevron" label="Jump to the latest message" className="lc-jump"
+    onClick={() => { void scrollToBottom({ animation: "instant" }); }} />;
 }
 
 function ChatEmpty({ title, text, children }: { title: string; text: ReactNode; children?: ReactNode }) {
@@ -419,10 +405,11 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
     if (event.key === "Escape") { event.preventDefault(); setCommandsClosed(true); }
   };
   const warning = !storageAvailable ? "Draft stays on this page only." : draft.text.length > chat.maxChars - 200 ? `${draft.text.length} / ${chat.maxChars}` : null;
-  const pills = (words: readonly string[]) => <div className="lc-sugs" role="list">{words.map(one =>
-    <KButton key={one} role="listitem" variant="outline" sm className="lc-sug" label={pillWords(one)} onClick={() => { edit(one); focusBox(); }} />)}</div>;
+  const suggest = (text: string) => { edit(withSuggestion(draft.text, text)); focusBox(); };
+  const starters = (words: readonly string[]) => <div className="lc-sugs">{words.map(one =>
+    <KButton key={one} variant="outline" label={dock ? pillWords(one) : one.replace(/: $/, "")} onClick={() => suggest(one)} />)}</div>;
   return <div className={dock ? "so-lead-chat lc lc-docked" : "so-lead-chat lc"} data-workspace-chat>
-    {!dock && <KPageHeader title="Chat" ctx={[leadName, projectName].filter(Boolean).join(" · ")} right={<>
+    {!dock && <KPageHeader title="Chat" right={<>
       {newChat && <PostForm action="/chat/mate/end" className="lc-tb-form"><input type="hidden" name="return" value="/chat" />
         <KButton type="submit" variant="ghost" sm lead="plus" label="New chat" title="End this conversation and start a new one" /></PostForm>}
       <KLinkButton variant="ghost" sm href="/settings/lead" label="Chat settings" />
@@ -440,15 +427,13 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
         <p className="lc-divider" role="separator" data-thread-divider><span>{REPLACED_THREAD_DIVIDER}</span></p>
       </>}
       {empty && (dock
-        ? <ChatEmpty title={dock.title} text={dock.hint}>{pills(dock.suggestions)}</ChatEmpty>
+        ? <ChatEmpty title={dock.title} text={dock.hint}>{starters(dock.suggestions)}</ChatEmpty>
         : workspace.firstRun
           // The first run: how it works in one sentence and first tasks to try, until the first request.
           ? !busy && <ChatEmpty title="What should we work on?" text={workspace.firstRun.intro ?? ""}>
-              <FirstRequest firstRun={{ ...workspace.firstRun, intro: "" }} onDraft={text => { edit(withSuggestion(draft.text, text)); focusBox(); }} /></ChatEmpty>
-          : <ChatEmpty title="What should we work on?" text={`${leadName} reads ${projectName ?? "your projects"}, files tasks and opens what needs you. Nothing is built until you approve its plan.`}>
-              {pills(advancedPills(EMPTY_SUGGESTIONS[context] ?? EMPTY_SUGGESTIONS.lead!, workspace.advanced !== false))}
-              {/* v99: or a working setup in one click — a subagent and the flow it works (an advanced feature). */}
-              {!projectName && workspace.advanced !== false && <nav className="lc-kits" aria-label="Starter kits" data-kit-links><span>Or start from a kit:</span>{KIT_LINKS.map(([id, label]) => <a key={id} href={`/kits/${id}`}>{label}</a>)}</nav>}
+              <FirstRequest firstRun={{ ...workspace.firstRun, intro: "" }} onDraft={suggest} /></ChatEmpty>
+          : <ChatEmpty title="What should we work on?" text="Builds start after approval.">
+              {starters(["What needs me?", "File a task: "])}
             </ChatEmpty>)}
       <div id="chat-thread" className="lc-messages" data-chat-region="thread">{chat.messages.map((message, index) => {
         if (message.role === "operator") {
@@ -488,8 +473,8 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
             <span className="lc-slash-name">/{one.command}</span><span className="lc-slash-hint">{one.hint}</span>
           </li>)}
         </ul>}
-        <KComposer id="lead-chat" textareaId="lead-message" name="message" maxLength={chat.maxChars} label="Ask Toolroll" textareaRef={box}
-          placeholder={dock?.placeholder ?? (projectName ? `Ask about ${projectName}…` : "Ask Toolroll…")} value={draft.text}
+        <KComposer id="lead-chat" textareaId="lead-message" name="message" maxLength={chat.maxChars} label="Message" textareaRef={box}
+          placeholder={dock?.placeholder ?? "Message…"} value={draft.text}
           onChange={value => { setCommandsClosed(false); edit(value); }} onSend={() => form.current?.requestSubmit()} submit
           sendDisabled={sendBlocked} sendLabel={busy ? "Queue message" : "Send message"}
           working={busy && draft.text.trim() === "" && readyAttachments.length === 0} onStop={() => { void stop(); }} stopLabel={stopping === "busy" ? "Stopping…" : "Stop"}

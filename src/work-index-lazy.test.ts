@@ -8,6 +8,7 @@
 import { afterEach, expect, test } from "vitest";
 import { notInstalledWords } from "./agent-detect.js";
 import { resolve } from "node:path";
+import { buildTasksView } from "./server/work-view-data.js";
 import { register } from "./runner.js";
 import { addApprover, approve } from "./scope.js";
 import { openStore, type Store, type TaskState } from "./store.js";
@@ -134,6 +135,37 @@ test("scope validity is remembered per connection by the terms' exact text: chan
     store.raw().prepare("UPDATE task_scope SET touches = ? WHERE task_id = ?").run(touches as string, id);
     expect(rowOf(id)).toEqual(valid);
   }
+});
+
+test("a failed task carries its failure into every Work view", () => {
+  const id = setup();
+  setState(id, "failed");
+  const work = workIndexPage(store, T0, operator, { view: "needs-you" });
+  const listed = buildTasksView({ project: null }, { view: "needs-you", work, now: T0, previous: false, multiProject: false });
+  expect(listed.rows.find(row => row.id === id)?.word).toEqual({ word: "Failed", tone: "failed" });
+});
+
+test("review rows preserve the lifecycle and exact result when a build has no commit or readable receipt", () => {
+  const id = setup();
+  const ref = store.lookupRef(id)!.id;
+  const route = store.routeAuthorityFor(ref, "builder");
+  if (!route?.ok) throw new Error("route");
+  const run = store.startRun({ taskRef: ref, leaseId: "fixture", runner: "worker", branch: "so/review", worktree: "/unused", route: route.stamp, now: T0 });
+  store.stampRun(run, { scopeDigest: store.getScope(id)!.digest });
+  store.finishRun(run, { outcome: "built", committed: true, now: T0 });
+  setState(id, "done");
+  const listed = (omitOutcome = false) => {
+    const work = workIndexPage(store, T0, operator, { view: "needs-you", root: REPO });
+    if (omitOutcome) for (const item of work.items) delete item.review;
+    return buildTasksView({ project: null }, { view: "needs-you", work, now: T0, previous: false, multiProject: false }).rows.find(row => row.id === id);
+  };
+  expect(listed()).toMatchObject({ ask: "review", word: { word: "No saved commit", tone: "" } });
+  store.recordOutcomeFacts(run, { headRevision: "a".repeat(40) });
+  store.saveProofVerdict(run, "verified", [], T0);
+  expect(listed()).toMatchObject({ ask: "review", status: { label: "Needs you" }, word: { word: "Checks unavailable", tone: "" },
+    action: { href: `/t/${id}?tab=result&run=${run}` } });
+  // A lifecycle label alone cannot stand in for a verified check.
+  expect(listed(true)).toMatchObject({ word: { word: "Review needed", tone: "" } });
 });
 
 test("A40 a recorded send-back never puts the superseded result back in Needs you", () => {

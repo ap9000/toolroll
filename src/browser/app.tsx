@@ -16,7 +16,7 @@ import { LiveReplyBubble, useLiveReply } from "./live-reply.js";
 import { browserCrewFromIndex } from "../browser-crew.js";
 import type { TeamSnapshot } from "../team-contract.js";
 import { ReplyBlocks } from "./ui/reply-blocks.js";
-import { TaskDetails, ViewHost, type ThreadChat } from "./views/index.js";
+import { TaskDetails, ViewHost, type ThreadChat, type BoardScope } from "./views/index.js";
 import { threadWhen, whenTitle } from "./views/when.js";
 import { HeadlineBadge, headlineGlyph } from "./views/status-summary.js";
 import { Button as ViewButton, cn } from "./ui/index.js";
@@ -30,7 +30,7 @@ import { closeAll, installKitBehavior } from "./ui/kit/behavior.js";
 import { KButton } from "./ui/kit/index.js";
 import { Icon } from "./icons.js";
 import { returnSends } from "./return-sends.js";
-import { LiveState, NeedsDock, PhoneHeader, publishNeeds, Rail, useNeeds } from "./shell.js";
+import { LiveState, PhoneHeader, publishNeeds, Rail, useNeeds } from "./shell.js";
 import { SearchMenu } from "./search.js";
 import "./workspace.css";
 // Styles of modules a split chunk may share land in the one stylesheet only when the entry imports them itself.
@@ -609,7 +609,7 @@ export function titleWithCount(title: string, count: number): string {
 }
 function AttentionMarks({ workspace }: { workspace: BrowserWorkspace }) {
   const states = useProjectStates(workspace);
-  // The tab's "(N)" is the one Needs-you count the rail and the dock show (workspace.needsYou), never a second sum.
+  // The tab's "(N)" is the one Needs-you count the rail and phone header show (workspace.needsYou), never a second sum.
   const count = useLiveNeeds(workspace).count;
   // The chime hears every snapshot this page sees (it plays only when this browser turned it on).
   const chime = useRef<ReturnType<typeof createChime> | null>(null);
@@ -632,12 +632,23 @@ function AttentionMarks({ workspace }: { workspace: BrowserWorkspace }) {
   return null;
 }
 
-/** The project a page is about: the one its address names (?project, ?repo), its focused task's, else the session's
- * open project — so the picker always names what is open. */
+/** A page's own scope wins, including null (all projects). Only pages without one inherit the session. */
 export function currentProjectOf(workspace: BrowserWorkspace): BrowserWorkspace["projects"][number] | undefined {
-  const query = searchOf(workspace.path);
-  const named = query.get("project") ?? query.get("repo") ?? workspace.crew.find(task => task.id === workspace.focus?.id)?.project ?? workspace.openProject ?? null;
-  return named === null ? undefined : workspace.projects.find(project => project.path === named);
+  const { view, conversation } = workspace;
+  function scope() {
+    if (view?.kind === "work" || view?.kind === "home" || view?.kind === "archive") return view.project;
+    if (view?.kind === "roadmap") return view.query.repo ?? view.board.board.repo;
+    if (view?.kind === "roadmap-item") return view.detail.item.repo;
+    if (view?.kind === "project-detail") return view.path;
+    if (view?.kind === "agents" || view?.kind === "projects") return null;
+    if (view?.kind === "tasks") return view.projects?.find(one => one.active)?.key ?? workspace.needsYou?.scope;
+    if (conversation && !view && !conversation.taskId) return conversation.project;
+    const query = searchOf(workspace.path);
+    if (query.get("scope") === "all") return null;
+    return query.get("project") ?? query.get("repo") ?? workspace.crew.find(task => task.id === workspace.focus?.id)?.project ?? workspace.openProject;
+  }
+  const named = scope();
+  return workspace.projects.find(project => project.path === named);
 }
 
 /** The task composer's modes: what the lead may come back with. Every action
@@ -749,7 +760,7 @@ function useWindowStaysPut(epoch: number) {
 /** The views built from the revamp kit; a server page says so with `data-kit-page` on its root, or by drawing the kit's
  * own phone header (`k-ph`: pageHeader, phoneHeader, settingsShell), which the shell's phone header replaces. */
 const KIT_VIEWS = new Set([
-  "tasks", "task", "agents", "work", "search", "projects", "flow",
+  "tasks", "task", "agents", "work", "search", "projects", "flow", "roadmap", "roadmap-item", "archive",
   // SettingsBrowserView (all 22 render KSettingsShell)
   "settings-home", "settings-area", "settings-spend", "settings-mode", "settings-mode-confirm",
   "settings-control", "settings-models", "settings-tools", "settings-project", "settings-project-picker",
@@ -798,7 +809,7 @@ function useRenderEnvReleased(): void {
 
 /**
  * The workspace (docs/plans/live-pages-and-home.md A1.3): a shell mounted once per document (the providers, the rail,
- * the phone header and its drawer, the notices, the Needs-you dock, Search) around the page, which is keyed by the
+ * the phone header and its drawer, the notices, Search) around the page, which is keyed by the
  * page's epoch: an in-place change remounts the header's page parts, `#workspace-main` and the side panels from the new
  * workspace, so page state (a live task, the agents board, a pinned approval, a guarded region) starts from it.
  */
@@ -819,7 +830,10 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   const hasWork = workspace.focus !== null || workspace.result !== null;
   const selectedTask = workspace.crew.find(item => item.id === workspace.focus?.id);
   const isChat = pathnameOf(workspace.path) === "/chat";
-  const section = isChat ? "Chat" : workspace.navigation.find(item => item.active)?.label ?? (workspace.title.charAt(0).toUpperCase() + workspace.title.slice(1));
+  const view = workspace.view;
+  // Board switches and filters happen inside Roadmap, without a new workspace read.
+  const [board, setBoard] = useState<BoardScope | null>(null);
+  const section = isChat ? "Chat" : view?.kind === "task" ? "Work" : workspace.title;
   // The Ask panel (v77): a page with its own view and its own conversation
   // keeps the page in the middle and the conversation beside it.
   // A task page (console v2): the conversation is the page's own thread, and
@@ -869,7 +883,13 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   const phone = isChat && workspace.conversation !== null && !docked && taskView === null && !phoneDismissed ? workspace.phone ?? null : null;
   const states = useProjectStates(workspace);
   const desk = useDeskWidth();
-  const current = currentProjectOf(workspace)?.path ?? null;
+  const current = board ? board.project : currentProjectOf(workspace)?.path ?? null;
+  const phoneTitle = view?.kind === "roadmap" ? board?.name ?? view.board.board.name
+    : view?.kind === "roadmap-item" ? view.detail.item.id
+    : view?.kind === "agents" ? view.live ? "Live" : view.selected ? view.selected.project ?? "Agent" : "Agents"
+    : crumbs.at(-1)?.label ?? section;
+  const back = view?.kind === "roadmap-item" ? "/roadmap"
+    : view?.kind === "agents" && (view.live || view.selected) ? "/agents" : null;
   useEffect(notifyWorkspaceRendered, [epoch]);
   useWindowStaysPut(epoch);
   usePageWork(epoch, workspace.work, () => mayRunWork(workspace));
@@ -909,7 +929,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
     <a href="#workspace-main" className="so-skip-link">Skip to content</a>
     <aside className="so-sidebar">{desk && <Rail workspace={workspace} states={states} current={current} />}</aside>
     <div ref={mainColumn} className={`so-main-column${isChat ? " so-main-column--chat" : ""}`}>
-      <PhoneHeader workspace={workspace} title={crumbs.length > 0 ? crumbs[crumbs.length - 1]!.label : section} states={states} current={current} trailing={<>
+      <PhoneHeader workspace={workspace} title={phoneTitle} back={back} states={states} current={current} trailing={<>
         {isChat && hasWork && <ViewButton variant="outline" size="sm" className="so-phone-work-button h-11 min-h-11" onClick={() => setPhoneView("work")}>Open work</ViewButton>}
         {docked && <ViewButton variant="outline" size="sm" className="so-phone-work-button h-11 min-h-11" onClick={() => { setPanelTab("chat"); setPhoneView("work"); }}><Icon name="chat" />Ask</ViewButton>}
         {taskView !== null && !kitPage && <ViewButton variant="outline" size="sm" className="so-phone-work-button h-11 min-h-11" data-open-details onClick={() => setPhoneView("work")}>Task details</ViewButton>}
@@ -968,7 +988,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
         </Alert>}
       </div>}
       <main id="workspace-main" className="so-main-content" tabIndex={-1}><Fragment key={epoch}>
-        {workspace.team ? <TeamChat initial={workspace.team} user={workspace.user} csrf={workspace.csrf} onSnapshot={setTeamSnapshot} /> : workspace.conversation && !docked && taskView === null ? <LeadChat controller={controller} /> : <div className="so-page-content" data-workspace-page><DemoNotice demo={demo} />{isChat && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}{workspace.view ? <ViewHost view={workspace.view} csrf={workspace.csrf} taskChat={taskChat} taskDetails={false} workspace={workspace} /> : null}</div>}
+        {workspace.team ? <TeamChat initial={workspace.team} user={workspace.user} csrf={workspace.csrf} onSnapshot={setTeamSnapshot} /> : workspace.conversation && !docked && taskView === null ? <LeadChat controller={controller} /> : <div className="so-page-content" data-workspace-page><DemoNotice demo={demo} />{isChat && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}{workspace.view ? <ViewHost view={workspace.view} csrf={workspace.csrf} taskChat={taskChat} taskDetails={false} workspace={workspace} onBoard={setBoard} /> : null}</div>}
       </Fragment></main>
     </div>
     {docked && <aside key={`ask-${epoch}`} className="so-supporting-panel so-ask-panel" data-workspace-detail aria-label="Ask">
@@ -1002,7 +1022,6 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
           {workspace.conversation && <LineSteer key={workspace.result.runId} host={resultHost} run={workspace.result.runId} maxChars={workspace.conversation.maxChars} steer={controller.steer} />}</div>}
       </div> : null}
     </aside>}
-    <NeedsDock workspace={workspace} />
     {/* A conversation's composer already says when the browser is offline. */}
     <LiveState quietOffline={workspace.conversation !== null} />
     <SearchMenu workspace={workspace} />

@@ -1,6 +1,7 @@
 import SwiftUI
 import ToolrollCore
 import ToolrollShared
+import ToolrollSharedUI
 
 public struct RoadmapInspectorView: View {
     @ObservedObject public var controller: RoadmapController
@@ -107,15 +108,10 @@ public struct RoadmapInspectorView: View {
                     RoadmapColumnGlyph(role: col.role)
                 }
                 Text(item.id)
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(RoadmapSignal.ink)
                 if item.archivedAt != nil {
-                    Text("Archived")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(RoadmapSignal.muted)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(RoadmapSignal.raised, in: Capsule())
+                    Text("Archived").font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if detail.canPromote {
@@ -353,7 +349,7 @@ public struct RoadmapInspectorView: View {
 
             propRow("Type") {
                 Text(item.schemaId)
-                    .font(.system(size: 11.5, design: .monospaced))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(RoadmapSignal.muted)
             }
 
@@ -456,22 +452,18 @@ public struct RoadmapInspectorView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Text(task.taskId)
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(.system(size: 11))
                             .foregroundStyle(RoadmapSignal.muted)
                         Text(task.title)
                             .font(.system(size: 12))
                             .foregroundStyle(RoadmapSignal.ink)
                             .lineLimit(1)
                         Spacer()
-                        Text(task.statusWord)
-                            .font(.system(size: 10.5, weight: task.needsYou ? .semibold : .medium))
-                            .foregroundStyle(task.needsYou ? RoadmapSignal.inverseInk : RoadmapSignal.ink)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(task.needsYou ? RoadmapSignal.ink : RoadmapSignal.raised, in: Capsule())
+                        WorkStatusSymbol(task.needsYou ? .needs : TaskStatusTone(fromWire: task.statusWord).workTone)
+                        Text(task.statusWord).font(.callout)
                     }
-                    .padding(7)
-                    .background(RoadmapSignal.ground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -487,7 +479,7 @@ public struct RoadmapInspectorView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Text(sub.id)
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(.system(size: 11))
                             .foregroundStyle(RoadmapSignal.muted)
                         Text(sub.title)
                             .font(.system(size: 12))
@@ -658,10 +650,7 @@ public struct RoadmapInspectorView: View {
     }
 
     private func sectionTitle(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(RoadmapSignal.muted)
-            .textCase(.uppercase)
+        Text(text).font(.headline)
     }
 
     private func propRow<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {

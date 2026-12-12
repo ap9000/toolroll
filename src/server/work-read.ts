@@ -1,0 +1,229 @@
+/** The inputs admitted for one Work visit. No requests, credentials, session objects or nonce issuers in a job. */
+import type { BrowserQueueOrderView } from "../browser/views/extra-types.js";
+import type { RunActivity } from "../activity-line.js";
+import { browserCrewFromIndex, browserCrewOf, type BrowserWorkView } from "../browser-workspace.js";
+import { buildDecideDeck, deckPage, type BuildDecideDeckInput } from "../decide-deck.js";
+import { diagnoseTaskDispatch, builderReadyFor, firstRunBuilderRepo } from "../dispatch.js";
+import { waitingForTasks } from "../engine-reads.js";
+import { withBuilderStep, type FirstRunStep } from "../first-run.js";
+import { landedRowsOf } from "../landed-rows.js";
+import { milestonesOf, parseExecutionPlanDocument } from "../plan.js";
+import { projectName } from "../project.js";
+import { limitsView, spendLineOf } from "../settings-data.js";
+import { subagentNames } from "../spend.js";
+import type { Store, TaskState } from "../store.js";
+import { runActivityOf } from "../task-activity.js";
+import { consentDoorOf, TASK_STATES } from "../task-projection.js";
+import { workCountsByProject, workIndexPage, workOrderOf, type WorkIndexPage } from "../work-index.js";
+import { limitWorkReuse, pageKey, providePages, readerOf, WORK_READ_REUSE_MS } from "../work-reads.js";
+import { buildProgressOf, parseWorkView, type WorkView } from "../workspace-projection.js";
+import { workNeeds } from "./home.js";
+import { flowAsks, harnessProblemAsks, NO_HOME_ASKS, releaseAsks, setupAsks, type HomeAsks } from "./home-asks.js";
+import type { ServerRuntime } from "./runtime.js";
+import { workRowReads } from "./task-views.js";
+import { buildTasksView } from "./work-view-data.js";
+
+type Access = ReturnType<ServerRuntime["workAccess"]>;
+export type AskInputs = {
+  name: string; managed: string[]; flows: string[]; steps: FirstRunStep[] | null;
+  blocked: HomeAsks["projects"]; phone: boolean;
+};
+type Common = {
+  access: Access; project: string | null; evidenceRoot: string; asks: AskInputs | null;
+};
+export type ListRead = Common & {
+  kind: "list"; options: NonNullable<ReturnType<typeof listOptions>>;
+  role: "approver" | "viewer"; approver: boolean; swipe: boolean; welcome: boolean;
+  projects: { path: string; name: string }[]; projectScoped: boolean; chat: boolean;
+  crew: string[] | null; rows: boolean; operator: boolean; localOwner: boolean; showLimits: boolean;
+};
+type Preview = ReturnType<NonNullable<BuildDecideDeckInput["planAuthPreview"]>>;
+type DeckRead = Common & Pick<BuildDecideDeckInput, "viewer" | "surface" | "projects" | "cursor"> & {
+  kind: "deck"; previews?: Map<string, Preview>;
+};
+type OrderRead = Common & Pick<ListRead, "projects" | "crew"> & { kind: "order"; revision: number; fragment: boolean };
+export type WorkRead = ListRead | DeckRead | OrderRead;
+
+/** Normalize the public shortcuts once, after the route and project have been admitted. */
+export function listOptions(url: URL, cookie: string | undefined) {
+  const query = url.searchParams, view = query.get("view"), state = query.get("state") as TaskState | null;
+  if (state !== null && !TASK_STATES.includes(state)) return null;
+  return {
+    view: parseWorkView(view === "deck" ? "needs-you" : view === "done" ? "completed" : view),
+    order: workOrderOf(url, cookie), cursor: query.get("cursor"), state,
+    board: view === "board" || query.get("layout") === "board", deck: view === "deck",
+    all: query.get("scope") === "all" || query.get("all") === "1", projectFilter: query.has("project"),
+  };
+}
+
+function otherAsks(store: Store, now: Date, job: Common): HomeAsks {
+  const { access, project, asks } = job;
+  if (asks === null) return NO_HOME_ASKS;
+  const { name, managed, steps, blocked, phone } = asks;
+  const visible = (repo: string | null) => repo === null ? access.includeUnplaced : access.repos === null || access.repos.includes(repo);
+  return {
+    ...releaseAsks(store, now, access, project, true),
+    flows: phone ? [] : flowAsks(store, asks.flows, { name, approver: true }, project),
+    setup: steps === null ? [] : setupAsks(withBuilderStep(steps, builderReadyFor(store, firstRunBuilderRepo(store, project, visible, managed), now)), true),
+    projects: blocked ?? [],
+    harnessProblems: harnessProblemAsks(store, project, true, repo => store.accountCanAccess(name, repo), store.accountOf(name)?.projects === null, now),
+  };
+}
+
+function enrich(store: Store, page: WorkIndexPage, job: ListRead, details: ReturnType<typeof workRowReads>): WorkIndexPage {
+  const { access } = job;
+  return { ...page, items: page.items.map(item => {
+    if (item.liveRunId !== null) {
+      const ref = store.lookupRef(item.activeTaskId);
+      const recorded = ref === null ? null : store.latestCheckpointForRun(item.liveRunId);
+      if (ref === null || recorded === null || recorded.taskRef !== ref.id) return item;
+      const plan = store.currentPlanRevision(ref.id);
+      if (plan !== null) limitWorkReuse(); // The checkpoint's plan document lives on disk.
+      const doc = plan === null ? null : details.revisionDocOf(plan);
+      const parsed = doc === null ? null : parseExecutionPlanDocument(doc.document);
+      const words = new Map(parsed?.ok === true ? milestonesOf(parsed.document).map(one => [one.id, one.description] as const) : []);
+      const steps = buildProgressOf(recorded.snapshot.milestones.map(one => ({ description: words.get(one.id) ?? null, state: one.state, note: one.note ?? null })));
+      return steps === null ? item : { ...item, progress: steps.line };
+    }
+    if (item.state !== "failed") return item;
+    const family = store.taskFamilyOf(item.activeTaskId, access.repos, access.includeUnplaced);
+    if (family === null || family.problem !== null) return item;
+    const failure = details.failureOf(family.versions.flatMap(version => store.runsFor(version.refId)), null, false);
+    return failure.kind === "reason" ? item : { ...item, status: { ...item.status, detail: failure.line } };
+  }) };
+}
+
+function crewFor(store: Store, now: Date, job: ListRead | OrderRead, page?: WorkIndexPage) {
+  const { project, access, crew: repos, evidenceRoot } = job;
+  if (repos === null) return null;
+  const lens = { ...access, repos, includeUnplaced: false };
+  // A project narrows the SQL to that repo. For a roll-up, compare the whole lens, including unplaced work.
+  const same = project === null ? pageKey(access, {}) === pageKey(lens, {})
+    : repos.includes(project) && (access.repos === null || access.repos.includes(project));
+  const options = job.kind === "list" ? job.options : null;
+  const result = page && same && options?.view === "all" && options.order === "newest" && options.state === null && options.cursor === null
+    ? browserCrewFromIndex(page) : browserCrewOf(store, now, lens, { project, evidenceRoot });
+  const live = new Map<string, RunActivity>();
+  if (result.crew.length > 0) for (const run of store.liveRuns(now)) {
+    const id = store.taskFamilyOf(run.taskId, access.repos, access.includeUnplaced)?.root.id;
+    if (id !== undefined && !live.has(id)) live.set(id, runActivityOf(store, run, now));
+  }
+  return { ...result, crew: result.crew.map(item => {
+    const activity = live.get(item.id);
+    return activity === undefined ? item : { ...item, activity };
+  }) };
+}
+
+function rowFacts(store: Store, now: Date, job: ListRead, work: WorkIndexPage) {
+  const providerRows = job.operator || job.localOwner ? store.providerLimits() : null;
+  const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
+  // spendLineOf filters at now. A clock-skewed record just ahead of it must also end reuse.
+  const items = job.operator ? store.spendBetween(dayStart, new Date(now.getTime() + WORK_READ_REUSE_MS).toISOString()) : [];
+  const at = now.toISOString();
+  for (const item of items) if (item.at > at) limitWorkReuse(Date.parse(item.at));
+  const spend = job.operator && providerRows !== null ? spendLineOf(items, providerRows, now) : null;
+  const limits = providerRows === null ? null : providerRows.map(one => ({ provider: one.provider, plan: one.plan, window: one.window,
+    usedPercent: one.usedPercent, reached: one.reached, resetsAt: one.resetsAt, observedAt: one.observedAt }));
+  return { spend, limits, waiting: waitingForTasks(store, work.items.map(one => one.rootId), now), landed: landedRowsOf(store, work.items),
+    metadata: work.items.map(({ rootId, archived, movedToRoadmap, review }) =>
+      ({ rootId, archived, movedToRoadmap, manual: review && "manual" in review && review.manual })) };
+}
+
+export function readWork(store: Store, now: Date, job: WorkRead) {
+  const { access, project, evidenceRoot } = job;
+  if (job.kind === "order") {
+    const { revision } = job;
+    const tasks = store.queueScoped(project, now).map(one => ({ ...one, dispatch: diagnoseTaskDispatch(store, one.id, now) }));
+    const owned = new Set(tasks.map(one => one.assignedRunner).filter((one): one is string => one !== null));
+    const building = new Map<string, number>();
+    for (const claim of store.liveClaims(project, now)) building.set(claim.runner, (building.get(claim.runner) ?? 0) + 1);
+    const workers = store.listRunners().filter(one => one.retiredAt === null || owned.has(one.name)).map(one => ({
+      name: one.name,
+      retired: one.retiredAt !== null,
+      note: one.queueNote ?? null,
+      capacity: one.capacity,
+      building: building.get(one.name) ?? 0,
+    }));
+    const view: BrowserQueueOrderView = {
+      kind: "queue-order",
+      projectRevision: revision,
+      queueRevision: store.queueRevision(),
+      workers,
+      tasks: tasks.map(t => ({
+        id: t.id,
+        title: t.title,
+        repo: t.repo,
+        assignedRunner: t.assignedRunner,
+        taken: t.taken,
+        dispatch: t.dispatch === null ? null : { code: t.dispatch.code, headline: t.dispatch.summary, summary: t.dispatch.detail },
+      })),
+      allWorkersBusy: workers.every(w => w.retired || w.building >= w.capacity),
+    };
+    return { kind: "order" as const, view, crew: crewFor(store, now, job), fragment: job.fragment };
+  }
+  const details = workRowReads({ store: readerOf(store), evidenceRoot });
+  const closedDoor = (taskId: string) => {
+    limitWorkReuse(); // Live approval readiness belongs to this visit.
+    const scope = store.getScope(taskId);
+    const door = consentDoorOf(scope, details.routeViewOf(taskId, store.lookupRef(taskId), scope, now, job.kind === "deck" ? job.viewer : job));
+    return door.open ? null : door;
+  };
+  if (job.kind === "deck") {
+    const { viewer, surface, projects, cursor, previews } = job;
+    const input = { store, now, evidenceRoot, project, projects, viewer, surface, ...(cursor ? { cursor } : {}) };
+    // Only the console can supply a browser's approval preview. Ask for those exact tasks, then build against
+    // the same revision and clock. The phone has no browser preview or web consent door.
+    if (viewer.via === "cookie") {
+      const page = deckPage(input);
+      const plans = page.needsPage.items.filter(item => item.primaryAction?.code === "approve-scope" || item.askGroup === "approve")
+        .map(item => item.activeTaskId);
+      if (plans.some(id => !previews?.has(id))) return { kind: "previews" as const, plans };
+      providePages(store, new Map([[pageKey(page.access, page.options), page.needsPage]]));
+    }
+    const deck = buildDecideDeck({ ...input, asks: otherAsks(store, now, job),
+      ...(surface === "companion" ? {} : { closedDoor }),
+      ...(previews === undefined ? {} : { planAuthPreview: (id: string) => previews.get(id) ?? null }) });
+    return { kind: "deck" as const, deck };
+  }
+  const { options, approver, projects } = job;
+  const { view, order, cursor, state } = options;
+  const base = { limit: 40, project, root: evidenceRoot, order, ...(state === null ? {} : { state }) };
+  const read = (view: WorkView, cursor: string | null) => enrich(store, workIndexPage(store, now, access, { ...base, view, cursor }), job, details);
+  const work = read(view, cursor);
+  const column = (key: WorkView) => key === view && cursor === null ? work : read(key, null);
+  const board = !options.board ? null : { needs: column("needs-you"), queued: column("queued"), running: column("running"), finished: column("completed") };
+  const list = buildTasksView({ projects, project, projectScoped: job.projectScoped, chat: job.chat }, {
+    view, order, lens: project, all: options.all, board, work, previous: cursor !== null, state, canPutAway: approver,
+    ...(options.projectFilter && project !== null ? { projectFilter: project } : {}),
+    multiProject: new Set(work.items.map(task => task.repo ?? "")).size > 1, now,
+    limits: job.showLimits ? limitsView(store.providerLimits(), store.budgets().length === 0 ? [] : store.monthSpendCached(now).budgets,
+      { project: projectName, subagent: id => subagentNames(store.handle).get(id) ?? `Subagent ${id}` }, now) : null,
+  });
+  const needs = workNeeds({ store, now, access, evidenceRoot, project, projects, chat: false, canAnswer: approver, approver,
+    closedDoor, asks: otherAsks(store, now, job) }, work, state !== null || cursor !== null);
+  if (list.limits) limitWorkReuse(); // Live usage tiles also have their own countdowns.
+  // relativeAge rounds to the nearest minute before formatting. Include board columns and non-task asks.
+  const age = (iso: string) => {
+    const at = Date.parse(iso);
+    const minutes = Math.max(0, Math.round((now.getTime() - at) / 60_000));
+    limitWorkReuse(at + minutes * 60_000 + 30_000);
+  };
+  for (const page of [work, ...Object.values(board ?? {})])
+    for (const item of page.items) age(item.movedToRoadmap?.at ?? item.archived?.at ?? item.listedAt);
+  for (const group of needs.groups) for (const row of group.rows) if (row.at != null) age(row.at);
+  const asked = new Map(needs.groups.flatMap(group => group.rows).map(row => [row.id, row] as const));
+  const rows = list.rows.map(row => { const need = asked.get(row.id); return need === undefined ? row : { ...row, need }; });
+  const onRows = new Set(rows.flatMap(row => row.need === undefined ? [] : [row.id]));
+  const model: BrowserWorkView = {
+    kind: "work", list: { ...list, rows }, needs: needs.groups.map(group => ({ ...group, rows: group.rows.filter(row => !onRows.has(row.id)) })), needsCount: needs.total, project,
+    projectName: project === null ? "All projects" : projects.find(one => one.path === project)?.name ?? projectName(project),
+    setup: job.welcome ? "/welcome" : null,
+    empty: needs.any || needs.total > 0 ? null : { title: "No tasks yet", text: "Describe a change in a sentence; an agent writes a plan for you to approve." },
+    ...(job.swipe ? { swipeDecide: true as const } : {}), ...(options.deck ? { deck: true as const } : {}),
+  };
+  return { kind: "list" as const, view: model, crew: crewFor(store, now, job, work),
+    rows: job.rows ? rowFacts(store, now, job, work) : null,
+    counts: job.rows ? null : project === null && state === null ? work.projects : workCountsByProject(store, now, access) };
+}
+
+export type WorkResult = ReturnType<typeof readWork>;

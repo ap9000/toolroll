@@ -1314,12 +1314,17 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   const work: BrowserTaskFact[] = [];
   work.push({ label: "Status", parts: [data.movedToRoadmap != null ? movedToRoadmapLabel(data.movedToRoadmap.itemId) : data.archived != null ? "Archived" : data.assignment != null && assignmentOptions !== null ? assignmentCardOf(data.assignment, assignmentOptions).status.headline : status.label] });
   if (data.repo !== null) work.push({ label: "Project", parts: [projectName(data.repo)] });
-  if (data.base != null) work.push({ label: "Base", parts: [baseStandingWords(data.base, data.landing?.onBranch === true)] });
-  work.push({ label: "Agent", parts: [lastRunForAgent !== undefined ? `${lastRunForAgent.provider}${lastRunForAgent.model === null ? "" : ` · ${lastRunForAgent.model}`} on ${lastRunForAgent.runner}`
+  // A review starts at the pinned base. Only the result head can say where the work stands now.
+  const reviewable = data.assignment?.receipt?.completionKind != null;
+  if (data.base != null) work.push({ label: reviewable ? "Review started from" : "Base",
+    parts: [baseStandingWords(data.base, reviewable || data.landing?.onBranch === true)] });
+  const buildLeg = data.route?.projection?.legs.find(one => one.phase === "build");
+  const customAgent = data.chosenAgents?.builder != null || data.route?.legacy != null || (buildLeg != null && buildLeg.chosen !== "recommended");
+  work.push({ label: "Agent", ...(customAgent ? { vital: "Agent" } : {}), parts: [lastRunForAgent !== undefined ? `${lastRunForAgent.provider}${lastRunForAgent.model === null ? "" : ` · ${lastRunForAgent.model}`} on ${lastRunForAgent.runner}`
     : data.chosenAgents?.builder != null ? `${data.chosenAgents.builder.provider} · ${data.chosenAgents.builder.model}`
     : data.route?.legacy != null ? `${data.route.legacy.provider} · ${data.route.legacy.model}` : "The project's default"] });
   if (data.chosenAgents?.reviewer != null) {
-    work.push({ label: "Reviewer", parts: [`${data.chosenAgents.reviewer.provider} · ${data.chosenAgents.reviewer.model}`] });
+    work.push({ label: "Reviewer", vital: "Reviewer", parts: [`${data.chosenAgents.reviewer.provider} · ${data.chosenAgents.reviewer.model}`] });
   }
   if (scope !== null) work.push({ label: "Checks level", parts: [qualityModeTitle(scope.qualityMode ?? "default")] });
   for (const label of ["Builder", "Last attempt", "Queue", "Budget", "Policy", "Strikes"]) {
@@ -1341,15 +1346,15 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   }
   if (data.family != null && data.family.root.id !== task.id) links.push({ label: "Parent", parts: [{ label: data.family.root.title, href: `${taskHref(data.family.root.id)}?version=${encodeURIComponent(data.family.root.id)}` }] });
   const blockers = data.waitsFor ?? [];
-  if (blockers.length > 0) links.push({ label: "Blocked by", parts: blockers.flatMap((one, index) => [...(index === 0 ? [] : [", "]), one.admitted ? { label: one.title ?? one.id, href: taskHref(one.id) } : one.id]) });
+  if (blockers.length > 0) links.push({ label: "Blocked by", vital: "Blocked by", parts: blockers.flatMap((one, index) => [...(index === 0 ? [] : [", "]), one.admitted ? { label: one.title ?? one.id, href: taskHref(one.id) } : one.id]) });
   const laterVersions = (data.family?.versions ?? []).filter((_, index, all) => index > all.findIndex(version => version.id === task.id) && all.findIndex(version => version.id === task.id) >= 0);
   if (laterVersions.length > 0) links.push({ label: "Follow-ups", parts: laterVersions.flatMap((one, index) => [...(index === 0 ? [] : [", "]), { label: one.title, href: `${taskHref(data.family!.root.id)}?version=${encodeURIComponent(one.id)}` }]) });
   const published = facts.find(one => one.label === "Published");
-  if (published !== undefined) links.push({ ...published, label: "Pull request" });
+  if (published !== undefined) links.push({ ...published, label: "Pull request", vital: "Pull request" });
   else if (data.pullRequest?.view != null) {
     const pr = data.pullRequest.view;
     const prHref = safePrUrl(pr.prUrl);
-    links.push({ label: "Pull request", parts: [prHref === null ? `#${pr.prNumber ?? "?"}` : { label: `#${pr.prNumber ?? "?"}`, href: prHref }, ` · ${pr.label}`] });
+    links.push({ label: "Pull request", vital: "Pull request", parts: [prHref === null ? `#${pr.prNumber ?? "?"}` : { label: `#${pr.prNumber ?? "?"}`, href: prHref }, ` · ${pr.label}`] });
   }
   const review: BrowserTaskFact[] = [];
   const approvedScope = facts.find(one => one.label === "Approved plan" || one.label === "Plan");
@@ -1363,9 +1368,12 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   if (data.origin != null) about.push({ label: "From", parts: originParts(data.origin) });
   about.push({ label: "Filed", parts: [{ at: rootFiled }] });
   about.push({ label: "Updated", parts: [{ at: task.updatedAt }] });
+  // Prefer the current attempt. If it reported nothing, keep earlier costs in view.
+  const hasUsage = (run: Run) => shownRunCostUsd(run) !== null || run.tokensIn != null || run.tokensOut != null;
+  const usage = thisAttempt && hasUsage(thisAttempt) ? "This attempt" : data.runs.some(hasUsage) ? "Task total" : null;
   for (const label of ["Audit", "This attempt", "Task total"]) {
     const fact = facts.find(one => one.label === label);
-    if (fact !== undefined) about.push({ ...fact, label: label === "Audit" ? "Audit" : label === "This attempt" ? "Usage, this attempt" : "Usage, all attempts" });
+    if (fact !== undefined) about.push({ ...fact, ...(label === usage ? { vital: "Usage" } : {}), label: label === "Audit" ? "Audit" : label === "This attempt" ? "Usage, this attempt" : "Usage, all attempts" });
   }
   const details: BrowserTaskDetailGroup[] = [
     { title: "Work", facts: work },

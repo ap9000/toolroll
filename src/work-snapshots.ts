@@ -10,7 +10,8 @@
  * for one account or scope is never handed to another. The request that receives one still proves its cookie and route
  * again after the wait (serve.ts) before anything renders.
  *
- * Freshness, honestly bounded:
+ * Exact list visits use only completed, unchanged results (beginList). They never join a flight, run ahead,
+ * or take a lagged snapshot. The following rules are for speculative chrome and pages only:
  * - a snapshot names the workspace revision and clock boundary it read, inside its own read transaction, so it never
  *   stands for anything newer than it read (the revision is read before the rows);
  * - a request takes one at the revision current when it is handed over, or one revision behind (the revision moves
@@ -28,14 +29,16 @@
  */
 import type { BrowserProjectState } from './browser-workspace.js';
 import { projectSummaryOf, type SidebarProject } from './console-chrome.js';
+import { readWork, type WorkRead, type WorkResult } from './server/work-read.js';
 import type { Store } from './store.js';
 import { workCountsByProject, workIndexPage, workStateRows, type WorkIndexOptions, type WorkIndexPage, type WorkProjectCounts, type WorkStateRow } from './work-index.js';
-import { pageKey, withWorkReads } from './work-reads.js';
+import { LEAD_IDLE_MS } from './lead-voice.js';
+import { limitWorkReuse, pageKey, withWorkReads, workReuseUntil, WORK_READ_REUSE_MS } from './work-reads.js';
 import type { WorkSummaryAccess } from './work-summary.js';
 import { workspaceRevisionOf, type WorkspaceRevision } from './workspace-revision.js';
 
 /** How long after the instant it was read for a snapshot may still be taken (with its revision still current). */
-export const SNAPSHOT_MAX_AGE_MS = 5_000;
+export const SNAPSHOT_MAX_AGE_MS = WORK_READ_REUSE_MS;
 /** A snapshot one revision behind is taken only this soon after it was read. */
 export const LAGGED_MS = 2_000;
 /** A key asked for this recently is read again on a worker when the revision moves. */
@@ -44,7 +47,7 @@ const ACTIVE_MS = 10_000;
 export const MAX_KEYS = 64;
 /** A kept snapshot is read again this long before it would age out, while its reader is active. */
 const AGE_AHEAD_MS = 1_500;
-/** How often the revision is looked at while any key is active (one PRAGMA data_version when nothing moved). */
+/** How often the revision cursor is read while any key is active. */
 const WATCH_MS = 100;
 
 /** A work index page (workIndexPage), or with `kind: 'states'` every family's state row (workStateRows; no options). */
@@ -54,17 +57,51 @@ export type SnapshotJob = {
   now: string;
   chrome: { access: WorkSummaryAccess; actor: string; projects: SidebarProject[]; evidenceRoot: string | null } | null;
   pages: SnapshotPage[];
+  /** Exact visits bypass speculative sharing. Only eligible completed lists can be reused. */
+  work?: WorkRead;
 };
 export type WorkSnapshot = {
   revision: string; expiresAt: number; now: string;
+  /** The worker's exclusive deadline for another list visit. Absent when reuse cannot be proved. */
+  reuseUntil?: number;
   /** The placement revision it read (workspace-revision.ts WORKSPACE_PLACEMENT_KEY). */
   placement: string;
   /** The pageKey of each page, in order (set where the job was started). */
   keys: string[];
   counts: WorkProjectCounts[] | null; summary: BrowserProjectState[] | null;
-  /** In job order: a page, or null when it could not be read (an invalid cursor, an error): the request reads it itself. */
-  pages: (WorkIndexPage | WorkStateRow[] | null)[];
+  work?: WorkResult;
+  /** A legacy installation's first result, to record only on an accepted read. */
+  firstBuiltAt?: string;
+  /** In job order. A refused cursor or failed read rejects the entire job. */
+  pages: (WorkIndexPage | WorkStateRow[])[];
 };
+
+/** Additional list boundaries, evaluated only in the worker transaction. The Work projection uses a
+ * three-minute runner window in addition to the workspace heartbeat. Lead activity and recently done
+ * counts can lapse without a write. A flow or harness ask can depend on folder access outside SQLite. */
+function listDeadline(store: Store, now: Date, job: Extract<WorkRead, { kind: 'list' }>, expiresAt: number): number {
+  const iso = now.toISOString();
+  const bounds = store.handle.prepare(`SELECT
+    (SELECT MIN(heartbeat_at) FROM runner WHERE retired_at IS NULL AND heartbeat_at > ?) AS beat,
+    (SELECT MIN(at) FROM action_ledger WHERE actor = ? AND at > ?) AS lead,
+    (SELECT MIN(updated_at) FROM task WHERE state = 'done' AND updated_at >= ?) AS done,
+    (SELECT MIN(fast_start_until) FROM task_ref WHERE fast_start_until > ?) AS fast,
+    (SELECT MIN(absolute_expiry) FROM flow_unattended_grant WHERE revoked_at IS NULL AND absolute_expiry > ?) AS grantEnd,
+    (SELECT MIN(expires_at) FROM release_authority WHERE state = 'open' AND expires_at > ?) AS releaseEnd,
+    (SELECT MIN(resets_at) FROM provider_limit WHERE resets_at > ?) AS reset,
+    EXISTS(SELECT 1 FROM flow WHERE state = 'active') OR
+      EXISTS(SELECT 1 FROM notification WHERE kind = 'harness-problem' AND resolved_at IS NULL) AS externalAsks`)
+    .get(new Date(now.getTime() - 180_000).toISOString(), `lead for ${job.access.viewer}`,
+      new Date(now.getTime() - LEAD_IDLE_MS).toISOString(), new Date(now.getTime() - 86_400_000).toISOString(),
+      iso, iso, iso, iso);
+  if (!bounds) throw new Error('List boundaries are unavailable');
+  if (job.asks && bounds['externalAsks']) limitWorkReuse();
+  const at = (field: string) => bounds[field] == null ? Infinity : Date.parse(String(bounds[field]));
+  const tomorrow = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+  // doneRecently includes the millisecond exactly one day ago.
+  return Math.min(expiresAt, tomorrow, at('beat') + 180_000,
+    at('lead') + LEAD_IDLE_MS, at('done') + 86_400_000 + 1, at('fast'), at('grantEnd'), at('releaseEnd'), at('reset'));
+}
 
 /** A snapshot read on `store` (a worker's read-only connection): the revision and its boundary, then every read, in one
  * read transaction and one request's work reads, so all of it is one state of the database. */
@@ -73,15 +110,26 @@ export function readSnapshot(store: Store, job: SnapshotJob): WorkSnapshot {
   db.exec('BEGIN');
   try {
     const revision = workspaceRevisionOf(db);
-    const current = revision.current(), expiresAt = revision.expiresAt(now), placement = revision.placement();
+    const current = revision.current(), boundary = revision.expiresAt(now), placement = revision.placement();
     return withWorkReads(() => {
       const chrome = job.chrome;
-      const counts = chrome === null ? null : workCountsByProject(store, now, chrome.access);
+      let input = job.work;
+      // Until the first success is stamped, deciding whether to show setup may scan the entire run history.
+      const checkSetup = input?.asks?.steps != null || (input?.kind === 'list' && input.welcome);
+      const firstBuiltAt = checkSetup ? store.installationFact('first-success-at') ?? store.firstBuiltAt() : null;
+      if (firstBuiltAt !== null && input) {
+        const asks = input.asks && { ...input.asks, steps: null };
+        input = input.kind === 'list' ? { ...input, asks, welcome: false } : { ...input, asks };
+      }
+      const work = input === undefined ? undefined : readWork(store, now, input);
+      const counts = chrome === null ? null : work?.kind === 'list' && work.counts !== null ? work.counts : workCountsByProject(store, now, chrome.access);
       const summary = chrome === null ? null : projectSummaryOf(store, now, chrome.access, chrome.actor, chrome.projects, chrome.evidenceRoot ?? undefined);
-      const pages = job.pages.map(one => {
-        try { return one.kind === 'states' ? workStateRows(store, now, one.access) : workIndexPage(store, now, one.access, one.options); } catch { return null; }
-      });
-      return { revision: current, expiresAt, now: job.now, placement, keys: [], counts, summary, pages };
+      const pages = job.pages.map(one => one.kind === 'states' ? workStateRows(store, now, one.access) : workIndexPage(store, now, one.access, one.options));
+      const expiresAt = input?.kind === 'list' ? listDeadline(store, now, input, boundary) : boundary;
+      const reuseUntil = Math.min(expiresAt, now.getTime() + SNAPSHOT_MAX_AGE_MS, workReuseUntil());
+      return { revision: current, expiresAt, now: job.now, placement, keys: [], counts, summary, pages,
+        ...(input?.kind === 'list' && reuseUntil > now.getTime() ? { reuseUntil } : {}),
+        ...(work === undefined ? {} : { work }), ...(firstBuiltAt === null ? {} : { firstBuiltAt }) };
     });
   } finally {
     try { db.exec('COMMIT'); } catch { /* a read transaction: nothing to keep */ }
@@ -98,7 +146,7 @@ export function snapshotKey(job: SnapshotJob): string {
 const revisionNumber = (revision: string): number => Number(/^v1:(\d+)$/.exec(revision)?.[1] ?? NaN);
 
 type Flight = { started: number; promise: Promise<WorkSnapshot | null> };
-type Kept = { job: SnapshotJob; latest: WorkSnapshot | null; flights: Flight[]; askedAt: number };
+type Kept = { job: SnapshotJob; latest: WorkSnapshot | null; flights: Flight[]; askedAt: number; version?: number };
 
 /**
  * The server's snapshots, one per reader, scope and address (snapshotKey): each job reads the chrome and the pages that
@@ -122,22 +170,57 @@ export class WorkSnapshots {
     this.#watchMs = options.watchMs ?? WATCH_MS;
   }
 
+  /** Capture the probe connection's version BEFORE dispatch. A completed hit is a copy for one request.
+   * The caller still runs the same admission and delivery checks as for a worker answer. Never stamp a
+   * late answer with the version or time at completion. A failed probe simply disables sharing. */
+  beginList(job: SnapshotJob, audience: readonly unknown[], dataVersion: () => number | null) {
+    if (this.#closed || job.work?.kind !== 'list') return null;
+    const key = 'list:' + JSON.stringify([audience, job.work, job.chrome, job.pages]);
+    const version = dataVersion();
+    if (version === null) return null;
+    const current = () => !this.#closed && dataVersion() === version;
+    const stands = (value: WorkSnapshot) => {
+      const at = this.#clock().getTime(), read = Date.parse(value.now);
+      return value.reuseUntil !== undefined && at >= read && at < value.reuseUntil && at < value.expiresAt
+        && at - read < SNAPSHOT_MAX_AGE_MS && this.#revision.current() === value.revision
+        && this.#revision.placement?.() === value.placement;
+    };
+    const entry = this.#kept.get(key);
+    if (entry !== undefined) {
+      this.#kept.delete(key);
+      const value = entry.latest;
+      if (entry.version === version && value && stands(value)) {
+        this.#kept.set(key, entry);
+        return { hit: structuredClone(value), current: () => current() && stands(value) };
+      }
+    }
+    return {
+      current,
+      keep: (value: WorkSnapshot) => {
+        if (value.work?.kind !== 'list' || value.now !== job.now || !stands(value) || !current()) return;
+        this.#kept.delete(key);
+        if (this.#room()) this.#kept.set(key, { job, latest: structuredClone(value), version, flights: [], askedAt: 0 });
+      },
+    };
+  }
+
+  /** Both kinds share one bound. Never evict a running job, which must stay counted until it ends. */
+  #room(): boolean {
+    if (this.#kept.size < MAX_KEYS) return true;
+    const idle = [...this.#kept].find(([, one]) => one.flights.length === 0)?.[0];
+    return idle !== undefined && this.#kept.delete(idle);
+  }
+
   /** A snapshot this request may take for `job` (its `now` is the request's): a kept one, the running job's, or a new
    * job's; null when none can be taken (the request reads what it needs itself). */
   async take(job: SnapshotJob): Promise<WorkSnapshot | null> {
-    if (this.#closed) return null;
+    if (this.#closed || job.work !== undefined) return null;
     // One job per reader and address (the address's pages): jobs for several open pages run side by side on the
     // workers, each over its own one projection, rather than one longer job holding every page's visit back.
     const key = snapshotKey(job);
     let kept = this.#kept.get(key);
     if (kept === undefined) {
-      // Full: drop the oldest key with no job running (a key's jobs stay counted against it until they end). With
-      // every key busy, this request reads for itself.
-      if (this.#kept.size >= MAX_KEYS) {
-        const idle = [...this.#kept].find(([, one]) => one.flights.length === 0)?.[0];
-        if (idle === undefined) return null;
-        this.#kept.delete(idle);
-      }
+      if (!this.#room()) return null;
       kept = { job, latest: null, flights: [], askedAt: 0 };
     } else this.#kept.delete(key);
     this.#kept.set(key, kept);
@@ -213,7 +296,7 @@ export class WorkSnapshots {
     this.#watch = setInterval(() => {
       let revision: string;
       try { revision = this.#revision.current(); } catch { return; }
-      const active = [...this.#kept.values()].filter(kept => Date.now() - kept.askedAt <= ACTIVE_MS);
+      const active = [...this.#kept.values()].filter(kept => kept.job.work === undefined && Date.now() - kept.askedAt <= ACTIVE_MS);
       if (active.length === 0) { clearInterval(this.#watch!); this.#watch = null; return; }
       const wanted = revisionNumber(revision), moved = revision !== this.#seen, now = this.#clock().getTime();
       this.#seen = revision;

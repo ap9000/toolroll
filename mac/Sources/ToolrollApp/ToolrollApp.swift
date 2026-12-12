@@ -136,7 +136,7 @@ struct ToolrollMacApp: App {
                     CardOverlayController.shared.teardown()
                 }
         }
-        .windowStyle(.hiddenTitleBar)
+        .windowToolbarStyle(.unified)
         .defaultSize(width: 1380, height: 860)
         .commands {
             CommandMenu("Work") {

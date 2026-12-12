@@ -8,7 +8,7 @@
 .so-cmdk-h { display: flex; align-items: center; gap: 10px; padding: 10px var(--so-space-md) 10px 14px; border-bottom: 1px solid var(--so-line); color: var(--so-muted); }
 .so-cmdk-in.so-cmdk-in { flex: 1; min-width: 0; height: 32px; margin: 0; padding: 0 6px; border: 0; border-radius: var(--so-radius-sm); background: transparent; color: var(--so-ink); font: 400 15px/1.3 var(--so-font-sans); box-shadow: none; outline: none; }
 .so-cmdk-in::-webkit-search-cancel-button { appearance: none; -webkit-appearance: none; }
-.so-cmdk-in:focus-visible { outline: 2px solid var(--so-ring); outline-offset: 0; }
+.so-cmdk-in:focus-visible { outline: 2px solid var(--so-ring); outline-offset: 2px; box-shadow: 0 0 0 3px var(--so-signal-soft); }
 .so-cmdk-x.so-cmdk-x { min-width: 0; }
 .so-cmdk-list { flex: 1; min-height: 0; overflow: auto; padding: var(--so-space-xs) 6px var(--so-space-sm); overscroll-behavior: contain; }
 .so-cmdk-g { margin: 0; padding: var(--so-space-md) 10px 6px; font: 500 12px/1 var(--so-font-sans); color: var(--so-muted); }
@@ -24,7 +24,7 @@
 
 /* The search page's box and its rows (views/search-view.tsx). */
 [data-view] .so-search .so-search-box { display: inline-flex; align-items: center; gap: var(--so-space-sm); box-sizing: border-box; height: 32px; flex: 1; min-width: 240px; max-width: 520px; padding: 0 10px; border: 1px solid var(--so-field-line); border-radius: var(--so-radius-md); color: var(--so-muted); background: var(--so-paper); }
-[data-view] .so-search .so-search-box:focus-within { border-color: var(--so-ink); outline: 2px solid var(--so-ring); outline-offset: 1px; }
+[data-view] .so-search .so-search-box:focus-within { border-color: var(--so-ink); outline: 2px solid var(--so-ring); outline-offset: 2px; box-shadow: 0 0 0 3px var(--so-signal-soft); }
 [data-view] .so-search .so-search-box input.so-search-in { flex: 1; min-width: 0; height: 30px; min-height: 0; margin: 0; padding: 0; border: 0; background: transparent; color: var(--so-ink); font: 400 13px/1 var(--so-font-sans); outline: none; box-shadow: none; }
 [data-view] .so-search .so-search-box input::-webkit-search-cancel-button { appearance: none; -webkit-appearance: none; }
 

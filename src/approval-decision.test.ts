@@ -52,7 +52,7 @@ test("reads only the verified current plan, planner, review switch, and waiting 
   storeEvidence(store, evidenceRoot, planner, "plan", "plan.md", Buffer.from(document), "planner", now);
   task("t-two"); scope("t-two");
   task("t-hidden", "/hidden"); scope("t-hidden");
-  expect(read("t-one", value)).toMatchObject({ question: "Build “Lessons t-one”?", from: "Claude Opus", summary: ["List learned lessons.", "Save Keep and Drop."],
+  expect(read("t-one", value)).toMatchObject({ question: "Build “Lessons t-one”?", from: "Claude Opus", summary: ["List learned lessons.", "Read", "List"],
     planSteps: 3, planFiles: 1, waiting: { index: 1, total: 2 }, agents: { review: "Claude Opus" } });
   expect(read("t-two").waiting).toEqual({ index: 2, total: 2 });
   store.setReviewSwitch(repo, false, "alex", now);

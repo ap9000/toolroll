@@ -91,11 +91,13 @@ export function dropPendingInput(pty: unknown): boolean {
   return true;
 }
 
+const nativeSpawns = new WeakSet<PtySpawn>();
+
 /** node-pty, if this install has it (an optional dependency with prebuilt binaries); null when it doesn't load. */
 export function loadPtySpawn(): PtySpawn | null {
   try {
     const pty = createRequire(import.meta.url)("@lydell/node-pty") as typeof import("@lydell/node-pty");
-    return (file, args, options) => {
+    const spawn: PtySpawn = (file, args, options) => {
       const native = pty.spawn(file, args, { name: "xterm-256color", cwd: options.cwd, env: options.env as Record<string, string>, cols: options.cols, rows: options.rows });
       return {
         get pid() { return native.pid; },
@@ -111,6 +113,8 @@ export function loadPtySpawn(): PtySpawn | null {
         dropInput: () => { dropPendingInput(native); },
       };
     };
+    nativeSpawns.add(spawn);
+    return spawn;
   } catch {
     return null;
   }
@@ -463,7 +467,7 @@ export class TerminalHost {
   private kept(): number {
     return [...this.sessions.values()].filter(one => one.agent === null).length;
   }
-  private startingAgents = 0;
+  private startingAgent: Promise<void> | null = null;
 
   /**
    * Make the worktree and start the program in it. `admit` is asked again right before the program starts (after the
@@ -590,22 +594,18 @@ export class TerminalHost {
     }
   }
 
-  /**
-   * An agent's own sign-in or install for the person at this computer (the Agents screen): `command` is a trusted
-   * install's real path and Toolroll's own arguments, `env` an environment built from nothing (status-probe.ts
-   * statusEnvironment: the person's real HOME so the agent saves its own login, a PATH of trusted folders, no Toolroll
-   * credential and no token). It runs from a fresh empty folder of its own under the terminal root (never a project, a
-   * worktree or git), shown and swept like any terminal, and the folder goes when it is removed. `admit` is asked right
-   * before the program starts; `exited` once it has ended (the screen's detection runs again then).
-   */
+  /** Reserve the sensitive pane and its empty folder before resolution. The worker asks the console to admit
+   * the launch at the last moment. Only an injected pty needs a console-side spawn callback. */
   async startCommand({ name: owner, generation, localGeneration = null }: { name: string; generation: number; localGeneration?: number | null },
-    agent: { id: string; kind: "sign-in" | "install" }, command: { file: string; args: readonly string[] }, env: NodeJS.ProcessEnv,
-    size: { cols: number; rows: number } = { cols: 100, rows: 30 }, admit: () => string | null = () => null, exited: () => void = () => {}): Promise<TerminalSummary> {
+    agent: { id: string; kind: "sign-in" | "install" },
+    launch: (pane: { cwd: string; cols: number; rows: number }, standIn: PtySpawn | null) => Promise<Pty>,
+    exited: () => void): Promise<TerminalSummary> {
     if (this.stopped) throw new TerminalError("The console is stopping.");
     const open = [...this.sessions.values()].filter(one => one.agent !== null).length;
-    if (open + this.startingAgents >= MAX_AGENT_PANES) throw new TerminalError("A sign-in or install is already open. Finish it (or close it) first.");
+    if (this.startingAgent !== null || open >= MAX_AGENT_PANES) throw new TerminalError("A sign-in or install is already open. Finish it (or close it) first.");
     const id = randomBytes(16).toString("hex");
-    this.startingAgents += 1;
+    let finished!: () => void;
+    this.startingAgent = new Promise(done => { finished = done; });
     let reserved = false;
     try {
       try { this.ledger.reserve(id); reserved = true; }
@@ -613,13 +613,10 @@ export class TerminalHost {
       mkdirSync(this.options.worktreeRoot, { recursive: true, mode: 0o700 });
       const folder = join(this.options.worktreeRoot, `agent-${id}`);
       mkdirSync(folder, { recursive: false, mode: 0o700 });
-      const cols = clamp(size.cols, COLS), rows = clamp(size.rows, ROWS);
+      const cols = 100, rows = 30;
       let pty: Pty;
       try {
-        if (this.stopped) throw new TerminalError("The console is stopping.");
-        const refused = admit();
-        if (refused !== null) throw new TerminalError(refused);
-        pty = this.options.spawn(command.file, [...command.args], { cwd: folder, env: { ...env, TERM: "xterm-256color", COLORTERM: "truecolor" }, cols, rows });
+        pty = await launch({ cwd: folder, cols, rows }, nativeSpawns.has(this.options.spawn) ? null : this.options.spawn);
       } catch (error) {
         rmSync(folder, { recursive: true, force: true });
         throw error instanceof TerminalError ? error : new TerminalError(`The program couldn't start: ${error instanceof Error ? error.message : String(error)}`);
@@ -644,7 +641,8 @@ export class TerminalHost {
       this.options.record?.("start", this.summary(session));
       return this.summary(session);
     } finally {
-      this.startingAgents -= 1;
+      this.startingAgent = null;
+      finished();
       if (reserved) this.ledger.release(id, null);
     }
   }
@@ -1178,6 +1176,7 @@ export class TerminalHost {
    */
   async stop(): Promise<{ clean: boolean }> {
     this.stopped = true;
+    if (this.startingAgent) await this.startingAgent;
     await Promise.all([...this.sessions.keys()].map(id => this.close(id, "console")));
     if (this.custodyTimer !== null) { clearInterval(this.custodyTimer); this.custodyTimer = null; }
     if (this.noteTimer !== null) { clearTimeout(this.noteTimer); this.noteTimer = null; }

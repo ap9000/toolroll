@@ -30,7 +30,7 @@ async function mount(node: ReactElement): Promise<HTMLDivElement> {
 }
 
 describe("Archive third place view", () => {
-  test("lists archived tasks with reason, who/when, and Restore; empty state distinguishes Archive from Roadmap", async () => {
+  test("lists archived tasks with reason, who/when, and Restore; empty and filtered states keep project scope", async () => {
     const view: BrowserArchiveView = {
       kind: "archive",
       q: "",
@@ -63,8 +63,30 @@ describe("Archive third place view", () => {
     await act(async () => {
       root!.render(createElement(FormToken.Provider, { value: "csrf-test" }, createElement(ArchiveView, { view: { ...view, totalCount: 0, rows: [] } })));
     });
-    expect(el.textContent).toContain("Archive is empty.");
-    expect(el.textContent).toContain("Roadmap");
+    expect.soft(el.querySelector('input[type="search"]')).toBeNull();
+    expect.soft(el.querySelector('.k-empty a')?.getAttribute("href")).toBe("/tasks/archive");
+    expect(el.querySelectorAll('a[href="/tasks/archive"]')).toHaveLength(1);
+
+    for (const project of ["/shop & tools", null]) {
+      const filtered = { ...view, q: "missing", project, rows: [], totalCount: 0 };
+      await act(async () => root!.render(createElement(ArchiveView, { key: project ?? "all", view: filtered })));
+      expect(el.querySelector('input[type="search"]')).not.toBeNull();
+      const clear = [...el.querySelectorAll<HTMLAnchorElement>('a[href^="/archive"]')];
+      expect.soft(clear.map(link => link.getAttribute("href"))).toEqual([project ? "/archive?project=%2Fshop+%26+tools" : "/archive?scope=all"]);
+    }
+  });
+
+  test.each(["/repos/Shop & Co", null])("clearing a search keeps the archive scope %s, including explicit All", async project => {
+    const view: BrowserArchiveView = {
+      kind: "archive", q: "release", project, projects: null, totalCount: 0, rows: [],
+      pages: { first: null, next: null }, putAway: null,
+    };
+    const el = await mount(createElement(ArchiveView, { view }));
+    const links = [...el.querySelectorAll("a")].filter(link => link.textContent?.startsWith("Clear"));
+    expect(links).toHaveLength(1);
+    const scope = project === null ? { scope: "all" } : { project };
+    expect(Object.fromEntries(new URL(links[0]!.href).searchParams)).toEqual(scope);
+    expect(Object.fromEntries(new FormData(el.querySelector("form")!))).toMatchObject({ ...scope, q: view.q });
   });
 });
 

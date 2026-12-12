@@ -72,17 +72,7 @@ struct PhonePairSheet: View {
                 }
                 Spacer()
                 if pairedChannelsCount > 0 {
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(ToolrollPalette.success)
-                            .frame(width: 6, height: 6)
-                        Text("\(pairedChannelsCount) paired")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(ToolrollPalette.success)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(ToolrollPalette.success.opacity(0.10), in: Capsule())
+                    StatusChip(tone: .finished, label: "\(pairedChannelsCount) paired")
                 }
                 Button("Done") {
                     pairPollTask?.cancel()
@@ -160,9 +150,9 @@ struct PhonePairSheet: View {
                 Text(channel.title)
                     .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
                 if paired {
-                    Circle()
-                        .fill(ToolrollPalette.success)
-                        .frame(width: 5.5, height: 5.5)
+                    Image(systemName: TaskStatusTone.finished.workTone.systemImage)
+                        .foregroundStyle(.green)
+                        .accessibilityLabel("Paired")
                 }
             }
             .foregroundStyle(selected ? ToolrollPalette.ink : ToolrollPalette.muted)

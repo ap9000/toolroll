@@ -4,570 +4,280 @@ import ToolrollCore
 
 public struct SetupWorkbenchView: View {
     @Bindable var store: WorkbenchStore
-    @State private var showMoreAgents: Bool = false
-    @State private var showMoreOptions: Bool = false
-    @State private var showAllDiscoveredRepos: Bool = false
-    @State private var connectingRepoPath: String? = nil
-    @State private var isModelPickerOpen: Bool = false
-    @State private var confirmingInstallAgent: AgentRow? = nil
+    @State private var showAllDiscoveredRepos = false
+    @State private var connectingRepoPath: String?
 
     public init(store: WorkbenchStore) {
         self.store = store
     }
 
-    private var machineName: String {
-        Host.current().localizedName ?? "this Mac"
-    }
-
-    private var visibleAgents: [AgentRow] {
-        let all = store.agentsRead.agents
-        let hasAntigravity = all.contains { $0.id == "antigravity" }
-        return hasAntigravity ? all.filter { $0.id != "gemini" } : all
-    }
-
-    private var readyAgents: [AgentRow] {
-        visibleAgents.filter { $0.ready || $0.state == "signed-in" }
-    }
-
-    private var otherAgents: [AgentRow] {
-        visibleAgents.filter { !$0.ready && $0.state != "signed-in" }
-    }
-
     public var body: some View {
-        ZStack {
-            ToolrollPalette.ground.ignoresSafeArea()
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Toolroll").font(.largeTitle.weight(.semibold))
+                Text(store.activeProfile.isDemo ? "Demo workspace · Offline preview" : store.activeProfile.displayTitle)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 20)
+            .padding(.top, 24)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack(spacing: 8) {
-                            RoundedRectangle(cornerRadius: 3)
-                                .fill(ToolrollPalette.ink)
-                                .frame(width: 11, height: 11)
-                            Text("TOOLROLL")
-                                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                .tracking(1.4)
-                                .foregroundStyle(ToolrollPalette.muted)
-                            Spacer()
-                            engineStatusBadge
-                        }
-
-                        Text("Ready on \(machineName)")
-                            .font(.system(size: 26, weight: .semibold))
-                            .foregroundStyle(ToolrollPalette.ink)
-
-                        Text(subtitleText)
-                            .font(.system(size: 13.5))
-                            .foregroundStyle(ToolrollPalette.muted)
+            Form {
+                AgentsSection(store: store)
+                Section("Projects") {
+                    ForEach(store.allProjects, id: \.self) { project in
+                        Label(project, systemImage: "folder")
                     }
-                    .padding(.top, 12)
-
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack {
-                            Text("AGENTS & MODELS")
-                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                .tracking(0.8)
-                                .foregroundStyle(ToolrollPalette.muted)
-                            Spacer()
-                            Button {
-                                isModelPickerOpen.toggle()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text("Change models")
-                                        .font(.system(size: 11.5, weight: .medium))
-                                    Image(systemName: "chevron.down")
-                                        .font(.system(size: 8.5, weight: .semibold))
-                                }
-                                .foregroundStyle(ToolrollPalette.ink)
-                            }
-                            .buttonStyle(.plain)
-                            .popover(isPresented: $isModelPickerOpen, arrowEdge: .bottom) {
-                                ModelPickerPopover(store: store, initialRoleKey: "all", onDismiss: { isModelPickerOpen = false })
-                            }
+                    if !store.activeProfile.isDemo {
+                        Button { store.pickAndAddLocalFolder() } label: {
+                            Label("Add folder…", systemImage: "folder.badge.plus")
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 11)
-
-                        HairlineDivider()
-
-                        if readyAgents.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("No signed-in coding agents detected yet. Sign in to any agent below to start.")
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(ToolrollPalette.muted)
-                                if !otherAgents.isEmpty {
-                                    VStack(spacing: 8) {
-                                        ForEach(otherAgents) { agent in
-                                            setupAgentRow(agent)
-                                        }
-                                    }
-                                }
-                            }
-                            .padding(16)
-                        } else {
-                            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                                ForEach(readyAgents) { agent in
-                                    readyAgentTile(agent)
-                                }
-                            }
-                            .padding(14)
+                        .buttonStyle(.link)
+                    }
+                }
+                let repos = store.unconnectedGitRepos
+                if !repos.isEmpty {
+                    Section("Other repositories") {
+                        ForEach(repos.prefix(showAllDiscoveredRepos ? repos.count : 6)) { repo in
+                            discoveredRepoRow(repo)
                         }
-
-                        if !readyAgents.isEmpty && !otherAgents.isEmpty {
-                            HairlineDivider()
-                            VStack(alignment: .leading, spacing: 8) {
-                                Button {
-                                    withAnimation(.easeInOut(duration: 0.14)) {
-                                        showMoreAgents.toggle()
-                                    }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: showMoreAgents ? "chevron.down" : "plus")
-                                            .font(.system(size: 10, weight: .semibold))
-                                        Text(showMoreAgents ? "Hide other agents" : "Add another agent (\(otherAgents.count) available)")
-                                            .font(.system(size: 12, weight: .medium))
-                                        Spacer()
-                                    }
-                                    .foregroundStyle(ToolrollPalette.muted)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-
-                                if showMoreAgents {
-                                    VStack(spacing: 8) {
-                                        ForEach(otherAgents) { agent in
-                                            setupAgentRow(agent)
-                                        }
-                                    }
-                                    .padding(.top, 4)
-                                }
+                        if repos.count > 6 {
+                            Button(showAllDiscoveredRepos ? "Show fewer" : "Show all \(repos.count)") {
+                                showAllDiscoveredRepos.toggle()
                             }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                        }
-
-                        if !store.modelsRead.roles.isEmpty {
-                            HairlineDivider()
-                            Button {
-                                isModelPickerOpen.toggle()
-                            } label: {
-                                HStack(spacing: 16) {
-                                    ForEach(store.modelsRead.roles) { role in
-                                        HStack(spacing: 5) {
-                                            Text(role.label)
-                                                .font(.system(size: 11, weight: .semibold))
-                                                .foregroundStyle(ToolrollPalette.muted)
-                                            Text(role.words)
-                                                .font(.system(size: 11, design: .monospaced))
-                                                .foregroundStyle(ToolrollPalette.ink)
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                    Spacer()
-                                    Image(systemName: "slider.horizontal.3")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(ToolrollPalette.muted)
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
-                                .background(ToolrollPalette.raised)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.link)
                         }
                     }
-                    .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
-
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack {
-                            Text("PROJECTS")
-                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                .tracking(0.8)
-                                .foregroundStyle(ToolrollPalette.muted)
-                            Spacer()
-                            Button {
-                                store.pickAndAddLocalFolder()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "folder.badge.plus")
-                                        .font(.system(size: 11))
-                                    Text("Add folder…")
-                                        .font(.system(size: 11.5, weight: .medium))
-                                }
-                                .foregroundStyle(ToolrollPalette.ink)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 11)
-
-                        HairlineDivider()
-
-                        VStack(alignment: .leading, spacing: 12) {
-                            if !store.allProjects.isEmpty {
-                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], alignment: .leading, spacing: 8) {
-                                    ForEach(store.allProjects, id: \.self) { project in
-                                        HStack(spacing: 6) {
-                                            Circle()
-                                                .fill(ToolrollPalette.success)
-                                                .frame(width: 6, height: 6)
-                                            Text(project)
-                                                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                                                .foregroundStyle(ToolrollPalette.ink)
-                                                .lineLimit(1)
-                                                .truncationMode(.tail)
-                                        }
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6))
-                                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.line, lineWidth: 1))
-                                    }
-                                }
-                            } else if store.unconnectedGitRepos.isEmpty {
-                                Text("Add a local Git repository folder to start building.")
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(ToolrollPalette.muted)
-                            }
-
-                            if !store.unconnectedGitRepos.isEmpty {
-                                let discovered = store.unconnectedGitRepos
-                                let visible = showAllDiscoveredRepos ? discovered : Array(discovered.prefix(6))
-                                VStack(alignment: .leading, spacing: 8) {
-                                    HStack {
-                                        Text(store.allProjects.isEmpty ? "FOUND ON THIS MAC — CLICK TO CONNECT" : "MORE REPOSITORIES ON THIS MAC")
-                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                            .tracking(0.6)
-                                            .foregroundStyle(ToolrollPalette.muted)
-                                        Spacer()
-                                        if discovered.count > 6 {
-                                            Button(showAllDiscoveredRepos ? "Show fewer" : "Show all \(discovered.count)") {
-                                                withAnimation(.easeInOut(duration: 0.14)) {
-                                                    showAllDiscoveredRepos.toggle()
-                                                }
-                                            }
-                                            .buttonStyle(.plain)
-                                            .font(.system(size: 11, weight: .medium))
-                                            .foregroundStyle(ToolrollPalette.muted)
-                                        }
-                                    }
-
-                                    VStack(spacing: 6) {
-                                        ForEach(visible) { repo in
-                                            discoveredRepoRow(repo)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        .padding(14)
-                    }
-                    .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
-
-                    if let setupTitle = store.activeAgentSetupTitle {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Circle().fill(ToolrollPalette.live).frame(width: 6, height: 6)
-                                Text(setupTitle)
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(ToolrollPalette.ink)
-                                Spacer()
-                                Button("Done — Check Status") {
-                                    Task { await store.finishAgentSetupAndRecheck() }
-                                }
-                                .buttonStyle(KitButtonStyle(.primary, compact: true))
-                            }
-                            ScrollView {
-                                LazyVStack(alignment: .leading, spacing: 2) {
-                                    ForEach(store.terminalSession.renderLines) { line in
-                                        Text(line.plainText)
-                                            .font(.system(size: 11.5, design: .monospaced))
-                                            .foregroundStyle(ToolrollPalette.ink)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                    }
-                                }
-                                .padding(10)
-                            }
-                            .frame(height: 150)
-                            .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 5))
-                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.line, lineWidth: 1))
-                        }
-                        .padding(14)
-                        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(ToolrollPalette.ink.opacity(0.35), lineWidth: 1))
-                    }
-
-                    if !store.isLocalSession, let installCmd = store.missingRuntimeInstallCommand {
-                        HStack(spacing: 10) {
-                            Image(systemName: "terminal")
-                                .font(.system(size: 13))
-                                .foregroundStyle(ToolrollPalette.muted)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("Install the local Toolroll CLI once to run agents on this Mac")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(ToolrollPalette.ink)
-                                Text(installCmd)
-                                    .font(.system(size: 11.5, design: .monospaced))
-                                    .foregroundStyle(ToolrollPalette.muted)
-                                    .textSelection(.enabled)
-                            }
-                            Spacer()
+                }
+                if !store.activeProfile.isDemo, !store.isLocalSession, let command = store.missingRuntimeInstallCommand {
+                    Section("Install Toolroll to run agents on this Mac") {
+                        LabeledContent {
                             Button("Copy") {
                                 NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(installCmd, forType: .string)
+                                NSPasteboard.general.setString(command, forType: .string)
                             }
-                            .buttonStyle(KitButtonStyle(.ghost))
-                        }
-                        .padding(12)
-                        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(ToolrollPalette.line, lineWidth: 1))
-                    }
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 10) {
-                            if !store.isLocalSession && store.activeProfile.isDemo {
-                                Button("Start Local Engine") {
-                                    Task { await store.startLocalEngine() }
-                                }
-                                .buttonStyle(KitButtonStyle(.ghost))
-                            }
-
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.14)) {
-                                    showMoreOptions.toggle()
-                                }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: showMoreOptions ? "chevron.down" : "ellipsis")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                    Text("More options")
-                                        .font(.system(size: 12, weight: .medium))
-                                }
-                                .foregroundStyle(ToolrollPalette.muted)
-                            }
-                            .buttonStyle(.plain)
-
-                            Spacer()
-
-                            if let firstProject = store.allProjects.first {
-                                Button("Start chat in \(firstProject)") {
-                                    store.startFirstChatFromSetup(in: firstProject)
-                                }
-                                .buttonStyle(KitButtonStyle(.ghost))
-                            }
-
-                            Button {
-                                store.completeSetup()
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Text("Start working")
-                                    Image(systemName: "arrow.right")
-                                        .font(.system(size: 11, weight: .semibold))
-                                }
-                            }
-                            .buttonStyle(KitButtonStyle(.primary))
-                            .keyboardShortcut(.return, modifiers: [])
-                        }
-
-                        if showMoreOptions {
-                            HStack(spacing: 10) {
-                                Button("Connect Remote Server…") {
-                                    store.isPairSheetOpen = true
-                                }
-                                .buttonStyle(KitButtonStyle(.ghost, compact: true))
-
-                                Button("Pair Phone (QR)…") {
-                                    store.isPhonePairSheetOpen = true
-                                }
-                                .buttonStyle(KitButtonStyle(.ghost, compact: true))
-
-                                Button("Rescan") {
-                                    Task { await store.refreshSetupState() }
-                                }
-                                .buttonStyle(KitButtonStyle(.ghost, compact: true))
-
-                                Spacer()
-                            }
+                        } label: {
+                            Text(command).monospaced().textSelection(.enabled)
                         }
                     }
-                    .padding(.top, 4)
-                }
-                .frame(maxWidth: 660)
-                .padding(.horizontal, 28)
-                .padding(.vertical, 36)
-                .frame(maxWidth: .infinity)
-            }
-        }
-        .task {
-            await store.refreshSetupState()
-        }
-    }
-
-    private var subtitleText: String {
-        if let firstLine = store.agentsRead.lines.first, !firstLine.isEmpty {
-            return firstLine
-        }
-        if store.isLocalSession {
-            return "\(readyAgents.count) agent\(readyAgents.count == 1 ? "" : "s") ready on this Mac."
-        }
-        return "Connected to \(store.activeProfile.displayTitle)."
-    }
-
-    private var engineStatusBadge: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(store.isLocalSession || !store.activeProfile.isDemo ? ToolrollPalette.success : ToolrollPalette.muted)
-                .frame(width: 6, height: 6)
-            Text(store.isLocalSession
-                 ? "Running locally"
-                 : store.activeProfile.displayTitle)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(ToolrollPalette.ink)
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 5))
-        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.line, lineWidth: 1))
-    }
-
-    private func readyAgentTile(_ agent: AgentRow) -> some View {
-        HStack(spacing: 10) {
-            ProviderBrandGlyph(provider: agent.id, size: 18, tinted: false, inTile: true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(agent.name)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.ink)
-                if let how = agent.how, !how.isEmpty {
-                    Text(how)
-                        .font(.system(size: 11))
-                        .foregroundStyle(ToolrollPalette.muted)
-                        .lineLimit(1)
                 }
             }
-            Spacer()
-            HStack(spacing: 4) {
-                Circle().fill(ToolrollPalette.success).frame(width: 6, height: 6)
-                Text("Ready")
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(ToolrollPalette.success)
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+
+            if let notice = store.notice, notice.kind == .refusal, notice.message != store.modelChangeError {
+                Label(notice.message, systemImage: "xmark.circle.fill")
+                    .foregroundStyle(.red)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
             }
+            Divider()
+            HStack {
+                Menu("More options") {
+                    if !store.isLocalSession {
+                        Button(store.activeProfile.isDemo ? "Leave demo and start local engine" : "Start local engine") {
+                            Task { await store.startLocalEngine() }
+                        }
+                    }
+                    Button("Connect remote server…") { store.isPairSheetOpen = true }
+                    Button("Pair phone…") { store.isPhonePairSheetOpen = true }
+                    if !store.activeProfile.isDemo {
+                        Button("Rescan") { Task { await store.refreshSetupState() } }
+                    }
+                }
+                .fixedSize()
+                Spacer()
+                if let first = store.allProjects.first {
+                    Button("Start chat in \(first)") { store.startFirstChatFromSetup(in: first) }
+                        .lineLimit(1).truncationMode(.middle).help(first)
+                }
+                Button("Start working") { store.completeSetup() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .fixedSize()
+            }
+            .padding(20)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+        .frame(maxWidth: 700)
+        .frame(maxWidth: .infinity)
+        .task { await store.refreshSetupState() }
     }
 
     private func discoveredRepoRow(_ repo: DiscoveredGitRepo) -> some View {
-        let isBusy = connectingRepoPath == repo.path
-        let displayPath = repo.path.replacingOccurrences(of: FileManager.default.homeDirectoryForCurrentUser.path, with: "~")
-        return HStack(spacing: 10) {
-            Image(systemName: "folder")
-                .font(.system(size: 12))
-                .foregroundStyle(ToolrollPalette.muted)
+        HStack(spacing: 10) {
+            Image(systemName: "folder").foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(repo.name)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(ToolrollPalette.ink)
-                        .lineLimit(1)
+                HStack {
+                    Text(repo.name).fontWeight(.semibold)
                     if let branch = repo.branch, !branch.isEmpty {
-                        Text(branch)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(ToolrollPalette.muted)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 4))
-                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                        Text(branch).font(.callout.monospaced()).foregroundStyle(.secondary)
                     }
                 }
-                Text(displayPath)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                Text((repo.path as NSString).abbreviatingWithTildeInPath)
+                    .font(.callout.monospaced()).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle).help(repo.path)
             }
-            Spacer(minLength: 8)
-            Button(isBusy ? "Connecting…" : "Connect") {
-                guard connectingRepoPath == nil else { return }
+            Spacer()
+            Button(connectingRepoPath == repo.path ? "Connecting…" : "Connect") {
                 connectingRepoPath = repo.path
                 Task {
                     await store.addLocalProject(path: repo.path)
                     connectingRepoPath = nil
                 }
             }
-            .buttonStyle(KitButtonStyle(.ghost, compact: true))
+            .fixedSize()
             .disabled(connectingRepoPath != nil)
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 8)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+    }
+}
+
+extension AgentRow {
+    enum SetupAction { case install, signIn }
+
+    var setupAction: SetupAction? {
+        guard !ready else { return nil }
+        switch state {
+        case "not-installed" where setup.canInstall && setup.install != nil: return .install
+        case "signed-out" where setup.canSignIn: return .signIn
+        default: return nil
+        }
+    }
+}
+
+struct AgentsSection: View {
+    @Bindable var store: WorkbenchStore
+    @State private var showMoreAgents = false
+    @State private var confirmingInstallAgent: AgentRow?
+    @State private var searchRole: String?
+    @State private var setupError: String?
+    @State private var showingOverrides = false
+
+    var body: some View {
+        let agents = store.agentsRead.agents
+        let available = agents.filter { $0.state == "not-installed" && !$0.ready }
+        Section("Agents") {
+            if agents.isEmpty {
+                if store.isLoading || store.isAutoConnectingLocal {
+                    ProgressView("Checking agents…").controlSize(.small)
+                } else {
+                    Text(store.agentsRead.lines.first ?? "Connect a workspace to see your agents.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            ForEach(agents.filter { !available.contains($0) }) { agent in
+                agentRow(agent)
+            }
+            ForEach(store.modelsRead.roles.filter(\.isPrimaryRole)) { role in
+                roleMenu(role)
+            }
+            let overrides = store.modelsRead.roles.filter { !$0.isPrimaryRole }
+            if !overrides.isEmpty {
+                DisclosureGroup("Model overrides", isExpanded: $showingOverrides) {
+                    ForEach(overrides) { role in roleMenu(role) }
+                }
+            }
+            if let setupError {
+                Label(setupError, systemImage: "xmark.circle.fill")
+                    .foregroundStyle(.red).textSelection(.enabled)
+            }
+            if let problem = store.modelsRead.problem {
+                Text(problem).foregroundStyle(.secondary)
+            }
+            if searchRole == nil {
+                ModelChangeFeedback(store: store)
+            }
+            if !available.isEmpty {
+                if showMoreAgents {
+                    ForEach(available) { agent in agentRow(agent) }
+                }
+                Button { showMoreAgents.toggle() } label: {
+                    Label(showMoreAgents ? "Show fewer agents" : "Add an agent",
+                          systemImage: showMoreAgents ? "minus.circle" : "plus.circle")
+                }
+                .buttonStyle(.link)
+            }
+        }
+
+        if let title = store.activeAgentSetupTitle {
+            Section(title) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(store.terminalSession.renderLines) { line in
+                            Text(line.plainText).font(.callout.monospaced())
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .frame(height: 150)
+                Button("Check status") { Task { await store.finishAgentSetupAndRecheck() } }
+            }
+        }
     }
 
-    private func setupAgentRow(_ agent: AgentRow) -> some View {
-        let isSignIn = agent.state == "signed-out"
-        let confirming = confirmingInstallAgent?.id == agent.id
+    private func roleMenu(_ role: ModelRoleSummary) -> some View {
+        ModelRoleMenu(store: store, role: role, taskId: nil) { searchRole = role.key }
+            .popover(isPresented: Binding(
+                get: { searchRole == role.key },
+                set: { if !$0 { searchRole = nil } }
+            )) {
+                ModelPickerPopover(store: store, initialRoleKey: role.key) { searchRole = nil }
+            }
+    }
 
+    private func runSetup(_ kind: String, agent: AgentRow) {
+        setupError = nil
+        Task {
+            await store.runAgentSetup(kind: kind, agent: agent)
+            if store.isProjectSettingsOpen, let notice = store.notice, notice.kind == .refusal {
+                setupError = notice.message
+            }
+        }
+    }
+
+    private func agentRow(_ agent: AgentRow) -> some View {
+        let confirming = confirmingInstallAgent == agent
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Circle()
-                    .fill(isSignIn ? ToolrollPalette.warning : ToolrollPalette.muted.opacity(0.4))
-                    .frame(width: 6, height: 6)
-
+            HStack(spacing: 12) {
+                ProviderBrandGlyph(provider: agent.id)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(agent.name)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(ToolrollPalette.ink)
-                    Text(isSignIn ? "Installed on this Mac — sign in to enable" : (agent.setup.note ?? "Available to install"))
-                        .font(.system(size: 11))
-                        .foregroundStyle(ToolrollPalette.muted)
-                        .lineLimit(1)
+                    Text(agent.name).font(.body.weight(.semibold))
+                    Text(detail(agent)).font(.callout).foregroundStyle(.secondary)
                 }
-
                 Spacer()
-
-                if isSignIn && agent.setup.canSignIn {
-                    Button("Sign in") {
-                        Task { await store.runAgentSetup(kind: "sign-in", agent: agent) }
-                    }
-                    .buttonStyle(KitButtonStyle(.primary, compact: true))
-                } else if !isSignIn && agent.setup.canInstall {
+                switch agent.setupAction {
+                case .signIn:
+                    Button("Sign in") { runSetup("sign-in", agent: agent) }
+                        .fixedSize()
+                        .accessibilityLabel("Sign in to \(agent.name)")
+                case .install:
                     Button(confirming ? "Cancel" : "Install") {
                         confirmingInstallAgent = confirming ? nil : agent
                     }
-                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                } else if isSignIn {
-                    Button("Sign in") {
-                        Task { await store.runAgentSetup(kind: "sign-in", agent: agent) }
-                    }
-                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                } else {
-                    Text("External install")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(ToolrollPalette.muted)
+                    .fixedSize()
+                case nil:
+                    EmptyView()
                 }
             }
-
-            if confirming, let installCmd = agent.setup.install {
-                HStack(spacing: 8) {
-                    Text("Install \(agent.name)? (\(installCmd))")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(ToolrollPalette.muted)
-                        .lineLimit(1)
-                    Spacer()
-                    Button("Confirm Install") {
-                        confirmingInstallAgent = nil
-                        Task { await store.runAgentSetup(kind: "install", agent: agent) }
-                    }
-                    .buttonStyle(KitButtonStyle(.primary, compact: true))
+            if confirming, agent.setupAction == .install, let command = agent.setup.install {
+                Text(command).font(.callout.monospaced()).textSelection(.enabled)
+                Button("Confirm install") {
+                    confirmingInstallAgent = nil
+                    runSetup("install", agent: agent)
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+        .padding(.vertical, 2)
+    }
+
+    private func detail(_ agent: AgentRow) -> String {
+        if !agent.ready, let next = agent.next, !next.isEmpty { return next }
+        if agent.ready || agent.state == "signed-in" {
+            guard let how = agent.how, !how.isEmpty else { return "Signed in" }
+            return how.prefix(1).uppercased() + how.dropFirst() + " · signed in"
+        }
+        if agent.state == "signed-out" { return agent.setup.key ?? agent.setup.note ?? "Signed out" }
+        return agent.setup.note ?? agent.next ?? (agent.state == "not-installed" ? "Not installed" : "Status unknown")
     }
 }

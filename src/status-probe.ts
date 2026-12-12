@@ -45,10 +45,7 @@ import { boundedAcl, trustedBinary, trustedFolders, type AclReader } from "./tru
 /** How long a status command may take, every check before it included. */
 export const STATUS_TIMEOUT_MS = 800;
 /**
- * The console's sign-in checks (serve.ts), which no page waits on: the same steps, a wider deadline. The ACL reads are
- * synchronous `ls` runs and the Claude Code and Codex checks share one event loop, so on a busy computer those reads
- * alone took about 700 ms of the 800 (measured under CPU load, 2026-11-15): both status commands were ended at the
- * deadline, the sign-in read "unverified", and the first task was filed for a plan.
+ * Console checks include worker startup, exclusions, synchronous ACL reads, execution and diagnosis.
  */
 export const BACKGROUND_STATUS_TIMEOUT_MS = 3_000;
 /** After SIGTERM, how long the group has before SIGKILL. */
@@ -60,6 +57,16 @@ const STATUS_ENV_NAMES: readonly string[] = ["USER", "LOGNAME", "LANG", "LC_ALL"
 const STATUS_LOCATION_NAMES: readonly string[] = ["HOME", "TMPDIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"];
 
 type Env = Readonly<Record<string, string | undefined>>;
+/** Only these names may cross to the status worker. The locations and PATH are still untrusted there. */
+export function statusInputs(source: Env): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const name of ["PATH", ...STATUS_ENV_NAMES, ...STATUS_LOCATION_NAMES]) {
+    const value = source[name];
+    if (value !== undefined) values[name] = value;
+  }
+  return values;
+}
+
 type ExclusionStore = Pick<Store, "knownRepos" | "listProjects" | "listWorktrees" | "databaseFile">;
 
 const inside = (path: string, root: string): boolean => path === root || path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
@@ -239,7 +246,7 @@ export function resolveLaunch(binary: string, trust: StatusTrust): Launch {
 }
 
 /** A launch's PATH: its interpreter's folder, then the trusted folders (trustedPathOf), each once. */
-export function launchPath(launch: { folders: readonly string[] }, trust: StatusTrust): string {
+function launchPath(launch: { folders: readonly string[] }, trust: StatusTrust): string {
   const kept: string[] = [];
   for (const one of [...launch.folders, ...trustedPathOf(trust).split(delimiter)]) if (one !== "" && !kept.includes(one) && !trust.untrusted.some(root => inside(one, root))) kept.push(one);
   return kept.join(delimiter);
@@ -275,7 +282,7 @@ function trustedLocation(value: string | undefined, trust: StatusTrust): string 
 }
 
 /** The status command's whole environment, built from nothing (see the header). */
-export function statusEnvironment(source: Env, trust: StatusTrust): Record<string, string> {
+function statusEnvironment(source: Env, trust: StatusTrust): Record<string, string> {
   const env: Record<string, string> = { PATH: trustedPathOf(trust) };
   for (const name of STATUS_ENV_NAMES) { const value = source[name]; if (value !== undefined && value !== "") env[name] = value; }
   for (const name of STATUS_LOCATION_NAMES) { const value = trustedLocation(source[name], trust); if (value !== null) env[name] = value; }
@@ -291,13 +298,13 @@ function endGroup(pgid: number, signal: NodeJS.Signals): void {
  * Run one status command, bounded: `file` (an absolute path) in a process group of its own with exactly `env`. At the
  * deadline the group gets SIGTERM, then SIGKILL; when the command exits, whatever its group still holds is ended.
  */
-export function runBoundedStatus(file: string, args: readonly string[], options: { env: Record<string, string>; cwd: string; timeoutMs: number; maxBuffer?: number }): Promise<ExecResult> {
+export function runBoundedStatus(file: string, args: readonly string[], options: { env: Record<string, string>; cwd: string; timeoutMs: number; maxBuffer?: number; group?: ((pid: number, cwd: string) => void) | undefined; signal?: AbortSignal | undefined }): Promise<ExecResult> {
   const cap = options.maxBuffer ?? STATUS_MAX_BUFFER;
   return new Promise(done => {
     let stdout = "", stderr = "", timedOut = false, settled = false, code: number | null = null;
     const timers: ReturnType<typeof setTimeout>[] = [];
     const finish = (result: ExecResult): void => { if (settled) return; settled = true; for (const one of timers) clearTimeout(one); done(result); };
-    if (options.timeoutMs <= 0) return finish({ code: 124, stdout: "", stderr: "", timedOut: true, notFound: false });
+    if (options.signal?.aborted || options.timeoutMs <= 0) return finish({ code: 124, stdout: "", stderr: "", timedOut: true, notFound: false });
     let child: ReturnType<typeof spawn>;
     try {
       child = spawn(file, [...args], { cwd: options.cwd, env: withoutLeadTokenEnv(options.env), detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
@@ -306,10 +313,14 @@ export function runBoundedStatus(file: string, args: readonly string[], options:
       return finish({ code: missing ? 127 : -1, stdout: "", stderr: "", timedOut: false, notFound: missing });
     }
     const pgid = child.pid;
+    // The supervisor can recover this exact group if the isolate dies before the exit callback.
+    if (pgid !== undefined) options.group?.(pgid, options.cwd);
     const end = (signal: NodeJS.Signals): void => {
       if (pgid === undefined) return;
       if (process.platform === "win32") { try { child.kill(signal); } catch { /* gone */ } } else endGroup(pgid, signal);
     };
+    const abort = () => { timedOut = true; end("SIGKILL"); };
+    options.signal?.addEventListener("abort", abort, { once: true });
     child.stdout?.setEncoding("utf8").on("data", (chunk: string) => { if (stdout.length < cap) stdout += chunk.slice(0, cap - stdout.length); });
     child.stderr?.setEncoding("utf8").on("data", (chunk: string) => { if (stderr.length < cap) stderr += chunk.slice(0, cap - stderr.length); });
     child.once("error", error => {
@@ -318,7 +329,12 @@ export function runBoundedStatus(file: string, args: readonly string[], options:
     });
     // The command answered: anything it left behind in its group is ended now (the group can't be reused while any of
     // it is alive), so nothing outlives the check.
-    child.once("exit", exitCode => { code = exitCode; end("SIGKILL"); });
+    child.once("exit", exitCode => {
+      code = exitCode;
+      end("SIGKILL");
+      options.signal?.removeEventListener("abort", abort);
+      options.group?.(0, options.cwd);
+    });
     child.once("close", () => finish({ code: timedOut ? 124 : code ?? -1, stdout, stderr, timedOut, notFound: false }));
     timers.push(setTimeout(() => {
       timedOut = true;
@@ -351,32 +367,45 @@ export type StatusProbeOptions = {
   aclFor?: (deadline: number) => AclReader | null;
 };
 
-/**
- * The sign-in checker's probe (provider-connection.ts createConnectionChecker): finds the binary as above, checks it
- * again right before the start, and runs it bounded with its own environment and an empty working folder. A binary that
- * isn't there answers "not found"; one that isn't trusted runs nothing and answers what its sign-in check reads as
- * unknown.
- */
-export function statusProbe(options: StatusProbeOptions = {}): (file: string, args: readonly string[], runOptions?: RunOptions) => Promise<ExecResult> {
+/** Resolve a status or setup command twice. Only the first resolution supplies the environment. The second
+ * has its own ACL reader and must agree on both the launcher and interpreter. */
+export function prepareCommand(file: string, env: Env, untrusted: readonly string[], deadline: number,
+  uid = process.getuid?.(), aclFor: (at: number) => AclReader | null = boundedAcl) {
+  const trustWith = (acl: AclReader | null): StatusTrust => ({ path: env["PATH"] ?? "", uid, untrusted, acl });
+  const trust = trustWith(aclFor(deadline));
+  const found = resolveLaunch(file, trust);
+  if (!found.ok) return found;
+  const childEnv = { ...statusEnvironment(env, trust), PATH: launchPath(found, trust) };
+  return { ok: true, confirm() {
+    const again = resolveLaunch(file, trustWith(aclFor(deadline)));
+    if (!again.ok || again.real !== found.real || again.file !== found.file) return null;
+    return { file: found.file, args: found.args, env: childEnv };
+  } } as const;
+}
+
+/** The worker and the in-process checker use the same launch path and refusal codes. */
+export function statusProbe(options: StatusProbeOptions & {
+  deadline?: number;
+  group?: (pid: number, cwd: string) => void;
+  signal?: AbortSignal;
+  admit?: () => Promise<boolean>;
+  unchanged?: (before: string[]) => Promise<boolean>;
+} = {}): (file: string, args: readonly string[], runOptions?: RunOptions) => Promise<ExecResult> {
   return async (file, args, runOptions) => {
-    const deadline = Date.now() + Math.min(runOptions?.timeoutMs ?? STATUS_TIMEOUT_MS, options.timeoutMs ?? STATUS_TIMEOUT_MS);
+    const deadline = options.deadline ?? Date.now() + Math.min(runOptions?.timeoutMs ?? STATUS_TIMEOUT_MS, options.timeoutMs ?? STATUS_TIMEOUT_MS);
     const env = options.env ?? process.env;
     const untrusted = await excludedFolders({ store: options.store, databaseFile: options.databaseFile }, options.untrusted?.() ?? []);
     if (untrusted === null) return REFUSED;
-    const aclFor = options.aclFor ?? ((at: number) => boundedAcl(at));
-    const trustWith = (acl: AclReader | null): StatusTrust => ({ path: env["PATH"] ?? "", uid: options.uid ?? process.getuid?.(), untrusted, acl });
-    const trust = trustWith(aclFor(deadline));
-    const found = resolveLaunch(file, trust);
-    if (!found.ok) return found.missing ? NOT_FOUND : REFUSED;
-    const childEnv = { ...statusEnvironment(env, trust), PATH: launchPath(found, trust) };
-    // Checked again right before the start, with fresh ACL answers: the same program and script, still trusted.
-    const again = resolveLaunch(file, trustWith(aclFor(deadline)));
-    if (!again.ok || again.real !== found.real || again.file !== found.file) return REFUSED;
+    const launch = prepareCommand(file, env, untrusted, deadline, options.uid, options.aclFor);
+    if (!launch.ok) return launch.missing ? NOT_FOUND : REFUSED;
+    if (options.admit && !await options.admit()) return REFUSED;
+    const found = launch.confirm();
+    if (!found || (options.unchanged && !await options.unchanged(untrusted))) return REFUSED;
     // A fresh, empty working folder of this check's own, gone after it.
     let cwd: string;
     try { cwd = mkdtempSync(join(tmpdir(), "toolroll-status-")); } catch { return REFUSED; }
     try {
-      return await runBoundedStatus(found.file, [...found.args, ...args], { env: childEnv, cwd, timeoutMs: deadline - Date.now(), maxBuffer: Math.min(runOptions?.maxBuffer ?? STATUS_MAX_BUFFER, STATUS_MAX_BUFFER) });
+      return await runBoundedStatus(found.file, [...found.args, ...args], { env: found.env, cwd, group: options.group, signal: options.signal, timeoutMs: deadline - Date.now(), maxBuffer: Math.min(runOptions?.maxBuffer ?? STATUS_MAX_BUFFER, STATUS_MAX_BUFFER) });
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -389,7 +418,7 @@ export function statusProbe(options: StatusProbeOptions = {}): (file: string, ar
  * command per path (never a recursive one: it is another program's install). Null when it is trusted or isn't there.
  * The check itself is resolveLaunch's, unchanged.
  */
-export function statusBinaryDiagnosis(binary: string, trust: StatusTrust): { why: string; repair: TrustRepair | null } | null {
+export function statusBinaryDiagnosis(binary: string, trust: StatusTrust, deadline = Infinity): { why: string; repair: TrustRepair | null } | null {
   const found = resolveLaunch(binary, trust);
   if (found.ok || found.missing) return null;
   const firstMatch = (name: string): { folder: string; file: string } | null => {
@@ -411,5 +440,5 @@ export function statusBinaryDiagnosis(binary: string, trust: StatusTrust): { why
       if (interpreter !== null) paths.push(interpreter.folder, interpreter.file);
     }
   }
-  return { why: found.why, repair: trust.uid === undefined || paths.length === 0 ? null : trustRepair(paths, { owners: [trust.uid, 0], stickyAbove: true }) };
+  return { why: found.why, repair: trust.uid === undefined || paths.length === 0 ? null : trustRepair(paths, { owners: [trust.uid, 0], stickyAbove: true, deadline }) };
 }

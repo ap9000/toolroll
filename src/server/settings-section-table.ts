@@ -101,8 +101,6 @@ export const SETTINGS_SECTIONS: readonly SectionDeclaration[] = Object.freeze([
     read: ["password-holder"], scope: {}, act: { forget: ["cookie-session"] }, changes: [], opens: false, scripts: [], oldIds: [] },
   { id: "your-password", area: "general", title: "Your password", pinnedFrom: "settings.group-general", policy: GROUP_PAGE,
     read: ["password-holder"], scope: { passwordless: ["installation"] }, act: {}, changes: [], opens: false, scripts: [], oldIds: [] },
-  { id: "version", area: "general", title: "Version", pinnedFrom: "settings.group-general", policy: GROUP_PAGE,
-    read: [], scope: { "updates-version": ["installation"], "package-version": ["operator"] }, act: { updates: ["operator"] }, changes: [], opens: false, scripts: [], oldIds: [] },
   // Solo or team (install-mode.ts): the one line, for everyone signed in; "It's just me" is an instance operator's
   // credential act from a full session, on its own change document.
   { id: "install-mode", area: "general", title: "Solo or team", pinnedFrom: "settings.group-general", policy: GROUP_PAGE,

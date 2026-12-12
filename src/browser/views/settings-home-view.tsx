@@ -1,12 +1,12 @@
 import React, { useEffect, useState } from "react";
 import type { BrowserUpdates } from "../../browser-workspace.js";
-import { SETTINGS_GROUP_ICONS, SETTINGS_GROUPS, plural, type KitIcon } from "../../design/kit.js";
+import { SETTINGS_GROUP_ICONS, plural, type ChipTone, type KitIcon } from "../../design/kit.js";
 import { digestTimes } from "../../digest-times.js";
 import { qualityModeTitle } from "../../quality.js";
 import { HUB_ANCHORS } from "../../settings-anchors.js";
-import { flagsOf, groupTitle, needsByGroup, RESULT_SHOT_CHOICES, settingsNeeds } from "../../settings-shared.js";
+import { flagsOf, groupTitle, needsByGroup, RESULT_SHOT_CHOICES, settingsNavFor, settingsNeeds } from "../../settings-shared.js";
 import type { EmailFacts, ProviderFacts, SettingsFacts, SettingsGroup } from "../../settings-data.js";
-import { KActs, KButton, KChip, KDisclose, KFormRow, KIcon, KLinkButton, KNeedsPanel, KNote, KSettingsShell } from "../ui/kit/index.js";
+import { KActs, KButton, KChip, KCount, KDisclose, KFormRow, KIcon, KLinkButton, KNeedsPanel, KNote, KSettingsShell, SettingsNavContext, RowStatusGlyph, useSettingsGroups } from "../ui/kit/index.js";
 import { HiddenPostForm, PostButton, KCode, KSettingsRecord, KSettingsSection, SettingsAnswer, SettingsSectionForm } from "./settings-form.js";
 import { StandingDirectionsSection } from "./standing-directions-section.js";
 
@@ -24,18 +24,18 @@ function themeWords(theme: string): string { return theme === "light" ? "Light" 
 
 function agentsWords(facts: SettingsFacts): string {
   const signed = facts.providers?.find((one) => one.connection !== null && one.tone === "ok") ?? facts.providers?.find((one) => one.tone === "ok");
-  return signed ? `${signed.name}: ${signed.words}` : facts.providers === null ? "Models, chat and tools" : "No agent signed in yet";
+  return signed ? `${signed.name}: ${signed.words}` : facts.providers === null ? "Choose models for planning and building" : "No agent signed in";
 }
 
 function computersWords(facts: SettingsFacts): string {
-  if (facts.workers === null) return "Connect a builder: the computer that does the work";
+  if (facts.workers === null) return "Manage where tasks run";
   const taking = facts.workers.filter((one) => one.tone === "ok").length;
   return taking === 0 ? "Nothing is taking work yet" : `${plural(taking, "computer", "computers")} taking work`;
 }
 
 function alertsWords(facts: SettingsFacts): string {
   const configured = facts.messaging?.configured ?? [];
-  if (configured.length === 0) return "No chat app yet: alerts stay in Toolroll";
+  if (configured.length === 0) return "Alerts stay in Toolroll";
   const receiving = facts.messaging?.channel ?? (configured.length === 1 ? configured[0]! : null);
   const name = (id: string) => CHAT_APPS.find(([one]) => one === id)?.[1] ?? id;
   return [receiving ? `${name(receiving)}: alerts go here` : "Several chat apps: choose one", facts.telegram.failing ? "Telegram is failing" : null]
@@ -47,10 +47,9 @@ function approvalWords(facts: SettingsFacts): string {
   return [
     facts.permission ? `New tasks: ${facts.permission.mode === "bypassPermissions" ? "Full access" : "Auto"}` : null,
     facts.quality ? `${qualityModeTitle(facts.quality.mode)} quality` : null,
-    "Who approves, and what runs without asking",
   ]
     .filter(Boolean)
-    .join(" · ");
+    .join(" · ") || "Who can approve work";
 }
 
 function accessWords(facts: SettingsFacts): string {
@@ -68,49 +67,35 @@ function accessWords(facts: SettingsFacts): string {
     .join(" · ");
 }
 
-function systemWords(facts: SettingsFacts): string {
-  const latest = facts.updates?.latest;
-  const version =
-    facts.updates === null
-      ? facts.version === null
-        ? null
-        : `Toolroll ${facts.version}`
-      : latest !== null && latest?.newer
-        ? `Toolroll ${facts.updates.current} · ${latest.version} is available`
-        : `Toolroll ${facts.updates.current}`;
-  return [facts.backup?.failed ? "The last backup failed" : null, version, "backups, storage, retention, monitoring"].filter(Boolean).join(" · ");
-}
-
 function SettingsNavLink({
   href,
   title,
   status,
   icon,
+  tone,
+  phone,
   needs = 0,
 }: {
   href: string;
   title: string;
   status: React.ReactNode;
-  icon?: KitIcon;
+  icon?: KitIcon | undefined;
+  tone?: ChipTone | undefined;
+  phone?: boolean;
   needs?: number;
 }): React.ReactElement {
   return (
-    <a className="k-slink" href={href}>
-      {icon ? (
-        <span className="k-slink-ico" aria-hidden="true">
-          <KIcon name={icon} />
-        </span>
-      ) : null}
+    <a className={phone ? "k-slink k-phone-only" : "k-slink"} href={href}>
+      {needs || tone !== undefined ? <RowStatusGlyph tone={tone ?? "needs"} /> : icon ? <KIcon name={icon} /> : null}
       <span className="k-slink-body">
         <span className="k-slink-t">
           {title}
-          {needs > 0 ? <span className="k-count">{needs}</span> : null}
+          {needs > 0 && <KCount n={needs} />}
         </span>
+        {needs > 0 && <span className="k-sr">{needs === 1 ? " item needs you" : " items need you"}</span>}
         <span className="k-slink-s">{status}</span>
       </span>
-      <span className="k-slink-arr" aria-hidden="true">
-        ›
-      </span>
+      <span className="k-chev" aria-hidden="true" />
     </a>
   );
 }
@@ -136,39 +121,32 @@ function HubView({ facts, flags }: { facts: SettingsFacts; flags: Record<string,
 
   const items = settingsNeeds(facts);
   const counts = needsByGroup(items);
+  const groups = useSettingsGroups();
   const words: Record<string, string> = {
-    general: [
-      `Theme: ${themeWords(facts.theme).toLowerCase()}`,
-      facts.version === null ? null : `Toolroll ${facts.version}`,
-      `advanced features ${advancedOn(facts) ? "on" : "off"}`,
-    ]
-      .filter(Boolean)
-      .join(" · "),
+    general: `${themeWords(facts.theme)} · advanced features ${advancedOn(facts) ? "on" : "off"}`,
     agents: agentsWords(facts),
     computers: computersWords(facts),
     alerts: alertsWords(facts),
     approval: approvalWords(facts),
-    projects:
-      facts.projects.length === 0
-        ? "No projects yet"
-        : `${plural(facts.projects.length, "project", "projects")} · network, checks, pull requests and tools for each`,
+    projects: facts.projects.length === 1 ? facts.projects[0]!.name : facts.projects.length ? plural(facts.projects.length, "project", "projects") : "No projects yet",
     access: accessWords(facts),
-    spend: "Monthly limits and the spend report",
-    system: systemWords(facts),
+    spend: "Recorded API cost and monthly limits",
+    system: facts.backup?.failed ? facts.backup.words : "Updates, backups and storage",
+  };
+  const setup: Record<string, ChipTone> = {
+    agents: facts.providers?.some(one => one.tone === "ok") ? "done" : "",
+    computers: facts.workers?.some(one => one.tone === "ok") ? "done" : flags.computers ? "needs" : "",
+    projects: facts.projects.length ? "done" : "",
   };
 
-  const shown = SETTINGS_GROUPS.filter(([, slug]) => slug !== "spend" || facts.operator)
-    .filter(([, slug]) => slug !== "system" || facts.operator || facts.approver)
-    .filter(([, slug]) => slug !== "spend" || advancedOn(facts));
-
   return (
-    <KSettingsShell group="hub" title="Settings" flags={flags}>
+    <KSettingsShell group="hub" title="Overview" flags={flags}>
       <SettingsAnswer said={facts.said} problem={facts.problem} />
       <KNeedsPanel
-        items={items.map((item, index) => ({
+        items={items.map(item => ({
           title: item.title,
           text: item.text,
-          action: <KLinkButton href={item.action[1]} variant={index === 0 ? "primary" : "outline"} label={item.action[0]} />,
+          action: <KLinkButton href={item.action[1]} label={item.action[0]} />,
         }))}
       />
       {facts.local?.owner === true && !facts.local.passwordSet ? (
@@ -183,13 +161,15 @@ function HubView({ facts, flags }: { facts: SettingsFacts; flags: Record<string,
         </KSettingsSection>
       ) : null}
       <SettingsNavList label="Settings groups">
-        {shown.map(([label, slug, href]) => (
+        {groups.map(([label, slug, href]) => (
           <SettingsNavLink
             key={slug}
             href={href}
             title={label}
             status={words[slug] ?? ""}
-            icon={SETTINGS_GROUP_ICONS[slug] as KitIcon}
+            icon={SETTINGS_GROUP_ICONS[slug]}
+            tone={setup[slug]}
+            phone={setup[slug] === undefined || flags[slug] === true}
             needs={counts[slug] ?? 0}
           />
         ))}
@@ -305,18 +285,18 @@ function AgentsGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record
       {facts.workers !== null ? (
         <div id="workers">
           <SettingsNavList label="Computers">
-            <SettingsNavLink href="/settings/computers?section=builders" title="Computers that build" status="In Settings → Computers" />
+            <SettingsNavLink href="/settings/computers?section=builders" icon="server" title="Computers that build" status="In Settings → Computers" />
           </SettingsNavList>
         </div>
       ) : null}
       <SettingsNavList label="In this group">
-        <SettingsNavLink href="/settings/models" title="Models" status="Which model plans, builds and reviews" />
-        <SettingsNavLink href="/settings/lead" title="Chat" status="The assistant you chat with" />
-        {advancedOn(facts) ? <SettingsNavLink href="/settings/lead/subagents" title="Subagents" status="Helpers the lead looks after" /> : null}
-        <SettingsNavLink href="/settings/tools" title="Tools" status="What builds can use, per project" />
-        <SettingsNavLink href="/settings/skills" title="Plug-ins" status="Reusable instructions for agents" />
-        <SettingsNavLink href="/settings/knowledge" title="Knowledge" status="What agents know about each project" />
-        {advancedOn(facts) ? <SettingsNavLink href="/settings/learning" title="Learning" status="Lessons kept from finished work" /> : null}
+        <SettingsNavLink href="/settings/models" icon="cpu" title="Models" status="Which model plans, builds and reviews" />
+        <SettingsNavLink href="/settings/lead" icon="send" title="Chat" status="Choose your chat assistant" />
+        {advancedOn(facts) ? <SettingsNavLink href="/settings/lead/subagents" icon="agents" title="Subagents" status="Manage your assistant’s helpers" /> : null}
+        <SettingsNavLink href="/settings/tools" icon="settings" title="Tools" status="What builds can use, per project" />
+        <SettingsNavLink href="/settings/skills" icon="bolt" title="Plug-ins" status="Reusable instructions for agents" />
+        <SettingsNavLink href="/settings/knowledge" icon="file" title="Knowledge" status="What agents know about each project" />
+        {advancedOn(facts) ? <SettingsNavLink href="/settings/learning" icon="list" title="Learning" status="Lessons kept from finished work" /> : null}
       </SettingsNavList>
       <StandingDirectionsSection projects={facts.projects.map((p) => p.name)} />
     </KSettingsShell>
@@ -557,6 +537,7 @@ function AlertsGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record
               key={id}
               href={`/settings/${id}`}
               title={name}
+              tone={id === "telegram" && facts.telegram.failing ? "failed" : configured.includes(id) ? "done" : ""}
               needs={id === "telegram" && facts.telegram.failing ? 1 : 0}
               status={
                 facts.messaging === null
@@ -855,15 +836,16 @@ function ProjectsGroupView({ facts, flags }: { facts: SettingsFacts; flags: Reco
                 key={one.repo}
                 href={`/settings/project?repo=${encodeURIComponent(one.repo)}`}
                 title={one.name}
+                icon="folder"
                 status={<span className="k-mono">{one.repo}</span>}
               />
             ))}
           </SettingsNavList>
           <SettingsNavList label="For each project">
-            <SettingsNavLink href="/settings/checks" title="Checks" status="What runs after each build" />
-            <SettingsNavLink href="/settings/pull-requests" title="Pull requests" status="How finished work reaches GitHub" />
-            <SettingsNavLink href="/settings/tools" title="Tools" status="What builds can use" />
-            <SettingsNavLink href="/control" title="Builder setup" status="Agent, model and preparation command" />
+            <SettingsNavLink href="/settings/checks" icon="tasks" title="Checks" status="What runs after each build" />
+            <SettingsNavLink href="/settings/pull-requests" icon="code" title="Pull requests" status="How finished work reaches GitHub" />
+            <SettingsNavLink href="/settings/tools" icon="settings" title="Tools" status="What builds can use" />
+            <SettingsNavLink href="/control" icon="server" title="Builder setup" status="Agent, model and preparation command" />
           </SettingsNavList>
         </>
       )}
@@ -878,7 +860,7 @@ function AccessGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record
       <SettingsAnswer said={facts.said} problem={facts.problem} />
       <SettingsNavList label="People and sign-in">
         <SettingsNavLink
-          href="/people"
+          href="/people" icon="people"
           title="People"
           status={
             people === null
@@ -890,28 +872,28 @@ function AccessGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record
           }
         />
         <SettingsNavLink
-          href="/settings/sessions"
+          href="/settings/sessions" icon="list"
           title="Sessions and tokens"
           status={`${plural(facts.access.sessions, "session", "sessions")} signed in · ${plural(facts.access.tokens, "API token", "API tokens")}`}
         />
-        {facts.approver ? <SettingsNavLink href="/settings/phone" title="Phone" status="The Toolroll iPhone app: pair, rename and remove phones" /> : null}
+        {facts.approver ? <SettingsNavLink href="/settings/phone" icon="monitor" title="Phone" status="Pair, rename or remove an iPhone" /> : null}
         {facts.operator && (advancedOn(facts) || facts.sso !== null) ? (
           <SettingsNavLink
-            href="/settings/sign-in"
+            href="/settings/sign-in" icon="people"
             title="Sign-in with a provider"
             status={facts.sso === null ? "Not set up: everyone uses a password" : `People sign in with ${facts.sso}`}
           />
         ) : null}
         {facts.operator && (advancedOn(facts) || facts.passwordless === true) ? (
           <SettingsNavLink
-            href="/settings/passwordless"
+            href="/settings/passwordless" icon="shield"
             title="Passwordless"
             status={facts.passwordless ? "On: most approvals need no password" : "Off: approvals ask for your password"}
           />
         ) : null}
         {facts.local?.canTurnOff === true ? (
           <div id="local-mode">
-            <SettingsNavLink href="/settings/general?section=local-mode" title="Local mode" status="On · in General" />
+            <SettingsNavLink href="/settings/general?section=local-mode" icon="home" title="Local mode" status="On · in General" />
           </div>
         ) : null}
       </SettingsNavList>
@@ -962,40 +944,46 @@ function UpdatesSummarySection({ updates }: { updates: BrowserUpdates }): React.
 
 function SystemGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record<string, boolean> }): React.ReactElement {
   return (
-    <KSettingsShell group="system" title={groupTitle("system")} lead="This Toolroll’s version, backups, storage and what leaves this computer." flags={flags}>
+    <KSettingsShell group="system" title={groupTitle("system")} flags={flags}>
       <SettingsAnswer said={facts.said} problem={facts.problem} />
       {facts.updates !== null ? <UpdatesSummarySection updates={facts.updates} /> : null}
+      {facts.runtimeDrift && <KNote>{facts.runtimeDrift}</KNote>}
+      {facts.firstResult && <KNote>{facts.firstResult}</KNote>}
       <SettingsNavList label="In this group">
-        {facts.operator ? (
+        {facts.operator && (
           <>
             <SettingsNavLink
-              href="/settings/updates"
+              href="/settings/updates" icon="arrow"
               title="Updates"
-              status={facts.updates === null ? "Toolroll’s own version" : `Toolroll ${facts.updates.current}`}
+              status={!facts.updates && facts.version ? `Toolroll ${facts.version}` : "Manage updates"}
             />
             <SettingsNavLink
-              href="/settings/backups"
+              href="/settings/backups" icon="server"
               title="Backups"
               status={facts.backup?.words ?? "When and where the database is copied"}
+              tone={facts.backup?.failed ? "failed" : undefined}
               needs={facts.backup?.failed ? 1 : 0}
             />
-            <SettingsNavLink href="/settings/storage" title="Storage" status="Task folders on this computer, and cleaning them up" />
-            <SettingsNavLink href="/settings/retention" title="Retention" status="How long run logs and chats are kept" />
+            <SettingsNavLink href="/settings/storage" icon="folder" title="Storage" status="Manage task folders on this computer" />
+            <SettingsNavLink href="/settings/retention" icon="list" title="Retention" status="How long run logs and chats are kept" />
             {advancedOn(facts) ? (
-              <SettingsNavLink href="/settings/monitoring" title="Monitoring" status="Send the audit stream and traces to your own systems" />
+              <SettingsNavLink href="/settings/monitoring" icon="monitor" title="Monitoring" status="Send the audit stream and traces to your own systems" />
             ) : null}
-            <SettingsNavLink href="/settings/data" title="Data export" status="Everything except secrets, as one download" />
-            <SettingsNavLink href="/settings/integrations" title="Integrations" status="Which connected services work" />
+            <SettingsNavLink href="/settings/data" icon="file" title="Data export" status="Everything except secrets, as one download" />
           </>
-        ) : (
-          <SettingsNavLink href="/settings/integrations" title="Integrations" status="Which connected services work" />
         )}
+        <SettingsNavLink href="/settings/integrations" icon="flows" title="Integrations" status="Check connected services" />
       </SettingsNavList>
     </KSettingsShell>
   );
 }
 
 export function SettingsHomeView({ group, facts }: { group: SettingsGroup; facts: SettingsFacts }): React.ReactElement {
+  const nav = settingsNavFor(facts.operator, facts.approver, advancedOn(facts));
+  return <SettingsNavContext.Provider value={nav}>{groupPage(group, facts)}</SettingsNavContext.Provider>;
+}
+
+function groupPage(group: SettingsGroup, facts: SettingsFacts) {
   const flags = flagsOf(needsByGroup(settingsNeeds(facts)));
   switch (group) {
     case "hub":

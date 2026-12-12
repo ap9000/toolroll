@@ -14,19 +14,11 @@ public enum DecisionRiskLevel: String, Codable, Equatable, Hashable, Sendable {
         self = DecisionRiskLevel(rawValue: raw) ?? .other
     }
 
-    /// Normalized bar length fraction (low, medium and high differ in length as well as lightness).
-    public var barFraction: Double {
-        switch self {
-        case .low: return 0.30
-        case .medium, .other: return 0.62
-        case .high: return 1.00
-        }
-    }
-
     public var spokenWord: String {
         switch self {
         case .low: return "low"
-        case .medium, .other: return "medium"
+        case .medium: return "medium"
+        case .other: return "unknown"
         case .high: return "high"
         }
     }
@@ -61,6 +53,16 @@ public struct ApprovalDecision: Codable, Equatable, Sendable {
         public let undo: DecisionRiskLevel
         public let proof: DecisionRiskLevel
         public let secrets: DecisionRiskLevel
+
+        /// Unknown levels need the same visibility as other non-routine terms.
+        public var notable: [(label: String, level: DecisionRiskLevel)] {
+            [
+                ("Change scope", reach),
+                ("Rollback risk", undo),
+                ("Verification risk", proof),
+                ("Sensitive access", secrets),
+            ].filter { $0.1 != .low }
+        }
 
         public init(
             reach: DecisionRiskLevel,

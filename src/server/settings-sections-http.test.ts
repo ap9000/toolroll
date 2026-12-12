@@ -9,6 +9,7 @@ import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import * as signIn from "../agent-thread/sign-in.js";
 import { mintApiToken } from "../api-tokens.js";
 import { setLimitOverride } from "../request-budget.js";
 import { addApprover } from "../scope.js";
@@ -60,9 +61,11 @@ describe("General, per persona", () => {
   test("each reads what it reads today, and an API token reads without the controls", async () => {
     const read = async (headers: Record<string, string>) => { const answer = await get("/settings/general", headers); expect(answer.status).toBe(200); return nativePage(await answer.text()); };
     const operator = await read({ cookie: sessions.operator.cookie });
-    expect(sectionsOf(operator)).toEqual(["appearance", "this-browser", "your-password", "version", "install-mode", "owner-mode", "task-sizing", "flexible", "flexible-sign-in", "advanced"]);
+    expect(sectionsOf(operator)).toEqual(["appearance", "this-browser", "your-password", "install-mode", "owner-mode", "task-sizing", "flexible", "flexible-sign-in", "advanced"]);
     const viewer = await read({ cookie: sessions.viewer.cookie });
-    expect(sectionsOf(viewer)).toEqual(["appearance", "this-browser", "your-password", "version", "install-mode", "owner-mode", "task-sizing", "flexible", "advanced"]);
+    expect(sectionsOf(viewer)).toEqual(["appearance", "this-browser", "your-password", "install-mode", "owner-mode", "task-sizing", "flexible", "advanced"]);
+    expect(viewer).not.toContain('href="/settings/system"');
+    expect(operator).toContain('href="/settings/system"');
     expect(viewer).toContain("Forget now");
     expect(viewer).toContain('action="/settings/advanced"');
     // Task sizing: everyone with installation access reads it; only an instance operator is offered the change.
@@ -75,7 +78,7 @@ describe("General, per persona", () => {
     expect(sectionsOf(limited)).toEqual(["appearance", "this-browser", "your-password", "install-mode", "owner-mode", "flexible-sign-in", "advanced"]);
     expect(limited).not.toContain("/settings/passwordless");
     const bearer = await read({ authorization: `Bearer ${token}` });
-    expect(sectionsOf(bearer)).toEqual(["appearance", "this-browser", "your-password", "version", "install-mode", "owner-mode", "task-sizing", "flexible", "advanced"]);
+    expect(sectionsOf(bearer)).toEqual(["appearance", "this-browser", "your-password", "install-mode", "owner-mode", "task-sizing", "flexible", "advanced"]);
     expect(bearer).not.toContain("Forget now");
     expect(bearer).not.toContain('action="/settings/advanced"');
   });
@@ -94,7 +97,7 @@ describe("General, per persona", () => {
   });
 });
 
-describe("General without installation data (no Telegram file)", () => {
+describe("System without installation data (no Telegram file)", () => {
   test("an instance operator still reads the version Toolroll runs; a viewer has none to read", async () => {
     const bare = realpathSync(mkdtempSync(join(tmpdir(), "so-sections-bare-")));
     const plain = openStore(":memory:");
@@ -108,12 +111,11 @@ describe("General without installation data (no Telegram file)", () => {
       try {
         const page = async (name: string, password: string) => {
           const login = await fetch(`${at}/login`, { method: "POST", body: new URLSearchParams({ name, token: password }), redirect: "manual" });
-          return (await fetch(`${at}/settings/general`, { headers: { cookie: (login.headers.get("set-cookie") ?? "").split(";")[0]! } })).text();
+          return nativePage(await (await fetch(`${at}/settings/system`, { headers: { cookie: (login.headers.get("set-cookie") ?? "").split(";")[0]! } })).text());
         };
         const operator = await page("alex", alex.token);
-        expect(sectionsOf(operator)).toContain("version");
         expect(operator).toContain(PACKAGE_VERSION);
-        expect(sectionsOf(await page("vera", vera.token))).not.toContain("version");
+        expect(await page("vera", vera.token)).not.toContain(PACKAGE_VERSION);
       } finally { await new Promise<void>(resolve => console_.close(() => resolve())); }
     } finally { plain.close(); rmSync(bare, { recursive: true, force: true }); }
   });
@@ -121,7 +123,8 @@ describe("General without installation data (no Telegram file)", () => {
 
 describe("one canonical project, decided before any section loads", () => {
   test("two is a 400; unknown and foreign are one 404 with the same words; nothing is read for either", async () => {
-    const reads = vi.spyOn(store, "firstSuccessAt");
+    // Track a General loader. The first-result note now belongs to System.
+    const reads = vi.spyOn(signIn, "flexibleSignInStatus");
     try {
       const both = await get(`/settings/general?repo=${encodeURIComponent(repo)}&repo=${encodeURIComponent(other)}`, { cookie: sessions.operator.cookie });
       expect(both.status).toBe(400);

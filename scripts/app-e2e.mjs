@@ -751,19 +751,19 @@ async function approveOnPage(id) {
   const approved = rows(`SELECT approved_by FROM task_scope WHERE task_id = '${id}'`)[0];
   if (approved?.approved_by !== "alex") throw new Error(`${id} wasn't approved: ${(await page.locator("body").innerText()).slice(0, 300)}`);
 }
-/** A result's completion on its task page: its one exact-receipt /complete form, wherever the page puts it — the Ready
- * status box's Mark complete when nothing more is owed, else the decision's Accept. Waits until there is exactly one, its
- * button showing; returns the form, the button, where it is and its words. */
+/** A task has exactly one visible completion, after the evidence and review. */
 async function theCompletion(on, id, what = "the completion") {
   const form = on.locator(`form[action="/t/${id}/complete"]`);
   const button = form.locator("button[data-accept-result]");
   await until(`exactly one /complete form (${what})`, async () => (await form.count()) === 1 && await button.isVisible().catch(() => false),
     { timeoutMs: 30_000, everyMs: 200, seen: async () => `${await form.count()} /complete forms` });
-  const place = (await on.locator(`[data-task-status] form[action="/t/${id}/complete"]`).count()) === 1 ? "status box" : "decision";
   const label = ((await button.textContent()) ?? "").trim();
-  // Mark complete only ever stands in the status box, and the status box never offers anything else that posts.
-  if ((place === "status box") !== (label === "Mark complete")) throw new Error(`the completion reads "${label}" in the ${place}`);
-  return { form, button, place, label };
+  if (!(await form.evaluate(node => {
+    const panel = document.querySelector("[data-result-view=checks]");
+    return node.closest("[data-result-decision]") && panel && (panel.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }))) throw new Error("completion must follow the result evidence");
+  if (label === "Finish task" && await form.locator("[name=accept], [name=note]").count()) throw new Error("Finish task still owes an acceptance");
+  return { form, button, place: "decision", label };
 }
 
 /** Wait for a task's build to finish with its checks passed; returns the run. */
@@ -837,26 +837,34 @@ await journey("task", SCRIPTED, "Claude builds it, the project's checks pass, an
   // What a person sees: checks passed (the task's header says it once), and the decision after the evidence says what
   // accepting does: plain Accept once the person's own checks are answered, since the machine's saved requirement list
   // is on record and every requirement is met (never "Accept without checks" when the checks passed).
-  // The checks fact reads in the leading status, before its act.
+  const layout = await page.locator("[data-task-outcome]").evaluate(outcome => {
+    const rect = selector => document.querySelector(selector).getBoundingClientRect();
+    const title = rect(".so-task-page h1"), tools = rect(".so-task-tools");
+    const check = outcome.querySelector("[data-status-detail=checks] a");
+    const key = check.closest("dd").previousElementSibling.getBoundingClientRect(), value = check.getBoundingClientRect();
+    return { phone: matchMedia("(max-width: 760px)").matches, titleClear: title.bottom <= tools.top,
+      tabsVisible: rect("[data-result-tab=summary]").bottom <= innerHeight, warnings: !!outcome.querySelector("[data-result-warnings]"),
+      sideBySide: key.right <= value.left, tap: value.height };
+  });
+  if (!layout.titleClear || (!layout.tabsVisible && !layout.warnings)) throw new Error(`Result header: ${JSON.stringify(layout)}`);
+  if (layout.phone && (!layout.sideBySide || layout.tap < 44)) throw new Error(`Phone check fact: ${JSON.stringify(layout)}`);
   const status = (await page.locator('[data-task-outcome] [data-task-status] [data-status-detail="checks"]').first().textContent()) ?? "";
   if (!/Passed/.test(status)) throw new Error(`the task's checks say: ${status.slice(0, 200)}`);
   const checks = "passed";
   // A requirement the planner left for a person: each Looks right counts at once, and Accept waits on them.
   const mine = await page.locator("[data-check-item] button[data-looks-right]").all();
-  // While one of yours waits, the status box only points to it: it never offers the completion yet.
+  // While one of yours waits, the status box never offers the completion yet.
   if (mine.length > 0 && (await page.locator(`[data-task-status] form[action="/t/${firstTask}/complete"]`).count()) !== 0) throw new Error("the status box offered the completion before your own check was answered");
   for (const looks of mine) await looks.click();
-  // The completion, once: checks passed and nothing more owed, it is the status box's Mark complete; an acceptance still
-  // owed (your check, recorded with it) keeps it the decision's Accept, which says what accepting does.
   const completion = await theCompletion(page, firstTask, "after your checks");
-  if (completion.place === "decision") {
-    const decision = await page.locator("[data-result-decision]").first().innerText();
-    if (!/^Accept$/m.test(decision) || !/Finishes the task/.test(decision)) throw new Error(`the decision says: ${decision.slice(0, 200)}`);
-  } else if (mine.length > 0) throw new Error("an acceptance of your check moved up as Mark complete");
+  const decision = await page.locator("[data-result-decision]").first().innerText();
+  const expected = (await completion.form.locator("[name=accept]").count()) ? "Accept result" : "Finish task";
+  if (completion.label !== expected || !/Finishes the task/.test(decision)) throw new Error(`the decision says: ${decision.slice(0, 200)}`);
+  if (mine.length > 0 && expected === "Finish task") throw new Error("your check requires an explicit acceptance");
   await page.locator('a[data-result-tab="changes"]').click();
   await until("the changed files", async () => /src\/math\.js/.test(await page.locator("body").innerText()), { timeoutMs: 10_000, everyMs: 500 });
   await shot("result-changes");
-  // Accept and finish: one request accepts and completes it; no Mark complete follows.
+  // Accept result: one request accepts and completes it; no Finish task follows.
   const posts = [];
   const counted = request => { if (request.method() === "POST") posts.push(new URL(request.url()).pathname); };
   page.on("request", counted);
@@ -875,9 +883,9 @@ await journey("task", SCRIPTED, "Claude builds it, the project's checks pass, an
 async function sendBack(id, note) {
   const run = latestBuild(id);
   await page.goto(`${base}/t/${encodeURIComponent(id)}?tab=result&run=${run.id}`);
-  // Three verbs (docs/plans/plain-toolroll.md P1.3): the result's acts read Accept, Send back or Retry, nothing else.
+  // A completion can also record acceptance in the same post.
   const verbs = await page.locator("[data-result-acts] [data-act]").allInnerTexts();
-  if (verbs.some(one => !/^(Accept( anyway| without checks| without your check)?|Send back|Retry|Check again)$/.test(one.trim()))) throw new Error(`the result's acts say: ${verbs.join(" · ")}`);
+  if (verbs.some(one => !/^(Finish task|Accept( result| anyway| without checks| without your check)?|Send back|Retry|Check again)$/.test(one.trim()))) throw new Error(`the result's acts say: ${verbs.join(" · ")}`);
   await page.locator('a[href="#request-changes"]').first().click();
   const box = page.locator('#comment-form textarea[name="note"]');
   await box.waitFor({ timeout: 10_000 });
@@ -993,7 +1001,7 @@ await journey("task", SCRIPTED, "Keyboard only: n opens New task, a sleeps on th
   await gotoSettled(page, `${base}/t/${encodeURIComponent(id)}?tab=result`);
   await page.locator("[data-result-panel]").first().waitFor({ timeout: 20_000 });
   for (const looks of await page.locator("[data-check-item] button[data-looks-right]").all()) await looks.click();
-  // a: presses the one completion (Mark complete in the status box, or the decision's Accept), one request.
+  // a: presses the one completion (Finish task or Accept result), one request.
   await theCompletion(page, id, "before pressing a");
   const accepted = page.waitForNavigation({ timeout: 30_000 });
   const posts = await pressKey("a");
@@ -1574,14 +1582,12 @@ await journey("pages", SCRIPTED, "A task with an open question opens in place, o
   await kept("a reload");
   if (await same(page)) throw new Error("the reload kept the document");
   // Leaving through one of the result's own forms is an ordinary form post: Accept finishes the task. The completion is
-  // the result's one exact-receipt /complete form, wherever the task page puts it: the Ready status box's Mark complete
-  // when nothing more is owed, else the decision's Accept. Never two; never in the status box while a check of yours waits.
+  // the result's one exact-receipt /complete form, after the evidence.
   await page.evaluate(() => { window.__sameDocument = true; });
   const looksRight = await page.locator("[data-check-item] button[data-looks-right]:visible").all();
   if (looksRight.length > 0) {
     if ((await page.locator(`[data-task-status] form[action="/t/${id}/complete"]`).count()) !== 0) throw new Error("the status box offered the completion before your own check was answered");
-    const lead = page.locator("[data-task-status] [data-review-and-accept]");
-    if ((await lead.count()) > 0 && !(await lead.getAttribute("href") ?? "").startsWith("#")) throw new Error("Review and accept leaves the page instead of going to your check");
+    if (await page.locator("[data-ink-act=accept]").count()) throw new Error("Accept was primary before your check was answered");
   }
   for (const looks of looksRight) await looks.click();
   const done = await theCompletion(page, id, "after your checks");

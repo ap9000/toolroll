@@ -199,7 +199,7 @@ struct BrowserHomeView: View {
                                                             .font(.body.weight(.medium))
                                                             .foregroundStyle(ToolrollTheme.ink)
                                                         if profile.activeSession?.takeover == true {
-                                                            InkChip(text: "Takeover")
+                                                            StatusLabel(word: "Takeover", tone: .needs)
                                                         } else if profile.activeSession != nil {
                                                             Text("Live")
                                                                 .font(.caption.weight(.semibold))
@@ -388,7 +388,7 @@ struct BrowserSessionView: View {
                         .lineLimit(1)
                 } else if !session.origin.isEmpty {
                     Text(session.origin.replacingOccurrences(of: "https://", with: ""))
-                        .font(.caption.monospaced())
+                        .font(.caption)
                         .foregroundStyle(ToolrollTheme.muted)
                         .lineLimit(1)
                 }

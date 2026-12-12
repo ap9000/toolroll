@@ -49,7 +49,7 @@ public struct BeforeAfterProofView: View {
         compact ? 156 : 228
     }
 
-    private var changedBadgeText: String? {
+    private var changeSummary: String? {
         guard let visualDiff else { return nil }
         if visualDiff.isIdentical {
             return "Identical"
@@ -80,12 +80,6 @@ public struct BeforeAfterProofView: View {
             )
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
-        .padding(compact ? 10 : 12)
-        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
-        )
         .task(id: diffCacheKey) {
             await computeDiff()
         }
@@ -121,16 +115,8 @@ public struct BeforeAfterProofView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
 
-                if let badge = changedBadgeText {
-                    Text(badge)
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(visualDiff?.isIdentical == true ? ToolrollPalette.muted : ToolrollPalette.signal)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            (visualDiff?.isIdentical == true ? ToolrollPalette.raised : ToolrollPalette.signalSoft),
-                            in: Capsule()
-                        )
+                if let summary = changeSummary {
+                    Text(summary).font(.callout).foregroundStyle(.secondary)
                 }
 
                 Spacer(minLength: 4)
@@ -174,49 +160,23 @@ public struct BeforeAfterProofView: View {
                 }
             }
 
-            HStack(spacing: 4) {
-                ForEach(BeforeAfterCompareMode.allCases) { item in
-                    let active = mode == item
-                    Button {
-                        withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
-                            mode = item
-                        }
-                    } label: {
-                        Text(item.rawValue)
-                            .font(.system(size: 11, weight: active ? .semibold : .medium))
-                            .foregroundStyle(active ? ToolrollPalette.onSignal : ToolrollPalette.muted)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(
-                                active ? ToolrollPalette.signal : Color.clear,
-                                in: Capsule()
-                            )
-                            .contentShape(Capsule())
+            HStack {
+                Picker("Comparison", selection: $mode) {
+                    ForEach(BeforeAfterCompareMode.allCases) { item in
+                        Text(item.rawValue).tag(item)
                     }
-                    .buttonStyle(.plain)
                 }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .fixedSize()
 
                 Spacer()
 
-                Button {
+                Button("Zoom", systemImage: "arrow.up.left.and.arrow.down.right") {
                     isLightboxOpen = true
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 9.5, weight: .semibold))
-                        Text("Zoom")
-                            .font(.system(size: 10.5, weight: .medium))
-                    }
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
                 }
-                .buttonStyle(.plain)
-                .toolrollHoverSurface(cornerRadius: 5, isSelected: false)
+                .fixedSize()
             }
-            .padding(2)
-            .background(ToolrollPalette.raised, in: Capsule())
-            .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
         }
     }
 
@@ -329,18 +289,8 @@ public struct BeforeAfterProofView: View {
                     .padding(6)
             }
 
-            HStack(spacing: 6) {
-                cornerTag("Pixel diff")
-                if let badge = changedBadgeText {
-                    Text(badge)
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(ToolrollPalette.onSignal)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(ToolrollPalette.signal, in: Capsule())
-                }
-            }
-            .padding(8)
+            cornerTag("Pixel diff")
+                .padding(8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
@@ -355,8 +305,7 @@ public struct BeforeAfterProofView: View {
             .foregroundStyle(ToolrollPalette.ink)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .background(ToolrollPalette.paper.opacity(0.92), in: Capsule())
-            .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 4))
     }
 
     private func computeDiff() async {
@@ -433,45 +382,23 @@ public struct BeforeAfterProofLightbox: View {
 
             if let visualDiff {
                 Text(visualDiff.isIdentical ? "Identical" : String(format: "%.1f%% changed", visualDiff.changedPercent))
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(visualDiff.isIdentical ? ToolrollPalette.muted : ToolrollPalette.signal)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(visualDiff.isIdentical ? ToolrollPalette.paper : ToolrollPalette.signalSoft, in: Capsule())
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
 
             Spacer()
 
-            HStack(spacing: 3) {
-                Button {
-                    showingBefore = true
-                } label: {
-                    Text(beforeLabel)
-                        .font(.system(size: 11, weight: showingBefore ? .semibold : .medium))
-                        .foregroundStyle(showingBefore ? ToolrollPalette.onSignal : ToolrollPalette.muted)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(showingBefore ? ToolrollPalette.signal : Color.clear, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.leftArrow, modifiers: [])
-
-                Button {
-                    showingBefore = false
-                } label: {
-                    Text(afterLabel)
-                        .font(.system(size: 11, weight: !showingBefore ? .semibold : .medium))
-                        .foregroundStyle(!showingBefore ? ToolrollPalette.onSignal : ToolrollPalette.muted)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(!showingBefore ? ToolrollPalette.signal : Color.clear, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.rightArrow, modifiers: [])
+            ControlGroup {
+                Button(beforeLabel) { showingBefore = true }
+                    .fontWeight(showingBefore ? .bold : .regular)
+                    .accessibilityAddTraits(showingBefore ? .isSelected : [])
+                    .keyboardShortcut(.leftArrow, modifiers: [])
+                Button(afterLabel) { showingBefore = false }
+                    .fontWeight(!showingBefore ? .bold : .regular)
+                    .accessibilityAddTraits(!showingBefore ? .isSelected : [])
+                    .keyboardShortcut(.rightArrow, modifiers: [])
             }
-            .padding(2)
-            .background(ToolrollPalette.paper, in: Capsule())
-            .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
+            .fixedSize()
 
             HStack(spacing: 4) {
                 Button {
@@ -485,7 +412,7 @@ public struct BeforeAfterProofLightbox: View {
                 .disabled(zoomScale <= 1.0)
 
                 Text("\(Int((zoomScale * 100).rounded()))%")
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.callout)
                     .foregroundStyle(ToolrollPalette.muted)
                     .frame(width: 40)
 
@@ -585,10 +512,9 @@ public struct BeforeAfterProofLightbox: View {
 
             Text(mode == .diff ? "Pixel diff" : (showingBefore ? beforeLabel : afterLabel))
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(ToolrollPalette.onSignal)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
-                .background(ToolrollPalette.signal, in: Capsule())
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 4))
                 .padding(14)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

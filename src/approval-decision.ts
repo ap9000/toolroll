@@ -20,7 +20,10 @@ const HISTORY_SCAN = 200;
 const HISTORY_ENOUGH = 25;
 
 export function approvalDecisionFor(store: Store, taskId: string, scope: Scope, now: Date, read: DecisionReadContext): ApprovalDecision {
-  return decisionAndDeck(store, taskId, scope, now, read).decision;
+  const { decision } = decisionAndDeck(store, taskId, scope, now, read);
+  // The native stepCardSchema allows 80 characters per advisory line. Send only whole lines that fit.
+  // Its separate Goal row still carries the full signed text. Web reads the unrestricted deck below.
+  return { ...decision, summary: decision.summary.filter(line => line.length <= 80) };
 }
 
 /** The decision and the next one waiting on this person, read from the same deck once: oldest first, wrapping past the

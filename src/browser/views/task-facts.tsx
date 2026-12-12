@@ -3,6 +3,7 @@
  * without the task page (its own chunk, lazy-views.tsx "task"). */
 import type { ReactNode } from "react";
 import type { BrowserTaskDetailGroup, BrowserTaskFact, BrowserTaskView } from "../../browser-workspace.js";
+import type { StatusDetail } from "../../task-status.js";
 import { KFacts } from "../ui/kit/index.js";
 import { cn } from "../ui/kit/utils.js";
 import { threadWhen, whenTitle } from "./when.js";
@@ -17,39 +18,19 @@ function FactValue({ fact }: { fact: BrowserTaskFact }) {
       : <a key={index} href={part.href}>{part.label}</a>)}</>;
 }
 
-/** Highest-signal provenance facts surfaced above the fold (Graphite/Linear pattern): Agent, Base, PR, Blockers, Usage.
- * Purely read-only; full grouped facts stay in the Details drawer. */
-function taskVitalsOf(details: readonly BrowserTaskDetailGroup[] | undefined): { label: string; fact: BrowserTaskFact }[] {
-  if (!details || details.length === 0) return [];
-  const byGroup = (title: string) => details.find(one => one.title === title)?.facts ?? [];
-  const find = (title: string, label: string) => byGroup(title).find(one => one.label === label);
-  const vitals: { label: string; fact: BrowserTaskFact }[] = [];
-  const agent = find("Work", "Agent");
-  if (agent !== undefined) vitals.push({ label: "Agent", fact: agent });
-  const reviewer = find("Work", "Reviewer");
-  if (reviewer !== undefined) vitals.push({ label: "Reviewer", fact: reviewer });
-  const base = find("Work", "Base");
-  if (base !== undefined) vitals.push({ label: "Base", fact: base });
-  const pr = find("Links", "Pull request");
-  if (pr !== undefined) vitals.push({ label: "Pull request", fact: pr });
-  const blocked = find("Links", "Blocked by");
-  if (blocked !== undefined) vitals.push({ label: "Blocked by", fact: blocked });
-  const usage = find("About", "Usage, this attempt") ?? find("About", "Usage, all attempts");
-  if (usage !== undefined) vitals.push({ label: "Usage", fact: usage });
-  return vitals;
+/** Empty publication and intact files belong in Details. A closed PR or missing file still matters. */
+export function routineDetail(one: StatusDetail): boolean {
+  return one.key === "evidence" && one.mark === "ok" || one.key === "pull-request" && one.mark === "none" && one.text === "None";
 }
 
-/** Compact inline provenance strip under the task title: eliminates opening Details or scrolling for agent/base/PR/cost. */
-export function TaskVitals({ details, extra, className, dataAttr = "data-task-vitals" }: { details: readonly BrowserTaskDetailGroup[] | undefined; extra?: readonly { label: string; value: ReactNode }[]; className?: string; dataAttr?: "data-task-vitals" | "data-work-vitals" }) {
-  const vitals = taskVitalsOf(details);
+/** Show only the details marked by the task read. The result may already show the pull request. */
+export function TaskVitals({ details, hasPr = false, extra, className, dataAttr = "data-task-vitals" }: { details: readonly BrowserTaskDetailGroup[] | undefined; hasPr?: boolean; extra?: readonly { label: string; value: ReactNode }[]; className?: string; dataAttr?: "data-task-vitals" | "data-work-vitals" }) {
+  const vitals = (details ?? []).flatMap(group => group.facts.flatMap(fact =>
+    fact.vital == null || (hasPr && fact.vital === "Pull request") ? [] : [{ label: fact.vital, value: <FactValue fact={fact} /> }]));
   const extras = extra ?? [];
   if (vitals.length === 0 && extras.length === 0) return null;
   return <dl className={cn("so-task-vitals", className)} {...(dataAttr === "data-task-vitals" ? { "data-task-vitals": "" } : { "data-work-vitals": "" })}>
-    {vitals.map(one => <div key={one.label} className="so-task-vital" data-vital={one.label.toLowerCase().replace(/\s+/g, "-")}>
-      <dt>{one.label}</dt>
-      <dd><FactValue fact={one.fact} /></dd>
-    </div>)}
-    {extras.map(one => <div key={one.label} className="so-task-vital" data-vital={one.label.toLowerCase().replace(/\s+/g, "-")}>
+    {[...vitals, ...extras].map(one => <div key={one.label} className="so-task-vital" data-vital={one.label.toLowerCase().replace(/\s+/g, "-")}>
       <dt>{one.label}</dt>
       <dd>{one.value}</dd>
     </div>)}
@@ -60,7 +41,9 @@ export function TaskVitals({ details, extra, className, dataAttr = "data-task-vi
  * in a tab (docs/plans/one-page-task-and-agent.md). */
 export function TaskDetails({ view }: { view: BrowserTaskView }) {
   const groups: BrowserTaskDetailGroup[] = (view.details ?? []).filter(group => group.facts.length > 0);
+  const routine = view.status?.status.details.filter(routineDetail) ?? [];
   return <div className="k-sec" data-task-details>
+    {routine.length > 0 && <KFacts rows={routine.map(one => [one.label, one.text] as const)} />}
     {groups.map(group => <section key={group.title} className="k-sec" aria-label={group.title} data-detail-group={group.title}>
       <h3>{group.title}</h3>
       <KFacts rows={group.facts.map(fact => [fact.label, <span key={fact.label} data-detail-fact={fact.label}><FactValue fact={fact} /></span>] as const)} />

@@ -467,10 +467,31 @@ const typeNote = (words: string) => act(() => {
 });
 const pressCardApprove = () => act(() => [...card().querySelectorAll<HTMLButtonElement>("button")].find(one => one.textContent === "Approve and build")!.click());
 
+test("decision card: only a queue has a position, and confirmation keeps the task identity", () => {
+  const view = decideView();
+  const approve = approveOf({ passwordless: false, remembered: false });
+  const decision = { ...view.decide!.decision, question: `Build “${view.title}”?`, waiting: { index: 1, total: 1 } };
+  show({ ...view, approve, decide: { ...view.decide!, decision, approve } });
+  expect(card().querySelector("[data-decide-waiting]")).toBeNull();
+  expect(card().querySelector("h2")?.textContent).toBe(approve.heading);
+  expect(card().textContent).not.toContain(view.title);
+  pressCardApprove();
+  expect(popover()?.textContent).toContain(decision.question);
+  expect(submitted).toEqual([]);
+});
+
 test("decision card, one click: Approve and build sends its note in the one approve post, with the exact digest, and no follow-up", async () => {
   const calls = stubPosts(() => inPlaceAnswer("approved", "Approved."));
   show(decideView());
+  const fold = card().querySelector("[data-decide-note]")!.closest("details")!;
+  expect(fold?.open).toBe(false);
+  act(() => { fold.open = true; });
   typeNote("  Keep the old route working too.  ");
+  act(() => { fold.open = false; });
+  act(() => { fold.open = true; });
+  expect(fold.querySelector("textarea")?.value).toBe("  Keep the old route working too.  ");
+  act(() => { fold.open = false; });
+  expect(new FormData(card() as HTMLFormElement).get("note")).toBe("  Keep the old route working too.  ");
   pressCardApprove();
   await settled(); await settled();
   expect(calls.map(one => `${one.method} ${one.url}`)).toEqual(["GET /t/t-1?format=workspace", "POST /t/t-1/approve"]);
@@ -491,6 +512,8 @@ test("decision card, one click: a kept approval leaves one primary, Next decisio
   pressCardApprove();
   await settled(); await settled();
   const link = card().querySelector<HTMLAnchorElement>("[data-decide-next]")!;
+  expect(card().querySelector("[data-decide-waiting]")).toBeNull();
+  expect(card().querySelector("h2")?.textContent).not.toBe(view.decide!.approve.heading);
   expect(link.textContent).toBe("Next decision");
   expect(link.getAttribute("href")).toBe("/t/t-2?decide=1");
   expect(card().querySelectorAll("button")).toHaveLength(0);
@@ -558,6 +581,8 @@ test("decision card: costs, amendments, deviations and risky access stay visible
   const view = decideView();
   const routineSheet = {
     ...sheetOf("Routine goal", D1),
+    approachRest: "Keep historical versions available for auditing.",
+    steps: ["Read the current data.", "Update the project.", "Verify the new date range."],
     mayDo: {
       ...sheetOf("Routine goal", D1).mayDo,
       decisions: [
@@ -565,17 +590,25 @@ test("decision card: costs, amendments, deviations and risky access stay visible
         { label: "Network", words: "provider only", lines: [] },
         { label: "May cost", words: "up to $2.00 per attempt; the agent is stopped there", lines: [] },
       ],
-      usual: [{ label: "Writes", words: "only its checkout" }],
+      usual: [
+        { label: "Writes", words: "only its checkout" },
+        { label: "Time limit", words: "stops after 12 turns or 20 min without progress" },
+        { label: "Fixes", words: "on the same model, up to 4 turns and 5 min" },
+      ],
       usualSummary: "Your usual project settings: writes only its checkout",
     },
   };
   const routineApprove = { ...view.decide!.approve, sheet: routineSheet };
+  const decision = view.decide!.decision;
+  decision.risk = { reach: "medium", undo: "high", proof: "low", secrets: "high" };
   show({ ...view, approve: routineApprove, decide: { ...view.decide!, approve: routineApprove } }, "routine");
 
   // Plan details stays closed, holding only routine settings and full plan prose.
   const details = card().querySelector<HTMLDetailsElement>("[data-decide-details] details")!;
   expect(details.open).toBe(false);
   expect(details.querySelector("[data-terms-usual]")?.textContent).toContain("only its checkout");
+  for (const line of [routineSheet.lead, routineSheet.approachRest, ...routineSheet.steps]) expect(details.textContent).toContain(line);
+  expect(details.compareDocumentPosition(card().querySelector("[data-decide-acts]")!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
 
   // Consent-critical decisions (cost, network, files) sit openly above Approve, never inside a closed <details>.
   const visibleTerms = card().querySelector<HTMLElement>("[data-decide-terms]")!;
@@ -583,10 +616,16 @@ test("decision card: costs, amendments, deviations and risky access stay visible
   expect(visibleTerms.textContent).toContain("up to $2.00 per attempt");
   expect(visibleTerms.textContent).toContain("provider only");
   expect(visibleTerms.textContent).toContain("only src/footer.ts");
+  expect(visibleTerms.textContent).toContain("stops after 12 turns or 20 min without progress");
+  expect(visibleTerms.textContent).toContain("up to 4 turns and 5 min");
   expect(visibleTerms.compareDocumentPosition(card().querySelector("[data-decide-acts]")!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
 
-  // Risk chart uses plain "Checks" (never banned "Proof").
-  expect(card().querySelector("[data-risk-key='proof'] .so-risk-label")?.textContent).toBe("Checks");
+  expect(card().querySelector("[data-decide-waiting]")?.textContent).toContain("1 of 2");
+  const facts = [...card().querySelectorAll("dt")].filter(key => !key.closest("details"));
+  expect(Object.fromEntries(facts.map(key => [key.textContent, key.nextElementSibling?.textContent]))).toMatchObject({
+    "Change impact": decision.risk.reach, "Rollback risk": decision.risk.undo,
+    "Verification risk": decision.risk.proof, "Sensitive access": decision.risk.secrets,
+  });
 
   // Amendments, no spend cap, risky network/file access, and revision limit changes are all openly visible above Approve.
   const baseSheet = sheetOf("Amended goal", D1);
@@ -596,6 +635,7 @@ test("decision card: costs, amendments, deviations and risky access stay visible
       ...baseSheet,
       before: {
         ...baseSheet.before,
+        risks: ["Older exports may require a separate migration."],
         amendment: { heading: "The plan makes 1 change from your notes", lines: [{ prefix: "Adds a check:", mono: "multiply" }], why: "Asked for multiply." },
         revisionChanges: [{ label: "Network", words: "was provider only, now any host", lines: [] }],
         riskyRows: [
@@ -612,6 +652,10 @@ test("decision card: costs, amendments, deviations and risky access stay visible
   expect(amendment.closest("details")).toBeNull();
   expect(amendment.textContent).toContain("The plan makes 1 change from your notes");
   expect(card().querySelectorAll("#contract-amendment")).toHaveLength(1);
+  const visible = card().cloneNode(true) as HTMLElement;
+  visible.querySelectorAll("details").forEach(one => one.remove());
+  expect(visible.textContent).toContain("Amended goal");
+  expect(visible.textContent).toContain("Older exports may require a separate migration.");
   const riskyEl = card().querySelector<HTMLElement>("[data-terms-risky]")!;
   expect(riskyEl.closest("details")).toBeNull();
   expect(riskyEl.textContent).toContain("No spend cap");

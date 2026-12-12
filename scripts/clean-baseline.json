@@ -8,7 +8,7 @@
     "eslint(no-useless-return)": 8,
     "eslint(prefer-const)": 4,
     "oxc(no-accumulating-spread)": 4,
-    "typescript(await-thenable)": 51,
+    "typescript(await-thenable)": 50,
     "typescript(no-duplicate-type-constituents)": 1,
     "typescript(no-empty-object-type)": 2,
     "typescript(no-explicit-any)": 60,
@@ -35,7 +35,7 @@
     "unicorn(prefer-string-starts-ends-with)": 10
   },
   "knip": {
-    "exports": 159,
+    "exports": 158,
     "types": 41
   },
   "tsc": {

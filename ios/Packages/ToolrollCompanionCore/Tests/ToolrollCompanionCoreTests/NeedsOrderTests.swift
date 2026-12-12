@@ -95,3 +95,57 @@ func staleOrderReadsAreDropped() async throws {
     #expect(InboxTicket(view: .needsYou, epoch: 2, demo: false, order: .newest) != current)
     #expect(InboxTicket(view: .needsYou, epoch: 1, demo: true, order: .newest) != current)
 }
+
+@Test("Work groups the selected page without losing other asks or repeating tasks from Running")
+func inboxSectionsPreserveWork() throws {
+    let rows = try CompanionDemoFixtures.workRows().rows
+    let running = try #require(rows.first { $0.id == CompanionDemoFixtures.runningTask })
+    let page = InboxPage(rows: rows + [task("another", at(1))], otherNeeds: [need("setup", at(2))], next: nil)
+    let sections = page.sections(needsOnly: false, running: [], order: .oldest)
+    #expect(sections.map(\.id) == [.decide, .review, .running, .finished])
+    #expect(sections.flatMap(\.entries).count == page.rows.count + 1)
+    #expect(sections.first?.entries.prefix(2).map(\.id) == ["task:another", "ask:setup"])
+    let needs = page.sections(needsOnly: true, running: [running, rows[0]], order: .newest)
+    #expect(needs.map(\.id) == [.decide, .review, .running])
+    #expect(needs.first?.entries.first?.id == "ask:setup")
+    #expect(needs.last?.entries == [.task(running)])
+    #expect(InboxPage(rows: [], otherNeeds: [], next: nil).sections(needsOnly: true, running: [], order: .newest).isEmpty)
+}
+
+@Test("Work symbols distinguish verified results from waiting, failing and unverified work")
+func inboxStatusEvidence() throws {
+    let rows = try CompanionDemoFixtures.workRows().rows
+    let review = try CompanionDemoFixtures.steps(task: CompanionDemoFixtures.reviewTask)
+    let running = try CompanionDemoFixtures.steps(task: CompanionDemoFixtures.runningTask)
+    #expect(rows[0].workStatus(steps: nil) == .needs)
+    #expect(rows[1].workStatus(steps: review) == .done)
+    #expect(rows[2].workStatus(steps: running) == .live)
+    #expect(rows[3].workStatus(steps: nil) == .done)
+    #expect(rows[2].workSummary(steps: running, diff: nil) == PlanSteps.progress(running)?.label)
+    func result(_ check: WorkCheck?, _ detail: String = "Not all checks passed") -> WorkRow {
+        WorkRow(id: "r", title: "Review", href: "/t/r", age: "", status: .init(label: "Ready", tone: .ready, token: "ready"),
+                word: .init(word: "Result", tone: .ask), group: .review, rank: 0, check: check, detail: detail)
+    }
+    #expect(result(nil).workStatus(steps: nil) == .needs)
+    #expect(result(.failed).workStatus(steps: review) == .failed)
+    #expect(result(.stale).workStatus(steps: review) == .neutral)
+    #expect(result(.unreadable).workStatus(steps: review) == .neutral)
+    #expect(result(.other).workStatus(steps: review) == .neutral)
+}
+
+@Test("Live and demo check summaries need a completed check, and a failure wins over a cached pass")
+func workCheckPrecedence() throws {
+    let review = try CompanionDemoFixtures.steps(task: CompanionDemoFixtures.reviewTask)
+    let row = try #require(CompanionDemoFixtures.workRows().rows.first { $0.id == review.task.id })
+    func steps(_ sentence: String, state: StepState = .done, mark: StepMark = .done) -> ToolrollCompanionCore.StepCards {
+        .init(task: review.task, chain: review.chain, cards: [
+            .init(key: .checks, label: "Checks", state: state, mark: mark, sentence: sentence, needsYou: false, inChain: true)
+        ])
+    }
+    #expect(row.workStatus(steps: steps("Project checks passed")) == .done)
+    #expect(row.workStatus(steps: steps("Not all checks passed")) == .needs)
+    #expect(row.workStatus(steps: steps("Checks passed", state: .skipped, mark: .skipped)) == .needs)
+    let failed = steps("The checks failed", state: .stuck, mark: .stuck)
+    #expect(row.workStatus(steps: failed) == .failed)
+    #expect(!row.workSummary(steps: failed, diff: nil).contains("passed"))
+}

@@ -14,7 +14,7 @@ import { DEFAULT_LEAD_NAME } from "./lead-identity.js";
 import { html, type Html } from "./html.js";
 import type { AssignmentSnapshot } from "./assignment.js";
 import { FAILED_CHECK } from "./result-acts.js";
-import { CODE_READING, NEEDS, needSentence, waitSentence, type NeedAction, type NeedContext, type NeedKey, type WaitKey } from "./needs-you.js";
+import { CODE_READING, NEEDS, needSentence, waitSentence, type NeedAction, type NeedContext, type NeedKey, type ResultHoldUp, type WaitKey } from "./needs-you.js";
 export type { WaitKey } from "./needs-you.js";
 
 /** A cancelled task with a successor reads "Replaced by <id>" everywhere, never "Cancelled". */
@@ -369,6 +369,51 @@ export function headlineOf(facts: Pick<TaskStatusFacts, "stage" | "checks" | "re
   }
 }
 
+function passedCheckLine(checks: ChecksFact): string {
+  const peers = checks.batch?.state === "together" ? checks.batch.peers.length : 0;
+  if (peers > 0) return `Checks passed together with ${peers === 1 ? "1 other result" : `${peers} other results`}`;
+  const sha = short(checks.head);
+  return `${checks.level === "quick" ? "Quick checks" : "Checks"} passed${sha === null ? "" : ` on ${sha}`}`;
+}
+
+/** Work's compact review line. The task keeps its full sentence and lifecycle headline. */
+export function reviewOutcomeOf(facts: Pick<TaskStatusFacts, "checks" | "requirements" | "blockers" | "report" | "accepted"> & {
+  mismatch?: boolean; holdUp?: Partial<ResultHoldUp> | null;
+}) {
+  const outcome = (word: string, tone: "" | "failed" | "live" = "", detail: string | null = null) => ({ word, tone, detail });
+  const { checks, requirements, holdUp } = facts;
+  const state = approvedCheckStateOf(checks);
+  if (state === "failed") return outcome(checks?.level === "quick" ? "Quick checks failed" : "Checks failed", "failed");
+  if (facts.mismatch) return outcome("Mismatch");
+  if (holdUp) {
+    if (holdUp.hold != null) return outcome("On hold");
+    if (holdUp.planChanged) return outcome("Plan changed");
+    if (holdUp.unapproved) return outcome("Plan not approved");
+    if (holdUp.question) return outcome("Question open");
+    if (holdUp.running) return outcome("Building", "live");
+    if (holdUp.unfinished) return outcome("Unfinished attempt");
+    if (holdUp.noCommit) return outcome(facts.report ? "Report incomplete" : "No saved commit");
+    return outcome(facts.report ? "Review report" : "Review needed");
+  }
+  if (!facts.report && state === "unreadable") return outcome("Checks unavailable");
+  if (state === "stale") return outcome(CHECKS_OUT_OF_DATE);
+  if (requirements?.unverified) return outcome("Requirements unverified");
+  const missed = requirements?.missed ?? 0;
+  if (missed > 0) return outcome(`${missed} requirement${missed === 1 ? "" : "s"} unmet`);
+  if (requirements?.yours && !facts.accepted) return {
+    ...outcome(`${requirements.yours} requirement${requirements.yours === 1 ? "" : "s"} to check`), manual: true,
+  };
+  if (facts.blockers?.some(one => one.key === "high")) return outcome("High-severity finding");
+  if (state === "running") return checks?.batch?.state === "waiting" ? outcome("Checks queued") : outcome("Checking", "live");
+  if (facts.blockers?.some(one => one.key !== "check-missing")) return outcome("Review needed");
+  if (facts.report) return outcome("Report ready");
+  if (checks == null) return outcome("Checks unavailable");
+  if (state === "off") return outcome(CHECKED_AT_RELEASE);
+  if (state !== "passed") return outcome("Checks not run");
+  return outcome("Ready", "", releaseStateOf(checks) === "covered"
+    ? `Release checks passed on ${short(checks.release!.head) ?? "its release"}` : passedCheckLine(checks));
+}
+
 function sentenceOf(headline: Headline, facts: TaskStatusFacts): string {
   const reason = facts.reason?.trim() || null;
   const sha = short(facts.checks?.head ?? null);
@@ -385,12 +430,7 @@ function sentenceOf(headline: Headline, facts: TaskStatusFacts): string {
       if (facts.report) return "The report is ready to read. Read it, then accept it.";
       if (releaseStateOf(facts.checks) === "covered") return `Release checks passed on ${short(facts.checks!.release!.head) ?? "its release"}. Review the change, then accept it.`;
       if (facts.checks?.level === "off" && facts.checks.status !== "passed") return "Checks deferred to release. Review the change, then accept it.";
-      if (facts.checks?.status === "passed") {
-        // The Checks row names the others and the batch commit; the sentence doesn't repeat them.
-        const peers = facts.checks.batch?.state === "together" ? facts.checks.batch.peers.length : 0;
-        if (peers > 0) return `Checks passed together with ${peers === 1 ? "1 other result" : `${peers} other results`}. Review the change, then accept it.`;
-        return `${facts.checks.level === "quick" ? "Quick checks" : "Checks"} passed${sha === null ? "" : ` on ${sha}`}. Review the change, then accept it.`;
-      }
+      if (facts.checks?.status === "passed") return `${passedCheckLine(facts.checks)}. Review the change, then accept it.`;
       if (facts.checks?.batch?.state === "waiting") return "Its full check runs with other results within 10 minutes. Review the change, then accept it.";
       if (facts.checks?.status === "unavailable") return `${facts.checks.cause === "command-changed" ? CHECK_COMMAND_CHANGED : CHECK_UNREADABLE} Review the change, then accept it.`;
       // Never claim a check that isn't known to have passed.

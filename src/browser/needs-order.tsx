@@ -2,8 +2,8 @@
  * sorts and pages by when each began waiting (work-index.ts `order`), so every page and "Next page" agree; the choice
  * is this browser's `so-needs-order` cookie, read by the server like `so-theme`, so the page is drawn in its order and
  * hydrates as drawn. Here only the asks that are no task's row are merged in by the same time. */
-import type { BrowserHomeRow, BrowserWorkView, WorkNeedsGroup } from "../browser-workspace.js";
-import { KIcon, KSelect } from "./ui/kit/index.js";
+import type { BrowserHomeRow, BrowserTaskRow, BrowserWorkView, WorkNeedsGroup } from "../browser-workspace.js";
+import { KSelect } from "./ui/kit/index.js";
 
 export type NeedsOrder = "newest" | "oldest";
 
@@ -32,24 +32,19 @@ export function byRaised<T>(rows: readonly T[], at: (row: T) => string | undefin
       : (a.at < b.at ? -1 : a.at > b.at ? 1 : 0) * sign || a.index - b.index).map(one => one.row);
 }
 
-const ORDER_WORDS: Readonly<Record<NeedsOrder, string>> = { newest: "Newest first", oldest: "Oldest first" };
+export const ORDER_WORDS: Readonly<Record<NeedsOrder, string>> = { newest: "Newest first", oldest: "Oldest first" };
 
-/** The labelled select. `compact`: on a phone (CSS only, so the server's markup and the browser's agree) it is the
- * arrows alone, with the same native select laid over them unseen, so a tap opens the system's own list, the current
- * order ticked. */
-export function NeedsOrderSelect({ order, onChange, compact = false }: { order: NeedsOrder; onChange: (next: NeedsOrder) => void; compact?: boolean }) {
-  return <span className={compact ? "so-needs-order-c" : undefined}>
-    {compact && <span className="so-needs-order-i"><KIcon name="sort" /></span>}
-    <KSelect sm className="so-needs-order" aria-label={`Sort: ${ORDER_WORDS[order]}`} value={order} onChange={event => onChange(event.target.value === "oldest" ? "oldest" : "newest")}
-      items={[["newest", ORDER_WORDS.newest], ["oldest", ORDER_WORDS.oldest]]} />
-  </span>;
+/** The labelled sort control on Work and in the Needs-you sheet. */
+export function NeedsOrderSelect({ order, onChange }: { order: NeedsOrder; onChange: (next: NeedsOrder) => void }) {
+  return <KSelect sm className="so-needs-order" aria-label={`Sort: ${ORDER_WORDS[order]}`} value={order} onChange={event => onChange(event.target.value === "oldest" ? "oldest" : "newest")}
+    items={[["newest", ORDER_WORDS.newest], ["oldest", ORDER_WORDS.oldest]]} />;
 }
 
 /** Work's Needs-you groups with every row they hold: the list's own waiting rows (in the server's order), with the asks
  * that are no task's row merged in by when each was raised. */
-export function workNeedGroups(view: BrowserWorkView): { key: WorkNeedsGroup; label: string; count: number; rows: BrowserHomeRow[] }[] {
+export function workNeedGroups(view: BrowserWorkView): { key: WorkNeedsGroup; label: string; count: number; rows: (BrowserHomeRow & { task?: BrowserTaskRow })[] }[] {
   const order = view.list.order ?? "newest";
-  const waiting = (view.list.rows ?? []).flatMap(row => row.need === undefined ? [] : [row.need]);
+  const waiting = (view.list.rows ?? []).flatMap(row => row.need === undefined ? [] : [{ ...row.need, task: row }]);
   const groupOf = (row: BrowserHomeRow): WorkNeedsGroup => row.group ?? (row.ask === "review" ? "review" : row.ask === "wrong" || row.ask === "setup" || row.ask === "other" ? "unblock" : "decide");
   return view.needs.map(group => ({ ...group, rows: byRaised([...waiting.filter(row => groupOf(row) === group.key), ...group.rows], row => row.at, order) }));
 }

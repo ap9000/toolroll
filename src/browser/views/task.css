@@ -237,7 +237,8 @@ details.terms-usual .approval-row dd p, .plan-sheet details.terms-usual .approva
 .plan-sheet .approval-path { font: var(--so-typography-mono); color: var(--so-ink); overflow-wrap: anywhere; }
 details.plan-sheet-full { margin: 0; }
 details.plan-sheet-full > summary { min-height: 32px; font: var(--so-typography-label); color: var(--so-ink); cursor: pointer; }
-details.plan-sheet-full[open] { display: grid; gap: var(--so-space-xl); }
+details.plan-sheet-full[open] { display: grid; gap: var(--so-space-md); }
+.plan-sheet-full p { margin: 0; }
 .plan-sheet > * { margin: 0; }
 .plan-sheet-lead { max-width: 66ch; font-size: 16px; font-weight: 500; line-height: 1.5; letter-spacing: -.01em; color: var(--so-ink); overflow-wrap: anywhere; }
 .plan-sheet-lead-long { font-size: var(--so-typography-title-font-size); font-weight: 400; line-height: 1.6; letter-spacing: 0; }
@@ -257,6 +258,7 @@ details.plan-sheet-full[open] { display: grid; gap: var(--so-space-xl); }
 .plan-sheet-steps > li > span { min-width: 0; padding-top: 1px; }
 .plan-sheet-done { display: grid; padding: 0; list-style: none; }
 .plan-sheet-done > li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--so-space-xs) var(--so-space-md); padding: var(--so-space-sm) 0; border-bottom: 1px solid var(--so-line); }
+.so-home-plan .plan-sheet-done > li { display: grid; gap: var(--so-space-xs); }
 .plan-sheet-done > li:last-child { border-bottom: 0; }
 .plan-sheet-done > li > span:first-child { flex: 1 1 260px; min-width: 0; }
 .plan-sheet-how { flex: none; font: var(--so-typography-caption); font-weight: 400; color: var(--so-muted); }
@@ -265,7 +267,7 @@ details.plan-sheet-full[open] { display: grid; gap: var(--so-space-xl); }
 .plan-sheet .approval-amendment { margin: 0; }
 .plan-sheet .revision-card { margin: 0; padding: 0; border: 0; background: none; }
 @media (max-width: 760px) {
-  .approval-row { grid-template-columns: 1fr; gap: 2px; }
+  .approval-row, .plan-sheet .approval-row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .approval-link { min-height: 44px; padding: 0 var(--so-space-lg); }
   .approval-field textarea, .approval-field input[type=text] { font-size: 16px; }
   .approval-edit-act button { width: 100%; min-height: 44px; font-size: 16px; }
@@ -664,83 +666,33 @@ details.result-request-open.result-request-form>summary::-webkit-details-marker 
 .learning blockquote { margin: 8px 0; }
 .learning ul { padding-left: 20px; }
 
-.so-overview-card { margin: .85rem 0 1rem; padding: 0; overflow: hidden; }
-.so-overview-now { display: flex; align-items: center; gap: .65rem; padding: .65rem .95rem; background: color-mix(in srgb, var(--so-info) 8%, var(--so-paper)); border-bottom: 1px solid var(--so-line); }
-.so-overview-now:last-child { border-bottom: 0; }
-.so-overview-now.is-blocked { background: color-mix(in srgb, var(--so-danger) 8%, var(--so-paper)); }
-.so-overview-now-dot { flex: none; width: .45rem; height: .45rem; border-radius: 999px; background: var(--so-info); }
-.so-overview-now.is-blocked .so-overview-now-dot { background: var(--so-danger); }
-.so-overview-now-copy { min-width: 0; flex: 1; }
-.so-overview-now-row { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; }
-.so-overview-now-label { font-size: .84rem; font-weight: 600; color: var(--so-ink); }
-.so-overview-now.is-blocked .so-overview-now-label { color: var(--so-danger); }
-.so-overview-now-detail { margin: .15rem 0 0; font-size: .78rem; color: var(--so-muted); }
-.so-overview-now-meta { display: flex; align-items: center; gap: .45rem; flex: none; }
-.so-overview-elapsed { font-size: .75rem; color: var(--so-muted); font-variant-numeric: tabular-nums; }
-.so-overview-sep { opacity: .65; }
-.so-overview-add { color: var(--so-success); font-weight: 600; }
-.so-overview-del { color: var(--so-danger); font-weight: 600; }
-.so-overview-body { display: grid; gap: .95rem; padding: .95rem 1.05rem; }
-.so-overview-section { display: grid; gap: .45rem; }
-.so-overview-section + .so-overview-section { padding-top: .85rem; border-top: 1px solid var(--so-line); }
-.so-overview-section-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; }
-.so-overview-heading { font-size: .72rem; font-weight: 600; color: var(--so-muted); letter-spacing: .02em; }
-.so-overview-heading.is-danger { color: var(--so-danger); }
-.so-overview-count { font-size: .74rem; font-weight: 600; color: var(--so-ink); font-variant-numeric: tabular-nums; }
-.so-overview-badges { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
-.so-overview-checklist { list-style: none; margin: 0; padding: 0; display: grid; gap: .38rem; }
-.so-overview-check-row { display: flex; align-items: center; gap: .5rem; font-size: .82rem; color: var(--so-ink); }
-.so-overview-check-row.is-done { color: var(--so-muted); text-decoration: line-through; }
-.so-overview-check-row.is-active { font-weight: 600; color: var(--so-ink); }
-.so-overview-check-row.is-todo { color: var(--so-muted); }
-.so-overview-check-icon { flex: none; }
-.so-overview-check-icon.is-done { color: var(--so-success); }
-.so-overview-check-icon.is-todo { color: var(--so-muted); opacity: .7; }
-.so-overview-check-spinner { flex: none; width: 12px; height: 12px; border: 1.8px solid color-mix(in srgb, var(--so-info) 28%, transparent); border-top-color: var(--so-info); border-radius: 999px; animation: so-overview-spin .9s linear infinite; }
-@keyframes so-overview-spin { to { transform: rotate(360deg); } }
-.so-overview-headline { margin: 0; font-size: .92rem; font-weight: 600; line-height: 1.45; color: var(--so-ink); }
-.so-overview-bullets { margin: 0; padding-left: 1.15rem; display: grid; gap: .25rem; font-size: .82rem; color: var(--so-ink); }
-.so-overview-verify { margin: .1rem 0 0; font-size: .78rem; color: var(--so-muted); }
-.so-overview-snag-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .45rem; }
-.so-overview-snag { padding: .55rem .75rem; border: 1px solid color-mix(in srgb, var(--so-danger) 32%, var(--so-line)); border-radius: calc(0.625rem - 3px); background: color-mix(in srgb, var(--so-danger) 5%, var(--so-paper)); }
-.so-overview-snag-title { display: block; font-size: .82rem; font-weight: 600; color: var(--so-ink); }
-.so-overview-snag-detail { margin: .2rem 0 0; font-size: .78rem; color: var(--so-muted); }
-.so-overview-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
-@media (prefers-reduced-motion: reduce) {
-  .so-overview-check-spinner { animation: none; }
-}
-
-/* ---------- Web decision card (/t/<id>?decide=1, option B Infinitary-style, Signal tokens only) ---------- */
+/* Decision card */
 .so-decide-card { margin: 0; }
-.so-decide-card .k-slot-text:empty { display: none; }
-.so-decide-head { display: grid; gap: var(--so-space-sm); width: 100%; min-width: 0; }
-.so-decide-top { display: flex; align-items: center; flex-wrap: wrap; gap: var(--so-space-sm) 10px; }
-.so-decide-waiting { font-size: 12px; }
-.so-decide-from { font-size: 12px; }
-.so-decide-head .so-decide-question { margin: 0; font: 600 18px/1.35 var(--so-font-sans); letter-spacing: -0.015em; color: var(--so-ink); overflow-wrap: anywhere; }
-.so-decide-body { display: grid; gap: var(--so-space-md); min-width: 0; }
-.so-decide-overview { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--so-space-lg); align-items: start; }
-.so-decide-overview--risk-only { grid-template-columns: minmax(0, 1fr); }
-.so-task-page [data-decision-card] .so-decide-summary { margin: 0; padding-left: 18px; list-style: disc; display: grid; gap: 6px; font-size: 13.5px; line-height: 1.5; color: var(--so-ink); }
-.so-task-page [data-decision-card] .so-decide-summary li { overflow-wrap: anywhere; }
-.so-task-page [data-decision-card] .so-risk-chart { list-style: none; margin: 0; padding: 10px var(--so-space-md); display: grid; gap: 7px; min-width: 196px; border: 1px solid var(--so-line); border-radius: var(--so-radius-md); background: var(--so-raised); }
-.so-risk-row { display: grid; grid-template-columns: 52px auto 46px; align-items: center; gap: var(--so-space-sm); font-size: 12px; line-height: 1.3; }
-.so-risk-label { color: var(--so-muted); font-weight: 500; }
-.so-risk-meter { display: inline-grid; grid-template-columns: repeat(3, 14px); gap: 3px; align-items: center; }
-.so-risk-step { display: block; height: 6px; border-radius: var(--so-radius-full); background: var(--so-line); }
-.so-risk-step--low { background: var(--so-muted); }
-.so-risk-step--medium { background: var(--so-neutral-ink); }
-.so-risk-step--high { background: var(--so-ink); }
-.so-risk-word { color: var(--so-ink); font-weight: 500; text-align: right; }
+.so-decide-card :is(.k-slot-text, .k-slot-terms, .k-slot-acts):empty { display: none; }
+.so-decide-card .k-slot-status { overflow-wrap: anywhere; font-size: 12px; }
+.so-decide-card .k-slot-status h2 { font: var(--so-typography-headline); color: var(--so-ink); }
+.so-decide-body { display: grid; gap: var(--so-space-md); min-width: 0; overflow-wrap: anywhere; }
+.so-decide-overview { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--so-space-2xl); align-items: start; }
+.so-decide-summary { font: var(--so-typography-body-reading); }
+.so-decide-summary p { margin: 0; }
+.so-decide-card .so-decide-overview .so-decide-summary ol { margin: var(--so-space-sm) 0 0; padding-left: var(--so-space-xl); list-style: decimal; font: var(--so-typography-body); }
+.so-decide-summary li + li { margin-top: var(--so-space-xs); }
+.so-decide-summary li::marker { color: var(--so-muted); }
+.so-decide-overview .k-facts { grid-template-columns: max-content auto; gap: var(--so-space-xs) var(--so-space-lg); }
+.so-decide-overview .k-facts:only-child { grid-column: 1 / -1; }
+.so-decide-overview .k-facts dd { text-align: right; font-weight: 500; margin: 0; }
+.so-decide-overview dd::first-letter { text-transform: uppercase; }
 .so-task-page [data-decision-card] .so-decide-unusual { list-style: none; margin: 0; padding: 0; display: grid; border: 1px solid var(--so-line); border-radius: var(--so-radius-md); background: var(--so-raised); overflow: hidden; }
 .so-task-page [data-decision-card] .so-decide-unusual li { display: flex; align-items: flex-start; gap: var(--so-space-sm); padding: var(--so-space-sm) var(--so-space-md); color: var(--so-ink); font-size: 13px; font-weight: 500; line-height: 1.45; overflow-wrap: anywhere; }
 .so-task-page [data-decision-card] .so-decide-unusual li + li { border-top: 1px solid var(--so-line); }
 .so-decide-unusual .k-i { flex: none; margin-top: 2px; color: var(--so-ink); }
 .so-decide-terms { display: grid; gap: var(--so-space-sm); min-width: 0; }
-.so-decide-terms .plan-group { margin: 0; padding: 0; border: 0; }
+.so-decide-terms .plan-group { margin: 0; padding: 0; border: 0; gap: var(--so-space-sm); }
+.so-decide-card .so-decide-terms .plan-sheet-h { margin: 0; font: var(--so-typography-title-sm); }
+.so-decide-terms .approval-rows { gap: var(--so-space-sm); }
 .so-decide-terms .plan-group + .plan-group { padding-top: var(--so-space-sm); border-top: 1px solid var(--so-line); }
-.so-task-page [data-decision-card] .so-decide-note .k-textarea { max-width: none; min-height: 52px; }
-.so-decide-details { padding-top: 2px; }
+.so-decide-card .so-decide-body .k-disclose > summary { min-height: 32px; }
+.so-decide-card .k-textarea { max-width: none; display: block; margin-top: var(--so-space-sm); }
 .so-decide-details-body { display: grid; gap: var(--so-space-md); padding-top: var(--so-space-md); }
 .so-decide-meta { margin: 0; }
 .so-decide-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; width: 100%; }
@@ -748,12 +700,9 @@ details.result-request-open.result-request-form>summary::-webkit-details-marker 
 .so-task-page [data-decision-card] .so-decide-confirm { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--so-space-sm); padding: 6px 10px; border: 1px solid var(--so-line); border-radius: var(--so-radius-md); background: var(--so-raised); }
 .so-decide-confirm-text { font-size: 12.5px; font-weight: 500; color: var(--so-ink); }
 @media (max-width: 760px) {
-  .so-decide-body { gap: var(--so-phone-row); }
+  .so-decide-card .so-decide-body .k-disclose > summary, details.plan-sheet-full > summary { min-height: 44px; }
   .so-decide-overview { grid-template-columns: minmax(0, 1fr); gap: var(--so-phone-row); }
-  .so-task-page [data-decision-card] .so-risk-chart { min-width: 0; width: 100%; box-sizing: border-box; padding: var(--so-phone-row) var(--so-phone-card); gap: 5px; }
-  .so-risk-row { grid-template-columns: 56px 1fr 50px; }
-  .so-risk-meter { grid-template-columns: repeat(3, minmax(18px, 1fr)); }
-  .so-task-page [data-decision-card] .so-decide-note .k-textarea { min-height: 44px; }
+  .so-decide-overview .k-facts { border-top: 1px solid var(--so-line); padding-top: var(--so-space-sm); }
   .so-decide-acts { flex-direction: column; align-items: stretch; gap: var(--so-phone-row); }
   .so-decide-act { display: flex; flex-direction: column; align-items: stretch; gap: var(--so-space-xs); }
   .so-decide-act > .k-btn { width: 100%; }

@@ -1,4 +1,4 @@
-/** Agents (UI revamp wave B, on the kit): who is working, in one list — Needs you, Working, Finished in a window you
+/** Agents (UI revamp wave B, on the kit): who is working, in one list — Needs you, Working, Not responding, Finished in a window you
  * pick — then, for a person with access to the whole installation, how many computers build (Settings → Computers
  * registers, retires and details them) and which model runs each phase. A row opens that agent's own reading page (/agents?run=N):
  * where it stands with Pause and Stop, its conversation and changes, and one composer — Reply while it asks,
@@ -7,10 +7,10 @@
 import { Suspense, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { AgentLaneWindow, BrowserAgentDetail, BrowserAgentRow, BrowserAgentsView, BrowserComputer, BrowserComputers, BrowserLivePeek } from "../../browser-workspace.js";
-import { RESOURCE, type ChipTone } from "../../design/kit.js";
+import type { ChipTone } from "../../design/kit.js";
 import {
   KActs, KButton, KChip, KComposer, KCount, KDisclose, KDoc, KDocHeader, KEmpty, KGroup, KInfoLine,
-  KLinkButton, KNote, KNotice, KOverlay, KPageHeader, KPhoneHeader, KRow, KSeg, KSelect, KSlots, KTabs, KWorkConversation, usePasswordAsked,
+  KLinkButton, KNote, KNotice, KOverlay, KPageHeader, KPhoneHeader, KRow, KSeg, KSelect, KSlots, KTabs, KWorkConversation, RowStatusGlyph, usePasswordAsked,
 } from "../ui/kit/index.js";
 import { useLiveRoom } from "../live.js";
 import { useNow, WORKSPACE_NUDGE } from "../live-task.js";
@@ -42,19 +42,12 @@ const when = (iso: string, now: number): string => {
 };
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** A row's chip: its own word in the kit's tone. Inside Needs you it names the ask; a running build is Building. */
-function chipOf(row: Pick<BrowserAgentRow, "group" | "label">): { word: string; tone: ChipTone } {
-  if (row.group === "needs-you") return { word: row.label, tone: "ask" };
-  if (row.group === "stuck") return { word: "Stuck", tone: "" };
-  if (row.group === "working") return { word: "Building", tone: "live" };
-  if (row.label === "Done") return { word: "Finished", tone: "done" };
-  if (row.label === "No changes") return { word: "No changes", tone: "done" };
-  if (row.label === "Failed") return { word: "Failed", tone: "failed" };
-  return { word: row.label, tone: "" };
-}
-function StateChip({ row }: { row: Pick<BrowserAgentRow, "group" | "label"> }) {
-  const { word, tone } = chipOf(row);
-  return <span className="agents-chip" data-agent-state={row.label}><KChip word={word} tone={tone} />{row.group === "done" && <span className="agents-unread" role="img" aria-label="Unread" title="Unread" />}</span>;
+/** Finished and unread are independent. Only a connected worker can report live progress. */
+function chipOf({ group, label }: Pick<BrowserAgentRow, "group" | "label">): { word: string; tone: ChipTone } {
+  const word = label === "Working" ? "Building" : label === "Done" ? "Finished" : label;
+  const tone = label === "Failed" ? "failed" : group === "needs-you" ? "ask" : group === "working" ? "live"
+    : label === "Done" || label === "No changes" ? "done" : "";
+  return { word, tone };
 }
 
 function Elapsed({ row }: { row: Pick<BrowserAgentRow, "startedAt" | "endedAt"> }) {
@@ -69,7 +62,7 @@ function CopyLine({ text }: { text: string }) {
     if (navigator.clipboard?.writeText === undefined) { setCopied("failed"); return; }
     void navigator.clipboard.writeText(text).then(() => setCopied("yes"), () => setCopied("failed"));
   };
-  return <span className="agents-copy"><code className="k-code">{text}</code><KButton sm label={copied === "yes" ? "Copied" : "Copy"} onClick={copy} />
+  return <span className="agents-copy"><code className="k-code">{text}</code><KButton sm label={copied === "yes" ? "Copied" : "Copy command"} onClick={copy} />
     {copied === "failed" && <span className="k-note" role="status">Couldn't copy. Select it and copy it yourself.</span>}</span>;
 }
 
@@ -83,11 +76,15 @@ function AgentListRow({ row }: { row: BrowserAgentRow }) {
   const action = row.group === "needs-you"
     ? row.label === "Question" ? <KLinkButton sm href={row.href} label="Answer" /> : <KLinkButton sm href={`/t/${encodeURIComponent(row.taskId)}`} label="Open task" />
     : finished ? <KLinkButton sm href={`/r/${row.runId}`} label="Open record" /> : <KLinkButton sm href={row.href} label="Watch" />;
-  const line = [row.line ?? (finished ? row.diff : null), row.agent].filter(Boolean).join(" · ");
+  const { word, tone } = chipOf(row);
+  const note = row.line ?? (finished && row.diff !== word ? row.diff : null);
+  const continues = note !== null && note.startsWith(word + " ");
+  const line = [continues ? note.slice(word.length + 1) : note, row.agent].filter(Boolean).join(" · ");
   return <div data-agent-row={row.runId} data-agent-group={row.group}>
-    <KRow href={row.href} wait={row.group === "needs-you"} chip={<StateChip row={row} />} title={row.title}
-      desc={<span data-agent-line title={row.line ?? undefined}>{line}</span>}
-      meta={<>{row.project && <span>{row.project}</span>}<Elapsed row={row} />{row.diff !== null && !finished && <span className="k-num" data-agent-diff>{row.diff}</span>}</>}
+    <KRow href={row.href} wait={row.group === "needs-you"} chip={<RowStatusGlyph tone={tone} />} title={row.title}
+      aria-label={row.group === "done" ? `${row.title}, unread` : undefined}
+      desc={<><span data-agent-state={row.label}><KChip word={word} tone={tone} /></span>{continues ? " " : " · "}<span data-agent-line title={row.line ?? undefined}>{line}</span></>}
+      meta={<>{row.project && <span>{row.project}</span>}{!row.quiet && <Elapsed row={row} />}{row.diff !== null && !finished && <span className="k-num" data-agent-diff>{row.diff}</span>}</>}
       action={action} />
   </div>;
 }
@@ -99,15 +96,18 @@ function Group({ id, label, rows, ink, right }: { id: string; label: ReactNode; 
   </section>;
 }
 
-const computerChip = (one: BrowserComputer) => one.retired ? <KChip word="Retired" /> : <KChip word={RESOURCE[one.state].word} tone={RESOURCE[one.state].tone} />;
-
-/** A computer stopped answering: what that means and the one command that brings it back. */
-function OfflineBox({ one, others }: { one: BrowserComputer; others: boolean }) {
+/** Keep recovery available even when the clipboard is unavailable. */
+function OfflineBox({ one }: { one: BrowserComputer }) {
   const now = useNow(30_000);
-  return <div data-computer-offline={one.name}><KSlots status={<>{computerChip(one)}<h2>{one.name} is offline</h2></>}
-    text={`It stopped answering at ${when(one.heardAt, now)}. Nothing is lost: work it would take waits in the queue${others ? ", and the other computers keep building" : ""}. To bring it back, open a terminal on ${one.host}, go to the project's folder and run:`}
-    acts={<CopyLine text="toolroll up" />}
-    terms={<>Keep it running; it picks up queued work on its own. If {one.name} is gone for good, retire it in <a className="k-link" href={`/settings/computers?section=builders&open=1&computer=${encodeURIComponent(one.name)}#builders`}>Settings → Computers</a>.</>} /></div>;
+  return <section data-computer-offline={one.name} className="agents-offline">
+    <h2>{one.name} <KChip word="Offline" tone="failed" /></h2>
+    <p>Last contact {when(one.heardAt, now)} · Work assigned here stays queued.</p>
+    <CopyLine text="toolroll up" />
+    <KDisclose summary="How to reconnect">
+      Run the command in the project folder on {one.host} and leave it running. If you no longer use this computer,{" "}
+      <a className="k-link" href={`/settings/computers?section=builders&open=1&computer=${encodeURIComponent(one.name)}#builders`}>retire it in Settings</a>.
+    </KDisclose>
+  </section>;
 }
 
 /** No computer builds yet: approved tasks wait until one is connected. */
@@ -125,7 +125,7 @@ function ComputersLink({ computers }: { computers: BrowserComputers }) {
   return <section id="computers" className="agents-sec" aria-labelledby="agents-computers" data-computers>
     <KGroup id="agents-computers" label="Computers that build" count={<KCount n={computers.list.length} />}
       right={<KLinkButton sm variant="ghost" href="/settings/computers?section=builders" label="Manage" />} />
-    {computers.list.length === 0 ? <div className="agents-pad"><StartBox /></div>
+    {computers.list.length === 0 ? <StartBox />
       : <p className="agents-line">{taking === 0 ? "None is taking work now." : `${plural(taking, "computer", "computers")} taking work.`}</p>}
   </section>;
 }
@@ -171,27 +171,31 @@ function AgentsList({ view }: { view: BrowserAgentsView }) {
   };
   const rows = view.groups.flatMap(group => group.rows);
   const needs = rows.filter(row => row.group === "needs-you");
-  const working = rows.filter(row => row.endedAt === null && row.group !== "needs-you");
+  const working = rows.filter(row => row.group === "working");
+  const interrupted = rows.filter(row => row.group === "offline" || row.group === "stuck");
   const finished = rows.filter(row => row.endedAt !== null && row.group !== "needs-you" && now - Date.parse(row.endedAt) <= WINDOW_MS[range])
     .sort((a, b) => Number(b.group === "done") - Number(a.group === "done"));
   const offline = (view.computers?.list ?? []).filter(one => one.state === "offline" && !one.retired);
-  const alive = (view.computers?.list ?? []).some(one => one.state !== "offline");
   const seg = <KSeg label="Finished in" current={range} onChange={choose} items={[{ key: "30m", label: "30 min" }, { key: "2h", label: "2 h" }, { key: "24h", label: "24 h" }]} />;
-  const right = <>{seg}<KLinkButton sm variant="ghost" href="/agents?view=live" label="Live view" />{view.terminals === true && <KLinkButton sm href="/agents/terminals" label="Terminals" />}</>;
+  const links = <><KLinkButton sm variant="ghost" href="/agents?view=live" label="Live view" />{view.terminals === true && <KLinkButton sm href="/agents/terminals" label="Terminals" />}</>;
+  const right = <>{seg}{links}</>;
   return <div className="agents-page" id="agents-view" data-agents-board>
-    <KPageHeader title="Agents" ctx={`All projects · ${plural(working.length, "agent", "agents")} building`} right={right} />
-    {view.computerSaid && <div className="agents-pad" data-computer-said>{view.computerSaid.tone === "error" ? <KNotice>{view.computerSaid.text}</KNotice> : <KInfoLine>{view.computerSaid.text}</KInfoLine>}</div>}
-    {offline.map(one => <div key={one.name} className="agents-pad"><OfflineBox one={one} others={alive} /></div>)}
-    {needs.length === 0 && working.length === 0 && <div data-agents-empty><KEmpty title="No agents are working." text="An agent starts when you approve a plan. What finished in the window you pick shows below."
+    <KPageHeader title="Agents" ctx="All projects" right={right} />
+    <div className="so-inset">
+    {view.computerSaid && <div data-computer-said>{view.computerSaid.tone === "error" ? <KNotice>{view.computerSaid.text}</KNotice> : <KInfoLine>{view.computerSaid.text}</KInfoLine>}</div>}
+    {offline.map(one => <OfflineBox key={one.name} one={one} />)}
+    {rows.length === 0 && <div data-agents-empty><KEmpty title="No recent agents"
       action={<KLinkButton sm href="/" label="Open Work" />} /></div>}
     {needs.length > 0 && <Group id="needs-you" label="Needs you" rows={needs} ink />}
     {working.length > 0 && <Group id="working" label="Working" rows={working} />}
-    <Group id="finished" label={<><span className="k-desk-only">Finished in {WINDOW_WORDS[range]}</span><span className="k-phone-only">Finished</span></>} rows={finished}
-      right={<span className="k-phone-only"><KSelect sm aria-label="Finished in" value={range} onChange={event => choose(event.target.value)} items={[["30m", "Last 30 min"], ["2h", "Last 2 h"], ["24h", "Last 24 h"]]} /></span>} />
-    {finished.length === 0 && <p className="agents-none">Nothing finished in {WINDOW_WORDS[range]}.</p>}
+    {interrupted.length > 0 && <Group id="interrupted" label="Not responding" rows={interrupted} />}
+    {rows.length > 0 && <Group id="finished" label={<><span className="k-desk-only">Finished in {WINDOW_WORDS[range]}</span><span className="k-phone-only">Finished</span></>} rows={finished}
+      right={<span className="k-phone-only"><KSelect sm aria-label="Finished in" value={range} onChange={event => choose(event.target.value)} items={[["30m", "Last 30 min"], ["2h", "Last 2 h"], ["24h", "Last 24 h"]]} /></span>} />}
+    {rows.length > 0 && finished.length === 0 && <p className="agents-none">Nothing finished in {WINDOW_WORDS[range]}.</p>}
     {view.computers != null && <ComputersLink computers={view.computers} />}
     {view.phases != null && <Models view={view} />}
-    {view.terminals === true && <p className="agents-line k-phone-only"><a className="k-link" href="/agents/terminals">Terminals</a></p>}
+    <div className="agents-line k-phone-only"><KActs>{links}</KActs></div>
+    </div>
   </div>;
 }
 
@@ -336,6 +340,8 @@ function StatusBox({ detail }: { detail: BrowserAgentDetail }) {
       terms={detail.canAct ? "Answer below. It reads your reply at its next check." : "An approver answers it."} />;
   }
   if (detail.live) {
+    if (detail.quiet) return <KSlots status={<h2>{detail.label}</h2>} text={<span data-agent-line>{detail.line}</span>}
+      acts={acts} terms={controls?.pause?.state === "paused" ? "Paused" : controls?.words} />;
     const paused = controls?.pause?.state === "paused";
     const { word, tone } = paused ? { word: "Paused", tone: "" as const } : chipOf(detail);
     return <KSlots status={<><KChip word={word} tone={tone} /><h2>{timeWords(detail, now)}</h2></>}
@@ -434,6 +440,8 @@ function AgentPage({ detail }: { detail: BrowserAgentDetail }) {
   useEffect(() => pageHeld() ? undefined : detail.live ? watchAgent(detail.runId, csrf) : (markAgentSeen(detail.runId, csrf), undefined), [detail.runId, detail.live, csrf]);
   const meta = [detail.project, `run ${detail.runId}`, detail.agent].filter(Boolean).join(" · ");
   const task = detail.task ?? null;
+  // A task can still be in its build phase after its worker stops answering.
+  const showTaskState = !detail.quiet || task?.tone !== "live";
   return <div className="agents-agent" id="agents-view" data-agent-detail={detail.runId}>
     <KPhoneHeader title={detail.project ?? "Agent"} back="/agents" />
     <KDoc>
@@ -443,7 +451,10 @@ function AgentPage({ detail }: { detail: BrowserAgentDetail }) {
       {/* A refused send says so under the box that kept the words; anything else, here. */}
       {detail.said && detail.said.tone === "error" && !composes(detail) && <div data-agent-said><KNotice>{detail.said.text}</KNotice></div>}
       <div id="agents-box"><StatusBox detail={detail} /></div>
-      {task !== null && <p className="agents-task" data-agent-task={task.headline}>The task: <b>{task.headline}</b>. {task.sentence} <a className="k-link" href={task.action.href} data-agent-task-action>{task.action.label}</a></p>}
+      {task !== null && (showTaskState || task.action.href !== detail.taskHref) && <p className="agents-task">
+        {showTaskState && <span data-agent-task={task.headline}>The task: <b>{task.headline}</b>. {task.sentence} </span>}
+        <a className="k-link" href={task.action.href} data-agent-task-action>{task.action.label}</a>
+      </p>}
       <AgentTabs detail={detail} />
       <Composer key={`${detail.runId}:${detail.question?.id ?? "steer"}`} detail={detail} />
     </KDoc>

@@ -4,6 +4,28 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.172 — 2026-12-12
+
+Toolroll never stutters while it loads your work, and the Mac, iPhone and web apps look and feel native.
+
+### Changed
+- **No more freezes:** the Work list, Board, Deck and phone list are read on background workers, so a large workspace
+  never pauses other pages, live updates or health checks. Repeat visits answer from the last result while nothing changed.
+- **Sign-in checks run off the main thread:** checking whether Claude Code, Codex and other agents are signed in no longer
+  pauses the console, at startup or when you press Check now.
+- **Work, Results and approvals on the web:** status is a small symbol (check, cross, needs-you) instead of coloured pills,
+  in native inset lists; results lead with the evidence; approvals show plain terms instead of meters.
+- **Roadmap, Archive, Chat, Agents, Spend and Settings on the web:** one empty state per screen with the next step, quieter
+  headers and the same native lists and symbols.
+- **Mac app:** a native sidebar and toolbar, and one Agents section with each agent's real logo and simple "Plans with",
+  "Builds with" and "Reviews with" model menus.
+- **iPhone app:** inset lists with status symbols, a native Needs you / All picker, and the tab bar no longer covers
+  Approve or Accept on task screens.
+
+### Fixed
+- **Mac demo** shows only sample projects: it no longer shows this Mac's name or your real folders.
+- **iPhone builds for the Canvas** work again (the shared demo data bundle had a layout iOS refused to sign).
+
 ## 0.9.171 — 2026-12-11
 
 Nothing you type gets lost, Canvas pins stay exact, and capturing your app is safe by default.

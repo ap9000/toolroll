@@ -55,38 +55,46 @@ const clip = (text: string, max: number) => text.length <= max ? text : `${text.
  * summed. Nothing is dropped silently: whatever is not listed is counted.
  */
 export function boundProjectSummary(rows: readonly BrowserProjectState[], budget = SUMMARY_BUDGET): BrowserProjectState[] {
-  const size = summaryFrameBytes;
+  // JSON array members are escaped independently. Subtract their encoded bytes and a comma when
+  // another member remains. The two outer quotes are not part of the member inside the frame.
+  const memberBytes = (value: unknown) => utf8.encode(JSON.stringify(JSON.stringify(value))).length - 2;
   const out = rows.map(one => ({ ...one, name: clip(one.name, 80), tasks: one.tasks.map(task => ({ ...task, title: clip(task.title, 120), line: clip(task.line, 120) })) }));
-  while (size(out) > budget) {
+  let bytes = summaryFrameBytes(out);
+  while (bytes > budget) {
     const fullest = out.reduce((best, one, index) => one.tasks.length > (out[best]?.tasks.length ?? -1) ? index : best, -1);
     if (fullest === -1 || out[fullest]!.tasks.length === 0) break;
     const one = out[fullest]!;
-    out[fullest] = { ...one, tasks: one.tasks.slice(0, -1), more: one.more + 1 };
+    bytes -= memberBytes(one.tasks.pop()) + Number(one.tasks.length > 0);
+    bytes += String(one.more + 1).length - String(one.more).length;
+    one.more++;
   }
-  if (size(out) <= budget) return out;
+  if (bytes <= budget) return out;
   // Fold the quietest projects (weakest state last in the list) into one entry until it fits.
   const strength = (one: BrowserProjectState) => DISPLAY_ORDER.indexOf(one.state);
   const order = out.map((one, index) => ({ one, index })).sort((a, b) => strength(b.one) - strength(a.one) || b.index - a.index);
   const folded = new Set<number>();
-  const othersOf = (): BrowserProjectState | null => {
-    if (folded.size === 0) return null;
-    const counts = Object.fromEntries(DISPLAY_ORDER.map(key => [key, [...folded].reduce((sum, index) => sum + out[index]!.counts[key], 0)])) as StateCounts;
-    const state = DISPLAY_ORDER.find(key => key !== 'idle' && counts[key] > 0) ?? 'idle';
-    return { path: null, name: `${folded.size} more ${folded.size === 1 ? 'project' : 'projects'}`, href: '/projects', state, counts, tasks: [], more: folded.size, others: true,
-      asks: [...folded].flatMap(index => out[index]!.asks) };
-  };
-  const assemble = () => { const others = othersOf(); return [...out.filter((_, index) => !folded.has(index)), ...(others === null ? [] : [others])]; };
-  for (const { index } of order) {
-    if (size(assemble()) <= budget) break;
+  const counts = Object.fromEntries(DISPLAY_ORDER.map(key => [key, 0])) as StateCounts;
+  const asks: BrowserAsk[] = [];
+  let others: BrowserProjectState | undefined, priorBytes = 0, askBytes = 0;
+  for (const { one, index } of order) {
+    if (bytes <= budget) break;
+    // The first folded project is replaced. Each subsequent one also removes a separator.
+    bytes -= memberBytes(one) + priorBytes + Number(folded.size > 0);
     folded.add(index);
+    for (const key of DISPLAY_ORDER) counts[key] += one.counts[key];
+    for (const ask of one.asks) {
+      askBytes += memberBytes(ask) + Number(asks.length > 0);
+      asks.push(ask);
+    }
+    const state = DISPLAY_ORDER.find(key => key !== 'idle' && counts[key] > 0) ?? 'idle';
+    others = { path: null, name: `${folded.size} more ${folded.size === 1 ? 'project' : 'projects'}`, href: '/projects', state, counts, tasks: [], more: folded.size, others: true, asks: [] };
+    priorBytes = memberBytes(others) + askBytes;
+    bytes += priorBytes;
   }
-  // Still too large: the oldest asks go last (their counts stay; only their chimes are lost).
-  let assembled = assemble();
-  while (size(assembled) > budget) {
-    const fullest = assembled.reduce((best, one, index) => one.asks.length > (assembled[best]?.asks.length ?? -1) ? index : best, -1);
-    if (fullest === -1 || assembled[fullest]!.asks.length === 0) break;
-    assembled = assembled.map((one, index) => index === fullest ? { ...one, asks: one.asks.slice(0, -1) } : one);
-  }
+  const assembled: BrowserProjectState[] = out.filter((_, index) => !folded.has(index));
+  if (others) assembled.push({ ...others, asks });
+  // Still too large: every project has folded. Only their chimes can be lost.
+  while (bytes > budget && asks.length) bytes -= memberBytes(asks.pop()) + Number(asks.length > 0);
   return assembled;
 }
 /** One thing that needs this person, as the chime knows it: an opaque key (never words), and what it is about. */
@@ -278,6 +286,8 @@ export type BrowserTaskRow = {
   rank: number;
   /** Complete work whose check since acceptance failed, is out of date or can't be read (work-index.ts AfterCheck). */
   check?: 'failed' | 'stale' | 'unreadable';
+  /** A passed check is supporting information, separate from what the person needs to review. */
+  reviewCheck?: string;
   action: BrowserLink | null; detail: string | null; problem: string | null; notes: string[];
   /** Put away, or Restore in Archived (task-tidy.md): a POST to the task's own route; null for a viewer or live work. */
   tidy?: { action: string; label: 'Archive' | 'Restore'; returnTo: string } | null;
@@ -599,8 +609,9 @@ export type BrowserTaskSectionContent =
   | { kind: 'record'; pack: import('./evidence-pack.js').EvidencePack };
 /** A structured section or manage panel on the task page. */
 export type BrowserTaskSection = { id: string; title: string; content: BrowserTaskSectionContent; open: boolean; count: number | null };
-/** `at`: a moment, shown in the reader's own time ("16:39", "Yesterday 16:39", "Sep 28"). */
-export type BrowserTaskFact = { label: string; parts: (string | BrowserLink | { seal: string } | { at: string })[] };
+/** `at`: a moment, shown in the reader's own time ("16:39", "Yesterday 16:39", "Sep 28").
+ * `vital`: the short label to use when this fact also matters above the plan or result. */
+export type BrowserTaskFact = { label: string; vital?: string; parts: (string | BrowserLink | { seal: string } | { at: string })[] };
 /** One entry in a task's thread, in time order beside the task's own
  * conversation: the plan, the agent's progress notes and results, its
  * questions, and the person's replies. */
@@ -1519,12 +1530,14 @@ export type BrowserFlowView = {
 };
 
 /** The Agents board's groups, in order (agents-board.ts). */
-export type AgentGroupKey = 'needs-you' | 'working' | 'stuck' | 'done' | 'idle';
+export type AgentGroupKey = 'needs-you' | 'working' | 'offline' | 'stuck' | 'done' | 'idle';
 /** One agent: its task, project, last activity line, elapsed time and diff size. */
 export type BrowserAgentRow = {
   runId: number; taskId: string; title: string; project: string | null; href: string;
   /** Its one line: what it is doing, its question, or why it ended; null when there is nothing the state chip doesn't say. */
-  group: AgentGroupKey; label: string; line: string | null; quiet: boolean;
+  group: AgentGroupKey; label: string; line: string | null;
+  /** The worker stopped answering. The attempt is still open, but a running timer would imply progress. */
+  quiet: boolean;
   /** When it started, and when it ended (null: still running): the row counts the time between. */
   startedAt: string; endedAt: string | null;
   /** "3 files", "+12 −4 · 3 files"; null when nothing could be measured. */

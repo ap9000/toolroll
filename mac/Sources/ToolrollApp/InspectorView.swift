@@ -106,7 +106,7 @@ struct LiveTerminalPaneView: View {
 
     private var availablePrograms: [String] {
         var list = ["shell", "claude", "codex"]
-        if Self.isExecutableInstalled("agy") {
+        if !store.activeProfile.isDemo && Self.isExecutableInstalled("agy") {
             list.append("antigravity")
         }
         return list
@@ -125,9 +125,7 @@ struct LiveTerminalPaneView: View {
 
             if let note = session.statusNote {
                 HStack(spacing: 6) {
-                    Circle()
-                        .fill(session.takeoverArmed ? ToolrollPalette.warning : ToolrollPalette.live)
-                        .frame(width: 6, height: 6)
+                    StatusGlyph(tone: session.takeoverArmed ? .needs : leaseTone)
                     Text(note)
                         .font(.system(size: 11.5))
                         .foregroundStyle(ToolrollPalette.ink)
@@ -161,11 +159,9 @@ struct LiveTerminalPaneView: View {
     private var leaseControlBar: some View {
         HStack(spacing: 8) {
             HStack(spacing: 5) {
-                Circle()
-                    .fill(leaseDotColor)
-                    .frame(width: 6, height: 6)
+                StatusGlyph(tone: leaseTone)
                 Text(leaseSummary)
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .font(.callout.weight(.medium))
                     .foregroundStyle(ToolrollPalette.ink)
                     .lineLimit(1)
             }
@@ -254,13 +250,12 @@ struct LiveTerminalPaneView: View {
         .background(ToolrollPalette.raised)
     }
 
-    private var leaseDotColor: Color {
+    private var leaseTone: TaskStatusTone {
         switch session.connectionState {
-        case .idle: return ToolrollPalette.muted
-        case .connecting: return ToolrollPalette.live
-        case .connected: return session.isControlling ? ToolrollPalette.success : ToolrollPalette.live
-        case .exited: return ToolrollPalette.muted
-        case .disconnected: return ToolrollPalette.danger
+        case .idle, .exited: .unknown
+        case .connecting: .running
+        case .connected: .finished
+        case .disconnected: .failed
         }
     }
 
@@ -537,32 +532,21 @@ private struct DiffInspectorView: View {
                 let isLiveWorktree = store.isShowingLiveRunDiff || (diff.live == true)
                 HStack(spacing: 8) {
                     if isLiveWorktree {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(ToolrollPalette.signal)
-                                .frame(width: 5.5, height: 5.5)
-                            Text("Live worktree")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(ToolrollPalette.signal)
-                        }
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .background(ToolrollPalette.signalSoft, in: Capsule())
-                        .overlay(Capsule().strokeBorder(ToolrollPalette.signal.opacity(0.28), lineWidth: 1))
+                        StatusChip(tone: .running, label: "Live worktree")
                     }
                     if let totals = diff.totals {
                         Text("\(totals.files) files")
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(ToolrollPalette.ink)
                         Text("+\(totals.added)")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(ToolrollPalette.success)
                         Text("-\(totals.removed)")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(ToolrollPalette.danger)
                     } else {
                         Text(diff.files.count == 1 ? "1 file" : "\(diff.files.count) files")
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(ToolrollPalette.ink)
                     }
                     Spacer()
@@ -647,11 +631,9 @@ private struct DiffInspectorView: View {
                                     }
                                     if queuedInFile > 0 {
                                         Text("\(queuedInFile)")
-                                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                                            .foregroundStyle(ToolrollPalette.paper)
-                                            .padding(.horizontal, 4)
-                                            .padding(.vertical, 1)
-                                            .background(ToolrollPalette.live, in: Capsule())
+                                            .font(.callout.weight(.medium))
+                                            .foregroundStyle(Color.accentColor)
+                                            .accessibilityLabel("\(queuedInFile) queued")
                                     }
                                 }
                                 .padding(.horizontal, 8)
@@ -1130,6 +1112,7 @@ private struct LeadThreadView: View {
 
                 HStack(spacing: 8) {
                     ComposerAttachMenuButton(
+                        demoMode: store.activeProfile.isDemo,
                         compact: true,
                         onAddAttachments: { incoming in
                             appendUniqueAttachments(incoming, to: &draft.attachments)
@@ -1163,10 +1146,10 @@ private struct LeadThreadView: View {
                         lineWidth: isDropTargeted ? 1.5 : 1
                     )
             )
-            .onComposerPaste(isActive: draftFocused) { incoming in
+            .onComposerPaste(isActive: !store.activeProfile.isDemo && draftFocused) { incoming in
                 appendUniqueAttachments(incoming, to: &draft.attachments)
             }
-            .onDrop(of: ComposerDropHelper.acceptedTypes, isTargeted: $isDropTargeted) { providers in
+            .onDrop(of: store.activeProfile.isDemo ? [] : ComposerDropHelper.acceptedTypes, isTargeted: $isDropTargeted) { providers in
                 ComposerDropHelper.handleDrop(providers: providers) { incoming in
                     appendUniqueAttachments(incoming, to: &draft.attachments)
                 }

@@ -167,6 +167,8 @@ export type DetectOptions = {
   /** Why an agent's install isn't run for its sign-in check, with its repair, in words (a test's stand-in; by default
    * status-probe.ts statusBinaryDiagnosis); null when it is trusted. */
   trustProblem?: (binary: string) => Promise<string | null>;
+  /** Console display only, including Codex for OpenRouter. */
+  installed?: (binary: string, path: string) => Promise<boolean>;
   /** Toolroll's records those folders come from: the store in hand, or its database file. */
   store?: StatusProbeOptions["store"];
   databaseFile?: string;
@@ -226,16 +228,16 @@ export async function detectAgents(options: DetectOptions = {}): Promise<AgentDe
       }
       return login.kind === "file" ? present(login.path(home, env)) ? out("signed-in", login.how) : out("signed-out") : out("unknown");
     }
-    const resolved = resolveExecutable(row.binary, path);
+    const installed = options.installed ? await options.installed(row.binary, path) : resolveExecutable(row.binary, path) !== null;
     // OpenRouter is there when its key is (it runs through Codex, so Codex must be too); without either, it isn't set up.
-    if (row.login.kind === "key") return resolved === null ? out("not-installed") : keySet("openrouter", home, env) ? out("signed-in", "API key") : out("signed-out");
+    if (row.login.kind === "key") return !installed ? out("not-installed") : keySet("openrouter", home, env) ? out("signed-in", "API key") : out("signed-out");
     if (row.login.kind === "gemini") {
-      if (resolved === null) return out("not-installed");
+      if (!installed) return out("not-installed");
       if (readAuthMode("gemini", home) === "api-key") return keySet("gemini", home, env) ? out("signed-in", "API key") : { ...out("signed-out"), signIn: GEMINI_KEY_SIGN_IN };
       return present(join(home, ".gemini", "oauth_creds.json")) ? out("signed-in", "Google account") : out("signed-out");
     }
     if (row.login.kind === "pi") {
-      if (resolved === null) return out("not-installed");
+      if (!installed) return out("not-installed");
       const envDir = env["PI_CODING_AGENT_DIR"];
       const piDir = envDir !== undefined && isAbsolute(envDir) ? envDir : join(home, ".pi", "agent");
       if (present(join(piDir, "auth.json"))) return out("signed-in", piDir === join(home, ".pi", "agent") ? "login file" : "custom folder");
@@ -254,8 +256,8 @@ export async function detectAgents(options: DetectOptions = {}): Promise<AgentDe
       if (untrusted === null) return null;
       return agentTrustWords(statusBinaryDiagnosis(binary, { path, uid: process.getuid?.(), untrusted, acl: platformAcl() }));
     };
-    if (answer === null) return resolved === null ? out("not-installed") : unknown();
-    if (answer.state === "not-installed" || (KEY_ANSWERS.has(answer.state) && resolved === null)) return out("not-installed");
+    if (answer === null) return !installed ? out("not-installed") : unknown();
+    if (answer.state === "not-installed" || (KEY_ANSWERS.has(answer.state) && !installed)) return out("not-installed");
     if (answer.launchIssue === "command-not-found") return { ...out("unknown"), next: "The status command exited with code 127. Check that the agent and its helpers are on Toolroll's trusted PATH." };
     if (SIGNED_IN.has(answer.state)) return out("signed-in", KEY_ANSWERS.has(answer.state) ? "API key" : answer.method ?? "signed in");
     return SIGNED_OUT.has(answer.state) ? out("signed-out") : unknown();

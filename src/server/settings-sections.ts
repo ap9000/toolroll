@@ -253,17 +253,21 @@ export function changeDocumentData(id: string, impls: SectionImpls, base: Base, 
   return { ok: true, title: docData.title, doc: docData };
 }
 
+/** System alone reads the installed builds. Without installation data only an operator's browser
+ * can show the package version, and it never reads the service or command. */
+export function systemVersion<T extends { current: string }>(
+  person: Pick<SectionPerson, "installation" | "operator" | "via">,
+  packageVersion: string, loadUpdates: () => T | null, runtimeDrift: () => string | null,
+) {
+  const updates = person.installation ? loadUpdates() : null;
+  const version = updates?.current ?? (person.operator && person.via === "cookie" ? packageVersion : null);
+  return { updates, version, runtimeDrift: person.installation && version !== null ? runtimeDrift() : null };
+}
+
 // ---- General (/settings/general) ------------------------------------------------------------------------------------
 
 /** What General's sections read, none of it from the request. */
 export type GeneralDeps = {
-  /** The version Settings → Updates reports to this person (null where updates aren't set up here). */
-  readonly updatesVersion: (name: string) => string | null;
-  /** The service and the `toolroll` command run different builds: what to say, with the fix (null when they agree). */
-  readonly runtimeDrift?: () => string | null;
-  readonly packageVersion: string;
-  /** When the first Ready result arrived, in words. */
-  readonly firstResult: (now: Date) => string | null;
   readonly passwordless: () => boolean;
   /** Local mode as saved: on, or not. */
   readonly localModeOn: () => boolean;
@@ -464,30 +468,6 @@ function yourPasswordSection(deps: GeneralDeps): SectionImpl<{ passwordless: boo
       }
       return { id: "your-password", title: "Your password", items };
     },
-  };
-}
-
-function versionSection(deps: GeneralDeps): SectionImpl<{ version: string; firstResult: string | null; updates: boolean; drift: string | null }> {
-  return {
-    loadSummary: ctx => {
-      // Settings → Updates' version is installation data; an operator's browser session always has the package's own.
-      const version = (ctx.scopes.has("updates-version") ? deps.updatesVersion(ctx.person.name) : null) ?? (ctx.scopes.has("package-version") ? deps.packageVersion : null);
-      // Which build the service and the command run is installation data too.
-      const drift = ctx.scopes.has("updates-version") ? deps.runtimeDrift?.() ?? null : null;
-      return version === null ? null : { version, firstResult: deps.firstResult(ctx.now), updates: ctx.can["updates"] === true, drift };
-    },
-    renderBlock: ({ summary }) => ({
-      id: "version",
-      title: "Version",
-      items: [
-        { type: "facts", rows: [{ label: "Toolroll", value: summary.version, mono: true }] },
-        ...(summary.firstResult ? [{ type: "note" as const, text: summary.firstResult }] : []),
-        ...(summary.drift ? [{ type: "info" as const, text: summary.drift }] : []),
-        ...(summary.updates
-          ? [{ type: "actions" as const, actions: [{ label: "Open updates", href: "/settings/updates", variant: "ghost" as const, sm: true }] }]
-          : []),
-      ],
-    }),
   };
 }
 
@@ -967,7 +947,6 @@ export function generalSections(deps: GeneralDeps): SectionImpls {
     appearance: appearanceSection(),
     "this-browser": thisBrowserSection(),
     "your-password": yourPasswordSection(deps),
-    version: versionSection(deps),
     "install-mode": installModeSection(deps),
     "owner-mode": ownerModeSection(deps),
     "task-sizing": taskSizingSection(deps),

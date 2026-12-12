@@ -69,6 +69,9 @@ export class ReadExecutorError extends Error {
   constructor(message: string) { super(message); this.name = 'ReadExecutorError'; }
 }
 
+/** Only queue saturation is safe to retry. A failed read or a closed pool stays final. */
+export class ReadQueueFull extends ReadExecutorError {}
+
 export class ReadExecutor {
   readonly #file: string;
   readonly #size: number;
@@ -89,7 +92,7 @@ export class ReadExecutor {
   get size(): number { return this.#size; }
 
   /** Cheap read-only SQLite `PRAGMA data_version` probe (~3 µs) to detect any committed write across all connections. */
-  #dataVersion(): number | null {
+  dataVersion(): number | null {
     if (this.#probeDb === null) return null;
     try {
       if (this.#probeDb === undefined) {
@@ -129,8 +132,13 @@ export class ReadExecutor {
 
   /** One visit's chrome and work index pages, read together on a worker (work-snapshots.ts readSnapshot). Never cached
    * or coalesced here: work-snapshots.ts keeps them by revision. */
-  async snapshot(job: SnapshotJob): Promise<WorkSnapshot> {
-    return await this.#run({ kind: 'snapshot', now: job.now, job }) as WorkSnapshot;
+  async snapshot(job: SnapshotJob, signal?: AbortSignal): Promise<WorkSnapshot> {
+    try {
+      return await this.#run({ kind: 'snapshot', now: job.now, job }, signal) as WorkSnapshot;
+    } catch (error) {
+      if (error instanceof Error && error.name === 'WorkIndexCursorError') throw new WorkIndexCursorError();
+      throw error;
+    }
   }
 
   /** lead-follow.ts leadObservations on a worker: the lead follow scan's projections, off the console's event loop. Never
@@ -139,9 +147,10 @@ export class ReadExecutor {
     return await this.#run({ kind: 'lead-observations', now: job.now, job }) as LeadObservation[];
   }
 
-  #run(job: ReadJob): Promise<unknown> {
+  #run(job: ReadJob, signal?: AbortSignal): Promise<unknown> {
+    if (signal?.aborted) return Promise.reject(new ReadExecutorError('The request ended.'));
     if (this.#closed) return Promise.reject(new ReadExecutorError('The server is closing.'));
-    const version = job.kind === 'snapshot' || job.kind === 'lead-observations' ? null : this.#dataVersion();
+    const version = job.kind === 'snapshot' || job.kind === 'lead-observations' ? null : this.dataVersion();
     const key = version === null ? null : readCacheKey(job);
     const nowMs = Date.now();
     if (key !== null && version !== null) {
@@ -157,9 +166,23 @@ export class ReadExecutor {
         return running.promise.then(value => structuredClone(value));
       }
     }
-    if (this.#queue.length >= READ_QUEUE_MAX) return Promise.reject(new ReadExecutorError('The server is too busy to read this now; try again shortly.'));
+    if (this.#queue.length >= READ_QUEUE_MAX) return Promise.reject(new ReadQueueFull('The server is too busy to read this now; try again shortly.'));
     const promise = new Promise<unknown>((resolve, reject) => {
-      this.#queue.push({ id: this.#next++, job, resolve, reject });
+      const pending: Pending = { id: this.#next++, job, resolve, reject };
+      if (signal !== undefined) {
+        // Unshared jobs only. Remove queued work immediately. A running SQLite call owns its slot until it
+        // replies, but no longer holds the request or settles it again.
+        const abort = () => {
+          const at = this.#queue.indexOf(pending);
+          if (at >= 0) this.#queue.splice(at, 1);
+          pending.resolve = pending.reject = () => {};
+          reject(new ReadExecutorError('The request ended.'));
+        };
+        signal.addEventListener('abort', abort, { once: true });
+        pending.resolve = value => { signal.removeEventListener('abort', abort); resolve(value); };
+        pending.reject = error => { signal.removeEventListener('abort', abort); reject(error); };
+      }
+      this.#queue.push(pending);
       this.#pump();
     });
     if (key !== null && version !== null) {
@@ -169,7 +192,7 @@ export class ReadExecutor {
         value => {
           if (this.#inflight.get(key) === entry) this.#inflight.delete(key);
           // Only cache completed results when no commit landed while the read ran (strict linearizability).
-          if (!this.#closed && this.#dataVersion() === version) {
+          if (!this.#closed && this.dataVersion() === version) {
             if (this.#cache.size >= READ_CACHE_MAX) {
               const oldest = this.#cache.keys().next().value;
               if (oldest !== undefined) this.#cache.delete(oldest);
@@ -188,11 +211,15 @@ export class ReadExecutor {
   #pump(): void {
     while (this.#queue.length > 0) {
       let slot = this.#slots.find(one => one.busy === null);
-      if (slot === undefined && this.#slots.length < this.#size) slot = this.#spawn();
+      if (slot === undefined && this.#slots.length < this.#size) {
+        try { slot = this.#spawn(); }
+        catch { this.#queue.shift()!.reject(new ReadExecutorError('Could not start a reader.')); continue; }
+      }
       if (slot === undefined) return;
       const pending = this.#queue.shift()!;
       slot.busy = pending;
-      slot.worker.postMessage({ id: pending.id, job: pending.job });
+      try { slot.worker.postMessage({ id: pending.id, job: pending.job }); }
+      catch { slot.busy = null; pending.reject(new ReadExecutorError('Could not send the read.')); }
     }
   }
 

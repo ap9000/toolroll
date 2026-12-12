@@ -7,11 +7,17 @@ import { sessionYesPossible } from "./send-back-build.js";
 import { randomBytes } from "node:crypto";
 import type { AssignmentSnapshot } from "../assignment.js";
 import type { MergeReadyAct, MergeReadyView } from "../browser-workspace.js";
-import { checklistFromAssignment } from "../merge-checklist.js";
+import { checklistFromAssignment, type ChecklistKey } from "../merge-checklist.js";
 import { isRevisionFeedback, revisionBatchOf, revisionSourceOf } from "../result-review.js";
 import type { Store } from "../store.js";
 import type { TaskBaseView } from "../task-base.js";
 import type { Who } from "./session.js";
+
+// A checklist criterion like “No conflicts” would sound like a verdict next to an unknown or a failure.
+const subjects: Record<ChecklistKey, string> = {
+  plan: "Plan", build: "Build", checks: "Project checks", requirements: "Requirements", "pull-request": "Pull request",
+  "pr-ci": "Pull request checks", "up-to-date": "Branch", conflicts: "Conflicts", comments: "Review comments", release: "Release check",
+};
 
 /** The panel for a task page, or null when there is no result to merge yet, or its work already landed (`landed`: the
  * landing history words, which the page's landing card says at the top instead of "Not yet"). */
@@ -35,7 +41,9 @@ export function mergeReadyViewOf(store: Store, taskId: string, assignment: Assig
         : { kind: "fix", action: `/r/${act.run}/comment`, note: act.note, batch: revisionBatchOf(notes), source: revisionSourceOf(store.getScope(receipt.taskId)?.digest ?? null),
           request: randomBytes(16).toString("hex"), returnTo,
           buildNow: who.via === "cookie" && who.role === "approver" && (who.authority === "local-owner" || sessionYesPossible(store, who.name, true)) };
-      return { key: one.key, label: one.label, mark: one.mark, say: one.say, act: form };
+      // These sentences already name their subject. A merged row just says “Merged.”
+      const standalone = one.key === "build" || (list.answer !== "merged" && (one.key === "up-to-date" || one.key === "conflicts"));
+      return { key: one.key, label: standalone ? "" : subjects[one.key], mark: one.mark, say: one.say, act: form };
     }),
   };
 }
