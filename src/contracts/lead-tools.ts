@@ -9,7 +9,7 @@
  * that succeeds is never refused because of one (an output schema is a record of the contract, not a gate).
  */
 
-import { CANVAS_OUTPUTS, canvasScreenId } from "./canvas.js";
+import { CANVAS_OUTPUTS } from "./canvas.js";
 import { z } from "zod";
 import { CHAT_ACTIONS } from "../chat-actions.js";
 import { RESULT_IMAGES_PER_TURN_CAP } from "../chat-evidence.js";
@@ -109,7 +109,8 @@ export const LEAD_TOOL_INPUTS = {
   get_project_activity: z.strictObject({ repo: repoId, offset: offset.optional() }),
   get_project_context: z.strictObject({ repo: repoId, query: text("contextQuery").min(1), mode: z.enum(["search", "impact"]).optional() }),
   canvas_list_screens: z.strictObject({ repo: repoId }),
-  canvas_read_pins: z.strictObject({ repo: repoId, screen: canvasScreenId }),
+  // The reader checks the full screen-ID pattern (canvas-reads.ts); the Lead's schema stays small.
+  canvas_read_pins: z.strictObject({ repo: repoId, screen: z.string().min(4).max(250) }),
   get_code_map: z.strictObject({ repo: repoId, version: id.optional(), view: z.enum(CODE_MAP_VIEWS), id: text("projectPath").optional(), query: text("contextQuery").optional(), cursor: z.string().max(40).optional() }),
   refresh_code_map: z.strictObject({ repo: repoId }),
   get_action_status: z.strictObject({ proposal: id }),
