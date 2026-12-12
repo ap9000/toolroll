@@ -22,6 +22,7 @@ import { assignmentTaskStatusOf } from "./assignment-presentation.js";
 import { workIndexTask } from "./work-index.js";
 import { telegramProgressCard } from "./telegram-progress.js";
 import { runOperate, EXIT } from "./operate.js";
+import { HANDOFF_HOLD } from "./checkout-hold.js";
 import { WorktreePool, branchCreatedMessage } from "./worktree.js";
 import { COMPLETION_ACTION, LANDED_ACTOR } from "./result-completion.js";
 import { admitProject } from "./project-admission.js";
@@ -598,7 +599,7 @@ describe("review regressions: eligibility and teardown fences", () => {
     expect(existsSync(work.path)).toBe(true);
   });
 
-  test.each(["checkout", "run", "lease", "git-checkout"])("a branch claimed by a %s after its first Git inspection stays", async (kind) => {
+  test.each(["checkout", "run", "lease", "git-checkout", "transfer hold"])("a branch claimed by a %s after its first Git inspection stays", async (kind) => {
     const work = await built("claimed", { "src/claimed.ts": "claimed\n" });
     merge("toolroll/claimed");
     const candidate = (await landedResults(store, git, repo, root, NOW)).found[0]!;
@@ -622,6 +623,7 @@ describe("review regressions: eligibility and teardown fences", () => {
           }
           if (kind === "lease") other.handle.prepare("INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at) VALUES (?, ?, 1, 'builder-1', ?, ?, ?)")
             .run("new-lease", work.ref, NOW.toISOString(), new Date(NOW.getTime() + DAY).toISOString(), NOW.toISOString());
+          if (kind === "transfer hold") writeFileSync(work.path + HANDOFF_HOLD, "");
           if (kind === "git-checkout") sh(repo, ["worktree", "add", "-q", join(poolRoot, "unrecorded"), "toolroll/claimed"]);
         } finally { other.close(); }
       }
