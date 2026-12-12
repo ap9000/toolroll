@@ -31,7 +31,7 @@ type StoragePath = { path: string; private: boolean; error?: NodeJS.ErrnoExcepti
 /** Resolve redirects one component at a time. realpath on the whole name would probe private descendants before
  * we could check its result. readlink at the boundary itself can identify a relocated folder without entering it.
  * Keep the unexamined suffix in the deny, even for absent roots. */
-export function storagePath(input: string, home: string, platform: NodeJS.Platform): StoragePath {
+export function storagePath(input: string, home: string, platform: NodeJS.Platform, deep = false): StoragePath {
   if (platform !== "darwin") {
     try { return { path: realpathSync(input), private: false }; } catch { return { path: resolve(input), private: false }; }
   }
@@ -43,7 +43,7 @@ export function storagePath(input: string, home: string, platform: NodeJS.Platfo
     if (component === ".") continue;
     if (component === "..") { path = dirname(path); continue; }
     const next = join(path, component);
-    const boundary = macPrivateBoundary(next, home);
+    const boundary = !deep && macPrivateBoundary(next, home);
     try {
       if (!boundary && !lstatSync(next).isSymbolicLink()) { path = next; continue; }
       const target = readlinkSync(next);

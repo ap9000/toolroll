@@ -9,7 +9,8 @@
  * every fence it makes, as paths no grant can reopen, and `taskBoundary` names them for both policies.
  *
  * Each root is denied by its name, present or not (a build can't make the folder now and swap in a link later), and by
- * its resolved path. macOS private stores are denied whole without entering them. Elsewhere a bounded walk that
+ * its resolved path. macOS private stores are denied whole without entering them. Only an explicit Settings check
+ * enters them and saves outward destinations for future launches. Elsewhere a bounded walk that
  * never follows a link finds links leading outward and denies where they lead. The overrides Toolroll can know are read
  * from the plane's own environment at each launch, never from a checkout: XDG_CONFIG_HOME and XDG_DATA_HOME (Linux),
  * OP_CONFIG_DIR, BITWARDENCLI_APPDATA_DIR, and the profiles Firefox's (and Zen's) profiles.ini places elsewhere.
@@ -27,6 +28,7 @@ import { closeSync, existsSync, fstatSync, lstatSync, openSync, constants as fsC
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Store } from "./store.js";
 import { macPrivateBoundary, storagePath } from "./storage-path.js";
 import { isLeadTokenEnvName, withoutLeadTokenEnv } from "./names.js";
 
@@ -138,14 +140,14 @@ function staticProtectedStorageNames(base: string, env: Readonly<Record<string, 
 }
 
 /** The roots by name, under the (real) home folder and the overrides the plane's environment names. */
-export function protectedStorageNames(home: string = homedir(), env: Readonly<Record<string, string | undefined>> = process.env, platform: NodeJS.Platform = process.platform): string[] {
+export function protectedStorageNames(home: string = homedir(), env: Readonly<Record<string, string | undefined>> = process.env, platform: NodeJS.Platform = process.platform, deep = false): string[] {
   const os = platformOf(platform);
   if (os === null) return [];
   const base = storagePath(home, home, platform).path;
   const names = new Set<string>(staticProtectedStorageNames(base, env, platform));
   const add = (path: string) => { if (!tooWide(path, base)) names.add(path); };
   for (const index of PROFILE_INDEXES[os]) {
-    const root = storagePath(join(base, index), base, platform);
+    const root = storagePath(join(base, index), base, platform, deep);
     if (!root.private && !root.error && !tooWide(root.path, base)) for (const profile of profilesElsewhere(root.path)) add(profile);
   }
   return [...names].sort();
@@ -198,9 +200,10 @@ export type ProtectedRootWalk = {
  */
 export function protectedStorageHere(home: string = homedir(), env: Readonly<Record<string, string | undefined>> = process.env, platform: NodeJS.Platform = process.platform,
   say: (line: string) => void = () => {}, list: (path: string) => import("node:fs").Dirent[] = path => readdirSync(path, { withFileTypes: true }),
-  at: (root: string) => void = () => {}, options?: { skipRoots?: ReadonlySet<string>; onRoot?: (entry: ProtectedRootWalk) => void }): ProtectedStorage & { unfinished: string[] } {
+  at: (root: string) => void = () => {}, options?: { deep?: boolean; skipRoots?: ReadonlySet<string>; onRoot?: (entry: ProtectedRootWalk) => void }): ProtectedStorage & { unfinished: string[] } {
   const base = storagePath(home, home, platform).path;
-  const names = protectedStorageNames(base, env, platform);
+  const deep = platform === "darwin" && options?.deep === true;
+  const names = protectedStorageNames(base, env, platform, deep);
   const out = new Set<string>();
   const add = (path: string) => { if (!tooWide(path, base)) out.add(path); };
   const unfinished: string[] = [];
@@ -214,7 +217,7 @@ export function protectedStorageHere(home: string = homedir(), env: Readonly<Rec
       }
     };
     addRoot(name);
-    const location = storagePath(name, base, platform);
+    const location = storagePath(name, base, platform, deep);
     const root = location.path;
     addRoot(root);
     if (location.private || tooWide(root, base)) {
@@ -244,7 +247,7 @@ export function protectedStorageHere(home: string = homedir(), env: Readonly<Rec
     }
     at(root);
     const walked: OutwardWalkState = { complete: true, errored: false, unreadable: false, unreadableRoot: false, bounded: false };
-    for (const target of outwardLinks(name, root, base, platform, say, list, walked)) addRoot(target);
+    for (const target of outwardLinks(name, root, base, platform, say, list, walked, deep ? names : undefined)) addRoot(target);
     if ((!walked.complete || walked.unreadableRoot) && !unfinished.includes(root)) unfinished.push(root);
     const status: ProtectedRootWalk["status"] = walked.errored
       ? "unfinished"
@@ -279,37 +282,36 @@ type OutwardWalkState = {
   detail?: string;
 };
 
-/** Where the links inside a present root lead, when outside it: a walk that never follows a link, bounded. */
-function outwardLinks(name: string, root: string, home: string, platform: NodeJS.Platform, say: (line: string) => void, list: (path: string) => import("node:fs").Dirent[], walked?: OutwardWalkState): string[] {
+/** Never descend through a link. Launch walks have depth and entry caps. The on-demand pass visits every
+ * depth, with the same overall child deadline and output cap. */
+function outwardLinks(name: string, root: string, home: string, platform: NodeJS.Platform, say: (line: string) => void, list: (path: string) => import("node:fs").Dirent[], walked: OutwardWalkState, deepRoots?: readonly string[]): string[] {
+  const deep = deepRoots !== undefined;
+  const namespace = name === join(home, CONTAINERS) || name === join(home, GROUPS);
   const found: string[] = [];
   let seen = 0;
   const queue: { path: string; depth: number }[] = [{ path: root, depth: 0 }];
   while (queue.length > 0) {
-    const { path, depth } = queue.shift()!;
+    const { path, depth } = deep ? queue.pop()! : queue.shift()!;
     let entries: import("node:fs").Dirent[];
     try { entries = list(path); } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code ?? "";
-      if (walked !== undefined) {
-        if (code === "EPERM" || code === "EACCES") {
-          walked.unreadable = true;
-          if (depth === 0) walked.unreadableRoot = true;
-          walked.detail ??= code;
-        } else if (!ANSWERED.has(code)) {
-          walked.complete = false;
-          walked.errored = true;
-          walked.detail ??= code || "error";
-        }
+      if (code === "EPERM" || code === "EACCES") {
+        walked.unreadable = true;
+        if (depth === 0) walked.unreadableRoot = true;
+        walked.detail ??= code;
+      } else if (!ANSWERED.has(code)) {
+        walked.complete = false;
+        walked.errored = true;
+        walked.detail ??= code || "error";
       }
       continue;
     }
     for (const entry of entries) {
-      if (++seen > PROTECTED_WALK.entries) {
+      if (!deep && ++seen > PROTECTED_WALK.entries) {
         if (!unwalkedSaid.has(root)) { unwalkedSaid.add(root); say(`toolroll: fence: ${name} holds more than ${PROTECTED_WALK.entries.toLocaleString("en-US")} entries; links past that weren't checked (not fully walked)`); }
-        if (walked !== undefined) {
-          walked.complete = false;
-          walked.bounded = true;
-          walked.detail ??= `entry limit: ${PROTECTED_WALK.entries.toLocaleString("en-US")}`;
-        }
+        walked.complete = false;
+        walked.bounded = true;
+        walked.detail ??= `entry limit: ${PROTECTED_WALK.entries.toLocaleString("en-US")}`;
         return found;
       }
       const child = join(path, entry.name);
@@ -317,27 +319,33 @@ function outwardLinks(name: string, root: string, home: string, platform: NodeJS
         let spelled: string;
         try { spelled = resolve(dirname(child), readlinkSync(child)); } catch (error) {
           const code = (error as NodeJS.ErrnoException)?.code ?? "";
-          if (walked !== undefined) {
-            if (code === "EPERM" || code === "EACCES") {
-              walked.unreadable = true;
-              walked.detail ??= code;
-            } else if (!ANSWERED.has(code) && code !== "") {
-              walked.complete = false;
-              walked.errored = true;
-              walked.detail ??= code;
-            }
+          if (code === "EPERM" || code === "EACCES") {
+            walked.unreadable = true;
+            walked.detail ??= code;
+          } else if (!ANSWERED.has(code) && code !== "") {
+            walked.complete = false;
+            walked.errored = true;
+            walked.detail ??= code;
           }
           continue;
         }
-        const target = storagePath(spelled, home, platform).path;
+        if (deep && systemMirror(child, spelled, home)) continue;
+        const resolved = storagePath(spelled, home, platform, deep);
+        if (deep && resolved.error && !["ENOENT", "ENOTDIR"].includes(resolved.error.code ?? "")) {
+          walked.unreadable = true;
+          walked.detail ??= resolved.error.code ?? "error";
+        }
+        const target = resolved.path;
         if (target === root || within(target, root)) continue;
         found.push(target);
         if (spelled !== target) found.push(spelled);
       } else if (entry.isDirectory()) {
-        if (platform === "darwin" && macPrivateBoundary(child, home)) { found.push(child); continue; }
-        if (depth + 1 < PROTECTED_WALK.depth) {
+        // The named apps have their own walks. Visit the other containers only once.
+        if (namespace && depth === 0 && deepRoots?.includes(join(name, entry.name))) continue;
+        if (!deep && platform === "darwin" && macPrivateBoundary(child, home)) { found.push(child); continue; }
+        if (deep || depth + 1 < PROTECTED_WALK.depth) {
           queue.push({ path: child, depth: depth + 1 });
-        } else if (walked !== undefined) {
+        } else {
           walked.complete = false;
           walked.bounded = true;
           walked.detail ??= `depth limit: ${PROTECTED_WALK.depth}`;
@@ -346,6 +354,31 @@ function outwardLinks(name: string, root: string, home: string, platform: NodeJS
     }
   }
   return found;
+}
+
+/** The links macOS makes in every sandboxed app's container (`Data/X` → `~/X`), as found on a real Mac (2026-10-26). */
+const CONTAINER_MIRRORS: ReadonlySet<string> = new Set([".CFUserTextEncoding", "Desktop", "Downloads", "Movies", "Music", "Pictures",
+  ...["Audio", "Calendars", "ColorPickers", "ColorSync", "Colors", "Components", "Compositions", "Dictionaries", "Favorites", "Filters", "FontCollections", "Fonts",
+    "Input Methods", "KeyBindings", "Keyboard Layouts", "Keychains", "Mail", "PDF Services", "QuickLook", "Sounds", "Spelling", "Images/People",
+    "Application Support/AddressBook", "Application Support/iCloud", "Application Support/SyncServices",
+    "Preferences/com.apple.security.plist", "Preferences/com.apple.security_common.plist"].map(one => `Library/${one}`)]);
+
+/**
+ * The system's own redirect in a sandboxed app's container, and nothing else: the root is an app container (its links
+ * under `Data/`) or a group container, directly in the home folder's Library, and the link is one macOS makes there
+ * (CONTAINER_MIRRORS, or the app's own Application Scripts folder) leading to the same place under the home folder.
+ * Any other outward link — in a browser profile, a password manager's folder, or an unknown name in a container — is
+ * where that app's data was moved, and is denied.
+ */
+function systemMirror(link: string, target: string, home: string): boolean {
+  const [library, kind, app, ...parts] = relative(home, link).split("/");
+  if (library !== "Library" || !app) return false;
+  if (kind === "Containers") {
+    if (parts.shift() !== "Data") return false;
+  } else if (kind !== "Group Containers") return false;
+  const named = parts.join("/");
+  const known = CONTAINER_MIRRORS.has(named) || named === `Library/Application Scripts/${app}`;
+  return known && target === join(home, ...parts);
 }
 
 /** The answers a walk takes as complete: the folder isn't there, or macOS refused it outright. */
@@ -368,14 +401,91 @@ const LOOK_OUTPUT_MAX = 8 * 1024 * 1024;
 const STATE_FILE_MAX_BYTES = 512 * 1024;
 /** The plane's own variables the check reads (protectedStorageNames), handed to its child as they are here. */
 const STORAGE_ENV = ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "OP_CONFIG_DIR", "BITWARDENCLI_APPDATA_DIR"] as const;
+function storageEnvironment(env: Readonly<Record<string, string | undefined>>): Record<string, string> {
+  return Object.fromEntries(STORAGE_ENV.flatMap(name => env[name] === undefined ? [] : [[name, env[name]!]]));
+}
 
 /** What the check asked of its child, and how the child's run ended. */
-type StorageLookRequest = { home: string; env: Record<string, string>; platform: NodeJS.Platform; skipRoots?: string[] };
+type StorageLookRequest = { home: string; env: Record<string, string>; platform: NodeJS.Platform; deep?: boolean; skipRoots?: string[] };
 export type StorageLookResult =
   | { kind: "done"; storage: ProtectedStorage; unfinished: string[]; roots?: ProtectedRootWalk[] }
   | { kind: "timed-out"; at: string | null; completed?: ProtectedRootWalk[] }
   | { kind: "failed"; detail: string; completed?: ProtectedRootWalk[] };
 export type StorageLook = (request: StorageLookRequest) => Promise<StorageLookResult>;
+
+type AppFolderResult = { status: "complete" | "partial" | "failed"; targets: string[] };
+type AppFolderCheck = AppFolderResult & { checkedAt: string; added: string[] };
+const APP_FOLDER_CHECK = "app-folder-check";
+
+/** A separate, one-shot child. No automatic retries, shared in-flight look or unwalked-root memory. */
+export async function deepCheckAppFolders(home = homedir(), env: NodeJS.ProcessEnv = process.env, look: StorageLook = lookInChild): Promise<AppFolderResult> {
+  const base = storagePath(home, home, "darwin").path;
+  const storageEnv = storageEnvironment(env);
+  const answer = await look({ home: base, env: storageEnv, platform: "darwin", deep: true });
+  const roots = answer.kind === "done" ? answer.roots : answer.completed;
+  if (!roots?.length) return { status: "failed", targets: [] };
+  const names = new Set(staticProtectedStorageNames(base, storageEnv, "darwin"));
+  const targets = new Set<string>();
+  const collect = (paths: readonly string[]) => {
+    for (const path of paths) {
+      const normalized = resolve(path);
+      if (!names.has(normalized) && !tooWide(normalized, base)) targets.add(normalized);
+    }
+  };
+  let complete = answer.kind === "done" && answer.unfinished.length === 0;
+  const seen = new Set<string>();
+  for (const entry of roots) {
+    seen.add(entry.name);
+    if (entry.status !== "walked" && entry.status !== "absent") complete = false;
+    // Include redirects of the root itself, profile overrides and both spellings of outward links.
+    collect(entry.denies);
+  }
+  if (answer.kind === "done") {
+    for (const name of [...names, ...answer.storage.names]) if (!seen.has(name)) complete = false;
+    collect(answer.storage.denies);
+  }
+  return { status: complete ? "complete" : "partial", targets: [...targets].sort() };
+}
+
+/** Detect a competing check across consoles, even with a fixed clock or a damaged record. */
+export function appFolderRevision(store: Pick<Store, "installationFact">): string | null {
+  const raw = store.installationFact(APP_FOLDER_CHECK);
+  return raw === null ? null : createHash("sha256").update(raw).digest("hex");
+}
+
+/** The diagnostic file is best-effort and overwritten at launch. Only the installation's own record supplies denies. */
+export function appFolderCheck(store: Pick<Store, "installationFact">): AppFolderCheck | null {
+  const value = store.installationFact(APP_FOLDER_CHECK);
+  if (value === null) return null;
+  const invalid = () => new ProtectedStorageRefusal([], "failed", "Toolroll couldn't read the saved app folder check. Run it again in Settings → Storage.");
+  let check: AppFolderCheck;
+  try { check = JSON.parse(value) as AppFolderCheck; } catch { throw invalid(); }
+  const paths = (list: unknown): list is string[] => Array.isArray(list) && list.every(path =>
+    typeof path === "string" && isAbsolute(path) && path !== "/" && resolve(path) === path && !path.includes("\0"));
+  if (!check || typeof check.checkedAt !== "string" || !Number.isFinite(Date.parse(check.checkedAt))
+    || !["complete", "partial", "failed"].includes(check.status) || !paths(check.targets) || !paths(check.added)) throw invalid();
+  return check;
+}
+
+/** The caller checks the operator and session again in the same transaction. A partial pass can only add denies. */
+export function recordAppFolderCheck(store: Store, result: AppFolderResult, actor: string, now: Date): AppFolderCheck {
+  return store.transact(() => {
+    let previous: AppFolderCheck | null;
+    try { previous = appFolderCheck(store); } catch (error) {
+      // A complete, operator-requested replacement can repair an unreadable snapshot. Never discard it on error.
+      if (!(error instanceof ProtectedStorageRefusal) || result.status !== "complete") throw error;
+      previous = null;
+    }
+    const prior = new Set(previous?.targets);
+    const targets = result.status === "complete" ? result.targets : [...new Set([...prior, ...result.targets])].sort();
+    const added = targets.filter(path => !prior.has(path));
+    const check = { status: result.status, targets, added, checkedAt: now.toISOString() };
+    store.handle.prepare("INSERT OR REPLACE INTO installation_fact (key, value, created_at) VALUES (?, ?, ?)").run(APP_FOLDER_CHECK, JSON.stringify(check), check.checkedAt);
+    store.recordAction({ at: check.checkedAt, actor, action: "deep check app folders", outcome: check.status,
+      repo: null, taskId: null, runId: null, source: "policy", detail: `${added.length} added, ${targets.length} blocked` });
+    return check;
+  });
+}
 
 type ProtectedRootStatus = "walked" | "bounded" | "absent" | "unreadable" | "unfinished" | "timed-out" | "failed";
 export type ProtectedRootState = {
@@ -400,8 +510,8 @@ export type ProtectedStorageState = {
 };
 
 type WholeRootDenyNotice = { apps: string[]; holder: string; message: string };
-export type ProtectedStorageNoticeStore = {
-  enqueueNotification: (
+type ProtectedStorageStore = Pick<Store, "installationFact"> & {
+  enqueueNotification?: (
     notification: {
       source: { installation: true };
       dedupeKey: string;
@@ -429,8 +539,8 @@ type PrepareProtectedStorageOptions = {
   rememberMs?: number;
   /** Database path: persists the latest diagnostic snapshot beside it for `toolroll doctor`. */
   databaseFile?: string | null;
-  /** Store: records the once-only Needs-you notification when builds deny whole roots. */
-  store?: ProtectedStorageNoticeStore | null;
+  /** Installation records supply the last manual check and, on launch paths with notifications, whole-root notices. */
+  store?: ProtectedStorageStore | null;
   /** Optional callback when builds deny whole roots. */
   onWholeRootDeny?: (notice: WholeRootDenyNotice) => void;
 };
@@ -662,8 +772,15 @@ function buildWholeRootStorage(base: string, env: Readonly<Record<string, string
 export async function prepareProtectedStorage(home: string = homedir(), env: Readonly<Record<string, string | undefined>> = process.env, platform: NodeJS.Platform = process.platform,
   look: StorageLook = lookInChild, holder: string = storageAccessHolder(env), options?: PrepareProtectedStorageOptions): Promise<ProtectedStorage> {
   const base = storagePath(home, home, platform).path;
-  const storageEnv = Object.fromEntries(STORAGE_ENV.flatMap(name => env[name] === undefined ? [] : [[name, env[name]!]]));
+  const storageEnv = storageEnvironment(env);
   const sandboxEnforced = options?.sandboxEnforced === true;
+  // Read after the child finishes, including the timeout and remembered-failure paths.
+  const withSavedTargets = (storage: ProtectedStorage): ProtectedStorage => {
+    if (platform !== "darwin" || !options?.store) return storage;
+    const saved = appFolderCheck(options.store);
+    if (!saved?.targets.length) return storage;
+    return { names: storage.names, denies: [...new Set([...storage.denies, ...saved.targets])].sort() };
+  };
 
   // Fail-closed path when sandbox enforcement is not proven (or unavailable).
   if (!sandboxEnforced) {
@@ -706,7 +823,7 @@ export async function prepareProtectedStorage(home: string = homedir(), env: Rea
       const apps = appsOf(errors.length > 0 ? errors : [...incomplete], base, platform);
       throw new ProtectedStorageRefusal(apps, "unfinished", storageRefusalWords(apps, "unfinished", holder));
     }
-    return answer.storage;
+    return withSavedTargets(answer.storage);
   }
 
   // Sandboxed path: whole-root deny for any root that can't be walked; bounded per-root memory keyed to `holder`.
@@ -737,7 +854,7 @@ export async function prepareProtectedStorage(home: string = homedir(), env: Rea
     const dedupeKey = wholeRootDedupeKey(holder);
     if (accessBlocked) {
       const message = storageWholeRootWords(accessDeniedApps, holder);
-      if (options?.store != null) {
+      if (options?.store?.enqueueNotification !== undefined) {
         try {
           options.store.enqueueNotification(
             {
@@ -762,7 +879,7 @@ export async function prepareProtectedStorage(home: string = homedir(), env: Rea
         options?.onWholeRootDeny?.({ apps: wholeRootApps, holder, message: storageBoundedWords(wholeRootApps) });
       }
     }
-    return storage;
+    return withSavedTargets(storage);
   };
 
   // Whole-walk timeout/failure remembered within TTL: deny all roots whole immediately, no per-tick spawn.

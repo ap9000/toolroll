@@ -1210,7 +1210,7 @@ export function splitCommandLine(line: string): string[] {
 }
 
 /** What a tool server started outside a build needs of the store: the plane's own records of its state and pools. */
-export type ToolServerStore = Pick<Store, "databaseFile" | "listWorktrees" | "unfencedAgentsAllowed">;
+export type ToolServerStore = Pick<Store, "databaseFile" | "listWorktrees" | "unfencedAgentsAllowed" | "installationFact">;
 /** How a tool server started outside a build runs (toolServerFor): inside `fence`, or with none where there is nothing to
  * fence (a store with no database file) or an instance operator allowed unconfined agents; or not at all. */
 export type ToolServer = { fence: LaunchFence | null } | { problem: string };
@@ -1236,11 +1236,10 @@ export async function toolServerFor(store: ToolServerStore, repo: string, option
   // The storage check, awaited off this thread (protected-storage.ts): the console's Test button never waits on it.
   let storage: ProtectedStorage;
   try {
-    const noticeStore = "enqueueNotification" in store ? (store as unknown as import("./protected-storage.js").ProtectedStorageNoticeStore) : null;
     storage = await prepareProtectedStorage(home, process.env, process.platform, undefined, undefined, {
       sandboxEnforced: true,
       databaseFile,
-      store: noticeStore,
+      store,
     });
   } catch (error) {
     const refused = storageRefusalOf(error);
