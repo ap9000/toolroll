@@ -36,7 +36,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { withDirScope, type DirScope, type HeldDir } from "./canvas-fs.js";
 import { SCREEN_ID } from "./contracts/canvas.js";
-import { CanvasFreshness, type Freshness } from "./canvas-freshness.js";
+import { CanvasFreshness, type Freshness, workerStateKey } from "./canvas-freshness.js";
 
 // ------------------------------------------------------------ limits and shapes
 
@@ -480,6 +480,9 @@ const freshnessOf = (deps: CanvasReadDeps): CanvasFreshness => deps.freshness ??
 
 const webPathspecs = (surfaces: readonly AppSurface[]): string[] => [".", ...surfaces.flatMap(one => one.paths).map(path => `:(exclude)${path}`)];
 
+/** Match the state folder the readers use, even when a project also has app surfaces. */
+export const canvasWebStateKey = (repo: string): Promise<string | null> => workerStateKey(repo, webPathspecs(readAppManifest(repo)));
+
 // ------------------------------------------------------------ projects, in scope
 
 /** A project's id for callers: an HMAC of its path under the install's own key — opaque, stable, not guessable. */
@@ -536,8 +539,16 @@ function locate(deps: CanvasReadDeps, scope: CanvasScope | null, repo: string, k
     // Web: the routes the Canvas photographs, newest tile per viewport.
     const webKey = known(keys?.web);
     const tiles = webTiles(walker);
-    // The routes screens.json lists (shown even before their first capture), else every route the cache holds.
-    const routes = routesListed ?? [...new Set([...tiles.keys()].map(slot => slot.split("#")[0]!))].sort().map(slug => ({ route: slug, path: "" }));
+    // Pages selected by the person can be absent from screens.json. Their state folders
+    // carry the 12-hex settings tag. Keep the existing manifest filter for other captures.
+    const routes = routesListed ?? [];
+    const listedSlugs = new Set(routes.map(one => webSlug(one.route)));
+    const extra = new Set<string>();
+    for (const [slot, candidates] of tiles) {
+      const slug = slot.split("#")[0]!;
+      if (!listedSlugs.has(slug) && (routesListed === null || candidates.some(one => /-o[a-f0-9]{12}$/.test(one.folder)))) extra.add(slug);
+    }
+    for (const slug of [...extra].sort()) routes.push({ route: slug, path: "" });
     const webScreens: CanvasScreen[] = [];
     let webAt: string | null = null;
     for (const { route, path } of routes.slice(0, MAX_WEB_SCREENS)) {

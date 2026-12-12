@@ -97,6 +97,15 @@ describe("the listing", () => {
     expect(webSlug("/")).toBe("home");
   });
 
+  test("approved static pages stay visible even if the project lists different routes", async () => {
+    const folder = join(w.cache, WEB_STATE + "-o123456abcdef");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "invoices-mobile.png"), png(16, 32));
+    writeFileSync(join(w.webDir, "unlisted-mobile.png"), png(16, 32));
+    expect(await screen("web", "web:unlisted")).toBeUndefined();
+    expect((await screen("web", "web:invoices"))?.variants.map(v => v.variant)).toEqual(["mobile"]);
+  });
+
   test("stale: the app's files changed since the capture (the newest set is shown), and web tiles of an older state", async () => {
     keys = { ios: "s-cccccccccccc", web: "s-dddddddddddd" };
     const older = join(w.cache, "app", "ios", "s-000000000000");
