@@ -296,6 +296,11 @@ export function agentFence(options: { databaseFile: string | null; worktree: str
       if (dedicated || SENSITIVE_NAME.test(entry)) fence.add(join(state, entry));
     }
   }
+  // Protect the approval directory even before its first file is created, and
+  // even if the surrounding config directory also contains project worktrees.
+  const canvasSettings = join(home, ".config", "toolroll", "canvas");
+  fence.add(canvasSettings);
+  pinned.add(canvasSettings);
   // The plane's private views of repositories for its own git (git-views.ts): made first, so no build is the one to
   // create them, and denied by name whether or not that worked (a sandbox that can't cover the path refuses to launch).
   try { ensureGitViewsRoot(home); } catch { /* fenced by name below either way */ }
@@ -824,7 +829,7 @@ export function buildCacheEnv(folder: string): Record<string, string> {
  */
 export type NetworkFence =
   | { mode: "open" }
-  | { mode: "allowlist"; proxyPort: number; brokerPorts: number[]; loopback: LoopbackMode; socketRoots: string[]; token?: string };
+  | { mode: "allowlist"; proxyPort: number; brokerPorts: number[]; loopback: LoopbackMode; socketRoots: string[]; token?: string; listenPort?: number };
 
 export const NO_GRANTS: FenceGrants = { readOnly: [], readable: [], lookup: [] };
 
@@ -1333,7 +1338,7 @@ export function srtTermsOf(fence: readonly string[], grants: FenceGrants = NO_GR
     ...(grants.browser === true ? { browser: true } : {}),
     ...(grants.keychain === true ? { keychain: true } : {}),
     network: network === undefined || network.mode === "open" ? { kind: "open" } : {
-      kind: "proxy", httpPort: network.proxyPort, ...(network.brokerPorts[0] === undefined ? {} : { socksPort: network.brokerPorts[0] }),
+      kind: "proxy", ...(network.listenPort === undefined ? {} : { listenPort: network.listenPort }), httpPort: network.proxyPort, ...(network.brokerPorts[0] === undefined ? {} : { socksPort: network.brokerPorts[0] }),
       ...(network.token === undefined ? {} : { token: network.token }), localServices: network.loopback === "any", unixSockets: [...network.socketRoots],
     },
   };
