@@ -6,6 +6,8 @@ public struct ComposerDraft: Sendable {
         public let attachments: [ComposerAttachment]
         public let run: Int?
         public let key: String
+        public let expectedPredecessor: String?
+        public let leadSession: Int?
         fileprivate let destination: [String?]
     }
 
@@ -44,7 +46,8 @@ public struct ComposerDraft: Sendable {
         problem = reason
     }
 
-    public mutating func begin(running: Bool = false, turn: String? = nil, run: Int? = nil, destination: [String?] = []) -> Submission? {
+    public mutating func begin(running: Bool = false, turn: String? = nil, run: Int? = nil,
+                               destination: [String?] = [], leadSession: Int? = nil) -> Submission? {
         guard !isSending, !isQueued, !isEmpty else { return nil }
         if let retry, retry.run != run {
             problem = "The attempt changed. Review and edit your note before sending."
@@ -52,13 +55,26 @@ public struct ComposerDraft: Sendable {
         }
         problem = nil
         if running {
+            guard let turn, !turn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                problem = "Can’t identify the current reply. Wait for it to finish, then send."
+                return nil
+            }
+            guard retry == nil else {
+                problem = "Wait for this reply to finish before retrying."
+                return nil
+            }
             queueID = UUID()
             queuedTurn = turn
             return nil
         }
         if retry?.destination != destination { retry = nil }
+        if let previous = retry?.leadSession, previous != 0, previous != leadSession {
+            problem = "The Lead conversation changed. Review and edit your message before sending."
+            return nil
+        }
         let sent = retry ?? Submission(text: text, attachments: attachments, run: run,
-                                       key: DirectChatDateParser.makeHex32RequestId(), destination: destination)
+                                       key: DirectChatDateParser.makeHex32RequestId(), expectedPredecessor: turn,
+                                       leadSession: leadSession, destination: destination)
         sending = sent
         return sent
     }
@@ -67,13 +83,13 @@ public struct ComposerDraft: Sendable {
         guard isQueued, !running else { return nil }
         if let held {
             failQueue(held)
-        } else if let queuedTurn, queuedTurn != turn {
+        } else if queuedTurn == nil || queuedTurn != turn {
             failQueue("The conversation moved on. Review your message before retrying.")
         } else if status != "completed" {
             failQueue("The previous turn didn’t finish.")
         } else {
             cancelQueue()
-            return begin()
+            return begin(turn: turn)
         }
         return nil
     }

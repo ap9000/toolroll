@@ -599,6 +599,7 @@ public enum AgentChatRole: String, Codable, Sendable {
 }
 
 public struct AgentChatMessage: Codable, Equatable, Identifiable, Sendable {
+    public fileprivate(set) var turnID: String?
     public let id: String
     public let role: AgentChatRole
     public var text: String
@@ -810,7 +811,7 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
             } else {
                 displayText = ""
             }
-            out.append(AgentChatMessage(
+            var assistant = AgentChatMessage(
                 id: "\(turn.id)-assistant",
                 role: .assistant,
                 text: displayText,
@@ -822,7 +823,9 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
                 isError: isError,
                 status: turn.status,
                 usage: turn.usage
-            ))
+            )
+            assistant.turnID = turn.id
+            out.append(assistant)
         }
         return out
     }

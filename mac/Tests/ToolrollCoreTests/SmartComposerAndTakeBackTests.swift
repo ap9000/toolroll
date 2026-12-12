@@ -79,30 +79,61 @@ extension SmartComposerAndTakeBackTests {
         #expect(draft.begin(run: 8)?.key != sent.key)
     }
 
+    @Test("A first Lead retry survives the conversation it started")
+    func firstLeadRetry() throws {
+        var draft = ComposerDraft(text: "Review the checkout")
+        let first = draft.begin(destination: ["lead", "Shop"], leadSession: 0)
+        let sent = try #require(first)
+        draft.finish(sent, error: "Connection lost")
+        let retry = draft.begin(destination: ["lead", "Shop"], leadSession: 24)
+        #expect(retry?.key == sent.key && retry?.leadSession == 0)
+        draft.finish(sent, error: nil)
+        draft.text = "Check the other order"
+        let next = draft.begin(destination: ["lead", "Shop"], leadSession: 24)
+        let later = try #require(next)
+        #expect(later.key != sent.key)
+        draft.finish(later, error: "Disconnected")
+        #expect(draft.begin(destination: ["lead", "Shop"], leadSession: 25) == nil)
+        #expect(!draft.isEmpty && draft.problem != nil)
+    }
+
+    @Test("A running chat without a turn cannot queue against a later completion")
+    func missingTurn() {
+        for turn: String? in [nil, "", "   "] {
+            var draft = ComposerDraft(text: "Keep cents")
+            #expect(draft.begin(running: true, turn: turn) == nil)
+            #expect(!draft.isQueued && draft.problem != nil)
+            #expect(draft.turnEnded(running: false, turn: "later", status: "completed") == nil)
+            #expect(draft.text == "Keep cents" && !draft.isSending)
+        }
+    }
+
     @Test("A queued reply submits the latest edits once, only after the turn, and only a receipt clears it")
     func queuedDraftDelivery() throws {
         var draft = ComposerDraft(text: "Round totals")
-        #expect(draft.begin(running: true) == nil && draft.isQueued)
+        #expect(draft.begin(running: true, turn: "first") == nil && draft.isQueued)
         draft.text += " at checkout"
         let file = ComposerAttachment(kind: .file, path: "/tmp/tax", displayName: "Tax")
         draft.attachments.append(file)
         #expect(draft.turnEnded(running: true, status: "running") == nil)
-        let sentAttempt = draft.turnEnded(running: false, status: "completed")
+        let sentAttempt = draft.turnEnded(running: false, turn: "first", status: "completed")
         let sent = try #require(sentAttempt)
+        #expect(sent.expectedPredecessor == "first")
         #expect(sent.text == "Round totals at checkout" && sent.attachments == [file])
-        #expect(draft.turnEnded(running: false, status: "completed") == nil)
+        #expect(draft.turnEnded(running: false, turn: "first", status: "completed") == nil)
         draft.finish(sent, error: "Not connected")
         #expect(!draft.delivered && draft.text == sent.text && draft.attachments == [file])
-        #expect(draft.turnEnded(running: false, status: "completed") == nil)
+        #expect(draft.turnEnded(running: false, turn: "first", status: "completed") == nil)
         let retryAttempt = draft.begin()
         let retry = try #require(retryAttempt)
+        #expect(retry.key == sent.key && retry.expectedPredecessor == "first")
         draft.finish(retry, error: nil)
         #expect(draft.delivered && draft.isEmpty)
         draft.text = "Wait"
         #expect(!draft.delivered)
-        _ = draft.begin(running: true)
+        _ = draft.begin(running: true, turn: "first")
         draft.cancelQueue()
-        #expect(draft.turnEnded(running: false, status: "completed") == nil && draft.text == "Wait")
+        #expect(draft.turnEnded(running: false, turn: "first", status: "completed") == nil && draft.text == "Wait")
     }
 
     @Test("An interrupted, replaced or held turn leaves the queued message for review")
