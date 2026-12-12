@@ -24,7 +24,7 @@ import type { DecideDeckActApi } from "./decide-deck.js";
 import type { MoveTaskRef } from "./move-to-roadmap-dialog.js";
 import { HomeApproval, SELECTION_SETTLE_MS } from "./home-approval.js";
 import { AgentReport } from "./agent-report.js";
-import { ShellOverlay } from "../shell.js";
+import { ShellOverlay, useNeeds } from "../shell.js";
 import { RestoreAct, TaskBoard, ToolsMenu, usageSummary } from "./tasks-view.js";
 import { TaskVitals, WithCode } from "./task-facts.js";
 import { keepNeedsOrder, NeedsOrderSelect, ORDER_WORDS, withNeedsOrder, workNeedGroups, type NeedsOrder } from "../needs-order.js";
@@ -255,7 +255,13 @@ const DECIDE_ACT: DecideDeckActApi = { ACT_TIMEOUT_MS, mintedNonce, mintRead, po
 
 export type DecideDeckSlot = ComponentType<{ project: string | null; projectName: string; listHref: string; act?: DecideDeckActApi }>;
 
-export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDeck?: DecideDeckSlot }) {
+/** The filter owns the shell's live total on Work. Standalone lists keep their own count. */
+function WorkNeedsCount({ workspace }: { workspace: BrowserWorkspace }) {
+  const { count, saturated } = useNeeds(workspace);
+  return <><KCount n={count} ink />{saturated && "+"}</>;
+}
+
+export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkView; DecideDeck?: DecideDeckSlot; workspace?: BrowserWorkspace | null }) {
   const csrf = useContext(FormToken);
   const phone = useMedia("(max-width: 760px)");
   const oneColumn = useMedia(WORK_ONE_COLUMN);
@@ -350,8 +356,10 @@ export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDe
   // Needs you · (Deck when opted in) · All · Running · Queued · Done (Ready stays an address: Needs you's Review group holds it).
   const baseSegments = SEGMENTS.flatMap(([key, label]) => {
     const tab = view.list.tabs.find(one => one.key === key);
-    // Needs you counts tasks, the same number the rail's Work wears; a group's own count also counts the other asks.
-    return tab === undefined ? [] : [{ key, label, href: tab.href, count: <KCount n={tab.count} ink={key === "needs-you"} /> }];
+    if (!tab) return [];
+    const count = key === "needs-you" && workspace?.needsYou?.scope === view.project
+      ? <WorkNeedsCount workspace={workspace} /> : <KCount n={tab.count} ink={key === "needs-you"} />;
+    return [{ key, label, href: tab.href, count }];
   });
   const segments = view.swipeDecide === true
     ? [...baseSegments.slice(0, 1), { key: "deck", label: "Deck", href: deckHref }, ...baseSegments.slice(1)]
@@ -454,6 +462,7 @@ export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDe
                   if (oneColumn || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
                   // The row is one choice: its title and its act both select it, in place.
                   if (target.closest("a")) event.preventDefault();
+                  if (drawer) event.currentTarget.querySelector<HTMLElement>(".k-row-t")?.focus({ preventScroll: true });
                   choose(item.id);
                 }}>
                 {canPick && (
