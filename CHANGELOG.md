@@ -4,6 +4,15 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.173 — 2026-12-12
+
+Work lists refresh as fast as before 0.9.172, without bringing back the freezes.
+
+### Fixed
+- **Work list refreshes:** a refresh no longer reads your work twice when something unrelated is saved at the same moment,
+  and the first Work load after Toolroll starts or updates no longer waits for background readers to warm up.
+  Health checks stay fast while a list loads.
+
 ## 0.9.172 — 2026-12-12
 
 Toolroll never stutters while it loads your work, and the Mac, iPhone and web apps look and feel native.
