@@ -3688,8 +3688,14 @@ await journey("easy-start", SCRIPTED, "After a restart an open tab says how to r
   const before = laptopRows("SELECT COUNT(*) AS n FROM task")[0].n;
   await on.goto(`${install.base}/tasks/new`);
   await on.fill('form[action="/tasks/add"] textarea[name="title"]', "Refuse a negative discount with a clear error, and test it.");
-  const [answer] = await Promise.all([on.waitForNavigation(), on.click('form[action="/tasks/add"] button.k-send')]);
+  // New task answers in place (the draft stays): wait for the POST's answer and the refusal shown with it.
+  const [answer] = await Promise.all([
+    on.waitForResponse(response => new URL(response.url()).pathname === "/tasks/add" && response.request().method() === "POST"),
+    on.click('form[action="/tasks/add"] button.k-send'),
+  ]);
   if (answer?.status() !== 409) throw new Error(`a change after the restart answered ${answer?.status()}: ${await saysNow(on)}`);
+  await until("the in-place refusal", async () => /Toolroll restarted/.test(await saysNow(on)), { timeoutMs: 10_000, everyMs: 150 });
+  if (!(await on.inputValue('form[action="/tasks/add"] textarea[name="title"]')).includes("negative discount")) throw new Error("the refused draft was not kept");
   if (!(await saysNow(on)).includes("Toolroll restarted — run `toolroll --web` to reconnect.") && !(await saysNow(on)).includes("Toolroll restarted — run toolroll --web to reconnect.")) throw new Error(`the refusal says: ${await saysNow(on)}`);
   if (laptopRows("SELECT COUNT(*) AS n FROM task")[0].n !== before) throw new Error("a task was filed after the restart without reconnecting");
   await bothSizes(on, "7-restarted-refused", "easy-start");
