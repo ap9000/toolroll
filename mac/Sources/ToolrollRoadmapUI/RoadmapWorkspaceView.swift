@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import ToolrollCore
 import ToolrollShared
+import ToolrollSharedUI
 
 public struct RoadmapWorkspaceView: View {
     @ObservedObject public var controller: RoadmapController
@@ -146,7 +147,7 @@ public struct RoadmapWorkspaceView: View {
 
             if let total = controller.board?.totalCount {
                 Text("\(total) \(total == 1 ? "item" : "items")")
-                    .font(.system(size: 11.5, design: .monospaced))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(RoadmapSignal.muted)
             }
 
@@ -177,7 +178,7 @@ public struct RoadmapWorkspaceView: View {
                 controller.showShortcutsHelp.toggle()
             } label: {
                 Text("?")
-                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 11.5, weight: .semibold))
             }
             .buttonStyle(RoadmapButtonStyle(.ghost, compact: true))
             .help("Keyboard shortcuts (?)")
@@ -317,8 +318,6 @@ public struct RoadmapWorkspaceView: View {
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(RoadmapSignal.raised, in: Capsule())
-                    .overlay(Capsule().strokeBorder(RoadmapSignal.line, lineWidth: 1))
                 }
                 Button("Clear all") {
                     Task { await controller.clearAllFilters() }
@@ -385,6 +384,7 @@ public struct RoadmapWorkspaceView: View {
                     }
                     .padding(16)
                 }
+                .defaultScrollAnchor(.topLeading)
             }
         }
     }
@@ -408,7 +408,7 @@ public struct RoadmapWorkspaceView: View {
                     .foregroundStyle(RoadmapSignal.ink)
                     .lineLimit(1)
                 Text(countText)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(size: 11))
                     .foregroundStyle(overWip ? RoadmapSignal.danger : RoadmapSignal.muted)
                 Spacer()
                 if group.isColumn && (controller.board?.canEdit ?? false) {
@@ -454,11 +454,12 @@ public struct RoadmapWorkspaceView: View {
         }
         .padding(10)
         .frame(width: 286, alignment: .topLeading)
-        .background(RoadmapSignal.ground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(isDropTarget ? RoadmapSignal.ink : RoadmapSignal.line, lineWidth: isDropTarget ? 1.5 : 1)
-        )
+        .contentShape(Rectangle())
+        .overlay {
+            if isDropTarget {
+                RoundedRectangle(cornerRadius: 10).strokeBorder(Color.accentColor, lineWidth: 2)
+            }
+        }
         .dropDestination(for: String.self) { droppedIds, _ in
             guard group.isColumn, controller.board?.canEdit ?? false, let draggedId = droppedIds.first else {
                 return false
@@ -479,16 +480,11 @@ public struct RoadmapWorkspaceView: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(card.id)
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(RoadmapSignal.muted)
                 Spacer()
                 if card.needsYou {
-                    Text("Needs you")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(RoadmapSignal.inverseInk)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(RoadmapSignal.ink, in: Capsule())
+                    Text("Needs you").font(.callout.weight(.medium))
                 } else {
                     Text(roadmapActorText(card.actor))
                         .font(.system(size: 10.5))
@@ -498,7 +494,7 @@ public struct RoadmapWorkspaceView: View {
             }
 
             HStack(alignment: .top, spacing: 6) {
-                RoadmapColumnGlyph(role: role)
+                RoadmapColumnGlyph(role: card.needsYou ? "needs" : role)
                     .padding(.top, 2)
                 Text(card.title)
                     .font(.system(size: 12.5, weight: .medium))
@@ -507,7 +503,7 @@ public struct RoadmapWorkspaceView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            cardMetaChips(card)
+            cardMetadata(card)
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -550,45 +546,33 @@ public struct RoadmapWorkspaceView: View {
     }
 
     @ViewBuilder
-    private func cardMetaChips(_ card: RoadmapCard) -> some View {
-        let hasAny = card.priority > 0 || card.projectName != nil || card.dueAt != nil || !card.labels.isEmpty || card.subItemsTotal > 0 || card.blockedByCount > 0 || !card.linkedTasks.isEmpty
-        if hasAny {
-            HStack(spacing: 5) {
+    private func cardMetadata(_ card: RoadmapCard) -> some View {
+        let facts = [card.projectName, card.dueAt.map(roadmapShortDate),
+                     card.subItemsTotal > 0 ? "\(card.subItemsDone)/\(card.subItemsTotal) done" : nil]
+            .compactMap { $0 }
+        if card.priority > 0 || !facts.isEmpty {
+            HStack(spacing: 6) {
                 RoadmapPriorityBars(priority: card.priority)
-                if let project = card.projectName {
-                    pill(project)
-                }
-                if let due = card.dueAt {
-                    pill(roadmapShortDate(due))
-                }
-                ForEach(card.labels.prefix(2), id: \.k) { lbl in
-                    pill("\(lbl.k)=\(lbl.v)")
-                }
-                if card.extraLabelsCount > 0 {
-                    pill("+\(card.extraLabelsCount)")
-                }
-                if card.subItemsTotal > 0 {
-                    pill("\(card.subItemsDone)/\(card.subItemsTotal)")
-                }
-                if card.blockedByCount > 0 {
-                    pill("Blocked (\(card.blockedByCount))", strong: true)
-                }
-                if let linked = card.linkedTasks.first {
-                    pill(linked.statusWord, strong: linked.needsYou)
-                }
+                Text(facts.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary)
             }
-            .lineLimit(1)
+        }
+        if !card.labels.isEmpty {
+            let labels = card.labels.prefix(2).map { "\($0.k)=\($0.v)" }
+            let more = card.extraLabelsCount > 0 ? " +\(card.extraLabelsCount)" : ""
+            metadata(labels.joined(separator: " · ") + more)
+        }
+        if card.blockedByCount > 0 {
+            metadata("Blocked (\(card.blockedByCount))", strong: true)
+        }
+        if let linked = card.linkedTasks.first, !linked.needsYou || !card.needsYou {
+            metadata(linked.statusWord, strong: linked.needsYou)
         }
     }
 
-    private func pill(_ text: String, strong: Bool = false) -> some View {
+    private func metadata(_ text: String, strong: Bool = false) -> some View {
         Text(text)
-            .font(.system(size: 10.5, weight: strong ? .semibold : .regular))
-            .foregroundStyle(strong ? RoadmapSignal.inverseInk : RoadmapSignal.muted)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(strong ? RoadmapSignal.ink : RoadmapSignal.raised, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(strong ? Color.clear : RoadmapSignal.line, lineWidth: 1))
+            .font(.callout.weight(strong ? .medium : .regular))
+            .foregroundStyle(strong ? Color.primary : Color.secondary)
     }
 
     private var listContent: some View {
@@ -597,80 +581,72 @@ public struct RoadmapWorkspaceView: View {
             if groups.isEmpty && !controller.isLoading {
                 emptyState
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        ForEach(groups) { group in
-                            let collapsed = collapsedGroups.contains(group.id)
-                            VStack(alignment: .leading, spacing: 0) {
-                                HStack(spacing: 8) {
-                                    Button {
-                                        if collapsed { collapsedGroups.remove(group.id) }
-                                        else { collapsedGroups.insert(group.id) }
-                                    } label: {
-                                        Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                                            .font(.system(size: 10, weight: .semibold))
-                                            .foregroundStyle(RoadmapSignal.muted)
-                                            .frame(width: 16)
-                                    }
-                                    .buttonStyle(.plain)
-
-                                    if let role = group.role {
-                                        RoadmapColumnGlyph(role: role)
-                                    }
-                                    Text(group.name)
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                        .foregroundStyle(RoadmapSignal.ink)
-                                    Text("\(group.totalCount)")
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(RoadmapSignal.muted)
-                                    Spacer()
-                                    if group.isColumn && (controller.board?.canEdit ?? false) {
-                                        Button {
-                                            controller.createDefaultColumnId = group.id
-                                            controller.showCreateSheet = true
-                                        } label: {
-                                            Image(systemName: "plus")
-                                                .font(.system(size: 11))
-                                                .foregroundStyle(RoadmapSignal.muted)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(RoadmapSignal.ground)
-
-                                if !collapsed {
-                                    if group.items.isEmpty {
-                                        Text("No items in \(group.name)")
-                                            .font(.system(size: 11.5))
-                                            .foregroundStyle(RoadmapSignal.muted)
-                                            .padding(12)
-                                    } else {
-                                        ForEach(group.items) { card in
-                                            listRow(card, fallbackRole: group.role ?? "inbox")
-                                            Divider().overlay(RoadmapSignal.line)
-                                        }
-                                    }
-                                    if group.hasMore {
-                                        HStack {
-                                            Button(controller.loadingGroupId == group.id ? "Loading…" : "Load more") {
-                                                Task { await controller.loadMore(group: group) }
-                                            }
-                                            .buttonStyle(RoadmapButtonStyle(.outline, compact: true))
-                                            .disabled(controller.loadingGroupId == group.id)
-                                            Spacer()
-                                        }
-                                        .padding(10)
-                                    }
+                List(groups) { group in
+                    let collapsed = collapsedGroups.contains(group.id)
+                    Section {
+                        if !collapsed {
+                            if group.items.isEmpty {
+                                Text("No items in \(group.name)")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(RoadmapSignal.muted)
+                                    .padding(12)
+                            } else {
+                                ForEach(group.items) { card in
+                                    listRow(card, fallbackRole: group.role ?? "inbox")
                                 }
                             }
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(RoadmapSignal.line, lineWidth: 1))
+                            if group.hasMore {
+                                HStack {
+                                    Button(controller.loadingGroupId == group.id ? "Loading…" : "Load more") {
+                                        Task { await controller.loadMore(group: group) }
+                                    }
+                                    .buttonStyle(RoadmapButtonStyle(.outline, compact: true))
+                                    .disabled(controller.loadingGroupId == group.id)
+                                    Spacer()
+                                }
+                                .padding(10)
+                            }
+                        }
+                    } header: {
+                        HStack(spacing: 8) {
+                            Button {
+                                if collapsed { collapsedGroups.remove(group.id) }
+                                else { collapsedGroups.insert(group.id) }
+                            } label: {
+                                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(RoadmapSignal.muted)
+                                    .frame(width: 16)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(collapsed ? "Expand group" : "Collapse group")
+
+                            if let role = group.role {
+                                RoadmapColumnGlyph(role: role)
+                            }
+                            Text(group.name)
+                                .font(.headline)
+                                .foregroundStyle(RoadmapSignal.ink)
+                            Text("\(group.totalCount)")
+                                .font(.system(size: 11))
+                                .foregroundStyle(RoadmapSignal.muted)
+                            Spacer()
+                            if group.isColumn && (controller.board?.canEdit ?? false) {
+                                Button {
+                                    controller.createDefaultColumnId = group.id
+                                    controller.showCreateSheet = true
+                                } label: {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(RoadmapSignal.muted)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Add item")
+                            }
                         }
                     }
-                    .padding(16)
                 }
+                .listStyle(.inset)
             }
         }
     }
@@ -696,11 +672,11 @@ public struct RoadmapWorkspaceView: View {
                 .frame(width: 14)
 
             Text(card.id)
-                .font(.system(size: 11, design: .monospaced))
+                .font(.system(size: 11))
                 .foregroundStyle(RoadmapSignal.muted)
                 .frame(width: 48, alignment: .leading)
 
-            RoadmapColumnGlyph(role: role)
+            RoadmapColumnGlyph(role: card.needsYou ? "needs" : role)
 
             Text(card.title)
                 .font(.system(size: 12.5, weight: .medium))
@@ -710,17 +686,17 @@ public struct RoadmapWorkspaceView: View {
             Spacer(minLength: 8)
 
             if card.needsYou {
-                pill("Needs you", strong: true)
+                metadata("Needs you", strong: true)
             }
             if let proj = card.projectName {
-                pill(proj)
+                metadata(proj)
             }
             ForEach(card.labels.prefix(2), id: \.k) { lbl in
-                pill("\(lbl.k)=\(lbl.v)")
+                metadata("\(lbl.k)=\(lbl.v)")
             }
             if let due = card.dueAt {
                 Text(roadmapShortDate(due))
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(size: 11))
                     .foregroundStyle(RoadmapSignal.muted)
             }
         }
@@ -782,7 +758,7 @@ public struct RoadmapWorkspaceView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(card.id)
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(RoadmapSignal.muted)
                 Spacer()
                 Button {
@@ -796,7 +772,7 @@ public struct RoadmapWorkspaceView: View {
             Text(card.title)
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(RoadmapSignal.ink)
-            cardMetaChips(card)
+            cardMetadata(card)
             HStack {
                 Spacer()
                 Button("Open (⏎)") {
