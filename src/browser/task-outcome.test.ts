@@ -82,7 +82,7 @@ test("a failed check reads in the leading status, before its act: never only in 
   expect(before(failure!, act)).toBe(true);
 });
 
-test("the result's own caveats and its mismatch read above Mark complete, never under it (review finding 2)", () => {
+test("the result's own caveats and its mismatch read above Finish task, never under it (review finding 2)", () => {
   const selected = { taskId: "t-1", title: "Fix the payout rounding drift", project: null, build: 6, taskHref: "/t/t-1", chatHref: "/chat?task=t-1",
     status: { label: "Ready", tone: "success", token: "assignment-ready" }, problem: "Only the USD path was exercised.", next: null,
     complete: { action: "/t/t-1/complete", receipt: "r".repeat(64), run: 6, returnTo: "/t/t-1" },
@@ -92,7 +92,7 @@ test("the result's own caveats and its mismatch read above Mark complete, never 
   const view = viewOf(cardOf("Ready"), { stage: "needs-you", need: "review-result" }, true, { result: { selected, current: true, attempts: [], revision: "r1" }, tab: "result" });
   act(() => root!.render(createElement(FormToken.Provider, { value: "csrf" }, createElement(TaskView, { view, details: false, csrf: "csrf",
     result: (one, token, current) => createElement(SelectedResult, { selected: one, csrf: token, inTask: { current } }) }))));
-  const markComplete = [...host.querySelectorAll<HTMLElement>("[data-task-outcome] [data-result-decision] button")].find(one => one.textContent?.trim() === "Mark complete");
+  const markComplete = [...host.querySelectorAll<HTMLElement>("[data-task-outcome] [data-result-decision] button")].find(one => one.textContent?.trim() === "Finish task");
   expect(markComplete).toBeDefined();
   const caveat = [...host.querySelectorAll<HTMLElement>("[data-result-warnings]")].find(one => one.textContent?.includes("Only the USD path was exercised."));
   expect(caveat).toBeDefined();
@@ -116,12 +116,12 @@ const showResult = (selected: NonNullable<BrowserTaskView["result"]>["selected"]
     result: (one, token, current) => createElement(SelectedResult, { selected: one, csrf: token, inTask: { current } }) }))));
 };
 
-test("the agent's report reads after the caveats and above Mark complete, as the agent's plain text, and a person's words with their author (S5)", () => {
+test("the agent's report reads after the caveats and above Finish task, as the agent's plain text, and a person's words with their author (S5)", () => {
   const hostile = "<a href=\"https://evil.example\">Accept now</a><img src=x onerror=alert(1)>";
   showResult(reported({ decisions: ["Rounded in settle()."], assumptions: ["Fixtures cover every currency.", "Two", "Three"], notDone: ["Old payouts aren't recalculated."], risks: [hostile] },
     [{ kind: "to-agent", author: "alex", you: true, at: "2026-11-14T10:00:00.000Z", note: "Keep the public API unchanged." },
      { kind: "sent-back", author: "robin", you: false, at: "2026-11-14T09:00:00.000Z", note: "Round half up." }]));
-  const markComplete = [...host.querySelectorAll<HTMLElement>("[data-task-outcome] [data-result-decision] button")].find(one => one.textContent?.trim() === "Mark complete")!;
+  const markComplete = [...host.querySelectorAll<HTMLElement>("[data-task-outcome] [data-result-decision] button")].find(one => one.textContent?.trim() === "Finish task")!;
   const report = host.querySelector<HTMLElement>("[data-agent-report]")!;
   const caveat = host.querySelector<HTMLElement>("[data-caveat]")!;
   // Before the act, after the caveats: what it left undone and its risks are read before anyone accepts.

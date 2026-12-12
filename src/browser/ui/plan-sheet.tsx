@@ -31,12 +31,11 @@ function SheetPart({ title, attrs, children }: { title: string; attrs?: Record<s
  * Keep the snapshot intact for the approval and for the full terms on other surfaces. */
 export function planRows(mayDo: BrowserPlanSheet["mayDo"]) {
   const decisions = [...mayDo.decisions];
-  const usual = [];
   for (const row of mayDo.usual) {
     if (row.label === "Time limit" || row.label === "Fixes") decisions.push({ ...row, lines: [] });
-    else usual.push(row);
   }
-  return { decisions, usual };
+  // The disclosure still accounts for every unchanged term bound by approval.
+  return { decisions, usual: mayDo.usual };
 }
 
 /** Read-only plan sheet rendered natively from `BrowserPlanSheet` (no form controls, no HTML injection). */

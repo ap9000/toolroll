@@ -623,7 +623,7 @@ test("decision card: costs, amendments, deviations and risky access stay visible
   expect(card().querySelector("[data-decide-waiting]")?.textContent).toContain("1 of 2");
   const facts = [...card().querySelectorAll("dt")].filter(key => !key.closest("details"));
   expect(Object.fromEntries(facts.map(key => [key.textContent, key.nextElementSibling?.textContent]))).toMatchObject({
-    "Change scope": decision.risk.reach, "Rollback risk": decision.risk.undo,
+    "Change impact": decision.risk.reach, "Rollback risk": decision.risk.undo,
     "Verification risk": decision.risk.proof, "Sensitive access": decision.risk.secrets,
   });
 

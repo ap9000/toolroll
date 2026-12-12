@@ -192,9 +192,9 @@ test("the whole task page: one completion follows the evidence and your check", 
   const decision = { label: "Accept", ready: true, why: null, effect: "Finishes the task." } as Selected["decision"];
   const facts = { accept: { ready: true }, runChecks: false, checksRunning: false, blocked: null, canRequest: false, need: null, next: null };
 
-  // Nothing owed: the decision's own exact-receipt completion is Mark complete, and only there.
+  // Nothing owed: the decision's own exact-receipt completion is Finish task, and only there.
   page(selectedOf(5, { complete: { action: "/t/t-1/complete", receipt: "r".repeat(64), run: 5, returnTo: "/t/t-1" }, decision, actFacts: facts } as Partial<Selected>), "free");
-  expect(decisionBox()?.querySelector("[data-ink-act=accept]")?.textContent).toBe("Mark complete");
+  expect(decisionBox()?.querySelector("[data-ink-act=accept]")?.textContent).toBe("Finish task");
   expect(completions()).toBe(1);
   expect(host.querySelectorAll("[data-ink-act], [data-review-and-accept]").length).toBe(1);
 
@@ -224,7 +224,7 @@ test("the whole task page: one completion follows the evidence and your check", 
   // Looks right: the acceptance of your check is owed and recorded with it, so the decision's one act is Accept and
   // finish (the same exact-receipt form, with accept=1), and the decision keeps no second Accept.
   act(() => host.querySelector<HTMLButtonElement>("[data-looks-right]")!.click());
-  expect(decisionBox()?.querySelector("[data-ink-act=accept]")?.textContent).toBe("Accept and finish");
+  expect(decisionBox()?.querySelector("[data-ink-act=accept]")?.textContent).toBe("Accept result");
   expect(decisionBox()?.querySelector('input[name="accept"]')?.getAttribute("value")).toBe("1");
   expect(completions()).toBe(1);
   expect(precedes(host.querySelector("[data-looks-right]")!, host.querySelector("[data-accept-result]")!)).toBe(true);

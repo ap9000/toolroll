@@ -80,38 +80,38 @@ describe("on a task page, one decision owns the completion after review", () => 
   const ready = { complete: { action: "/t/t-1/complete", receipt: "r".repeat(64), run: 7, returnTo: "/t/t-1" },
     decision: { label: "Accept", ready: true, why: null, effect: "Finishes the task." } as Selected["decision"] };
 
-  test("nothing owed: Mark complete is the result's own exact-receipt completion, offered once", () => {
+  test("nothing owed: Finish task is the result's own exact-receipt completion, offered once", () => {
     const slot = inTask(base({ ...ready, acts: { primary: "accept", secondary: null, line: null } }));
     const form = slot.querySelector("form");
     expect(form?.getAttribute("action")).toBe("/t/t-1/complete");
     expect([...form!.querySelectorAll<HTMLInputElement>("input[name]")].map(one => one.name === "csrf" ? ["csrf"] : [one.name, one.value]).sort((a, b) => a[0]!.localeCompare(b[0]!))).toEqual([["csrf"], ["receipt", "r".repeat(64)], ["return", "/t/t-1"], ["run", "7"]]);
-    expect(slot.querySelector("[data-ink-act=accept]")?.textContent).toBe("Mark complete");
+    expect(slot.querySelector("[data-ink-act=accept]")?.textContent).toBe("Finish task");
     expect(row()).toHaveLength(1);
-    expect(inks()).toEqual(["Mark complete"]);
+    expect(inks()).toEqual(["Finish task"]);
   });
 
-  test("an acceptance owed (your check answered): Accept and finish is the same form with accept=1, offered once", () => {
+  test("an acceptance owed (your check answered): Accept result is the same form with accept=1, offered once", () => {
     const owed = { ...ready.complete, accept: { note: null } } as Selected["complete"];
     const slot = inTask(base({ ...ready, complete: owed, acts: { primary: "accept", secondary: null, line: null } }));
     const form = slot.querySelector("form");
     expect(form?.getAttribute("action")).toBe("/t/t-1/complete");
     expect([...form!.querySelectorAll<HTMLInputElement>("input[name]")].map(one => one.name === "csrf" ? ["csrf"] : [one.name, one.value]).sort((a, b) => a[0]!.localeCompare(b[0]!)))
       .toEqual([["accept", "1"], ["csrf"], ["receipt", "r".repeat(64)], ["return", "/t/t-1"], ["run", "7"]]);
-    expect(slot.querySelector("[data-ink-act=accept]")?.textContent).toBe("Accept and finish");
+    expect(slot.querySelector("[data-ink-act=accept]")?.textContent).toBe("Accept result");
     expect(row()).toHaveLength(1);
-    expect(inks()).toEqual(["Accept and finish"]);
+    expect(inks()).toEqual(["Accept result"]);
   });
 
-  test("a reason owed: Accept and finish carries its required reason field with it, and the decision keeps no second Accept", () => {
+  test("a reason owed: Accept result carries its required reason field with it, and the decision keeps no second Accept", () => {
     const owed = { ...ready.complete, accept: { note: "Why is this safe to accept?" } } as Selected["complete"];
     const slot = inTask(base({ ...ready, complete: owed, acts: { primary: "accept", secondary: null, line: null } }));
     const form = slot.querySelector("form")!;
     const note = form.querySelector<HTMLInputElement>("input[name=note]")!;
     expect(note.required).toBe(true);
     expect([...form.querySelectorAll<HTMLInputElement>("input[name]")].map(one => one.name).sort()).toEqual(["accept", "csrf", "note", "receipt", "return", "run"]);
-    expect(slot.querySelector("[data-ink-act=accept]")?.textContent).toBe("Accept and finish");
+    expect(slot.querySelector("[data-ink-act=accept]")?.textContent).toBe("Accept result");
     expect(document.querySelectorAll("[data-accept-result]")).toHaveLength(1);
-    expect(inks()).toEqual(["Accept and finish"]);
+    expect(inks()).toEqual(["Accept result"]);
   });
 
   test("checks didn't pass: Accept without checks stays secondary, with no jump to itself", () => {

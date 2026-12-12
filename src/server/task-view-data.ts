@@ -1315,8 +1315,9 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   work.push({ label: "Status", parts: [data.movedToRoadmap != null ? movedToRoadmapLabel(data.movedToRoadmap.itemId) : data.archived != null ? "Archived" : data.assignment != null && assignmentOptions !== null ? assignmentCardOf(data.assignment, assignmentOptions).status.headline : status.label] });
   if (data.repo !== null) work.push({ label: "Project", parts: [projectName(data.repo)] });
   // A review starts at the pinned base. Only the result head can say where the work stands now.
-  if (data.base != null) work.push({ label: data.assignment?.receipt == null ? "Base" : "Review started from",
-    parts: [baseStandingWords(data.base, data.assignment?.receipt != null || data.landing?.onBranch === true)] });
+  const reviewable = data.assignment?.receipt?.completionKind != null;
+  if (data.base != null) work.push({ label: reviewable ? "Review started from" : "Base",
+    parts: [baseStandingWords(data.base, reviewable || data.landing?.onBranch === true)] });
   const buildLeg = data.route?.projection?.legs.find(one => one.phase === "build");
   const customAgent = data.chosenAgents?.builder != null || data.route?.legacy != null || (buildLeg != null && buildLeg.chosen !== "recommended");
   work.push({ label: "Agent", ...(customAgent ? { vital: "Agent" } : {}), parts: [lastRunForAgent !== undefined ? `${lastRunForAgent.provider}${lastRunForAgent.model === null ? "" : ` · ${lastRunForAgent.model}`} on ${lastRunForAgent.runner}`

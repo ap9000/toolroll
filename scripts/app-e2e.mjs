@@ -762,7 +762,7 @@ async function theCompletion(on, id, what = "the completion") {
     const panel = document.querySelector("[data-result-view=checks]");
     return node.closest("[data-result-decision]") && panel && (panel.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING);
   }))) throw new Error("completion must follow the result evidence");
-  if (label === "Mark complete" && await form.locator("[name=accept], [name=note]").count()) throw new Error("Mark complete still owes an acceptance");
+  if (label === "Finish task" && await form.locator("[name=accept], [name=note]").count()) throw new Error("Finish task still owes an acceptance");
   return { form, button, place: "decision", label };
 }
 
@@ -858,13 +858,13 @@ await journey("task", SCRIPTED, "Claude builds it, the project's checks pass, an
   for (const looks of mine) await looks.click();
   const completion = await theCompletion(page, firstTask, "after your checks");
   const decision = await page.locator("[data-result-decision]").first().innerText();
-  const expected = (await completion.form.locator("[name=accept]").count()) ? "Accept and finish" : "Mark complete";
+  const expected = (await completion.form.locator("[name=accept]").count()) ? "Accept result" : "Finish task";
   if (completion.label !== expected || !/Finishes the task/.test(decision)) throw new Error(`the decision says: ${decision.slice(0, 200)}`);
-  if (mine.length > 0 && expected === "Mark complete") throw new Error("your check requires an explicit acceptance");
+  if (mine.length > 0 && expected === "Finish task") throw new Error("your check requires an explicit acceptance");
   await page.locator('a[data-result-tab="changes"]').click();
   await until("the changed files", async () => /src\/math\.js/.test(await page.locator("body").innerText()), { timeoutMs: 10_000, everyMs: 500 });
   await shot("result-changes");
-  // Accept and finish: one request accepts and completes it; no Mark complete follows.
+  // Accept result: one request accepts and completes it; no Finish task follows.
   const posts = [];
   const counted = request => { if (request.method() === "POST") posts.push(new URL(request.url()).pathname); };
   page.on("request", counted);
@@ -885,7 +885,7 @@ async function sendBack(id, note) {
   await page.goto(`${base}/t/${encodeURIComponent(id)}?tab=result&run=${run.id}`);
   // A completion can also record acceptance in the same post.
   const verbs = await page.locator("[data-result-acts] [data-act]").allInnerTexts();
-  if (verbs.some(one => !/^(Mark complete|Accept( and finish| anyway| without checks| without your check)?|Send back|Retry|Check again)$/.test(one.trim()))) throw new Error(`the result's acts say: ${verbs.join(" · ")}`);
+  if (verbs.some(one => !/^(Finish task|Accept( result| anyway| without checks| without your check)?|Send back|Retry|Check again)$/.test(one.trim()))) throw new Error(`the result's acts say: ${verbs.join(" · ")}`);
   await page.locator('a[href="#request-changes"]').first().click();
   const box = page.locator('#comment-form textarea[name="note"]');
   await box.waitFor({ timeout: 10_000 });
@@ -1001,7 +1001,7 @@ await journey("task", SCRIPTED, "Keyboard only: n opens New task, a sleeps on th
   await gotoSettled(page, `${base}/t/${encodeURIComponent(id)}?tab=result`);
   await page.locator("[data-result-panel]").first().waitFor({ timeout: 20_000 });
   for (const looks of await page.locator("[data-check-item] button[data-looks-right]").all()) await looks.click();
-  // a: presses the one completion (Mark complete or Accept and finish), one request.
+  // a: presses the one completion (Finish task or Accept result), one request.
   await theCompletion(page, id, "before pressing a");
   const accepted = page.waitForNavigation({ timeout: 30_000 });
   const posts = await pressKey("a");

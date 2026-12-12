@@ -2,7 +2,7 @@
  * status (one sentence, the facts, a line per caveat), then the evidence
  * (Summary / Changes / Checks), each item a person checks with its own
  * evidence, then the decision (exactly one ink act that resolves the result,
- * never navigation; Accept and finish completes the task in one request), the
+ * never navigation; Accept result completes the task in one request), the
  * feedback form, then Details with the raw run record. The list of results
  * sits one tap away in the header. Tab contents, the diff and the feedback
  * form stay the server's own HTML; the page script binds to the same data
@@ -235,7 +235,7 @@ function goToCheck(id: string) {
 }
 
 /** "You check this one": each item with its evidence inline, then Looks right or Not right. An answer
- * counts at once (the Requirements row and the decision follow it); Accept and finish records them. */
+ * counts at once (the Requirements row and the decision follow it); Accept result records them. */
 function CheckItems({ panel, chatHref, answers, answer }: { panel: BrowserResultPanel; chatHref: string; answers: Answers; answer: (id: string, to: Answer | null) => void }) {
   const items = checkItemsOf(panel);
   const changesHref = panel.tabs.find(tab => tab.key === "changes")?.href ?? null;
@@ -295,7 +295,7 @@ function CheckItems({ panel, chatHref, answers, answer }: { panel: BrowserResult
 
 /** The decision, after the evidence: exactly one ink act, the one that resolves the result (result-acts.ts),
  * never a link elsewhere, and at most one outline act beside it, in one row with an 8px gap. A result that
- * can't be accepted says why in one line first. Under them, what accepting does. Accept and finish is one
+ * can't be accepted says why in one line first. Under them, what accepting does. Accept result is one
  * request: the acceptance a person owes (their own checks, or a reason) and the completion together. */
 function Decision({ selected, csrf, acts, decision, firstUnanswered, current }: { selected: Selected; csrf: string; acts: ResultActs;
   decision: Selected["decision"]; firstUnanswered: string | null; current: boolean }) {
@@ -314,7 +314,7 @@ function Decision({ selected, csrf, acts, decision, firstUnanswered, current }: 
   const line = acts.line === ACCEPT_NEEDS_REASON && reasonHere ? null : acts.line ?? why;
   // The same exact-receipt form stays after the evidence as the person's answers change.
   const finish = current && acts.primary === "accept" && decision?.ready === true && complete !== null
-    ? complete.accept != null ? "Accept and finish" : reason === null ? "Mark complete" : null
+    ? complete.accept != null ? "Accept result" : reason === null ? "Finish task" : null
     : null;
   function act(kind: ResultActKind, ink: boolean): ReactNode {
     const variant = ink ? "attention" as const : "outline" as const;

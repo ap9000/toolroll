@@ -235,6 +235,7 @@ export function DecisionCard({
 
   const statusNode = approvedNow ? <h2>{answered.words}</h2> : (
     <>
+      {live && !replanStale && <span className="so-decide-top"><KChip word="Needs you" tone="needs" /></span>}
       <h2>{changed || replanStale ? "Plan changed" : approve.heading}</h2>
       {live && waitingLine && <span className="k-muted k-num" data-decide-waiting="">{waitingLine}</span>}
       {decision.from && <span className="k-muted">From {decision.from}</span>}
@@ -249,7 +250,7 @@ export function DecisionCard({
           {steps.length > 0 && <ol>{steps.map((step, index) => <li key={index}>{step}</li>)}</ol>}
         </div>}
         <KFacts rows={[
-          ["Change scope", decision.risk.reach],
+          ["Change impact", decision.risk.reach],
           ["Rollback risk", decision.risk.undo],
           ["Verification risk", decision.risk.proof],
           ["Sensitive access", decision.risk.secrets],
