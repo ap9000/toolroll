@@ -35,7 +35,7 @@
     "unicorn(prefer-string-starts-ends-with)": 10
   },
   "knip": {
-    "exports": 159,
+    "exports": 158,
     "types": 41
   },
   "tsc": {
