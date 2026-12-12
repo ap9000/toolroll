@@ -15,7 +15,7 @@ let package = Package(
         .target(
             name: "ToolrollShared",
             path: "Sources/ToolrollShared",
-            resources: [.copy("Resources")]
+            resources: [.copy("Resources/DemoFixtures")]
         ),
         .target(
             name: "ToolrollSharedUI",
