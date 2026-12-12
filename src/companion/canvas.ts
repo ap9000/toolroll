@@ -1,7 +1,6 @@
 /**
- * The paired phone's Canvas reads (mobile Canvas, step 1): read only, Gate 1 style, over the shared read layer
- * (canvas-reads.ts). Each is on the daemon's PAIRED_DEVICE_CANVAS_ROUTES allowlist only while these handlers are
- * configured, and device.hello then says `canvas.v1`.
+ * Paired Canvas uses the shared reader (canvas-reads.ts). The daemon advertises reads (v1), approver
+ * writes (v2) and capture-bound pin creation with per-draft retries (v3) while these handlers are configured.
  *
  *  - canvas.projects {}                                          the projects the account can see, and which have a Canvas
  *  - canvas.list {project}                                       its sections (Web, App · iPhone), screens, captures, staleness
@@ -14,7 +13,7 @@
  * As companion/reads.ts: the device still stands and its account is active before AND after each read; the read runs
  * under the account (requestContext), so the console's ceiling and the account's projects decide what is in scope; a
  * project the account can't see and one that doesn't exist answer alike. Every answer, envelope included, is held under
- * the framing's 1 MiB unary limit before it leaves. Nothing here writes a pin, a request, a capture or a task.
+ * the framing's 1 MiB unary limit before it leaves. Pin writes and capture starts also require an approver.
  *
  * Work a phone can cause is bounded on the Mac whatever its streams do (Codex review of 2de983fd, F2/F3): Canvas reads
  * in flight (per phone and for all phones), a token bucket per phone, the out-of-date checks on their own worker
@@ -37,7 +36,7 @@ import { scanForSecrets } from "../evidence.js";
 import { hasDisguisedText } from "../decision.js";
 import type { Store } from "../store.js";
 import type { ServerRuntime } from "../server/runtime.js";
-import { deviceActors, EngineError } from "../engine-service.js";
+import { deviceActors, deviceReceipts, EngineError, idempotencyKeyOf, sha256 } from "../engine-service.js";
 import { readCompanionHostKeys } from "./store.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 
@@ -134,6 +133,11 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
 
   const gate = deviceActors(runtime);
   const { admit } = gate;
+  const receipts = deviceReceipts(store, runtime.clock, admit, {
+    conflict: "This pin was already saved with different details. Reopen it to review the note.",
+    unknown: "Check Canvas before submitting this pin again.",
+    full: "This iPhone has reached its saved action limit. Pair it again from Settings on your Mac.",
+  }, () => deps.onMutated?.());
   /** Runs `work` as the device's account, refusing before and after. */
   const asDevice = gate.guarded;
   const approverOf = (principal: PairedDevicePrincipal): void => { gate.approver(principal, "Only approvers can edit Canvas pins or create tasks."); };
@@ -152,17 +156,17 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
       ...deps.reads,
       owner: principal.deviceId,
       // A task is named only when the account can see it, its family's projects proved by name.
-      task: taskId => {
+      task: (taskId, project) => {
         const family = runtime.familyOf(taskId);
         const repo = family?.current.repo ?? null;
-        if (family === null || family.problem !== null || repo === null || !runtime.visible(repo) || !runtime.visible(family.root.repo)
+        if (family === null || family.problem !== null || repo !== project || family.root.repo !== project || !runtime.visible(project)
           || !store.accountCanAccess(principal.accountName, repo)) return null;
         const status = storedTaskStatus(store, family.current.id, repo, runtime.clock());
         return { id: family.root.id, title: family.current.title, status: status === null ? null : STATUS_OF_HEADLINE[status.status.headline] };
       },
       filed: (repo, request) => {
-        const row = store.handle.prepare("SELECT task_id, status FROM youiyoux_request WHERE repo = ? AND request = ?").get(repo, request);
-        return row === undefined ? null : { taskId: row["task_id"] === null ? null : String(row["task_id"]), status: row["status"] === null ? null : String(row["status"]) };
+        const row = store.handle.prepare("SELECT task_id, status, kind FROM youiyoux_request WHERE repo = ? AND request = ?").get(repo, request);
+        return row === undefined ? null : { kind: String(row["kind"]), taskId: row["task_id"] === null ? null : String(row["task_id"]), status: row["status"] === null ? null : String(row["status"]) };
       },
     };
   }
@@ -227,11 +231,11 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
   }
 
   /** Atomically writes a JSON file inside a verified real directory, refusing symlink targets. */
-  function writePinJsonAtomic(dir: string, fileName: string, payload: Record<string, unknown>): void {
+  function writePinJsonAtomic(dir: string, fileName: string, payload: Record<string, unknown>, creating = false): void {
     const target = join(dir, fileName);
     try {
       const existing = lstatSync(target);
-      if (existing.isSymbolicLink() || !existing.isFile()) throw new CanvasReadError("unavailable", "Refused to write over a non-regular file.");
+      if (creating || existing.isSymbolicLink() || !existing.isFile()) throw new CanvasReadError("unavailable", "Refused to write over a non-regular file.");
     } catch (error) {
       if (error instanceof CanvasReadError) throw error;
       if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") throw new CanvasReadError("unavailable", "Couldn't inspect the pin file.");
@@ -266,6 +270,9 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
 
   /** Keep this format in sync with CanvasPinTaskText.body via test/fixtures/canvas/review-item.json. */
   function fileTaskForPin(principal: PairedDevicePrincipal, repo: string, pinId: string, raw: Record<string, unknown>): { id: string; title: string; status: string } {
+    if (raw["kind"] !== "change" && raw["kind"] !== "comment") {
+      throw new CanvasReadError("invalid_params", "Request options from Canvas on your Mac.");
+    }
     const body = cleanPinBody(raw["body"]);
     const item = canvasReviewItem(raw);
     const route = item.path ?? "/", label = item.route ?? route, component = item.element ?? label;
@@ -283,17 +290,19 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
     if (item.screenshot !== null) meta += ` · ${app ? "screenshot" : "element screenshot"} \`${item.screenshot}\``;
     if (!app && item.variant !== null) meta += ` · ${item.variant}`;
     if (item.captureKey !== null) meta += ` · capture \`${item.captureKey}\``;
-    const goal = `1. ${raw["kind"] === "options" ? "[Options A/B/C/D] " : ""}${body} (${meta} · pin \`${pinId}\`)`;
+    const goal = `1. ${body} (${meta} · pin \`${pinId}\`)`;
     const now = runtime.clock();
     const result = store.transact(() => {
       admit(principal);
       approverOf(principal);
       if (!runtime.visible(repo) || !store.accountCanAccess(principal.accountName, repo)) throw new CanvasReadError("not_found", "No such project.");
-      const existing = store.handle.prepare("SELECT task_id, status FROM youiyoux_request WHERE repo = ? AND request = ?").get(repo, pinId);
-      if (existing !== undefined && existing["task_id"] !== null) {
+      const existing = store.handle.prepare("SELECT task_id, status, kind FROM youiyoux_request WHERE repo = ? AND request = ?").get(repo, pinId);
+      if (existing !== undefined) {
+        if (existing["kind"] !== "change" || existing["task_id"] === null) throw new CanvasReadError("invalid_params", "This request can’t be filed as a change.");
         const taskId = String(existing["task_id"]);
-        const task = store.getTask(taskId);
-        return { id: taskId, title: task?.title ?? title, status: existing["status"] === null ? "queued" : String(existing["status"]), alreadyFiled: true };
+        const task = readDeps(principal).task?.(taskId, repo);
+        if (!task) throw new CanvasReadError("not_found", "No such task in this project.");
+        return { id: taskId, title: task.title ?? title, status: existing["status"] === null ? "queued" : String(existing["status"]) };
       }
       const filed = fileTaskProposal(store, {
         title, repo, goal,
@@ -304,13 +313,13 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
         admittedRepos: [repo],
       }, now);
       if (!filed.ok) throw canvasActionError(filed.reason === "backlog-full" ? "backlog_full" : "not_filed", filed.message);
-      store.handle.prepare("INSERT OR REPLACE INTO youiyoux_request (repo, request, task_id, status, filed_at, route, component, source_at, kind, proposal) VALUES (?, ?, ?, 'queued', ?, ?, ?, NULL, 'change', NULL)")
+      store.handle.prepare("INSERT INTO youiyoux_request (repo, request, task_id, status, filed_at, route, component, source_at, kind, proposal) VALUES (?, ?, ?, 'queued', ?, ?, ?, NULL, 'change', NULL)")
         .run(repo, pinId, filed.id, now.toISOString(), route.slice(0, 300), component.slice(0, 200));
       store.recordAction({
         at: now.toISOString(), actor: principal.accountName, repo, taskId: filed.id, runId: null,
         action: "canvas pin task filed from iPhone", outcome: "filed", source: "work", detail: `${pinId} · device ${principal.deviceId}`,
       });
-      return { id: filed.id, title, status: "queued", alreadyFiled: false };
+      return { id: filed.id, title, status: "queued" };
     });
     return { id: result.id, title: result.title, status: result.status };
   }
@@ -321,13 +330,17 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
 
   async function read(principal: PairedDevicePrincipal, method: string, params: Record<string, unknown>): Promise<unknown> {
     const scope = scopeOf(principal), reads = readDeps(principal);
+    // Old Swift decoders require a string. An empty byline conveys no claim of authorship.
+    const wirePin = (pin: CanvasPin | null) => pin === null || params["version"] === 3 ? pin : { ...pin, author: "" };
     switch (method) {
       case "canvas.projects":
         return { projects: canvasProjects(reads, scope) };
       case "canvas.list":
         return canvasList(reads, scope, params["project"]);
-      case "canvas.pins":
-        return canvasPins(reads, scope, { project: params["project"], screen: params["screen"] });
+      case "canvas.pins": {
+        const result = canvasPins(reads, scope, { project: params["project"], screen: params["screen"] });
+        return { ...result, pins: result.pins.map(wirePin) };
+      }
       case "canvas.screen.thumb": {
         const thumb = await canvasScreenThumb(reads, scope, { project: params["project"], screen: params["screen"], variant: params["variant"], key: params["key"] });
         return { key: thumb.key, digest: thumb.digest, mime: thumb.mime, bytes: thumb.bytes.length, data: thumb.bytes.toString("base64") };
@@ -351,55 +364,87 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
         const xFrac = Math.min(0.98, Math.max(0.02, Math.round(xRaw * 10_000) / 10_000));
         const yFrac = Math.min(0.98, Math.max(0.02, Math.round(yRaw * 10_000) / 10_000));
         const createTask = params["createTask"] === true;
-        const key = params["key"];
-        if (typeof key !== "string" || !/^[0-9a-f]{24}$/.test(key)) throw new CanvasReadError("invalid_params", "Update the phone app and reopen the screenshot to place a pin.");
-        const listing = await canvasList(reads, scope, params["project"]);
-        const matchSection = listing.sections.find(sec => sec.screens.some(one => one.id === screenId));
-        const matchScreen = matchSection?.screens.find(one => one.id === screenId);
-        if (matchSection === undefined || matchScreen === undefined) throw new CanvasReadError("not_found", "No such screen on this Canvas.");
-        if (!scope.canSee(repo)) throw new CanvasReadError("not_found", "No such project.");
-        const capture = matchScreen.variants.find(one => one.variant === params["variant"] && one.key === key);
-        if (capture === undefined) throw new CanvasReadError("not_found", "That screenshot changed. Open it again to place the pin.");
-        const dir = safeRequestsDir(repo, true);
-        const pinId = `r-${randomBytes(5).toString("hex")}`;
-        const nowIso = runtime.clock().toISOString();
-        const isApp = matchSection.kind === "app" && screenId.startsWith("app:");
-        const route = isApp ? screenId : (matchScreen.path ?? matchScreen.title);
-        const source = isApp ? matchScreen.path : matchScreen.sourceFile;
-        const canvasMeta: Record<string, unknown> = {
-          xFrac, yFrac, route: matchScreen.title, captureKey: key,
-          isDraft: true, linkedTaskId: null,
-          ...(isApp ? { surface: matchSection.id, state: capture.variant, device: matchSection.device } : { viewport: capture.variant }),
-        };
-        const recordPayload: Record<string, unknown> = {
-          schema: "youi.request/v1",
-          id: pinId,
-          project: listing.project.name || basename(repo),
-          kind,
-          status: "open",
-          body,
-          author: { kind: "person", name: principal.accountName },
-          createdAt: nowIso,
-          updatedAt: nowIso,
-          target: { route, scope: "here", name: matchScreen.title, ...(source ? { file: source } : {}) },
-          canvas: canvasMeta,
-          thread: [],
-        };
-        writePinJsonAtomic(dir, `${pinId}.json`, recordPayload);
-        let task: { id: string; title: string; status: string } | null = null;
-        if (createTask) {
-          task = fileTaskForPin(principal, repo, pinId, recordPayload);
-          canvasMeta["isDraft"] = false;
-          canvasMeta["linkedTaskId"] = task.id;
-          writePinJsonAtomic(dir, `${pinId}.json`, recordPayload);
+        // The v2 client has neither key. A v3 request must never fall back to guessing the capture.
+        const v3 = params["version"] === 3 || params["idempotencyKey"] !== undefined;
+        const retry = v3 ? idempotencyKeyOf(params) : null;
+        const key = params["key"] ?? null;
+        if ((v3 || key !== null) && (typeof key !== "string" || !/^[0-9a-f]{24}$/.test(key))) {
+          throw new CanvasReadError("invalid_params", "Reopen the screenshot to place a pin.");
         }
+        const variant = params["variant"] ?? null;
+        const hash = sha256(JSON.stringify([repo, screenId, variant, key, xFrac, yFrac, body, kind, createTask]));
+        let receipt = retry === null ? null : receipts.replay(principal, retry, method, hash);
+        if (receipt === null) {
+          const listing = await canvasList(reads, scope, params["project"]);
+          const section = listing.sections.find(sec => sec.screens.some(one => one.id === screenId));
+          const screen = section?.screens.find(one => one.id === screenId);
+          if (section === undefined || screen === undefined) throw new CanvasReadError("not_found", "No such screen on this Canvas.");
+          const app = section.kind === "app";
+          if (key !== null && !screen.variants.some(one => one.variant === variant && one.key === key)) {
+            throw new CanvasReadError("not_found", "That screenshot changed. Open it again to place the pin.");
+          }
+          if (variant !== null && !(app ? variant === "light" || variant === "dark" : variant === "desktop" || variant === "mobile")) {
+            throw new CanvasReadError("invalid_params", "Choose a layout for this screen.");
+          }
+          const save = () => {
+            admit(principal);
+            approverOf(principal);
+            if (!scope.canSee(repo)) throw new CanvasReadError("not_found", "No such project.");
+            const dir = safeRequestsDir(repo, true);
+            const id = `r-${randomBytes(5).toString("hex")}`;
+            const now = runtime.clock().toISOString();
+            const route = app ? screenId : (screen.path ?? screen.title);
+            const source = app ? screen.path : screen.sourceFile;
+            const record = {
+              schema: "youi.request/v1", id, project: listing.project.name || basename(repo), kind, status: "open", body,
+              author: { kind: "person", name: principal.accountName }, createdAt: now, updatedAt: now,
+              target: { route, scope: "here", name: screen.title, ...(source ? { file: source } : {}) },
+              canvas: {
+                xFrac, yFrac, route: screen.title, captureKey: key, isDraft: true, linkedTaskId: null,
+                ...(app ? { surface: section.id, state: variant, device: section.device } : { viewport: variant }),
+              },
+              thread: [],
+            };
+            if (reads.filed?.(repo, id)) throw new CanvasReadError("unavailable", "Couldn’t reserve this pin. Try again.");
+            writePinJsonAtomic(dir, `${id}.json`, record, true);
+            return { id, digest: sha256(JSON.stringify(record)) };
+          };
+          // Persist the draft identity before filing. A lost reply or a failed second file write can then
+          // resume at the same project/request ledger row, even after the screenshot has been replaced.
+          receipt = retry === null ? store.transact(save) : receipts.claim(principal, retry, method, hash, save);
+        }
+        const pinId = String(receipt["id"]);
+        if (!REQUEST_ID.test(pinId) || !scope.canSee(repo)) throw new CanvasReadError("not_found", "No such pin.");
+        const previous = receipt["replayed"] === true && createTask ? reads.filed?.(repo, pinId) : null;
+        const taskOnFile = previous?.kind === "change" && previous.taskId ? reads.task?.(previous.taskId, repo) : null;
+        let dir: string, raw: Record<string, unknown>;
+        try {
+          dir = safeRequestsDir(repo, false);
+          raw = readPinJson(dir, pinId);
+        } catch (error) {
+          if (taskOnFile && error instanceof CanvasReadError && error.code === "not_found") return { pin: null, task: taskOnFile };
+          throw error;
+        }
+        // Only the original draft can be published. A retry must not overwrite later edits.
+        if (sha256(JSON.stringify(raw)) !== receipt["digest"]) {
+          if (!taskOnFile) throw new CanvasReadError("unavailable", "This pin changed. Reopen it before submitting.");
+          const pin = pinById(reads, scope, params["project"], screenId, pinId);
+          return { pin: wirePin(pin?.task?.id === taskOnFile.id ? pin : null), task: taskOnFile };
+        }
+        const canvas = raw["canvas"] as Record<string, unknown>;
+        if (!createTask) {
+          const item = canvasReviewItem(raw);
+          return { pin: wirePin({
+            id: pinId, screen: screenId, variant: item.variant, captureKey: item.captureKey, kind, body, x: xFrac, y: yFrac,
+            status: "open", author: null, element: null, createdAt: String(raw["createdAt"]), task: null,
+          }) };
+        }
+        const task = fileTaskForPin(principal, repo, pinId, raw);
+        canvas["isDraft"] = false;
+        canvas["linkedTaskId"] = task.id;
+        writePinJsonAtomic(dir, `${pinId}.json`, raw);
         deps.onMutated?.();
-        // A private draft has a receipt for its creator, never an entry in the published list.
-        const created: CanvasPin | null = task === null ? {
-          id: pinId, screen: screenId, variant: capture.variant, captureKey: key, kind, body, x: xFrac, y: yFrac,
-          status: "open", author: null, element: null, createdAt: nowIso, task: null,
-        } : pinById(reads, scope, params["project"], screenId, pinId);
-        return { pin: created, ...(task === null ? {} : { task }) };
+        return { pin: wirePin(pinById(reads, scope, params["project"], screenId, pinId)), task };
       }
       case "canvas.pin.task": {
         approverOf(principal);
@@ -418,7 +463,7 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
         writePinJsonAtomic(dir, `${pinId}.json`, raw);
         deps.onMutated?.();
         const updated = pinById(reads, scope, params["project"], undefined, pinId);
-        return { pin: updated, task };
+        return { pin: wirePin(updated), task };
       }
       case "canvas.pin.status": {
         approverOf(principal);
@@ -435,7 +480,7 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
         writePinJsonAtomic(dir, `${pinId}.json`, raw);
         deps.onMutated?.();
         const updated = pinById(reads, scope, params["project"], undefined, pinId);
-        return { pin: updated };
+        return { pin: wirePin(updated) };
       }
       case "canvas.capture.status": {
         const repo = resolveCanvasProject(scope, params["project"]);
