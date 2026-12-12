@@ -286,6 +286,8 @@ export type BrowserTaskRow = {
   rank: number;
   /** Complete work whose check since acceptance failed, is out of date or can't be read (work-index.ts AfterCheck). */
   check?: 'failed' | 'stale' | 'unreadable';
+  /** A passed check is supporting information, separate from what the person needs to review. */
+  reviewCheck?: string;
   action: BrowserLink | null; detail: string | null; problem: string | null; notes: string[];
   /** Put away, or Restore in Archived (task-tidy.md): a POST to the task's own route; null for a viewer or live work. */
   tidy?: { action: string; label: 'Archive' | 'Restore'; returnTo: string } | null;

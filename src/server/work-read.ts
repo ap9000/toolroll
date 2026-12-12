@@ -125,7 +125,8 @@ function rowFacts(store: Store, now: Date, job: ListRead, work: WorkIndexPage) {
   const limits = providerRows === null ? null : providerRows.map(one => ({ provider: one.provider, plan: one.plan, window: one.window,
     usedPercent: one.usedPercent, reached: one.reached, resetsAt: one.resetsAt, observedAt: one.observedAt }));
   return { spend, limits, waiting: waitingForTasks(store, work.items.map(one => one.rootId), now), landed: landedRowsOf(store, work.items),
-    metadata: work.items.map(({ rootId, archived, movedToRoadmap }) => ({ rootId, archived, movedToRoadmap })) };
+    metadata: work.items.map(({ rootId, archived, movedToRoadmap, review }) =>
+      ({ rootId, archived, movedToRoadmap, manual: review && "manual" in review && review.manual })) };
 }
 
 export function readWork(store: Store, now: Date, job: WorkRead) {

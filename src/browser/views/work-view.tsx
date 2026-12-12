@@ -202,10 +202,10 @@ function homeItem(row: BrowserHomeRow, task?: BrowserTaskRow): Item {
   const act = row.action?.label ?? ASK_ACT[ask];
   const plan = ask === "approve" && act === "Review plan" && (!task?.chip || task.chip === "Plan");
   const chip: Item["chip"] = task && !plan ? task.word : { word: ASK_CHIP[ask], tone: ask === "wrong" ? "failed" : "ask" };
-  const detail = task?.ask === "review" ? task.detail : plan && !task?.detail ? null : row.agentQuote ? row.line : row.reason ?? row.line;
+  const detail = task?.ask === "review" ? task.detail ?? task.reviewCheck ?? null : plan && !task?.detail ? null : row.agentQuote ? row.line : row.reason ?? row.line;
   return { id: row.id, title: row.title, href: row.href, meta: metaOf(row.project, row.age), detail, chip, act, home: row, task: task ?? null };
 }
-const taskItem = (row: BrowserTaskRow, act: string): Item => ({ id: row.id, title: row.title, href: row.href, meta: metaOf(row.project, row.age), detail: row.detail,
+const taskItem = (row: BrowserTaskRow, act: string): Item => ({ id: row.id, title: row.title, href: row.href, meta: metaOf(row.project, row.age), detail: row.detail ?? row.reviewCheck ?? null,
   chip: row.word, act, home: null, task: row });
 
 /** Below the Needs-you groups: running, queued, done or stopped (by the row's status rank, as the Tasks list placed them). */

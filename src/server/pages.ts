@@ -1628,7 +1628,9 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       version: ENGINE_API_VERSION, project: view.project, projectName: view.projectName, needsCount: view.needsCount, groups: list.groups,
       rows: list.rows.map(row => {
         const raw = rawById.get(row.id);
-        return { id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, status: row.status, word: row.word, ask: row.ask,
+        return { id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, status: row.status,
+          // For a manual check the engine reports Ready with the exact requirement in detail.
+          word: raw?.manual && row.chip !== null ? { word: row.chip, tone: "ask" } : row.word, ask: row.ask,
           chip: row.chip, group: row.group, rank: row.rank, ...(row.check === undefined ? {} : { check: row.check }),
           ...(landed.has(row.id) ? { landed: landed.get(row.id)! } : {}), detail: row.detail, problem: row.problem, need: row.need === undefined ? null : needOf(row.need),
           waiting: waiting.get(row.id) ?? null,

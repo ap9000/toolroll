@@ -400,7 +400,9 @@ export function reviewOutcomeOf(facts: Pick<TaskStatusFacts, "checks" | "require
   if (requirements?.unverified) return outcome("Requirements unverified");
   const missed = requirements?.missed ?? 0;
   if (missed > 0) return outcome(`${missed} requirement${missed === 1 ? "" : "s"} unmet`);
-  if (requirements?.yours && !facts.accepted) return outcome(`${requirements.yours} requirement${requirements.yours === 1 ? "" : "s"} to check`);
+  if (requirements?.yours && !facts.accepted) return {
+    ...outcome(`${requirements.yours} requirement${requirements.yours === 1 ? "" : "s"} to check`), manual: true,
+  };
   if (facts.blockers?.some(one => one.key === "high")) return outcome("High-severity finding");
   if (state === "running") return checks?.batch?.state === "waiting" ? outcome("Checks queued") : outcome("Checking", "live");
   if (facts.blockers?.some(one => one.key !== "check-missing")) return outcome("Review needed");
