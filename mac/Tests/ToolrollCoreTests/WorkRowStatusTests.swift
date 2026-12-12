@@ -146,6 +146,8 @@ func reviewEvidence() throws {
     #expect(failed.checkSummary(steps: StepCardsResponse(task: task, cards: [passed], check: .stale)).tone == .failed)
     #expect(failed.status == .finished)
     #expect(failed.displayTone == .failed)
+    #expect(failed.homeSummary(preview: passed.sentence) == nil)
+    #expect(row.homeSummary(preview: passed.sentence) == passed.sentence)
 }
 
 @Test("The sample check uses the same evidence as a real passed check")

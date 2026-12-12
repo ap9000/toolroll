@@ -111,6 +111,7 @@ public final class WorkbenchStore {
                 if !activeProfile.isDemo { loadChatPreferences() }
             }
             guard oldValue.origin != activeProfile.origin || oldValue.account != activeProfile.account else { return }
+            showLeadConversation = false
             projectsRead = nil
             canvasDraftProblem = nil
             resetCanvasProject()
@@ -1630,7 +1631,10 @@ public final class WorkbenchStore {
         }
     }
 
+    private(set) var showLeadConversation = false
+
     public func openWorkHome() {
+        showLeadConversation = false
         if let current = selectedTaskId { backStack.append(current); forwardStack.removeAll() }
         workspaceMode = .workbench
         isComposingNewWork = false
@@ -4859,8 +4863,15 @@ public final class WorkbenchStore {
         }
     }
 
+    func prepareLeadPrompt(_ prompt: String) {
+        guard workDraft.isEmpty, !workDraft.isSending else { return }
+        openLeadCanvas()
+        workDraftText = prompt
+    }
+
     public func openLeadCanvas() {
         openWorkHome()
+        showLeadConversation = true
         preferredOrchestrationMode = "lead"
         Task { await refreshLeadChat() }
     }

@@ -609,29 +609,20 @@ private struct SidebarHoverPeekTaskRow: View {
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                     Spacer(minLength: 4)
-                    Text(row.age)
-                        .font(.system(size: 10.5))
-                        .monospacedDigit()
-                        .foregroundStyle(ToolrollPalette.muted)
-                        .lineLimit(1)
                 }
 
-                if let project = row.project, !project.isEmpty {
-                    HStack(spacing: 5) {
-                        Text(project)
+                HStack(spacing: 5) {
+                    WorkMetadata(store.liveTile(forTaskId: row.id)?.homeChanges(for: row), project: row.project, age: row.age)
+                        .foregroundStyle(ToolrollPalette.muted)
+                    if let summary = pres?.summary {
+                        Text("· \(summary)")
                             .font(.system(size: 10.5))
-                            .foregroundStyle(ToolrollPalette.muted)
+                            .foregroundStyle(ToolrollPalette.live)
                             .lineLimit(1)
-                        if let summary = pres?.summary {
-                            Text("· \(summary)")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(ToolrollPalette.live)
-                                .lineLimit(1)
-                        }
-                        Spacer()
                     }
-                    .padding(.leading, 23)
+                    Spacer()
                 }
+                .padding(.leading, 23)
             }
             .padding(.horizontal, 9)
             .padding(.vertical, WorkspaceThemeEngine.shared.config.isCompact ? 5 : 6.5)

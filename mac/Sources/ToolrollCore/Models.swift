@@ -1026,6 +1026,12 @@ public extension WorkRow {
         return status
     }
 
+    func homeSummary(preview: String?) -> String? {
+        if let question = need?.question?.text { return question }
+        if check != nil || status == .failed { return problem }
+        return problem ?? preview ?? need?.line ?? need?.reason ?? detail
+    }
+
     func checkSummary(steps: StepCardsResponse?) -> (tone: TaskStatusTone, label: String) {
         let card = steps?.cards.first { $0.key == "checks" }
         if check == .failed || steps?.check == .failed || (card?.state == "stuck" && card?.mark == "stuck") {
@@ -2596,5 +2602,13 @@ public struct TaskOverviewResponse: Codable, Sendable, Equatable {
         summary = try c.decodeIfPresent(OverviewSummary.self, forKey: .summary)
         snags = try c.decodeIfPresent([OverviewSnag].self, forKey: .snags) ?? []
         nextSteps = try c.decodeIfPresent([OverviewNextStep].self, forKey: .nextSteps) ?? []
+    }
+}
+
+public extension LiveFleetTile {
+    func homeChanges(for row: WorkRow) -> HomeChanges? {
+        guard isActive, row.status == .running || isNeedsYou else { return nil }
+        return HomeChanges(task: row.id, expectedRun: nil, sourceTask: taskId, run: runId,
+                           added: insertions, removed: deletions)
     }
 }
