@@ -4,8 +4,7 @@
  * Retry, or Ask the agent to fix (Send back with a note naming the blocker). Nothing here acts: it is a read, and every
  * act it names is the person's own post through its usual door.
  *
- * Rows Toolroll keeps no record of (up to date with main; conflicts outside a batch check) say so, rather than guess:
- * GitHub shows them on the pull request. */
+ * An unknown conflict or branch status calls for a check in the repository or on GitHub. */
 import { assignmentOf, type AssignmentAccess, type AssignmentSnapshot } from "./assignment.js";
 import { pullRequestFollowOf, pullRequestViewOf, publishingOf } from "./pull-request-flow.js";
 import { releaseCiHoldOf, releaseCiRunningOf } from "./release-ci-hold.js";
@@ -43,7 +42,7 @@ type ChecklistAct = { kind: "run-checks"; run: number } | { kind: "retry"; taskI
 type ChecklistRow = { key: ChecklistKey; label: string; mark: ChecklistMark; say: string; act: ChecklistAct | null };
 export type MergeChecklist = {
   taskId: string; activeTaskId: string; run: number | null; head: string | null;
-  /** yes: nothing Toolroll records is in the way; no: something is (the first `no` row); not-yet: only waiting rows.
+  /** yes: all applicable checks known and clear; no: a blocker; not-yet: waiting or unknown.
    * landed: its work is already on the branch (local-landing.ts landingHistoryOf): the sentence is that history and
    * there are no rows, since nothing is left to merge (everyday-9 E1). */
   answer: "yes" | "no" | "not-yet" | "merged" | "landed";
@@ -63,10 +62,8 @@ const CHECKLIST_LABELS: Readonly<Record<ChecklistKey, string>> = {
   comments: "Review comments answered",
   release: "Release check passed",
 };
-/** The one sentence for a row Toolroll keeps no record of. */
-const NOT_RECORDED = "Toolroll doesn't record this. The pull request on GitHub shows it.";
-/** The same, for a project that doesn't open pull requests (it may not be on GitHub at all). */
-export const NOT_RECORDED_LOCAL = "Toolroll doesn't record this. Your repository shows it.";
+/** Branch standing has not been verified. Conflict checks name where to look. */
+export const NOT_RECORDED_LOCAL = "Confirm the branch is up to date.";
 /** The act labels, the same words the result page uses. */
 const CHECKLIST_ACT_LABELS: Readonly<Record<ChecklistAct["kind"], string>> = { "run-checks": "Run checks", retry: "Retry", fix: "Ask the agent to fix" };
 
@@ -184,21 +181,21 @@ export function checklistFromAssignment(store: Store, taskId: string, assignment
   // (everyday-9 E3): the commits on main the RESULT doesn't contain (main..its head), since its work lands only on top
   // of main. A result that already contains main's newer commits is up to date, whatever base its review started from
   // (review round 1); the review base itself is unchanged.
-  const notRecorded = publishing.on ? NOT_RECORDED : NOT_RECORDED_LOCAL;
   const standing = merged || publishing.on || receipt === null || assignment.repo === null ? null : behindMainOf(store, assignment, base === undefined ? undefined : base?.main ?? null, read);
   if (merged) row("up-to-date", "yes", "Merged.");
-  else if (standing == null || standing.main === null || standing.behind === null) row("up-to-date", "unknown", notRecorded);
+  else if (standing == null || standing.main === null || standing.behind === null) row("up-to-date", "unknown", NOT_RECORDED_LOCAL);
   else if (standing.behind === 0) row("up-to-date", "yes", `Up to date with ${standing.main}.`);
   else {
-    const missing = `${standing.main} has ${standing.behind === 1 ? "1 commit" : `${standing.behind} commits`} this work doesn't`;
+    const missing = `Behind ${standing.main} by ${standing.behind} ${standing.behind === 1 ? "commit" : "commits"}.`;
     // A send back starts the next attempt with main merged in (revision-catch-up.ts); when that merge last conflicted
     // with exactly this main, another would too, so the row says how to bring them together instead.
-    if (standing.conflict !== null) row("up-to-date", "no", `${missing}, and they conflict with it${conflictNames(standing.conflict)}. Merge it into ${standing.main} yourself and resolve the conflicts, or file a new task on the current ${standing.main}.`);
-    else row("up-to-date", "no", `${missing}. Send it back: Toolroll builds it again on the current ${standing.main} with this work merged in.`, { kind: "fix", run: receipt!.runId, note: upToDateNote(standing.main) });
+    if (standing.conflict !== null) row("up-to-date", "no", `${missing} The last merge conflicted${conflictNames(standing.conflict)}. Resolve the conflicts in your repository or file a new task on the current ${standing.main}.`);
+    else row("up-to-date", "no", `${missing} Send it back to rebuild with the latest changes from ${standing.main}.`, { kind: "fix", run: receipt!.runId, note: upToDateNote(standing.main) });
   }
+  const checkConflicts = publishing.on ? "Check for conflicts on GitHub." : "Check for conflicts in your repository.";
   if (merged) row("conflicts", "yes", "Merged.");
   else if (receipt?.checks.batch?.state === "conflict") row("conflicts", "no", "It conflicted with another result in its batch check.", { kind: "fix", run: receipt.runId, note: "It conflicts with another change. Rebase it on main and resolve the conflict." });
-  else row("conflicts", "unknown", notRecorded);
+  else row("conflicts", "unknown", checkConflicts);
 
   // Review comments: the saved notes and pull request review comments not yet sent back.
   const notes = run === null ? [] : store.liveDiffComments(run).filter(one => isRevisionFeedback(one));
@@ -216,12 +213,17 @@ export function checklistFromAssignment(store: Store, taskId: string, assignment
   } else row("release", "skip", "Not a release.");
 
   const first = rows.find(one => one.mark === "no");
-  const unknown = rows.filter(one => one.mark === "unknown").map(one => one.label.toLowerCase());
-  const answer: MergeChecklist["answer"] = merged ? "merged" : first !== undefined ? "no" : rows.some(one => one.mark === "waiting") ? "not-yet" : "yes";
-  const sentence = answer === "merged" ? "Already merged."
-    : answer === "no" ? `Not yet: ${first!.label.toLowerCase()} — ${first!.say}`
-    : answer === "not-yet" ? `Not yet: ${rows.find(one => one.mark === "waiting")!.label.toLowerCase()} — ${rows.find(one => one.mark === "waiting")!.say}`
-    : `Yes, as far as Toolroll records.${unknown.length === 0 ? "" : ` Check ${unknown.join(" and ")} ${publishing.on ? "on GitHub" : "in your repository"}.`}`;
+  const waiting = rows.find(one => one.mark === "waiting");
+  // A positive verdict requires every applicable check. Lead with conflicts when both facts are unknown.
+  const unknown = rows.filter(one => one.mark === "unknown" && one.key !== "conflicts");
+  const conflicts = rows.find(one => one.key === "conflicts" && one.mark === "unknown");
+  if (conflicts) unknown.unshift(conflicts);
+  const answer: MergeChecklist["answer"] = merged ? "merged" : first ? "no" : waiting || unknown.length > 0 ? "not-yet" : "yes";
+  const sentence = merged ? "Already merged."
+    : first ? `Not yet: ${first.label.toLowerCase()} — ${first.say}`
+    : waiting ? `Not yet: ${waiting.label.toLowerCase()} — ${waiting.say}`
+    : unknown.length > 0 ? unknown.map(one => one.say).join(" ")
+    : "Yes, as far as Toolroll records.";
   return { taskId, activeTaskId: active, run, head, answer, sentence, rows };
 }
 
