@@ -151,7 +151,8 @@ function HubView({ facts, flags }: { facts: SettingsFacts; flags: Record<string,
       {facts.local?.owner === true && !facts.local.passwordSet ? (
         <KSettingsSection
           id="set-password"
-          title="A password is required for agents to work, merge and release on their own"
+          title="Let agents work on their own"
+          lead="Agents can work on their own, merge and release only after you set a password."
         >
           <KActs>
             <KLinkButton href="/password/set?next=%2Fsettings" sm label="Set a password" />
