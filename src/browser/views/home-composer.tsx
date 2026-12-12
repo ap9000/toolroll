@@ -5,6 +5,8 @@ import { KComposer, KSelect } from "../ui/kit/index.js";
 import { FormToken } from "../ui/post-form.js";
 import { askDraft, editDraft, emptyDraft, keepAskDraft, readPage, readWorkspace, restoreDraft, sameConversation, saveDraft, sendMessage, submitDraft } from "../workspace-client.js";
 
+const transferFailed = "This tab couldn’t save your draft. Copy it into New task.";
+
 /** One draft in this tab for this sign-in and project. New task owns filing, including project
  * selection, permissions and retry. Chat owns the receipt after a message leaves this box. */
 export function HomeComposer({ view, user }: { view: BrowserWorkView; user: string }) {
@@ -27,7 +29,7 @@ export function HomeComposer({ view, user }: { view: BrowserWorkView; user: stri
     if (!text.trim() || sending.current) return;
     if (!ask) {
       if (text.length > 200) return setError("Shorten the task to 200 characters or ask the lead.");
-      if (askDraft(csrf, project) !== text) return setError("Allow tab storage to carry this draft to New task.");
+      if (askDraft(csrf, project) !== text) return setError(transferFailed);
       window.location.assign(view.list.newTask.href + "#home");
       return;
     }
@@ -88,12 +90,13 @@ export function HomeComposer({ view, user }: { view: BrowserWorkView; user: stri
     }
   };
   // A plain link still opens the task form if the workspace script never loads.
-  if (!interactive) return view.empty ? null : <a className="k-link" href={view.list.newTask.href}>New task</a>;
+  if (!interactive) return <a className="k-link" href={view.list.newTask.href}>New task</a>;
   return <div className="so-home-ask">
     <KComposer id="home" line label="Plan, ask, build" placeholder="Plan, ask, build…" value={text} textareaRef={box}
       onChange={edit} onSend={() => void send()} maxRows={4} disabled={busy} sendDisabled={busy}
       sendLabel={ask ? "Ask the lead" : "Review new task"} error={error}
-      note={error && ask ? <a className="k-link" href={href}>Open Chat</a> : null}
+      note={error === transferFailed ? <a className="k-link" href={view.list.newTask.href} target="_blank" rel="noopener">Open New task</a>
+        : error && ask ? <a className="k-link" href={href}>Open Chat</a> : null}
       before={<KSelect id="home-mode" aria-label="Send to" sm disabled={busy} value={ask ? "ask" : "task"}
         onChange={event => { setAsk(event.target.value === "ask"); setError(null); }}
         items={[["task", "New task"], ["ask", "Ask lead"]]} />} />

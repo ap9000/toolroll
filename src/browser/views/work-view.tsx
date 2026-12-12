@@ -533,7 +533,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
               <KButton sm variant="ghost" label="Clear" onClick={() => { setPicked(new Set()); setSelecting(false); }} />
             </div>
           )}
-          {view.empty ? <KEmpty title={view.empty.title} action={<KLinkButton sm variant="ghost" label="New task" href={view.list.newTask.href} />} />
+          {view.empty ? <KEmpty title={view.empty.title} />
             : board ? <TaskBoard view={view.list} match={() => true} />
             : sections.length === 0 ? <KEmpty title={current === "needs-you" ? "Nothing needs you." : view.list.empty?.text ?? "Nothing here."}
               {...(view.list.empty?.action && current !== "needs-you" ? { action: <KLinkButton sm label={view.list.empty.action.label} href={view.list.empty.action.href} /> } : {})} />

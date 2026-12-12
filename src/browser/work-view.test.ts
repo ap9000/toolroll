@@ -210,10 +210,21 @@ test("901 to 1149px: needs open inline and running tasks still use a drawer", as
   window.history.replaceState(null, "", "/");
 });
 
-test("no task yet: what to do first and New task", async () => {
+test("an empty project keeps an unsaved task draft and offers the task form when tab storage fails", async () => {
+  vi.stubGlobal("sessionStorage", { getItem: () => null, setItem: () => { throw new Error("Storage full"); } });
   await mount(view({ needs: [], needsCount: 0, empty: { title: "No tasks yet", text: "Describe a change in a sentence; an agent writes a plan for you to approve." }, list: list({ rows: [] }) }));
   expect(document.querySelector(".k-empty-t")?.textContent).toBe("No tasks yet");
-  expect(document.querySelector(".so-work-list .k-empty a")?.getAttribute("href")).toBe("/tasks/new");
+  const draft = document.querySelector<HTMLTextAreaElement>("#home-text")!;
+  const text = "Keep invoice totals visible when the filters change";
+  const formLinks = () => document.querySelectorAll('a[href="/tasks/new"]');
+  expect(formLinks()).toHaveLength(0);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(draft, text);
+    draft.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => document.querySelector<HTMLButtonElement>(".so-home-ask .k-send")!.click());
+  expect(document.querySelector<HTMLTextAreaElement>("#home-text")?.value).toBe(text);
+  expect(formLinks()).toHaveLength(1);
 });
 
 // The yellow word itself is guarded everywhere by the design folder's own test; here, the tokens Work must not reach for.
