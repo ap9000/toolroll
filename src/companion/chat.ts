@@ -5,7 +5,7 @@
  * computer's local owner), and is admitted explicitly here:
  *  - the device still stands (daemon + `stands`), and the account is an approver — a viewer gets `not_approver`, never a
  *    read of anyone's conversation;
- *  - a thread is the central conversation or ONE task's family thread, keyed by the family's root, exactly the thread
+ *  - a thread is the central conversation, one admitted project or one task's family thread, keyed by the family's root, exactly the thread
  *    the console's task chat speaks in; a task the account can't see is `not_found`; a read never opens a thread;
  *  - a send is validated in a fixed order before anything is written (text and secrets; the durable receipt; the
  *    per-device and per-account minute and hour limits; then the conversation is resolved — which may start a session —
@@ -24,6 +24,8 @@
  * Nothing here confirms a card, approves, accepts, lands or ships: cards are read-only in Slice 1, and those acts stay on
  * the passkey verbs (daemon.ts Gate 2) and the Mac.
  */
+import { phoneProjects } from "./projects.js";
+import { leadConfigFor } from "../project-lead.js";
 import { createHash } from "node:crypto";
 import { sipsThumbnail, ThumbnailPool } from "../canvas-reads.js";
 import { verifyResultImage } from "../chat-evidence.js";
@@ -121,8 +123,8 @@ const WATCH_TEXT_CHARS = 40_000;
 /** A chat watch re-reads with no wake-up this often: only a missed signal waits for it. */
 const CHAT_WATCH_SAFETY_NET_MS = 15_000;
 
-type ThreadAsked = { kind: "lead" } | { kind: "task"; task: string };
-type ThreadResolved = { scope: LeadThreadScope; key: string; family: TaskFamily | null };
+type ThreadAsked = { kind: "lead" } | { kind: "project"; project: string } | { kind: "task"; task: string };
+type ThreadResolved = { project?: { id: string; name: string }; scope: LeadThreadScope; key: string; family: TaskFamily | null };
 type Delivery = { state: "saved" | "waiting" | "replying" | "answered" | "not_sent" | "uncertain"; detail: string | null };
 
 const bytesOf = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), "utf8");
@@ -133,13 +135,15 @@ function threadParam(params: Record<string, unknown>): ThreadAsked {
   if (thread === null || typeof thread !== "object" || Array.isArray(thread)) throw new CompanionChatError("invalid_params", "thread is required");
   const asked = thread as Record<string, unknown>;
   if (asked["kind"] === "lead" && Object.keys(asked).length === 1) return { kind: "lead" };
+  if (asked["kind"] === "project" && typeof asked["project"] === "string" && /^p[0-9a-f]{16}$/.test(asked["project"]) && Object.keys(asked).length === 2)
+    return { kind: "project", project: asked["project"] };
   if (asked["kind"] === "task" && typeof asked["task"] === "string" && TASK_ID.test(asked["task"]) && Object.keys(asked).length === 2) return { kind: "task", task: asked["task"] };
-  throw new CompanionChatError("invalid_params", "thread must be the lead conversation or one task");
+  throw new CompanionChatError("invalid_params", "thread must be the lead conversation, a project or one task");
 }
 
 /** The canonical identity of one send (F5): what was asked, where, with what. The same key with another hash conflicts. */
-function chatRequestHash(thread: { kind: "lead" } | { kind: "task"; key: string }, text: string, context: LeadQueueContext | null, attachments: readonly string[] = []): string {
-  return createHash("sha256").update(JSON.stringify({ v: 1, thread: thread.kind, family: thread.kind === "task" ? thread.key : null, text, attachments, context })).digest("hex");
+function chatRequestHash(thread: LeadThreadScope, text: string, context: LeadQueueContext | null, attachments: readonly string[] = []): string {
+  return createHash("sha256").update(JSON.stringify({ v: 1, thread: thread.kind, family: thread.kind === "lead" ? null : thread.key, text, attachments, context })).digest("hex");
 }
 
 /** A send's `attachments`: absent, or 1 to 19 distinct attachment ids (4 photos, 3 files and their PDFs' pages). */
@@ -356,6 +360,12 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   /** The thread asked for, as the console keys it (task-views.ts taskChatFocus: the family's root). */
   function resolveThread(principal: PairedDevicePrincipal, asked: ThreadAsked): ThreadResolved {
     if (asked.kind === "lead") return { scope: LEAD_THREAD, key: "lead", family: null };
+    if (asked.kind === "project") {
+      const project = phoneProjects(runtime, principal).find(one => one.id === asked.project);
+      if (store.isDemo() || !project) throw new CompanionChatError("not_found", "No such project.");
+      return { scope: { kind: "project", key: project.repo }, key: `project:${project.id}`, family: null,
+        project: { id: project.id, name: project.name } };
+    }
     const family = asAccount(principal, () => runtime.familyOf(asked.task));
     const visible = family !== null && family.problem === null && asAccount(principal, () => runtime.visible(family.current.repo) && runtime.visible(family.root.repo));
     if (family === null || !visible) throw new CompanionChatError("not_found", "No such task.");
@@ -363,22 +373,24 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   }
 
   /** Why sending is off right now (plain words), or null. Phone chat is membership chat, as a paired chat app's is. */
-  function sendProblem(): string | null {
+  function sendProblem(scope: LeadThreadScope): string | null {
     if (store.isDemo()) return deps.demoLead?.() == null ? "The demo lead isn't running." : null;
-    const config = store.getChatConfig();
+    const repo = scope.kind === "project" ? scope.key : null;
+    const config = leadConfigFor(store, repo);
     if (config === null) return "Chat isn't set up yet. Choose a chat provider in Toolroll settings on your Mac.";
     if (isDirectChatProvider(config.provider)) return "Chat from the iPhone uses your membership login. Direct API chat stays on your Mac.";
-    const enabled = runtime.chatEnablement();
+    const enabled = runtime.chatEnablement(repo);
     return enabled.ok ? null : enabled.why;
   }
 
   // ---- read --------------------------------------------------------------------------------------------------------
 
   function threadHead(resolved: ThreadResolved, who: VerifiedApprover, busy: boolean): Record<string, unknown> {
-    const problem = sendProblem();
+    const problem = sendProblem(resolved.scope);
     return {
       v: 1, key: resolved.key,
-      thread: resolved.family === null ? { kind: "lead" } : { kind: "task", task: resolved.family.root.id, title: resolved.family.root.title },
+      thread: resolved.project ? { kind: "project", project: resolved.project.id, title: resolved.project.name }
+        : resolved.family === null ? { kind: "lead" } : { kind: "task", task: resolved.family.root.id, title: resolved.family.root.title },
       leadName: leadNameOf(store, who.name), canSend: problem === null, problem, busy,
     };
   }
@@ -483,10 +495,10 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     // Who and where, side-effect free (no thread opened, no session started).
     const who = approverOf(principal);
     const resolved = resolveThread(principal, asked);
-    const context: LeadQueueContext | null = resolved.family === null ? null : { task: resolved.family.root.id };
+    const context: LeadQueueContext | null = resolved.scope.kind === "project" ? { project: resolved.scope.key } : resolved.family === null ? null : { task: resolved.family.root.id };
     // The request's identity names its attachments by id, in order: immutable, so a replay is recognised without reading
     // their state (they were consumed by the first send).
-    const hash = chatRequestHash(resolved.family === null ? { kind: "lead" } : { kind: "task", key: resolved.family.root.id }, text, context, attachmentIds);
+    const hash = chatRequestHash(resolved.scope, text, context, attachmentIds);
     if (store.isDemo()) return demoSend(principal, resolved, who, key, hash, text, attachmentIds);
     // 3. The durable receipt (F5): the same key and request is the same message, whatever session the person is in now,
     // and whatever became of its attachments since.
@@ -502,7 +514,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     // 5. Limits on new sends only: per iPhone and per account, a minute and an hour each.
     const limited = limits.take(principal.deviceId, principal.accountName, nowMs());
     if (limited !== "ok") throw new CompanionChatError("rate_limited", limited === "minute" ? "You're sending quickly. Wait a moment, then send again." : "You've sent a lot this hour. Try again later, or use Toolroll on your Mac.");
-    const problem = sendProblem();
+    const problem = sendProblem(resolved.scope);
     if (problem !== null) throw new CompanionChatError("chat_unavailable", problem);
     // 6 and 7, one transaction: the conversation (this may start a membership session and open the thread, as a paired
     // chat app's first message does), then the message, its queue row, its origin and receipt and a ledger line, under
@@ -510,6 +522,8 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     // a refused send leaves no session, no thread and no row behind.
     const now = runtime.clock();
     const queued = store.transact(() => {
+      admit(principal);
+      resolveThread(principal, asked);
       const conversation = resolveChannelLead(store, { approver: who.name, approverGeneration: who.generation }, who.repos, now, resolved.scope);
       if (!conversation.ok) {
         throw new CompanionChatError(conversation.reason === "busy" ? "busy" : "chat_unavailable",
@@ -554,7 +568,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
 
     /** Still allowed to see this thread: the device, the approver, and (for a task) the task. */
     const allowed = (): boolean => {
-      try { admit(principal); approverOf(principal); resolveThread(principal, resolved.family === null ? { kind: "lead" } : { kind: "task", task: resolved.family.root.id }); return true; }
+      try { admit(principal); approverOf(principal); resolveThread(principal, threadParam(params)); return true; }
       catch { return false; }
     };
     const deny = (): void => { stop(); end?.("denied"); };
@@ -603,7 +617,9 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       }
       const found = store.liveLeadThreadFor(who.name, resolved.scope);
       const thread = found !== null && found.ceilingDigest === who.ceilingDigest ? found : null;
-      const now = thread === null ? "none" : threadFingerprint(thread.id, who.name);
+      // A settings change can enable or disable sending without adding a message, even in an empty conversation.
+      const lead = leadConfigFor(store, resolved.scope.kind === "project" ? resolved.scope.key : null);
+      const now = JSON.stringify([thread === null ? null : threadFingerprint(thread.id, who.name), lead?.provider, lead?.model]);
       if (fingerprint !== null && now !== fingerprint) send({ k: "changed", thread: resolved.key, seq: ++seq });
       fingerprint = now;
       if (thread !== null) follow(thread.id);
@@ -666,12 +682,16 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   }
 
   /** Whether this account may see a lead thread now: its own, live, under its current ceiling — the central thread or a
-   * task it can still see (a project's thread is not the phone's). */
+   * project or task it can still see. */
   function threadReadable(principal: PairedDevicePrincipal, who: VerifiedApprover, threadId: number | null): boolean {
     if (threadId === null) return store.isDemo();
     const thread = store.getLeadThread(threadId);
     if (thread === null || thread.approver !== who.name || thread.closedAt !== null || thread.ceilingDigest !== who.ceilingDigest) return false;
     if (thread.scope.kind === "lead") return true;
+    if (thread.scope.kind === "project") {
+      const repo = thread.scope.key;
+      return phoneProjects(runtime, principal).some(one => one.repo === repo);
+    }
     if (thread.scope.kind !== "task") return false;
     try { resolveThread(principal, { kind: "task", task: thread.scope.key }); return true; } catch { return false; }
   }

@@ -1,3 +1,4 @@
+import { leadConfigFor } from "./project-lead.js";
 import { handoffIntentTerms, parseHandoffIntentInput } from "./agent-handoff.js";
 import { parseFeedbackImage, type FeedbackImage } from "./result-review.js";
 /** Shared membership-chat identity, proposal previews and result links. Transport adapters never grant authority. */
@@ -94,7 +95,7 @@ export function resolveChannelLead(
   /** Which of the person's threads: the lead conversation (a chat app's), or a task's own (the iPhone app's task chat). */
   scope: LeadThreadScope = LEAD_THREAD,
 ): ResolvedLead {
-  const config = store.getChatConfig();
+  const config = leadConfigFor(store, scope.kind === "project" ? scope.key : null);
   if (config === null) {
     return {
       ok: false,
