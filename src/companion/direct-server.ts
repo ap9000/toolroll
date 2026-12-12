@@ -16,6 +16,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as createTcpServer, type Socket } from "node:net";
 import { WebSocketServer, WebSocket } from "ws";
+import { isLanIpv4 } from "./paths.js";
 import type { CompanionDaemonEngine, PeerLink } from "./daemon.js";
 
 const DIRECT_MAX_PAYLOAD = 70_000;
@@ -143,10 +144,11 @@ export function startDirectServer(opts: DirectServerOptions): Promise<RunningDir
     socket.resume();
   });
 
-  const attach = (ws: WebSocket, role: "pair" | "device", id: string): void => {
+  const attach = (ws: WebSocket, role: "pair" | "device", id: string, localNetwork: boolean): void => {
     linkSeq += 1;
     const link: PeerLink = {
       id: `direct#${linkSeq}`,
+      localNetwork,
       send: (_connId, payload) => { if (ws.readyState === WebSocket.OPEN) ws.send(payload, { binary: true }); },
       close: (_connId, reason, code) => { if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close(code ?? 4000, reason.slice(0, 100)); },
       backlog: () => ws.bufferedAmount,
@@ -186,7 +188,7 @@ export function startDirectServer(opts: DirectServerOptions): Promise<RunningDir
         socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         return;
       }
-      wss.handleUpgrade(req, socket, head, ws => attach(ws, role, id));
+      wss.handleUpgrade(req, socket, head, ws => attach(ws, role, id, isLanIpv4(address!.replace(/^::ffff:/i, ""))));
     } catch {
       socket.destroy();
     }

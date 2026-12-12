@@ -339,6 +339,9 @@ public struct InboxSidebarView: View {
                 Button("Setup & Agents…") {
                     store.isSetupOpen = true
                 }
+                Button("Permissions…") {
+                    PermissionPanel.shared.show(store: store)
+                }
                 Button("Appearance & Themes…") {
                     store.isAppearanceSheetOpen = true
                 }

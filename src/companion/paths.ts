@@ -22,7 +22,7 @@ function ipv4Parts(host: string): number[] | null {
 }
 
 /** A LAN (RFC 1918) IPv4 address. */
-function isLanIpv4(host: string): boolean {
+export function isLanIpv4(host: string): boolean {
   const p = ipv4Parts(host);
   if (p === null) return false;
   return p[0] === 10 || (p[0] === 172 && p[1]! >= 16 && p[1]! <= 31) || (p[0] === 192 && p[1] === 168);
