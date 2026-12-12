@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   clearProtectedStorageMemory,
+  deepCheckAppFolders,
+  appFolderCheck,
+  recordAppFolderCheck,
   prepareProtectedStorage,
   ProtectedStorageRefusal,
   protectedStorageHere,
@@ -19,6 +22,7 @@ import {
   type ProtectedStorageState,
   type StorageLook,
 } from "./protected-storage.js";
+import { toolServerFor } from "./project-tools.js";
 import { openStore } from "./store.js";
 
 describe("protected storage whole-root deny, per-root memory, and fail-closed sandbox boundary", () => {
@@ -54,6 +58,86 @@ describe("protected storage whole-root deny, per-root memory, and fail-closed sa
 
   const HOLDER_LAUNCHD = "the program that keeps Toolroll running (/opt/node)";
   const HOLDER_TERM = "the terminal app Toolroll was started from (Terminal)";
+
+  test("only an explicit deep check walks private roots and its targets survive restart, fallback and incomplete rechecks", async () => {
+    const container = join(home, "Library/Containers/com.tinyspeck.slackmacgap/Data");
+    const deep = join(container, "a/b/c/d/e");
+    const target = join(root, "moved");
+    const alias = join(root, "alias");
+    mkdirSync(deep, { recursive: true });
+    mkdirSync(target);
+    symlinkSync(target, alias);
+    symlinkSync(alias, join(deep, "Stash"));
+    symlinkSync(join(home, "Desktop"), join(container, "Desktop"));
+    const file = join(root, "orders.db");
+    let store = openStore(file);
+    const launch = (look?: StorageLook) => prepareProtectedStorage(home, {}, "darwin", look, "test", { sandboxEnforced: true, store });
+    try {
+      expect((await launch()).denies).not.toContain(target);
+      expect(appFolderCheck(store)).toBeNull();
+      const first = await deepCheckAppFolders(home, {});
+      expect(first.status).toBe("complete");
+      expect(first.targets).toEqual(expect.arrayContaining([target, alias]));
+      expect(first.targets).not.toContain(join(home, "Desktop"));
+      recordAppFolderCheck(store, first, "alex", new Date());
+      store.close();
+      store = openStore(file);
+      expect(appFolderCheck(store)?.added).toContain(target);
+      rmSync(join(deep, "Stash"));
+      for (let pass = 0; pass < 2; pass++) {
+        const storage = await launch(async () => ({ kind: "timed-out", at: null }));
+        expect(storage.denies).toEqual(expect.arrayContaining([target, alias, join(home, "Library/Containers")]));
+      }
+      const failed = await deepCheckAppFolders(home, {}, async () => ({ kind: "failed", detail: "no answer" }));
+      recordAppFolderCheck(store, failed, "alex", new Date());
+      expect((await launch()).denies).toContain(target);
+      const partial = await deepCheckAppFolders(home, {}, async request => {
+        const roots: ProtectedRootWalk[] = [];
+        const here = protectedStorageHere(home, {}, "darwin", undefined, path => {
+          if (path === deep) throw Object.assign(new Error("blocked"), { code: "EPERM" });
+          return readdirSync(path, { withFileTypes: true });
+        }, undefined, { deep: request.deep === true, onRoot: entry => roots.push(entry) });
+        return { kind: "done", storage: here, unfinished: here.unfinished, roots };
+      });
+      expect(partial.status).toBe("partial");
+      recordAppFolderCheck(store, partial, "alex", new Date());
+      expect((await launch()).denies).toContain(target);
+      const second = await deepCheckAppFolders(home, {});
+      recordAppFolderCheck(store, second, "alex", new Date());
+      expect((await launch()).denies).not.toContain(target);
+      expect(appFolderCheck(store)?.added).toEqual([]);
+      store.handle.prepare("UPDATE installation_fact SET value = '{}' WHERE key = 'app-folder-check'").run();
+      await expect(launch()).rejects.toMatchObject({ code: "protected-storage" });
+      expect(() => recordAppFolderCheck(store, partial, "alex", new Date())).toThrow();
+      recordAppFolderCheck(store, first, "alex", new Date());
+      expect((await launch()).denies).toContain(target);
+    } finally { store.close(); }
+  });
+
+  test("a tool server gets the Mac's saved blocks even when its store has no notification queue", async () => {
+    const store = openStore(join(root, "orders.db"));
+    const target = join(root, "app-session");
+    try {
+      recordAppFolderCheck(store, { status: "complete", targets: [target] }, "alex", new Date());
+      const server = await toolServerFor({
+        databaseFile: () => store.databaseFile(), installationFact: key => store.installationFact(key),
+        listWorktrees: () => [], unfencedAgentsAllowed: () => false,
+      }, root, { home, available: () => true });
+      if (!("fence" in server) || !server.fence) throw new Error("missing tool fence");
+      expect(server.fence.fenceGrants.protectedStorage?.includes(target)).toBe(process.platform === "darwin");
+    } finally { store.close(); }
+  });
+
+  test("a relocated app folder cannot disguise a link as a macOS container mirror", async () => {
+    const app = join(home, "Library/Containers/com.tinyspeck.slackmacgap");
+    const relocated = join(root, "relocated");
+    mkdirSync(join(home, "Library/Containers"), { recursive: true });
+    mkdirSync(join(relocated, "Data"), { recursive: true });
+    symlinkSync(relocated, app);
+    symlinkSync(join(home, "Downloads"), join(relocated, "Data/Downloads"));
+    const checked = await deepCheckAppFolders(home, {});
+    expect(checked.targets).toEqual(expect.arrayContaining([relocated, join(home, "Downloads")]));
+  });
 
   test("unreadable root (EMFILE/EPERM) with sandbox enforced denies the whole root and its realpath instead of refusing", async () => {
     const dbFile = join(root, "state", "orders.db");

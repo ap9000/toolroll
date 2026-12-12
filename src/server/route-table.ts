@@ -977,6 +977,9 @@ post("settings", "settings.release-approval-send", "/settings/release-approval",
 // password (the handler proves it as a credential act); off is one click.
 post("settings", "settings.auto-finish-send", "/settings/auto-finish", { callers: ["cookie"], ...approver("An approver sets whether green results finish automatically.", "/settings/approval") });
 post("pages", "ledger.checkpoint", "/ledger/checkpoint", operator("An instance operator makes ledger checkpoints.", "/ledger"));
+post("settings", "settings.storage-deep-check", "/settings/storage/deep-check", {
+  scope: "step-up", ...operator("An instance operator checks app folders.", "/settings"),
+});
 const SETTINGS_ACT_ROLES: Record<string, RoleOptions> = {
   policy: operator("An instance operator sets the policy.", "/settings/policy"),
   approval: operator("An instance operator sets approval rules.", "/settings/approval"),

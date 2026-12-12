@@ -171,10 +171,10 @@ export function flexibleThreadNetwork(store: Pick<Store, "projectNetwork">, repo
 export const flexibleNetworkDigest = (network: NetworkProfile): string =>
   createHash("sha256").update(`standing-orders:flexible-network:${JSON.stringify({ mode: network.mode, hosts: network.hosts, loopback: network.loopback })}`, "utf8").digest("hex").slice(0, 32);
 
-export function createFlexibleLauncher(store: Pick<Store, "projectNetwork">, seams: FlexibleLauncherSeams = {}): FlexibleLauncher | FlexibleLauncherRefusal {
+export function createFlexibleLauncher(store: Pick<Store, "projectNetwork" | "installationFact">, seams: FlexibleLauncherSeams = {}): FlexibleLauncher | FlexibleLauncherRefusal {
   const startProxy = seams.startProxy ?? ((o: { hosts: readonly string[]; open?: true }) => startEgressProxy(o));
   const storageNow = seams.storage ?? (() => prepareProtectedStorage(homedir(), process.env, process.platform, undefined, undefined, {
-    sandboxEnforced: macosFenceAvailable() || linuxFenceAvailable(),
+    sandboxEnforced: macosFenceAvailable() || linuxFenceAvailable(), store,
   }));
   const live = new Map<EgressProxy, () => Promise<void>>();
   let closed = false;
@@ -395,7 +395,7 @@ export function flexibleThreadCodexProfile(store: Store, input: FlexibleThreadLa
 // ---------------------------------------------------------------------------
 export type CodingPermissions = { config: Record<string, unknown> } | { sandbox: "workspace-write" } | { problem: string };
 
-export const codingSessionPermissions = (store: Pick<Store, "databaseFile" | "listWorktrees" | "projectSandbox">, worktreeRoot: string, evidenceRoot: string | null = null) =>
+export const codingSessionPermissions = (store: Pick<Store, "databaseFile" | "listWorktrees" | "projectSandbox" | "installationFact">, worktreeRoot: string, evidenceRoot: string | null = null) =>
   async (input: { repo: string; worktree: string; skills?: SkillsManifest | null }): Promise<CodingPermissions> => {
     const databaseFile = store.databaseFile();
     if (!databaseFile || databaseFile === ":memory:") return { problem: "The coding session has no state folder to fence, so it was not started." };
@@ -403,7 +403,7 @@ export const codingSessionPermissions = (store: Pick<Store, "databaseFile" | "li
       const poolRoots = poolRootsOf(store, [join(dirname(databaseFile), "worktrees"), worktreeRoot]);
       const binding = trustedWorktreeBinding(input.repo, input.worktree, poolRoots), storage = await prepareProtectedStorage(homedir(), process.env, process.platform, undefined, undefined, {
         sandboxEnforced: macosFenceAvailable() || linuxFenceAvailable(),
-        databaseFile,
+        databaseFile, store,
       });
       const boundary = taskBoundary({ worktree: input.worktree, provider: "codex", binding, policy: FENCE_POLICY_CURRENT, storage });
       const readDeny = store.projectSandbox(input.repo).readDeny.map(one => readDenyPath(one, homedir()));

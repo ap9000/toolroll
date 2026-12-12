@@ -1102,6 +1102,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/people-tokens.ts#createPeopleHandlers@1>peopleInvite@1": 1,
     "src/server/runtime.ts#<module>": 1,
     "src/server/settings.ts#createSettingsHandlers@1": 2,
+    "src/server/settings.ts#createSettingsHandlers@1>checkAppFolders@1>proved:store.transact(_)@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>passwordlessSave@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>signInSave@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>slackAct@1><anonymous>@1": 1,
