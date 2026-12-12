@@ -10,7 +10,7 @@
       "scope": "element",
       "name": "Pay",
       "route": "/checkout",
-      "file": "src/Checkout.tsx",
+      "file": "  src/Checkout\t  total\u200b.tsx  ",
       "line": 74,
       "screenshot": ".youi/requests/r-123456abcd.png"
     },
@@ -18,11 +18,11 @@
       "route": "Checkout",
       "xFrac": 0.425,
       "yFrac": 0.31,
-      "selector": "#pay",
+      "selector": "  #pay\u202e\n   >  .row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-x😀 trailing ",
       "viewport": "mobile",
       "captureKey": "0123456789abcdef01234567",
       "isDraft": true
     }
   },
-  "goal": "1. Move the button below the total.\nKeep its label. (route `/checkout` at (42.5%, 31%) · element `Pay` · selector `#pay` · `src/Checkout.tsx:74` · element screenshot `.youi/requests/r-123456abcd.png` · mobile · capture `0123456789abcdef01234567` · pin `r-123456abcd`)"
+  "goal": "1. Move the button below the total.\nKeep its label. (route `/checkout` at (42.5%, 31%) · element `Pay` · selector `#pay > .row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-.row-x…` · `src/Checkout total .tsx:74` · element screenshot `.youi/requests/r-123456abcd.png` · mobile · capture `0123456789abcdef01234567` · pin `r-123456abcd`)"
 }

@@ -205,7 +205,13 @@ public struct CanvasPin: Codable, Sendable, Equatable, Identifiable {
     public let viewport: String?
     public let captureKey: String?
 
+    public var projectRoot: String?
+    public var canvasSession: UUID?
+    public var optionsRequested: Bool?
     public var isAppPin: Bool { surface != nil }
+    public var layoutUnknown: Bool { !isAppPin && viewport == nil && captureKey == nil }
+    public var canSubmit: Bool { linkedTaskId == nil && !awaitingOptions && (isDraft || kind != .options) }
+    public var awaitingOptions: Bool { kind == .options && isDraft && optionsRequested == true }
 
     public init(
         id: String = CanvasPin.newRequestId(),
@@ -272,7 +278,7 @@ public struct CanvasPin: Codable, Sendable, Equatable, Identifiable {
         if board.isAppScreen {
             return surface == board.surface && artboardPath == board.path && appearance != nil && appearance == board.appearance
         }
-        return !isAppPin && viewport == preset.rawValue.lowercased() && (artboardPath == board.path || artboardRoute == board.route)
+        return !isAppPin && (viewport == nil || viewport == preset.rawValue.lowercased()) && (artboardPath == board.path || artboardRoute == board.route)
     }
 
     public static func authorName(account: String?) -> String? {
@@ -838,7 +844,7 @@ public enum YouiCanvasStorage {
         var target: [String: Any] = [
             "route": pin.artboardPath,
             "scope": pin.elementName != nil ? "element" : "here",
-            "name": clip(pin.elementName ?? pin.artboardRoute, 200),
+            "name": CanvasPinTaskText.hint(pin.elementName ?? pin.artboardRoute, limit: 200) ?? "",
         ]
         if let file = pin.elementFile, !file.isEmpty { target["file"] = file }
         if let line = pin.elementLine, line > 0 { target["line"] = line }
@@ -853,6 +859,7 @@ public enum YouiCanvasStorage {
             "isDraft": pin.isDraft,
             "linkedTaskId": pin.linkedTaskId as Any,
         ]
+        if pin.awaitingOptions { canvas["optionsRequested"] = true }
         if let surface = pin.surface { canvas["surface"] = surface }
         if let appearance = pin.appearance { canvas["state"] = appearance }
         if let viewport = pin.viewport { canvas["viewport"] = viewport }
@@ -874,7 +881,7 @@ public enum YouiCanvasStorage {
             "canvas": canvas,
             "thread": [],
         ]
-        if pin.kind == .options && !pin.isDraft {
+        if pin.kind == .options && (!pin.isDraft || pin.awaitingOptions) {
             payload["task"] = optionsTask(for: pin)
         }
         return payload
@@ -953,16 +960,23 @@ public enum YouiCanvasStorage {
                   obj["canvas"] == nil || canvas != nil else { continue }
             if let flag = canvas?["isDraft"], CFGetTypeID(flag as CFTypeRef) != CFBooleanGetTypeID() { continue }
 
-            var linkedTaskId = canvas?["linkedTaskId"] as? String
+            let oldOffer = canvas?["isDraft"] as? Bool == false && obj["task"] != nil && canvas?["linkedTaskId"] as? String == nil
+            let submitted = kind == .options && (canvas?["optionsRequested"] as? Bool == true || oldOffer)
+            var linkedTaskId = submitted ? nil : canvas?["linkedTaskId"] as? String
             if linkedTaskId == nil {
                 let taskMeta = dir.appendingPathComponent("\(id).task.json")
                 if let tData = try? Data(contentsOf: taskMeta),
-                   let tObj = try? JSONSerialization.jsonObject(with: tData) as? [String: Any] {
-                    linkedTaskId = ((tObj["task"] as? [String: Any])?["id"] as? String) ?? (tObj["task"] as? String)
+                   let tObj = try? JSONSerialization.jsonObject(with: tData) as? [String: Any],
+                   !submitted || (tObj["schema"] as? String == "youi.request-task/v1"
+                       && tObj["runner"] as? String == "Toolroll" && tObj["request"] as? String == id) {
+                    let taskId = ((tObj["task"] as? [String: Any])?["id"] as? String) ?? (tObj["task"] as? String)
+                    if let taskId, !taskId.isEmpty { linkedTaskId = taskId }
                 }
             }
 
-            pins.append(CanvasPin(
+            let state = canvas?["state"] as? String
+            let viewport = (canvas?["viewport"] as? String) ?? (state == "mobile" || state == "desktop" ? state : nil)
+            var pin = CanvasPin(
                 id: id,
                 artboardRoute: (canvas?["route"] as? String) ?? (target?["route"] as? String) ?? "/",
                 artboardPath: (target?["route"] as? String) ?? "/",
@@ -977,17 +991,20 @@ public enum YouiCanvasStorage {
                 elementFile: target?["file"] as? String,
                 elementLine: target?["line"] as? Int,
                 screenshotPath: (target?["screenshot"] as? String) ?? (canvas?["screenshot"] as? String),
-                isDraft: (canvas?["isDraft"] as? Bool) ?? (linkedTaskId == nil),
+                isDraft: submitted ? linkedTaskId == nil : (canvas?["isDraft"] as? Bool) ?? (linkedTaskId == nil),
                 linkedTaskId: linkedTaskId,
                 createdAt: (obj["createdAt"] as? String) ?? "",
                 surface: canvas?["surface"] as? String,
-                appearance: canvas?["state"] as? String,
+                appearance: canvas?["surface"] == nil ? nil : state,
                 device: canvas?["device"] as? String,
                 captureStateKey: canvas?["captureStateKey"] as? String,
-                viewport: canvas?["viewport"] as? String,
+                viewport: viewport,
                 captureKey: canvas?["captureKey"] as? String,
                 requestAuthor: authorObj?["name"] as? String
-            ))
+            )
+            pin.projectRoot = projectRoot
+            pin.optionsRequested = submitted
+            pins.append(pin)
         }
         return pins.sorted { $0.createdAt < $1.createdAt }
     }

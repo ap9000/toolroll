@@ -251,7 +251,9 @@ struct CanvasAppSurfaceTests {
 
     @Test("The filed options request matches the fixture Toolroll's intake test files (test/fixtures/canvas)")
     func optionsFixture() throws {
-        let payload = YouiCanvasStorage.youiRequestPayload(projectName: "shop", pin: pin(kind: .options, draft: false, author: "Rosa"))
+        var queued = pin(kind: .options, draft: true, author: "Rosa")
+        queued.optionsRequested = true
+        let payload = YouiCanvasStorage.youiRequestPayload(projectName: "shop", pin: queued)
         let made = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
         let fixturePath = "\(repoRoot)/test/fixtures/canvas/mac-options-request.json"
         let fixture = try Data(contentsOf: URL(fileURLWithPath: fixturePath))
@@ -323,7 +325,10 @@ struct CanvasAppSurfaceTests {
         #expect(saved.captureKey == key)
         #expect(saved.shows(on: web, viewport: .mobile))
         #expect(!saved.shows(on: web, viewport: .desktop))
-        #expect(!pin().shows(on: web, viewport: .mobile))
+        let legacy = pin()
+        #expect(legacy.layoutUnknown)
+        #expect(legacy.shows(on: web, viewport: .mobile))
+        #expect(legacy.shows(on: web, viewport: .desktop))
         try Data("other".utf8).write(to: tile, options: .atomic)
         web.latestImagePath = tile.path
         #expect(!saved.shows(on: web, viewport: .mobile))

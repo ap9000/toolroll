@@ -644,6 +644,28 @@ public enum CanvasPinTaskText {
         return "canvas-" + digest.prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
+    static func hint(_ value: String?, limit: Int = 500) -> String? {
+        guard let value else { return nil }
+        var line = ""
+        var space = false
+        for scalar in value.unicodeScalars {
+            let category = scalar.properties.generalCategory
+            if scalar.properties.isWhitespace || category == .control || category == .format {
+                space = !line.isEmpty
+                continue
+            }
+            if space { line.append(" ") }
+            space = false
+            line.unicodeScalars.append(scalar)
+            if line.utf16.count > limit {
+                while line.utf16.count >= limit { line.unicodeScalars.removeLast() }
+                if line.last == " " { line.removeLast() }
+                return line + "…"
+            }
+        }
+        return line.isEmpty ? nil : line
+    }
+
     private static func percent(_ fraction: Double) -> String {
         let units = Int((CanvasCoordinate.clamp(fraction) * 10_000).rounded())
         if units % 100 == 0 { return "\(units / 100)%" }
@@ -657,16 +679,16 @@ public enum CanvasPinTaskText {
                 let surface = surfaces.first(where: { $0.id == p.surface })
                 meta = (surface?.deviceWord ?? "iPhone") + (p.appearance.map { " · \($0)" } ?? "")
                 meta += " · screen `\(p.artboardRoute)` (`\(p.artboardPath)`) at (\(percent(p.xFrac)), \(percent(p.yFrac)))"
-                if let device = p.device { meta += " · captured on \(device)" }
+                if let device = hint(p.device, limit: 80) { meta += " · captured on \(device)" }
             } else {
                 meta = "route `\(p.artboardPath)` at (\(percent(p.xFrac)), \(percent(p.yFrac)))"
             }
-            if let el = p.elementName { meta += " · element `\(el)`" }
-            if let selector = p.elementSelector, !selector.isEmpty { meta += " · selector `\(selector)`" }
-            if let f = p.elementFile {
-                meta += p.elementLine.map { " · `\(f):\($0)`" } ?? " · `\(f)`"
+            if let el = hint(p.elementName, limit: 200) { meta += " · element `\(el)`" }
+            if let selector = hint(p.elementSelector) { meta += " · selector `\(selector)`" }
+            if let f = hint(p.elementFile) {
+                meta += p.elementLine.flatMap { (1...9_007_199_254_740_991).contains($0) ? $0 : nil }.map { " · `\(f):\($0)`" } ?? " · `\(f)`"
             }
-            if let shot = p.screenshotPath {
+            if let shot = hint(p.screenshotPath) {
                 meta += p.isAppPin ? " · screenshot `\(shot)`" : " · element screenshot `\(shot)`"
             }
             if !p.isAppPin, let viewport = p.viewport { meta += " · \(viewport)" }
