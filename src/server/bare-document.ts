@@ -14,7 +14,7 @@ const BRAND_HTML = html`<span class="so-brand-mark" aria-hidden="true"><i></i><i
 
 /** The design contract every page carries (impeccable direction, 2026-09-27). */
 const DESIGN_CONTRACT = html`<!-- THESIS: a control plane that stays quiet until a person is needed; it refuses the dashboard default of coloured status everywhere and an accent on every button.
-OWN-WORLD: a neutral grey frame with paper sheets inset into it (Arc, Linear), Geist for words and Geist Mono for machine facts, ink for every act a person can take, one chart magenta only for what waits on a person plus focus and selection; hairlines and one soft sheet shadow, no glass, no gradients.
+OWN-WORLD: a neutral grey frame with paper sheets inset into it (Arc, Linear), system type for words and monospaced data, ink for every act a person can take, one chart magenta only for what waits on a person plus focus and selection; hairlines and one soft sheet shadow, no glass, no gradients.
 STORY: glance, see the accent count, open the one thing that needs you, act with the one accent verb, leave.
 FIRST VIEWPORT: sidebar on the frame (accent mark, ink New task, the current page as a raised pill, the accent needs-you count); the main sheet with a 52px header over compact 13px rows; the Crew sheet beside it.
 FORM: the Raycast and Arc canon, user-pinned; seed 9c849086.

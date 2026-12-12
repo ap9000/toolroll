@@ -53,6 +53,7 @@
   --color-scroll: var(--so-scroll);
   --color-secondary: var(--so-raised);
   --color-secondary-foreground: var(--so-ink);
+  --color-seg-thumb: var(--so-seg-thumb);
   --color-selection: var(--so-selection);
   --color-sidebar: var(--so-sidebar);
   --color-signal: var(--so-signal);

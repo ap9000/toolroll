@@ -88,7 +88,7 @@ function TerminalPane({ session, onLink, onControl, keys, controls }: {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const term = new Terminal({
-      fontFamily: '"Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: isPhone() ? 12 : 13,
+      fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--so-font-mono").trim(), fontSize: isPhone() ? 12 : 13,
       cursorBlink: true, allowProposedApi: true, scrollback: 5000, macOptionIsMeta: true, theme: themeOf(),
     });
     // The theme follows the system's light or dark, as the rest of the page does.

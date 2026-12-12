@@ -20,10 +20,11 @@
   --so-field: #ececec;
   /* Field Line: the boundary that identifies a control (fields, outline buttons, switches, radio cards), 3:1 or better on paper. */
   --so-field-line: #8f8f8f;
-  --so-font-mono: "Geist Mono", "Geist Mono Fallback", ui-monospace, "SF Mono", "SFMono-Regular", "Menlo", "Consolas", monospace;
-  --so-font-sans: "Geist", "Geist Fallback", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  /* Frame Grey: the frame the sidebar sits on, and the page background of server pages. */
-  --so-ground: #efefef;
+  --so-font-mono: ui-monospace, "SF Mono", "SFMono-Regular", "Menlo", "Consolas", monospace;
+  --so-font-sans: -apple-system, system-ui, "Segoe UI", sans-serif;
+  --so-font-serif: ui-serif, "New York", "Georgia", serif;
+  /* Warm off-white behind the sheets and sidebar. */
+  --so-ground: #f7f6f3;
   /* Live Blue: something is running right now. */
   --so-info: #0d74ce;
   --so-info-soft: #e6f4fe;
@@ -75,11 +76,12 @@
   /* Kit Scrim: what a blocking kit overlay dims the page with, lighter than the console's older overlay. */
   --so-scrim: rgb(0 0 0 / .22);
   --so-scroll: #cfcfcf;
+  --so-seg-thumb: #ffffff;
   /* Selection: text selection highlight, with ink text on it. */
   --so-selection: #d4d4d4;
   --so-shadow-overlay: 0px 0px 0px 1px rgb(0 0 0 / .08), 0px 24px 48px -12px rgb(0 0 0 / .22);
   --so-sheet-shadow: 0px 0px 0px 1px rgb(0 0 0 / .06), 0px 1px 2px 0px rgb(0 0 0 / .04), 0px 4px 12px -6px rgb(0 0 0 / .06);
-  --so-sidebar: #efefef;
+  --so-sidebar: #f7f6f3;
   /* Ink accent: the default accent, used for what waits on a person. */
   --so-signal: #171717;
   --so-signal-hover: #383838;
@@ -195,9 +197,9 @@
     --so-paper: #161616;
     --so-pill-shadow: 0px 0px 0px 1px #2a2a2a, 0px 1px 2px 0px rgb(0 0 0 / .5);
     --so-raised: #1c1c1c;
-    --so-seg-thumb: #3a3a3a;
     --so-scrim: rgb(0 0 0 / .5);
     --so-scroll: #333333;
+    --so-seg-thumb: #3a3a3a;
     --so-selection: #3a3a3a;
     --so-shadow-overlay: 0px 0px 0px 1px #2e2e2e, 0px 24px 48px -12px rgb(0 0 0 / .7);
     --so-sheet-shadow: 0px 0px 0px 1px #262626, 0px 1px 2px 0px rgb(0 0 0 / .4);
@@ -247,9 +249,9 @@
   --so-paper: #161616;
   --so-pill-shadow: 0px 0px 0px 1px #2a2a2a, 0px 1px 2px 0px rgb(0 0 0 / .5);
   --so-raised: #1c1c1c;
-  --so-seg-thumb: #3a3a3a;
   --so-scrim: rgb(0 0 0 / .5);
   --so-scroll: #333333;
+  --so-seg-thumb: #3a3a3a;
   --so-selection: #3a3a3a;
   --so-shadow-overlay: 0px 0px 0px 1px #2e2e2e, 0px 24px 48px -12px rgb(0 0 0 / .7);
   --so-sheet-shadow: 0px 0px 0px 1px #262626, 0px 1px 2px 0px rgb(0 0 0 / .4);

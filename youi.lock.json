@@ -11,15 +11,15 @@
     },
     "src/design/SYSTEM.md": {
       "kind": "generated",
-      "sha256": "1a73f54e8c3306534c69b4f9257b8a29f1e36f976e61f193a33eb77ead916fec"
+      "sha256": "6101f618ff6a8d5ef70cab40e867256b45dab78a56869d20bc4fb90918606c81"
     },
     "src/design/theme.css": {
       "kind": "generated",
-      "sha256": "70453bfb50ce16446af3f875cab5c5788ebf1a59faccba2d94632a88a1549a8c"
+      "sha256": "df39ce8b01351ac5ed0917c72328d82203213d98b35f8ffd7a05a534e2d86456"
     },
     "src/design/tokens.css": {
       "kind": "generated",
-      "sha256": "63933403116e2ed020ff4b641dd1e02b8e7b98decb43f987c81eba01affb5347"
+      "sha256": "f3861b4b2988485af05f5a0cb0587b25063c09f058bc833d31c8484aed0eba86"
     },
     "youi-rules/color.no-raw-color.yml": {
       "kind": "generated",

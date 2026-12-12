@@ -43,7 +43,6 @@ import { ActionCards, FirstRun, FocusTaskCard, LeadChat, LineSteer, lazyPartsRea
 import { installLazyDiffs } from "./lazy-diff.js";
 import { installShortcuts } from "./shortcuts.js";
 import { PresenceSeed } from "./presence.js";
-import { fetchLateFonts, showLateFonts } from "./late-fonts.js";
 import { differsFromBrowser, hydrated, ON_SERVER, releaseHydration, PagePath, pathnameOf, pinForHydration, rememberViewport, rememberZone, renderMatches, renderNow, renderNowMs, renderPinned, searchOf, useBrowserState, whenHydrated, type RenderEnv } from "./render-env.js";
 
 
@@ -903,8 +902,6 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
     accept: (next, href, replace, how) => acceptWorkspace(next, how, href, replace),
     ready: lazyPartsReady,
     show: (next, ahead) => flushSync(() => {
-      // A first visit's typefaces, fetched meanwhile, go on screen with the next page rather than under the reader's eyes.
-      showLateFonts();
       closeAll();
       adopt(next, ahead);
       setTeamSnapshot(next.team);
@@ -1102,8 +1099,6 @@ function start(): void {
       // they are let go once the page has hydrated, and it renders again with this browser's own if they differ.
       pinForHydration(env, mount, () => {
         installPageBehavior();
-        // The typefaces a first visit held back (late-fonts.ts): fetched once the page answers, in a task of their own.
-        setTimeout(fetchLateFonts, 0);
         rememberScriptsCached();
         if (differsFromBrowser(env, width)) redrawWorkspace?.();
         window.dispatchEvent(new CustomEvent(WORKSPACE_HYDRATED));

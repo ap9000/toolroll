@@ -24,9 +24,9 @@ The React workspace's scoped preflight skips any element with a `k-` class (`src
 
 ## Tokens
 
-Colour comes only from `--so-*` tokens. No hex, `rgb()` or new colours in a page. Paper `--so-paper` is every
-surface; frame grey `--so-ground` is the rail only; dividers are 1px `--so-line` hairlines; text fields are filled
-`--so-field` (see [Fields](#fields)); outline buttons use `--so-field-line`; floating edges use `--so-overlay-line`.
+Colour comes only from `--so-*` tokens. No hex, `rgb()` or new colours in a page. Use `--so-ground` behind
+Home and the rail, `--so-paper` for cards and reading surfaces, and 1px `--so-line` dividers. Fill text fields with
+`--so-field` (see [Fields](#fields)). Outline buttons use `--so-field-line` and floating edges use `--so-overlay-line`.
 
 The kit added these System tokens to Signal 1.0.0's (in `src/design/system/tokens`, generated into `tokens.css`):
 
@@ -43,14 +43,14 @@ The kit added these System tokens to Signal 1.0.0's (in `src/design/system/token
 
 `kit.css` derives the rest from tokens: `--so-needs-ink`, `--so-live-ink`, `--so-done-ink`, `--so-fail-ink` (status
 words on their wash, mixed toward ink for 4.5:1) and the motion vocabulary `--m-quick` 120ms, `--m-base` 160ms,
-`--m-slow` 220ms, `--m-ease` (Signal's ease-out). No Signal token changed value: the older pages keep their look until
-their wave moves them.
+`--m-slow` 220ms, `--m-ease` (Signal's ease-out).
 
-**No resting shadows.** Kit pieces never use one: floating things get a border, blocking ones the scrim. (The older
-components still use Signal's shadow tokens; zeroing them waits for the waves that retire those components.)
+**Floating controls** use `--so-sheet-shadow` and a translucent paper surface on the Home composer and round
+toolbar buttons. Keep paper opaque when the browser lacks backdrop filtering or the viewer reduces transparency.
+Cards rest directly on the ground without shadows.
 
-**Type** (Geist; Geist Mono only for ids, versions, SHAs, paths and counts in tables, class `k-mono`; numbers
-`k-num`):
+**Type** uses the system interface font (`--so-font-sans`, SF Pro on Apple devices). Reserve `--so-font-serif`
+for the Home greeting. Use `k-mono` for code, ids, versions, SHAs, paths and counts in tables and `k-num` for numbers.
 
 | Use | Spec |
 |---|---|

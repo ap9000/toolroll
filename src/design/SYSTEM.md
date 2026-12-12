@@ -26,7 +26,7 @@ colors:
   field-dark: "#232323"
   field-line: "#8f8f8f"
   field-line-dark: "#6b6b6b"
-  ground: "#efefef"
+  ground: "#f7f6f3"
   ground-dark: "#0b0b0b"
   info: "#0d74ce"
   info-dark: "#70b8ff"
@@ -74,9 +74,11 @@ colors:
   scrim-dark: rgb(0 0 0 / .6)
   scroll: "#cfcfcf"
   scroll-dark: "#333333"
+  seg-thumb: "#ffffff"
+  seg-thumb-dark: "#3a3a3a"
   selection: "#d4d4d4"
   selection-dark: "#3a3a3a"
-  sidebar: "#efefef"
+  sidebar: "#f7f6f3"
   sidebar-dark: "#0b0b0b"
   signal: "#171717"
   signal-dark: "#ededed"
@@ -102,59 +104,59 @@ colors:
   warning-soft-dark: rgb(255 202 22 / .12)
 typography:
   badge:
-    fontFamily: Geist, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif
+    fontFamily: -apple-system, system-ui, "Segoe UI", sans-serif
     fontSize: 11.5px
     fontWeight: 500
     lineHeight: 1.5652
   body:
-    fontFamily: Geist, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif
+    fontFamily: -apple-system, system-ui, "Segoe UI", sans-serif
     fontSize: 13px
     fontWeight: 400
     lineHeight: 1.5
   body-reading:
-    fontFamily: Geist, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif
+    fontFamily: -apple-system, system-ui, "Segoe UI", sans-serif
     fontSize: 14px
     fontWeight: 400
     lineHeight: 1.7
   caption:
-    fontFamily: Geist, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif
+    fontFamily: -apple-system, system-ui, "Segoe UI", sans-serif
     fontSize: 12px
     fontWeight: 500
     lineHeight: 1.5
   display:
-    fontFamily: Geist, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif
+    fontFamily: -apple-system, system-ui, "Segoe UI", sans-serif
     fontSize: 26px
     fontWeight: 600
     lineHeight: 1.25
     letterSpacing: -0.65px
   headline:
-    fontFamily: Geist, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif
+    fontFamily: -apple-system, system-ui, "Segoe UI", sans-serif
     fontSize: 18px
     fontWeight: 600
     lineHeight: 1.375
   label:
-    fontFamily: Geist, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif
+    fontFamily: -apple-system, system-ui, "Segoe UI", sans-serif
     fontSize: 13px
     fontWeight: 500
     lineHeight: 1.2
   mono:
-    fontFamily: '"Geist Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace'
+    fontFamily: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace
     fontSize: 12px
     fontWeight: 400
     lineHeight: 1.5
   mono-count:
-    fontFamily: '"Geist Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace'
+    fontFamily: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace
     fontSize: 11px
     fontWeight: 500
     lineHeight: 1
   title:
-    fontFamily: Geist, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif
+    fontFamily: -apple-system, system-ui, "Segoe UI", sans-serif
     fontSize: 15px
     fontWeight: 600
     lineHeight: 1.4
     letterSpacing: -0.15px
   title-sm:
-    fontFamily: Geist, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif
+    fontFamily: -apple-system, system-ui, "Segoe UI", sans-serif
     fontSize: 14px
     fontWeight: 600
     lineHeight: 1.3
@@ -248,9 +250,9 @@ The React workspace's scoped preflight skips any element with a `k-` class (`src
 
 ## Tokens
 
-Colour comes only from `--so-*` tokens. No hex, `rgb()` or new colours in a page. Paper `--so-paper` is every
-surface; frame grey `--so-ground` is the rail only; dividers are 1px `--so-line` hairlines; text fields are filled
-`--so-field` (see [Fields](#fields)); outline buttons use `--so-field-line`; floating edges use `--so-overlay-line`.
+Colour comes only from `--so-*` tokens. No hex, `rgb()` or new colours in a page. Use `--so-ground` behind
+Home and the rail, `--so-paper` for cards and reading surfaces, and 1px `--so-line` dividers. Fill text fields with
+`--so-field` (see [Fields](#fields)). Outline buttons use `--so-field-line` and floating edges use `--so-overlay-line`.
 
 The kit added these System tokens to Signal 1.0.0's (in `src/design/system/tokens`, generated into `tokens.css`):
 
@@ -267,14 +269,14 @@ The kit added these System tokens to Signal 1.0.0's (in `src/design/system/token
 
 `kit.css` derives the rest from tokens: `--so-needs-ink`, `--so-live-ink`, `--so-done-ink`, `--so-fail-ink` (status
 words on their wash, mixed toward ink for 4.5:1) and the motion vocabulary `--m-quick` 120ms, `--m-base` 160ms,
-`--m-slow` 220ms, `--m-ease` (Signal's ease-out). No Signal token changed value: the older pages keep their look until
-their wave moves them.
+`--m-slow` 220ms, `--m-ease` (Signal's ease-out).
 
-**No resting shadows.** Kit pieces never use one: floating things get a border, blocking ones the scrim. (The older
-components still use Signal's shadow tokens; zeroing them waits for the waves that retire those components.)
+**Floating controls** use `--so-sheet-shadow` and a translucent paper surface on the Home composer and round
+toolbar buttons. Keep paper opaque when the browser lacks backdrop filtering or the viewer reduces transparency.
+Cards rest directly on the ground without shadows.
 
-**Type** (Geist; Geist Mono only for ids, versions, SHAs, paths and counts in tables, class `k-mono`; numbers
-`k-num`):
+**Type** uses the system interface font (`--so-font-sans`, SF Pro on Apple devices). Reserve `--so-font-serif`
+for the Home greeting. Use `k-mono` for code, ids, versions, SHAs, paths and counts in tables and `k-num` for numbers.
 
 | Use | Spec |
 |---|---|
@@ -309,7 +311,7 @@ its title passes `same` (`docHeader({ same: true })`, `KDocHeader same`) or uses
 | Failed | `failed` | vermilion (`failed`) | broke; nothing waits unless it also needs you |
 
 A task's headline (`task-status.ts`) maps onto them with `chipOfHeadline` / `statusOfHeadline` (server
-`headlineChip`, React `KHeadlineChip`): Needs you and Ready for review wait on you; Planning and Building run;
+`headlineChip`, React `KHeadlineChip`): Needs you and Ready wait on you; Planning and Building run;
 Waiting, Queued and Stopped are neutral (something that waits on someone else never carries the needs mark); Complete is finished;
 Failed is failed. Inside a Needs-you group the chip names the specific ask in the `ask` tone (`chip("Plan", "ask")`),
 never the group's word again. A more specific running word (Building, Merging) keeps `live`; a more specific finished
@@ -587,39 +589,39 @@ AGENTS.md block from them; never edit those by hand.
 
 | Component | Import | Values | Use |
 | --- | --- | --- | --- |
-| KActs | `import { KActs } from "<relative path to src/browser/kit>";` | — | An action bar: one row of actions, 8px apart. |
-| KApprove | `import { KApprove } from "<relative path to src/browser/kit>";` | kind: none|standard|step-up|way-in | The approve control: a password popover only when the rules say so, one click otherwise, nothing when a rule approves automatically. |
-| KBoard | `import { KBoard, KBoardCol, KCard } from "<relative path to src/browser/kit>";` | — | A list's rows as columns (Needs you · Queued · Running · Finished), hairlines only; on a phone one column at a time with a pager above. |
-| KButton | `import { KButton, KLinkButton } from "<relative path to src/browser/kit>";` | variant: primary|outline|ghost|danger; iconOnly: plus|send|stop|x|back|menu|search|chevron|check|alert|more|file|minus|fit|bolt|code|list|board|panel; lead: plus|send|stop|x|back|menu|search|chevron|check|alert|more|file|minus|fit|bolt|code|list|board|panel | Every act a person can take. Ink primary for the screen's one act; outline and ghost for the rest; danger for an irreversible act. |
-| KChip | `import { KChip, KStatus, KHeadlineChip } from "<relative path to src/browser/kit>";` | tone: |needs|ask|live|done|failed | Status chips: the five words (Needs you, Running, Queued, Finished, Failed), one tone each; a specific ask keeps its group's tone. |
-| KComposer | `import { KComposer } from "<relative path to src/browser/kit>";` | — | The message box: one filled rounded object, auto-growing 17px textarea, a row of filled circles and pills (+, project chip, toggle chips) and the round ink send that becomes Stop. |
-| KCount | `import { KCount } from "<relative path to src/browser/kit>";` | — | A count pill in tabular figures; ink only for a Needs-you count, muted at zero. |
-| KDisclose | `import { KDisclose } from "<relative path to src/browser/kit>";` | — | A disclosure for secondary detail (diagnostics, provenance, exact scope). |
-| KDocHeader | `import { KDocHeader, KDoc } from "<relative path to src/browser/kit>";` | — | A reading page: the 760px column (KDoc), a back link, the one h1 and a meta line (KDocHeader). |
-| KDock | `import { KDock } from "<relative path to src/browser/kit>";` | — | The phone dock: the screen's one primary (the same act its card hides on a phone). |
-| KEmpty | `import { KEmpty } from "<relative path to src/browser/kit>";` | — | The one empty state: a sentence and one action. |
-| KFacts | `import { KFacts } from "<relative path to src/browser/kit>";` | — | Facts: a key/value list (task details, a run's record, an audit entry). |
-| KField | `import { KField, KInput, KTextarea } from "<relative path to src/browser/kit>";` | — | A field in the one field family: dim label above, one filled surface with a 3:1 field-line boundary (12px radius, textareas auto-grow), hint and error below, tied to the control. |
-| KFilter | `import { KFilter } from "<relative path to src/browser/kit>";` | — | A list's text filter: a search field with its icon that narrows the rows already shown. |
-| KFormRow | `import { KFormRow } from "<relative path to src/browser/kit>";` | variant: |inline|top|wide | The two-column settings row: label and one muted line | the control; stacks on a phone. |
-| KIcon | `import { KIcon } from "<relative path to src/browser/kit>";` | name: plus|send|stop|x|back|menu|search|chevron|check|alert|more|file|minus|fit|bolt|code|home|tasks|flows|agents|projects|settings|pen|arrow|list|board|panel | One 24×24 stroke icon from the kit set, drawn in currentColor. |
-| KNeedsPanel | `import { KNeedsPanel } from "<relative path to src/browser/kit>";` | — | Waits that aren't tasks (a spend limit, a failed backup), on their own page: one ink outline, a count, one action each. Never part of the global Needs-you count. |
-| KNotFound | `import { KNotFound } from "<relative path to src/browser/kit>";` | — | The not-found page inside the shell: what was asked for and two ways on. |
-| KNotice | `import { KNotice, KInfoLine, KNote } from "<relative path to src/browser/kit>";` | — | A refusal in place (role=alert: what went wrong and what didn't change), a neutral system line, or a muted supporting note. There are no toasts. |
-| KOverlay | `import { KOverlay, useKMenu } from "<relative path to src/browser/kit>";` | kind: popover|drawer|sheet|menu | Popover, drawer, sheet and menu: role=dialog, the app behind inert, Tab kept inside, Escape / Close / scrim close it, focus returns to the trigger. Bordered, never a shadow. |
-| KPageHeader | `import { KPageHeader, KPhoneHeader } from "<relative path to src/browser/kit>";` | — | A list page's header: the phone header (back · title · one trailing action) and the 48px desk top bar (title · muted context · tools). |
-| KRadios | `import { KRadios } from "<relative path to src/browser/kit>";` | — | Radio cards: one choice from a few, each with a bold label and one muted line. |
-| KRow | `import { KRow, KGroup } from "<relative path to src/browser/kit>";` | — | A list row between hairlines under a group heading: chip · title (the whole row is the link) · one muted line · meta · one action in one column. |
-| KSeg | `import { KSeg, KLinkSeg } from "<relative path to src/browser/kit>";` | — | The segmented track: filters or views of one list (aria-pressed), or as addresses (KLinkSeg, aria-current). |
-| KSelect | `import { KSelect } from "<relative path to src/browser/kit>";` | — | A native select in the field family with the kit chevron: filled 36px, sm 28px pill, chip a composer pill; 44px and 16px on a phone. |
-| KSettingsShell | `import { KSettingsShell } from "<relative path to src/browser/kit>";` | — | The Settings frame: Overview and the eight groups, a desk breadcrumb, a phone back header, one 760px column. |
-| KSlots | `import { KSlots } from "<relative path to src/browser/kit>";` | — | The approval box: status (chip + heading) · supporting text · actions · terms, and the error slot. The same slots in every state, so nothing moves. |
-| KStepRows | `import { KStepRows } from "<relative path to src/browser/kit>";` | — | The steps of one object as the page itself (a task's Plan · Approval · Build · Checks · Ready): the current row open with its one action, finished rows opening on press. |
-| KSteps | `import { KSteps } from "<relative path to src/browser/kit>";` | — | A few named steps on one line (a task's Plan · Approval · Build · Checks · Ready), filled up to where the work is; the current step says why under its name. |
-| KSwitch | `import { KSwitch, KSwitchInput } from "<relative path to src/browser/kit>";` | — | An on/off setting: KSwitch acts at once and says its state in words; KSwitchInput is a checkbox with role=switch for a form. |
-| KTabs | `import { KTabs, KLinkTabs } from "<relative path to src/browser/kit>";` | — | Underline tabs for sections of one object: KLinkTabs when each is an address (aria-current="page"), KTabs inside one page (role=tablist, arrow keys). |
-| KTiming | `import { KTiming } from "<relative path to src/browser/kit>";` | — | A run's steps on one elapsed-time axis (Release, a flow's run, a pull request's checks); a queued row has no bar until it starts. |
-| KWork | `import { KWork, KWorkRecords, KWorkConversation, useConversation, usePasswordAsked } from "<relative path to src/browser/kit>";` | — | One agent's work as a chat: a header (title, who is working, a blue dot while it runs, Close), its words, each action as one quiet line, notes as bubbles, the message box. |
+| KActs | `import { KActs } from "<relative path to src/browser/ui/kit>";` | — | An action bar: one row of actions, 8px apart. |
+| KApprove | `import { KApprove } from "<relative path to src/browser/ui/kit>";` | kind: none|standard|step-up|way-in | The approve control: a password popover only when the rules say so, one click otherwise, nothing when a rule approves automatically. |
+| KBoard | `import { KBoard, KBoardCol, KCard } from "<relative path to src/browser/ui/kit>";` | — | A list's rows as columns (Needs you · Queued · Running · Finished), hairlines only; on a phone one column at a time with a pager above. |
+| KButton | `import { KButton, KLinkButton } from "<relative path to src/browser/ui/kit>";` | variant: primary|outline|ghost|danger; iconOnly: plus|send|stop|x|back|menu|search|chevron|check|alert|more|file|minus|fit|bolt|code|list|board|panel; lead: plus|send|stop|x|back|menu|search|chevron|check|alert|more|file|minus|fit|bolt|code|list|board|panel | Every act a person can take. Ink primary for the screen's one act; outline and ghost for the rest; danger for an irreversible act. |
+| KChip | `import { KChip, KStatus, KHeadlineChip } from "<relative path to src/browser/ui/kit>";` | tone: |needs|ask|live|done|failed | Status chips: the five words (Needs you, Running, Queued, Finished, Failed), one tone each; a specific ask keeps its group's tone. |
+| KComposer | `import { KComposer } from "<relative path to src/browser/ui/kit>";` | — | The message box: one filled rounded object, auto-growing 17px textarea, a row of filled circles and pills (+, project chip, toggle chips) and the round ink send that becomes Stop. |
+| KCount | `import { KCount } from "<relative path to src/browser/ui/kit>";` | — | A count pill in tabular figures; ink only for a Needs-you count, muted at zero. |
+| KDisclose | `import { KDisclose } from "<relative path to src/browser/ui/kit>";` | — | A disclosure for secondary detail (diagnostics, provenance, exact scope). |
+| KDocHeader | `import { KDocHeader, KDoc } from "<relative path to src/browser/ui/kit>";` | — | A reading page: the 760px column (KDoc), a back link, the one h1 and a meta line (KDocHeader). |
+| KDock | `import { KDock } from "<relative path to src/browser/ui/kit>";` | — | The phone dock: the screen's one primary (the same act its card hides on a phone). |
+| KEmpty | `import { KEmpty } from "<relative path to src/browser/ui/kit>";` | — | The one empty state: a sentence and one action. |
+| KFacts | `import { KFacts } from "<relative path to src/browser/ui/kit>";` | — | Facts: a key/value list (task details, a run's record, an audit entry). |
+| KField | `import { KField, KInput, KTextarea } from "<relative path to src/browser/ui/kit>";` | — | A field in the one field family: dim label above, one filled surface with a 3:1 field-line boundary (12px radius, textareas auto-grow), hint and error below, tied to the control. |
+| KFilter | `import { KFilter } from "<relative path to src/browser/ui/kit>";` | — | A list's text filter: a search field with its icon that narrows the rows already shown. |
+| KFormRow | `import { KFormRow } from "<relative path to src/browser/ui/kit>";` | variant: |inline|top|wide | The two-column settings row: label and one muted line | the control; stacks on a phone. |
+| KIcon | `import { KIcon } from "<relative path to src/browser/ui/kit>";` | name: plus|send|stop|x|back|menu|search|chevron|check|alert|more|file|minus|fit|bolt|code|home|tasks|flows|agents|projects|settings|pen|arrow|list|board|panel | One 24×24 stroke icon from the kit set, drawn in currentColor. |
+| KNeedsPanel | `import { KNeedsPanel } from "<relative path to src/browser/ui/kit>";` | — | Waits that aren't tasks (a spend limit, a failed backup), on their own page: one ink outline, a count, one action each. Never part of the global Needs-you count. |
+| KNotFound | `import { KNotFound } from "<relative path to src/browser/ui/kit>";` | — | The not-found page inside the shell: what was asked for and two ways on. |
+| KNotice | `import { KNotice, KInfoLine, KNote } from "<relative path to src/browser/ui/kit>";` | — | A refusal in place (role=alert: what went wrong and what didn't change), a neutral system line, or a muted supporting note. There are no toasts. |
+| KOverlay | `import { KOverlay, useKMenu } from "<relative path to src/browser/ui/kit>";` | kind: popover|drawer|sheet|menu | Popover, drawer, sheet and menu: role=dialog, the app behind inert, Tab kept inside, Escape / Close / scrim close it, focus returns to the trigger. Bordered, never a shadow. |
+| KPageHeader | `import { KPageHeader, KPhoneHeader } from "<relative path to src/browser/ui/kit>";` | — | A list page's header: the phone header (back · title · one trailing action) and the 48px desk top bar (title · muted context · tools). |
+| KRadios | `import { KRadios } from "<relative path to src/browser/ui/kit>";` | — | Radio cards: one choice from a few, each with a bold label and one muted line. |
+| KRow | `import { KRow, KGroup } from "<relative path to src/browser/ui/kit>";` | — | A list row between hairlines under a group heading: chip · title (the whole row is the link) · one muted line · meta · one action in one column. |
+| KSeg | `import { KSeg, KLinkSeg } from "<relative path to src/browser/ui/kit>";` | — | The segmented track: filters or views of one list (aria-pressed), or as addresses (KLinkSeg, aria-current). |
+| KSelect | `import { KSelect } from "<relative path to src/browser/ui/kit>";` | — | A native select in the field family with the kit chevron: filled 36px, sm 28px pill, chip a composer pill; 44px and 16px on a phone. |
+| KSettingsShell | `import { KSettingsShell } from "<relative path to src/browser/ui/kit>";` | — | The Settings frame: Overview and the eight groups, a desk breadcrumb, a phone back header, one 760px column. |
+| KSlots | `import { KSlots } from "<relative path to src/browser/ui/kit>";` | — | The approval box: status (chip + heading) · supporting text · actions · terms, and the error slot. The same slots in every state, so nothing moves. |
+| KStepRows | `import { KStepRows } from "<relative path to src/browser/ui/kit>";` | — | The steps of one object as the page itself (a task's Plan · Approval · Build · Checks · Ready): the current row open with its one action, finished rows opening on press. |
+| KSteps | `import { KSteps } from "<relative path to src/browser/ui/kit>";` | — | A few named steps on one line (a task's Plan · Approval · Build · Checks · Ready), filled up to where the work is; the current step says why under its name. |
+| KSwitch | `import { KSwitch, KSwitchInput } from "<relative path to src/browser/ui/kit>";` | — | An on/off setting: KSwitch acts at once and says its state in words; KSwitchInput is a checkbox with role=switch for a form. |
+| KTabs | `import { KTabs, KLinkTabs } from "<relative path to src/browser/ui/kit>";` | — | Underline tabs for sections of one object: KLinkTabs when each is an address (aria-current="page"), KTabs inside one page (role=tablist, arrow keys). |
+| KTiming | `import { KTiming } from "<relative path to src/browser/ui/kit>";` | — | A run's steps on one elapsed-time axis (Release, a flow's run, a pull request's checks); a queued row has no bar until it starts. |
+| KWork | `import { KWork, KWorkRecords, KWorkConversation, useConversation, usePasswordAsked } from "<relative path to src/browser/ui/kit>";` | — | One agent's work as a chat: a header (title, who is working, a blue dot while it runs, Close), its words, each action as one quiet line, notes as bubbles, the message box. |
 
 ## Rules
 

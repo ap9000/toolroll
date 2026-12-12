@@ -521,6 +521,23 @@
         "hex": "#000000",
         "alpha": 0.5
       }
+    },
+    "seg-thumb": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          0.2275,
+          0.2275,
+          0.2275
+        ],
+        "hex": "#3a3a3a"
+      },
+      "$extensions": {
+        "dev.youiyoux": {
+          "css": "seg-thumb"
+        }
+      }
     }
   },
   "shadow": {
