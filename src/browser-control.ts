@@ -298,7 +298,8 @@ async function launchChromeCdp(browserBin: string, profileDir: string, startUrl:
   // The profile holds the session's cookies: this account's alone.
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   chmodSync(profileDir, 0o700);
-  // Persistent named profile: keep the OS keychain / keyring (never mock-keychain or basic plain-text store).
+  // Use the exact same HOME for the keychain decision and the child.
+  const home = homedir();
   const args = chromeLaunchArgs([
     "--headless=new",
     "--remote-debugging-pipe",
@@ -308,10 +309,10 @@ async function launchChromeCdp(browserBin: string, profileDir: string, startUrl:
     "--disable-background-networking",
     `--window-size=${DEFAULT_WIDTH},${DEFAULT_HEIGHT}`,
     startUrl,
-  ], { ephemeral: false });
+  ], { ephemeral: false, home });
   const child = spawn(browserBin, args, {
     stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
-    env: { ...withoutProtectedEnv(process.env), HOME: homedir() }, // no 1Password session or chat token in the browser
+    env: { ...withoutProtectedEnv(process.env), HOME: home }, // no 1Password session or chat token in the browser
   });
   const client = new PipeCdpClient(child.stdio[3] as Writable, child.stdio[4] as Readable);
   child.on("error", () => client.close());
