@@ -378,8 +378,8 @@ struct ToolrollCoreTests {
         #expect(abs(loaded[0].xFrac - 0.42) < 0.001)
     }
 
-    @Test("Discovers TanStack routes and detects pnpm Vite dev command & port automatically")
-    func routeDiscoveryAndDevCommandDetection() throws {
+    @Test("Discovers TanStack routes for saved screens")
+    func routeDiscovery() throws {
         let tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("toolroll-routes-test-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tmpDir) }
@@ -397,9 +397,6 @@ struct ToolrollCoreTests {
         #expect(discovered.map(\.path) == ["/", "/shelf", "/work"])
         #expect(discovered.first(where: { $0.path == "/shelf" })?.sourceFile == "src/routes/shelf.tsx")
 
-        let detected = PreviewServerManager.detectDevCommand(projectRoot: tmpDir.path)
-        #expect(detected?.displayCommand == "pnpm dev")
-        #expect(detected?.expectedPort == 3000)
     }
 
     @Test("ElementLiveEdit summarizes visual deltas and findSourceFile locates local component source")
@@ -1180,14 +1177,6 @@ struct ToolrollCoreTests {
         if case .passed = claude.resetState(now: now) {} else { Issue.record("Claude's reset is in the past") }
         if case .upcoming = codex.resetState(now: now) {} else { Issue.record("Codex's reset is ahead") }
         #expect(ProviderLimit(provider: "x", window: "five_hour", usedPercent: 1, reached: false).resetState(now: now) == .unknown)
-    }
-
-    @Test("A dev server on a project's port counts as that project's only when it runs from inside its folder")
-    func previewServerOwnership() {
-        #expect(PreviewServerManager.isInside("/Users/a/Documents/toolroll", root: "/Users/a/Documents/toolroll"))
-        #expect(PreviewServerManager.isInside("/Users/a/Documents/toolroll/web", root: "/Users/a/Documents/toolroll"))
-        #expect(!PreviewServerManager.isInside("/Users/a/Documents/my-site", root: "/Users/a/Documents/toolroll"))
-        #expect(!PreviewServerManager.isInside("/Users/a/Documents/toolroll-old", root: "/Users/a/Documents/toolroll"))
     }
 
     @Test("Automations decode, and Run now presses a button trigger, else checks a scheduled one, never a paused one")

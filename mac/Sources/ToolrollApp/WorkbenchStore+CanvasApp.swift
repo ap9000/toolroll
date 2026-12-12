@@ -71,46 +71,43 @@ extension WorkbenchStore {
     }
 
     func requestAppRecapture(_ surfaceId: String) {
-        guard let root = canvasProjectRoot, canvasAppSections.contains(where: { $0.id == surfaceId }) else { return }
-        if CanvasCaptureTrust.isTrusted(projectRoot: root) {
-            Task { await recaptureAppSurface(surfaceId) }
-        } else {
-            canvasCaptureConfirmation = (surfaceId, root)
+        guard let root = captureRoot, let section = canvasAppSections.first(where: { $0.id == surfaceId }),
+              let target = CanvasAppTarget(root: root, surface: section.surface) else {
+            notice = WorkbenchNotice(kind: .refusal, message: "Check the local Xcode project and reopen Canvas.")
+            return
         }
+        canvasCaptureConfirmation = target
     }
 
     func confirmAppRecapture() {
         guard let pending = canvasCaptureConfirmation else { return }
         canvasCaptureConfirmation = nil
-        guard canvasProjectRoot == pending.root else { return }
-        CanvasCaptureTrust.trust(projectRoot: pending.root)
-        Task { await recaptureAppSurface(pending.surfaceId) }
+        Task { await recaptureAppSurface(pending) }
     }
 
     func cancelAppRecapture() {
         canvasCaptureConfirmation = nil
     }
 
-    func recaptureAppSurface(_ surfaceId: String) async {
-        guard let root = canvasProjectRoot,
-              CanvasCaptureTrust.isTrusted(projectRoot: root),
-              let section = canvasAppSections.first(where: { $0.id == surfaceId }),
+    private func recaptureAppSurface(_ target: CanvasAppTarget) async {
+        let surfaceId = target.surface.id
+        guard let root = captureRoot, root == target.root,
+              let section = canvasAppSections.first(where: { $0.surface == target.surface }),
               canvasAppCaptureRuns[surfaceId]?.isRunning != true
         else { return }
         canvasAppCaptureRuns[surfaceId] = .running(progress: "Starting…")
         let key = await Task.detached(priority: .userInitiated) {
             AppSurfaceStorage.surfaceStateKey(projectRoot: root, pathspecs: AppSurfaceStorage.pathspecs(including: section.surface.paths))
         }.value
-        let cacheDir = AppSurfaceStorage.surfaceCacheDir(projectRoot: root, surface: surfaceId).path
-        let arguments = ["--repo", root, "--surface", surfaceId, "--state-key", key, "--cache-dir", cacheDir]
-        let outcome = await AppCaptureRunner().run(arguments: arguments, cwd: root) { [weak self] line in
+        guard captureRoot == root else { canvasAppCaptureRuns[surfaceId] = .idle; return }
+        let outcome = await AppCaptureRunner().run(target: target, stateKey: key) { [weak self] line in
             guard case .progress(let words) = line else { return }
             Task { @MainActor in
                 guard let self, self.canvasAppCaptureRuns[surfaceId]?.isRunning == true else { return }
                 self.canvasAppCaptureRuns[surfaceId] = .running(progress: words)
             }
         }
-        guard canvasProjectRoot == root else { return }
+        guard canvasProjectRoot == root else { canvasAppCaptureRuns[surfaceId] = .idle; return }
         if outcome.status == 0 {
             canvasAppCaptureRuns[surfaceId] = .idle
             await reloadCanvasAppSections()
