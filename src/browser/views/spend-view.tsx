@@ -1,7 +1,6 @@
 /**
- * The Spend page (docs/plans/spend-dashboard.md, slice 1), in the kit's Settings frame (group "spend"): the monthly
- * limits first (the one that needs you on top), then what agent work cost in a month, with API dollars, plan usage
- * and unknown cost kept apart and never added together, broken down by project and model (and, on demand, role,
+ * The Spend page (docs/plans/spend-dashboard.md, slice 1), in the kit's Settings frame (group "spend"): the month’s
+ * recorded API cost, unknown costs and plan usage kept apart, then current limits, project and model breakdowns (and, on demand, role,
  * person and the costliest runs), the plan windows, suggestions and rules, and what isn't recorded here. An instance
  * operator's page. A limit changes in place: Edit limit opens its form under the row (`?edit=<target>`), saved with a
  * step-up. The page's own layout is in workspace.css (`.spend…`).
@@ -55,13 +54,13 @@ function Sec({ id, title, state = "", children, ...attrs }: { id: string; title:
   </section>;
 }
 
-/** A breakdown as quiet bars of API dollars; plan usage and unknown cost stay on the line, never added in. */
+/** A breakdown as quiet bars of recorded API cost; plan usage and unknown cost stay on the line, never added in. */
 function Bars({ head, lines, name, max, top = 12, detail = () => "" }: { head: string; lines: readonly SpendLine[]; name: (key: string) => string; max: number; top?: number; detail?: (line: SpendLine) => string }) {
   // Floor the visual bar scale at $1 so a sub-cent charge (<$0.01) reads as a tiny sliver instead of a full-width bar.
   const scale = Math.max(max, 1_000_000);
   const total = lines.reduce((sum, line) => sum + line.apiMicrousd, 0);
   return <div className="spend-bars" role="table" aria-label={head}>
-    <div className="spend-bar h" role="row"><span role="columnheader">{head}</span><span role="columnheader" /><span className="spend-bar-v" role="columnheader">API dollars</span></div>
+    <div className="spend-bar h" role="row"><span role="columnheader">{head}</span><span role="columnheader" /><span className="spend-bar-v" role="columnheader">Recorded API cost</span></div>
     {lines.slice(0, top).map(line => {
       const sub = [detail(line), line.usageCount > 0 ? `plan usage ${usageWords(line)}` : "", line.unknown > 0 || line.estimatedMicrousd > 0 ? `unknown ${unknownWords(line)}` : ""].filter(Boolean).join(" · ");
       const width = line.apiMicrousd > 0 ? Math.max(0, Math.min(100, (line.apiMicrousd / scale) * 100)) : 0;
@@ -102,7 +101,7 @@ function LimitForm({ row, edit, view, targets }: { row: LimitRowView | null; edi
   };
   return <PostForm action="/spend/budget" className="spend-edit" id={id} data-spend-limit="" noValidate onSubmit={check}>
     {row !== null ? <input type="hidden" name="target" value={row.target} /> : null}
-    {row === null && targets !== undefined ? <KField label="For">{({ id: forId }) => <span className="k-selw wide"><select className="k-sel" id={forId} name="target" required defaultValue={edit.target}>
+    {row === null && targets !== undefined ? <KField label="Person or subagent">{({ id: forId }) => <span className="k-selw wide"><select className="k-sel" id={forId} name="target" required defaultValue={edit.target}>
       {(["People", "Subagents"] as const).map(group => {
         const members = targets.filter(one => one.group === group);
         return members.length === 0 ? null : <optgroup key={group} label={group}>{members.map(one => <option key={one.value} value={one.value}>{one.label}</option>)}</optgroup>;
@@ -132,7 +131,7 @@ function LimitRow({ row, view, current, open }: { row: LimitRowView; view: Spend
   const over = budget !== null && budget.spentMicrousd >= budget.limitMicrousd;
   const hint = budget === null ? "No limit." : over && budget.hardStop ? "Used up: new API work waits until next month or a higher limit."
     : `${budget.hardStop ? "Pauses new API work at the limit." : "Alerts only."}${budget.unpriced > 0 ? ` ${each(budget.unpriced, "piece")} of work without a price.` : ""}`;
-  const fig = budget === null ? `${money(row.spentMicrousd)} so far` : `${money(budget.spentMicrousd)} of ${usd(budget.limitMicrousd)} · ${budget.percent}%`;
+  const fig = budget === null ? (row.spentMicrousd ? `${money(row.spentMicrousd)} counted` : "") : `${money(budget.spentMicrousd)} of ${usd(budget.limitMicrousd)} · ${budget.percent}%`;
   return <div className="spend-lim" {...(budget === null ? {} : { "data-budget": String(budget.id) })}>
     <div className="spend-lim-h">
       <span className="spend-lim-l"><span className="spend-lim-t">{row.label}{hot ? <KChip word="Needs you" tone="needs" /> : null}</span><span className="spend-lim-x">{hint}</span></span>
@@ -151,12 +150,12 @@ const dateWords = (iso: string) => new Intl.DateTimeFormat("en-US", { month: "sh
 const STATUS_TONE: Record<string, "" | "live" | "needs"> = { active: "live", trialling: "live", paused: "needs" };
 const cap = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
-/** One side of a rule's comparison: its model and window, the median API dollars a task (— when hidden), and the
+/** One side of a rule's comparison: its model and window, the median recorded API cost per task (— when hidden), and the
  * completeness, plan usage, unknown cost and remediation counts, each on its own line. */
 function SavingsSideView({ label, side, words }: { label: string; side: SavingsSide; words: { median: string; parts: string[] } }) {
   return <div className="spend-rr-s" role="group" aria-label={`${label}: ${side.name}`} data-side={label.toLowerCase()}>
     <span className="spend-rr-k">{label} · {side.name} · {dateWords(side.from)} to {dateWords(side.to)}</span>
-    <span className="spend-rr-v" data-amount-kind="api" data-microusd={side.medianApiMicrousd ?? ""}>{words.median} <small>median API dollars a task</small></span>
+    <span className="spend-rr-v" data-amount-kind="api" data-microusd={side.medianApiMicrousd ?? ""}>{words.median} <small>median recorded API cost per task</small></span>
     <ul className="spend-rr-p">
       <li data-priced={side.apiPriced} data-results={side.results}>{words.parts[0]!}</li>
       <li data-amount-kind="subscription">{cap(words.parts[1]!)}</li>
@@ -195,7 +194,7 @@ function SavingsSection({ savings }: { savings: NonNullable<SpendViewData["savin
     </Sec>;
   }
   return <Sec id="savings" title="Suggestions and rules" state={state} data-savings="rows">
-    <p className="k-note">Median API dollars a task, including revision and repair runs. Plan usage and unknown cost are counted apart, never added in. A median shows once each side has {savings.minPriced} results priced in API dollars.</p>
+    <p className="k-note">Includes revisions and repairs. Each median requires {savings.minPriced} results with recorded API costs. Plan usage and unknown costs are excluded.</p>
     {savings.staleSince === null ? null : <p className="k-note" data-savings-stale="">Some results were last checked on {dateWords(savings.staleSince)}; they update while Toolroll runs.</p>}
     {savings.rows.map(row => <SavingsRowView key={`${row.kind}-${row.id}`} row={row} />)}
   </Sec>;
@@ -256,23 +255,33 @@ export function SpendView({ view, said, problem }: { view: SpendViewData; said: 
   const targets = view.targets ?? [];
   const adding = edit !== null && !rows.some(row => row.target === edit.target) && targets.length > 0 ? edit : null;
   const { totals } = view.report;
-  const usageValue = totals.usageCount === 0 ? "None" : totals.usageMicrousd > 0 ? money(totals.usageMicrousd) : "Not reported";
-  const usageMeta = totals.usageCount === 0 ? "No plan usage recorded"
-    : totals.usageMicrousd > 0 ? `of usage at API prices${totals.usageUnreported > 0 ? ` · ${each(totals.usageUnreported, "piece")} of work not reported` : ""}` : `${each(totals.usageCount, "piece")} of work`;
-  const unknownValue = totals.unknown === 0 ? "None" : String(totals.unknown);
-  const unknownMeta = [totals.unknown > 0 ? `${totals.unknown === 1 ? "piece" : "pieces"} of work with billing not proved or cost not recorded` : "Nothing with an unknown cost",
-    ...(totals.estimatedMicrousd > 0 ? [`counted as ${money(totals.estimatedMicrousd)} (estimated)`] : [])].join(" · ");
+  const plan = totals.usageCount === 0 ? "None recorded" : totals.usageMicrousd > 0
+    ? `${money(totals.usageMicrousd)} at API prices${totals.usageUnreported ? ` · ${totals.usageUnreported} unreported` : ""}`
+    : `Not reported for ${each(totals.usageCount, "item")}`;
   const label = monthWords(view.month, "long");
   const monthItems = [{ key: view.previous, label: monthWords(view.previous, "short"), href: `/spend?month=${view.previous}` }, { key: view.month, label: monthWords(view.month, "short"), href: `/spend?month=${view.month}` },
     ...(view.next === null ? [] : [{ key: view.next, label: monthWords(view.next, "short"), href: `/spend?month=${view.next}` }])];
-  const nothing = view.report.byProject.length === 0 && view.report.byModel.length === 0 && totals.unknown === 0 && totals.usageCount === 0;
+  const nothing = totals.count === 0;
   const max = Math.max(0, ...view.report.byProject.map(line => line.apiMicrousd), ...view.report.byModel.map(line => line.apiMicrousd));
   const runs = view.report.topRuns;
   const cacheAlerts = view.leadCache?.alerts ?? [];
   const docked = edit !== null && (rows.some(row => row.target === edit.target) || adding !== null);
-  return <KSettingsShell group="spend" title="Spend" lead="What agents cost, by project and by model, with the limits that stop them. Dates are UTC months."
+  return <KSettingsShell group="spend" title="Spend"
     flags={{ spend: rows.some(one => one.budget !== null && limitNeedsYou(one.budget)) || cacheAlerts.length > 0 }}>
     <div className="spend">
+      <div className="spend-month">
+        <KLinkSeg label="Month" current={view.month} items={monthItems} />
+        <KLinkButton variant="ghost" sm href={`/spend?month=${view.month}&format=csv`} download="" label="Download CSV" />
+      </div>
+      <section className="spend-sum" aria-label={label}>
+        <div className="k-note">Recorded API cost · {label} (UTC)</div>
+        <span data-amount-kind="api" data-microusd={totals.apiMicrousd}>{money(totals.apiMicrousd)} recorded</span>
+        <span data-amount-kind="unknown" data-count={totals.unknown} data-estimated-microusd={totals.estimatedMicrousd}>
+          {totals.unknown > 0 && ` · ${each(totals.unknown, "cost")} unknown`}
+          {totals.estimatedMicrousd > 0 && <span className="k-note"> ({money(totals.estimatedMicrousd)} estimated)</span>}
+        </span>
+        <div className="k-note" data-amount-kind="subscription" data-microusd={totals.usageMicrousd} data-unreported={totals.usageUnreported}>Plan usage · {plan}</div>
+      </section>
       <KNeedsPanel
         items={cacheAlerts.map(alert => ({
           title: `Lead prompt cache dropped on ${alert.path}`,
@@ -281,28 +290,15 @@ export function SpendView({ view, said, problem }: { view: SpendViewData; said: 
         }))}
       />
       {(view.chatCharges ?? []).length === 0 ? null : <ChatChargesSection view={view} />}
-      {view.budgets === null ? null : <Sec id="limits" title="Monthly limits" state={monthWords(current, "long").split(" ")[0]!}>
+      {view.budgets === null ? null : <Sec id="limits" title="Monthly limits" state={monthWords(current)}>
         {problem ? <KNotice>{problem}</KNotice> : said ? <p className="k-note" role="status">{said}</p> : null}
         {rows.map(row => <LimitRow key={row.target} row={row} view={view} current={current} open={openFor(row)} />)}
         {targets.length === 0 ? null : <div className="spend-lim">
-          <div className="spend-lim-h">
-            <span className="spend-lim-l"><span className="spend-lim-t">A person or a subagent</span><span className="spend-lim-x">A limit for one person’s or one subagent’s work.</span></span>
-            <span />
-            <span className="spend-lim-a">{adding === null ? <KLinkButton sm href={editHref("new", view.month, current)} label="Add a limit" /> : null}</span>
-          </div>
-          {adding === null ? null : <LimitForm row={null} edit={adding} view={view} targets={targets} />}
+          {adding === null ? <span><KLinkButton sm href={editHref("new", view.month, current)} label="Add a limit" /></span>
+            : <LimitForm row={null} edit={adding} view={view} targets={targets} />}
         </div>}
       </Sec>}
-      <div className="spend-month">
-        <KLinkSeg label="Month" current={view.month} items={monthItems} />
-        <KLinkButton variant="ghost" sm href={`/spend?month=${view.month}&format=csv`} download="" label="Download CSV" />
-      </div>
-      <section className="spend-sum" aria-label={label}>
-        <div data-amount-kind="api" data-microusd={totals.apiMicrousd}><span className="spend-sum-k">API dollars · {label}{view.month === current ? " so far" : ""}</span><span className="spend-sum-v">{money(totals.apiMicrousd)}</span><span className="spend-sum-x">Recorded charges to API keys</span></div>
-        <div data-amount-kind="subscription" data-microusd={totals.usageMicrousd} data-unreported={totals.usageUnreported}><span className="spend-sum-k">Plan usage</span><span className="spend-sum-v">{usageValue}</span><span className="spend-sum-x">{usageMeta}</span></div>
-        <div data-amount-kind="unknown" data-count={totals.unknown} data-estimated-microusd={totals.estimatedMicrousd}><span className="spend-sum-k">Unknown</span><span className="spend-sum-v">{unknownValue}</span><span className="spend-sum-x">{unknownMeta}</span></div>
-      </section>
-      {nothing ? <KEmpty title={`Nothing spent in ${label}.`} /> : <>
+      {nothing ? <KEmpty title={`No work recorded in ${label}.`} /> : <>
         {view.report.byProject.length === 0 ? null : <Sec id="by-project" title="By project"><Bars head="Project" lines={view.report.byProject} name={projectName} max={max} /></Sec>}
         {view.report.byModel.length === 0 ? null : <Sec id="by-model" title="By model"><Bars head="Model" lines={view.report.byModel} name={key => key} max={max} detail={line => line.chosen.length === 0 ? "" : `chosen as ${line.chosen.join(", ")}`} /></Sec>}
         {view.report.byRole.length === 0 && view.report.byPerson.length === 0 && runs.length === 0 ? null : <KDisclose summary="By role, by person and the costliest runs">
