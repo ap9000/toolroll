@@ -55,6 +55,11 @@ export function signInFacts(provider: ProviderId, result: ExecResult, now = new 
 }
 
 export function createConnectionChecker(options: { probe?: typeof run; home?: string; clock?: () => Date; env?: NodeJS.ProcessEnv; verify?: (provider: KeyedProviderId, key: string) => Promise<KeyVerdict>;
+  /** A console runs the complete subscription check on its status worker. */
+  subscription?: (provider: ProviderId, binary: string, args: readonly string[]) => Promise<ProviderConnection>;
+  context?: () => unknown;
+  /** Called once per completed check, never for a cache hit or a displaced credential mode. */
+  onChecked?: (provider: ProviderId, value: ProviderConnection) => void;
   /** Toolroll's records the status probe excludes folders by (status-probe.ts): the store in hand, or its database file;
    * by default the database this environment names. */
   store?: StatusProbeOptions["store"]; databaseFile?: string } = {}): ConnectionChecker {
@@ -77,7 +82,8 @@ export function createConnectionChecker(options: { probe?: typeof run; home?: st
     const mode = readAuthMode(provider, home);
     const keyFacts = keyStatus(provider, home);
     const ambient = !!(options.env ?? process.env)[PROVIDER_KEY_ENV[provider]];
-    const key = JSON.stringify([provider, mode, keyFacts.set, keyFacts.updatedAt, ambient]);
+    const context = () => mode === "subscription" ? options.context?.() : undefined;
+    const key = JSON.stringify([provider, mode, keyFacts.set, keyFacts.updatedAt, ambient, context()]);
     const now = clock();
     const existing = cache.get(provider);
     if (!fresh && existing?.key === key && existing.until > now.getTime()) return existing.value;
@@ -96,6 +102,7 @@ export function createConnectionChecker(options: { probe?: typeof run; home?: st
       try {
         // Same subscription credential stripping as provider invocations.
         // No model prompt, repository scripts, or stored API keys are used.
+        if (options.subscription) return await options.subscription(provider, facts.binary, identityProbe);
         const result = await probe(facts.binary, [...identityProbe], { cwd: home, timeoutMs: 5000, maxBuffer: 32 * 1024, omitEnv: ALL_CREDENTIAL_ENV });
         return signInFacts(provider, result, clock());
       } catch { return { state: "unverified", mode, checkedAt: clock().toISOString() }; }
@@ -106,8 +113,9 @@ export function createConnectionChecker(options: { probe?: typeof run; home?: st
       // Only cache against the same credential mode that began this check.
       // A slow subscription probe must not overwrite a newer API-key result.
       const currentKeyFacts = keyStatus(provider, home);
-      const currentKey = JSON.stringify([provider, readAuthMode(provider, home), currentKeyFacts.set, currentKeyFacts.updatedAt, !!(options.env ?? process.env)[PROVIDER_KEY_ENV[provider]]]);
+      const currentKey = JSON.stringify([provider, readAuthMode(provider, home), currentKeyFacts.set, currentKeyFacts.updatedAt, !!(options.env ?? process.env)[PROVIDER_KEY_ENV[provider]], context()]);
       if (currentKey === key) {
+        options.onChecked?.(provider, value);
         const before = absentStreak.get(provider);
         const absent = value.state === "signed-out" || value.state === "not-installed";
         const count = absent ? (before?.state === value.state ? before.count + 1 : 1) : 0;

@@ -4165,8 +4165,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const detected = runtime.localAgents?.agents ?? [];
     const detectedReady = (id: string) => detected.some(a => a.id === id && a.state === "signed-in");
     return [
-      { provider: "claude-subscription", agent: "claude", label: "Claude Code", billing: "subscription", ready: states?.claude === "connected" || detectedReady("claude") },
-      { provider: "codex-subscription", agent: "codex", label: "Codex", billing: "subscription", ready: states?.codex === "connected" || detectedReady("codex") },
+      { provider: "claude-subscription", agent: "claude", label: "Claude Code", billing: "subscription", ready: states?.claude === "connected" || (states?.claude !== "unverified" && detectedReady("claude")) },
+      { provider: "codex-subscription", agent: "codex", label: "Codex", billing: "subscription", ready: states?.codex === "connected" || (states?.codex !== "unverified" && detectedReady("codex")) },
       { provider: "gemini-subscription", agent: "gemini", label: "Gemini", billing: "subscription", ready: detectedReady("gemini") || detectedReady("antigravity") },
       { provider: "grok-subscription", agent: "grok", label: "Grok", billing: "subscription", ready: detectedReady("grok") },
       { provider: "openrouter-api", agent: "openrouter", label: "OpenRouter", billing: "metered", ready: chatKeyFor("openrouter-api") !== null },

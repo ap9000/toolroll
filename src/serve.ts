@@ -173,12 +173,13 @@ projectName,
 resolveCeiling,
 rowVisible
 } from "./project.js";
-import { noteSignInProbe,signInNotices } from "./provider-auth.js";
+import { authPauseOf, noteSignInProbe, signInNotices } from "./provider-auth.js";
 import { createConnectionChecker,type ProviderConnection } from "./provider-connection.js";
 import { detectAgents,type AgentDetection } from "./agent-detect.js";
 import { acpCheckedHere, acpCheckEvidenceHere, acpModelsHere, firstTaskRouted } from "./welcome-facts.js";
 import { detectedFillPicks, fillFirstDetected } from "./first-run-detect.js";
-import { BACKGROUND_STATUS_TIMEOUT_MS,givenRepos,statusProbe } from "./status-probe.js";
+import { givenRepos } from "./status-probe.js";
+import { StatusExecutor } from "./status-executor.js";
 import { ALL_CREDENTIAL_ENV,type ProviderId } from "./provider.js";
 import { fastTransportOf as classifyFastTransport, hstsFor, LOOPBACK_PEERS, plainHttpRefusal, requestFromThisComputer, tailnetInterfaceAddresses, transportOf, type FastOwnerTransport } from "./public-access.js";
 import { attachReadExecutor,defaultReadWorkers,ReadExecutor } from "./read-executor.js";
@@ -403,9 +404,17 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   })();
   // Sign-in status commands only from a trusted install outside every project and worktree, bounded, with their own
   // environment (status-probe.ts); tests pass their own probe.
+  const status = new StatusExecutor(store, givenRepos(options), clock, providerHome);
+  // A display answer (including a retained sign-in) never lifts a pause or chooses models.
+  const observed = new WeakMap<ProviderConnection, number>();
+  let observation = 0;
   const checkConnection = createConnectionChecker({ home: providerHome, clock,
-    probe: options.connectionProbe ?? statusProbe({ store, untrusted: givenRepos(options), timeoutMs: BACKGROUND_STATUS_TIMEOUT_MS }) });
-  // Every sign-in check the console makes also answers a sign-in pause.
+    ...(options.connectionProbe ? { probe: options.connectionProbe } : { subscription: status.check.bind(status), context: () => status.context() }),
+    onChecked(provider, value) {
+      observed.set(value, ++observation);
+      try { if (authPauseOf(store, provider)) store.transact(() => noteSignInProbe(store, provider, value.state, clock())); } catch { /* the pause keeps its own state */ }
+    },
+  });
   // Whether this computer can fence agents: asked once as the console starts (a sandbox running /usr/bin/true), so
   // Settings → Project never starts a process (docs/plans/get-side-effects.md).
   const fenceHere = options.fenceAvailable === undefined ? macosFenceAvailable() || linuxFenceAvailable() : false;
@@ -421,7 +430,6 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const connectionCheck = async (provider: ProviderId, fresh?: boolean): Promise<ProviderConnection> => {
     const value = await checkConnection(provider, fresh);
     knownConnections.set(provider, value);
-    try { noteSignInProbe(store, provider, value.state, clock()); } catch { /* the pause keeps its own state */ }
     return value;
   };
   // Settings → Integrations: checked in the background with a short cache, as the first-run suggestions are.
@@ -1465,6 +1473,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   }
   let localSignIn: { at: number; signedIn: boolean; states: Record<"claude" | "codex", ProviderConnection["state"] | "unverified"> } | null = null;
   let localSignInChecking: Promise<void> | null = null;
+  let checkedBoth = false;
   /** Every supported agent on this computer, as the last detection saw them (agent-detect.ts): what the welcome and the
    * engine's agents read show. Null until the first detection answers. */
   let localAgents: AgentDetection | null = null;
@@ -1487,22 +1496,30 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   /** Ask this computer's agent CLIs again (no model, nothing spent); `fresh` skips their 30-second cache. */
   function checkLocalAgents(fresh = false): Promise<void> {
     if (localSignInChecking !== null) return localSignInChecking;
-    const ask = (again: boolean) => Promise.all(LOCAL_AGENTS.map(one => connectionCheck(one, again).catch(() => null)));
+    const before = observation;
+    const ask = (again: boolean) => {
+      checkedBoth = again;
+      return Promise.all(LOCAL_AGENTS.map(one => connectionCheck(one, again).catch(() => null)));
+    };
+    // Preserve the second look for inconclusive command output. A worker refusal, crash or deadline is
+    // final for this request. It must never gain another launch or a new budget by falling through here.
+    const shouldRetry = (one: ProviderConnection | null) => one?.state === "unverified" && status.display(one)?.failed !== true;
     localSignInChecking = ask(fresh)
-      // Nobody signed in and one of them couldn't be checked: asked once more, fresh, before anything is concluded.
-      // Only the inconclusive ones are asked again: a conclusive answer (signed out, not installed) stands.
-      .then(first => first.some(one => one !== null && SIGNED_IN_STATES.has(one.state)) || !first.some(one => one === null || one.state === "unverified") ? first
-        : Promise.all(LOCAL_AGENTS.map((one, index) => { const was = first[index] ?? null; return was === null || was.state === "unverified" ? connectionCheck(one, true).catch(() => null) : was; })))
+      .then(first => first.some(one => one && SIGNED_IN_STATES.has(one.state)) || !first.some(shouldRetry) ? first
+        : Promise.all(first.map((value, i) => shouldRetry(value) ? connectionCheck(LOCAL_AGENTS[i]!, true).catch(() => null) : value)))
       .then(async answers => {
         const at = clock().getTime();
+        const current = answers.map(value => value && (observed.get(value) ?? 0) > before ? value.state : "unverified" as const);
+        checkedBoth = checkedBoth || answers.every(value => value && (observed.get(value) ?? 0) > before);
+        const states = { claude: current[0]!, codex: current[1]! };
         const [claudeSeen, codexSeen] = answers.map((value, index) => heldSignIn(LOCAL_AGENTS[index]!, value, at));
-        const claude = claudeSeen?.state ?? "unverified", codex = codexSeen?.state ?? "unverified";
+        const claude = answers[0]?.state ?? "unverified", codex = answers[1]?.state ?? "unverified";
         localSignIn = { at: Date.now(), signedIn: [claude, codex].some(state => SIGNED_IN_STATES.has(state)), states: { claude, codex } };
-        leadByDefault();
+        leadByDefault(states);
         // Models for an agent signed in after the first start (model-choices.ts fillRoutingOnSignIn): the first start's
         // policy and door, only while no models were ever chosen here, never touching the lead (one turned off stays
         // off). From this computer's sign-in check only (the background pass, or a person's Check now), never a GET.
-        if (options.leadByDefault === true && !store.isDemo()) fillRoutingOnSignIn(store, localSignIn.states, clock());
+        if (options.leadByDefault === true && !store.isDemo()) fillRoutingOnSignIn(store, states, clock());
         // Instant start (agent-detect.ts): every other supported agent too, the same check answering Claude Code and Codex
         // (its cache, just filled). The first task goes to the agent it picks: on any install where models were never
         // chosen or cleared, that agent's models are filled through the detected door (one transaction with the check
@@ -1511,8 +1528,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         // included); every other agent's come from the check's cache.
         const held: Partial<Record<ProviderId, ProviderConnection>> = { ...(claudeSeen ? { claude: claudeSeen } : {}), ...(codexSeen ? { codex: codexSeen } : {}) };
         const check = (provider: ProviderId, again?: boolean): Promise<ProviderConnection> => { const kept = held[provider]; return kept !== undefined ? Promise.resolve(kept) : checkConnection(provider, again); };
+        const answerFor = (binary: string) => held[binary as ProviderId];
         localAgents = await detectAgents({
           check,
+          installed: (binary, path) => status.installed(answerFor(binary), binary, path),
+          trustProblem: async binary => status.display(answerFor(binary))?.problem ?? null,
           home: providerHome,
           clock,
           routed: firstTaskRouted(store),
@@ -1521,11 +1541,21 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         });
         // Any of the 8 first-run CLIs, in order (first-run-detect.ts detectedFillPicks); an ACP agent only onto a model it
         // offered at a passing check here, else the next candidate is tried, and nothing is written if none can take it.
-        if (options.leadByDefault === true && !store.isDemo()) fillFirstDetected(store, detectedFillPicks(localAgents), clock(), acpModelsHere(store));
+        if (options.leadByDefault === true && !store.isDemo()) fillFirstDetected(store, detectedFillPicks(localAgents)
+          .filter(id => id !== "claude" && id !== "codex" || SIGNED_IN_STATES.has(states[id])), clock(), acpModelsHere(store));
       })
       .catch(() => {})
       .finally(() => { localSignInChecking = null; });
     return localSignInChecking;
+  }
+  /** An explicit check can share an active probe. A maintenance pass that only reused display values
+   * cannot satisfy the request. All waiters share the same follow-up in that case. */
+  async function requestLocalAgents(again = false): Promise<void> {
+    if (again && localSignInChecking) {
+      await localSignInChecking;
+      if (checkedBoth) return;
+    }
+    return checkLocalAgents(again);
   }
   /** The check under way, if one is, waited for at most `maxMs` (the first task's filing: tasks.ts). */
   function localAgentsSettled(maxMs: number): Promise<void> {
@@ -1545,9 +1575,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
    * turn limit, no dollar spend, and every action it proposes still a card a person confirms. Once only, ever: a lead
    * someone turned off stays off, and Settings → Lead changes it.
    */
-  function leadByDefault(): void {
+  function leadByDefault(states: Record<LocalAgent, ProviderConnection["state"]>): void {
     if (options.leadByDefault !== true || store.isDemo() || store.getChatConfig() !== null || store.installationFact(LEAD_BY_DEFAULT_FACT) !== null) return;
-    const provider = localSignIn?.states.claude === "connected" ? "claude-subscription" : localSignIn?.states.codex === "connected" ? "codex-subscription" : null;
+    const provider = states.claude === "connected" ? "claude-subscription" : states.codex === "connected" ? "codex-subscription" : null;
     if (provider === null) return;
     const now = clock();
     store.transact(() => {
@@ -2577,7 +2607,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     sharedBrowserManagerRef?.closeAll();
     detachReads();
     liveFollower.close();
-    void Promise.all([captures.close(), closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadFollowWake?.stop()), bounded(leadMaintenance?.stop()), bounded(backgroundChecks?.stop()), bounded((snapshots?.close(), reads?.close())), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
+    void Promise.all([status.close(), captures.close(), closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadFollowWake?.stop()), bounded(leadMaintenance?.stop()), bounded(backgroundChecks?.stop()), bounded((snapshots?.close(), reads?.close())), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
       // The server always closes; a terminal whose processes couldn't be proved stopped is the close's error.
       // Every live stream and handler is closed by now, so the sockets left are idle keep-alives (kept 65 s, above) or
       // streams their clients already dropped: close them all, so they never hold the shutdown open.
@@ -2596,7 +2626,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     taskScreen, runVisible, runIsLive, options, reviewFactsFor, resultDetailOf, taskRepoOf, ceiling, taskViewData, consoleProjects, deferredProjectVisible, blockedProjectVisible, flowRooms,
     providerHome, toolHome, leadPrincipal, chatScopeOf, liveTurns, personalQueue, leadConversationRows, demoLeadHere, teamBrowserReply, team,
     teamChatProvider, pullRequestTargetOf, chatEnablement, startLeadConversation, projectFamilyPeek, needsYouBadge, liveRefreshSeconds,
-    sharedIndexPage, chatKeyFor, chatCatalog, chatCatalogKnown, checkLocalAgents, localAgentsSettled, agentSignInCommand, connectionCheck,
+    sharedIndexPage, chatKeyFor, chatCatalog, chatCatalogKnown, checkLocalAgents: requestLocalAgents, localAgentsSettled, agentSignInCommand, connectionCheck,
     connectionKnown, lastChecks, checkRelease, modelCatalog, modelSeams, toolsViewOf, codexServers, projectViewOf, sessions, integrations,
     consoleOrigin, storagePool, ssoSettings, leadWords, settingsUpdates, phoneSetup, authenticateApprover, projectOf, bustBadge, revisionDestination,
     deletedRepos, lookupSession, authorizeMutation, leadSaid, armTaskResume, chatFetcher, chatCeilingDigest, consumeApprovalNonce, recordSignIn,
