@@ -2140,16 +2140,12 @@ final class CompanionAppState {
 
     func dismissHarnessProblem(id: Int, idempotencyKey: String) async -> (ok: Bool, message: String) {
         guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
-        do {
-            _ = try await owner.source.dismissHarnessProblem(
-                HarnessProblemDismissRequest(id: id, idempotencyKey: idempotencyKey)
-            )
-            await loadInbox(.needsYou, quiet: true)
-            await loadDecideDeck(quiet: true)
-            return (true, "Dismissed.")
-        } catch {
-            return (false, error.localizedDescription)
-        }
+        let request = HarnessProblemDismissRequest(id: id, idempotencyKey: idempotencyKey)
+        let result = await request.submit(using: owner.source.dismissHarnessProblem)
+        guard result.ok else { return result }
+        await loadInbox(.needsYou, quiet: true)
+        await loadDecideDeck(quiet: true)
+        return result
     }
 
     /// Executes one Swipe to decide choice strictly through existing Mac RPCs and passkey ceremonies (zero new authority).
