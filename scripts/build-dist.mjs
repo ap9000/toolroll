@@ -5,6 +5,7 @@
  * `browser-build.mjs` writes only `dist/browser` and `dist/ssr-workspace.js`). `package.json` runs
  * `scripts/postbuild.mjs` immediately after this script.
  */
+import { verifyDesignFiles } from "./design-tokens.mjs";
 import { spawn } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +24,7 @@ function runNode(script, args) {
   });
 }
 
+verifyDesignFiles();
 await Promise.all([
   runNode(tscBin, ["-p", "tsconfig.build.json"]),
   runNode(join(root, "scripts", "browser-build.mjs"), []),

@@ -489,13 +489,16 @@ pub(super) fn draw_decision(f: &mut Frame, app: &mut App, area: Rect) {
     if !back.is_empty() {
         acts.push((Span::raw(" "), None));
         acts.push((
-            sheet::button("Send back", &back, false),
+            sheet::button(crate::theme::verbs::SEND_BACK, &back, false),
             Some(crate::app::NextStepAction::SendBack),
         ));
     }
     let act_spans: Vec<Span<'static>> = acts.iter().map(|(s, _)| s.clone()).collect();
     let acts_w = sheet::spans_width(&act_spans);
-    let mut spans = vec![sheet::chip("Needs you"), Span::raw("  ")];
+    let mut spans = vec![
+        sheet::chip(crate::theme::status::NEEDS_YOU.word),
+        Span::raw("  "),
+    ];
     let room = (inner.width as usize).saturating_sub(acts_w + 14);
     let prompt = if has_blockers {
         "Hit snags · pick next step"

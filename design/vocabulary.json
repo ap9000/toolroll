@@ -1,0 +1,36 @@
+{
+  "status": {
+    "queued": {"word": "Queued", "sf": "clock", "web": "clock", "tui": "…", "role": "status.neutral", "filled": false},
+    "planning": {"word": "Planning", "sf": "circle.dotted", "web": "loader-circle", "tui": "◐◓◑◒", "role": "status.working", "filled": false},
+    "needsYou": {"word": "Needs you", "sf": "exclamationmark.circle.fill", "web": "alert-circle", "tui": "!", "role": "status.needs", "filled": true},
+    "waiting": {"word": "Waiting", "sf": "clock", "web": "clock", "tui": "…", "role": "status.neutral", "filled": false},
+    "building": {"word": "Building", "sf": "circle.dotted", "web": "loader-circle", "tui": "◐◓◑◒", "role": "status.working", "filled": false},
+    "ready": {"word": "Ready", "sf": "checkmark.circle", "web": "check-circle", "tui": "✓", "role": "status.done", "filled": false},
+    "complete": {"word": "Complete", "sf": "checkmark.circle.fill", "web": "check-circle", "tui": "✔", "role": "status.done", "filled": true},
+    "failed": {"word": "Failed", "sf": "xmark.circle.fill", "web": "x-circle", "tui": "✗", "role": "status.failed", "filled": true},
+    "stopped": {"word": "Stopped", "sf": "pause.circle", "web": "pause-circle", "tui": "■", "role": "status.neutral", "filled": false}
+  },
+  "marks": {
+    "unread": {"word": "Unread", "sf": "circle.fill", "web": "circle", "tui": "•", "role": "tint", "filled": true},
+    "permission": {"word": "Permission needed", "sf": "hand.raised.fill", "web": "hand", "tui": "✋", "role": "status.needs", "filled": true},
+    "passed": {"word": "Passed", "sf": "checkmark", "web": "check", "tui": "✓", "role": "status.done", "filled": false},
+    "failed": {"word": "Failed", "sf": "xmark", "web": "x", "tui": "✗", "role": "status.failed", "filled": false},
+    "running": {"word": "Running", "sf": "circle.dotted", "web": "loader-circle", "tui": "◐◓◑◒", "role": "status.working", "filled": false}
+  },
+  "groups": {
+    "you": "Needs you",
+    "working": "Working",
+    "done": "Done"
+  },
+  "verbs": {
+    "reviewPlan": "Review plan",
+    "approve": "Approve",
+    "sendBack": "Send back",
+    "openResult": "Open result",
+    "markComplete": "Mark complete",
+    "runChecks": "Run checks",
+    "requestChanges": "Request changes",
+    "stop": "Stop",
+    "retry": "Retry"
+  }
+}

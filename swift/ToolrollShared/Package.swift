@@ -20,7 +20,8 @@ let package = Package(
         .target(
             name: "ToolrollSharedUI",
             dependencies: ["ToolrollShared"],
-            path: "Sources/ToolrollSharedUI"
+            path: "Sources/ToolrollSharedUI",
+            resources: [.process("Colors.xcassets")]
         ),
         .testTarget(
             name: "ToolrollSharedTests",

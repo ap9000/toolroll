@@ -1,5 +1,5 @@
 /**
- * No amber on a page (DESIGN.md, the One Signal Rule): what waits on a person is ink, and a caution is neutral ink.
+ * No amber on a page (DESIGN.md, status glyphs): what waits on a person is ink, and a caution is neutral ink.
  * The warning token stays defined for one consumer only, the terminal's ANSI yellow. This guard fails when a page,
  * a stylesheet or a component reaches for the warning colour, or names amber, anywhere else.
  */
@@ -39,9 +39,11 @@ test("nothing outside the flow canvas zones names amber", () => {
   expect(hits(/amber/i, AMBER_WORD_HOMES, false)).toEqual([]);
 });
 
-test("the needs-you colour is the signal ink, in light and in dark", () => {
-  const tokens = readFileSync(join(SRC, "design/tokens.css"), "utf8");
-  expect(tokens).toMatch(/--so-needs:\s*var\(--so-signal\);/);
-  expect(tokens).toMatch(/--so-needs-soft:\s*var\(--so-signal-soft\);/);
-  expect(tokens.match(/--so-needs(?:-soft)?:/g)).toHaveLength(2);
+test("the Needs you glyph follows ink independently of the action tint", () => {
+  const tokens = JSON.parse(readFileSync(join(SRC, "../design/tokens.json"), "utf8"));
+  expect(tokens.colors["status.needs"].web).toEqual(tokens.colors["text.primary"].web);
+  expect(tokens.colors["status.needs"].apple).toBe("primary");
+  expect(tokens.webCompatibility.needs).toBe("var(--tr-status-needs)");
+  expect(tokens.webCompatibility["needs-soft"]).toBe("var(--so-neutral-soft)");
+  expect(tokens.colors.tint.web).not.toEqual(tokens.colors["status.needs"].web);
 });

@@ -14,11 +14,20 @@ public struct WorkStatusSymbol: View {
 
     private var color: Color {
         switch tone {
-        case .done: .green
-        case .failed: .red
-        case .needs: .primary
-        case .live: .accentColor
+        case .done: DesignTokens.statusDone
+        case .failed: DesignTokens.statusFailed
+        case .needs: DesignTokens.statusNeeds
+        case .live: DesignTokens.statusWorking
         case .neutral: .secondary
+        }
+    }
+
+    private var symbol: String {
+        switch tone {
+        case .done: Vocabulary.Status.complete.sf
+        case .failed: Vocabulary.Status.failed.sf
+        case .live: Vocabulary.Status.building.sf
+        case .needs, .neutral: tone.systemImage
         }
     }
 
@@ -27,7 +36,7 @@ public struct WorkStatusSymbol: View {
             if tone == .live && animate && !reduceMotion {
                 ProgressView().controlSize(.mini)
             } else {
-                Image(systemName: tone.systemImage).foregroundStyle(color)
+                Image(systemName: symbol).foregroundStyle(color)
             }
         }
         .frame(width: 16)
