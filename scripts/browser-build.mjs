@@ -21,6 +21,7 @@ const mode = { minify: !development, define: { "process.env.NODE_ENV": developme
 // (`chunk-<name>.<sha256>.css`), linked in <head> and preloaded only on pages showing one of `parts` (browser-shell.ts),
 // and attached before render on in-place loads (e.g. roadmap-shared.tsx ensureRoadmapStyles).
 const LAZY_STYLES = {
+  library: { source: "src/browser/views/library.css", parts: ["library", "library-item"], define: "__SO_LIBRARY_CSS__" },
   roadmap: { source: "src/browser/views/roadmap.css", parts: ["roadmap", "roadmap-item"], define: "__SO_ROADMAP_CSS__" },
   "decide-deck": { source: "src/browser/views/decide-deck.css", parts: ["decide-deck"], define: "__SO_DECIDE_DECK_CSS__" },
 };
@@ -94,7 +95,9 @@ for (const built of [result, terminalBuild]) {
 // the server serves a file only under the name its bytes prove. A file's bytes name the chunks it imports, so a chunk is
 // named after every chunk it imports has its final name (the import graph has no cycles: esbuild's chunks never import
 // an entry point). The workspace entry keeps its plain name here and is hashed with the other bundles below.
-const LAZY_VIEWS = { "src/browser/views/bundle.ts": "views", "src/browser/views/more-views.ts": "more-views", "src/browser/views/task-view.tsx": "task", "src/browser/views/settings-view.tsx": "settings", "src/browser/views/flows-extra-view.tsx": "flows", "src/browser/views/pages-bundle.ts": "pages", "src/browser/views/flow-view.tsx": "flow", "src/browser/views/result-view.tsx": "result", "src/browser/views/agents-live-view.tsx": "agents-live", "src/browser/team-chat.tsx": "team-chat", "src/browser/chat-parts.tsx": "chat", "src/browser/views/roadmap-view.tsx": "roadmap", "src/browser/views/roadmap-detail.tsx": "roadmap-item", "src/browser/views/decide-deck.tsx": "decide-deck", "src/browser/views/archive-view.tsx": "archive" };
+const LAZY_VIEWS = {
+  "src/browser/views/library-view.tsx": "library", "src/browser/views/library-item.tsx": "library-item",
+  "src/browser/views/bundle.ts": "views", "src/browser/views/more-views.ts": "more-views", "src/browser/views/task-view.tsx": "task", "src/browser/views/settings-view.tsx": "settings", "src/browser/views/flows-extra-view.tsx": "flows", "src/browser/views/pages-bundle.ts": "pages", "src/browser/views/flow-view.tsx": "flow", "src/browser/views/result-view.tsx": "result", "src/browser/views/agents-live-view.tsx": "agents-live", "src/browser/team-chat.tsx": "team-chat", "src/browser/chat-parts.tsx": "chat", "src/browser/views/roadmap-view.tsx": "roadmap", "src/browser/views/roadmap-detail.tsx": "roadmap-item", "src/browser/views/decide-deck.tsx": "decide-deck", "src/browser/views/archive-view.tsx": "archive" };
 const chunks = {};
 const lazy = {};
 let workspaceImports = [];
@@ -286,6 +289,12 @@ const ssr = await build({
   const assets = Object.fromEntries(assetResults);
   const chunkEntries = Object.fromEntries(chunkResults);
   await writeFile(join(outdir, "manifest.json"), `${JSON.stringify({ schemaVersion: 1, assets, chunks: chunkEntries, imports: workspaceImports, lazy, lazyStyles }, null, 2)}\n`);
+}
+
+// The reader doesn't need the editor. Check actual inputs, including transitive imports.
+for (const bundle of [result, ssr]) {
+  const editor = Object.keys(bundle.metafile.inputs).find(path => /node_modules\/(?:@tiptap|prosemirror-[^/]+|yjs|mermaid|katex)\//.test(path));
+  if (editor) throw new Error(`browser build: unexpected editor dependency ${editor}`);
 }
 
 // Browser dependencies are bundled, so their package LICENSE files would

@@ -188,6 +188,17 @@ describe("the browser bundles", () => {
   test("lazy view CSS (Roadmap) stays out of shared workspace.css and links only on /roadmap and /roadmap/:id", async () => {
     expect(browserStylePaths([])).toEqual([]);
     expect(browserStylePaths(["views"])).toEqual([]);
+    const libraryStyles = browserStylePaths(["library"]);
+    expect(libraryStyles).toHaveLength(1);
+    expect(browserStylePaths(["library-item"])).toEqual(libraryStyles);
+    for (const part of ["library", "library-item"] as const) {
+      const chunks = browserPreloadPaths([part]).filter(path => path.includes("/chunk-library-"));
+      expect(chunks).toHaveLength(1);
+      for (const other of ["views", "more-views", "chat", "settings", "task"] as const) {
+        expect(browserPreloadPaths([other])).not.toContain(chunks[0]);
+        expect(browserStylePaths([other])).not.toContain(libraryStyles[0]);
+      }
+    }
     const roadmapStyles = browserStylePaths(["roadmap"]);
     expect(roadmapStyles).toHaveLength(1);
     expect(roadmapStyles[0]).toMatch(/^\/assets\/chunk-roadmap\.[0-9a-f]{64}\.css$/);

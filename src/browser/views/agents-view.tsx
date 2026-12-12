@@ -177,11 +177,15 @@ function AgentsList({ view }: { view: BrowserAgentsView }) {
     .sort((a, b) => Number(b.group === "done") - Number(a.group === "done"));
   const offline = (view.computers?.list ?? []).filter(one => one.state === "offline" && !one.retired);
   const seg = <KSeg label="Finished in" current={range} onChange={choose} items={[{ key: "30m", label: "30 min" }, { key: "2h", label: "2 h" }, { key: "24h", label: "24 h" }]} />;
-  const links = <><KLinkButton sm variant="ghost" href="/agents?view=live" label="Live view" />{view.terminals === true && <KLinkButton sm href="/agents/terminals" label="Terminals" />}</>;
+  const links = <><KLinkButton sm variant="ghost" href="/agents?view=live" label="Live view" />{view.terminals === true && <KLinkButton sm variant="ghost" href="/agents/terminals" label="Terminals" />}</>;
   const right = <>{seg}{links}</>;
   return <div className="agents-page" id="agents-view" data-agents-board>
     <KPageHeader title="Agents" ctx="All projects" right={right} />
     <div className="so-inset">
+    <KActs>
+      <KLinkButton sm variant="ghost" href="/flows" label="Flows & schedules" />
+      {view.computers != null && <KLinkButton sm variant="ghost" href="/settings/lead/subagents" label="Subagents" />}
+    </KActs>
     {view.computerSaid && <div data-computer-said>{view.computerSaid.tone === "error" ? <KNotice>{view.computerSaid.text}</KNotice> : <KInfoLine>{view.computerSaid.text}</KInfoLine>}</div>}
     {offline.map(one => <OfflineBox key={one.name} one={one} />)}
     {rows.length === 0 && <div data-agents-empty><KEmpty title="No recent agents"

@@ -393,6 +393,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
     <ToolsMenu view={view.list} more={[
       ...(oneColumn && selectable ? [select] : []),
       ...(oneColumn && sortable ? (["newest", "oldest"] as const).map(next => ({ label: ORDER_WORDS[next], current: next === order, act: () => sort(next) })) : []),
+      { label: "Roadmap", href: "/roadmap" }, { label: "Archive", href: "/archive" },
       board ? { label: "List", href: view.list.layouts.list } : { label: "Board", href: view.list.layouts.board },
     ]} />
   </div>;

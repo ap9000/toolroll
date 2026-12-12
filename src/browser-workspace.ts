@@ -21,6 +21,7 @@ import type { FirstRunStep, FirstTaskSuggestion, JourneyStep } from './first-run
 import type { BrowserFirstRunAgentsSummary } from './first-run-detect.js';
 import type { SettingsBrowserView } from './browser/views/settings-types.js';
 import type { ExtraBrowserView } from './browser/views/extra-types.js';
+import { LIBRARY_LABEL, type LibraryView, type LibraryItemView } from "./contracts/library-types.js";
 import type { RoadmapBoardRead, RoadmapItemDetailRead } from './roadmap-types.js';
 
 export type BrowserProject = { name: string; path: string; href: string; knowledgeHref: string };
@@ -1733,6 +1734,7 @@ export type BrowserView =
   | BrowserSearchView
   | BrowserWorkView
   | BrowserRoadmapView
+  | LibraryView | LibraryItemView
   | BrowserRoadmapItemView
   | SettingsBrowserView
   | ExtraBrowserView;
@@ -2031,17 +2033,14 @@ export function browserProjectsOf(projects: readonly { name: string; path: strin
 export function browserNavigationOf(path: string, needsYou = 0, needsYouLabel?: string): BrowserNavigationItem[] {
   const pathname = path.split('?')[0]!.split('#')[0]!;
   const under = (...roots: string[]) => roots.some(root => pathname === root || pathname.startsWith(`${root}/`));
-  // The rail (the one-workspace plan S2a): Work · Chat · Settings. Work is the list and the selected task, carries the one
-  // Needs-you count, and holds every task's pages and an agent's question; Projects sit in the sidebar under them (with
-  // Manage projects); Flows and Agents are reached from Settings → Advanced and Search, their pages under Settings.
+  const agents = under('/agents', '/flows', '/recipes', '/kits', '/routines', '/peek', '/term', '/fleet', '/runs', '/settings/lead/subagents');
   return [
-    { label: 'Work', href: '/', active: pathname === '/' || under('/tasks', '/t', '/r', '/review', '/d', '/activity', '/morning'),
+    { label: 'Home', href: '/', active: pathname === '/' || under('/tasks', '/t', '/r', '/review', '/d', '/activity', '/morning', '/roadmap', '/archive'),
       ...(needsYou > 0 ? { count: needsYou, ...(needsYouLabel === undefined ? {} : { countLabel: needsYouLabel }) } : {}) },
-    { label: 'Roadmap', href: '/roadmap', active: under('/roadmap') },
-    { label: 'Archive', href: '/archive', active: under('/archive') },
-    { label: 'Chat', href: '/chat', active: under('/chat') },
-    { label: 'Settings', href: '/settings', active: under('/settings', '/spend', '/mode', '/people', '/ledger', '/menu',
-      '/flows', '/recipes', '/kits', '/routines', '/agents', '/peek', '/term', '/fleet', '/system', '/runs') },
+    { label: LIBRARY_LABEL, href: '/library', active: under('/library', '/canvas') },
+    { label: 'Chat', href: '/chat', active: under('/chat', '/direct-chats') },
+    { label: 'Agents', href: '/agents', active: agents },
+    { label: 'Settings', href: '/settings', active: !agents && under('/settings', '/spend', '/mode', '/people', '/ledger', '/menu', '/system') },
   ];
 }
 

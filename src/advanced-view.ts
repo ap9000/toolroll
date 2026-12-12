@@ -16,7 +16,6 @@ export function advancedShownNow(): boolean {
 export type AdvancedPage = { title: string; href: string; words: string; operator?: true };
 export const ADVANCED_PAGES: readonly AdvancedPage[] = Object.freeze([
   { title: "Flows", href: "/flows", words: "Work that starts on a schedule, a webhook or a form" },
-  { title: "Agents", href: "/agents", words: "Every agent at work now, and the computers that build" },
   { title: "Spend", href: "/spend", words: "What agent work cost, and monthly limits", operator: true },
   { title: "Subagents", href: "/settings/lead/subagents", words: "Helpers the lead looks after" },
   { title: "Learning", href: "/settings/learning", words: "Lessons kept from finished work" },
