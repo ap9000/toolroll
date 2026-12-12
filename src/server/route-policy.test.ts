@@ -4,12 +4,14 @@ import { assertRouteTable, ROUTES, matchRoute, type Caller } from './route-table
 
 const callers: Caller[] = ['anonymous', 'cookie', 'bearer', 'oauth', 'coordinator', 'lead', 'service'];
 
-// Admission contracts recorded before Wave D (73e5797f / v0.9.51). These expectations do not read ROUTES.
+// Admission contracts including those recorded before Wave D (73e5797f / v0.9.51). These expectations do not read ROUTES.
 // Former family ids split into individual handlers with the same caller/scope contract; roles are proved over HTTP.
 const READ_BROWSER = ['cookie:read', 'cookie:act', 'bearer:read', 'bearer:act'];
 const ACT_BROWSER = ['cookie:act', 'bearer:act'];
 const STEP_UP = ['cookie:act'];
-const BEFORE: [string, string, string, string[]][] = [
+const ADMISSION: [string, string, string, string[]][] = [
+  ['GET', '/engine/canvas/status', 'none', ['cookie:read', 'cookie:act']],
+  ['POST', '/engine/canvas/capture', 'form', ['cookie:act']],
   ['GET', '/healthz', 'none', ['anonymous:none', 'anonymous:read', 'anonymous:act']],
   ['POST', '/mcp', 'adapter', ['bearer:read', 'bearer:act', 'oauth:read', 'oauth:act', 'coordinator:read', 'coordinator:act']],
   ['GET', '/api/team', 'adapter', READ_BROWSER],
@@ -27,8 +29,8 @@ const BEFORE: [string, string, string, string[]][] = [
   ['POST', '/chat/proposal/1/confirm', 'proposal', ACT_BROWSER],
 ];
 
-test('pre-refactor caller and scope contracts remain independent of the route declarations', () => {
-  for (const [method, path, project, accepted] of BEFORE) {
+test('caller and scope contracts remain independent of the route declarations', () => {
+  for (const [method, path, project, accepted] of ADMISSION) {
     const route = matchRoute(method, path)!;
     expect(route, path).not.toBeNull();
     expect(route.project, path).toBe(project);

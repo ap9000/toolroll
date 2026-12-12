@@ -212,6 +212,9 @@ import { createPagesHandlers } from './server/pages.js';
 import { createPhoneSettingsHandlers } from './server/settings-phone.js';
 import { createPhoneAccess, workspaceLabelOf } from './companion/access.js';
 import { createCompanionReads } from './companion/reads.js';
+import { CanvasCaptureManager } from './canvas-capture.js';
+import { canvasHandlers } from './server/canvas.js';
+import { canvasServerFence } from './invoke.js';
 import { withCompanionCanvas } from './companion/canvas.js';
 import { createCompanionActions } from './companion/actions.js';
 import { createCompanionChat } from './companion/chat.js';
@@ -613,6 +616,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   };
   /** Settings → Project's view of a project: what's held for it, what's running, and whether this person may delete it. */
   const projectViewOf = (repo: string, who: Who): ProjectSettingsView => ({
+    canCapture: who.via === "cookie" && who.role === "approver" && !store.isDemo() && !options.rehearsal && store.accountCanAccess(who.name, repo),
     repo, name: projectName(repo), holdings: projectHoldings(store, repo), running: projectRunning(store, repo, clock()),
     canDelete: who.via === "cookie" && store.isInstanceOperator(who.name),
     builds: projectBuildsOf(repo, who),
@@ -2498,6 +2502,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   /** Phone access, once made below (the close override runs later, after it exists). */
   let phoneAccessRef: import('./companion/access.js').PhoneAccess | null = null;
   let sharedBrowserManagerRef: BrowserControlManager | null = null;
+  const captures = new CanvasCaptureManager({
+    disabled: options.rehearsal === true || store.isDemo(),
+    consolePort: servedPort,
+    fence: (repo, own, port) => canvasServerFence(store, repo, own, port, evidenceRoot),
+    onUpdated: () => liveBus.publish({ revision: `canvas:${Date.now()}` }),
+  });
   const closeServer = server.close.bind(server);
   server.close = ((callback?: (error?: Error) => void) => {
     leadClosing = true;
@@ -2509,7 +2519,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     sharedBrowserManagerRef?.closeAll();
     detachReads();
     liveFollower.close();
-    void Promise.all([closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadFollowWake?.stop()), bounded(leadMaintenance?.stop()), bounded(backgroundChecks?.stop()), bounded((snapshots?.close(), reads?.close())), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
+    void Promise.all([captures.close(), closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadFollowWake?.stop()), bounded(leadMaintenance?.stop()), bounded(backgroundChecks?.stop()), bounded((snapshots?.close(), reads?.close())), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
       // The server always closes; a terminal whose processes couldn't be proved stopped is the close's error.
       // Every live stream and handler is closed by now, so the sockets left are idle keep-alives (kept 65 s, above) or
       // streams their clients already dropped: close them all, so they never hold the shutdown open.
@@ -2561,9 +2571,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     joinLive: (principal, device, rooms, onRecord, onEnd) => liveHandlersRef === null
       ? { ok: false, code: 'unsupported', message: 'Live updates are starting. Try again.' }
       : liveHandlersRef.deviceStream({ ...device, ...(companionChatRef === null ? {} : { chat: (task: string | null) => companionChatRef!.liveRoomOf(principal, task) }) }, rooms, onRecord, onEnd),
-    workspaceLabel: workspaceLabelOf, toolrollVersion: PACKAGE_VERSION }), { runtime: handlerRuntime,
-    onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }),
-    capture: { consoleUrl: () => servedPort() === null ? null : `http://127.0.0.1:${servedPort()}` } });
+    workspaceLabel: workspaceLabelOf, toolrollVersion: PACKAGE_VERSION }), { runtime: handlerRuntime, manager: captures,
+    onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
   const companionActions = createCompanionActions({ runtime: handlerRuntime, workspaceLabel: workspaceLabelOf,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
   phoneReadsByServer.set(server, companionReads);
@@ -2673,6 +2682,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     ...createPanelHandlers(handlerRuntime).registrations,
     ...createHandoffHandlers(handlerRuntime, { bus: liveBus }).registrations,
     ...createTaskOverviewHandlers(handlerRuntime).registrations,
+    ...canvasHandlers(handlerRuntime, captures),
     ...sharedBrowserHandlers.registrations,
   ]);
   /** The row's role, after admission and before its one handler. */

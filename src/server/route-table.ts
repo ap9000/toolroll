@@ -288,6 +288,8 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "engine.browser.open": "shared-browser",
   "engine.browser.takeover": "shared-browser",
   "engine.browser.close": "shared-browser",
+  // Start the Mac-approved target only. The server never accepts settings here.
+  "engine.canvas.capture": "canvas-capture",
   "task.act.archive": "archive-task",
   "task.act.restore": "archive-task",
   "task.act.move-to-roadmap": "roadmap-manage",
@@ -615,6 +617,11 @@ post("tasks", "api.tasks.handoff", `^\\/api\\/tasks\\/${TASK}\\/handoff$`, { cal
 post("tasks", "engine.tasks.handoff", `^\\/engine\\/tasks\\/${TASK}\\/handoff$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/engine/tasks/one/handoff", ...anyApprover("Sign in as an approver to hand off a task.", "/tasks") });
 // Universal Lead coordinator selection via JSON (TUI / CLI / Engine).
 post("settings", "engine.lead.provider", "/engine/lead/provider", { callers: ["cookie", "bearer"], project: "none", limited: "deny", jsonBody: true, ...anyApprover("Sign in as an approver to switch Lead's coordinator provider.", "/settings/lead") });
+// Canvas checks the selected project and caller again on each launch.
+const CANVAS = { callers: ["cookie"], project: "none", limited: "unscoped", ...free, ...anyApprover("Sign in as an approver to capture screens.", "/settings/project") } as const;
+get("pages", "engine.canvas.status", "/engine/canvas/status", CANVAS);
+post("pages", "engine.canvas.capture", "/engine/canvas/capture", { ...CANVAS, project: "form", jsonBody: true });
+
 // Shared Browser (`browser.v1`) HTTP + Engine API (approver-only, instance-wide, zero-leak 1Password broker). A person's
 // own signed-in session only: its frames are the human view (a takeover can show a revealed password), and takeover and
 // fill act as the person, so no token ever reaches them. A password-free local owner is refused the fill (LOCAL_POSTS).
