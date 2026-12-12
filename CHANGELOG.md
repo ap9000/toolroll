@@ -12,8 +12,7 @@ One design language for web, Mac, iPhone and the terminal, a native look, themes
 - **One native look everywhere.** Web, Mac, iPhone and the terminal now share one design language. On Mac and
   iPhone Toolroll uses the system's own colours, materials and your accent colour. The web uses your system font
   and follows your light or dark setting.
-- **Themes.** Pick System or one of six built-in themes: Apricot Press, Fern Print, Night Ferry, Orchard Blush, Salt
-  Air and Violet Index. A theme colours your terminal, code and content; windows and menus stay native.
+- **Themes.** Preview six built-in themes at /kits. Choosing a theme comes next.
 - **iPhone: agents and models.** Settings is now one searchable list like the iPhone's own Settings. Choose which
   model plans, builds and reviews, for all projects or one project, and pick the lead's model. The ⌄ beside Lead
   switches the project a conversation is about.
