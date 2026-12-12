@@ -341,7 +341,9 @@ export type LiveRoomOptions = { bus?: LiveBus | null; safetyNetMs?: number; minI
 
 const PRESENCE_SETTLE_MS = 150;
 
-type Room<V> = { viewers: Map<V, () => void>; last: string | null; timer: NodeJS.Timeout; settling: NodeJS.Timeout | null; retry: NodeJS.Timeout | null;
+type Room<V> = {
+  pending: AbortController | null; trailing: boolean; joining: Map<V, () => void>;
+  viewers: Map<V, () => void>; last: string | null; timer: NodeJS.Timeout; settling: NodeJS.Timeout | null; retry: NodeJS.Timeout | null;
   saidAt: number; holding: NodeJS.Timeout | null; revision: string | null; reading: NodeJS.Timeout | null;
   /** The order of the read `last` came from; 0 before any read. `order`: the room's last order handed out
    * (liveOrderAfter). */
@@ -354,7 +356,7 @@ type Room<V> = { viewers: Map<V, () => void>; last: string | null; timer: NodeJS
  * gone (fingerprint null) sends everyone `gone`. A connection with no rooms
  * left ends.
  */
-export function createLiveRooms<K, V extends LiveViewer>(fingerprint: (key: K) => string | null,
+export function createLiveRooms<K, V extends LiveViewer>(fingerprint: ((key: K) => string | null) | { read: (key: K, signal: AbortSignal) => Promise<string | null> },
   presence: ((viewers: readonly V[], me: string) => unknown) | null, options: LiveRoomOptions = {}): LiveRooms<K, V> {
   const bus = options.bus ?? null;
   const safetyNetMs = options.safetyNetMs ?? SAFETY_NET_MS;
@@ -380,10 +382,13 @@ export function createLiveRooms<K, V extends LiveViewer>(fingerprint: (key: K) =
     const forget = room?.viewers.get(viewer);
     if (room === undefined || forget === undefined) return;
     room.viewers.delete(viewer);
+    room.joining.get(viewer)?.();
+    room.joining.delete(viewer);
     forget();
     // The page's last room: its connection has nothing left to say.
     if (viewer.connection.rooms === 0) viewer.connection.close();
     if (room.viewers.size > 0) { announce(key, room); return; }
+    room.pending?.abort();
     clearInterval(room.timer);
     if (room.settling !== null) clearTimeout(room.settling);
     if (room.retry !== null) clearTimeout(room.retry);
@@ -408,11 +413,51 @@ export function createLiveRooms<K, V extends LiveViewer>(fingerprint: (key: K) =
     if (event !== undefined) viewer.connection.send(viewer.room, event, data, order);
     return viewer.connection.open && room.viewers.has(viewer);
   };
+  // An async room never serves a prior snapshot on join. New readers may share the current read. Signals
+  // during it invalidate the answer and request one trailing read. A replacement room has a different identity.
+  const readRoom = async (key: K, room: Room<V>): Promise<void> => {
+    if (typeof fingerprint === "function" || room.pending || rooms.get(key) !== room) return;
+    const control = room.pending = new AbortController();
+    try {
+      const value = await fingerprint.read(key, control.signal);
+      if (rooms.get(key) !== room || room.trailing) return;
+      const changed = value !== room.last;
+      if (changed) {
+        room.last = value;
+        room.lastOrder = room.order = liveOrderAfter(room.order);
+      }
+      const data = { ...frameOf(value), revision: bus?.revision() ?? null };
+      for (const viewer of [...room.viewers.keys()]) {
+        if (value === null) { deliver(key, room, viewer, "gone"); continue; }
+        if (!changed && !room.joining.has(viewer)) { deliver(key, room, viewer); continue; }
+        if (deliver(key, room, viewer, "change", data, room.lastOrder)) {
+          room.joining.get(viewer)?.();
+          room.joining.delete(viewer);
+        }
+      }
+    } catch {
+      if (rooms.get(key) === room && !room.trailing && room.retry === null) {
+        room.retry = setTimeout(() => { room.retry = null; if (rooms.get(key) === room) refresh(key, room, null); }, 1_000);
+        room.retry.unref();
+      }
+    } finally {
+      room.pending = null;
+      if (room.trailing && rooms.get(key) === room) {
+        room.trailing = false;
+        refresh(key, room, null);
+      }
+    }
+  };
   /** Recheck who may still see the room, then whether what it shows moved. */
   const refresh = (key: K, room: Room<V>, revision: string | null): void => {
     // A signed-out or narrowed account stops hearing about it, at the first write after.
     for (const viewer of [...room.viewers.keys()]) deliver(key, room, viewer);
     if (rooms.get(key) !== room) return;
+    if (typeof fingerprint !== "function") {
+      if (room.pending) room.trailing = true;
+      else void readRoom(key, room);
+      return;
+    }
     let now: string | null;
     try { now = fingerprint(key); } catch {
       // A busy database: read again shortly rather than wait for the safety net.
@@ -439,6 +484,7 @@ export function createLiveRooms<K, V extends LiveViewer>(fingerprint: (key: K) =
       // Re-prove now; read once the burst settles.
       for (const viewer of [...room.viewers.keys()]) deliver(key, room, viewer);
       if (rooms.get(key) !== room || room.reading !== null) continue;
+      if (room.pending) { room.trailing = true; continue; }
       room.reading = setTimeout(() => { room.reading = null; if (rooms.get(key) === room) refresh(key, room, null); }, readSettleMs);
       room.reading.unref();
     }
@@ -449,8 +495,8 @@ export function createLiveRooms<K, V extends LiveViewer>(fingerprint: (key: K) =
       let room = rooms.get(key);
       if (room === undefined) {
         let last: string | null = null, lastOrder = 0;
-        try { last = fingerprint(key); lastOrder = liveOrderAfter(0); } catch { /* the next signal or the safety net reads it */ }
-        const created: Room<V> = { viewers: new Map(), last, timer: setInterval(() => refresh(key, created, null), safetyNetMs), settling: null, retry: null, saidAt: 0, holding: null, revision: null, reading: null, lastOrder, order: lastOrder };
+        if (typeof fingerprint === "function") try { last = fingerprint(key); lastOrder = liveOrderAfter(0); } catch { /* the next signal or the safety net reads it */ }
+        const created: Room<V> = { pending: null, joining: new Map(), trailing: false, viewers: new Map(), last, timer: setInterval(() => refresh(key, created, null), safetyNetMs), settling: null, retry: null, saidAt: 0, holding: null, revision: null, reading: null, lastOrder, order: lastOrder };
         created.timer.unref();
         room = created;
         rooms.set(key, room);
@@ -460,6 +506,12 @@ export function createLiveRooms<K, V extends LiveViewer>(fingerprint: (key: K) =
       const forget = viewer.connection.onClose(() => leave(key, viewer));
       const unprove = viewer.connection.onKeepAlive(() => { deliver(key, joined, viewer); });
       room.viewers.set(viewer, () => { forget(); unprove(); });
+      if (typeof fingerprint !== "function") {
+        if (!deliver(key, room, viewer)) return;
+        room.joining.set(viewer, viewer.connection.holdSynced());
+        void readRoom(key, room);
+        return;
+      }
       if (!deliver(key, room, viewer, "change", { ...frameOf(room.last), revision: bus?.revision() ?? null }, room.lastOrder || undefined) || presence === null) return;
       if (deliver(key, room, viewer, "here", { people: presence([...room.viewers.keys()], viewer.name) }, room.order = liveOrderAfter(room.order))) announce(key, room);
     },
