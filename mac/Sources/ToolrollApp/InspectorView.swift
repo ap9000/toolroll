@@ -1022,13 +1022,12 @@ private struct DiffLineRowView: View {
 
 private struct LeadThreadView: View {
     @Bindable var store: WorkbenchStore
-    @State private var draft: String = ""
-    @State private var attachments: [ComposerAttachment] = []
+    @State private var draft = ComposerDraft()
     @State private var isDropTargeted: Bool = false
     @FocusState private var draftFocused: Bool
 
     private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+        !draft.isSending && !draft.isEmpty && (store.leadChat.canSend || store.activeProfile.isDemo)
     }
 
     private func scrollToEnd(_ proxy: ScrollViewProxy, animated: Bool) {
@@ -1120,9 +1119,12 @@ private struct LeadThreadView: View {
             HairlineDivider()
 
             VStack(alignment: .leading, spacing: 8) {
-                if !attachments.isEmpty {
-                    ComposerAttachmentStrip(attachments: attachments) { removedId in
-                        attachments.removeAll { $0.id == removedId }
+                if let problem = draft.problem {
+                    Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
+                }
+                if !draft.attachments.isEmpty {
+                    ComposerAttachmentStrip(attachments: draft.attachments) { removedId in
+                        draft.attachments.removeAll { $0.id == removedId }
                     }
                 }
 
@@ -1130,14 +1132,14 @@ private struct LeadThreadView: View {
                     ComposerAttachMenuButton(
                         compact: true,
                         onAddAttachments: { incoming in
-                            appendUniqueAttachments(incoming, to: &attachments)
+                            appendUniqueAttachments(incoming, to: &draft.attachments)
                         },
                         onNoClipboardImage: {
                             store.notice = WorkbenchNotice(kind: .info, message: "No image found on the clipboard — copy a screenshot (⌘⌃⇧4) or image first.")
                         }
                     )
 
-                    TextField("Ask Lead or paste screenshot…", text: $draft)
+                    TextField("Ask Lead or paste screenshot…", text: $draft.text)
                         .onAppear { takeLeadDraftSeed() }
                         .onChange(of: store.leadDraftSeed) { _, _ in takeLeadDraftSeed() }
                         .textFieldStyle(.plain)
@@ -1146,7 +1148,7 @@ private struct LeadThreadView: View {
                         .focused($draftFocused)
                         .onSubmit { send() }
 
-                    Button("Send") { send() }
+                    Button(draft.isSending ? "Sending…" : draft.problem == nil ? "Send" : "Retry") { send() }
                         .buttonStyle(KitButtonStyle(.primary, compact: true))
                         .disabled(!canSend)
                 }
@@ -1162,11 +1164,11 @@ private struct LeadThreadView: View {
                     )
             )
             .onComposerPaste(isActive: draftFocused) { incoming in
-                appendUniqueAttachments(incoming, to: &attachments)
+                appendUniqueAttachments(incoming, to: &draft.attachments)
             }
             .onDrop(of: ComposerDropHelper.acceptedTypes, isTargeted: $isDropTargeted) { providers in
                 ComposerDropHelper.handleDrop(providers: providers) { incoming in
-                    appendUniqueAttachments(incoming, to: &attachments)
+                    appendUniqueAttachments(incoming, to: &draft.attachments)
                 }
             }
             .padding(10)
@@ -1174,23 +1176,12 @@ private struct LeadThreadView: View {
     }
 
     private func send() {
-        guard canSend else { return }
-        let composed = ComposerAttachmentStore.composeSubmission(text: draft, attachments: attachments)
-        let keptDraft = draft
-        let keptAttachments = attachments
-        draft = ""
-        attachments = []
-        Task {
-            if await store.sendLeadMessage(composed.combinedMessage, attachments: keptAttachments) != nil, draft.isEmpty {
-                draft = keptDraft
-                attachments = keptAttachments
-            }
-        }
+        store.submitLeadDraft($draft)
     }
 
     private func takeLeadDraftSeed() {
         guard let seed = store.leadDraftSeed else { return }
-        draft = seed
+        draft.text = seed
         store.leadDraftSeed = nil
     }
 }

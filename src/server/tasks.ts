@@ -3,6 +3,8 @@ import type {
   BrowserCodeShippingView,
   BrowserCodeThreadView,
   BrowserDecisionView,
+  BrowserFastStartView,
+  BrowserImportTaskView,
   BrowserNewTaskView,
   BrowserQueueOrderView,
   BrowserReleaseSheetView,
@@ -52,7 +54,7 @@ import { AGENTS_PICK_AGAIN, LOCAL_TASK_CHANGED, localOwnerChangeAgents, PLAN_AGA
 import { diagnoseTaskDispatch } from "../dispatch.js";
 import { firstTaskSuggestions } from "../first-run.js";
 import { fastTermsRows } from "../fast-terms.js";
-import { fileGithubItem, readGithubItem } from "../github-import.js";
+import { fileReadGithubItem, readGithubItem } from "../github-import.js";
 import { allowAutoPublish, autoPublishHeld } from "../release-auto.js";
 import { startReleaseAction } from "../release-start.js";
 import { CONSOLE_PASSKEY_DEVICE_ID, type PasskeyActionProof } from "../companion/passkey-gate.js";
@@ -1005,7 +1007,12 @@ export function createTasksHandlers(runtime: ServerRuntime) {
   async function addTask(ctx: HandlerContext): Promise<void> {
     const { who, request, response, now, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.tasksAdd);
+    // Same filing and review decisions as a native post. Only the response format changes.
     const project = projectOf(who, request);
+    const composer = request.headers["x-toolroll-act"] === "file-task";
+    const review = (name: string, view: BrowserFastStartView | BrowserImportTaskView) => composer
+      ? respond(response, 200, "application/json", JSON.stringify(view))
+      : sendScreen(response, 200, viewScreen(name, view, { chrome: chromeFor(project ?? null, "tasks") }));
     if (project === undefined) {
       return refuse(response, who, 403, "that project is outside what this server was configured to show");
     }
@@ -1014,6 +1021,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     if (who.via === "cookie") {
       const seen = body.get("projectRevision");
       if (seen !== null && seen !== String(who.session.projectRevision)) {
+        if (composer) return answerActInPlace(response, "refused", "The open project changed. Copy your draft before reloading.", 409);
         return refuse(response, who, 409, "the open project changed since this form was rendered — reload and try again", "/tasks/new");
       }
     }
@@ -1075,15 +1083,56 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     }
     // One filing door for every surface (Codex adoption review, finding 7).
     const after = (body.get("after") ?? "").trim();
+    // As for task.create on the phone, match the request before preview work and claim it again
+    // inside the filing transaction. Console receipts belong to the account, not a paired device.
+    const key = body.get("filing-key");
+    if (key !== null && (body.getAll("filing-key").length !== 1 || !/^[0-9a-f]{32}$/.test(key))) {
+      return newTaskScreen(ctx, 400, "This draft has an invalid filing key. Open a new task and copy your changes.", draft);
+    }
+    const mutation = key === null ? {} : { actor: who.name, at: now, idempotencyKey: `console-file:${who.name}:${key}` };
+    const digest = key === null ? "" : createHash("sha256").update(JSON.stringify([
+      repo, ...CONSOLE_FORMS.tasksAdd.fields.map(field => posted.getAll(field)),
+    ])).digest("hex");
+    type Filing = { ok: true; id: string; problem: string | null } | { ok: false; reason: string; message: string };
+    const fileOnce = (file: () => Filing): Filing => store.transact(() => {
+      if (identities.generation() !== decidedOn || (rootMode && repo !== "" && !visible(repo))) {
+        return { ok: false as const, reason: "changed", message: "A project folder changed. Check the project and send it again." };
+      }
+      const saved = store.replay(mutation, "tasks.add", () => {
+        const outcome = file();
+        return outcome.ok ? { ...outcome, digest } : outcome;
+      }, result => result.ok);
+      if (saved.ok && key !== null) {
+        const ref = store.lookupRef(saved.id);
+        if (saved.digest !== digest || ref === null || !visible(ref.repo)) {
+          return { ok: false as const, reason: "changed", message: "This draft was already filed. Check Tasks before filing another." };
+        }
+      }
+      return saved;
+    });
+    const answer = (made: Filing) => {
+      if (!made.ok) {
+        const status = made.reason === "backlog-full" ? 429 : made.reason === "changed" || made.reason === "head-moved" ? 409 : 400;
+        return newTaskScreen(ctx, status, made.message, draft);
+      }
+      const actionContext = requestContext.getStore();
+      if (actionContext !== undefined) actionContext.createdTask = made.id;
+      if (composer) return respond(response, 200, "application/json", JSON.stringify({ outcome: "filed", task: made.id, problem: made.problem }));
+      if (made.problem !== null) return taskScreen(response, who, made.id, made.problem, 200);
+      return redirect(response, taskHref(made.id));
+    };
+    if (store.hasMutationRecord(mutation)) {
+      return answer(fileOnce(() => ({ ok: false, reason: "changed", message: "Couldn’t verify this filing. Check Tasks before retrying." })));
+    }
     // From an issue or pull request (github-import.ts): read and quoted first; filing is the second press, on what was read.
     const fromLink = (body.get("from") ?? "").trim();
     if (fromLink !== "") {
       if (who.via !== "cookie" || repo === "") return newTaskScreen(ctx, 400, "Choose the project this issue belongs to.", draft);
+      const read = await readGithubItem(store, { url: fromLink, repo });
+      if (!read.ok) return newTaskScreen(ctx, 400, read.message, draft);
       if (body.get("from-read") !== "1") {
-        const read = await readGithubItem(store, { url: fromLink, repo });
-        if (!read.ok) return newTaskScreen(ctx, 400, read.message, draft);
         const itemName = read.item.kind === "pull" ? `Pull request #${read.item.number}` : `Issue #${read.item.number}`;
-        return sendScreen(response, 200, viewScreen(itemName, {
+        return review(itemName, {
           kind: "import-task",
           name: itemName,
           repo,
@@ -1091,11 +1140,14 @@ export function createTasksHandlers(runtime: ServerRuntime) {
           title: read.item.title,
           body: read.item.body,
           head: read.item.head,
-        }, { chrome: chromeFor(project ?? null, "tasks") }));
+        });
       }
-      const filed = await fileGithubItem(store, { url: fromLink, repo, actor: who.name, shownHead: body.get("from-head") ?? null }, now);
-      if (!filed.ok) return newTaskScreen(ctx, filed.reason === "head-moved" ? 409 : 400, filed.message, draft);
-      return redirect(response, taskHref(filed.taskId));
+      const shown = body.get("from-head");
+      if (read.item.kind === "pull" && shown !== null && shown !== read.item.head) return newTaskScreen(ctx, 409, "That pull request moved since you read it. Read it again.", draft);
+      return answer(fileOnce(() => {
+        const filed = fileReadGithubItem(store, read, { repo, actor: who.name }, now);
+        return filed.ok ? { ok: true, id: filed.taskId, problem: null } : filed;
+      }));
     }
     // Small work a person starts themselves: their words become the exact terms, and Build is their yes (fast-start.ts).
     // Anything else, or any doubt, is the ordinary filing below. `plain` is "Plan it first" from that form.
@@ -1113,21 +1165,18 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       // The terminal workbench's New task asks for the same offer as data (http.ts refusedInPlace's terminal act).
       if (fast.eligible && requestContext.getStore()?.terminalAct === true) return answerTermsInPlace(response, { preview: fast.preview, digest: fast.digest, terms: fastTermsRows(store, fast.scope, repo) });
       if (fast.eligible) {
-        return sendScreen(response, 200, viewScreen("Build this?", {
+        return review("Build this?", {
           kind: "fast-start",
           title: typed.trim(),
           repo,
           preview: fast.preview,
           digest: fast.digest,
           terms: fastTermsRows(store, fast.scope, repo).map(([k, v]) => [k, v]),
-        }, { chrome: chromeFor(project ?? null, "tasks") }));
+        });
       }
     }
-    let chainProblem: string | null = null;
-    const made = store.transact(() => {
-      // A project folder's identity changed while this request waited (a root or link now leads elsewhere): what was
-      // proved above may no longer hold, so nothing is filed on it.
-      if (identities.generation() !== decidedOn || (rootMode && repo !== "" && !visible(repo))) return null;
+    return answer(fileOnce(() => {
+      let chainProblem: string | null = null;
       const filed = fileTaskProposal(
         store,
         {
@@ -1160,19 +1209,11 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       // Missing dependencies leave a reviewable, inert task. They must
       // never be silently dropped before automatic approval starts work.
       if (filed.ok && chainProblem === null && who.via === "cookie") applyModeToNewFiling(store, filed.id, who.name, now);
-      return filed;
-    });
-    if (made === null) return newTaskScreen(ctx, 409, "a project folder changed while this was being filed — check the project and send it again", draft);
-    if (!made.ok) {
-      return newTaskScreen(ctx, made.reason === "backlog-full" ? 429 : 400, made.message, { title, goal, not: notThis, touches: body.get("touches") ?? "", acceptance: body.get("acceptance") ?? "", values: body.sent });
-    }
-    const actionContext = requestContext.getStore();
-    if (actionContext !== undefined) actionContext.createdTask = made.id;
-    // A proved root-mode placement joins the project table (finding 15):
-    // the new task's home is openable and admissible from now on.
-    if (rootMode && repo !== "") store.upsertProject(repo, projectName(repo), now);
-    if (chainProblem !== null) return taskScreen(response, who, made.id, `the task was created, but could not be made to wait for ${after} — ${chainProblem}`, 200);
-    return redirect(response, taskHref(made.id));
+      if (!filed.ok) return filed;
+      if (rootMode && repo !== "") store.upsertProject(repo, projectName(repo), now);
+      const problem = chainProblem === null ? null : `the task was created, but could not be made to wait for ${after} — ${chainProblem}`;
+      return { ok: true, id: filed.id, problem };
+    }));
   }
 
   async function queueNote(ctx: HandlerContext): Promise<void> {
@@ -3353,6 +3394,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
    * filing's own words and status (the draft keeps the project revision it was written against). */
   function newTaskScreen(ctx: HandlerContext, status: number, problem: string | null, draft: TaskComposerPrefill | null, text: string | null = null): Promise<void> | void {
     const { who, response, project } = ctx;
+    if (problem !== null && ctx.request.headers["x-toolroll-act"] === "file-task") return answerActInPlace(response, "refused", problem, status);
     // A terminal client's act: the refusal's own words, in place (http.ts refusedInPlace).
     if (problem !== null && refusedInPlace(response, status, problem)) return;
     const chainable = store

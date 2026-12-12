@@ -31,7 +31,7 @@ final class NewTaskModel {
 
     var titleCount: Int { title.trimmingCharacters(in: .whitespacesAndNewlines).count }
     var canFile: Bool {
-        guard !filing, project != nil, phase == .ready else { return false }
+        guard !filing, !readingLink, project != nil, phase == .ready else { return false }
         if link != nil { return true }
         return titleCount > 0 && titleCount <= WorkLimits.titleChars && details.count <= WorkLimits.descriptionChars
     }
@@ -58,7 +58,7 @@ final class NewTaskModel {
 
     func readLink(app: CompanionAppState) async {
         let url = linkText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let project, !url.isEmpty, !readingLink else { return }
+        guard let project, !url.isEmpty, !readingLink, !filing else { return }
         readingLink = true
         linkProblem = nil
         defer { readingLink = false }
@@ -103,7 +103,7 @@ final class NewTaskModel {
             switch WorkWriteVerdict.of(error) {
             case .ambiguous:
                 pending = request
-                problem = "Your Mac didn't confirm it got this. Tap File task again: it won't be filed twice."
+                problem = "Your Mac didn’t confirm the task. Retry with the same details to avoid a duplicate."
             case .refused(let reason):
                 pending = nil
                 problem = reason
@@ -141,10 +141,11 @@ struct NewTaskView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") { dismiss() }.disabled(model.filing)
                 }
             }
         }
+        .interactiveDismissDisabled(model.filing)
         .tint(ToolrollTheme.ink)
         .task {
             await model.load(app: appState)
@@ -192,6 +193,13 @@ struct NewTaskView: View {
                     planToggle
                     linkEntry
                 }
+            }
+            .padding(20)
+            .disabled(model.filing || model.readingLink)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 8) {
                 if let problem = model.problem {
                     Text(problem)
                         .font(.footnote)
@@ -199,12 +207,6 @@ struct NewTaskView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.updatesFrequently)
                 }
-            }
-            .padding(20)
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 8) {
                 Button {
                     Task {
                         if let made = await model.file(app: appState) {
@@ -214,7 +216,7 @@ struct NewTaskView: View {
                         }
                     }
                 } label: {
-                    if model.filing { ProgressView().tint(ToolrollTheme.onInk) } else { Text("File task") }
+                    if model.filing { ProgressView().tint(ToolrollTheme.onInk) } else { Text(model.problem == nil ? "File task" : "Retry") }
                 }
                 .buttonStyle(SignalButtonStyle())
                 .disabled(!model.canFile)

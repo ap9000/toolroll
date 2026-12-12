@@ -295,3 +295,34 @@ func actsThatRideTheWindow() {
     #expect(!WorkAction.stop(task: "t", run: 1).ridesApprovalsWindow)
     #expect(!WorkAction.steer(task: "t", run: 1, note: "n").ridesApprovalsWindow)
 }
+
+@Test("Filing keeps the same request for retry until the Mac names the created task")
+func filingReceipt() async throws {
+    let h = try Harness()
+    _ = try await h.connect()
+    let source = LiveCompanionSource(client: h.client)
+    let draft = TaskCreateRequest(project: "checkout", title: "Fix totals", description: "Include tax.",
+                                  planFirst: true, link: nil, idempotencyKey: UUID().uuidString)
+    await h.mac.set("task.create", .result(#"{"task":" ","planning":true,"replayed":false}"#))
+    await #expect(throws: CompanionRPCError.self) { _ = try await source.createTask(draft) }
+    await h.mac.set("task.create", .result(#"{"task":"tax","planning":true,"replayed":true}"#))
+    let receipt = try await source.createTask(draft)
+    #expect(receipt.task == "tax")
+    let sent = await h.mac.params.filter { $0["project"] != nil }
+    #expect(sent.count == 2 && sent.first == sent.last)
+}
+
+@Test("Only the requested run's saved note confirms live steering")
+func steeringReceipt() async throws {
+    let h = try Harness()
+    _ = try await h.connect()
+    let source = LiveCompanionSource(client: h.client)
+    let draft = TaskSteerRequest(task: "tax", run: 4, note: "Round only the final total.", idempotencyKey: UUID().uuidString)
+    for bad in [#"{"task":"tax","run":4}"#, #"{"task":"tax","run":3,"noteId":9}"#, #"{"task":"other","run":4,"noteId":9}"#] {
+        await h.mac.set("task.steer", .result(bad))
+        await #expect(throws: CompanionRPCError.self) { _ = try await source.steerTask(draft) }
+    }
+    await h.mac.set("task.steer", .result(#"{"task":"tax","run":4,"noteId":9,"replayed":true}"#))
+    let receipt = try await source.steerTask(draft)
+    #expect(receipt.noteId == 9)
+}

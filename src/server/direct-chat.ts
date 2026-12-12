@@ -236,7 +236,10 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     const a = admitJsonThread(ctx, "direct-chat-send", "directChatStarted");
     if (!a) return;
     const queueIfRunning = ctx.posted.get("queueIfRunning") === "1" || ctx.posted.get("queueIfRunning") === "true";
-    const res = await host.sendMessage({ owner: a.who.name, threadId: a.threadId, requestId: ctx.posted.get("request") ?? "", prompt: ctx.posted.get("prompt") ?? "", queueIfRunning });
+    const expected = ctx.posted.getAll("expectedPredecessor");
+    if (expected.length > 1) return checked(ctx, 400, "directChatStarted", { ok: false, error: "Check the latest reply before sending your message." } satisfies DirectChatStarted);
+    const res = await host.sendMessage({ owner: a.who.name, threadId: a.threadId, requestId: ctx.posted.get("request") ?? "", prompt: ctx.posted.get("prompt") ?? "", queueIfRunning,
+      ...(expected[0] === undefined ? {} : { expectedPredecessor: expected[0] }) });
     if (!res.ok) return checked(ctx, res.status, "directChatStarted", { ok: false, error: res.error } satisfies DirectChatStarted);
     if ("queued" in res && res.queued) {
       return respond(ctx.response, 200, "application/json", JSON.stringify({

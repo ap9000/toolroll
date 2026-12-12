@@ -8,6 +8,12 @@ const inspect = (argv: string[]) => {
   return fileArguments(argv, row);
 };
 
+test('the remote guide accepts the Mac filing and steering arguments', () => {
+  const key = 'a'.repeat(32);
+  expect(inspect(['task', 'add', 'Check totals', '--repo', '/shop', '--plan', '--key', key, '--json'])).toEqual([]);
+  expect(inspect(['task', 'steer', 'tax', '--note', 'Keep cents', '--key', key, '--json'])).toEqual([]);
+});
+
 test('the inventory includes all audited file, destination, credential and executable arguments', () => {
   expect(REMOTE_PATH_ARGUMENTS.map(rule => `${rule.invocation || 'scan'} ${'flag' in rule.argument ? rule.argument.flag : `@${rule.argument.position}`} ${rule.policy}${rule.literal ? `/${rule.literal}` : ''}`)).toEqual([
     '* --token refuse', '* --token-file refuse', '* --token-env refuse', '* --db refuse', '* -o refuse', '* --output refuse',

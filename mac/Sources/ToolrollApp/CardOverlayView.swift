@@ -1116,6 +1116,14 @@ struct CardOverlayView: View {
 
             VoiceListeningPill(controller: VoiceDictationController.shared)
 
+            if let problem = store.workDraft.problem {
+                Text(verbatim: problem)
+                    .font(.callout)
+                    .foregroundStyle(ToolrollPalette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+
             if !store.workDraftAttachments.isEmpty {
                 ComposerAttachmentStrip(attachments: store.workDraftAttachments) { removedId in
                     store.workDraftAttachments.removeAll { $0.id == removedId }
@@ -1145,7 +1153,7 @@ struct CardOverlayView: View {
                     sendOverlayMessage()
                 } label: {
                     HStack(spacing: 4) {
-                        Text("Send")
+                        Text(store.workDraft.isSending ? "Sending…" : store.workDraft.problem == nil ? "Send" : "Retry")
                         Image(systemName: "arrow.up")
                             .font(.system(size: 10, weight: .bold))
                     }
@@ -1153,7 +1161,7 @@ struct CardOverlayView: View {
                 }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
                 .disabled(
-                    (store.workDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.workDraftAttachments.isEmpty)
+                    store.workDraft.isEmpty || store.workDraft.isSending
                         || (!store.leadChat.canSend && !store.activeProfile.isDemo)
                 )
             }
@@ -1185,14 +1193,9 @@ struct CardOverlayView: View {
         }
     }
 
-    private func sendOverlayMessage() {
+    @discardableResult
+    func sendOverlayMessage() -> Task<Void, Never>? {
         let trimmed = store.workDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let attachments = store.workDraftAttachments
-        guard !trimmed.isEmpty || !attachments.isEmpty else { return }
-        if !sentInThisOpening {
-            sentMessageBaselineId = store.leadChat.messages.last?.id ?? 0
-            sentInThisOpening = true
-        }
         let targetProject = CardOverlayContextComposer.targetProject(
             explicitProject: explicitProject,
             activeCard: activeItem,
@@ -1203,12 +1206,12 @@ struct CardOverlayView: View {
             activeCard: activeItem,
             attachCardContext: attachCardContext
         )
-        let body = ComposerAttachmentStore.composeSubmission(text: contextualText, attachments: attachments).combinedMessage
-        store.workDraftText = ""
-        store.workDraftAttachments = []
-        Task {
-            _ = await store.sendLeadMessage(body, attachments: attachments, projectOverride: targetProject)
+        let send = store.submitLeadDraft($store.workDraft, text: contextualText, project: targetProject)
+        if send != nil, !sentInThisOpening {
+            sentMessageBaselineId = store.leadChat.messages.last?.id ?? 0
+            sentInThisOpening = true
         }
+        return send
     }
 }
 

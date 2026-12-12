@@ -42,3 +42,122 @@ struct SmartComposerAndTakeBackTests {
         #expect(expired.takeBackRemainingSeconds(now: now) == 0)
     }
 }
+
+extension SmartComposerAndTakeBackTests {
+    @Test("The work composer keeps words, files and folder references through a refusal and retry")
+    func workDraftRetry() throws {
+        let file = ComposerAttachment(kind: .image, path: "/tmp/totals.png", displayName: "Totals")
+        let folder = ComposerAttachment(kind: .folder, path: "/shop", displayName: "Shop")
+        var draft = ComposerDraft(text: "  Check the rounding\n", attachments: [file, folder])
+        let sentAttempt = draft.begin()
+        let sent = try #require(sentAttempt)
+        #expect(draft.text == sent.text && draft.attachments == [file, folder])
+        #expect(draft.begin() == nil)
+        draft.finish(sent, error: "Offline")
+        #expect(draft.problem == "Offline")
+        let retryAttempt = draft.begin()
+        let retry = try #require(retryAttempt)
+        #expect(retry.text == sent.text && retry.attachments == [file, folder])
+        draft.finish(retry, error: nil)
+        #expect(draft.isEmpty && draft.problem == nil)
+    }
+
+    @Test("A steering receipt never clears later edits or resends a failed note to a new attempt")
+    func steerDraftRetry() throws {
+        var draft = ComposerDraft(text: "Keep the API")
+        let sentAttempt = draft.begin(run: 7)
+        let sent = try #require(sentAttempt)
+        draft.finish(sent, error: "Disconnected")
+        #expect(draft.text == sent.text)
+        #expect(draft.begin(run: 8) == nil)
+        let retryAttempt = draft.begin(run: 7)
+        let retry = try #require(retryAttempt)
+        #expect(retry.key == sent.key)
+        draft.text += " and the tests"
+        draft.finish(retry, error: nil)
+        #expect(draft.text == "Keep the API and the tests")
+        #expect(draft.begin(run: 8)?.key != sent.key)
+    }
+
+    @Test("A first Lead retry survives the conversation it started")
+    func firstLeadRetry() throws {
+        var draft = ComposerDraft(text: "Review the checkout")
+        let first = draft.begin(destination: ["lead", "Shop"], leadSession: 0)
+        let sent = try #require(first)
+        draft.finish(sent, error: "Connection lost")
+        let retry = draft.begin(destination: ["lead", "Shop"], leadSession: 24)
+        #expect(retry?.key == sent.key && retry?.leadSession == 0)
+        draft.finish(sent, error: nil)
+        draft.text = "Check the other order"
+        let next = draft.begin(destination: ["lead", "Shop"], leadSession: 24)
+        let later = try #require(next)
+        #expect(later.key != sent.key)
+        draft.finish(later, error: "Disconnected")
+        #expect(draft.begin(destination: ["lead", "Shop"], leadSession: 25) == nil)
+        #expect(!draft.isEmpty && draft.problem != nil)
+    }
+
+    @Test("A running chat without a turn cannot queue against a later completion")
+    func missingTurn() {
+        for turn: String? in [nil, "", "   "] {
+            var draft = ComposerDraft(text: "Keep cents")
+            #expect(draft.begin(running: true, turn: turn) == nil)
+            #expect(!draft.isQueued && draft.problem != nil)
+            #expect(draft.turnEnded(running: false, turn: "later", status: "completed") == nil)
+            #expect(draft.text == "Keep cents" && !draft.isSending)
+        }
+    }
+
+    @Test("A queued reply submits the latest edits once, only after the turn, and only a receipt clears it")
+    func queuedDraftDelivery() throws {
+        var draft = ComposerDraft(text: "Round totals")
+        #expect(draft.begin(running: true, turn: "first") == nil && draft.isQueued)
+        draft.text += " at checkout"
+        let file = ComposerAttachment(kind: .file, path: "/tmp/tax", displayName: "Tax")
+        draft.attachments.append(file)
+        #expect(draft.turnEnded(running: true, status: "running") == nil)
+        let sentAttempt = draft.turnEnded(running: false, turn: "first", status: "completed")
+        let sent = try #require(sentAttempt)
+        #expect(sent.expectedPredecessor == "first")
+        #expect(sent.text == "Round totals at checkout" && sent.attachments == [file])
+        #expect(draft.turnEnded(running: false, turn: "first", status: "completed") == nil)
+        draft.finish(sent, error: "Not connected")
+        #expect(!draft.delivered && draft.text == sent.text && draft.attachments == [file])
+        #expect(draft.turnEnded(running: false, turn: "first", status: "completed") == nil)
+        let retryAttempt = draft.begin()
+        let retry = try #require(retryAttempt)
+        #expect(retry.key == sent.key && retry.expectedPredecessor == "first")
+        draft.finish(retry, error: nil)
+        #expect(draft.delivered && draft.isEmpty)
+        draft.text = "Wait"
+        #expect(!draft.delivered)
+        _ = draft.begin(running: true, turn: "first")
+        draft.cancelQueue()
+        #expect(draft.turnEnded(running: false, turn: "first", status: "completed") == nil && draft.text == "Wait")
+    }
+
+    @Test("An interrupted, replaced or held turn leaves the queued message for review")
+    func queuedDraftHeld() {
+        for (turn, status, held) in [("1", "interrupted", nil), ("1", "failed", nil),
+                                     ("2", "completed", nil), ("1", "completed", "Switch paused")] {
+            var draft = ComposerDraft(text: "Add a chart")
+            _ = draft.begin(running: true, turn: "1")
+            #expect(draft.turnEnded(running: false, turn: turn, status: status, held: held) == nil)
+            #expect(!draft.isQueued && !draft.delivered && draft.problem != nil)
+            #expect(draft.text == "Add a chart")
+        }
+    }
+
+    @Test("Only retries of the same chat creation reuse the original request")
+    func chatDraftRetry() throws {
+        var draft = ComposerDraft(text: "Compare orders")
+        let first = draft.begin(destination: ["shop"])
+        let sent = try #require(first)
+        draft.finish(sent, error: "Image upload failed")
+        let second = draft.begin(destination: ["shop"])
+        let retry = try #require(second)
+        #expect(retry.key == sent.key)
+        draft.finish(retry, error: "Offline")
+        #expect(draft.begin(destination: ["store"])?.key != sent.key)
+    }
+}

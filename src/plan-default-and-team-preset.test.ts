@@ -162,6 +162,39 @@ describe("plan-first default in fast mode (B7)", () => {
       const form = await serverRequest(server, "/tasks/new", { host: "127.0.0.1:4180", cookie });
       expect(form.status).toBe(200);
       expect(form.body).toContain('"planOn":true');
+
+      store.setPhaseConfig(INSTALLATION_SCOPE, "build", "claude", SONNET, "alex", NOW);
+      // A refused filing, a preview and an actual filing are distinct replies to the same composer.
+      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(form.body)![1]!;
+      const send = (values: Record<string, string>) => serverRequest(server, "/tasks/add", {
+        origin: "http://127.0.0.1:4180", cookie, "content-type": "application/x-www-form-urlencoded", "x-toolroll-act": "file-task",
+      }, { method: "POST", body: new URLSearchParams({ csrf, repo, "planning-policy": "choice", ...values }).toString() });
+      const refused = await send({ title: "", "plan-first": "1" });
+      expect(refused.status).toBe(400);
+      expect(JSON.parse(refused.body)).toMatchObject({ outcome: "refused", words: expect.any(String) });
+      const review = await send({ title: BIG });
+      expect(JSON.parse(review.body)).toMatchObject({ kind: "fast-start", title: BIG, preview: expect.any(String), digest: expect.any(String), terms: expect.any(Array) });
+      const draft = { title: BIG, "plan-first": "1", "filing-key": "a".repeat(32) };
+      const filed = await send(draft);
+      expect(JSON.parse(filed.body)).toMatchObject({ outcome: "filed", task: expect.any(String), problem: null });
+      // The first response is lost. The same draft gets the same receipt, with no second task.
+      const retry = await send(draft);
+      expect(JSON.parse(retry.body)).toEqual(JSON.parse(filed.body));
+      expect((await send({ ...draft, title: "Different request" })).status).toBe(409);
+      expect(store.handle.prepare("SELECT count(*) AS n FROM task WHERE title = ?").get(BIG)?.["n"]).toBe(1);
+      // A separate draft from the Mac gets its own task. Losing the redirect is safe too.
+      const mac = () => serverRequest(server, "/tasks/add", {
+        origin: "http://127.0.0.1:4180", cookie, "content-type": "application/x-www-form-urlencoded",
+        "x-toolroll-act": "in-place", "x-toolroll-client": "terminal", accept: "application/json",
+      }, { method: "POST", body: new URLSearchParams({
+        csrf, repo, ...draft, "planning-policy": "choice", plain: "1", "filing-key": "b".repeat(32),
+        goal: "Round only the final total.", acceptance: "What the description asks for is done. | manual-review",
+      }).toString() });
+      const other = await mac();
+      expect(other.status).toBe(303);
+      expect(other.headers.get("location")).toMatch(/^\/t\//);
+      expect((await mac()).headers.get("location")).toBe(other.headers.get("location"));
+      expect(store.handle.prepare("SELECT count(*) AS n FROM task WHERE title = ?").get(BIG)?.["n"]).toBe(2);
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
