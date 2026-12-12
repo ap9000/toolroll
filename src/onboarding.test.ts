@@ -504,11 +504,13 @@ describe("instant start on a busy computer: a sign-in check past its deadline", 
     try {
       // Claude Code is signed in, but the first status command is ended at its deadline (a slow check), after a delay;
       // asked again, it answers. Codex isn't installed.
+      // Hold the first answer until the filing request arrives, even on a cold console.
+      const filing = Promise.withResolvers<void>();
       let claudeAsked = 0;
       const slow = async (file: string): Promise<ExecResult> => {
         if (file !== "claude") return notInstalled;
         claudeAsked++;
-        await later(400);
+        if (claudeAsked === 1) await filing.promise;
         return claudeAsked === 1 ? pastDeadline : claudeSignedIn;
       };
       await start({ leadByDefault: true, connectionProbe: slow as never });
@@ -516,6 +518,11 @@ describe("instant start on a busy computer: a sign-in check past its deadline", 
       const cookie = cookieOf((await raw(server.mintLocalLink()!)).headers);
       const csrf = (await workspace(cookie)).csrf;
       expect(store.phaseConfig("installation", "build")).toBeNull();
+      expect(claudeAsked).toBe(1);
+      server.once("request", request => {
+        expect([request.method, request.url]).toEqual(["POST", "/tasks/add"]);
+        filing.resolve();
+      });
       const filed = await fetch(`${base}/tasks/add`, { method: "POST", redirect: "manual", headers: { cookie, origin: base, "content-type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ csrf, title: "Fix the typo in the README", repo: realpathSync(shop) }).toString() });
       // The fast road: the exact terms and Build, not a filing for a plan.

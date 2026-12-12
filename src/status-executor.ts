@@ -4,6 +4,7 @@ import { fork, type ChildProcess } from "node:child_process";
 import { access, constants, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { withoutLeadTokenEnv } from "./names.js";
 import { readAuthMode } from "./keys.js";
 import type { ProviderConnection } from "./provider-connection.js";
 import type { ProviderId } from "./contracts/provider.js";
@@ -46,7 +47,7 @@ export function statusWorker(): ChildProcess {
   const source = import.meta.url.endsWith(".ts");
   return fork(source ? new URL("./status-worker-child.ts", import.meta.url) : new URL("./status-worker-child.js", import.meta.url), [], {
     execArgv: source ? ["--import", import.meta.resolve("tsx")] : [],
-    env: statusInputs(process.env), stdio: ["ignore", "ignore", "ignore", "ipc"],
+    env: withoutLeadTokenEnv(statusInputs(process.env)), stdio: ["ignore", "ignore", "ignore", "ipc"],
   });
 }
 
@@ -60,6 +61,7 @@ type Slot = { worker: ChildProcess; cancel?: () => void; exited: Promise<void> }
 export class StatusExecutor {
   private readonly slots = new Set<Slot>();
   private readonly details = new WeakMap<ProviderConnection, Omit<StatusAnswer, "value">>();
+  private readonly expired = new WeakMap<ProviderConnection, Promise<void>>();
   private closed = false;
 
   constructor(private readonly store: Store, private readonly repos: () => string[], private readonly clock: () => Date, private readonly home: string) {}
@@ -70,6 +72,15 @@ export class StatusExecutor {
 
   display(value: ProviderConnection | null | undefined) {
     return value ? this.details.get(value) : undefined;
+  }
+
+  /** A startup retry must use a new worker after the old command has been reaped. */
+  async retryableTimeout(value: ProviderConnection, provider: ProviderId): Promise<boolean> {
+    const exited = this.expired.get(value);
+    if (!exited) return false;
+    this.expired.delete(value);
+    await exited;
+    return !this.closed && !this.store.isClosed && readAuthMode(provider, this.home) === "subscription";
   }
 
   /** An API key or file login has no status command. Match resolveExecutable on detection's absolute
@@ -103,18 +114,24 @@ export class StatusExecutor {
   async check(provider: ProviderId, binary: string, args: readonly string[]): Promise<ProviderConnection> {
     const deadline = Date.now() + BACKGROUND_STATUS_TIMEOUT_MS;
     let answer: StatusAnswer | null = null;
+    let expired: Promise<void> | undefined;
     try {
       const job = { ...statusSource(this.store, this.repos, process.env, deadline), provider, binary, args };
       const slot = [...this.slots].find(one => !one.cancel) ?? (this.slots.size < 2 && !this.closed ? this.open() : null);
-      if (!this.closed && slot) answer = await this.submit(slot, job);
+      if (!this.closed && slot) {
+        const result = await this.submit(slot, job);
+        if (result === "timeout") expired = slot.exited;
+        else answer = result;
+      }
     } catch { /* unreadable records or worker creation failure */ }
     const checkedAt = this.clock().toISOString();
     const value: ProviderConnection = answer ? { ...answer.value, checkedAt } : { state: "unverified", mode: "subscription", checkedAt };
+    if (expired) this.expired.set(value, expired);
     this.details.set(value, { failed: answer?.failed ?? true, installed: answer?.installed ?? false, problem: answer?.problem ?? null });
     return value;
   }
 
-  private submit(slot: Slot, job: StatusJob): Promise<StatusAnswer | null> {
+  private submit(slot: Slot, job: StatusJob): Promise<StatusAnswer | "timeout" | null> {
     const { worker } = slot;
     const current = () => !this.closed && readAuthMode(job.provider, this.home) === "subscription" && stillConfigured(this.store, this.repos, process.env, job);
     const temp = resolve(tmpdir());
@@ -126,7 +143,8 @@ export class StatusExecutor {
       const cancel = (expired = false) => {
         if (stopping) return;
         stopping = true;
-        done(null);
+        // A blocked ACL lookup, refusal or worker crash never authorizes a second launch.
+        done(expired && pid > 0 ? "timeout" : null);
         // Give the worker time to kill the group, close pipes and remove its temporary directory.
         reap = setTimeout(() => worker.kill("SIGKILL"), 750);
         // At expiry the command owns its normal SIGTERM / SIGKILL grace. Shutdown interrupts it.
@@ -151,7 +169,12 @@ export class StatusExecutor {
         finish(null);
       };
       const receive = (reply: Reply) => {
-        if (reply.kind === "group") { pid = reply.pid; cwd = reply.cwd; }
+        if (reply.kind === "group") {
+          // The worker can reap its timed-out command before our deadline timer gets a turn.
+          if (reply.pid === 0 && Date.now() >= job.deadline) cancel(true);
+          pid = reply.pid;
+          cwd = reply.cwd;
+        }
         else if (reply.kind === "admit") worker.send(!stopping && current());
         else if (reply.kind === "result") {
           if (!stopping) finish(reply.answer);

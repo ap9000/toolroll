@@ -1,10 +1,10 @@
 /** Exercise the console with real status commands (only throwaway stand-ins). Count the actual filesystem and
  * ACL calls in each isolate, including the independent diagnosis of a refused launcher. */
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { existsSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { serverRequest } from "../test/server-request.js";
+import { shortTempDir } from "../test/short-temp.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { PersistentSessions, SESSION_COOKIE } from "./server/session.js";
@@ -104,7 +104,9 @@ function stub(name: string, script: string) {
   chmodSync(file, 0o755);
 }
 beforeEach(() => {
-  dir = realpathSync(mkdtempSync(join(tmpdir(), "status-console-")));
+  // Each resolution reads the ACL of every ancestor. Keep the stand-ins out of the deeply
+  // nested macOS test root so that path depth alone cannot consume the real command deadline.
+  dir = shortTempDir("status-console-");
   calls.bin = join(dir, "bin");
   mkdirSync(calls.bin);
   mkdirSync(join(dir, "state"));
@@ -294,6 +296,22 @@ test("a changed PATH while a probe resolves cannot authorize the old command", a
   release();
   expect(JSON.parse((await first).body).agent).toBe(false);
   expect(existsSync(join(dir, "runs"))).toBe(false);
+});
+
+test("startup gives a timed-out sign-in command one more worker check for the first task", async () => {
+  stub("claude", `#!/bin/sh
+echo "$*" >> '${dir}/runs'
+if [ ! -f '${dir}/asked' ]; then
+  echo started > '${dir}/asked'
+  exec /bin/sleep 30
+fi
+echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}'
+`);
+  server = createDecisionServer({ ...options(), leadByDefault: true });
+  await expect.poll(async () => (await agents()).length, { timeout: 10_000 }).toBeGreaterThan(0);
+  expect(store.phaseConfig("installation", "build")).toMatchObject({ provider: "claude" });
+  expect(readFileSync(join(dir, "runs"), "utf8").trim().split("\n")).toEqual(["auth status --json", "auth status --json"]);
+  offLoop("startup after timeout");
 });
 
 test("the enqueue deadline includes a blocked resolution and no late command starts", async () => {

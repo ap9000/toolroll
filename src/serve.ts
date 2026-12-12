@@ -1496,20 +1496,25 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     signedInSeen.delete(agent);
     return value;
   }
-  /** Ask this computer's agent CLIs again (no model, nothing spent); `fresh` skips their 30-second cache. */
-  function checkLocalAgents(fresh = false): Promise<void> {
+  /** Ask this computer's agent CLIs again (no model, nothing spent); `bypassCache` skips their 30-second cache. */
+  function checkLocalAgents(bypassCache = false, startup = false): Promise<void> {
     if (localSignInChecking !== null) return localSignInChecking;
     const before = observation;
     const ask = (again: boolean) => {
       checkedBoth = again;
       return Promise.all(LOCAL_AGENTS.map(one => connectionCheck(one, again).catch(() => null)));
     };
-    // Preserve the second look for inconclusive command output. A worker refusal, crash or deadline is
-    // final for this request. It must never gain another launch or a new budget by falling through here.
-    const shouldRetry = (one: ProviderConnection | null) => one?.state === "unverified" && status.display(one)?.failed !== true;
-    localSignInChecking = ask(fresh)
-      .then(first => first.some(one => one && SIGNED_IN_STATES.has(one.state)) || !first.some(shouldRetry) ? first
-        : Promise.all(first.map((value, i) => shouldRetry(value) ? connectionCheck(LOCAL_AGENTS[i]!, true).catch(() => null) : value)))
+    // Only initial detection has the first task's two-check budget. Keep its second look for a
+    // command that ran out of time, never for a refusal, crash or a cached display answer.
+    localSignInChecking = ask(bypassCache)
+      .then(first => first.some(one => one && SIGNED_IN_STATES.has(one.state)) ? first
+        : Promise.all(first.map(async (value, i) => {
+          if (value?.state !== "unverified") return value;
+          const provider = LOCAL_AGENTS[i]!;
+          if (status.display(value)?.failed && !(startup && (observed.get(value) ?? 0) > before
+            && await status.retryableTimeout(value, provider))) return value;
+          return connectionCheck(provider, true).catch(() => null);
+        })))
       .then(async answers => {
         const at = clock().getTime();
         const current = answers.map(value => value && (observed.get(value) ?? 0) > before ? value.state : "unverified" as const);
@@ -1598,7 +1603,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // Reconcile any saved direct-API price pin matching a known-superseded wrong fallback (idempotent, writes once).
   reconcileStaleChatPricePin(store, clock());
   // Look once at start, so the lead is on by the time the browser opens.
-  if (options.leadByDefault === true && !store.isDemo() && store.getChatConfig() === null) void checkLocalAgents();
+  if (options.leadByDefault === true && !store.isDemo() && store.getChatConfig() === null) void checkLocalAgents(false, true);
   /** What the lead runs on, in words for one line ("your Claude Code sign-in"); null for a direct API or no lead. */
   function leadWords(): string | null {
     const config = store.getChatConfig();
