@@ -147,10 +147,6 @@ public enum NeedsEntry: Identifiable, Equatable, Sendable {
     }
 }
 
-public enum WorkTone: Sendable {
-    case needs, live, done, failed, neutral
-}
-
 /// What a Work row is, in the phone's words. One mapping for every screen, so a state keeps its word and colour.
 public enum RowKind: Equatable, Sendable {
     case decide
@@ -293,9 +289,9 @@ public extension StepCards {
     var passedChecks: String? {
         guard check == nil, review?.accept?.blockers.isEmpty != false,
               let sentence = cards?.first(where: { $0.key == .checks && $0.state == .done && $0.mark == .done })?.sentence,
-              sentence.range(of: #"^(Project |All )?([0-9]+ )?checks? passed\.?$"#, options: [.regularExpression, .caseInsensitive]) != nil
+              let label = WorkCheck.passedLabel(sentence)
         else { return nil }
-        return sentence.hasSuffix(".") ? String(sentence.dropLast()) : sentence
+        return label
     }
 }
 

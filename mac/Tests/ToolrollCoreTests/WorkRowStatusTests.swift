@@ -113,3 +113,53 @@ struct WorkRowStatusTests {
         return try JSONDecoder().decode(WorkRow.self, from: Data(row.utf8)).status
     }
 }
+
+@Test("Work and review retain check problems even when a task has finished")
+func checkProblemsSurviveDecoding() throws {
+    let row = WorkRowStatusTests.rowJSON(id: "t", tone: "done", token: "assignment-complete", label: "Done", group: "rest", rank: 4)
+    let raw = String(row.dropLast()) + #","check":"failed"}"#
+    let steps = #"{"task":{"id":"t","title":"Task"},"check":"stale"}"#
+    func check<T: Codable>(_ type: T.Type, _ text: String) throws -> String? {
+        let data = try JSONEncoder().encode(JSONDecoder().decode(type, from: Data(text.utf8)))
+        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        return object?["check"] as? String
+    }
+    #expect(try check(WorkRow.self, raw) == "failed")
+    #expect(try check(StepCardsResponse.self, steps) == "stale")
+}
+
+@Test("No blockers is not a passing check, and a stale read cannot hide a failure")
+func reviewEvidence() throws {
+    let row = WorkRow(id: "t", title: "Task", status: .finished, word: "Done")
+    let task = StepTaskSummary(id: "t", title: "Task", project: nil, state: nil)
+    let passed = StepCard(key: "checks", label: "Checks", state: "done", mark: "done", sentence: "All 3 checks passed.")
+    let skipped = StepCard(key: "checks", label: "Checks", state: "done", mark: "done", sentence: "Checks not run.")
+    let incomplete = StepCard(key: "checks", label: "Checks", state: "queued", mark: "todo", sentence: passed.sentence)
+    let uncertain = row.checkSummary(steps: StepCardsResponse(task: task, cards: [incomplete]))
+    #expect(uncertain.tone == .unknown)
+    #expect(!uncertain.label.contains("passed"))
+    #expect(row.checkSummary(steps: nil).tone == .unknown)
+    #expect(row.checkSummary(steps: StepCardsResponse(task: task, cards: [skipped])).tone == .unknown)
+    #expect(row.checkSummary(steps: StepCardsResponse(task: task, cards: [passed])).tone == .finished)
+    #expect(row.checkSummary(steps: StepCardsResponse(task: task, cards: [passed], check: .stale)).tone == .unknown)
+    let failed = WorkRow(id: "t", title: "Task", status: .finished, word: "Done", check: .failed)
+    #expect(failed.checkSummary(steps: StepCardsResponse(task: task, cards: [passed], check: .stale)).tone == .failed)
+    #expect(failed.status == .finished)
+    #expect(failed.displayTone == .failed)
+}
+
+@Test("The sample check uses the same evidence as a real passed check")
+func demoCheckEvidence() throws {
+    let task = try #require(DemoFixtures.workRows.rows.first { $0.id == "t-handoff-rebase" })
+    #expect(task.checkSummary(steps: DemoFixtures.steps(for: task.id)).tone == .finished)
+}
+
+@Test("Waiting and skipped steps do not imply progress or verification")
+func stepStates() {
+    for (state, mark, expected) in [("current", "wait", TaskStatusTone.queued), ("current", "needs", .needs),
+                                    ("current", "live", .running), ("skipped", "skipped", .unknown),
+                                    ("done", "done", .finished), ("stuck", "stuck", .failed)] {
+        let step = StepCard(key: "build", label: "Build", state: state, mark: mark, sentence: "")
+        #expect(step.displayTone == expected)
+    }
+}

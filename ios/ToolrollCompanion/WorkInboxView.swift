@@ -840,20 +840,10 @@ struct StatusGlyph: View {
     @Environment(\.toolrollAppearance) private var appearance
 
     var body: some View {
-        Image(systemName: symbol)
+        Image(systemName: tone.systemImage)
             .symbolRenderingMode(.monochrome)
             .foregroundStyle(color)
             .accessibilityHidden(true)
-    }
-
-    private var symbol: String {
-        switch tone {
-        case .done: "checkmark.circle.fill"
-        case .failed: "xmark.circle.fill"
-        case .needs: "exclamationmark.circle"
-        case .live: "circle.dotted"
-        case .neutral: "minus.circle"
-        }
     }
 
     private var color: Color {

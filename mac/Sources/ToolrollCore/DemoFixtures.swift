@@ -100,21 +100,21 @@ public enum DemoFixtures {
                     StepCard(
                         key: "plan",
                         label: "Plan",
-                        state: "needs_you",
-                        mark: "●",
+                        state: "current",
+                        mark: "needs",
                         sentence: "Update refresh cookie SameSite=Strict, add dual-read grace window for 24h, and run session rotation integration tests.",
                         at: "4m ago",
                         needsYou: true,
                         inChain: true,
-                        agent: StepAgent(provider: "claude", model: "sonnet-4"),
+                        agent: StepAgent(provider: "claude", model: AgentChatProvider.claude.label(for: AgentChatProvider.claude.defaultModelId)),
                         costUsd: 0.42,
                         terms: StepTerms(key: "plan", revision: "r3", summary: "Plan ready for approval")
                     ),
                     StepCard(
                         key: "checks",
                         label: "Checks",
-                        state: "queued",
-                        mark: "○",
+                        state: "todo",
+                        mark: "todo",
                         sentence: "Pending approval of plan r3.",
                         at: nil,
                         needsYou: false,
@@ -125,25 +125,25 @@ public enum DemoFixtures {
         default:
             return StepCardsResponse(
                 task: StepTaskSummary(id: taskId, title: "Multi-hop handoff rebase & candidate PR publication", project: "toolroll", state: "running"),
-                headline: "Promoted Run #14 passed checks — ready to open Pull Request.",
+                headline: "Run #14 passed typecheck, build, multiplayer-handoff (4/4) and local-handoff (3/3). Ready to open a pull request.",
                 liveRun: 14,
                 cards: [
                     StepCard(
                         key: "plan",
                         label: "Plan",
                         state: "done",
-                        mark: "✓",
+                        mark: "done",
                         sentence: "Track multi-hop parentCommit patch chains and expose Open PR on promoted Candidates.",
                         at: "28m ago",
                         inChain: true,
-                        agent: StepAgent(provider: "codex", model: "gpt-5"),
+                        agent: StepAgent(provider: "codex", model: AgentChatProvider.codex.label(for: AgentChatProvider.codex.defaultModelId)),
                         costUsd: 0.65
                     ),
                     StepCard(
                         key: "run-14",
                         label: "Promoted Run #14",
                         state: "done",
-                        mark: "✓",
+                        mark: "done",
                         sentence: "Materialized Candidate cand-8a2f onto central branch tr/t-handoff-rebase/c-8a2f and verified diff-stat + terminal-diff.",
                         at: "6m ago",
                         inChain: true,
@@ -154,8 +154,8 @@ public enum DemoFixtures {
                         key: "checks",
                         label: "Checks",
                         state: "done",
-                        mark: "✓",
-                        sentence: "typecheck, build, multiplayer-handoff (4/4), and local-handoff (3/3) all passed.",
+                        mark: "done",
+                        sentence: "All 4 checks passed.",
                         at: "2m ago",
                         inChain: true,
                         runs: [14]
@@ -265,55 +265,52 @@ public enum DemoFixtures {
         )
     }
 
+    public static let folders = Set(workRows.rows.compactMap(\.project)).sorted().map { name in
+        ComposerAttachment(kind: .folder, path: "/demo/\(name)", displayName: name, subtitle: "Sample folder")
+    }
+
     public static let agents = AgentsReadResponse(
         version: 1,
         checkedAt: "just now",
         agents: [
-            AgentRow(id: "claude", name: "Claude Code", state: "signed-in", how: "subscription", ready: true),
-            AgentRow(id: "codex", name: "Codex", state: "signed-in", how: "subscription", ready: true),
-            AgentRow(id: "antigravity", name: "Gemini", state: "signed-out", ready: false, setup: AgentSetup(signIn: "agy login")),
-            AgentRow(id: "opencode", name: "OpenCode", state: "not-installed", ready: false, setup: AgentSetup(install: "brew install opencode")),
+            AgentRow(id: "claude", name: "Claude Code", state: "signed-in", how: "subscription", ready: true,
+                     chat: .init(supported: true, ready: true)),
+            AgentRow(id: "codex", name: "Codex", state: "signed-in", how: "subscription", ready: true,
+                     chat: .init(supported: true, ready: true)),
+            AgentRow(id: AgentChatProvider.gemini.id, name: AgentChatProvider.gemini.displayName, state: "signed-out",
+                     setup: AgentSetup(canSignIn: true),
+                     chat: .init(supported: true, ready: false, mark: "Sign in", reason: "Sign in to Gemini on a connected Mac.")),
+            AgentRow(id: "opencode", name: "OpenCode", state: "not-installed", ready: false, setup: AgentSetup(install: "brew install opencode", canInstall: true)),
         ],
         firstTask: FirstTaskAgent(id: "claude", name: "Claude Code"),
         lines: ["Claude Code and Codex are signed in and ready to run."]
     )
 
-    private static let demoModelChoices: [ModelChoice] = [
-        ModelChoice(
-            provider: "claude",
-            label: "Claude",
-            models: [
-                ModelOption(value: "claude|claude-sonnet-4-5", label: "Claude Sonnet 4.5"),
-                ModelOption(value: "claude|claude-opus-4-1", label: "Claude Opus 4.1"),
-                ModelOption(value: "claude|claude-haiku-4-5", label: "Claude Haiku 4.5"),
-            ]
-        ),
-        ModelChoice(
-            provider: "codex",
-            label: "Codex",
-            models: [
-                ModelOption(value: "codex|gpt-5.3-codex", label: "GPT-5.3 Codex"),
-                ModelOption(value: "codex|gpt-5.2-codex", label: "GPT-5.2 Codex"),
-                ModelOption(value: "codex|o4-mini", label: "o4-mini"),
-            ]
-        ),
-    ]
-
-    public static let models = ModelsReadResponse(
-        version: 1,
-        canChange: true,
-        digest: "demo-models-digest",
-        defaultAgent: "claude",
-        roles: [
-            ModelRoleSummary(key: "plan", label: "Planner", current: "claude|claude-sonnet-4-5", words: "Claude Sonnet 4.5", choices: demoModelChoices),
-            ModelRoleSummary(key: "build", label: "Builder", current: "codex|gpt-5.3-codex", words: "GPT-5.3 Codex", choices: demoModelChoices),
-            ModelRoleSummary(key: "review", label: "Reviewer", current: "claude|claude-sonnet-4-5", words: "Claude Sonnet 4.5", choices: demoModelChoices),
-        ],
-        presets: [
-            AgentPreset(agent: "claude", name: "Claude Code", words: "Claude Sonnet 4.5", fields: ["plan": "claude|claude-sonnet-4-5", "build": "claude|claude-sonnet-4-5", "review": "claude|claude-sonnet-4-5"]),
-            AgentPreset(agent: "codex", name: "Codex", words: "GPT-5.3 Codex", fields: ["plan": "codex|gpt-5.3-codex", "build": "codex|gpt-5.3-codex", "review": "codex|gpt-5.3-codex"]),
+    public static let models: ModelsReadResponse = {
+        let providers: [AgentChatProvider] = [.claude, .codex]
+        let choices = providers.map { provider in
+            ModelChoice(provider: provider.id, label: provider.displayName,
+                        models: AgentChatProvider.fallbackCatalogModels.filter { $0.provider == provider }.map {
+                            ModelOption(value: "\(provider.id)|\($0.modelId)", label: $0.label)
+                        })
+        }
+        let roles: [(String, String, AgentChatProvider)] = [
+            ("plan", "Planner", .claude), ("build", "Builder", .codex), ("review", "Reviewer", .claude),
         ]
-    )
+        return ModelsReadResponse(
+            version: 1, canChange: true, digest: "demo-models-digest", defaultAgent: AgentChatProvider.claude.id,
+            roles: roles.map { key, label, provider in
+                ModelRoleSummary(key: key, label: label, current: "\(provider.id)|\(provider.defaultModelId)",
+                                 words: provider.label(for: provider.defaultModelId), choices: choices)
+            },
+            presets: providers.map { provider in
+                let value = "\(provider.id)|\(provider.defaultModelId)"
+                return AgentPreset(agent: provider.id, name: agents.agents.first { $0.id == provider.id }?.name ?? provider.displayName,
+                                   words: provider.label(for: provider.defaultModelId),
+                                   fields: Dictionary(uniqueKeysWithValues: roles.map { ($0.0, value) }))
+            }
+        )
+    }()
 
     public static let liveRunRecords: [LiveAgentRecord] = [
         LiveAgentRecord(k: "say", at: "14:02", textLines: ["Checking multi-hop handoff patch chains and verifying candidate materialization."]),
@@ -351,7 +348,7 @@ public enum DemoFixtures {
             projectName: "toolroll",
             branch: "toolroll/chat-a1b2c3d4",
             provider: .claude,
-            modelId: "opus",
+            modelId: AgentChatProvider.claude.defaultModelId,
             posture: DirectChatPosture.defaultFor(.claude),
             running: false,
             lastStatus: "completed",
