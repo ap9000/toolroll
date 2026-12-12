@@ -283,11 +283,49 @@ describe("protected storage: chat apps, browser profiles and password managers, 
   test.runIf(existsSync(storageLookScript()))("the built child script answers what the check run here answers", async () => {
     const { home } = containerHome();
     const env = { OP_CONFIG_DIR: join(home, "op") };
-    const here = protectedStorageHere(realpathSync(home), env, "darwin");
-    const ran = readLook(await spawnLook(process.execPath, [storageLookScript(), JSON.stringify({ home: realpathSync(home), env, platform: "darwin" })], 10_000));
-    expect(here.unfinished).toContain(join(home, "Library/Containers"));
-    expect(here.unfinished).toContain(join(home, "Library/Group Containers"));
-    expect(ran).toEqual({ kind: "done", storage: { names: here.names, denies: here.denies }, unfinished: here.unfinished });
+    const base = realpathSync(home);
+    const roots: ProtectedRootWalk[] = [];
+    const here = protectedStorageHere(base, env, "darwin", undefined, undefined, undefined, { onRoot: entry => roots.push(entry) });
+    const ran = readLook(await spawnLook(process.execPath, [storageLookScript(), JSON.stringify({ home: base, env, platform: "darwin" })], 10_000));
+    // Fixed policy for this fixture, independent of both the catalog and the walk.
+    const unfinished = [
+      "Containers",
+      "Containers/2BUA8C4S2C.com.1password.browser-helper",
+      "Containers/com.1password.1password",
+      "Containers/com.1password.1password-launcher",
+      "Containers/com.1password.1password.autofill-extension",
+      "Containers/com.1password.browser-support",
+      "Containers/com.apple.Safari",
+      "Containers/com.apple.Safari.WebApp",
+      "Containers/com.bitwarden.desktop",
+      "Containers/com.microsoft.teams2",
+      "Containers/com.tinyspeck.slackmacgap",
+      "Containers/net.whatsapp.WhatsApp",
+      "Containers/org.telegram.desktop",
+      "Containers/ru.keepcoder.Telegram",
+      "Cookies",
+      "Group Containers",
+      "Group Containers/2BUA8C4S2C.com.1password",
+      "Group Containers/2BUA8C4S2C.com.agilebits",
+      "Group Containers/6N38VWS5BX.ru.keepcoder.Telegram",
+      "Group Containers/LTZ2PFU5D6.com.bitwarden.desktop",
+      "Group Containers/UBF8T346G9.com.microsoft.oneauth",
+      "Group Containers/UBF8T346G9.com.microsoft.teams",
+      "Group Containers/group.2BUA8C4S2C.com.1password",
+      "Group Containers/group.net.whatsapp.WhatsApp.private",
+      "Group Containers/group.net.whatsapp.WhatsApp.shared",
+      "Group Containers/group.net.whatsapp.family",
+      "HTTPStorages",
+      "Safari",
+      "WebKit",
+    ].map(name => join(base, "Library", name)).sort();
+    expect(here.unfinished).toEqual(unfinished);
+    expect(roots.map(entry => entry.name)).toEqual(here.names);
+    for (const entry of roots) {
+      if (unfinished.includes(entry.name)) expect(entry.status).toBe("skipped");
+      else expect(["walked", "absent"], entry.name).toContain(entry.status);
+    }
+    expect(ran).toEqual({ kind: "done", storage: { names: here.names, denies: here.denies }, unfinished });
   });
 
   // Every road that makes a fence awaits the check first and hands it over; none runs the walk itself.
