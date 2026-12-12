@@ -374,7 +374,7 @@ await journey("board", "Slice 1B: Display options, + Filter AI preview, Saved vi
   await assertNoHorizontalOverflow(page, "desktop split board");
   await saveShot(page, "20-desktop-split-board");
 
-  // Switch back to global board so subsequent journeys see rm-1 cleanly
+  // Verify the switch back to the global board after moving the project items.
   await boardSwitcher.selectOption("global");
   await page.waitForSelector('[data-roadmap-board="global"]', { timeout: 10_000 });
 });
@@ -445,8 +445,11 @@ await journey("board", "Phone 390x844 viewport: KSeg pager, Display/Filter botto
 await journey("board", "Read-only viewer can preview filters without seeing edit, import, or promote controls", ["Slice 1B: Display options, + Filter AI preview, Saved views Revert/Save, Markdown import, and project split"], async () => {
   w.sql("UPDATE approver SET role = 'viewer' WHERE name = 'sam'");
   const viewerPage = await signIn("sam", { width: 1440, height: 900 });
-  await viewerPage.goto(`${base}/roadmap`, { waitUntil: "domcontentloaded" });
-  await viewerPage.waitForSelector(".rm-page", { timeout: 15_000 });
+  // The split moved rm-1 out of Global. Empty boards omit the search and filter controls.
+  const boardId = rows("SELECT board_id FROM roadmap_item WHERE id = 1")[0]?.board_id;
+  assert(boardId && boardId !== "global", "rm-1 did not move to the project board");
+  await viewerPage.goto(`${base}/roadmap?board=${encodeURIComponent(boardId)}`, { waitUntil: "domcontentloaded" });
+  await viewerPage.waitForSelector('.rm-page [data-roadmap-card="rm-1"]', { timeout: 15_000 });
   const newItemButtons = await viewerPage.locator('button:has-text("New item")').count();
   assert(newItemButtons === 0, `read-only viewer saw ${newItemButtons} New item button(s)`);
 

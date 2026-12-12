@@ -88,7 +88,7 @@
 .so-move-dialog { display: flex; flex-direction: column; gap: var(--so-space-md); }
 
 /* Native lists in Work, Agents, Archive and Roadmap. The first column holds the symbol, not an extra action. */
-[data-view] :is(.so-home, #agents-view, .rm-page) .so-inset { background: var(--so-raised); padding: var(--so-space-md) var(--so-space-xl) var(--so-space-2xl); }
+[data-view] :is(.so-home, #agents-view) .so-inset { background: var(--so-raised); padding: var(--so-space-md) var(--so-space-xl) var(--so-space-2xl); }
 :where(.so-work, #agents-view) .so-inset > section { margin-bottom: var(--so-space-xl); }
 .so-inset .k-grp { padding: 0 var(--so-space-xs) 6px; border: 0; font: 600 12.5px/1.4 var(--so-font-sans); letter-spacing: .01em; color: var(--so-muted); height: auto; min-height: 36px; }
 .so-inset > section > div:first-of-type .k-row { border-radius: var(--so-radius-sheet) var(--so-radius-sheet) 0 0; }
@@ -104,19 +104,29 @@
 .so-inset .k-row-a { grid-area: a; }
 .so-inset .k-chip { display: inline; white-space: normal; line-height: inherit; }
 @media (max-width: 760px) {
-  [data-view] :is(.so-home, #agents-view, .rm-page) .so-inset { padding: var(--so-space-sm) var(--so-space-lg) var(--so-space-2xl); }
+  [data-view] :is(.so-home, #agents-view) .so-inset { padding: var(--so-space-sm) var(--so-space-lg) var(--so-space-2xl); }
   .so-inset .k-row { grid-template-columns: 22px minmax(0, 1fr) auto; grid-template-areas: "c t a" "c d a"; padding: var(--so-phone-card) var(--so-phone-block); row-gap: 2px; --so-sep-x: calc(var(--so-phone-block) + 22px + var(--so-space-md)); }
   .so-inset .k-row-m { display: none; }
 }
 
-.so-glyph { color: var(--so-ink); }
-.so-glyph-fill { fill: currentColor; }
-.so-glyph-ring { fill: none; stroke: currentColor; stroke-width: 1.6; }
-.so-glyph-mark { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.so-glyph-fill + path { stroke: var(--so-paper); }
-.so-glyph[data-tone="failed"] { color: var(--so-danger); }
-.so-glyph[data-tone="done"] { color: var(--so-success); }
-.so-glyph[data-tone="live"] { color: var(--so-info); }
-.so-glyph[data-tone="live"] circle { opacity: .25; }
-.so-glyph[data-tone="muted"] { color: var(--so-muted); }
-.so-glyph[data-tone="muted"] circle { opacity: .45; }
+/* Draw the decorative status mark once per stylesheet. The adjacent chip supplies its words. */
+.so-glyph { display: inline-grid; place-items: center; width: 18px; height: 18px; color: var(--so-ink); }
+.so-glyph::before, .so-glyph::after { content: ""; grid-area: 1 / 1; box-sizing: border-box; }
+.so-glyph::before { width: 16px; height: 16px; border: 2px solid; border-radius: 50%; }
+.so-glyph:is(.so-glyph-failed, .so-glyph-done, .so-glyph-needs)::before { background: currentColor; }
+.so-glyph:is(.so-glyph-failed, .so-glyph-done, .so-glyph-needs)::after { color: var(--so-paper); }
+.so-glyph-failed { color: var(--so-danger); }
+.so-glyph-failed::after {
+  width: 10px; height: 10px; transform: rotate(45deg);
+  background: linear-gradient(currentColor, currentColor) center / 2px 100% no-repeat,
+              linear-gradient(currentColor, currentColor) center / 100% 2px no-repeat;
+}
+.so-glyph-done { color: var(--so-success); }
+.so-glyph-done::after { width: 5px; height: 9px; border: solid; border-width: 0 2px 2px 0; transform: translateY(-1px) rotate(45deg); }
+.so-glyph:is(.so-glyph-ask, .so-glyph-needs)::after { width: 2px; height: 9px; border-block: 5px solid; border-block-end-width: 2px; }
+.so-glyph-live { color: var(--so-info); }
+.so-glyph-live::before { opacity: .25; }
+.so-glyph-live::after { width: 10px; height: 10px; border: 2px solid; border-left-color: transparent; border-radius: 50%; transform: rotate(45deg); }
+.so-glyph-muted { color: var(--so-muted); }
+.so-glyph-muted::before { opacity: .45; }
+.so-glyph-muted::after { width: 8px; border-top: 2px solid; }
