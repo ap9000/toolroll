@@ -112,6 +112,11 @@ pub mod groups {
     pub const WORKING: &str = "Working";
     pub const DONE: &str = "Done";
 }
+pub mod terminal {
+    pub const SKIPPED: &str = "–";
+    pub const ENDED: &str = "—";
+    pub const ENTER: &str = "⏎";
+}
 pub mod symbols {
     pub const GENERAL: &str = "gearshape.fill";
     pub const AGENTS: &str = "cpu";
@@ -158,6 +163,8 @@ pub mod verbs {
     pub const STOP: &str = "Stop";
     pub const RETRY: &str = "Retry";
 }
+
+pub const WORKING_FRAMES: [&str; 4] = ["◐", "◓", "◑", "◒"];
 
 #[derive(Clone, Copy, Debug)]
 pub struct ContentColors {

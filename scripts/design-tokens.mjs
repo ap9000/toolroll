@@ -290,6 +290,7 @@ function swift(themes) {
 
 const snake = key => kebab(key).replaceAll("-", "_");
 function rust(themes) {
+  const frames = Array.from(vocabulary.marks.running.tui);
   const groups = Object.entries(vocabulary).map(([group,items]) => [
     "pub mod "+group+" {",
     ...Object.entries(items).map(([key,item]) => {
@@ -323,6 +324,7 @@ function rust(themes) {
     "    pub role: Role,",
     ...["word","sf","web","tui"].map(key => "    pub "+key+": &'static str,"),
     "    pub filled: bool,", "}", ...groups, "",
+    `pub const WORKING_FRAMES: [&str; ${frames.length}] = [${frames.map(quote).join(", ")}];`, "",
     "#[derive(Clone, Copy, Debug)]", "pub struct ContentColors {",
     ...themeable.map(key => "    pub "+snake(key)+": "+(key === "terminal.ansi" ? "[Rgb; 16]" : "Rgb")+","),
     "}", "pub struct BuiltInTheme {", "    pub id: &'static str,", "    pub name: &'static str,", "    pub light: ContentColors,", "    pub dark: ContentColors,", "}",

@@ -122,6 +122,11 @@ export const VOCABULARY = {
     "working": "Working",
     "done": "Done"
   },
+  "terminal": {
+    "skipped": "–",
+    "ended": "—",
+    "enter": "⏎"
+  },
   "symbols": {
     "general": "gearshape.fill",
     "agents": "cpu",

@@ -984,15 +984,15 @@ pub struct Marks {
 }
 
 pub const UNICODE: Marks = Marks {
-    needs: "●",
-    running: "◐",
+    needs: status::NEEDS_YOU.tui,
+    running: WORKING_FRAMES[0],
     passed: marks::PASSED.tui,
-    failed: "✕",
-    paused: "‖",
-    todo: "○",
-    skipped: "–",
-    ended: "·",
-    enter: "⏎",
+    failed: marks::FAILED.tui,
+    paused: status::STOPPED.tui,
+    todo: status::QUEUED.tui,
+    skipped: terminal::SKIPPED,
+    ended: terminal::ENDED,
+    enter: terminal::ENTER,
 };
 
 pub const ASCII: Marks = Marks {
@@ -1007,17 +1007,17 @@ pub const ASCII: Marks = Marks {
     enter: "Enter",
 };
 
-/// Nerd Font icons (Font Awesome's circle, spinner, check, times, pause, circle-o, minus).
+/// Nerd Font icons (Font Awesome's exclamation, spinner, check, times, pause, circle-o, minus).
 pub const NERD: Marks = Marks {
-    needs: "\u{f111}",
+    needs: "\u{f12a}",
     running: "\u{f110}",
     passed: "\u{f00c}",
     failed: "\u{f00d}",
     paused: "\u{f04c}",
     todo: "\u{f10c}",
     skipped: "\u{f068}",
-    ended: "·",
-    enter: "⏎",
+    ended: terminal::ENDED,
+    enter: terminal::ENTER,
 };
 
 impl Glyphs {
@@ -1045,12 +1045,12 @@ pub fn ascii_of(c: char) -> Option<char> {
         '↑' => '^',
         '›' => '>',
         '—' | '–' | '−' => '-',
-        '‖' => '=',
+        '‖' | '■' => '=',
         '●' => '*',
         '•' => '*',
-        '◐' => '~',
-        '✓' => '+',
-        '✕' => 'x',
+        '◐' | '◓' | '◑' | '◒' => '~',
+        '✓' | '✔' => '+',
+        '✕' | '✗' => 'x',
         '○' => 'o',
         '⏎' => '>',
         '⋯' => '~',

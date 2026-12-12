@@ -339,6 +339,11 @@ public enum Vocabulary {
         public static let working = "Working"
         public static let done = "Done"
     }
+    public enum Terminal {
+        public static let skipped = "–"
+        public static let ended = "—"
+        public static let enter = "⏎"
+    }
     public enum Symbols {
         public static let general = "gearshape.fill"
         public static let agents = "cpu"

@@ -199,13 +199,12 @@ pub(crate) fn draw_right(f: &mut Frame, app: &mut App, area: Rect) {
         return;
     };
     // Head: the task (a link to its page in the console, ours: link.rs), provenance facts, and the pipeline strip.
-    // Give each fact one home (Prägnanz): when the pipeline strip already carries the active stage and there is no
-    // mid-build Question chip to surface, omit the duplicate status badge beside the title.
+    // The pipeline already names the stage unless a question takes precedence.
     let show_title_badge =
         item.question().is_some() || !app.steps.as_ref().is_some_and(pipeline_carries_stage);
-    let badge = show_title_badge.then(|| match look_of(&item).2 {
-        None => sheet::chip(&fit(&item.word, 14)),
-        Some(role) => sheet::badge(&fit(&item.word, 14), role),
+    let badge = show_title_badge.then(|| {
+        let (mark, style, _) = look_of(&item);
+        Span::styled(format!("{} {}", mark, fit(&item.word, 14)), style)
     });
     let badge_w = badge.as_ref().map(|b| width(&b.content) + 2).unwrap_or(0);
     let title = fit(&item.title, w.saturating_sub(badge_w));
@@ -327,7 +326,9 @@ pub(crate) fn draw_right(f: &mut Frame, app: &mut App, area: Rect) {
             let frames = if app.prefs.settings.glyphs == crate::theme::Glyphs::Ascii {
                 [marks().running, "/", "-", "\\"]
             } else {
-                [marks().running, "◓", "◑", "◒"]
+                let mut frames = crate::theme::WORKING_FRAMES;
+                frames[0] = marks().running;
+                frames
             };
             frames[app.spinner_frame % frames.len()]
         } else {
@@ -399,14 +400,6 @@ pub(super) fn draw_question(
         return;
     }
     let inner = if roomy {
-        sheet::outline(
-            f.buffer_mut(),
-            Rect {
-                height: area.height.saturating_sub(1),
-                ..area
-            },
-            needs_you(),
-        );
         Rect {
             x: area.x + 2,
             y: area.y + 1,
@@ -420,8 +413,7 @@ pub(super) fn draw_question(
     let mut lines = vec![];
     if roomy {
         lines.push(Line::from(vec![
-            sheet::chip("Needs you"),
-            Span::styled("  The agent asks", dim()),
+            Span::styled(format!("{} {}", marks().needs, crate::theme::status::NEEDS_YOU.word), needs_you()),
         ]));
     }
     lines.push(Line::from(vec![
@@ -475,7 +467,6 @@ pub(crate) fn draw_composer(f: &mut Frame, app: &mut App, area: Rect, roomy: boo
         if crate::theme::fills() {
             sheet::paint(f.buffer_mut(), r, base().patch(crate::theme::raised()));
         }
-        sheet::outline(f.buffer_mut(), r, line());
         Rect {
             x: r.x + 2,
             y: r.y + 1,
