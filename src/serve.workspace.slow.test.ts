@@ -108,7 +108,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     (/<h3 id="p-now">Now<\/h3>([\s\S]*?)<\/section>/.exec(await page(cookie, `/projects/${basename(project)}`))?.[1] ?? "").replace(/<[^>]*>/g, "");
   /** The Needs-you count the shell's rail wears on Work (shell.tsx), or null when it wears none. */
   const railNeedsOf = (html: string): string | null =>
-    /<a class="so-nav" href="\/"[^>]*>(?:(?!<\/a>)[\s\S])*?<span class="so-nav-l">Work<\/span><span class="k-count[^"]*"[^>]*data-needs-count="true">(\d+)<\/span>/.exec(html)?.[1] ?? null;
+    /<a class="so-nav" href="\/"[^>]*>(?:(?!<\/a>)[\s\S])*?<span class="so-nav-l">Home<\/span><span class="k-count[^"]*"[^>]*data-needs-count="true">(\d+)<\/span>/.exec(html)?.[1] ?? null;
   /** Which views list each task (the old row's data-work-views): the Work views' own pages, read whole. */
   const viewsOf = async (cookie: string, query = ""): Promise<Record<string, string[]>> => {
     const out: Record<string, string[]> = {};
@@ -1227,7 +1227,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
       const html = await page(cookie, path);
       // The rail's Work wears the one Needs-you count (S2a), and the count opens Work's Needs you for the project in view.
       const workspace = workspaceOf(html);
-      const work = workspace.navigation.find(one => one.label === "Work");
+      const work = workspace.navigation.find(one => one.label === "Home");
       expect(workspace.needsYou?.count ?? 0, path).toBe(work?.count ?? 0);
       return { sidebar: Number(railNeedsOf(html)), navigation: work?.count, href: workspace.needsYou?.href };
     };

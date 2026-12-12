@@ -14,12 +14,12 @@ a.so-nav { display: flex; align-items: center; gap: var(--so-space-sm); min-widt
 .so-nav[aria-current] > .k-i { opacity: 1; }
 a.so-nav-sub { font-weight: 400; }
 .so-nav-n { color: var(--so-muted); font-size: 12px; }
-.so-kbd { font: 500 11px/1 var(--so-font-mono); color: var(--so-muted); border: 1px solid var(--so-line); border-radius: var(--so-radius-badge); padding: 2px 5px; background: var(--so-paper); }
+.so-kbd { font: 500 11px/1 var(--so-font-mono); color: var(--so-muted); border-radius: var(--so-radius-badge); padding: 2px 5px; background: var(--so-paper); }
 .so-pdot { width: 16px; display: inline-grid; place-items: center; flex: none; }
 .so-pdot::before { content: ""; width: 7px; height: 7px; border-radius: 2px; background: var(--so-muted); opacity: .55; }
 .so-rail-h { margin: 0; padding: 14px var(--so-space-sm) var(--so-space-xs); font: 500 12px/1 var(--so-font-sans); color: var(--so-muted); }
 .so-rail-projects { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; }
-.so-acct { display: grid; gap: var(--so-space-xs); padding: var(--so-space-sm) 0 0 var(--so-space-sm); border-top: 1px solid var(--so-line); margin-top: 6px; }
+.so-acct { display: grid; gap: var(--so-space-xs); padding: var(--so-space-sm) 0 0 var(--so-space-sm); margin-top: 6px; }
 .so-acct-row { display: flex; align-items: center; gap: var(--so-space-sm); font: var(--so-typography-label); }
 .so-acct-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .so-av { width: 20px; height: 20px; border-radius: 50%; display: inline-grid; place-items: center; background: var(--so-ink); color: var(--so-paper); font: 600 11px/1 var(--so-font-sans); flex: none; }
@@ -53,7 +53,7 @@ a.so-nav-sub { font-weight: 400; }
 }
 
 @media (max-width: 760px) {
-  .so-ph { display: flex; align-items: center; gap: 2px; flex: none; height: 52px; padding: 0 var(--so-space-xs); padding-top: env(safe-area-inset-top); box-sizing: content-box; position: sticky; top: 0; z-index: 8; background: var(--so-paper); border-bottom: 1px solid var(--so-line); }
+  .so-ph { display: flex; align-items: center; gap: 2px; flex: none; height: 52px; padding: 0 var(--so-space-xs); padding-top: env(safe-area-inset-top); box-sizing: content-box; position: sticky; top: 0; z-index: 8; background: var(--so-raised); }
   .so-ph .k-dock-needs { padding-inline: var(--so-space-sm); color: var(--so-nav-ink); font-variant-numeric: tabular-nums; }
   .so-ph-t { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 16px/1.2 var(--so-font-sans); padding-left: var(--so-space-xs); }
   .so-ph .k-dock-needs-s { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--so-muted); font: var(--so-typography-caption); }

@@ -7,6 +7,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { LIBRARY_LABEL } from "../contracts/library-types.js";
 import type { BrowserProjectState, BrowserTaskRow, BrowserTasksView, BrowserWorkspace, BrowserWorkView } from "../browser-workspace.js";
 import { KButton, KChip, KCount, KDockNeeds, KGroup, KIcon, KOverlay, RowStatusGlyph } from "./ui/kit/index.js";
 import { STATE_WORDS } from "../agent-state-words.js";
@@ -64,7 +65,7 @@ export function publishNeeds(states: readonly BrowserProjectState[], total: numb
   if (count !== null) publish(value.href, count);
 }
 
-const NAV_ICONS: Record<string, KitIcon> = { Work: "tasks", Roadmap: "board", Archive: "file", Home: "home", Tasks: "tasks", Flows: "flows", Agents: "agents", Projects: "projects", Settings: "settings" };
+const NAV_ICONS: Record<string, KitIcon> = { Work: "tasks", [LIBRARY_LABEL]: "file", Home: "home", Tasks: "tasks", Flows: "flows", Agents: "agents", Projects: "projects", Settings: "settings" };
 export const OPEN_SEARCH_EVENT = "so:open-search";
 const openSearch = (trigger?: HTMLElement | null): void => { window.dispatchEvent(new CustomEvent(OPEN_SEARCH_EVENT, { detail: trigger ?? null })); };
 
@@ -239,14 +240,14 @@ export function PhoneHeader({ workspace, title, back, states, current, trailing 
   const [sheet, setSheet] = useState<HTMLElement | null>(null);
   const view = workspace.view;
   const Title = (!view && workspace.conversation) || view?.kind === "work" || view?.kind === "roadmap" || view?.kind === "roadmap-item" ||
-    view?.kind === "archive" || (view?.kind === "agents" && !view.selected) ? "h1" : "p";
+    view?.kind === "library" || view?.kind === "archive" || (view?.kind === "agents" && !view.selected) ? "h1" : "p";
   const work = view?.kind === "work" && !view.deck && view.list.layout !== "board" &&
     ["all", "needs-you"].includes(view.list.tabs.find(tab => tab.active)?.key ?? "all");
   return <header className="so-ph">
     {back ? <a className="k-btn k-btn-ghost k-btn-icon" href={back} aria-label="Back" title="Back"><KIcon name="back" /></a>
       : <KButton variant="ghost" iconOnly="menu" label="Open navigation" aria-haspopup="dialog" onClick={event => setSheet(event.currentTarget)} />}
     {work ? <span className="so-ph-t">{view.projectName}</span> : <Title className="so-ph-t">{title}
-      {workspace.projects.length > 1 && workspace.needsYou && <span className="k-dock-needs-s">{workspace.needsYou.scope === null
+      {view?.kind !== "library" && view?.kind !== "library-item" && workspace.projects.length > 1 && workspace.needsYou && <span className="k-dock-needs-s">{workspace.needsYou.scope === null
         ? "All projects" : workspace.projects.find(one => one.path === workspace.needsYou?.scope)?.name}</span>}
     </Title>}
     {trailing}

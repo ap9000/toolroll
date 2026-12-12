@@ -5,6 +5,7 @@
  * also looks through older and archived tasks. Reads only.
  */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { LIBRARY_LABEL, type LibraryView } from "../contracts/library-types.js";
 import type { BrowserWorkspace } from "../browser-workspace.js";
 import { KButton, KChip, KIcon, KInput } from "./ui/kit/index.js";
 import { isPhone } from "./ui/kit/behavior.js";
@@ -12,7 +13,7 @@ import type { ChipTone } from "../design/kit.js";
 import { OPEN_SEARCH_EVENT, ShellOverlay } from "./shell.js";
 import { ROADMAP_KEY_EVENT, type RoadmapShortcutAction } from "../keymap-global.js";
 
-export type SearchEntry = { kind: "task" | "roadmap" | "project" | "chat" | "setting" | "page" | "action"; title: string; sub: string; href: string; chip?: { word: string; tone: ChipTone } | null; also?: string; legacy?: boolean; needs?: boolean; roadmapAction?: RoadmapShortcutAction };
+export type SearchEntry = { kind: "task" | "library" | "roadmap" | "project" | "chat" | "setting" | "page" | "action"; title: string; sub: string; href: string; chip?: { word: string; tone: ChipTone } | null; also?: string; legacy?: boolean; needs?: boolean; roadmapAction?: RoadmapShortcutAction };
 
 /** Every place a person might look for, by the name they'd type; `also` holds the other words that should find it. */
 export const DESTINATIONS: readonly (readonly [title: string, href: string, where: string, also?: string])[] = [
@@ -44,9 +45,9 @@ export const DESTINATIONS: readonly (readonly [title: string, href: string, wher
   ["Show advanced features", "/settings/general?section=advanced", "Settings → General", "advanced features menus flows agents spend more pages"],
   ["Spend", "/spend", "Settings → Spend", "monthly limits budget cap cost usage"],
   ["Terminals", "/term", "Agents", "shell console"],
-  ["Direct Chats", "/direct-chats", "Agents", "direct chat claude codex gemini pi conversation review ship"],
-  ["Roadmap", "/roadmap", "Roadmap", "backlog board inbox next up kanban issues"],
-  ["Archive", "/archive", "Archive", "archived put away restore done"],
+  ["Direct Chats", "/direct-chats", "Chat", "direct chat claude codex gemini pi conversation review ship"],
+  ["Roadmap", "/roadmap", "Home", "backlog board inbox next up kanban issues"],
+  ["Archive", "/archive", "Home", "archived put away restore done"],
 ];
 /** Old names people still type, and where each thing lives now. */
 export const LEGACY: readonly (readonly [title: string, href: string, now: string, also?: string])[] = [
@@ -104,13 +105,11 @@ export function searchIndex(workspace: BrowserWorkspace): SearchEntry[] {
     ...roadmapItems,
     ...workspace.projects.map((one): SearchEntry => ({ kind: "project", title: one.name, sub: "Project", href: one.href })),
     ...(workspace.chats ?? []).map((one): SearchEntry => ({ kind: "chat", title: one.title, sub: one.kind === "task" ? "Task chat" : "Project chat", href: one.href })),
-    ...workspace.navigation.map((one): SearchEntry => ({ kind: "page", title: one.label, sub: "", href: one.href })),
+    ...workspace.navigation.map((one): SearchEntry => ({ kind: "page", title: one.label, sub: "", href: one.href, also: one.href === "/agents" ? "computers builders live" : one.href === "/library" ? "canvas references files reports" : one.href === "/" ? "work tasks" : "" })),
     { kind: "page", title: "Chat with the lead", sub: "Chat", href: "/chat", also: "lead ask" },
     { kind: "page", title: "Projects", sub: "Manage projects", href: "/projects", also: "add repository open project" },
-    // Off the rail since Work (S2a); with Settings → Advanced on they stay one search away.
     ...(workspace.advanced === false ? [] : [
-      { kind: "page" as const, title: "Flows", sub: "Settings → General → Advanced", href: "/flows", also: "automation recipes" },
-      { kind: "page" as const, title: "Agents", sub: "Settings → General → Advanced", href: "/agents", also: "computers builders live" },
+      { kind: "page" as const, title: "Flows", sub: "Agents", href: "/flows", also: "automation recipes" },
     ]),
     ...DESTINATIONS.map(([title, href, where, also]): SearchEntry => ({ kind: "setting", title, sub: where, href, ...(also ? { also } : {}) })),
     ...LEGACY.map(([title, href, now, also]): SearchEntry => ({ kind: "page", title, sub: `Now ${now}`, href, legacy: true, ...(also ? { also } : {}) })),
@@ -123,7 +122,7 @@ const matches = (entry: SearchEntry, words: readonly string[]): boolean => {
 };
 /** A destination whose own name starts with the words beats one that merely mentions them. */
 const rank = (entry: SearchEntry, query: string): number => { const title = entry.title.toLowerCase(); return title.startsWith(query) ? 0 : title.includes(query) ? 1 : 2; };
-export const GROUP_NAMES: Record<SearchEntry["kind"], string> = { task: "Tasks", roadmap: "Roadmap", project: "Projects", chat: "Chats", setting: "Settings", page: "Go to", action: "Actions" };
+export const GROUP_NAMES: Record<SearchEntry["kind"], string> = { task: "Tasks", library: LIBRARY_LABEL, roadmap: "Roadmap", project: "Projects", chat: "Chats", setting: "Settings", page: "Go to", action: "Actions" };
 
 /** The panel's results, in its groups: with no words, what needs you and the main pages; with words, the best of each. */
 export function searchResults(workspace: BrowserWorkspace, raw: string): SearchEntry[] {
@@ -186,8 +185,32 @@ function SearchPanel({ workspace, trigger, onClose }: { workspace: BrowserWorksp
   const [selected, setSelected] = useState(0);
   const listId = useId();
   const list = useRef<HTMLDivElement>(null);
-  const results = useMemo(() => searchResults(workspace, query), [workspace, query]);
-  const shown = results.filter(one => one.kind !== "action").length;
+  const local = useMemo(() => searchResults(workspace, query), [workspace, query]);
+  const [match, setFound] = useState<{ workspace: BrowserWorkspace; view: LibraryView } | null>(null);
+  const term = query.trim();
+  const found = match?.workspace === workspace && match.view.query.q === term ? match.view : null;
+  useEffect(() => {
+    setFound(null);
+    if (!term || term.length > 200) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void fetch("/engine/library/search?q=" + encodeURIComponent(term), { signal: controller.signal, cache: "no-store" })
+        .then(async response => response.ok ? await response.json() as LibraryView : null)
+        .then(view => { if (!controller.signal.aborted && view?.kind === "library") setFound({workspace,view}); })
+        .catch(() => { /* Keep local results and the Library search link available. */ });
+    }, 180);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [term,workspace]);
+  const shown = local.filter(one => one.kind !== "action").length;
+  const split = term ? shown : local.length;
+  const results = local.slice(0,split);
+  if (term && term.length <= 200) {
+    if (found) for (const row of found.items.slice(0, 5)) {
+      results.push({ kind: "library", title: row.title, sub: row.project === row.title ? "" : row.project, href: "/library?item=" + encodeURIComponent(row.id) });
+    }
+    results.push({ kind: "library", title: "Search Library", sub: "", href: "/library?q=" + encodeURIComponent(term) });
+  }
+  results.push(...local.slice(split));
   const total = query.trim() === "" ? 0 : searchIndex(workspace).filter(one => matches(one, query.trim().toLowerCase().split(/\s+/))).length;
   useEffect(() => { setSelected(0); }, [query]);
   useEffect(() => { list.current?.querySelector<HTMLElement>(`[data-index="${selected}"]`)?.scrollIntoView({ block: "nearest" }); }, [selected]);
@@ -204,7 +227,7 @@ function SearchPanel({ workspace, trigger, onClose }: { workspace: BrowserWorksp
   let last: string | null = null;
   return <ShellOverlay className="so-cmdk" label="Search" trigger={trigger} onClose={onClose}>
     <div className="so-cmdk-h"><KIcon name="search" />
-      <label className="k-sr" htmlFor={`${listId}-q`}>Search tasks, projects, chats and settings</label>
+      <label className="k-sr" htmlFor={`${listId}-q`}>Search tasks, Library, projects, chats and settings</label>
       <KInput id={`${listId}-q`} className="so-cmdk-in" type="search" autoFocus autoComplete="off" spellCheck={false} placeholder="Search or type a command"
         role="combobox" aria-expanded="true" aria-controls={listId} aria-activedescendant={results.length > 0 ? `${listId}-${selected}` : undefined}
         value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
@@ -214,7 +237,7 @@ function SearchPanel({ workspace, trigger, onClose }: { workspace: BrowserWorksp
       <KButton variant="ghost" sm={!isPhone()} iconOnly="x" label="Close" className="so-cmdk-x" data-k-close="" />
     </div>
     <div className="so-cmdk-list" id={listId} role="listbox" aria-label="Results" ref={list}>
-      {query.trim() !== "" && shown === 0 && <p className="so-cmdk-none">Nothing here matches “{query.trim()}”. See all results to look through older tasks too.</p>}
+      {query.trim() !== "" && shown === 0 && found?.count === 0 && <p className="so-cmdk-none">Nothing here matches “{query.trim()}”. See all results to look through older tasks too.</p>}
       {results.map((entry, at) => {
         const group = query.trim() === "" && entry.kind === "task" ? "Needs you" : GROUP_NAMES[entry.kind];
         const head = group !== last ? <p className="so-cmdk-g" role="presentation">{group}</p> : null;

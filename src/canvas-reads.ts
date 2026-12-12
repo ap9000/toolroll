@@ -1022,6 +1022,27 @@ function taskFileTask(dirs: DirScope, folder: HeldDir, id: string): string | nul
   return str(record(task)?.["id"], 200) ?? str(task, 200);
 }
 
+/** A web read uses the same bounded cache and pin readers. Only saved captures, no checkout commands. */
+export function savedCanvas(deps: CanvasReadDeps, scope: CanvasScope, project: string) {
+  const repo = resolveCanvasProject(scope, project);
+  const { listing } = locate(deps, scope, repo, null, true);
+  const notes = { project: listing.project, ...readPins(deps, repo, listing) };
+  if (!scope.canSee(repo)) throw new CanvasReadError("not_found", "No such project.");
+  return { listing, notes };
+}
+
+/** A full size web image, held open for both the digest and the read. */
+export function savedCanvasImage(deps: CanvasReadDeps, scope: CanvasScope, params: CanvasImageParams) {
+  const { repo, capture } = findCapture(deps, scope, params);
+  return withCapture(deps, repo, capture, (dirs, file, digest, mime) => {
+    const data = dirs.readAt(file, 0, file.stats.size);
+    if (!data || !scope.canSee(repo) || createHash("sha256").update(data).digest("hex") !== digest) {
+      throw new CanvasReadError("not_found", "That capture changed. Open it again.");
+    }
+    return { digest, mime, data };
+  });
+}
+
 /** A project's pins (on one screen, when named) with their status and the task each became. No git. */
 export function canvasPins(deps: CanvasReadDeps, scope: CanvasScope, params: { project: unknown; screen?: unknown }): CanvasPins {
   if (params.screen !== undefined && params.screen !== null && (typeof params.screen !== "string" || !SCREEN_ID.test(params.screen))) {

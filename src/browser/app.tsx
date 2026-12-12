@@ -75,7 +75,7 @@ function scopeOf(workspace: BrowserWorkspace): DraftScope | null {
 
 function canRefreshWorkspace(): boolean { return !document.hidden && navigator.onLine !== false; }
 
-const FULL_WIDTH_PAGES = new Set(["/tasks", "/tasks/archive", "/archive", "/agents", "/code", "/roadmap"]);
+const FULL_WIDTH_PAGES = new Set(["/tasks", "/tasks/archive", "/archive", "/library", "/agents", "/code", "/roadmap"]);
 
 /** The page's message box as it starts: the draft saved for its conversation, or the words a link started. A server or
  * hydrating render (render-env.ts) reads no browser storage: the saved draft is restored once the page has hydrated. */
@@ -192,9 +192,10 @@ export function useWorkspace(initial: BrowserWorkspace) {
   const liveTask = (page.view?.kind === "task" && page.view.live != null || focusLive !== null) && !page.sensitive;
   // The Agents board follows the workspace too, and its opened agent's own room nudges it (agents-view.tsx).
   // Work follows the workspace the same way: its counts and rows move as work does, and an act given in place re-reads it.
-  const agentsBoard = (page.view?.kind === "agents" || page.view?.kind === "work") && !page.sensitive;
+  const livePage = (page.view?.kind === "agents" || page.view?.kind === "work" ||
+    page.view?.kind === "library" || page.view?.kind === "library-item") && !page.sensitive;
   // On a sensitive page no room opens at all (live.ts setLiveQuiet, set by WorkspaceApp), whatever this follows.
-  const followsWorkspace = Boolean(page.conversation || page.refreshSeconds || agentsBoard);
+  const followsWorkspace = Boolean(page.conversation || page.refreshSeconds || livePage);
   const check = useCallback(async (force = true, retry = false): Promise<void> => {
     clearRefreshRetry();
     if (!mounted.current || state.current.stale || provisional.current || !(followsWorkspace || liveTask) || !canRefreshWorkspace()) return;
@@ -271,11 +272,11 @@ export function useWorkspace(initial: BrowserWorkspace) {
 
   // The task's room says it changed: read now (live-task.tsx).
   useEffect(() => {
-    if (!liveTask && !agentsBoard) return;
+    if (!liveTask && !livePage) return;
     const nudge = () => { void check(true); };
     window.addEventListener(WORKSPACE_NUDGE, nudge);
     return () => { window.removeEventListener(WORKSPACE_NUDGE, nudge); };
-  }, [check, liveTask, agentsBoard]);
+  }, [check, liveTask, livePage]);
 
   useEffect(() => {
     mounted.current = true;
@@ -759,7 +760,7 @@ function useWindowStaysPut(epoch: number) {
 /** The views built from the revamp kit; a server page says so with `data-kit-page` on its root, or by drawing the kit's
  * own phone header (`k-ph`: pageHeader, phoneHeader, settingsShell), which the shell's phone header replaces. */
 const KIT_VIEWS = new Set([
-  "tasks", "task", "agents", "work", "search", "projects", "flow", "roadmap", "roadmap-item", "archive",
+  "tasks", "task", "agents", "work", "search", "projects", "flow", "roadmap", "roadmap-item", "archive", "library", "library-item",
   // SettingsBrowserView (all 22 render KSettingsShell)
   "settings-home", "settings-area", "settings-spend", "settings-mode", "settings-mode-confirm",
   "settings-control", "settings-models", "settings-tools", "settings-project", "settings-project-picker",
@@ -887,7 +888,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
     : view?.kind === "roadmap-item" ? view.detail.item.id
     : view?.kind === "agents" ? view.live ? "Live" : view.selected ? view.selected.project ?? "Agent" : "Agents"
     : crumbs.at(-1)?.label ?? section;
-  const back = view?.kind === "roadmap-item" ? "/roadmap"
+  const back = view?.kind === "library-item" ? view.back : view?.kind === "roadmap-item" ? "/roadmap"
     : view?.kind === "agents" && (view.live || view.selected) ? "/agents" : null;
   useEffect(notifyWorkspaceRendered, [epoch]);
   useWindowStaysPut(epoch);

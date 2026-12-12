@@ -20,6 +20,7 @@ import { V217_ALL_ADDED_DDL } from "../src/dispatch-skip-schema.js";
 import { V218_ALL_ADDED_DDL } from "../src/review-check-schema.js";
 import { V219_WIDENED } from "../src/grok-credential-schema.js";
 import { V217_TASK_ARCHIVE_DDL, V220_TASK_ARCHIVE_DDL, V220_WIDENED } from "../src/move-to-roadmap-schema.js";
+import { V223_ALL_ADDED_DDL } from "../src/library-schema.js";
 import { V221_ALL_ADDED_DDL } from "../src/plan-committee-schema.js";
 import { BASELINE_SCHEMA } from "../src/store-baseline.js";
 import { V203_CRASH_RECOVERIES_COLUMN } from "../src/run-host-schema.js";
@@ -49,9 +50,12 @@ function withoutAdded(schema: string, added: string): string {
   return schema.replace(statement, "");
 }
 
+export const V221_SHAPE_SHA256 = "f2c1219bc3541a84db1408f4a16912eb97ed2b6dd23edf5cf7f1943eff675d97";
+export const v221Schema = (): string => V223_ALL_ADDED_DDL.reduce(withoutAdded, BASELINE_SCHEMA);
+
 /** The v220 baseline, before v221 added task_plan_mode. */
 export const v220Schema = (): string => {
-  let out = BASELINE_SCHEMA;
+  let out = v221Schema();
   for (const added of V221_ALL_ADDED_DDL) out = withoutAdded(out, added);
   return out;
 };

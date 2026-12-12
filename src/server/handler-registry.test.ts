@@ -51,6 +51,9 @@ describe('the server', () => {
     store = openStore(':memory:');
     const alex = addApprover(store, 'alex', new Date());
     if (!alex.ok) throw new Error('alex');
+    // The item routes resolve their object before dispatch, even for an unrestricted session.
+    store.handle.exec(`INSERT INTO library_item(id,kind,scope,owner,created_by_kind,title,created_at,updated_at)
+      VALUES('one','page','general','alex','person','Budget','t','t')`);
     password = alex.token;
     server = createDecisionServer({ store, evidenceRoot: '/unused-registry-evidence', repo: REPO });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));

@@ -215,6 +215,8 @@ import { createPhoneSettingsHandlers } from './server/settings-phone.js';
 import { createPhoneAccess, workspaceLabelOf } from './companion/access.js';
 import { createCompanionReads } from './companion/reads.js';
 import { CanvasCaptureManager } from './canvas-capture.js';
+import { libraryHandlers, libraryProject } from "./server/library.js";
+import { indexLibrary, indexLibraryOffThread } from "./library/indexer.js";
 import { canvasHandlers } from './server/canvas.js';
 import { canvasServerFence } from './invoke.js';
 import { withCompanionCanvas } from './companion/canvas.js';
@@ -329,6 +331,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     get passwordAllowed() { return passwordAllowed; },
     get sessions() { return sessions; },
     get browserKeys() { return browserKeys; },
+    libraryProject: (who, request, id) => libraryProject(handlerRuntime, who, request, id),
     get deferredProjectVisible() { return deferredProjectVisible; },
   });
 
@@ -2452,6 +2455,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // restores the context it was started in, never a request's) read folders as the console's work does.
   // A rehearsal (the deploy check, release-from-main.md) answers pages only: no queue, no team, no lead upkeep.
   if (options.rehearsal !== true) server.once('listening', () => consoleFolders(options, identities, () => {
+    if (!options.backgroundChecks) void syncLibrary();
     team.start();
     personalQueue.start();
     const runFollow = (trigger: "receipt" | "sweep") => runLeadFollowPass({ store, repos: managedRepos, evidenceRoot, clock, trigger,
@@ -2483,6 +2487,22 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // services Toolroll uses is asked here, on a timer, and a page reads the last answer. A page visit never starts a
   // process or a network call, and never acts on what a check finds: lifting a sign-in pause and the lead-by-default
   // rule run from this pass (or a person's Check now), not from a GET.
+  let libraryState: "starting" | "delayed" | undefined =
+    options.backgroundChecks && !options.rehearsal && !store.isDemo() ? "starting" : undefined;
+  async function syncLibrary() {
+    if (leadClosing || store.isDemo()) return;
+    try {
+      const file = store.databaseFile();
+      const shown = visibleNow();
+      if (options.backgroundChecks && file && file !== ":memory:") {
+        await indexLibraryOffThread(file, evidenceRoot, store.listProjects().map(p => p.path).filter(shown));
+      } else indexLibrary(store, evidenceRoot, shown);
+      libraryState = undefined;
+    } catch {
+      // The next maintenance pass retries. Reads still recheck the native source.
+      libraryState = "delayed";
+    }
+  }
   let backgroundChecks: ReturnType<typeof startMaintenance> | null = null;
   let agentsCheckedAt = 0;
   if (options.backgroundChecks === true && options.rehearsal !== true) server.once('listening', () => {
@@ -2499,7 +2519,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           for (const provider of PROVIDER_IDS.filter(isKeyedProvider).filter(one => one !== "claude" && one !== "codex")) waits.push(connectionCheck(provider).catch(() => undefined));
         }
         // Project identities, resolved off the thread: what pages asked about, and answers gone stale.
-        waits.push(identities.refresh([...configuredPaths, ...exactRepos(), ...(options.currentRepos?.() ?? []), ...store.listProjects().map(one => one.path), ...store.knownRepos()]));
+        waits.push(identities.refresh([...configuredPaths, ...exactRepos(), ...(options.currentRepos?.() ?? []), ...store.listProjects().map(one => one.path), ...store.knownRepos()]).then(syncLibrary));
         integrations.refreshIfDue();
         const sso = ssoSettings();
         if (sso !== null && (ssoProvider === null || ssoProvider.issuer !== sso.issuer || Date.now() - ssoProvider.at >= 10 * 60_000)) waits.push(providerFor(sso.issuer));
@@ -2786,6 +2806,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     ...createPanelHandlers(handlerRuntime).registrations,
     ...createHandoffHandlers(handlerRuntime, { bus: liveBus }).registrations,
     ...createTaskOverviewHandlers(handlerRuntime).registrations,
+    ...libraryHandlers(handlerRuntime, () => libraryState),
     ...canvasHandlers(handlerRuntime, captures),
     ...sharedBrowserHandlers.registrations,
   ]);

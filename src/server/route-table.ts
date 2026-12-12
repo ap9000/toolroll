@@ -30,6 +30,7 @@ export type ProjectResolver =
   | "session" // the session's open project, or the bearer's X-Standing-Orders-Project header
   | "form" // a `repo` field in the posted form (falls back to the session)
   | "form-path" // project selection/opening names `path`; blank explicitly means no project
+  | "library-item" // admitted item, including explicitly shared General items
   | "task" // the task named in /t/:id
   | "task-ref" // the task ref number in /approve/:n (a release's opaque push locator)
   | "run" // the run behind /r/:id
@@ -616,6 +617,17 @@ post("tasks", "engine.tasks.handoff", `^\\/engine\\/tasks\\/${TASK}\\/handoff$`,
 // Universal Lead coordinator selection via JSON (TUI / CLI / Engine).
 post("settings", "engine.lead.provider", "/engine/lead/provider", { callers: ["cookie", "bearer"], project: "none", limited: "deny", jsonBody: true, ...anyApprover("Sign in as an approver to switch Lead's coordinator provider.", "/settings/lead") });
 // Canvas checks the selected project and caller again on each launch.
+const LIBRARY = { callers: ["cookie"], project: "none", limited: "unscoped", ...free } as const;
+get("pages", "library.page", "/library", LIBRARY);
+get("pages", "canvas.alias", "/canvas", LIBRARY);
+get("pages", "canvas.item", "^/canvas/[a-zA-Z0-9_-]{1,100}$", { ...LIBRARY, sample: "/canvas/one" });
+get("pages", "engine.library.items", "/engine/library/items", LIBRARY);
+get("pages", "engine.library.search", "/engine/library/search", LIBRARY);
+for (const [name, suffix] of [["item", ""], ["image", "/image"], ["download", "/download"]] as const) {
+  get("pages", `engine.library.${name}`, `^/engine/library/items/[a-zA-Z0-9_-]{1,100}${suffix}$`,
+    { ...LIBRARY, project: "library-item", sample: `/engine/library/items/one${suffix}` });
+}
+
 const CANVAS = { callers: ["cookie"], project: "none", limited: "unscoped", ...free, ...anyApprover("Sign in as an approver to capture screens.", "/settings/project") } as const;
 get("pages", "engine.canvas.status", "/engine/canvas/status", CANVAS);
 post("pages", "engine.canvas.capture", "/engine/canvas/capture", { ...CANVAS, project: "form", jsonBody: true });

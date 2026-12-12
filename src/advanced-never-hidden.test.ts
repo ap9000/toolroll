@@ -117,12 +117,12 @@ describe("with Advanced off, never hidden", () => {
     expect(off).not.toContain('id="models-providers"');
     expect(on).toContain('id="models-providers"');
   });
-  test("the rail is Work with its count, Roadmap, Archive, Chat and Settings; Flows' and Agents' pages sit under Settings", () => {
+  test("Home keeps the count and Agents stays visible with Advanced off", () => {
     const off = browserNavigationOf("/flows", 3);
-    expect(off.map(one => one.label)).toEqual(["Work", "Roadmap", "Archive", "Chat", "Settings"]);
+    expect(off.map(one => one.label)).toEqual(["Home", "Library", "Chat", "Agents", "Settings"]);
     expect(off[0]).toMatchObject({ count: 3 });
-    expect(off.find(one => one.label === "Settings")?.active).toBe(true);
-    expect(browserNavigationOf("/agents", 0).find(one => one.label === "Settings")?.active).toBe(true);
+    expect(off.find(one => one.label === "Agents")?.active).toBe(true);
+    expect(browserNavigationOf("/agents", 0).find(one => one.label === "Agents")?.active).toBe(true);
     // Computers stays with Advanced off (connecting a builder is part of the main loop; settings plan F2).
     expect(settingsRows(false, true, false).map(one => one.key)).toEqual(["settings", "fleet", "caps", "people", "system"]);
     expect(workToolRows(false, false, true, false).map(one => one.key)).not.toContain("spend");

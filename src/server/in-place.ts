@@ -16,8 +16,8 @@ const SETTINGS_PAGES = [
     "skills", "flows", "knowledge", "learning", "spend", "passwordless"].map(one => `settings.${one}`),
 ];
 
-/** Work (`/`), Roadmap, a task page, Projects, Agents (the list), Search and the Settings pages. (`/tasks` only redirects to Work.) */
-export const IN_PLACE_ROUTES: ReadonlySet<string> = new Set(["home", "roadmap.page", "roadmap.item", "task.page", "projects.page", "agents", "search", ...SETTINGS_PAGES]);
+/** Work (`/`), Library, Roadmap, a task page, Projects, Agents (the list), Search and the Settings pages. (`/tasks` only redirects to Work.) */
+export const IN_PLACE_ROUTES: ReadonlySet<string> = new Set(["home", "library.page", "roadmap.page", "roadmap.item", "task.page", "projects.page", "agents", "search", ...SETTINGS_PAGES]);
 
 /** What may be read ahead with `x-toolroll-read: prefetch`: Work, Roadmap, Projects, Agents (the list, never an opened agent),
  * Search, a task page (Work's panel reads its selected task so). Everything else answers 204. */

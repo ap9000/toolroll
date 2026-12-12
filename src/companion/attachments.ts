@@ -534,12 +534,14 @@ export class AttachmentFiles {
   /** Where a deletion that failed is said (the sweep tries it again). */
   private readonly log: (line: string) => void;
 
-  constructor(root: string, log: (line: string) => void = () => undefined) {
+  constructor(root: string, log: (line: string) => void = () => undefined, existingOnly = false) {
     this.log = log;
-    mkdirSync(root, { recursive: true, mode: 0o700 });
+    if (!existingOnly) mkdirSync(root, { recursive: true, mode: 0o700 });
     if (lstatSync(root).isSymbolicLink()) throw new AttachmentError("unavailable", "Attachments can't be stored on this Mac right now.");
     const real = realpathSync(root);
-    for (const sub of ["blobs", "uploads"]) this.folder(join(real, sub));
+    if (existingOnly) {
+      if (real !== root || !lstatSync(join(real, "blobs")).isDirectory()) throw new AttachmentError("unavailable", "Attachments unavailable.");
+    } else for (const sub of ["blobs", "uploads"]) this.folder(join(real, sub));
     this.root = real;
   }
 

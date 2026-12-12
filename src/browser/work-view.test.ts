@@ -224,14 +224,15 @@ test("Work's stylesheets name no warning or attention colour and no hand-written
   }
 });
 
-test("the rail is Work · Roadmap · Archive · Chat · Settings: Work holds the one Needs-you count, a task's pages and an agent's question; Flows and Agents sit under Settings", () => {
-  const at = (path: string) => browserNavigationOf(path).map(one => [one.label, one.active]);
-  expect(browserNavigationOf("/").map(one => one.label)).toEqual(["Work", "Roadmap", "Archive", "Chat", "Settings"]);
-  expect(at("/chat")).toEqual([["Work", false], ["Roadmap", false], ["Archive", false], ["Chat", true], ["Settings", false]]);
-  expect(at("/roadmap")).toEqual([["Work", false], ["Roadmap", true], ["Archive", false], ["Chat", false], ["Settings", false]]);
-  expect(at("/archive")).toEqual([["Work", false], ["Roadmap", false], ["Archive", true], ["Chat", false], ["Settings", false]]);
-  for (const path of ["/", "/t/x", "/d/7", "/tasks"]) expect(at(path)[0], path).toEqual(["Work", true]);
-  for (const path of ["/flows", "/agents", "/settings/models"]) expect(at(path)[4], path).toEqual(["Settings", true]);
+test("Home owns task and planning views, Library owns Canvas, Agents owns automation", () => {
+  expect(browserNavigationOf("/").map(one => one.label)).toEqual(["Home", "Library", "Chat", "Agents", "Settings"]);
+  for (const [label, paths] of Object.entries({
+    Home:["/", "/t/x", "/d/7", "/tasks", "/archive", "/roadmap", "/roadmap/rm-1"],
+    Library:["/library","/library?item=test","/canvas/one"], Chat:["/chat","/direct-chats"],
+    Agents:["/agents","/term","/flows","/settings/lead/subagents"], Settings:["/settings/models"],
+  })) for (const path of paths) {
+    expect(browserNavigationOf(path).filter(one=>one.active).map(one=>one.label),path).toEqual([label]);
+  }
   expect(browserNavigationOf("/", 3)[0]).toHaveProperty("count", 3);
   expect(browserNavigationOf("/", 3)[1]).not.toHaveProperty("count");
 });

@@ -10,6 +10,14 @@ const READ_BROWSER = ['cookie:read', 'cookie:act', 'bearer:read', 'bearer:act'];
 const ACT_BROWSER = ['cookie:act', 'bearer:act'];
 const STEP_UP = ['cookie:act'];
 const ADMISSION: [string, string, string, string[]][] = [
+  ['GET', '/library', 'none', ['cookie:read', 'cookie:act']],
+  ['GET', '/canvas', 'none', ['cookie:read', 'cookie:act']],
+  ['GET', '/canvas/one', 'none', ['cookie:read', 'cookie:act']],
+  ['GET', '/engine/library/items', 'none', ['cookie:read', 'cookie:act']],
+  ['GET', '/engine/library/search', 'none', ['cookie:read', 'cookie:act']],
+  ['GET', '/engine/library/items/one', 'library-item', ['cookie:read', 'cookie:act']],
+  ['GET', '/engine/library/items/one/image', 'library-item', ['cookie:read', 'cookie:act']],
+  ['GET', '/engine/library/items/one/download', 'library-item', ['cookie:read', 'cookie:act']],
   ['GET', '/engine/canvas/status', 'none', ['cookie:read', 'cookie:act']],
   ['POST', '/engine/canvas/capture', 'form', ['cookie:act']],
   ['GET', '/healthz', 'none', ['anonymous:none', 'anonymous:read', 'anonymous:act']],
