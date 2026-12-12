@@ -8555,11 +8555,14 @@ export class Store {
   firstSuccessAt(now: Date): string | null {
     const fact = this.installationFact("first-success-at");
     if (fact !== null) return fact;
-    const row = this.getOne("SELECT finished_at FROM run WHERE outcome = 'built' AND finished_at IS NOT NULL ORDER BY id LIMIT 1");
-    if (row === undefined) return null;
-    const when = String(row["finished_at"]);
-    this.recordInstallationFact("first-success-at", when, now);
+    const when = this.firstBuiltAt();
+    if (when !== null) this.recordInstallationFact("first-success-at", when, now);
     return when;
+  }
+
+  /** The history lookup alone, for a read-only worker. Only the console stamps a missing installation fact. */
+  firstBuiltAt(): string | null {
+    return this.mapOne("SELECT finished_at FROM run WHERE outcome = 'built' AND finished_at IS NOT NULL ORDER BY id LIMIT 1", row => String(row["finished_at"]));
   }
 
   /** When this installation began: its first account. Accounts are never

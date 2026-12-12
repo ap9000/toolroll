@@ -1471,11 +1471,10 @@ function readRoadmapInboxCards(
   return { cards, totalCount: Math.max(totalCount, cards.length) };
 }
 
-/** Build the ordered "Swipe to decide" deck for a signed-in person. Read-only. */
-export function buildDecideDeck(input: BuildDecideDeckInput): DecideDeckRead {
-  const { store, now, evidenceRoot, project, projects, viewer, surface } = input;
+/** The deck has its own scope and cursor, distinct from the Work list's Deck shortcut. */
+export function deckPage(input: BuildDecideDeckInput) {
+  const { store, now, evidenceRoot, project, viewer } = input;
   const cursor = input.cursor?.trim() || null;
-  const canAct = viewer.role === "approver" && !store.isDemo();
   const includeUnplaced = viewer.includeUnscoped ?? (viewer.repos === null);
   const access: WorkSummaryAccess = {
     principal: "operator",
@@ -1484,14 +1483,21 @@ export function buildDecideDeck(input: BuildDecideDeckInput): DecideDeckRead {
     viewer: viewer.name,
   };
 
-  const needsPage = workIndexPage(store, now, access, {
+  const options = {
     view: "needs-you",
     limit: MAX_DECK_NEEDS,
     ...(cursor !== null ? { cursor } : {}),
     project,
     root: evidenceRoot,
-  });
+  } as const;
+  return { cursor, access, options, needsPage: workIndexPage(store, now, access, options) };
+}
 
+/** Build the ordered "Swipe to decide" deck for a signed-in person. Read-only. */
+export function buildDecideDeck(input: BuildDecideDeckInput): DecideDeckRead {
+  const { store, now, evidenceRoot, project, projects, viewer, surface } = input;
+  const { cursor, access, needsPage } = deckPage(input);
+  const canAct = viewer.role === "approver" && !store.isDemo();
   const multi = project === null && projects.length > 1;
   const projectLabelOf = (repo: string | null): string | null =>
     multi || repo === null ? (repo === null ? "Unplaced" : projectName(repo)) : projectName(repo);

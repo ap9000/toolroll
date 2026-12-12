@@ -28,6 +28,7 @@
  */
 import type { BrowserProjectState } from './browser-workspace.js';
 import { projectSummaryOf, type SidebarProject } from './console-chrome.js';
+import { readWork, type WorkRead, type WorkResult } from './server/work-read.js';
 import type { Store } from './store.js';
 import { workCountsByProject, workIndexPage, workStateRows, type WorkIndexOptions, type WorkIndexPage, type WorkProjectCounts, type WorkStateRow } from './work-index.js';
 import { pageKey, withWorkReads } from './work-reads.js';
@@ -54,6 +55,8 @@ export type SnapshotJob = {
   now: string;
   chrome: { access: WorkSummaryAccess; actor: string; projects: SidebarProject[]; evidenceRoot: string | null } | null;
   pages: SnapshotPage[];
+  /** Exact visits go straight to the executor, never through the speculative cache. */
+  work?: WorkRead;
 };
 export type WorkSnapshot = {
   revision: string; expiresAt: number; now: string;
@@ -62,8 +65,11 @@ export type WorkSnapshot = {
   /** The pageKey of each page, in order (set where the job was started). */
   keys: string[];
   counts: WorkProjectCounts[] | null; summary: BrowserProjectState[] | null;
-  /** In job order: a page, or null when it could not be read (an invalid cursor, an error): the request reads it itself. */
-  pages: (WorkIndexPage | WorkStateRow[] | null)[];
+  work?: WorkResult;
+  /** A legacy installation's first result, to record only on an accepted read. */
+  firstBuiltAt?: string;
+  /** In job order. A refused cursor or failed read rejects the entire job. */
+  pages: (WorkIndexPage | WorkStateRow[])[];
 };
 
 /** A snapshot read on `store` (a worker's read-only connection): the revision and its boundary, then every read, in one
@@ -76,12 +82,19 @@ export function readSnapshot(store: Store, job: SnapshotJob): WorkSnapshot {
     const current = revision.current(), expiresAt = revision.expiresAt(now), placement = revision.placement();
     return withWorkReads(() => {
       const chrome = job.chrome;
-      const counts = chrome === null ? null : workCountsByProject(store, now, chrome.access);
+      let input = job.work;
+      // Until the first success is stamped, deciding whether to show setup may scan the entire run history.
+      const checkSetup = input?.asks?.steps != null || (input?.kind === 'list' && input.welcome);
+      const firstBuiltAt = checkSetup ? store.installationFact('first-success-at') ?? store.firstBuiltAt() : null;
+      if (firstBuiltAt !== null && input) {
+        const asks = input.asks && { ...input.asks, steps: null };
+        input = input.kind === 'list' ? { ...input, asks, welcome: false } : { ...input, asks };
+      }
+      const work = input === undefined ? undefined : readWork(store, now, input);
+      const counts = chrome === null ? null : work?.kind === 'list' && work.counts !== null ? work.counts : workCountsByProject(store, now, chrome.access);
       const summary = chrome === null ? null : projectSummaryOf(store, now, chrome.access, chrome.actor, chrome.projects, chrome.evidenceRoot ?? undefined);
-      const pages = job.pages.map(one => {
-        try { return one.kind === 'states' ? workStateRows(store, now, one.access) : workIndexPage(store, now, one.access, one.options); } catch { return null; }
-      });
-      return { revision: current, expiresAt, now: job.now, placement, keys: [], counts, summary, pages };
+      const pages = job.pages.map(one => one.kind === 'states' ? workStateRows(store, now, one.access) : workIndexPage(store, now, one.access, one.options));
+      return { revision: current, expiresAt, now: job.now, placement, keys: [], counts, summary, pages, ...(work === undefined ? {} : { work }), ...(firstBuiltAt === null ? {} : { firstBuiltAt }) };
     });
   } finally {
     try { db.exec('COMMIT'); } catch { /* a read transaction: nothing to keep */ }
@@ -125,7 +138,7 @@ export class WorkSnapshots {
   /** A snapshot this request may take for `job` (its `now` is the request's): a kept one, the running job's, or a new
    * job's; null when none can be taken (the request reads what it needs itself). */
   async take(job: SnapshotJob): Promise<WorkSnapshot | null> {
-    if (this.#closed) return null;
+    if (this.#closed || job.work !== undefined) return null;
     // One job per reader and address (the address's pages): jobs for several open pages run side by side on the
     // workers, each over its own one projection, rather than one longer job holding every page's visit back.
     const key = snapshotKey(job);
