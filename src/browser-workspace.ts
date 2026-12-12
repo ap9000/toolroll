@@ -273,6 +273,10 @@ export type BrowserTasksView = {
   states?: (BrowserLink & { active: boolean })[];
 };
 export type BrowserTaskRow = {
+  /** A live build whose latest checkpoint explicitly reports a blocked step. */
+  blocked?: true;
+  /** Verified totals from this result's saved diff, when it contains line changes. */
+  diff?: { additions: number; deletions: number };
   id: string; title: string; href: string; project: string | null; age: string;
   status: { label: string; tone: StatusTone; token: string };
   /** The row's chip word and tone (src/design/KIT.md): the ask under Needs you, else the headline. */
@@ -1923,6 +1927,8 @@ export type WorkNeedsGroup = 'decide' | 'review' | 'unblock';
 /** What a waiting row asks (work-index.ts WorkAskGroup), plus a flow card waiting on you and a first-run step. */
 export type BrowserHomeAsk = 'release' | 'approve' | 'answer' | 'flow' | 'wrong' | 'review' | 'setup' | 'other';
 export type BrowserHomeRow = {
+  /** Preview only. A plan is reviewed through the existing task controls. */
+  plan?: Pick<import("./decide-deck-types.js").DecideCard, "summary" | "facts">;
   /** A task row's family id; a row that isn't a task is namespaced (`release:<task>`, `flow:<card>`, `setup:<step>`). */
   id: string; title: string; href: string; project: string | null; age: string;
   /** When it began waiting, as ISO time (the moment `age` counts from); absent when unknown. Newest / Oldest first sorts by it. */
