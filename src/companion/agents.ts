@@ -2,14 +2,14 @@ import { INSTALLATION_SCOPE, resolvePhaseAgent } from "../agentconfig.js";
 import { isSubscriptionChatProvider } from "../converse.js";
 import { agentsReadOf } from "../engine-reads.js";
 import { deviceActors, onlyKeys, refuse, sha256, stringOf } from "../engine-service.js";
-import { applyModelChoices, browserWords, rowAt, SLOTS, stateDigest } from "../model-choices.js";
+import { applyModelChoices, browserWords, rowAt, SLOTS, stateDigest, withRepairFollowing } from "../model-choices.js";
 import { leadConfigFor, projectLead, saveSubscriptionLead } from "../project-lead.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import type { createSettingsHandlers } from "../server/settings.js";
 import type { PairedDevicePrincipal as Phone } from "./daemon.js";
 import { verifyPasskeyAction, type PasskeyAssertionProof } from "./passkey-gate.js";
 import { phoneProjects } from "./projects.js";
-import { passkeyProofDetail } from "./webauthn.js";
+import { canonicalJson, passkeyProofDetail, type RepairPreview } from "./webauthn.js";
 
 type Params = Record<string, unknown>;
 type Catalog = { provider: string; label: string; logo: string; roles: string[]; options: { value: string; label: string }[] };
@@ -98,7 +98,13 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
       if (!slot && repo !== null && !store.getChatConfig()) refuse("unconfigured", "Choose a Lead for All projects first.");
     }
     const title = projects.find(one => one.id === project)?.name ?? "All projects";
-    const binding = { verb: "policy", action: "models", project, title, digest, role, provider, model } as const;
+    // Both challenge and commit use the web writer's reconciliation. Sign the effective
+    // choice as well as whether an override is removed, including the strong tier.
+    const to = provider === null ? null : { provider, model };
+    const repairFollowed: RepairPreview[] = slot ? withRepairFollowing(store, scope, [{ slot, to }]).followed
+      .map(row => ({ tier: row.slot.tier, clear: row.to === null, provider: row.effective.provider,
+        ...(row.effective.model === null ? {} : { model: row.effective.model }) })) : [];
+    const binding = { verb: "policy", action: "models", project, title, digest, role, provider, model, repairFollowed } as const;
     return { binding, repo, scope, state, slot };
   }
 
@@ -114,13 +120,17 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
     },
     challenge: (p: Phone, params: Params) => {
       onlyKeys(params, [...fields, "verb", "action"]);
-      return derive(p, params).binding;
+      return store.transact(() => derive(p, params).binding);
     },
     set: (p: Phone, params: Params) => {
       const result = store.transact(() => {
         const { binding, repo, scope, state, slot } = derive(p, params);
         if (!params["assertion"] || !params["challenge"]) refuse("passkey_required", "Confirm this change with your passkey.");
-        onlyKeys(params, [...fields, "assertion", "challenge"]);
+        onlyKeys(params, [...fields, "assertion", "challenge", "repairFollowed"]);
+        // A phone that only understands a single role cannot consent to additional changes.
+        if (canonicalJson(params["repairFollowed"] ?? []) !== canonicalJson(binding.repairFollowed)) {
+          return refuse("stale", "Review the repair models before saving this change.");
+        }
         const actor = p.accountName, now = runtime.clock();
         const verified = verifyPasskeyAction(store, { accountName: actor, repo, ...(repo === null ? { anyProject: true } : {}),
           verb: "policy", expectedBinding: binding, proof: proofOf(p, params), now });
@@ -133,7 +143,10 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
             knownProject: path => phoneProjects(runtime, p).some(one => one.repo === path) },
           { actor, generation: verified.accountGeneration, method: "passkey-now", live: () => gate.stands(p) }, now);
           if (!applied.ok) return refuse(applied.reason, browserWords(applied.problem));
-          notice = applied.unresolved === null ? null : "Some roles still need a model before you can file tasks.";
+          const notes = [];
+          if (applied.repairFollowed?.length) notes.push("Repairs now follow the builder.");
+          if (applied.unresolved !== null) notes.push("Some roles still need a model before you can file tasks.");
+          notice = notes.join(" ") || null;
         } else {
           const lead = settings.availableLeadProviders().find(one => one.provider === provider);
           if (provider === null) saveSubscriptionLead(store, repo, null, actor, now);
@@ -144,7 +157,7 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
           action: `Set ${binding.role} model to ${provider === null ? "defaults" : provider + " " + model}`, outcome: "passkey",
           detail: passkeyProofDetail({ at: now, generation: verified.accountGeneration, digest: sha256(JSON.stringify(binding)), verb: "policy",
             credentialId: verified.credentialId, pairedDeviceId: verified.deviceId, be: verified.be, bs: verified.bs }) });
-        return { ...read(p, { project: binding.project }), notice };
+        return { ...read(p, { project: binding.project }), repairFollowed: binding.repairFollowed, notice };
       });
       changed();
       return result;

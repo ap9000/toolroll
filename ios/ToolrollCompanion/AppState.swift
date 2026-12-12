@@ -405,15 +405,23 @@ final class CompanionAppState {
     }
 
     /// Keep the read, system prompt and single-use write on the same pairing. A lost write reply needs a read.
-    func setModel(_ change: ModelChange, pairing: String?) async throws -> AgentSettings {
+    func prepareModel(_ change: ModelChange, pairing: String?) async throws -> (ModelChange, ApprovalChallengeResponse) {
         guard !actionInFlight, supportsModels, canRunActions, pairing != nil, pairing == chatScope,
               let ticket = sessions.ticket(), let session = sessions.current(ticket) else { throw OfflineError() }
         actionInFlight = true
         defer { actionInFlight = false }
         let challenge = try await session.source.modelChallenge(change)
-        guard isCurrent(ticket, session), change.matches(challenge) else {
-            throw ApprovalLocalRefusal("The settings changed. Reload and choose again.")
+        guard isCurrent(ticket, session), pairing == chatScope, let reviewed = change.reviewing(challenge) else {
+            throw ApprovalLocalRefusal("Reload the settings and choose again. Update Toolroll on your Mac if this continues.")
         }
+        return (reviewed, challenge)
+    }
+
+    func setModel(_ change: ModelChange, challenge: ApprovalChallengeResponse, pairing: String?) async throws -> AgentSettings {
+        guard !actionInFlight, supportsModels, canRunActions, pairing != nil, pairing == chatScope,
+              change.matches(challenge), let ticket = sessions.ticket(), let session = sessions.current(ticket) else { throw OfflineError() }
+        actionInFlight = true
+        defer { actionInFlight = false }
         let assertion = try await confirmWithPasskey(challenge, demo: false)
         guard isCurrent(ticket, session), pairing == chatScope else { throw CompanionMacRoutingError.notActive }
         let result = try await session.source.setModel(change, challenge: challenge.challenge, assertion: assertion)

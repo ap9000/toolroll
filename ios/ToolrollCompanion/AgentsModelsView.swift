@@ -297,6 +297,12 @@ private struct ModelList: View {
     let saved: (AgentSettings) -> Void
     @Environment(\.dismiss) private var dismiss
     @State var search = ""
+    private struct Review {
+        let choice: ModelChange
+        let challenge: ApprovalChallengeResponse
+        let pairing: String?
+    }
+    @State private var review: Review?
     @State private var saving = false
     @State private var problem: String?
 
@@ -358,6 +364,14 @@ private struct ModelList: View {
                     if saving { ProgressView("Saving…") }
                 }
             }
+            .alert("Change these models?", isPresented: Binding(get: { review != nil }, set: { if !$0 { review = nil } }), presenting: review) { pending in
+                Button("Continue") { submit(pending.choice, pairing: pending.pairing, confirmed: pending.challenge) }
+                Button("Cancel", role: .cancel) {}
+            } message: { pending in
+                let change = pending.choice
+                let selection = change.provider.map { "\($0) · \(change.model ?? "default")" } ?? "defaults"
+                Text((["\(settings.scopeLabel ?? "") · \(choice.title) \(selection)"] + change.repairFollowed.map(\.summary)).joined(separator: "\n"))
+            }
             .alert("Couldn’t confirm the change", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
                 Button("OK") { dismiss() }
             } message: { Text(problem ?? "") }
@@ -366,14 +380,27 @@ private struct ModelList: View {
     }
 
     private func save(provider: String?, model: String?) {
+        submit(ModelChange(settings: settings, role: choice.role, provider: provider, model: model), pairing: appState.chatScope)
+    }
+
+    private func submit(_ change: ModelChange, pairing: String?, confirmed: ApprovalChallengeResponse? = nil) {
         guard !saving else { return }
         saving = true
-        let change = ModelChange(settings: settings, role: choice.role, provider: provider, model: model)
-        let pairing = appState.chatScope
         Task {
             defer { saving = false }
             do {
-                saved(try await appState.setModel(change, pairing: pairing))
+                let challenge: ApprovalChallengeResponse
+                if let confirmed {
+                    challenge = confirmed
+                } else {
+                    let (reviewed, prepared) = try await appState.prepareModel(change, pairing: pairing)
+                    if !reviewed.repairFollowed.isEmpty {
+                        review = Review(choice: reviewed, challenge: prepared, pairing: pairing)
+                        return
+                    }
+                    challenge = prepared
+                }
+                saved(try await appState.setModel(change, challenge: challenge, pairing: pairing))
                 dismiss()
             } catch is CancellationError {
                 return

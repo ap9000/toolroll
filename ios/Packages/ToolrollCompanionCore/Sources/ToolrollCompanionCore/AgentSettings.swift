@@ -62,10 +62,24 @@ public struct AgentSettings: Decodable, Sendable {
     }
 }
 
-/// The same immutable selection is used for challenge, display and write. Clearing removes just this role's override.
+public struct RepairChange: Codable, Equatable, Sendable {
+    public enum Tier: String, Codable, Sendable { case routine, strong }
+    public let tier: Tier
+    public let clear: Bool
+    public let provider: String
+    public let model: String?
+
+    public var summary: String {
+        let role = tier == .strong ? "Strong repair" : "Routine repair"
+        return "\(role) will \(clear ? "reset to" : "use") \(provider) · \(model ?? "default")."
+    }
+}
+
+/// The reviewed selection carries the Mac's dependent changes through the passkey prompt and write.
 public struct ModelChange: Sendable {
     public let project, digest, role: String
     private let title: String?
+    public private(set) var repairFollowed: [RepairChange] = []
     public let provider, model: String?
 
     public init(settings: AgentSettings, role: String, provider: String?, model: String?) {
@@ -84,12 +98,22 @@ public struct ModelChange: Sendable {
         let clear: Bool?
         let challenge: String?
         let assertion: WebAuthnAssertion?
+        let repairFollowed: [RepairChange]?
     }
 
     func params(challenge: String? = nil, assertion: WebAuthnAssertion? = nil) -> Params {
         Params(verb: challenge == nil ? "policy" : nil, action: challenge == nil ? "models" : nil,
                project: project, digest: digest, role: role, provider: provider, model: model,
-               clear: provider == nil ? true : nil, challenge: challenge, assertion: assertion)
+               clear: provider == nil ? true : nil, challenge: challenge, assertion: assertion,
+               repairFollowed: challenge == nil || repairFollowed.isEmpty ? nil : repairFollowed)
+    }
+
+    public func reviewing(_ response: ApprovalChallengeResponse) -> Self? {
+        guard let rows = response.binding?.repairFollowed, rows.count <= 2,
+              Set(rows.map(\.tier)).count == rows.count, role != "lead" || rows.isEmpty else { return nil }
+        var reviewed = self
+        reviewed.repairFollowed = rows
+        return reviewed.matches(response) ? reviewed : nil
     }
 
     public func matches(_ response: ApprovalChallengeResponse) -> Bool {
@@ -98,6 +122,7 @@ public struct ModelChange: Sendable {
         return title != nil && binding.title == title && binding.project == project
             && binding.digest == digest && binding.role == role
             && binding.provider == provider && binding.model == model
+            && (binding.repairFollowed ?? []) == repairFollowed
     }
 }
 

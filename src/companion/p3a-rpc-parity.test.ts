@@ -502,6 +502,22 @@ test("paired model settings use the console roles and exact single-use passkey, 
       expect(await session.call("models.set.v1", await signed(choice))).toMatchObject({ ok: true });
       expect(store.phaseConfig("installation", role)).toMatchObject({ provider: "claude", model });
     }
+    for (const phase of ["build", "repair"] as const) {
+      store.setPhaseConfig("installation", phase, "codex", "gpt-5.4", "alex", new Date());
+    }
+    store.setPhaseTierConfig("installation", "repair", "strong", "codex", "gpt-5.4", "alex", new Date());
+    const build = { ...plan, role: "build", digest: (await read("all")).digest };
+    const repairFollowed = ["routine", "strong"].map(tier => ({ tier, clear: true, provider: "claude", model }));
+    const preview = await session.call("approval.challenge", { verb: "policy", action: "models", ...build });
+    expect(preview).toMatchObject({ ok: true, result: { binding: { repairFollowed } } });
+    const signedBuild = await signed(build);
+    expect(await session.call("models.set.v1", signedBuild)).toMatchObject({ ok: false, code: "stale" });
+    expect(await session.call("models.set.v1", { ...signedBuild, repairFollowed: repairFollowed.slice(0, 1) })).toMatchObject({ ok: false });
+    expect(store.phaseConfig("installation", "repair")).toMatchObject({ provider: "codex" });
+    expect(await session.call("models.set.v1", { ...signedBuild, repairFollowed })).toMatchObject({ ok: true,
+      result: { repairFollowed, notice: expect.any(String) } });
+    expect(store.phaseConfig("installation", "repair")).toBeNull();
+    expect(store.phaseTierConfig("installation", "repair", "strong")).toBeNull();
     const lead = { role: "lead", provider: "claude-subscription", model };
     const stale = await signed({ ...plan, digest: (await read(project)).digest, project });
     expect(await session.call("models.set.v1", await signed({ ...lead, project: "all", digest: (await read("all")).digest }))).toMatchObject({ ok: true });

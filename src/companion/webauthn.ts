@@ -93,6 +93,8 @@ export function derivePasskeyUserHandle(workspaceId: string, accountName: string
   ]));
 }
 
+export type RepairPreview = { tier: string; clear: boolean; provider: string; model?: string };
+
 export type VerbChallengeBinding =
   | { verb: "approve"; taskId: string; sawDigest: string }
   /** `destination`: only when publishing, the exact place the pull request opens (null: publishing isn't set up). */
@@ -108,7 +110,7 @@ export type VerbChallengeBinding =
   | { verb: "policy"; minutes: number }
   /** Switch the installation's owner mode from secure to fast (plan-v2 §Slice B #2). */
   | { verb: "policy"; ownerMode: "fast" }
-  | { verb: "policy"; action: "models"; project: string; title: string; digest: string; role: string; provider: string | null; model: string | null }
+  | { verb: "policy"; action: "models"; project: string; title: string; digest: string; role: string; provider: string | null; model: string | null; repairFollowed: RepairPreview[] }
   /** Toolroll's own update (A51 exact-attempt binding): always a fresh single-use assertion, never a lease. */
   | {
     verb: "update";
@@ -205,9 +207,13 @@ function wordingForBinding(binding: VerbChallengeBinding): string {
     case "resume":
       return `Resume task ${binding.taskId} from attempt #${binding.runId}`;
     case "policy":
-      if ("action" in binding) return binding.provider === null
-        ? `${binding.title}: reset ${binding.role} to defaults`
-        : `${binding.title}: use ${binding.provider} · ${binding.model} for ${binding.role}`;
+      if ("action" in binding) {
+        const choice = binding.provider === null
+          ? `${binding.title}: reset ${binding.role} to defaults`
+          : `${binding.title}: use ${binding.provider} · ${binding.model} for ${binding.role}`;
+        return [choice, ...binding.repairFollowed.map(row =>
+          `${row.tier === "strong" ? "Strong" : "Routine"} repair: ${row.clear ? "reset to" : "use"} ${row.provider} · ${row.model ?? "default"}`)].join("\n");
+      }
       return "ownerMode" in binding
         ? "Switch Toolroll to Fast mode"
         : `Change approvals on this iPhone (${binding.minutes} minutes)`;

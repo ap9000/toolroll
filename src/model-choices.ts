@@ -395,7 +395,7 @@ export function applyModelChoices(store: Store, input: ApplyInput, authority: Mo
   }
 }
 
-function withRepairFollowing(store: Store, scope: string, change: readonly ModelChange[]): { change: ModelChange[]; followed: RepairFollow[] } {
+export function withRepairFollowing(store: Store, scope: string, change: readonly ModelChange[]): { change: ModelChange[]; followed: RepairFollow[] } {
   const out = [...change];
   const followed: RepairFollow[] = [];
   const planned = (slot: Slot): Pair | null => {

@@ -36,6 +36,17 @@ func modelChallengeContract() throws {
     """#.utf8))
     #expect(!request.matches(wrongProject))
     #expect(!reset.matches(response))
+    let build = ModelChange(settings: read, role: "build", provider: "codex", model: "gpt-5")
+    let preview = try JSONDecoder().decode(ApprovalChallengeResponse.self, from: Data(#"""
+    {"challenge":"proof","verb":"policy","wording":"Change models","expiresAt":"later","rpId":"test",
+     "binding":{"verb":"policy","action":"models","title":"Notes","project":"p0123456789abcdef","role":"build","digest":"shown","provider":"codex","model":"gpt-5",
+                "repairFollowed":[{"tier":"routine","clear":true,"provider":"codex","model":"gpt-5"},{"tier":"strong","clear":false,"provider":"codex","model":"gpt-5.4"}]}}
+    """#.utf8))
+    #expect(!build.matches(preview))
+    let reviewed = try #require(build.reviewing(preview))
+    #expect(reviewed.matches(preview))
+    #expect(reviewed.params(challenge: "proof", assertion: assertion).repairFollowed == preview.binding?.repairFollowed)
+    #expect(reviewed.repairFollowed.map(\.tier) == [.routine, .strong])
     #expect(!ModelChange(settings: read, role: "build", provider: "codex-subscription", model: "default").matches(response))
     #expect(throws: (any Error).self) { try read.validate(project: "all") }
 }
