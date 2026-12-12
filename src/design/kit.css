@@ -19,6 +19,8 @@
  * stays here: status words on their soft wash, mixed toward ink so they read at 4.5:1 or better, and the motion
  * vocabulary (three durations, one curve; nothing longer, no bounce). */
 :root {
+  --font-sans: var(--so-font-sans);
+  --font-mono: var(--so-font-mono);
   --so-needs-ink: var(--so-ink);
   --so-live-ink: color-mix(in srgb, var(--so-info) 82%, var(--so-ink));
   --so-done-ink: color-mix(in srgb, var(--so-success) 80%, var(--so-ink));
@@ -785,3 +787,35 @@ pre.k-scode { white-space: pre-wrap; }
 @media (max-width: 760px) {
   .k-phone-code { font-size: 28px; }
 }
+
+/* Raised controls share a paper fallback on browsers without backdrop filtering. */
+:is(.so-ph, .so-rail-top, .so-work-tools, .dd-nav, .so-task-tools) .k-btn-icon,
+.so-home-ask .k-composer-field {
+  background: var(--so-paper);
+  box-shadow: var(--so-sheet-shadow);
+  border-radius: 50%;
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  @media not all and (prefers-reduced-transparency: reduce) {
+    :is(.so-ph, .so-rail-top, .so-work-tools, .dd-nav, .so-task-tools) .k-btn-icon,
+    .so-home-ask .k-composer-field {
+      background: color-mix(in srgb, var(--so-paper) 86%, transparent);
+      -webkit-backdrop-filter: saturate(135%) blur(18px);
+      backdrop-filter: saturate(135%) blur(18px);
+    }
+  }
+}
+
+/* Only the letters move in tone. The static ink remains legible without motion or clipping. */
+.so-shimmer { color: var(--so-nav-ink); font-weight: 500; }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  @supports (background-clip: text) {
+    .so-shimmer {
+      background: linear-gradient(105deg, var(--so-muted) 36%, var(--so-ink) 50%, var(--so-muted) 64%) 100% 0 / 240% 100%;
+      background-clip: text;
+      color: transparent;
+      animation: so-shimmer 2.6s ease-in-out infinite;
+    }
+  }
+}
+@keyframes so-shimmer { 70%, 100% { background-position: 0 0; } }

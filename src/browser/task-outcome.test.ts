@@ -307,3 +307,15 @@ test("a single result standing, open issues and recovery forms precede the decis
   }
   expect(before(merge, host.querySelector("[data-accept-result]")!)).toBe(true);
 });
+
+test("the live build timeline stops reporting work while a checkpoint is blocked", () => {
+  const build = (blocked: boolean) => viewOf(cardOf("Building"), { stage: "building" }, false, {
+    progress: { line: "Step 2", stuck: blocked ? { step: 2, why: "Missing input", line: "Waiting for input", action: null } : null,
+      steps: [{ title: "Read totals", state: "completed" }, { title: "Round cents", state: blocked ? "blocked" : "current" }] },
+  });
+  show(build(false));
+  expect(host.querySelector('[data-step-row="build"] [role="status"]')).not.toBeNull();
+  show(build(true));
+  expect(host.querySelector('[data-step-row="build"] [role="status"]')).toBeNull();
+  expect(host.querySelector("[data-build-stuck]")).not.toBeNull();
+});
