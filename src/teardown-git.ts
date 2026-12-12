@@ -618,7 +618,10 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
   const admin = realpathSync(mkdtempSync(join(root, `${kind}-gitdir-`)));
   const dispose = () => { rmSync(view, { recursive: true, force: true }); rmSync(admin, { recursive: true, force: true }); };
   const initial = new Map<string, string | null>();
-  const priorWorktrees = new Map<string, string | null>();
+  // Each checkout's gitdir is snapshotted only for a `worktree move` (the one write that rewrites an existing entry);
+  // other writes keep just the names (undefined), so a git write doesn't open every checkout's gitdir file.
+  const priorWorktrees = new Map<string, string | null | undefined>();
+  const trackMoves = doing === "moving a checkout";
   try {
     let config = regularFileBytes(join(dirs.common, "config"));
     if (config === null) throw new Error("the checkout's git config couldn't be read as a plain file");
@@ -666,7 +669,7 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
       if (!existsSync(folder)) { try { mkdirSync(folder); } catch { /* git reports it if it needs the folder */ } }
       try {
         for (const id of readdirSync(folder)) {
-          priorWorktrees.set(id, regularFile(join(folder, id, "gitdir"))?.trim() ?? null);
+          priorWorktrees.set(id, trackMoves ? regularFile(join(folder, id, "gitdir"))?.trim() ?? null : undefined);
         }
       } catch { /* none yet */ }
     }
@@ -972,10 +975,11 @@ function carryBack(admin: string, gitdir: string, initial: ReadonlyMap<string, s
  * names a view that no longer exists, so the checkout is unusable either way); it refuses. Null when every such
  * checkout is bound, or why one isn't.
  */
-function relinkAdded(view: string, common: string, prior: ReadonlyMap<string, string | null>): string | null {
+function relinkAdded(view: string, common: string, prior: ReadonlyMap<string, string | null | undefined>): string | null {
   let ids: string[];
   try { ids = readdirSync(join(common, "worktrees")); } catch { return null; }
   for (const id of ids) {
+    if (prior.has(id) && prior.get(id) === undefined) continue;
     const named = regularFile(join(common, "worktrees", id, "gitdir"))?.trim();
     if (prior.has(id) && prior.get(id) === (named ?? null)) continue;
     if (named === undefined || !named.startsWith("/") || basename(named) !== ".git") continue;
