@@ -145,37 +145,37 @@ public enum ToolrollPalette {
     }
 
     public static var ground: Color {
-        fromHex(custom?.ground) ?? dynamic(light: 0xEFEFEF, dark: isHighContrast ? 0x000000 : 0x0B0B0B)
+        fromHex(custom?.ground) ?? (isHighContrast ? dynamic(light: 0xEFEFEF, dark: 0x000000) : NativeTokens.ground)
     }
     public static var paper: Color {
-        fromHex(custom?.paper) ?? dynamic(light: 0xFFFFFF, dark: isHighContrast ? 0x080808 : 0x161616)
+        fromHex(custom?.paper) ?? (isHighContrast ? dynamic(light: 0xFFFFFF, dark: 0x080808) : NativeTokens.paper)
     }
     public static var raised: Color {
-        fromHex(custom?.raised ?? custom?.fill) ?? dynamic(light: 0xF5F5F5, dark: isHighContrast ? 0x141414 : 0x1C1C1C)
+        fromHex(custom?.raised ?? custom?.fill) ?? (isHighContrast ? dynamic(light: 0xF5F5F5, dark: 0x141414) : NativeTokens.raised)
     }
     public static var ink: Color {
-        fromHex(custom?.ink) ?? dynamic(light: 0x171717, dark: isHighContrast ? 0xFFFFFF : 0xEDEDED)
+        fromHex(custom?.ink) ?? (isHighContrast ? dynamic(light: 0x171717, dark: 0xFFFFFF) : NativeTokens.ink)
     }
     public static var inverseInk: Color {
-        fromHex(custom?.selectionInk ?? custom?.ground) ?? dynamic(light: 0xFFFFFF, dark: 0x0B0B0B)
+        fromHex(custom?.selectionInk ?? custom?.ground) ?? NativeTokens.onSignal
     }
     public static var muted: Color {
-        fromHex(custom?.muted) ?? dynamic(light: 0x666666, dark: isHighContrast ? 0xCCCCCC : 0xA1A1A1)
+        fromHex(custom?.muted) ?? (isHighContrast ? dynamic(light: 0x666666, dark: 0xCCCCCC) : NativeTokens.muted)
     }
     public static var line: Color {
-        fromHex(custom?.line).map { $0.opacity(0.42) } ?? dynamic(light: 0xE6E6E6, dark: isHighContrast ? 0x525252 : 0x262626)
+        fromHex(custom?.line).map { $0.opacity(0.42) } ?? (isHighContrast ? dynamic(light: 0xE6E6E6, dark: 0x525252) : NativeTokens.line)
     }
     public static var inputLine: Color {
-        fromHex(custom?.line).map { $0.opacity(0.68) } ?? dynamic(light: 0xD4D4D4, dark: isHighContrast ? 0x7A7A7A : 0x323238)
+        fromHex(custom?.line).map { $0.opacity(0.68) } ?? (isHighContrast ? dynamic(light: 0xD4D4D4, dark: 0x7A7A7A) : NativeTokens.inputLine)
     }
     public static var live: Color {
-        fromHex(custom?.live ?? custom?.selection) ?? dynamic(light: 0x0D74CE, dark: 0x70B8FF)
+        fromHex(custom?.live ?? custom?.selection) ?? NativeTokens.live
     }
     public static var success: Color {
-        fromHex(custom?.success) ?? dynamic(light: 0x218358, dark: 0x3DD68C)
+        fromHex(custom?.success) ?? NativeTokens.success
     }
     public static var danger: Color {
-        fromHex(custom?.danger) ?? dynamic(light: 0xC4320A, dark: 0xFF977D)
+        fromHex(custom?.danger) ?? NativeTokens.danger
     }
     public static var signal: Color {
         ToolrollColor.signal(for: WorkspaceThemeEngine.shared.config.accent, fallback: ink)
@@ -193,16 +193,16 @@ public enum ToolrollPalette {
         fromHex(custom?.warning) ?? signal
     }
     public static var codeBg: Color {
-        fromHex(custom?.ground) ?? dynamic(light: 0xFAFAFA, dark: isHighContrast ? 0x040404 : 0x111111)
+        fromHex(custom?.ground) ?? (isHighContrast ? dynamic(light: 0xFAFAFA, dark: 0x040404) : NativeTokens.codeBg)
     }
     public static var composer: Color {
-        fromHex(custom?.fill ?? custom?.raised) ?? dynamic(light: 0xF2F2F2, dark: 0x242424)
+        fromHex(custom?.fill ?? custom?.raised) ?? NativeTokens.composer
     }
     public static var selection: Color {
         if let sel = fromHex(custom?.selection) {
             return sel.opacity(0.22)
         }
-        return dynamic(light: 0xE5E5E5, dark: 0x262626)
+        return NativeTokens.selection
     }
 
     public static var chatBubble: Color {
@@ -244,7 +244,7 @@ struct StatusGlyph: View {
     let tone: TaskStatusTone
 
     var body: some View {
-        WorkStatusSymbol(tone.workTone, animate: !WorkspaceThemeEngine.shared.config.reducedMotion)
+        WorkStatusSymbol(tone.workTone)
     }
 }
 

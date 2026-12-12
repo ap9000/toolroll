@@ -132,45 +132,36 @@ enum ToolrollTheme {
         ToolrollColor.dynamic(light: light, dark: dark, lightAlpha: lightAlpha, darkAlpha: darkAlpha)
     }
 
-    /// Canvas (Light #F5F5F3 / Dark #0E0E10).
-    static let paper = dynamic(0xF5F5F3, 0x0E0E10)
-    /// Card / sheet surface (Light #FFFFFF / Dark #18181B).
-    static let surface = dynamic(0xFFFFFF, 0x18181B)
-    /// Raised well / segmented track / hunk header.
-    static let raised = dynamic(0xEFEFEC, 0x222226)
+    static let paper = NativeTokens.ground
+    static let surface = NativeTokens.paper
+    static let raised = NativeTokens.raised
     static let subtleFill = raised
-    /// Card border (Light #E4E4E0 / Dark #2A2A2E).
-    static let border = dynamic(0xE4E4E0, 0x2A2A2E)
-    /// Row divider inside a card.
-    static let hairline = dynamic(0xEFEFEC, 0x242428)
-    /// Outline of a secondary control (Light #CFCFCA / Dark #3A3A3F).
-    static let controlLine = dynamic(0xCFCFCA, 0x3A3A3F)
-    static let topHighlight = dynamic(0xFFFFFF, 0xFFFFFF, lightAlpha: 0.0, darkAlpha: 0.06)
-
-    static let ink = dynamic(0x111113, 0xEDEDEA)
-    static let onInk = dynamic(0xFFFFFF, 0x0E0E10)
-    /// Body text a step down from ink.
-    static let body = dynamic(0x3B3B38, 0xC9C9C4)
-    static let muted = dynamic(0x5F5F5B, 0xA1A19B)
+    static let border = NativeTokens.line
+    static let hairline = NativeTokens.line
+    static let controlLine = NativeTokens.inputLine
+    static let ink = NativeTokens.ink
+    static let onInk = NativeTokens.onSignal
+    static let body = NativeTokens.neutralInk
+    static let muted = NativeTokens.muted
     static let subtle = dynamic(0x8A8A86, 0x76767A)
     /// A switch that's on: ink on paper; in dark, green (a light knob on a light track would vanish).
     static let toggleOn = dynamic(0x111113, 0x2FB574)
     /// A disabled primary button.
     static let disabledFill = dynamic(0xD9D9D5, 0x2C2C30)
 
-    static let neutralInk = dynamic(0x525257, 0xB4B4BC)
-    static let neutralSoft = dynamic(0xEFEFEC, 0x222226)
+    static let neutralInk = NativeTokens.neutralInk
+    static let neutralSoft = NativeTokens.neutralSoft
     /// A highlight behind changed words (stale plan).
-    static let changedMark = dynamic(0xE6E6E1, 0x34343A)
+    static let changedMark = NativeTokens.selection
 
-    static let danger = dynamic(0xB42318, 0xFF8A7A)
+    static let danger = NativeTokens.danger
     static let dangerSoft = dynamic(0xFBEAE8, 0xFF8A7A, darkAlpha: 0.14)
     static let dangerInk = dynamic(0x7A1A12, 0xFFB4A8)
-    static let success = dynamic(0x1A7348, 0x3DD68C)
+    static let success = NativeTokens.success
     static let successSoft = dynamic(0xE7F3EC, 0x3DD68C, darkAlpha: 0.13)
     static let successInk = dynamic(0x14583A, 0x8BE5B6)
     /// Running / live only.
-    static let info = dynamic(0x1D5FD1, 0x6EA2FF)
+    static let info = NativeTokens.live
     static let infoSoft = dynamic(0xDCE7FA, 0x6EA2FF, darkAlpha: 0.18)
 
     // Diff line backgrounds calibrated for crisp light & dark readability.
@@ -207,7 +198,7 @@ struct SectionLabel: View {
 /// Quiet machined surface card: 12pt radius, subtle 1px hairline (never a bright white wireframe box),
 /// plus a razor-thin dark-mode top-edge light catch.
 struct CardBackground: ViewModifier {
-    var radius: CGFloat = 14
+    var radius: CGFloat = NativeTokens.Radius.sheet
     @Environment(\.showsStaleData) private var stale
 
     func body(content: Content) -> some View {
@@ -267,7 +258,7 @@ struct StaleDataBanner: View {
 }
 
 extension View {
-    func card(radius: CGFloat = 14) -> some View {
+    func card(radius: CGFloat = NativeTokens.Radius.sheet) -> some View {
         modifier(CardBackground(radius: radius))
     }
 

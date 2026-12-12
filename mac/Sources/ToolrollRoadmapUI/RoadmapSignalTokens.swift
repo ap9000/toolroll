@@ -3,18 +3,18 @@ import ToolrollShared
 import ToolrollSharedUI
 
 public enum RoadmapSignal {
-    public static let ground = ToolrollColor.dynamic(light: 0xF7F7F7, dark: 0x0A0A0A)
-    public static let paper = ToolrollColor.dynamic(light: 0xFFFFFF, dark: 0x111111)
-    public static let raised = ToolrollColor.dynamic(light: 0xF2F2F2, dark: 0x191919)
-    public static let ink = ToolrollColor.dynamic(light: 0x171717, dark: 0xEDEDED)
-    public static let inverseInk = ToolrollColor.dynamic(light: 0xFFFFFF, dark: 0x0A0A0A)
-    public static let muted = ToolrollColor.dynamic(light: 0x6B6B6B, dark: 0x8F8F8F)
-    public static let line = ToolrollColor.dynamic(light: 0xE6E6E6, dark: 0x262626)
-    public static let inputLine = ToolrollColor.dynamic(light: 0xCFCFCF, dark: 0x3A3A3A)
-    public static let selection = ToolrollColor.dynamic(light: 0xEAEAEA, dark: 0x242424)
-    public static let danger = ToolrollColor.dynamic(light: 0xDC2626, dark: 0xEF4444)
-    public static let success = ToolrollColor.dynamic(light: 0x15803D, dark: 0x4ADE80)
-    public static let live = ToolrollColor.dynamic(light: 0x2563EB, dark: 0x60A5FA)
+    public static let ground = NativeTokens.ground
+    public static let paper = NativeTokens.paper
+    public static let raised = NativeTokens.raised
+    public static let ink = NativeTokens.ink
+    public static let inverseInk = NativeTokens.onSignal
+    public static let muted = NativeTokens.muted
+    public static let line = NativeTokens.line
+    public static let inputLine = NativeTokens.inputLine
+    public static let selection = NativeTokens.selection
+    public static let danger = NativeTokens.danger
+    public static let success = NativeTokens.success
+    public static let live = NativeTokens.live
 }
 
 public struct RoadmapButtonStyle: ButtonStyle {
@@ -52,12 +52,12 @@ public struct RoadmapButtonStyle: ButtonStyle {
             .foregroundStyle(fg)
             .padding(.horizontal, compact ? 8 : 12)
             .padding(.vertical, compact ? 4 : 6)
-            .background(bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .background(bg, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.sm, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                RoundedRectangle(cornerRadius: NativeTokens.Radius.sm, style: .continuous)
                     .strokeBorder(border, lineWidth: 1)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: NativeTokens.Radius.sm, style: .continuous))
     }
 }
 

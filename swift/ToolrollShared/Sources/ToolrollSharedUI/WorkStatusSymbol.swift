@@ -4,33 +4,22 @@ import ToolrollShared
 /// Pair with visible status text so VoiceOver announces the state once.
 public struct WorkStatusSymbol: View {
     private let tone: WorkTone
-    private let animate: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(_ tone: WorkTone, animate: Bool = true) {
-        self.tone = tone
-        self.animate = animate
-    }
+    public init(_ tone: WorkTone) { self.tone = tone }
 
     private var color: Color {
         switch tone {
-        case .done: .green
-        case .failed: .red
-        case .needs: .primary
-        case .live: .accentColor
-        case .neutral: .secondary
+        case .done: NativeTokens.success
+        case .failed: NativeTokens.danger
+        case .needs: NativeTokens.ink
+        case .live: NativeTokens.live
+        case .neutral: NativeTokens.muted
         }
     }
 
     public var body: some View {
-        Group {
-            if tone == .live && animate && !reduceMotion {
-                ProgressView().controlSize(.mini)
-            } else {
-                Image(systemName: tone.systemImage).foregroundStyle(color)
-            }
-        }
-        .frame(width: 16)
-        .accessibilityHidden(true)
+        Image(systemName: tone.systemImage).foregroundStyle(color)
+            .frame(width: 16)
+            .accessibilityHidden(true)
     }
 }
