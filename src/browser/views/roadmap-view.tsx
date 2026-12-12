@@ -4,7 +4,8 @@
  * Uses only kit components from `../ui/kit/index.js` and safe AST Markdown rendering via `../ui/reply-blocks.js`
  * (zero `dangerouslySetInnerHTML`).
  */
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import type { BoardScope } from "./index.js";
 import type { BrowserRoadmapView } from "../../browser-workspace.js";
 import { ROADMAP_KEY_EVENT, type RoadmapShortcutAction } from "../../keymap-global.js";
 import {
@@ -317,9 +318,14 @@ function buildSwimlanes(
   return [...lanes.entries()].filter(([, l]) => l.items.length > 0).map(([id, l]) => ({ id, name: l.name, items: l.items }));
 }
 
+/** A card or list row is opened by its link, including from its whitespace or the keyboard. */
+function triggerForItem(id: string): HTMLElement | null {
+  return document.querySelector(`[data-roadmap-card="${CSS.escape(id)}"] .rm-card-link, [data-roadmap-row="${CSS.escape(id)}"] .rm-row-link`);
+}
+
 // ---- Main Board / Grouped List View (`/roadmap`) --------------------------------------------------------------------
 
-export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: string }) {
+export function RoadmapView({ view, csrf, onBoard }: { view: BrowserRoadmapView; csrf: string; onBoard?: ((scope: BoardScope | null) => void) | undefined }) {
   const [board, setBoard] = useState<RoadmapBoardRead>(view.board);
   const [display, setDisplay] = useState<RoadmapDisplayOptions>(() => normalizeDisplay({ layout: view.layout }));
   const [filter, setFilter] = useState<RoadmapFilterSpec>(() => normalizeFilter({
@@ -327,6 +333,12 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
     ...(view.query.repo ? { repo: view.query.repo } : {}),
     ...(view.query.archived ? { includeArchived: true } : {}),
   }));
+  const project = filter.repo ?? board.board.repo;
+  useLayoutEffect(() => {
+    if (!onBoard || (board.board.name === view.board.board.name && project === (view.query.repo ?? view.board.board.repo))) return;
+    onBoard({ name: board.board.name, project });
+    return () => onBoard(null);
+  }, [view, onBoard, board.board.name, project]);
   const [queryDraft, setQueryDraft] = useState(view.query.q);
   const [viewsMeta, setViewsMeta] = useState<RoadmapViewsRead | null>(null);
   const [activeViewId, setActiveViewId] = useState<string | null>(null);
@@ -527,7 +539,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
     await loadViewsMeta(nextBoardId);
   }, [display, loadViewsMeta, reloadBoard, syncUrl]);
 
-  const openDetail = useCallback(async (itemId: string, trigger: HTMLElement | null = null) => {
+  const openDetail = useCallback(async (itemId: string, trigger = triggerForItem(itemId)) => {
     const seq = ++detailReqRef.current;
     setSheetTrigger(trigger);
     setPeekCard(null);
@@ -818,12 +830,6 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
       }
     };
 
-    const triggerForItem = (id: string | null): HTMLElement | null => {
-      if (!id) return null;
-      const el = document.querySelector(`[data-roadmap-card="${id}"], [data-roadmap-row="${id}"]`);
-      return el instanceof HTMLElement ? el : null;
-    };
-
     const quickTargetOf = (): RoadmapQuickActionTarget | null => {
       if (sheetDetail) {
         const it = sheetDetail.item;
@@ -922,7 +928,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
           return;
         case "promote": {
           const targetId = sheetDetail?.item.id ?? focused?.id;
-          if (targetId && board.canEdit) setOverlay({ kind: "promote", itemId: targetId, trigger: null });
+          if (targetId && board.canEdit) setOverlay({ kind: "promote", itemId: targetId, trigger: triggerForItem(targetId) });
           return;
         }
         case "edit":
@@ -1067,7 +1073,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
         onClick={e => {
           setFocusedId(card.id);
           if (e.metaKey || e.ctrlKey) { toggleSelect(card.id); return; }
-          void openDetail(card.id, e.currentTarget);
+          void openDetail(card.id);
         }}
       >
         {(hasProp("id") || hasProp("actor")) && (
@@ -1269,9 +1275,9 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
                           key={card.id}
                           className={cls}
                           data-roadmap-row={card.id}
-                          onClick={e => {
+                          onClick={() => {
                             setFocusedId(card.id);
-                            void openDetail(card.id, e.currentTarget);
+                            void openDetail(card.id);
                           }}
                         >
                           {board.canEdit && (

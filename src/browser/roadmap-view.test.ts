@@ -164,9 +164,11 @@ async function mountBoard(board = sampleBoard(), layout: "board" | "list" = "boa
   const host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
+  const onBoard = vi.fn();
   await act(async () => {
-    root!.render(createElement(RoadmapView, { view, csrf: "csrf-rm" }));
+    root!.render(createElement(RoadmapView, { view, csrf: "csrf-rm", onBoard }));
   });
+  return onBoard;
 }
 
 async function mountItem(detail = sampleDetail(), viewer = "alex") {
@@ -376,7 +378,7 @@ test("Display options popover, + Filter + AI filter preview, Saved views Revert/
                 showEmptyGroups: false,
                 properties: ["id", "status", "actor", "priority", "labels", "linked_task"],
               },
-              filter: { priorities: [3], schemas: ["bug@1"] },
+              filter: { repo: "/repos/shop", priorities: [3], schemas: ["bug@1"] },
             },
             updatedAt: "2026-12-10T10:00:00.000Z",
           },
@@ -426,7 +428,7 @@ test("Display options popover, + Filter + AI filter preview, Saved views Revert/
     });
   }));
 
-  await mountBoard();
+  const onBoard = await mountBoard();
   await vi.waitFor(() => {
     expect(document.body.textContent).toContain("High bugs");
   });
@@ -478,6 +480,7 @@ test("Display options popover, + Filter + AI filter preview, Saved views Revert/
   await vi.waitFor(() => {
     expect(document.querySelector("[data-roadmap-list]")).not.toBeNull();
   });
+  expect(onBoard).toHaveBeenLastCalledWith({ name: "Roadmap", project: "/repos/shop" });
   // Toggle layout to trigger unsaved changes banner
   await act(async () => { fireKey("toggle-layout"); });
   await vi.waitFor(() => {
@@ -606,6 +609,11 @@ test("BLOCKER 15: switching items in detail sheet resets comment draft so it nev
   });
   const commentArea2 = document.querySelector('textarea[aria-label="Add a comment"]') as HTMLTextAreaElement;
   expect(commentArea2.value).toBe("");
+
+  // Moving within the drawer does not change where Close returns the keyboard.
+  const origin = card1.querySelector<HTMLAnchorElement>("a")!;
+  await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] [data-k-close]')!.click());
+  expect(document.activeElement).toBe(origin);
 });
 
 test("BLOCKER 16 & 17 (browser): Load more forwards all active filters and works even when column starts with 0 shown", async () => {

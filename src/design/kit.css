@@ -98,7 +98,7 @@
 .k-input.k-input { height: 36px; min-height: 0; padding: 0 12px; }
 .k-textarea.k-textarea { min-height: 76px; max-height: 360px; padding: 10px 12px; resize: none; field-sizing: content; overflow-y: auto; max-width: 640px; line-height: 1.5; }
 .k-input::placeholder, .k-textarea::placeholder { color: var(--so-muted); opacity: 1; }
-.k-input:focus-visible, .k-textarea:focus-visible, .k-sel:focus-visible { outline: 2px solid var(--so-ring); outline-offset: 1px; box-shadow: none; }
+.k-input:focus-visible, .k-textarea:focus-visible, .k-sel:focus-visible { outline: 2px solid var(--so-ring); outline-offset: 2px; box-shadow: 0 0 0 3px var(--so-signal-soft); }
 .k-input[aria-invalid="true"], .k-textarea[aria-invalid="true"], .k-sel[aria-invalid="true"] { border-color: var(--so-danger); }
 .k-input:disabled, .k-textarea:disabled, .k-sel:disabled { color: var(--so-muted); cursor: default; }
 .k-err { display: block; margin: 0; font-size: 12px; color: var(--so-fail-ink); line-height: 1.45; }
@@ -122,7 +122,7 @@
 .k-switch[aria-checked="true"] .k-trk, .k-switch input:checked + .k-trk { background: var(--so-ink); border-color: var(--so-ink); }
 .k-switch[aria-checked="true"] .k-trk::after, .k-switch input:checked + .k-trk::after { transform: translateX(14px); background: var(--so-paper); }
 .k-switch .k-switch-input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; z-index: 1; }
-.k-switch:focus-visible, .k-switch:has(input:focus-visible) { outline: 2px solid var(--so-ring); outline-offset: 3px; border-radius: 4px; }
+.k-switch:focus-visible, .k-switch:has(input:focus-visible) { outline: 2px solid var(--so-ring); outline-offset: 2px; border-radius: 4px; }
 /* Radio cards and checkboxes */
 .k-radios { display: grid; gap: 8px; grid-template-columns: 1fr 1fr; margin: 0; padding: 0; border: 0; min-width: 0; }
 .k-opt { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: start; margin: 0; padding: 11px 14px; border: 1px solid var(--so-field-line); border-radius: 10px; font: var(--so-typography-body); cursor: pointer; }
@@ -193,7 +193,8 @@
 .k-filter > input { flex: 1; min-width: 0; height: 100%; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; outline: none; color: var(--so-ink); font: 400 12.5px/1 var(--so-font-sans); }
 .k-filter > input::placeholder { color: var(--so-muted); }
 .k-filter > input::-webkit-search-cancel-button { display: none; }
-.k-filter:focus-within { border-color: var(--so-ink); box-shadow: inset 0 0 0 1px var(--so-ink); }
+.k-filter:focus-within { outline: 2px solid var(--so-ring); outline-offset: 2px; box-shadow: 0 0 0 3px var(--so-signal-soft); }
+.k-filter > input:focus-visible { outline: none; box-shadow: none; }
 .k-seg.k-seg-icons > a, .k-seg.k-seg-icons > button { padding: 0 6px; }
 /* The phone's tool row under its header: project, filter and view, all visible at once. Hidden at a desk. */
 .k-tbp { display: none; }
@@ -406,7 +407,7 @@ button.k-steprow-head[aria-expanded="true"]::after { transform: rotate(45deg); }
    better in both themes (html.k-kbd from the kit behaviour; without script the ring always shows). The textarea draws
    no ring of its own. */
 .k-composer { outline: 2px solid transparent; outline-offset: 2px; }
-.k-composer:focus-within { background: color-mix(in srgb, var(--so-composer) 97%, var(--so-ink)); }
+.k-composer:focus-within { box-shadow: 0 0 0 3px var(--so-signal-soft); background: color-mix(in srgb, var(--so-composer) 97%, var(--so-ink)); }
 html:not(.k-js) .k-composer:focus-within, html.k-kbd .k-composer:focus-within { outline-color: var(--so-ring); }
 .k-composer.off { background: var(--so-raised); color: var(--so-muted); }
 .k-composer-ta.k-composer-ta { box-sizing: border-box; width: 100%; min-height: 44px; margin: 0; padding: 10px 10px 8px; border: 0; border-radius: 0; outline: none; resize: none; background: transparent; box-shadow: none; color: var(--so-ink); font: 400 17px/1.5 var(--so-font-sans); letter-spacing: -0.005em; overflow-y: hidden; scrollbar-width: thin; }
@@ -420,14 +421,14 @@ html:not(.k-js) .k-composer:focus-within, html.k-kbd .k-composer:focus-within { 
 /* A pill chip: the primary word, then a dimmer secondary word (a project, then the agent). */
 .k-composer-chip { box-sizing: border-box; height: 36px; min-height: 0; max-width: 100%; margin: 0; display: inline-flex; align-items: center; gap: 6px; padding: 0 14px; border: 0; border-radius: 999px; font: 500 13.5px/1 var(--so-font-sans); color: var(--so-ink); background: var(--so-composer-control); cursor: pointer; box-shadow: none; transition: background-color var(--m-quick) var(--m-ease), color var(--m-quick) var(--m-ease); }
 .k-composer-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.k-composer-chip .k-chip-sub { color: var(--so-muted); font-weight: 400; }
+.k-composer-chip .k-chip-sub { color: var(--so-nav-ink); font-weight: 400; }
 .k-composer-plus:disabled, .k-composer-chip:disabled { opacity: .5; pointer-events: none; }
 /* A small act inside the bar (Pause and send) is a filled pill like the chips, never an outlined box in the box. */
-.k-composer-bar .k-btn:not(.k-send) { border-color: transparent; border-radius: 999px; background: var(--so-composer-control); }
+.k-composer-bar .k-btn:not(.k-send) { color: var(--so-nav-ink); border-color: transparent; border-radius: 999px; background: var(--so-composer-control); }
 .k-composer-plus:focus-visible, .k-composer-chip:focus-visible { outline: 2px solid var(--so-ring); outline-offset: 2px; }
 /* A toggle chip (an on/off choice inside the box, as Read code before planning): a filled pill whose mark fills when
    on; the checkbox inside is the control (role=switch), so it works without script. */
-.k-tchip { position: relative; box-sizing: border-box; height: 36px; margin: 0; display: inline-flex; align-items: center; gap: 8px; padding: 0 14px 0 12px; border-radius: 999px; background: var(--so-composer-control); color: var(--so-muted); font: 500 13.5px/1 var(--so-font-sans); cursor: pointer; transition: color var(--m-quick) var(--m-ease); }
+.k-tchip { position: relative; box-sizing: border-box; height: 36px; margin: 0; display: inline-flex; align-items: center; gap: 8px; padding: 0 14px 0 12px; border-radius: 999px; background: var(--so-composer-control); color: var(--so-nav-ink); font: 500 13.5px/1 var(--so-font-sans); cursor: pointer; transition: color var(--m-quick) var(--m-ease); }
 .k-tchip > input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; z-index: 1; }
 .k-tchip-mark { box-sizing: border-box; width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid currentColor; flex: none; display: grid; place-items: center; transition: background-color var(--m-quick) var(--m-ease), border-color var(--m-quick) var(--m-ease); }
 .k-tchip:has(input:checked) { color: var(--so-ink); }
@@ -440,7 +441,7 @@ html:not(.k-js) .k-composer:focus-within, html.k-kbd .k-composer:focus-within { 
 .k-send-slot .k-send { grid-area: 1 / 1; position: relative; box-sizing: border-box; width: 36px; height: 36px; min-height: 0; margin: 0; padding: 0; border-radius: 50%; display: grid; place-items: center; background: var(--so-ink); color: var(--so-paper); border: 0; cursor: pointer; box-shadow: none; transition: background-color var(--m-quick) var(--m-ease), color var(--m-quick) var(--m-ease), transform var(--m-base) var(--m-ease); }
 .k-send::before { content: ""; position: absolute; inset: -4px; }
 .k-send .k-i { width: 18px; height: 18px; stroke-width: 2.2; }
-.k-send[aria-disabled="true"], .k-composer:not(.has-text) .k-send:not(.k-stop) { background: var(--so-composer-control); color: var(--so-muted); }
+.k-send[aria-disabled="true"], .k-composer:not(.has-text) .k-send:not(.k-stop) { background: var(--so-composer-control); color: var(--so-nav-ink); }
 .k-send[aria-disabled="true"] { cursor: default; }
 .k-send:not([aria-disabled="true"]):active { transform: scale(.94); }
 .k-stop { visibility: hidden; }
@@ -537,9 +538,9 @@ html:not(.k-js) .k-composer:focus-within, html.k-kbd .k-composer:focus-within { 
   .k-card:hover { background: color-mix(in srgb, var(--so-raised) 60%, transparent); }
   .k-backlink:hover { color: var(--so-ink); }
   .k-menu > button:hover, .k-menu > a:hover { background: var(--so-soft); }
-  .k-composer-plus:hover, .k-composer-chip:hover, .k-tchip:hover { background: color-mix(in srgb, var(--so-composer-control) 88%, var(--so-ink)); }
-  .k-dock-needs:hover { background: color-mix(in srgb, var(--so-composer-control) 88%, var(--so-ink)); }
+  .k-composer-plus:hover, .k-composer-chip:hover, .k-tchip:hover { color: var(--so-ink); background: color-mix(in srgb, var(--so-composer-control) 88%, var(--so-ink)); }
   .k-input:hover, .k-textarea:hover, .k-sel:hover { background: color-mix(in srgb, var(--so-field) 94%, var(--so-ink)); }
+  .k-composer-chip:hover .k-chip-sub { color: inherit; }
   .k-selw-chip .k-sel:hover { background: color-mix(in srgb, var(--so-composer-control) 88%, var(--so-ink)); }
   .k-nav:hover { background: var(--so-nav-hover); color: var(--so-ink); }
   .k-crumbs a:hover { color: var(--so-ink); }
@@ -548,13 +549,8 @@ html:not(.k-js) .k-composer:focus-within, html.k-kbd .k-composer:focus-within { 
 /* ---------- Code to copy: a command or a one-time secret, selected whole with one click ---------- */
 .k-code { display: inline-block; max-width: 100%; box-sizing: border-box; margin: 0; padding: 6px 10px; border-radius: 7px; background: var(--so-raised); color: var(--so-ink); font: 12.5px/1.45 var(--so-font-mono); overflow-wrap: anywhere; user-select: all; }
 
-/* ---------- Phone dock: the Needs-you button and the screen's one primary ---------- */
+/* ---------- Phone dock: the page's primary action ---------- */
 .k-dock { display: none; }
-/* The Needs-you button (the app shell's dock): a dot, the words, the ink count, and which projects it covers. */
-.k-dock-needs { display: grid; align-content: center; gap: 1px; box-sizing: border-box; width: 136px; min-height: 48px; margin: 0; padding: 0 14px; border-radius: 14px; border: 1px solid transparent; background: var(--so-composer-control); color: var(--so-ink); text-align: left; white-space: nowrap; cursor: pointer; box-shadow: none; }
-.k-dock-needs-l { display: inline-flex; align-items: center; gap: 7px; font: 500 14px/1.2 var(--so-font-sans); }
-.k-dock-needs-s { overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; color: var(--so-muted); padding-left: 14px; }
-.k-dock-needs:focus-visible { outline: 2px solid var(--so-ring); outline-offset: 2px; }
 
 /* ---------- Phone (760px and narrower) ---------- */
 @media (max-width: 760px) {
@@ -668,7 +664,7 @@ html:not(.k-js) .k-composer:focus-within, html.k-kbd .k-composer:focus-within { 
   .k-dock-primary { flex: 1; display: flex; }
   .k-dock-primary .k-btn { width: 100%; }
   /* The dock is filled controls only: a secondary act there is a filled control, never an outlined box. */
-  .k-dock .k-btn-outline { border-color: transparent; background: var(--so-composer-control); }
+  .k-dock .k-btn-outline { color: var(--so-nav-ink); border-color: transparent; background: var(--so-composer-control); }
   .k-dock .k-btn { min-height: 48px; border-radius: 14px; }
 }
 @media (min-width: 761px) { .k-phone-only { display: none !important; } }

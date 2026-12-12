@@ -148,8 +148,7 @@
   [data-view] .so-search .so-search-bar { padding: var(--so-phone-card) var(--so-phone-gutter) 6px; }
   [data-view] .so-search .so-search-note { padding: 10px var(--so-phone-gutter); }
 }
-/* Home's own bar holds the message box and New task on a phone: the shell's dock steps aside there. */
+/* Home's own bar holds the message box and New task on a phone. */
 @media (max-width: 760px) {
-  .so-workspace:has(.so-home-bar) .so-dock { display: none; }
   .so-workspace.so-workspace:has(.so-home-bar) .so-main-content { padding-bottom: 0; }
 }
