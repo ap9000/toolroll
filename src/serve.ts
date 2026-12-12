@@ -2589,7 +2589,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   }) as Server['close'];
 
   const handlerRuntime: ServerRuntime = {
-    workReader: reads, workRevision: workspaceRevision, sidebarProjects,
+    workSnapshots: snapshots, workReader: reads, workRevision: workspaceRevision, sidebarProjects,
     codingActorAllowed, codingProjectAllowed, store, sendScreen, chromeFor, visible, managedRepos, unscopedMode, admissionList, routeViewOf,
     workAccess, evidenceRoot, firstRunStepsNow, restricted, revisionDocOf, familyOf, failureOf, dockedConversation, planViewOf, mintApprovalNonce,
     planContractViewOf, familiesInView, runIsTaskResult, explainAttempt, taskChatFocus, familyTasksInView, clock, taskRooms, identify, liveCeiling,

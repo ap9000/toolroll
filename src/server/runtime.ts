@@ -56,6 +56,7 @@ import { type FastOwnerTransport } from "../public-access.js";
 import { PersistentSessions,type Session,type SsoIntent,type Who } from "./session.js";
 
 export interface ServerRuntime {
+  workSnapshots: import("../work-snapshots.js").WorkSnapshots | null;
   workReader: import("../read-executor.js").ReadExecutor | null;
   workRevision: Required<import("../workspace-revision.js").WorkspaceRevision>;
   sidebarProjects: () => { path: string; name: string }[];

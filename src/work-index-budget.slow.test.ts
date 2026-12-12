@@ -1,7 +1,7 @@
 /** The console must never pay for a Work projection. Count executions, including cached statements and temp fills,
  * on both sides of the real worker boundary. A blocked SQLite statement, not a timer, proves independent progress. */
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { IncomingMessage, ServerResponse, type Server } from "node:http";
 import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -22,6 +22,7 @@ import { createDecisionServer, phoneReadsOf } from "./serve.js";
 import { PersistentSessions, SESSION_COOKIE } from "./server/session.js";
 import { openStore, type Store } from "./store.js";
 import * as index from "./work-index.js";
+import { MARKER } from "./worktree.js";
 
 const probe = vi.hoisted(() => ({
   // 0: builds, 1: heavy executions, 2: stop at the next build, 3: stopped.
@@ -68,7 +69,7 @@ vi.mock("node:worker_threads", async importOriginal => {
 
 const now = new Date("2026-09-21T00:00:00Z");
 let dir: string, store: Store, server: Server, repos: string[], admitted: string[], restore: () => void;
-let identityGeneration = 0;
+let identityGeneration = 0, elapsed = 0;
 const local = new Int32Array(new SharedArrayBuffer(16));
 const cookie = (id: string) => `${SESSION_COOKIE}=${id.repeat(64)}`;
 const get = (path: string, id = "a") => serverRequest(server, path, { cookie: cookie(id) });
@@ -88,11 +89,12 @@ beforeEach(() => {
       generation: store.approverGeneration(account)!, createdAt: Date.now(), lastSeen: Date.now(), project, projectRevision: 0,
       ssoAt: null, agent: null, address: null, authority: "full", localGeneration: null, keyEpoch: null, keyHash: null });
   }
+  elapsed = 0;
   probe.worker.fill(0);
   local.fill(0);
   restore = probe.install({ DatabaseSync, StatementSync } as typeof import("node:sqlite"), local);
   vi.spyOn(paths, "boundedAcl");
-  server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), configDir: dir, clock: () => now, repos,
+  server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), configDir: dir, clock: () => new Date(now.getTime() + elapsed), repos,
     identities: { ...syncProjectIdentities(), generation: () => identityGeneration },
     admittedRepos: () => admitted, allowedHosts: ["127.0.0.1:4180"], readWorkers: 1 });
   for (const key of ["workIndexPage", "workStateRows", "workCountsByProject", "workIndexTask"] as const) vi.spyOn(index, key);
@@ -152,6 +154,125 @@ test("cold and repeated rows, unseen cursor, all shadow views, workspace, Board,
   expect((await get("/?state=bad")).status).toBe(400);
   expect((await get("/work/rows?cursor=bad")).status).toBe(400);
   expect((await get("/engine/decide/deck?cursor=bad")).status).toBe(400);
+});
+
+// Start the thread without projecting anything. A slow thread start inside an HTTP request writes
+// a latency timeline, which would violate the no-writes premise of these cases.
+async function listJobs() {
+  const reader = readExecutorOf(store)!;
+  await reader.snapshot({ now: now.toISOString(), pages: [], chrome: null });
+  return vi.spyOn(reader, "snapshot");
+}
+
+test("unchanged Work visits use no worker jobs or console projection, including HTML after workspace", async () => {
+  const calls = await listJobs();
+  for (const [path, id] of [
+    ["/?format=workspace", "a"], ["/?layout=board", "a"], ["/?view=done", "a"],
+    ["/work/rows?view=all", "a"], ["/work/rows?view=needs-you", "a"],
+    ["/work/rows?view=ready", "a"], ["/work/rows?view=running", "a"], ["/work/rows?view=all", "b"],
+  ] as const) {
+    calls.mockClear();
+    const first = await get(path, id);
+    expect(first.status).toBe(200);
+    expect(calls, path).toHaveBeenCalledTimes(1);
+    const counts = [...probe.worker];
+    calls.mockClear();
+    elapsed++;
+    const second = await get(path, id);
+    expect(second.status).toBe(200);
+    if (path.startsWith("/work/rows")) expect(JSON.parse(second.body)).toEqual(JSON.parse(first.body));
+    if (id === "b") expect(second.body).not.toContain(repos[0]!);
+    if (path === "/?format=workspace") {
+      expect((await get("/")).status).toBe(200);
+      const tag = second.headers.get("etag");
+      expect(tag).toBeTruthy();
+      const conditional = await serverRequest(server, path, { cookie: cookie(id), "if-none-match": tag! });
+      expect(conditional.status).toBe(304);
+      expect(conditional.body).toBe("");
+    }
+    expect.soft(calls.mock.calls.length, path).toBe(0);
+    expect.soft([...probe.worker], path).toEqual(counts);
+  }
+});
+
+test("a kept list expires at the original heartbeat and age, and is never used for reconciliation", async () => {
+  store.handle.prepare("INSERT INTO runner(name,host,credential_hash,capacity,registered_at,heartbeat_at) VALUES ('runner','host','hash',1,?,?)")
+    .run(now.toISOString(), new Date(now.getTime() - DEFAULT_LIVENESS_MS + 100).toISOString());
+  const calls = await listJobs();
+  for (const [tick, jobs] of [[0, 1], [99, 1], [100, 2], [100, 3], [101, 4], [5000, 4], [5102, 5], [1, 6]] as const) {
+    elapsed = tick;
+    expect((await get("/work/rows?view=running")).status).toBe(200);
+    expect(calls.mock.calls.length, String(tick)).toBe(jobs);
+  }
+  for (const key of ["request", "task", "result"]) expect((await get("/work/rows?view=running&" + key + "=1")).status).toBe(200);
+  expect(calls).toHaveBeenCalledTimes(9);
+});
+
+test("a commit outside revision tracking invalidates even during fill, and placement and scope still gate every hit", async () => {
+  const reader = readExecutorOf(store)!, snapshot = reader.snapshot.bind(reader);
+  const calls = await listJobs();
+  const other = new DatabaseSync(join(dir, "orders.db"));
+  try {
+    calls.mockImplementationOnce(async job => {
+      const answer = await snapshot(job);
+      other.exec("UPDATE task SET title='During fill'");
+      return answer;
+    });
+    const path = "/work/rows";
+    expect((await get(path)).body).toContain("During fill");
+    expect((await get(path)).body).toContain("During fill");
+    expect((await get(path)).body).toContain("During fill");
+    expect(calls).toHaveBeenCalledTimes(2);
+    other.exec("UPDATE task SET title='Since fill'");
+    expect((await get(path)).body).toContain("Since fill");
+    expect(calls).toHaveBeenCalledTimes(3);
+    identityGeneration++;
+    expect((await get(path)).status).toBe(200);
+    expect(calls).toHaveBeenCalledTimes(4);
+    admitted = [repos[1]!];
+    const limited = JSON.parse((await get(path)).body);
+    expect(limited.rows.length).toBeGreaterThan(0);
+    expect(limited.rows.every((row: { id: string }) => Number(row.id.slice(6)) % 2 === 1)).toBe(true);
+    store.handle.prepare("UPDATE task_ref SET repo=? WHERE repo=?").run(repos[0]!, repos[1]!);
+    expect(JSON.parse((await get(path)).body).rows).toEqual([]);
+    expect(calls).toHaveBeenCalledTimes(6);
+  } finally { other.close(); }
+});
+
+test("a missing workspace marker is an external fact even when the database stays unchanged", async () => {
+  store.handle.exec("UPDATE task SET state='done' WHERE id='scale-00000'");
+  store.handle.prepare("UPDATE run SET worktree=? WHERE id=3").run(dir);
+  const calls = await listJobs();
+  expect((await get("/work/rows")).status).toBe(200);
+  writeFileSync(join(dir, MARKER), "unreadable");
+  expect((await get("/work/rows")).status).toBe(200);
+  expect(calls).toHaveBeenCalledTimes(2);
+});
+
+test("the worker's three-minute runner cutoff and the age printed on a row both bound sharing", async () => {
+  store.handle.prepare("INSERT INTO runner(name,host,credential_hash,capacity,registered_at,heartbeat_at) VALUES ('runner','host','hash',1,?,?)")
+    .run(now.toISOString(), new Date(now.getTime() - 180_000 + 50).toISOString());
+  const calls = await listJobs();
+  store.handle.prepare("UPDATE task SET updated_at = ? WHERE id='scale-00003'").run(new Date(now.getTime() - 29_000).toISOString());
+  for (const [tick, jobs] of [[0, 1], [49, 1], [50, 2], [999, 2], [1000, 3]] as const) {
+    elapsed = tick;
+    expect((await get("/work/rows")).status).toBe(200);
+    expect.soft(calls.mock.calls.length, String(tick)).toBe(jobs);
+  }
+});
+
+test("a list that crosses the Work runner cutoff while on the reader is retried", async () => {
+  store.handle.prepare("INSERT INTO runner(name,host,credential_hash,capacity,registered_at,heartbeat_at) VALUES ('runner','host','hash',1,?,?)")
+    .run(now.toISOString(), new Date(now.getTime() - 180_000 + 50).toISOString());
+  const reader = readExecutorOf(store)!, snapshot = reader.snapshot.bind(reader);
+  const calls = await listJobs();
+  calls.mockImplementationOnce(async job => {
+    const value = await snapshot(job);
+    elapsed = 50;
+    return value;
+  });
+  expect((await get("/work/rows")).status).toBe(200);
+  expect(calls).toHaveBeenCalledTimes(2);
 });
 
 test("a legacy first result retires setup once the worker answer stands", async () => {
@@ -266,6 +387,7 @@ test("an expired token or rotated account cannot receive a successful read", asy
   const headers = { authorization: "Bearer " + token.token };
   for (const path of ["/work/rows", "/", "/?view=order", "/engine/decide/deck"])
     expect((await serverRequest(server, path, headers)).status, path).toBe(200);
+  store.handle.exec("UPDATE task SET title='Before token expiry' WHERE id='scale-00001'");
   vi.spyOn(reader, "snapshot").mockImplementationOnce(async job => {
     const answer = await snapshot(job);
     store.handle.prepare("UPDATE credential SET expires_at = ? WHERE id = ?").run(new Date(0).toISOString(), token.id);
@@ -282,6 +404,7 @@ test("an expired token or rotated account cannot receive a successful read", asy
 test("even a conditional read refuses continuous churn after the final uncached job", async () => {
   const tag = (await get("/?format=workspace")).headers.get("etag");
   expect(tag).toBeTruthy();
+  store.handle.exec("UPDATE task SET title='Before churn' WHERE id='scale-00001'");
   const reader = readExecutorOf(store)!, snapshot = reader.snapshot.bind(reader);
   const calls = vi.spyOn(reader, "snapshot").mockImplementation(async job => {
     const answer = await snapshot(job);

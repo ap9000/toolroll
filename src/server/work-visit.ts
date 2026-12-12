@@ -32,7 +32,7 @@ export function snapshotStands(runtime: Pick<ServerRuntime, "clock"> & Partial<P
 /** Retry only a moved read. The last attempt is still uncached, on the same bounded pool. Rows and Deck have
  * never opted into chrome's one-revision lag. A rejected job is not a request to try another execution path. */
 export async function workVisit<T>(runtime: Pick<ServerRuntime, "store" | "clock" | "liveCeiling" | "workAccess" | "managedRepos">
-    & Partial<Pick<ServerRuntime, "workReader" | "workRevision">>, ctx: HandlerContext | null, make: (now: Date) => WorkRead,
+    & Partial<Pick<ServerRuntime, "workReader" | "workRevision" | "workSnapshots" | "identities">>, ctx: HandlerContext | null, make: (now: Date) => WorkRead,
   deliver: (result: WorkResult) => T, preview?: BuildDecideDeckInput["planAuthPreview"], deviceProof?: () => void): Promise<T | null> {
   const { store, workReader, clock } = runtime;
   const response = ctx?.response;
@@ -74,16 +74,24 @@ export async function workVisit<T>(runtime: Pick<ServerRuntime, "store" | "clock
         const chrome = work.kind === "list" ? work.crew !== null : work.kind === "order" && !work.fragment;
         const job: SnapshotJob = { now: now.toISOString(), work, pages: [],
           chrome: chrome && work.kind !== "deck" ? { actor: work.access.viewer ?? "", access: work.access, projects: work.projects, evidenceRoot: work.evidenceRoot } : null };
+        // Only a normal display list can be kept. The key includes the exact normalized query, chrome,
+        // viewer and project inputs. Never share receipt, task, result, dispatch or approval reads.
+        const list = attempt < 2 && ctx && runtime.identities
+          && !["request", "task", "result"].some(name => ctx.url.searchParams.has(name))
+          ? runtime.workSnapshots?.beginList(job, [admitted, runtime.identities.generation(), ctx.who.name, ctx.who.via,
+              ctx.who.via === "cookie" ? [ctx.who.session.generation, ctx.who.session.projectRevision, ctx.who.authority]
+                : [ctx.who.generation, ctx.who.principal?.tokenId]], () => workReader.dataVersion())
+          : null;
         const validate = (answer: WorkSnapshot | { error: unknown }): WorkSnapshot | "moved" | null => {
           if (response?.destroyed || response?.writableEnded || prove() === false) return null;
           const current = make(now);
           authorize(current);
           if ("error" in answer) throw answer.error;
           // Non-authority inputs (e.g. the first-run checklist) can change independently of the SQL revision.
-          return answer.now === job.now && snapshotStands(runtime, answer) && JSON.stringify(current) === JSON.stringify(work)
-            ? answer : "moved";
+          if (answer.now !== (list?.hit?.now ?? job.now) || JSON.stringify(current) !== JSON.stringify(work)) return "moved";
+          return snapshotStands(runtime, answer) && (!list || list.current()) ? answer : "moved";
         };
-        let answer = validate(await read(job));
+        let answer = validate(list?.hit ?? await read(job));
         if (answer === null) return null;
         if (answer === "moved") continue;
         if (answer.work?.kind === "previews" && work.kind === "deck" && preview) {
@@ -105,6 +113,7 @@ export async function workVisit<T>(runtime: Pick<ServerRuntime, "store" | "clock
           if (result.crew) facts.workCrew = result.crew;
           if (answer.summary) facts.workSummary = answer.summary;
         }
+        list?.keep?.(answer);
         if (answer.firstBuiltAt !== undefined) store.recordInstallationFact("first-success-at", answer.firstBuiltAt, now);
         ready = result;
         break;
