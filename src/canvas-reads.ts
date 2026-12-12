@@ -543,16 +543,28 @@ function locate(deps: CanvasReadDeps, scope: CanvasScope | null, repo: string, k
     // carry the 12-hex settings tag. Keep the existing manifest filter for other captures.
     const routes = routesListed ?? [];
     const listedSlugs = new Set(routes.map(one => webSlug(one.route)));
+    const reserved = new Set<string>();
     const extra = new Set<string>();
     for (const [slot, candidates] of tiles) {
       const slug = slot.split("#")[0]!;
-      if (!listedSlugs.has(slug) && (routesListed === null || candidates.some(one => /-o[a-f0-9]{12}$/.test(one.folder)))) extra.add(slug);
+      const listed = listedSlugs.has(slug);
+      if (listed || candidates.some(one => /-o[a-f0-9]{12}$/.test(one.folder))) reserved.add(slug);
+      if (!listed && (routesListed === null || reserved.has(slug))) extra.add(slug);
     }
     for (const slug of [...extra].sort()) routes.push({ route: slug, path: "" });
+    // Preserve manifest order. Only captures can exceed 200, with at most ten approved pages
+    // per state folder (canvas-target.ts), even if the cache contains unexpected files.
+    const limit = MAX_WEB_SCREENS + walker.hashes.length * MAX_STATE_FOLDERS * 10;
+    let remaining = MAX_WEB_SCREENS - reserved.size;
     const webScreens: CanvasScreen[] = [];
     let webAt: string | null = null;
-    for (const { route, path } of routes.slice(0, MAX_WEB_SCREENS)) {
+    for (const { route, path } of routes) {
+      if (webScreens.length >= limit) break;
       const slug = webSlug(route);
+      if (!reserved.has(slug)) {
+        if (remaining <= 0) continue;
+        remaining--;
+      }
       const variants: CanvasScreenVariant[] = [];
       const current: (boolean | null)[] = [];
       for (const viewport of ["desktop", "mobile"] as const) {
@@ -566,7 +578,7 @@ function locate(deps: CanvasReadDeps, scope: CanvasScope | null, repo: string, k
       webScreens.push({ id: `web:${slug}`, title: route, path: path === "" ? null : path, variants, stale: staleOf(current), pins: 0 });
     }
     if (webScreens.length > 0 && (routesListed !== null || tiles.size > 0)) {
-      sections.push({ id: "web", kind: "web", title: "Web", device: null, capturedAt: webAt, commit: null, stale: anyStale(webScreens), screens: webScreens.slice(0, MAX_WEB_SCREENS) });
+      sections.push({ id: "web", kind: "web", title: "Web", device: null, capturedAt: webAt, commit: null, stale: anyStale(webScreens), screens: webScreens });
     }
 
     // App · iPhone: the manifest's screens, from the capture set of the current state key (else the newest, stale).
