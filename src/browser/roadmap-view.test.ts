@@ -151,7 +151,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mountBoard(board = sampleBoard(), layout: "board" | "list" = "board", viewer = "alex") {
+async function mountBoard(board = sampleBoard(), layout: "board" | "list" = "board", viewer = "alex", q = "") {
   const view: BrowserRoadmapView = {
     kind: "roadmap",
     layout,
@@ -159,7 +159,7 @@ async function mountBoard(board = sampleBoard(), layout: "board" | "list" = "boa
     room: "roadmap:global",
     selectedItem: null,
     viewer,
-    query: { repo: null, q: "", archived: false },
+    query: { repo: null, q, archived: false },
   };
   const host = document.createElement("div");
   document.body.append(host);
@@ -203,6 +203,62 @@ test("needs-you accent applies only when needsYou is true and read-only viewers 
   expect(document.body.textContent).not.toContain("New item");
 });
 
+function emptyBoard() {
+  return sampleBoard({ totalCount: 0, shownCount: 0,
+    columns: sampleBoard().columns.map(col => ({ ...col, items: [], totalCount: 0, shownCount: 0 })) });
+}
+
+test.each(["board", "list"] as const)("empty %s opens the first item without column or search controls", async layout => {
+  await mountBoard(emptyBoard(), layout);
+  expect(document.querySelector('input[type="search"]')).toBeNull();
+  expect(document.querySelector('[aria-label="Board actions"]')).not.toBeNull();
+  const create = [...document.querySelectorAll("button")].filter(b => b.textContent === "New item");
+  expect(create).toHaveLength(1);
+  await act(async () => create[0]!.click());
+  await vi.waitFor(() => expect(document.querySelector("[data-roadmap-create-form]")).not.toBeNull());
+});
+
+test.each(["board", "list"] as const)("no matches in %s clears filters and restores results in the same layout", async layout => {
+  const board = sampleBoard({ canEdit: false });
+  const request = vi.fn(async (url: string) => url.startsWith("/engine/roadmap?")
+    ? Response.json(board) : new Response("{}", { status: 404 }));
+  vi.stubGlobal("fetch", request);
+  await mountBoard({ ...emptyBoard(), canEdit: false }, layout, "alex", "no match");
+  const clear = [...document.querySelectorAll("button")].find(b => b.textContent === "Clear filters");
+  expect(clear).toBeDefined();
+  await act(async () => clear!.click());
+  expect(document.querySelector<HTMLInputElement>('input[type="search"]')?.value).toBe("");
+  expect(document.querySelector("[data-roadmap-layout]")?.getAttribute("data-roadmap-layout")).toBe(layout);
+  expect(document.body.textContent).toContain(board.columns[0]!.items[0]!.title);
+  expect(request.mock.calls.map(([url]) => url).filter(url => url.startsWith("/engine/roadmap?"))).toEqual(["/engine/roadmap?board=global"]);
+});
+
+test("an empty display can reveal hidden items, and a failed clear stays retryable", async () => {
+  window.history.replaceState(null, "", "/roadmap?showCompleted=hide");
+  const request = vi.fn(async (url: string) => url.includes("showCompleted=hide")
+    ? Response.json(emptyBoard()) : Response.json({ message: "Board unavailable" }, { status: 503 }));
+  vi.stubGlobal("fetch", request);
+  await mountBoard(emptyBoard());
+  const clear = () => [...document.querySelectorAll("button")].find(b => b.textContent === "Clear filters");
+  expect(clear()).toBeDefined();
+  await act(async () => clear()!.click());
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("Board unavailable");
+  expect(clear()).toBeDefined();
+  expect(request.mock.calls.at(-1)?.[0]).toBe("/engine/roadmap?board=global");
+});
+
+test("list rows distinguish a decision from an unverified item and keep each selection separate", async () => {
+  await mountBoard(sampleBoard(), "list");
+  const first = document.querySelector('[data-roadmap-row="rm-1"]')!;
+  const next = document.querySelector('[data-roadmap-row="rm-2"]')!;
+  expect(first.textContent).not.toContain("Needs you");
+  expect(next.textContent).toContain("Needs you");
+  await act(async () => next.querySelector("input")!.click());
+  expect(first.querySelector("input")!.checked).toBe(false);
+  expect(next.querySelector("input")!.checked).toBe(true);
+  expect(document.querySelector("[data-roadmap-bulk-bar]")).not.toBeNull();
+});
+
 test("untrusted Markdown in item body and comments renders safely with zero raw HTML or javascript links", async () => {
   await mountItem();
   expect(document.querySelectorAll("script, iframe, img")).toHaveLength(0);
@@ -210,6 +266,17 @@ test("untrusted Markdown in item body and comments renders safely with zero raw 
   expect(anchors.some(a => (a.getAttribute("href") ?? "").toLowerCase().startsWith("javascript:"))).toBe(false);
   expect(document.body.textContent).toContain("Tighten webhook retry backoff");
   expect(document.body.textContent).toContain("Agent or external text");
+});
+
+test("opening a list item with the keyboard returns focus to its link on close", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => url.endsWith("/items/rm-1")
+    ? Response.json(sampleDetail()) : new Response("{}", { status: 404 })));
+  await mountBoard(sampleBoard(), "list");
+  await act(async () => fireKey("move-down"));
+  await act(async () => fireKey("open"));
+  await vi.waitFor(() => expect(document.querySelector('[data-roadmap-detail="rm-1"]')).not.toBeNull());
+  await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] [data-k-close]')!.click());
+  expect(document.activeElement?.getAttribute("href")).toBe("/roadmap/rm-1");
 });
 
 test("Linear keyboard actions switch Board to List, open Bulk bar on select, and toggle Peek card", async () => {

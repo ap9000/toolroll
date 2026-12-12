@@ -44,16 +44,19 @@ import {
   KEmpty,
   KInfoLine,
   KInput,
+  KLinkButton,
   KNote,
   KNotice,
   KOverlay,
   KPageHeader,
+  KRow,
   KSeg,
   KSelect,
+  RowStatusGlyph,
   useKMenu,
 } from "../ui/kit/index.js";
 import type { RoadmapOverlayState, RoadmapQuickActionKind, RoadmapQuickActionTarget } from "./roadmap-overlays.js";
-import { actorText, apiFetch, ColumnGlyph, PRIORITY_LABELS, PriorityBars, shortDate } from "./roadmap-shared.js";
+import { actorText, apiFetch, PRIORITY_LABELS, PriorityBars, shortDate } from "./roadmap-shared.js";
 export { ensureRoadmapStyles as ensureStyles } from "./roadmap-shared.js";
 
 const LazyRoadmapOverlays = lazy(() => import("./roadmap-overlays.js"));
@@ -317,6 +320,11 @@ function buildSwimlanes(
   return [...lanes.entries()].filter(([, l]) => l.items.length > 0).map(([id, l]) => ({ id, name: l.name, items: l.items }));
 }
 
+/** Give focus back to the item link even when the keyboard shortcut opened it. */
+function triggerForItem(id: string): HTMLElement | null {
+  return document.querySelector(`[data-roadmap-card="${CSS.escape(id)}"] .rm-card-link, [data-roadmap-row="${CSS.escape(id)}"] .k-row-t`);
+}
+
 // ---- Main Board / Grouped List View (`/roadmap`) --------------------------------------------------------------------
 
 export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: string }) {
@@ -400,9 +408,10 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
     if (res.ok && res.data && res.data.board) {
       setBoard(res.data);
       setBannerError(null);
-    } else if (!res.ok && res.status !== 0) {
-      setBannerError(res.error);
+      return true;
     }
+    setBannerError(res.error || "Could not load the board.");
+    return false;
   }, [board.board.id, csrf, display, filter]);
 
   const loadViewsMeta = useCallback(async (boardId: string, selectViewId?: string | null) => {
@@ -527,7 +536,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
     await loadViewsMeta(nextBoardId);
   }, [display, loadViewsMeta, reloadBoard, syncUrl]);
 
-  const openDetail = useCallback(async (itemId: string, trigger: HTMLElement | null = null) => {
+  const openDetail = useCallback(async (itemId: string, trigger = triggerForItem(itemId)) => {
     const seq = ++detailReqRef.current;
     setSheetTrigger(trigger);
     setPeekCard(null);
@@ -818,12 +827,6 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
       }
     };
 
-    const triggerForItem = (id: string | null): HTMLElement | null => {
-      if (!id) return null;
-      const el = document.querySelector(`[data-roadmap-card="${id}"], [data-roadmap-row="${id}"]`);
-      return el instanceof HTMLElement ? el : null;
-    };
-
     const quickTargetOf = (): RoadmapQuickActionTarget | null => {
       if (sheetDetail) {
         const it = sheetDetail.item;
@@ -922,7 +925,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
           return;
         case "promote": {
           const targetId = sheetDetail?.item.id ?? focused?.id;
-          if (targetId && board.canEdit) setOverlay({ kind: "promote", itemId: targetId, trigger: null });
+          if (targetId && board.canEdit) setOverlay({ kind: "promote", itemId: targetId, trigger: triggerForItem(targetId) });
           return;
         }
         case "edit":
@@ -1031,16 +1034,42 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
 
   const sheetIndex = sheetDetail ? flatItems.findIndex(i => i.id === sheetDetail.item.id) : -1;
   const isFiltered = filterChips.length > 0;
-  const defaultBaseline = normalizeDisplay(viewsMeta?.defaultDisplay ?? ROADMAP_DEFAULT_DISPLAY_OPTIONS);
-  const displayCustomized = JSON.stringify({ ...display, layout: defaultBaseline.layout }) !== JSON.stringify(defaultBaseline);
+  const baseline = normalizeDisplay(viewsMeta?.defaultDisplay ?? ROADMAP_DEFAULT_DISPLAY_OPTIONS);
+  const offerSave = !activeView && (isFiltered || JSON.stringify({ ...display, layout: baseline.layout }) !== JSON.stringify(baseline));
   const modalPrimaryActive = overlay !== null || sheetDetail !== null;
   const ingestNotice = viewsMeta?.ingestNotice;
 
-  const renderCard = (card: RoadmapCard, fallbackRole?: RoadmapColumnRole) => {
+  // Count all matches, including unloaded pages and columns hidden on this device.
+  const empty = board.totalCount === 0;
+  const restricted = isFiltered || display.showCompleted === "hide" || !display.showSubItems;
+  const newItem = board.canEdit && <KButton
+    variant={modalPrimaryActive ? "outline" : "primary"}
+    lead="plus" label="New item"
+    onClick={e => setOverlay({ kind: "create", columnId: board.columns[0]?.id ?? "inbox", trigger: e.currentTarget })}
+  />;
+
+  // Keep the current filters and retry action until the unfiltered read succeeds.
+  const clearEmpty = async () => {
+    const next = { ...display, showCompleted: "all", showSubItems: true } as const;
+    if (!await reloadBoard({}, board.board.id, next)) return;
+    filterHistoryRef.current = [];
+    setActiveViewId(null);
+    setDisplay(next);
+    setFilter({});
+    setQueryDraft("");
+    syncUrl(board.board.id, next, {}, null);
+  };
+
+  const glyph = (card: RoadmapCard) => {
+    const tone = hasProp("linked_task") && card.linkedTasks[0]?.statusTone;
+    return <RowStatusGlyph tone={tone === "failed" ? tone : card.needsYou ? "needs" : tone ||
+      (colRoleMap.get(card.columnId) === "in_progress" ? "live" : "")} />;
+  };
+
+  const renderCard = (card: RoadmapCard) => {
     const isSelected = selectedIds.includes(card.id);
     const isFocused = focusedId === card.id;
     const isDragging = dragItem?.id === card.id;
-    const role = colRoleMap.get(card.columnId) ?? fallbackRole ?? "inbox";
     const cls = [
       "rm-card",
       card.needsYou ? "rm-needs" : "",
@@ -1048,14 +1077,6 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
       isFocused ? "rm-focused" : "",
       isDragging ? "rm-dragging" : "",
     ].filter(Boolean).join(" ");
-    const showChips =
-      (hasProp("priority") && card.priority > 0) ||
-      Boolean(card.projectName) ||
-      (hasProp("due") && Boolean(card.dueAt)) ||
-      (hasProp("labels") && card.labels.length > 0) ||
-      (hasProp("links") && (card.subItemsTotal > 0 || card.blockedByCount > 0)) ||
-      (hasProp("source") && card.contentProvenance !== "person") ||
-      (hasProp("linked_task") && card.linkedTasks.length > 0);
     return (
       <article
         key={card.id}
@@ -1067,7 +1088,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
         onClick={e => {
           setFocusedId(card.id);
           if (e.metaKey || e.ctrlKey) { toggleSelect(card.id); return; }
-          void openDetail(card.id, e.currentTarget);
+          void openDetail(card.id);
         }}
       >
         {(hasProp("id") || hasProp("actor")) && (
@@ -1080,7 +1101,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
           </div>
         )}
         <div className="rm-card-title-row">
-          {hasProp("status") && <ColumnGlyph role={role} />}
+          {hasProp("status") && glyph(card)}
           <a
             className="rm-card-link"
             href={`/roadmap/${card.id}`}
@@ -1096,27 +1117,24 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
             {card.title}
           </a>
         </div>
-        {showChips && (
-          <div className="rm-chips">
-            {hasProp("priority") && <PriorityBars priority={card.priority} />}
-            {card.projectName && <span className="rm-pill">{card.projectName}</span>}
-            {hasProp("due") && card.dueAt && <span className="rm-pill">{shortDate(card.dueAt)}</span>}
-            {hasProp("labels") && card.labels.map(l => (
-              <span key={`${l.k}=${l.v}`} className="rm-pill">
-                <span className="rm-pill-dot" aria-hidden="true" />
-                <span>{l.k}={l.v}</span>
-              </span>
-            ))}
-            {hasProp("labels") && card.extraLabelsCount > 0 && <span className="rm-pill">+{card.extraLabelsCount}</span>}
-            {hasProp("links") && card.subItemsTotal > 0 && <span className="rm-pill">{card.subItemsDone}/{card.subItemsTotal}</span>}
-            {hasProp("links") && card.blockedByCount > 0 && <span className="rm-pill rm-pill-strong">Blocked ({card.blockedByCount})</span>}
-            {hasProp("source") && card.contentProvenance !== "person" && <span className="rm-pill">{card.contentProvenance}</span>}
-            {hasProp("linked_task") && card.linkedTasks.map(t => (
-              <KChip key={t.taskId} word={t.statusWord} tone={t.needsYou ? "needs" : t.statusTone} />
-            ))}
-            {hasProp("linked_task") && card.extraTasksCount > 0 && <span className="rm-pill">+{card.extraTasksCount}</span>}
-          </div>
-        )}
+        <div className="rm-chips">
+          {hasProp("priority") && <PriorityBars priority={card.priority} />}
+          {card.projectName && <span className="rm-pill">{card.projectName}</span>}
+          {hasProp("due") && card.dueAt && <span className="rm-pill">{shortDate(card.dueAt)}</span>}
+          {hasProp("labels") && card.labels.map(l => (
+            <span key={`${l.k}=${l.v}`} className="rm-pill">
+              <span>{l.k}={l.v}</span>
+            </span>
+          ))}
+          {hasProp("labels") && card.extraLabelsCount > 0 && <span className="rm-pill">+{card.extraLabelsCount}</span>}
+          {hasProp("links") && card.subItemsTotal > 0 && <span className="rm-pill">{card.subItemsDone}/{card.subItemsTotal}</span>}
+          {hasProp("links") && card.blockedByCount > 0 && <span className="rm-pill rm-pill-strong">Blocked ({card.blockedByCount})</span>}
+          {hasProp("source") && card.contentProvenance !== "person" && <span className="rm-pill">{card.contentProvenance}</span>}
+          {hasProp("linked_task") && card.linkedTasks.map(t => (
+            <KChip key={t.taskId} word={t.statusWord} tone={t.needsYou ? "needs" : t.statusTone} />
+          ))}
+          {hasProp("linked_task") && card.extraTasksCount > 0 && <span className="rm-pill">+{card.extraTasksCount}</span>}
+        </div>
         {(hasProp("created") || hasProp("updated")) && (
           <div className="rm-card-foot">
             {hasProp("created") ? `Created ${shortDate(card.createdAt)}` : `Updated ${shortDate(card.updatedAt)}`}
@@ -1126,245 +1144,172 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
     );
   };
 
-  const renderBoardGroups = (groups: DisplayGroup[]) => (
-    <div className="rm-board">
-      {groups.map(col => {
-        const overWip = col.wipLimit !== null && col.wipLimit !== undefined && col.totalCount > col.wipLimit;
-        const countLabel = col.wipLimit !== null && col.wipLimit !== undefined
-          ? `${col.totalCount} / ${col.wipLimit}`
-          : col.shownCount < col.totalCount
-            ? `${col.shownCount} / ${col.totalCount}`
-            : `${col.totalCount}`;
-        return (
-          <section
-            key={col.id}
-            className={col.isColumn && dropColId === col.id ? "rm-col rm-col-drop" : "rm-col"}
-            data-column-id={col.id}
-            data-phone-inactive={display.subGrouping === "none" && col.id !== activePhoneGroupId ? "true" : undefined}
-            aria-label={col.name}
-            onDragOver={(e: DragEvent) => {
-              if (!col.isColumn || !dragItem || !board.canEdit) return;
-              e.preventDefault();
-              if (dropColId !== col.id) setDropColId(col.id);
-            }}
-            onDragLeave={() => { if (dropColId === col.id) setDropColId(null); }}
-            onDrop={(e: DragEvent) => {
-              e.preventDefault();
-              setDropColId(null);
-              if (!col.isColumn || !dragItem || !board.canEdit) return;
-              const dropped = dragItem;
-              setDragItem(null);
-              if (dropped.fromColumnId !== col.id) {
-                void moveItemTo(
-                  { id: dropped.id, columnId: dropped.fromColumnId, position: dropped.fromPosition, version: dropped.version },
-                  col.id,
-                );
-              }
-            }}
-          >
-            <header className="rm-col-h">
-              {col.role && <ColumnGlyph role={col.role} />}
-              <span className="rm-col-name">{col.name}</span>
-              <span className={overWip ? "rm-col-count rm-wip-over" : "rm-col-count"}>{countLabel}</span>
-              <div className="rm-col-actions">
-                {col.isColumn && display.subGrouping === "none" && (
-                  <KButton
-                    variant="ghost"
-                    sm
-                    iconOnly="more"
-                    label={`${col.name} options`}
-                    onClick={e => {
-                      openMenu(e.currentTarget, col.name, [
-                        { label: "Hide column", act: () => setHiddenCols(prev => [...prev, col.id]) },
-                      ]);
-                    }}
-                  />
-                )}
-                {col.isColumn && board.canEdit && (
-                  <KButton
-                    variant="ghost"
-                    sm
-                    iconOnly="plus"
-                    label={`Add to ${col.name}`}
-                    onClick={e => setOverlay({ kind: "create", columnId: col.id, trigger: e.currentTarget })}
-                  />
-                )}
-              </div>
-            </header>
+  const addToColumn = (col: DisplayGroup) => col.isColumn && board.canEdit && (
+    <KButton variant="ghost" sm iconOnly="plus" label={`Add to ${col.name}`}
+      onClick={e => setOverlay({ kind: "create", columnId: col.id, trigger: e.currentTarget })} />
+  );
 
-            <div className="rm-col-body">
-              {col.items.length === 0 ? (
-                <p className="rm-col-empty">No items in {col.name}</p>
-              ) : (
-                col.items.map(card => renderCard(card, col.role))
-              )}
-              {col.hasMore && (
-                <KButton
-                  variant="outline"
-                  sm
-                  label="Load more"
-                  busy={loadingCol === col.id ? "Loading…" : false}
-                  disabled={loadingCol === col.id}
-                  onClick={() => { void loadMoreGroup(col); }}
-                />
-              )}
-            </div>
+  const moreInGroup = (col: DisplayGroup) => col.hasMore && (
+    <KButton key={col.id} sm label={display.subGrouping === "none" ? "Load more" : `Load more in ${col.name}`} busy={loadingCol === col.id ? "Loading…" : false}
+      disabled={loadingCol === col.id} onClick={() => { void loadMoreGroup(col); }} />
+  );
+
+  const renderBoardGroups = (groups: DisplayGroup[]) => (
+    <div className="rm-board-wrap">
+      <div className="rm-board">
+        {groups.map(col => {
+          const overWip = col.wipLimit !== null && col.wipLimit !== undefined && col.totalCount > col.wipLimit;
+          const countLabel = col.wipLimit !== null && col.wipLimit !== undefined
+            ? `${col.totalCount} / ${col.wipLimit}`
+            : col.shownCount < col.totalCount
+              ? `${col.shownCount} / ${col.totalCount}`
+              : `${col.totalCount}`;
+          return (
+            <section
+              key={col.id}
+              className={col.isColumn && dropColId === col.id ? "rm-col rm-col-drop" : "rm-col"}
+              data-column-id={col.id}
+              data-phone-inactive={display.subGrouping === "none" && col.id !== activePhoneGroupId ? "true" : undefined}
+              aria-label={col.name}
+              onDragOver={(e: DragEvent) => {
+                if (!col.isColumn || !dragItem || !board.canEdit) return;
+                e.preventDefault();
+                if (dropColId !== col.id) setDropColId(col.id);
+              }}
+              onDragLeave={() => { if (dropColId === col.id) setDropColId(null); }}
+              onDrop={(e: DragEvent) => {
+                e.preventDefault();
+                setDropColId(null);
+                if (!col.isColumn || !dragItem || !board.canEdit) return;
+                const dropped = dragItem;
+                setDragItem(null);
+                if (dropped.fromColumnId !== col.id) {
+                  void moveItemTo(
+                    { id: dropped.id, columnId: dropped.fromColumnId, position: dropped.fromPosition, version: dropped.version },
+                    col.id,
+                  );
+                }
+              }}
+            >
+              <header className="rm-col-h">
+                <span className="rm-col-name">{col.name}</span>
+                <span className={overWip ? "rm-col-count rm-wip-over" : "rm-col-count"}>{countLabel}</span>
+                <div className="rm-col-actions">
+                  {col.isColumn && display.subGrouping === "none" && (
+                    <KButton
+                      variant="ghost"
+                      sm
+                      iconOnly="more"
+                      label={`${col.name} options`}
+                      onClick={e => {
+                        openMenu(e.currentTarget, col.name, [
+                          { label: "Hide column", act: () => setHiddenCols(prev => [...prev, col.id]) },
+                        ]);
+                      }}
+                    />
+                  )}
+                  {addToColumn(col)}
+                </div>
+              </header>
+
+              <div className="rm-col-body">
+                {col.items.map(renderCard)}
+                {moreInGroup(col)}
+              </div>
+            </section>
+          );
+        })}
+      </div>
+      {hiddenColumnList.length > 0 && (
+        <aside className="rm-hidden-rail" aria-label="Hidden columns">
+          <p className="rm-hidden-title">Hidden columns</p>
+          {hiddenColumnList.map(col => (
+            <KButton
+              key={col.id}
+              variant="ghost"
+              sm
+              label={`${col.name} (${col.totalCount})`}
+              onClick={() => setHiddenCols(prev => prev.filter(id => id !== col.id))}
+            />
+          ))}
+        </aside>
+      )}
+    </div>
+  );
+
+  const renderListRow = (card: RoadmapCard) => {
+    const selected = selectedIds.includes(card.id);
+    const task = hasProp("linked_task") ? card.linkedTasks[0] : undefined;
+    const details = [
+      hasProp("status") && display.grouping !== "column" && colNameMap.get(card.columnId),
+      hasProp("id") && card.id,
+      hasProp("due") && card.dueAt && `Due ${shortDate(card.dueAt)}`,
+      hasProp("links") && card.blockedByCount > 0 && `Blocked (${card.blockedByCount})`,
+      hasProp("links") && card.subItemsTotal > 0 && `${card.subItemsDone}/${card.subItemsTotal}`,
+      card.parentTitle && `in ${card.parentTitle}`,
+      hasProp("labels") && card.labels.map(l => `${l.k}=${l.v}`).join(", "),
+      hasProp("labels") && card.extraLabelsCount > 0 && `+${card.extraLabelsCount}`,
+      hasProp("source") && card.contentProvenance !== "person" && card.contentProvenance,
+      hasProp("actor") && actorText(card.actor),
+      hasProp("created") && `Created ${shortDate(card.createdAt)}`,
+    ].filter(Boolean).join(" · ");
+    return (
+      <div key={card.id} className="so-work-row" data-roadmap-row={card.id}
+        data-selected={selected || undefined} data-focused={focusedId === card.id || undefined}
+        onClick={e => {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (e.target as Element).closest("label, button")) return;
+          e.preventDefault();
+          setFocusedId(card.id);
+          void openDetail(card.id);
+        }}>
+        <KRow href={`/roadmap/${card.id}`} title={card.title} chip={hasProp("status") && glyph(card)}
+          desc={<>
+            {card.needsYou && task?.statusWord !== "Needs you" && <KChip tone="needs" word="Needs you" />}
+            {task && <KChip word={task.statusWord} tone={task.statusTone} />}
+            {hasProp("priority") && <PriorityBars priority={card.priority} />}
+            {details}
+          </>}
+          action={<>
+            {board.canEdit && <label>
+              <input type="checkbox" className="rm-check" aria-label={`Select ${card.id}`} checked={selected} onChange={() => toggleSelect(card.id)} />
+            </label>}
+            <KButton variant="ghost" sm iconOnly="more" label={`${card.id} menu`} onClick={e => openCardActionsMenu(e.currentTarget, card)} />
+          </>}
+        />
+      </div>
+    );
+  };
+
+  const renderListGroups = (groups: DisplayGroup[]) => (
+    <div className="rm-list so-work-list" data-roadmap-list="">
+      {groups.map(col => {
+        const collapsed = collapsedGroups[col.id] === true;
+        return (
+          <section key={col.id} className="rm-group" data-group-id={col.id} aria-label={col.name}>
+            <header className="rm-group-h">
+              <KButton variant="ghost" sm iconOnly="chevron" aria-expanded={!collapsed}
+                label={collapsed ? `Expand ${col.name}` : `Collapse ${col.name}`}
+                onClick={() => setCollapsedGroups(prev => ({ ...prev, [col.id]: !collapsed }))} />
+              <span className="rm-col-name">{col.name}</span>
+              <KCount n={col.totalCount} />
+              <span className="rm-toolbar-spacer" />
+              {addToColumn(col)}
+            </header>
+            {!collapsed && col.items.map(renderListRow)}
+            {!collapsed && moreInGroup(col)}
           </section>
         );
       })}
     </div>
   );
 
-  const renderListGroups = (groups: DisplayGroup[]) => (
-    <div className="rm-list" data-roadmap-list="">
-      {groups.length === 0 || (board.totalCount === 0 && !isFiltered) ? (
-        <KEmpty
-          title="No roadmap items yet"
-          text={isFiltered ? "Try clearing your filters to see all items." : "Create an item to plan upcoming work across your projects."}
-        />
-      ) : (
-        groups.map(col => {
-          const collapsed = collapsedGroups[col.id] === true;
-          return (
-            <section key={col.id} className="rm-group" data-group-id={col.id} aria-label={col.name}>
-              <header className="rm-group-h">
-                <KButton
-                  variant="ghost"
-                  sm
-                  iconOnly="chevron"
-                  label={collapsed ? `Expand ${col.name}` : `Collapse ${col.name}`}
-                  onClick={() => setCollapsedGroups(prev => ({ ...prev, [col.id]: !collapsed }))}
-                />
-                {col.role && <ColumnGlyph role={col.role} />}
-                <span className="rm-col-name">{col.name}</span>
-                <KCount n={col.totalCount} />
-                <span className="rm-toolbar-spacer" />
-                {col.isColumn && board.canEdit && (
-                  <KButton
-                    variant="ghost"
-                    sm
-                    iconOnly="plus"
-                    label={`Add to ${col.name}`}
-                    onClick={e => setOverlay({ kind: "create", columnId: col.id, trigger: e.currentTarget })}
-                  />
-                )}
-              </header>
-              {!collapsed && (
-                <div className="rm-group-rows">
-                  {col.items.length === 0 ? (
-                    <p className="rm-col-empty">No items in {col.name}</p>
-                  ) : (
-                    col.items.map(card => {
-                      const isSelected = selectedIds.includes(card.id);
-                      const isFocused = focusedId === card.id;
-                      const role = colRoleMap.get(card.columnId) ?? col.role ?? "inbox";
-                      const cls = [
-                        "rm-row",
-                        card.needsYou ? "rm-needs" : "",
-                        isSelected ? "rm-selected" : "",
-                        isFocused ? "rm-focused" : "",
-                      ].filter(Boolean).join(" ");
-                      return (
-                        <div
-                          key={card.id}
-                          className={cls}
-                          data-roadmap-row={card.id}
-                          onClick={e => {
-                            setFocusedId(card.id);
-                            void openDetail(card.id, e.currentTarget);
-                          }}
-                        >
-                          {board.canEdit && (
-                            <input
-                              type="checkbox"
-                              className="rm-check"
-                              aria-label={`Select ${card.id}`}
-                              checked={isSelected}
-                              onClick={e => e.stopPropagation()}
-                              onChange={() => toggleSelect(card.id)}
-                            />
-                          )}
-                          {hasProp("priority") && <PriorityBars priority={card.priority} />}
-                          {hasProp("id") && <span className="rm-id">{card.id}</span>}
-                          {hasProp("status") && <ColumnGlyph role={role} />}
-                          <div className="rm-row-title-wrap">
-                            <a
-                              className="rm-row-link"
-                              href={`/roadmap/${card.id}`}
-                              onClick={e => {
-                                if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  setFocusedId(card.id);
-                                  void openDetail(card.id, e.currentTarget);
-                                }
-                              }}
-                            >
-                              {card.title}
-                            </a>
-                            {hasProp("links") && card.subItemsTotal > 0 && <span className="rm-row-sub">{card.subItemsDone}/{card.subItemsTotal}</span>}
-                            {card.parentTitle && <span className="rm-row-sub">in {card.parentTitle}</span>}
-                          </div>
-                          <div className="rm-row-meta" onClick={e => e.stopPropagation()}>
-                            {hasProp("labels") && card.labels.map(l => (
-                              <span key={`${l.k}=${l.v}`} className="rm-pill">
-                                <span className="rm-pill-dot" aria-hidden="true" />
-                                <span>{l.k}={l.v}</span>
-                              </span>
-                            ))}
-                            {hasProp("labels") && card.extraLabelsCount > 0 && <span className="rm-pill">+{card.extraLabelsCount}</span>}
-                            {hasProp("source") && card.contentProvenance !== "person" && <span className="rm-pill">{card.contentProvenance}</span>}
-                            {hasProp("linked_task") && card.linkedTasks.slice(0, 1).map(t => (
-                              <KChip key={t.taskId} word={t.statusWord} tone={t.needsYou ? "needs" : t.statusTone} />
-                            ))}
-                            {hasProp("actor") && <span className="rm-actor">{actorText(card.actor)}</span>}
-                            {hasProp("due") && card.dueAt && <span className="rm-row-sub">{shortDate(card.dueAt)}</span>}
-                            {hasProp("created") && <span className="rm-row-sub">{shortDate(card.createdAt)}</span>}
-                            <KButton variant="ghost" sm iconOnly="more" label={`${card.id} menu`} onClick={e => openCardActionsMenu(e.currentTarget, card)} />
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                  {col.hasMore && (
-                    <div className="rm-toolbar" style={{ padding: "8px 12px" }}>
-                      <KButton
-                        variant="outline"
-                        sm
-                        label="Load more"
-                        busy={loadingCol === col.id ? "Loading…" : false}
-                        onClick={() => { void loadMoreGroup(col); }}
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
-            </section>
-          );
-        })
-      )}
-    </div>
-  );
+  const renderGroups = display.layout === "list" ? renderListGroups : renderBoardGroups;
 
   return (
     <div className="rm-page" data-roadmap-board={board.board.id} data-roadmap-layout={display.layout}>
-      <KPageHeader
-        title={board.board.name}
-        ctx={`${board.totalCount} ${board.totalCount === 1 ? "item" : "items"}`}
-        right={
-          board.canEdit ? (
-            <KButton
-              variant={modalPrimaryActive ? "outline" : "primary"}
-              lead="plus"
-              label="New item"
-              docked
-              onClick={e => setOverlay({ kind: "create", columnId: board.columns[0]?.id ?? "inbox", trigger: e.currentTarget })}
-            />
-          ) : undefined
-        }
-      />
+      <KPageHeader title={board.board.name} ctx={!empty && <KCount n={board.totalCount} />} right={!empty && newItem} />
 
-      {((viewsMeta && viewsMeta.views.length > 0) || (!activeView && (isFiltered || displayCustomized))) && (
+      {((viewsMeta && viewsMeta.views.length > 0) || offerSave) && (
         <nav className="rm-views-bar" aria-label="Saved views" data-roadmap-views-bar="">
           <KButton
             sm
@@ -1404,14 +1349,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
               }}
             />
           )}
-          {!activeView && (isFiltered || displayCustomized) && (
-            <KButton
-              variant="ghost"
-              sm
-              label="Save view…"
-              onClick={e => setOverlay({ kind: "save-view", trigger: e.currentTarget })}
-            />
-          )}
+          {offerSave && <KButton sm variant="ghost" label="Save view…" onClick={e => setOverlay({ kind: "save-view", trigger: e.currentTarget })} />}
         </nav>
       )}
 
@@ -1456,49 +1394,51 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
             items={viewsMeta.boards.map(b => [b.id, b.name] as const)}
           />
         )}
-        <form
-          className="rm-search-wrap"
-          onSubmit={e => {
-            e.preventDefault();
-            const q = queryDraft.trim();
-            const next = { ...filter };
-            if (q) next.q = q;
-            else delete next.q;
-            applyFilter(next);
-          }}
-        >
-          <KInput
-            ref={searchRef}
-            type="search"
-            aria-label="Filter roadmap items"
-            placeholder="Search items… (/)"
-            value={queryDraft}
-            onChange={e => setQueryDraft(e.target.value)}
+        {(!empty || restricted) && <>
+          <form
+            className="rm-search-wrap"
+            onSubmit={e => {
+              e.preventDefault();
+              const q = queryDraft.trim();
+              const next = { ...filter };
+              if (q) next.q = q;
+              else delete next.q;
+              applyFilter(next);
+            }}
+          >
+            <KInput
+              ref={searchRef}
+              type="search"
+              aria-label="Filter roadmap items"
+              placeholder="Search items"
+              value={queryDraft}
+              onChange={e => setQueryDraft(e.target.value)}
+            />
+          </form>
+          <KButton
+            variant={isFiltered ? "outline" : "ghost"}
+            sm
+            lead="plus"
+            label={isFiltered ? `Filter (${filterChips.length})` : "Filter"}
+            onClick={e => setOverlay({ kind: "filter", trigger: e.currentTarget })}
           />
-        </form>
-        <KButton
-          variant={isFiltered ? "outline" : "ghost"}
-          sm
-          lead="plus"
-          label={isFiltered ? `Filter (${filterChips.length})` : "Filter"}
-          onClick={e => setOverlay({ kind: "filter", trigger: e.currentTarget })}
-        />
-        <span className="rm-toolbar-spacer" />
-        <KButton
-          variant="outline"
-          sm
-          label="Display"
-          onClick={e => setOverlay({ kind: "display", trigger: e.currentTarget })}
-        />
-        <KSeg
-          label="Layout"
-          current={display.layout}
-          items={[
-            { key: "board", label: "Board" },
-            { key: "list", label: "List" },
-          ]}
-          onChange={key => applyDisplay({ ...display, layout: key === "list" ? "list" : "board" })}
-        />
+          <span className="rm-toolbar-spacer" />
+          <KButton
+            variant="outline"
+            sm
+            label="Display"
+            onClick={e => setOverlay({ kind: "display", trigger: e.currentTarget })}
+          />
+          <KSeg
+            label="Layout"
+            current={display.layout}
+            items={[
+              { key: "board", label: "Board" },
+              { key: "list", label: "List" },
+            ]}
+            onChange={key => applyDisplay({ ...display, layout: key === "list" ? "list" : "board" })}
+          />
+        </>}
         <KButton
           variant="ghost"
           sm
@@ -1525,7 +1465,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
               <KButton variant="ghost" sm iconOnly="x" label={`Remove ${chip.label}`} onClick={chip.remove} />
             </span>
           ))}
-          <KButton variant="ghost" sm label="Clear all" onClick={() => applyFilter({})} />
+          {!empty && <KButton variant="ghost" sm label="Clear all" onClick={() => applyFilter({})} />}
         </div>
       )}
 
@@ -1539,96 +1479,36 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
 
       {bannerError && <KNotice>{bannerError}</KNotice>}
 
-      {display.layout === "board" && (
-        <>
-          {display.subGrouping === "none" && topGroups.length > 0 && (
-            <div className="rm-phone-pager">
-              <KSeg
-                label="Groups"
-                current={activePhoneGroupId}
-                items={topGroups.map(c => ({
-                  key: c.id,
-                  label: c.name,
-                  count: <KCount n={c.totalCount} />,
-                }))}
-                onChange={setPhoneGroupId}
-              />
-            </div>
-          )}
-
-          {display.subGrouping === "none" ? (
-            <div className="rm-board-wrap">
-              {renderBoardGroups(topGroups)}
-              {hiddenColumnList.length > 0 && (
-                <aside className="rm-hidden-rail" aria-label="Hidden columns">
-                  <p className="rm-hidden-title">Hidden columns</p>
-                  {hiddenColumnList.map(col => (
-                    <KButton
-                      key={col.id}
-                      variant="ghost"
-                      sm
-                      label={`${col.name} (${col.totalCount})`}
-                      onClick={() => setHiddenCols(prev => prev.filter(id => id !== col.id))}
-                    />
-                  ))}
-                </aside>
-              )}
-            </div>
-          ) : (
-            <div className="rm-swimlanes" data-roadmap-swimlanes={display.subGrouping}>
-              {swimlanes.map(lane => {
-                const laneIds = new Set(lane.items.map(i => i.id));
-                return (
-                  <section key={lane.id} className="rm-swimlane" data-swimlane={lane.id} aria-label={lane.name}>
-                    <header className="rm-swimlane-h">
-                      <span className="rm-col-name">{lane.name}</span>
-                      <KCount n={lane.items.length} />
-                    </header>
-                    <div className="rm-board-wrap">
-                      {renderBoardGroups(projectSwimlaneGroups(topGroups, laneIds, display.showEmptyGroups))}
-                    </div>
-                  </section>
-                );
-              })}
-              {topGroups.some(g => g.hasMore) && (
-                <div className="rm-toolbar">
-                  {topGroups.filter(g => g.hasMore).map(g => (
-                    <KButton
-                      key={g.id}
-                      variant="outline"
-                      sm
-                      label={`Load more in ${g.name}`}
-                      busy={loadingCol === g.id ? "Loading…" : false}
-                      onClick={() => { void loadMoreGroup(g); }}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </>
+      {empty && (restricted
+        ? <KEmpty title="No matching items" action={<KButton label="Clear filters" onClick={() => { void clearEmpty(); }} />} />
+        : <KEmpty title="No roadmap items" action={newItem || <KLinkButton href="/" label="Open Work" />} />
       )}
 
-      {display.layout === "list" && (
-        display.subGrouping === "none"
-          ? renderListGroups(topGroups)
-          : (
-            <div className="rm-swimlanes" data-roadmap-swimlanes={display.subGrouping}>
-              {swimlanes.map(lane => {
-                const laneIds = new Set(lane.items.map(i => i.id));
-                return (
-                  <section key={lane.id} className="rm-swimlane" data-swimlane={lane.id} aria-label={lane.name}>
-                    <header className="rm-swimlane-h">
-                      <span className="rm-col-name">{lane.name}</span>
-                      <KCount n={lane.items.length} />
-                    </header>
-                    {renderListGroups(projectSwimlaneGroups(topGroups, laneIds, display.showEmptyGroups))}
-                  </section>
-                );
-              })}
-            </div>
-          )
+      {!empty && display.layout === "board" && display.subGrouping === "none" && topGroups.length > 0 && (
+        <div className="rm-phone-pager">
+          <KSeg label="Groups" current={activePhoneGroupId}
+            items={topGroups.map(c => ({
+              key: c.id, label: c.name,
+              count: c.id === activePhoneGroupId ? undefined : <KCount n={c.totalCount} />,
+            }))}
+            onChange={setPhoneGroupId} />
+        </div>
       )}
+
+      {!empty && (display.subGrouping === "none" ? renderGroups(topGroups) : (
+        <div className="rm-swimlanes" data-roadmap-swimlanes={display.subGrouping}>
+          {swimlanes.map(lane => (
+            <section key={lane.id} className="rm-swimlane" data-swimlane={lane.id} aria-label={lane.name}>
+              <header className="rm-swimlane-h">
+                <span className="rm-col-name">{lane.name}</span>
+                <KCount n={lane.items.length} />
+              </header>
+              {renderGroups(projectSwimlaneGroups(topGroups, new Set(lane.items.map(i => i.id)), display.showEmptyGroups))}
+            </section>
+          ))}
+          {topGroups.map(moreInGroup)}
+        </div>
+      ))}
 
       {selectedIds.length > 0 && board.canEdit && (
         <div className="rm-float-bar" role="region" aria-label="Bulk actions" data-roadmap-bulk-bar="">
@@ -1681,7 +1561,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
         <aside className="rm-peek-card" aria-label={`Peek ${peekCard.id}`} data-roadmap-peek="">
           <div className="rm-card-top">
             <span className="rm-id">{peekCard.id}</span>
-            <ColumnGlyph role={colRoleMap.get(peekCard.columnId) ?? "inbox"} />
+            {glyph(peekCard)}
             <span className="rm-actor">{actorText(peekCard.actor)}</span>
             <KButton variant="ghost" sm iconOnly="x" label="Close peek" onClick={() => setPeekCard(null)} />
           </div>
@@ -1777,7 +1657,7 @@ export function RoadmapView({ view, csrf }: { view: BrowserRoadmapView; csrf: st
         </Suspense>
       )}
 
-      {board.canEdit && !modalPrimaryActive && (
+      {!empty && board.canEdit && !modalPrimaryActive && (
         <KDock>
           <KButton
             variant="primary"

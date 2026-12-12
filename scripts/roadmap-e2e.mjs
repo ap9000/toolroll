@@ -119,7 +119,9 @@ await journey("board", "Roadmap empty state at desktop viewport", [], async () =
   await assertRoadmapCssLoaded(page, "desktop /roadmap", ".rm-page", "flex");
   const text = await page.locator(".rm-page").innerText();
   assert(text.includes("Roadmap"), "missing Roadmap heading");
-  assert(text.includes("Inbox") && text.includes("Next up") && text.includes("In progress") && text.includes("Done"), "missing default columns");
+  assert(await page.locator(".rm-page .k-empty").count() === 1, "empty board needs one message");
+  assert(await page.locator(".rm-page .rm-col, .rm-page .rm-search-wrap").count() === 0, "empty board repeated columns or search");
+  assert(await page.getByRole("button", { name: "New item", exact: true }).count() === 1, "empty board needs one way to add an item");
   await assertNoHorizontalOverflow(page, "desktop empty");
   await saveShot(page, "01-desktop-empty");
 });
@@ -148,6 +150,8 @@ await journey("board", "Create items via sheet, secret refusal keeps draft, and 
   await dialog.locator('button[type="submit"]').click();
   await dialog.waitFor({ state: "hidden", timeout: 10_000 });
   await page.waitForSelector('[data-roadmap-card="rm-1"]', { timeout: 10_000 });
+  const columns = await page.locator(".rm-col").evaluateAll(cols => cols.map(col => col.getAttribute("aria-label")));
+  assert(["Inbox", "Next up", "In progress", "Done"].every(name => columns.includes(name)), "missing default columns");
 
   // Seed realistic companion items + long-content item (200-char title & 8,000-char Markdown body) via CLI.
   cli(["roadmap", "add", "Audit checkout invoice rounding across EUR and JPY", "--repo", w.repo, "--column", "next_up", "--priority", "3", "--label", "area=billing", "--due", "2026-12-22", ...auth]);
@@ -399,6 +403,7 @@ await journey("board", "Phone 390x844 viewport: KSeg pager, Display/Filter botto
   assert(metrics.inputFont >= 16, `phone input font-size ${metrics.inputFont}px < 16px`);
   assert(metrics.cardHeight >= 44, `phone card height ${metrics.cardHeight}px < 44px`);
   assert(metrics.visibleCols === 1, `expected 1 active column in phone pager, saw ${metrics.visibleCols}`);
+  assert(await phone.locator('.rm-phone-pager [aria-pressed="true"] .k-count').count() === 0, "active column repeats its count");
   await saveShot(phone, "09-phone-board-pager");
 
   // Open Display options bottom sheet on phone
