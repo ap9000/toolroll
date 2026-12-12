@@ -11,6 +11,8 @@ interface Status {
   error: string | null;
 }
 
+const OFFLINE = "Couldn’t reach Canvas. Check your Mac’s connection.";
+
 export function CanvasCaptureSection({ repo }: { repo: string }): React.ReactElement {
   const csrf = useContext(FormToken);
   const [status, setStatus] = useState<Status | null>(null);
@@ -26,11 +28,10 @@ export function CanvasCaptureSection({ repo }: { repo: string }): React.ReactEle
           })
         : await fetch("/engine/canvas/status?repo=" + encodeURIComponent(repo), { headers: { accept: "application/json" } });
       const result = await response.json().catch(() => null) as Status | null;
-      if (!response.ok || !result?.state) throw result?.error;
-      setStatus(result);
-      setProblem(null);
-    } catch (error) {
-      setProblem(typeof error === "string" ? error : "Couldn’t reach Canvas. Check your Mac’s connection.");
+      if (response.ok && result?.state) { setStatus(result); setProblem(null); }
+      else setProblem(result?.error ?? OFFLINE);
+    } catch {
+      setProblem(OFFLINE);
     } finally {
       setSending(false);
     }
