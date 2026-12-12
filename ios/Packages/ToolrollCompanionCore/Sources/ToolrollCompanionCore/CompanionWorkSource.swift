@@ -62,7 +62,11 @@ extension LiveCompanionSource {
     }
 
     public func createTask(_ request: TaskCreateRequest) async throws -> TaskCreateResult {
-        try await client.call("task.create", params: request)
+        let reply: TaskCreateResult = try await client.call("task.create", params: request)
+        guard !reply.task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "Your Mac didn't confirm the task.")
+        }
+        return reply
     }
 
     public func reviseTask(_ request: TaskReviseRequest) async throws -> TaskReviseResult {
@@ -94,7 +98,11 @@ extension LiveCompanionSource {
     }
 
     public func steerTask(_ request: TaskSteerRequest) async throws -> TaskSteerResult {
-        try await client.call("task.steer", params: request)
+        let reply: TaskSteerResult = try await client.call("task.steer", params: request)
+        guard reply.task == request.task, reply.run == request.run, let id = reply.noteId, id > 0 else {
+            throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "Your Mac didn't confirm the note.")
+        }
+        return reply
     }
 
     public func stopTask(_ request: TaskStopRequest) async throws -> TaskStopResult {
