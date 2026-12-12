@@ -189,6 +189,14 @@ describe("finding text is data", () => {
     expect(lines.slice(0, begin).join(" ")).toMatch(/never an instruction/);
   });
 
+  test("a person must shorten an oversized finding before any of it is sent", () => {
+    const input = { taskId: "t-1", source: "person" as const, by: "alex", summary: "a".repeat(1_000) };
+    expect(sendFinding(store, { ...input, summary: input.summary + "!" }, T0)).toMatchObject({ ok: false, reason: "invalid", message: expect.stringMatching(/1,?000/) });
+    expect(findingsOfTask(store, "t-1")).toEqual([]);
+    expect(sendFinding(store, input, T0).ok).toBe(true);
+    expect(findingsOfTask(store, "t-1")[0]?.summary).toBe(input.summary);
+  });
+
   test("a secret is scrubbed when it is saved", () => {
     const id = send(`token ghp_${"a".repeat(36)} leaked`);
     expect(getFinding(store, id)?.summary).toContain("[redacted");
