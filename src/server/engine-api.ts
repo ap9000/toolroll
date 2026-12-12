@@ -161,12 +161,16 @@ export function createEngineHandlers(runtime: ServerRuntime) {
   async function agentsCheck(ctx: HandlerContext): Promise<void> {
     const { who, response } = ctx;
     if (who.via !== "cookie") return refusal(response, 403, "session");
+    await checkAgents();
+    return agentsAnswer(response, who, ctx.url.searchParams.get("project"));
+  }
+
+  async function checkAgents(): Promise<void> {
     if (Date.now() - runtime.leadRecheckedAt > 4_000) {
       runtime.leadRecheckedAt = Date.now();
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([runtime.checkLocalAgents(true), new Promise<void>(done => { timer = setTimeout(done, 8_000); timer.unref?.(); })]).finally(() => clearTimeout(timer));
     }
-    return agentsAnswer(response, who, ctx.url.searchParams.get("project"));
   }
 
   /** GET /agents/live/run/<id>: a run's LiveSession window (browser sessions or admitted terminal-remote API tokens). */
@@ -848,7 +852,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     }
     const room = chatProject === null ? "chat" : `chat?project=${encodeURIComponent(chatProject)}`;
     const leadName = leadNameOf(store, who.name);
-    const enabled = runtime.chatEnablement();
+    const enabled = runtime.chatEnablement(chatProject);
     const resolvePrincipal = () => {
       if (who.via === "cookie") return who.role === "approver" ? runtime.leadPrincipal(who) : null;
       if (who.principal === undefined) return null;
@@ -1018,6 +1022,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       stopping = true;
       void settleFlexibleStops(store, host).catch(() => { /* the next tick tries again */ }).finally(() => { stopping = false; });
     },
+    checkAgents,
     /** Shutdown: every thread here stopped, its answers revoked and its relay closed, then every proxy the launcher still
      * holds. Nothing while off. */
     close: async (): Promise<void> => {

@@ -162,6 +162,9 @@ const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
   "task.ship",
   "task.resume",
   "passkey.policy",
+  "models.read.v1",
+  "models.set.v1",
+  "agents.check.v1",
 ]);
 
 /** Lead chat from a paired iPhone (ADR 0006): approvers only (the handlers refuse anyone else), on only when the console
@@ -1551,6 +1554,11 @@ export class CompanionDaemonEngine {
               if (isPauseResume || this.actions === null) return this.work!.call(p, "task.resume", params);
               return a.taskResume(p, params);
             },
+            ...(a?.agents ? {
+              "models.read.v1": () => a.agents!.read(p, params),
+              "models.set.v1": () => a.agents!.set(p, params),
+              "agents.check.v1": () => a.agents!.check(p, params),
+            } : {}),
             "passkey.policy": () => a.passkeyPolicy(p, params),
             "chat.read": () => c.chatRead(p, params), "chat.send": () => c.chatSend(p, params), "chat.card.confirm": () => c.chatCardConfirm(p, params),
             "chat.card.dismiss": () => c.chatCardDismiss(p, params), "chat.upload.begin": () => c.attachments!.uploadBegin(p, params),
@@ -1590,6 +1598,7 @@ export class CompanionDaemonEngine {
   private helloFeatures(hello: object, principal: PairedDevicePrincipal): { features: string[] } {
     const given = (hello as { features?: unknown }).features;
     const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string") : [];
+    if (this.actions?.agents && !features.includes("models.v1")) features.push("models.v1");
     if (this.chat !== null && !features.includes(CHAT_FEATURE)) features.push(CHAT_FEATURE);
     if (this.chat !== null && !features.includes(CHAT_CARDS_FEATURE)) features.push(CHAT_CARDS_FEATURE);
     if (this.chat?.attachments !== undefined && !features.includes(CHAT_ATTACH_FEATURE)) features.push(CHAT_ATTACH_FEATURE);

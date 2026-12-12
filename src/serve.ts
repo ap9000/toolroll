@@ -218,6 +218,8 @@ import { CanvasCaptureManager } from './canvas-capture.js';
 import { canvasHandlers } from './server/canvas.js';
 import { canvasServerFence } from './invoke.js';
 import { withCompanionCanvas } from './companion/canvas.js';
+import { leadConfigFor } from './project-lead.js';
+import { createCompanionAgents } from './companion/agents.js';
 import { createCompanionActions } from './companion/actions.js';
 import { createCompanionChat } from './companion/chat.js';
 import { chatAttachmentsRootFor } from './companion/attachments.js';
@@ -719,7 +721,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const liveFollower = followWorkspace(store, () => workspaceRevision.current(), liveBus, { file: store.databaseFile() });
   const flowRooms = createFlowRooms(flow => flowFingerprint(store, flow), { bus: liveBus });
   const taskRooms = createTaskRooms(root => taskFingerprint(store, root, clock()), { bus: liveBus });
-  const teamChatProvider: TeamChatProviderResolver = () => { const enabled = chatEnablement(); return enabled.ok ? { config: enabled.config, key: enabled.key } : null; };
+  const teamChatProvider = (project: string | null = null): ReturnType<TeamChatProviderResolver> => { const enabled = chatEnablement(project); return enabled.ok ? { config: enabled.config, key: enabled.key } : null; };
   const team = createTeamRuntime({ store, repos: codingProjects, evidenceRoot, clock, workspaceRevision,
     ...(options.chatFetcher ? { fetcher: options.chatFetcher } : {}),
     provider: teamChatProvider,
@@ -1723,7 +1725,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
    * the first message starts one (chatSend). */
   function dockedConversation(who: Who, focusTask: TaskChatFocus | null, chatProject: string | null, now: Date, back: string, resultRunId: number | null = null): import("./browser-workspace.js").BrowserConversation | null {
     if (who.via !== "cookie" || who.role !== "approver" || (focusTask === null && chatProject === null)) return null;
-    const enabled = chatEnablement();
+    const enabled = chatEnablement(chatProject);
     const principal = enabled.ok ? leadPrincipal(who) : null;
     if (!enabled.ok || principal === null) return null;
     const found = store.activeLeadSession(who.name, enabled.credentialKey);
@@ -1781,14 +1783,14 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
 
   /** Every condition re-proved per request — the render and the POST each
    * ask again; nothing is cached into authority. */
-  function chatEnablement(): ChatEnablement {
+  function chatEnablement(project: string | null = null): ChatEnablement {
     if (store.isDemo()) return { ok: false, code: "demo", why: "this is a demo database — chat cannot contact an external model" };
     if (unscopedMode) return { ok: false, code: "unscoped", why: "chat needs at least one added project" };
     if (options.currentRepos === undefined && unresolvedRepos().length > 0) {
       return { ok: false, code: "unresolved", why: "a configured project folder hasn't been found yet — chat runs once it answers; if its path is wrong, fix it and restart" };
     }
     if (managedRepos().length === 0) return { ok: false, code: "empty", why: "add a project first — chat will include it automatically" };
-    const config = store.getChatConfig();
+    const config = leadConfigFor(store, project);
     if (config === null) return { ok: false, code: "unconfigured", why: "the lead is off — turn it on in Settings → Lead, or from the terminal: toolroll config set chat" };
     if (isSubscriptionChatProvider(config.provider)) {
       return {
@@ -2670,9 +2672,14 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       : liveHandlersRef.deviceStream({ ...device, ...(companionChatRef === null ? {} : { chat: (task: string | null) => companionChatRef!.liveRoomOf(principal, task) }) }, rooms, onRecord, onEnd),
     workspaceLabel: workspaceLabelOf, toolrollVersion: PACKAGE_VERSION }), { runtime: handlerRuntime, manager: captures,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
+  const engineHandlers = createEngineHandlers(handlerRuntime);
+  const settingsHandlers = createSettingsHandlers(handlerRuntime);
+  const phoneChanged = () => liveBus.publish({ revision: `phone:${Date.now()}` });
   const companionActions = createCompanionActions({ runtime: handlerRuntime, workspaceLabel: workspaceLabelOf,
-    onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
+    agents: createCompanionAgents(handlerRuntime, settingsHandlers, engineHandlers.checkAgents, phoneChanged),
+    onMutated: phoneChanged });
   phoneReadsByServer.set(server, companionReads);
+  phoneActionsByServer.set(server, companionActions);
   // Lead chat from the iPhone (ADR 0006): sends wait in the person's queue and run as the lead's own work; a watch
   // follows the console's own live reply in its thread.
   const companionChat = createCompanionChat({ runtime: handlerRuntime, queue: personalQueue, liveTurns,
@@ -2726,7 +2733,6 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // A failure to resume phone access is reported, never a crash of the console.
   phoneAccess.resume().catch(error => console.error(`phone access: couldn't resume: ${error instanceof Error ? error.message : String(error)}`));
   const phoneSettingsHandlers = createPhoneSettingsHandlers(handlerRuntime, { access: phoneAccess });
-  const engineHandlers = createEngineHandlers(handlerRuntime);
   const flowsHandlers = createFlowsHandlers(handlerRuntime);
   let directChatHandlersRef: ReturnType<typeof createDirectChatHandlers> | null = null;
   const chatHandlers = createChatHandlers(handlerRuntime, {
@@ -2744,7 +2750,6 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       onMutated: () => liveBus.publish({ revision: `browser:${Date.now()}` }),
     }),
   });
-  const settingsHandlers = createSettingsHandlers(handlerRuntime);
   const peopleHandlers = createPeopleHandlers(handlerRuntime);
 
   const remoteRuntime: RemoteRuntime = {
@@ -2859,6 +2864,8 @@ export { redactedPath,SHUTDOWN_WAIT_MS,type ServeOptions } from "./server/http.j
 /** Each console's phone reads (companion/reads.ts), as its phone access runs them: the paired phone's authorization
  * boundary, read in-process by its tests (companion/reads.test.ts) against a real console. Holds nothing a caller in
  * this process couldn't build itself. */
+const phoneActionsByServer = new WeakMap<object, import('./companion/actions.js').CompanionActionHandlers>();
+export function phoneActionsOf(server: object) { return phoneActionsByServer.get(server); }
 const phoneReadsByServer = new WeakMap<object, import('./companion/daemon.js').CompanionReadHandlers>();
 export function phoneReadsOf(server: object): import('./companion/daemon.js').CompanionReadHandlers | undefined {
   return phoneReadsByServer.get(server);

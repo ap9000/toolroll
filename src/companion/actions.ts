@@ -130,7 +130,10 @@ export class CompanionActionError extends Error {
   }
 }
 
+type AgentSettings = ReturnType<typeof import("./agents.js").createCompanionAgents>;
+
 export interface CompanionActionHandlers {
+  agents?: ReturnType<AgentSettings>;
   passkeyStatus: (principal: PairedDevicePrincipal) => Promise<unknown> | unknown;
   passkeyLock: (principal: PairedDevicePrincipal) => Promise<unknown> | unknown;
   passkeyRegisterBegin: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
@@ -162,6 +165,7 @@ export interface CompanionActionHandlers {
 }
 
 export interface CompanionActionDeps {
+  agents?: AgentSettings;
   runtime: CompanionReadRuntime;
   workspaceLabel: () => string;
   /** Called after a mutation commits so live UI subscribers refresh immediately. */
@@ -404,7 +408,9 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     });
   }
 
+  const agents = deps.agents?.(liveProofOf);
   return {
+    ...(agents ? { agents } : {}),
     openEnrollmentWindow,
     isEnrollmentOpen,
     closeEnrollmentWindow,
@@ -691,6 +697,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         const bound = resumeBindingOf(store, taskId, runIdRaw, t);
         if (bound === null) throw new CompanionActionError("changed", "This stop changed since you looked. Nothing was resumed.");
         binding = bound;
+      } else if (verb === "policy" && params["action"] === "models" && agents) {
+        binding = agents.challenge(principal, params);
       } else if (verb === "policy") {
         // Loosening this phone's approvals setting: a live passkey, bound to the exact setting asked for.
         const minutes = params["minutes"];

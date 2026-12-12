@@ -1,3 +1,4 @@
+import { leadConfigFor, saveSubscriptionLead } from "../project-lead.js";
 import { PASSWORDLESS_OTHERS, PASSWORDLESS_STILL_ASKS, PASSWORDLESS_TRADE, passwordlessSetting, setPasswordless } from "../passwordless.js";
 import { acknowledgeDirectChatCharge, heldDirectChatCharges } from "../agent-thread/chat-spend.js";
 import { forgetOpenRouterKey, keepOpenRouterKey, openRouterKeyConflict, readOpenRouterManagementKey, saveOpenRouterKey } from "../openrouter-key.js";
@@ -2807,9 +2808,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     return redirect(response, switched === null ? back ?? "/chat" : chatReturnWithSaid(back ?? "/chat", switched));
   }
 
-  /** Settings → Models, read from the saved catalog and the role rows at the scope being edited (the installation,
-   * or one project and what it inherits). */
-  function modelsView(canManage: boolean, csrf: string, now: Date, said: string | null, problem: string | null, query: URLSearchParams = new URLSearchParams()) {
+  /** The role menus shared by the page, its on-demand endpoint and paired phones. */
+  function roleMenus(now: Date, query: URLSearchParams) {
     const runtimes = runtimeStates(store);
     const installed = new Set(runtimes.map(one => one.tool));
     const openrouter = (readProviderKey("openrouter", providerHome) ?? process.env["OPENROUTER_API_KEY"] ?? "") !== "";
@@ -2884,6 +2884,13 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       const current = own === null ? "" : `${own.provider}|${own.model ?? ""}`;
       return { key: slotKey(slot), label: slotWords(slot), current, words, unset, groups: lazyMenus ? currentOnly(groups, current) : groups, tier: slot.tier !== "routine" };
     });
+    return { roles, scope, repo, projects, runtimes, allAgents, hiddenAgents, lazyMenus, optionsOf };
+  }
+
+  /** Settings → Models, read from the saved catalog and the role rows at the scope being edited (the installation,
+   * or one project and what it inherits). */
+  function modelsView(canManage: boolean, csrf: string, now: Date, said: string | null, problem: string | null, query: URLSearchParams = new URLSearchParams()) {
+    const { roles, scope, repo, projects, runtimes, allAgents, hiddenAgents, lazyMenus, optionsOf } = roleMenus(now, query);
     const inUse = presetInUse(store, scope);
     const unchosen = repo === null && ALL_SLOTS.every(slot => rowAt(store, INSTALLATION_SCOPE, slot) === null);
     const checked = checkScope(store, repo);
@@ -2913,7 +2920,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       // A new installation with nothing chosen yet opens on the default, ready to apply.
       : unchosen ? previewOf(`Start with ${PRESETS[DEFAULT_PRESET].label}`, presetChange(DEFAULT_PRESET, { store, scope }), { preset: DEFAULT_PRESET })
       : null;
-    const chat = store.getChatConfig();
+    const chat = leadConfigFor(store, repo);
     const chatName = chat === null ? "" : leadProviderLabel(chat.provider);
     const capital = (words: string) => `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
     const alsoSet = store.listPhaseTierAlternates(INSTALLATION_SCOPE).length + (repo === null ? 0 : store.listPhaseTierAlternates(repo).length) > 0;
@@ -4223,17 +4230,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         }, who.name, now);
       });
     } else {
-      store.transact(() => {
-        const current = store.getChatConfig();
-        store.setChatConfig({
-          provider,
-          model,
-          dailyTurns: carriedChatDailyTurns(provider, current),
-          weeklyCeilingMicrousd: 0,
-          priceInMicrousd: 0,
-          priceOutMicrousd: 0,
-        }, who.name, now);
-      });
+      store.transact(() => saveSubscriptionLead(store, null, { provider, model }, who.name, now));
     }
     const saved = store.getChatConfig();
     const savedProvider = saved?.provider ?? provider;
@@ -4376,7 +4373,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const scope = url.searchParams.get("scope");
     if (scope !== null) query.set("scope", scope);
     if (url.searchParams.get("agents") === "all") query.set("agents", "all");
-    const view = modelsView(store.isInstanceOperator(who.name), who.session.csrf, now, null, null, query);
+    const view = roleMenus(now, query);
     const providers: Record<string, { label: string; options: RoleView["groups"][number]["options"] }> = {};
     const roles: Record<string, string[]> = {};
     for (const role of view.roles) {
@@ -4386,7 +4383,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       });
     }
     response.setHeader("cache-control", "no-store");
-    return respond(response, 200, "application/json", JSON.stringify({ scope: view.scope.value, agents: view.agents, providers, roles }));
+    return respond(response, 200, "application/json", JSON.stringify({ scope: view.scope, agents: { all: view.allAgents, hidden: view.hiddenAgents }, providers, roles }));
   }
 
   // Finish green results automatically (auto-finish.ts): an approver of the project. Turning it on is a credential act
@@ -4408,7 +4405,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     setAutoFinish(store, repo, true, who.name, now);
     return back("said", "Green results finish automatically in Fast mode.");
   }
-  return { registrations, modelsView };
+  return { registrations, modelsView, roleMenus, availableLeadProviders };
 }
 
 /** Where `toolroll up` saved this install's first password, as it reads on the computer running Toolroll (login-help.ts
