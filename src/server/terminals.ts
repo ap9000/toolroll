@@ -46,8 +46,8 @@ import { effectiveSkillsForRepo } from "../project-skills.js";
 import { transportOf, type Transport } from "../public-access.js";
 import { agentSaidOf, type Run, type Store, type TaskFamily } from "../store.js";
 import { agentSetupOf } from "../agent-detect.js";
-import { excludedFolders, launchPath, resolveLaunch, statusEnvironment, type StatusTrust } from "../status-probe.js";
-import { boundedAcl } from "../trusted-path.js";
+import { givenRepos } from "../status-probe.js";
+import { startAgentPty } from "../agent-pty.js";
 import type { ServeOptions } from "./http.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
@@ -339,30 +339,21 @@ export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDep
     if ((proved.method === "local-owner") !== (who.authority !== "full")) return answer(403, { ok: false, error: "Your access changed. Sign in again." });
     // The program: a trusted install's real path, found as the sign-in checks find it, with their exclusions (every
     // project, worktree and Toolroll's own folder, from Toolroll's records now).
-    const source = (deps.agentEnv ?? (() => process.env))();
-    const untrusted = await excludedFolders({ store });
-    if (untrusted === null) return answer(409, { ok: false, error: "Toolroll couldn't read its own records, so it won't start a program." });
-    const trust: StatusTrust = { path: source["PATH"] ?? "", uid: process.getuid?.(), untrusted, acl: boundedAcl(Date.now() + 3_000) };
-    const program = run.binary;
-    // The program, and for a launcher script its interpreter, each a trusted install: the interpreter's real path runs
-    // with the script's (status-probe.ts resolveLaunch), never the script by itself.
-    const found = resolveLaunch(program, trust);
-    if (!found.ok) return answer(409, { ok: false, error: found.missing ? `\`${program}\` isn't installed on this computer.` : `Toolroll won't run \`${program}\`: ${found.why}.` });
-    const env = { ...statusEnvironment(source, trust), PATH: launchPath(found, trust) };
+    const source = deps.agentEnv ?? (() => process.env);
     const stillAllowed = (): string | null => {
       const again = rereadBrowser(runtime, ctx.request, who);
       if (again === null || operatorOf(again) === null) return "Your access changed. Sign in again.";
       if (proved.method === "session" && (!sessionStandsIn(store) || !fastOwnerMay("take-over", runtime.fastPrincipalOf(again, ctx.request), runtime.clock()))) return "This install's sign-in rules changed. Enter your Toolroll password to start a terminal.";
       if (proved.method === "local-owner" && (again.authority !== "local-owner" || again.session.localGeneration !== who.session.localGeneration)) return "Your access changed. Sign in again.";
       if (!workbenchNow(ctx.request, again)) return WORKBENCH_ONLY;
-      // The program is the one checked: asked again right before it starts, with fresh ACL answers.
-      const now = resolveLaunch(program, { ...trust, acl: boundedAcl(Date.now() + 3_000) });
-      if (!now.ok || now.real !== found.real || now.file !== found.file) return `\`${program}\` changed while it was being checked. Try again.`;
+      if (!deps.host!.admitting) return "The console is stopping.";
+      if (agentId === "claude" || agentId === "codex" || agentId === "antigravity") return store.sessionPolicyRefusal(agentId, null, "live terminals");
       return null;
     };
     try {
       const owner = { name: who.name, generation: who.session.generation, localGeneration: who.authority === "full" ? null : who.session.localGeneration };
-      const terminal = await deps.host!.startCommand(owner, { id: agentId, kind }, { file: found.file, args: [...found.args, ...run.args] }, env, undefined, stillAllowed,
+      const terminal = await deps.host!.startCommand(owner, { id: agentId, kind },
+        (pane, standIn) => startAgentPty(store, givenRepos(runtime.options), source, run, pane, standIn, stillAllowed),
         () => { void runtime.checkLocalAgents(true); });
       record(`agent-${kind}`, who.name, terminal);
       return answer(200, { ok: true, id: terminal.id });

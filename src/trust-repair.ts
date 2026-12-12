@@ -41,16 +41,19 @@ export type TrustRepairOptions = {
   /** The effective uid running the commands (sudo is added for a root-owned path when this isn't root). */
   euid?: number;
   platform?: NodeJS.Platform;
+  deadline?: number;
 };
 
 const quote = (path: string): string => `'${path.replace(/'/g, `'\\''`)}'`;
 const inside = (path: string, root: string): boolean => path === root || path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
 
 /** Whether `path` carries an extended ACL: macOS's `ls -lde` entries, Linux's `ls -ld` "+" after the mode. */
-function platformAclMark(platform: NodeJS.Platform = process.platform): (path: string) => "acl" | "none" | "unknown" {
+function platformAclMark(platform: NodeJS.Platform = process.platform, deadline = Infinity): (path: string) => "acl" | "none" | "unknown" {
   return path => {
     if (/[\u0000-\u001f\u007f]/.test(path)) return "unknown";
-    const ran = spawnSync("/bin/ls", platform === "darwin" ? ["-lde", "--", path] : ["-ld", "--", path], { encoding: "utf8", timeout: 2_000, env: { LC_ALL: "C", PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "ignore"] });
+    const timeout = Math.min(2_000, deadline - Date.now());
+    if (timeout <= 0) return "unknown";
+    const ran = spawnSync("/bin/ls", platform === "darwin" ? ["-lde", "--", path] : ["-ld", "--", path], { encoding: "utf8", timeout, env: { LC_ALL: "C", PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "ignore"] });
     if (ran.status !== 0 || typeof ran.stdout !== "string" || ran.stdout === "") return "unknown";
     if (platform === "darwin") return aclVerdictOf(ran.stdout).ok ? "none" : "acl";
     const mode = /^[-dlbcpsw][-rwxsStT]{9}([+.@]?) /.exec(ran.stdout);
@@ -63,7 +66,7 @@ function platformAclMark(platform: NodeJS.Platform = process.platform): (path: s
 export function trustFaults(path: string, options: TrustRepairOptions): TrustFault[] | null {
   let real: string;
   try { real = realpathSync(path); } catch { return null; }
-  const acl = options.acl ?? platformAclMark(options.platform);
+  const acl = options.acl ?? platformAclMark(options.platform, options.deadline);
   const faults: TrustFault[] = [];
   try {
     // A folder checked by itself is its own first folder; a file's is the folder holding it.

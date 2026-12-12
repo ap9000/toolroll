@@ -2070,7 +2070,7 @@ export class Store {
   readonly telemetry: ServerTelemetry;
   private readonly db: Database;
   private readonly cachedDatabaseFile: string | null;
-  private readonly openedFileIdentity: string | null;
+  readonly openedFileIdentity: string | null;
   constructor(db: Database) {
     this.telemetry = new ServerTelemetry();
     // Every connection's settings (db-tuning.ts), before anything runs on it.

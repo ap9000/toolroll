@@ -1,0 +1,138 @@
+/** A setup pane has its own worker until the PTY exits. The console retains the ledger, admission, custody
+ * sweep, viewer and sensitive screen rules. Never pass the workbench request or its credentials to the worker. */
+import { loadPtySpawn, TerminalError, type Pty, type PtySpawn } from "./live-terminal.js";
+import { killGroup, statusSource, statusWorker, stillConfigured } from "./status-executor.js";
+import { BACKGROUND_STATUS_TIMEOUT_MS } from "./status-probe.js";
+import type { Store } from "./store.js";
+
+type Pane = { cwd: string; cols: number; rows: number };
+type Program = { binary: string; args: readonly string[] };
+export type SetupJob = ReturnType<typeof statusSource> & Program & { pane: Pane; native: boolean };
+type Command = { file: string; args: string[]; env: Record<string, string> };
+type Exit = { exitCode: number; signal?: number };
+type Output = { kind: "started"; pid: number; tty: string | null } | { kind: "data"; data: string }
+  | { kind: "drained"; bytes: number } | { kind: "exit"; exit: Exit } | { kind: "error"; message: string }
+  | { kind: "standIn"; command: Command };
+type Input = { kind: "write"; data: string } | { kind: "resize"; cols: number; rows: number }
+  | { kind: "kill"; signal: string | undefined } | { kind: "pause" | "resume" | "drop" } | { kind: "read"; bytes: number };
+
+export function startAgentPty(store: Store, repos: () => string[], env: () => NodeJS.ProcessEnv, program: Program,
+  pane: Pane, standIn: PtySpawn | null, admit: () => string | null): Promise<Pty> {
+  const deadline = Date.now() + BACKGROUND_STATUS_TIMEOUT_MS;
+  const job: SetupJob = { ...statusSource(store, repos, env(), deadline), ...program, pane, native: standIn === null };
+  const worker = statusWorker();
+  return new Promise((resolve, reject) => {
+    let data: ((chunk: string) => void) | undefined, exit: ((result: Exit) => void) | undefined;
+    let pending = 0, pid = 0, ended = false;
+    const send = (message: Input) => { if (!ended && worker.connected) worker.send(message); };
+    const fail = (message = "The terminal didn't start.") => {
+      clearTimeout(timer);
+      ended = true;
+      reject(new TerminalError(message));
+      worker.kill("SIGKILL");
+    };
+    const timer = setTimeout(() => fail(), Math.max(0, deadline - Date.now()));
+    worker.on("error", () => worker.kill("SIGKILL"));
+    worker.once("close", () => {
+      clearTimeout(timer);
+      killGroup(pid);
+      if (!ended) {
+        ended = true;
+        if (exit) exit({ exitCode: -1 });
+        else reject(new TerminalError("The terminal didn't start."));
+      }
+    });
+    worker.on("message", (message: Output | { kind: "admit" }) => {
+      if (message.kind === "started") pid = message.pid;
+      if (ended) return;
+      if (message.kind === "admit" || message.kind === "standIn") {
+        try {
+          const refused = admit();
+          if (refused !== null) return fail(refused);
+          if (Date.now() >= deadline || !stillConfigured(store, repos, env(), job)) return fail();
+          if (message.kind === "admit") { worker.send(true); return; }
+          // Only a caller-supplied stand-in lives on this side of the worker boundary.
+          if (!standIn) return fail();
+          clearTimeout(timer);
+          const command = message.command;
+          resolve(standIn(command.file, command.args, { ...pane, env: command.env }));
+          ended = true;
+        } catch { fail(); }
+        return;
+      }
+      switch (message.kind) {
+        case "error": return fail(message.message);
+        case "started":
+          clearTimeout(timer);
+          resolve({
+            pid: message.pid, tty: message.tty, pendingInput: () => pending,
+            onData(listener) { data = listener; }, onExit(listener) { exit = listener; },
+            write(chunk) { pending += Buffer.byteLength(chunk); send({ kind: "write", data: chunk }); },
+            resize(cols, rows) { send({ kind: "resize", cols, rows }); },
+            kill(signal) { send({ kind: "kill", signal }); },
+            pause() { send({ kind: "pause" }); }, resume() { send({ kind: "resume" }); },
+            dropInput() { send({ kind: "drop" }); },
+          });
+          return;
+        case "drained": pending -= message.bytes; return;
+        case "data": data?.(message.data); send({ kind: "read", bytes: Buffer.byteLength(message.data) }); return;
+        case "exit": pid = 0; ended = true; exit?.(message.exit);
+      }
+    });
+    worker.send(job);
+  });
+}
+
+/** Worker side. Keep both directions bounded across the worker hop. Input counts until the native write queue
+ * drains. Pause reads while a window of output is in transit, independently of viewer flow control. */
+export async function runAgentPty(job: SetupJob, command: Command, admit: () => Promise<boolean>): Promise<void> {
+  const send = (message: Output) => process.send?.(message);
+  if (!job.native) {
+    send({ kind: "standIn", command });
+    process.disconnect?.();
+    return;
+  }
+  const spawn = loadPtySpawn();
+  if (!spawn || !await admit() || Date.now() >= job.deadline || !process.connected) throw Error("refused");
+  const pty = spawn(command.file, command.args, { ...job.pane, env: command.env });
+  process.once("disconnect", () => { if (live) killGroup(pty.pid); });
+  let live = true;
+  send({ kind: "started", pid: pty.pid, tty: pty.tty });
+  let pending = 0, inTransit = 0, paused = false;
+  let drain: NodeJS.Timeout | undefined;
+  const acknowledge = () => {
+    if (pty.pendingInput() > 0) { drain = setTimeout(acknowledge, 10); return; }
+    drain = undefined;
+    send({ kind: "drained", bytes: pending });
+    pending = 0;
+  };
+  const window = 64 * 1024;
+  pty.onData(data => {
+    inTransit += Buffer.byteLength(data);
+    if (inTransit >= window) pty.pause?.();
+    send({ kind: "data", data });
+  });
+  pty.onExit(exit => {
+    live = false;
+    clearTimeout(drain);
+    pty.dropInput?.();
+    send({ kind: "exit", exit });
+    process.disconnect?.();
+  });
+  process.on("message", (message: Input) => {
+    switch (message.kind) {
+      case "write":
+        pending += Buffer.byteLength(message.data);
+        pty.write(message.data);
+        if (!drain) acknowledge();
+        return;
+      case "resize": pty.resize(message.cols, message.rows); return;
+      case "kill": pty.kill(message.signal); return;
+      case "drop": pty.dropInput?.(); return;
+      case "pause": paused = true; pty.pause?.(); return;
+      case "resume": paused = false; break;
+      case "read": inTransit -= message.bytes; break;
+    }
+    if (!paused && inTransit < window) pty.resume?.();
+  });
+}
