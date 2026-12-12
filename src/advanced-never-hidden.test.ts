@@ -10,6 +10,7 @@ import { describe, expect, test } from "vitest";
 import { ADVANCED_PAGES } from "./advanced-view.js";
 import { browserNavigationOf } from "./browser-workspace.js";
 import { FormToken } from "./browser/ui/index.js";
+import { SettingsView } from "./browser/views/settings-view.js";
 import { SettingsHomeView } from "./browser/views/settings-home-view.js";
 import { ApprovalPageView, ModelsPageView, SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
 import type { ProviderKeyRow } from "./browser/views/settings-types.js";
@@ -134,7 +135,7 @@ const OPERATOR: SectionPerson = { name: "alex", via: "cookie", role: "approver",
 const general = (advanced: boolean, options: { person?: SectionPerson; open?: boolean; localMode?: boolean } = {}) =>
   requestContext.run({ csrf: "c", returnTo: "/", advanced }, () => {
     const data = renderAreaData("general",
-      generalSections({ updatesVersion: () => null, packageVersion: "0.0.0", firstResult: () => null, passwordless: () => false, localModeOn: () => options.localMode === true,
+      generalSections({ passwordless: () => false, localModeOn: () => options.localMode === true,
         installMode: () => ({ mode: "solo", facts: [], declared: null }), taskSizing: () => ({ on: false, chosen: false, sizer: null, available: "claude", byEnv: false }), flexible: () => ({ on: false }),
         flexibleSignIn: () => ({ state: "none" }), passwordFree: () => false }),
       { person: options.person ?? OPERATOR, project: null, now: new Date(), prefs: { theme: "system", accent: "#000000", advanced } },
@@ -176,8 +177,26 @@ describe("Settings → General → Show advanced features (Settings → Advanced
     expect(off).not.toContain('href="/settings/advanced"');
     const hub = renderElement(createElement(SettingsHomeView, { group: "hub", facts: facts() }));
     expect(hub).toContain("advanced features off");
-    const hubLinks = (raw: string) => raw.split('aria-label="Settings groups">')[1] ?? "";
-    expect(hubLinks(hub)).not.toContain('href="/spend"');
-    expect(hubLinks(renderElement(createElement(SettingsHomeView, { group: "hub", facts: facts({}, true) })))).toContain('href="/spend"');
+    expect(hub).not.toContain('href="/spend"');
+    expect(off).not.toContain('href="/spend"');
+  });
+
+  test.each([
+    [true, true, 2, 2],
+    [false, true, 0, 2],
+    [false, false, 0, 0],
+  ] as const)("both Settings menus respect operator=%s and approver=%s", (operator, approver, spend, system) => {
+    const data = facts({ operator, approver, version: "9.8.7" }, true);
+    const hub = renderElement(createElement(SettingsHomeView, { group: "hub", facts: data }));
+    expect(hub.split('href="/spend"').length - 1).toBe(spend);
+    expect(hub.split('href="/settings/system"').length - 1).toBe(system);
+    const subpage = renderElement(createElement(SettingsView, { view: {
+      kind: "settings-area", group: "general", title: "General", said: null, problem: null, jump: [], askedSection: null, sections: [],
+      nav: operator ? "all" : approver ? "system" : "basic",
+    } }));
+    expect(subpage.includes('href="/spend"')).toBe(spend > 0);
+    expect(subpage.includes('href="/settings/system"')).toBe(system > 0);
+    expect(hub).not.toContain("9.8.7");
+    if (operator) expect(renderElement(createElement(SettingsHomeView, { group: "system", facts: data }))).toContain("9.8.7");
   });
 });
