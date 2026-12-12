@@ -110,7 +110,10 @@ public struct CanvasArtboard: Sendable, Equatable, Identifiable {
     public var width: Double
     public var height: Double
     public var baselineImagePath: String?
-    public var latestImagePath: String?
+    public var latestImagePath: String? {
+        didSet { captureKey = latestImagePath.flatMap(Self.captureKey) }
+    }
+    public private(set) var captureKey: String?
     public var cachedStateKey: String?
     public var isLiveInteractive: Bool
     public var isHydrating: Bool
@@ -147,10 +150,24 @@ public struct CanvasArtboard: Sendable, Equatable, Identifiable {
         self.height = height
         self.baselineImagePath = baselineImagePath
         self.latestImagePath = latestImagePath
+        self.captureKey = latestImagePath.flatMap(Self.captureKey)
         self.cachedStateKey = cachedStateKey
         self.isLiveInteractive = isLiveInteractive
         self.isHydrating = isHydrating
         self.compareSplit = compareSplit
+    }
+
+    static func captureKey(_ path: String) -> String? {
+        let url = URL(fileURLWithPath: path)
+        var info = stat()
+        guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              let directory = realpath(url.deletingLastPathComponent().path, nil) else { return nil }
+        defer { free(directory) }
+        let modified = Double(info.st_mtimespec.tv_sec) * 1000 + Double(info.st_mtimespec.tv_nsec) / 1_000_000
+        let ms = String(modified)
+        let stamp = ms.hasSuffix(".0") ? String(ms.dropLast(2)) : ms
+        let parts = [String(cString: directory), url.lastPathComponent, String(info.st_size), stamp, String(info.st_ino)]
+        return SHA256.hash(data: Data(parts.joined(separator: "\0").utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
     }
 
     public var slug: String {
@@ -170,8 +187,9 @@ public struct CanvasPin: Codable, Sendable, Equatable, Identifiable {
     public let yFrac: Double
     public let kind: CanvasPinKind
     public let body: String
-    public let author: String
-    public let authorKind: String
+    public let author: String?
+    fileprivate let requestAuthor: String?
+    fileprivate let requestAuthorKind: String
     public let elementName: String?
     public let elementSelector: String?
     public let elementFile: String?
@@ -184,6 +202,8 @@ public struct CanvasPin: Codable, Sendable, Equatable, Identifiable {
     public let appearance: String?
     public let device: String?
     public let captureStateKey: String?
+    public let viewport: String?
+    public let captureKey: String?
 
     public var isAppPin: Bool { surface != nil }
 
@@ -195,7 +215,7 @@ public struct CanvasPin: Codable, Sendable, Equatable, Identifiable {
         yFrac: Double,
         kind: CanvasPinKind,
         body: String,
-        author: String,
+        author: String?,
         authorKind: String = "person",
         elementName: String? = nil,
         elementSelector: String? = nil,
@@ -208,7 +228,10 @@ public struct CanvasPin: Codable, Sendable, Equatable, Identifiable {
         surface: String? = nil,
         appearance: String? = nil,
         device: String? = nil,
-        captureStateKey: String? = nil
+        captureStateKey: String? = nil,
+        viewport: String? = nil,
+        captureKey: String? = nil,
+        requestAuthor: String? = nil
     ) {
         self.id = id
         self.artboardRoute = artboardRoute
@@ -218,7 +241,8 @@ public struct CanvasPin: Codable, Sendable, Equatable, Identifiable {
         self.kind = kind
         self.body = body
         self.author = author
-        self.authorKind = authorKind == "agent" ? "agent" : "person"
+        self.requestAuthor = requestAuthor ?? author
+        self.requestAuthorKind = authorKind == "agent" ? "agent" : "person"
         self.elementName = elementName
         self.elementSelector = elementSelector
         self.elementFile = elementFile
@@ -231,6 +255,8 @@ public struct CanvasPin: Codable, Sendable, Equatable, Identifiable {
         self.appearance = appearance
         self.device = device
         self.captureStateKey = captureStateKey
+        self.viewport = viewport
+        self.captureKey = captureKey
     }
 
     public static func isPlainRequestId(_ id: String) -> Bool {
@@ -241,9 +267,15 @@ public struct CanvasPin: Codable, Sendable, Equatable, Identifiable {
         CanvasPinId.newRequestId()
     }
 
-    public static var unnamedAuthor: String { CanvasPinId.unnamedAuthor }
+    public func shows(on board: CanvasArtboard, viewport preset: CanvasViewportPreset) -> Bool {
+        guard captureKey == nil || captureKey == board.captureKey else { return false }
+        if board.isAppScreen {
+            return surface == board.surface && artboardPath == board.path && appearance != nil && appearance == board.appearance
+        }
+        return !isAppPin && viewport == preset.rawValue.lowercased() && (artboardPath == board.path || artboardRoute == board.route)
+    }
 
-    public static func authorName(account: String?) -> String {
+    public static func authorName(account: String?) -> String? {
         CanvasPinId.authorName(account: account)
     }
 
@@ -823,6 +855,8 @@ public enum YouiCanvasStorage {
         ]
         if let surface = pin.surface { canvas["surface"] = surface }
         if let appearance = pin.appearance { canvas["state"] = appearance }
+        if let viewport = pin.viewport { canvas["viewport"] = viewport }
+        if let key = pin.captureKey { canvas["captureKey"] = key }
         if let device = pin.device { canvas["device"] = device }
         if let key = pin.captureStateKey { canvas["captureStateKey"] = key }
 
@@ -832,8 +866,8 @@ public enum YouiCanvasStorage {
             "project": projectName,
             "kind": pin.kind.rawValue,
             "status": "open",
-            "body": clip(pin.body, 4000),
-            "author": ["kind": pin.authorKind, "name": clip(pin.author, 100)],
+            "body": pin.body,
+            "author": ["kind": pin.requestAuthorKind, "name": clip(pin.requestAuthor ?? "Unknown", 100)],
             "createdAt": pin.createdAt,
             "updatedAt": pin.createdAt,
             "target": target,
@@ -855,7 +889,7 @@ public enum YouiCanvasStorage {
         goal += "Write them as youi.proposal/v1 to \(pin.proposalFile) (for: \(pin.id)). Change no other file: a person picks one before anything is built."
         return [
             "title": clip("[UI Options A/B/C/D] \(place): \(pin.body)", 120),
-            "goal": clip(goal, 4000),
+            "goal": goal.utf16.count <= CanvasNote.limit ? goal : pin.body,
             "touches": [pin.proposalFile],
             "touchesKnown": true,
             "not": ["Changes to any file other than \(pin.proposalFile)"],
@@ -872,13 +906,19 @@ public enum YouiCanvasStorage {
         ]
     }
 
-    private static func clip(_ text: String, _ max: Int) -> String {
-        text.count <= max ? text : String(text.prefix(max - 1)) + "…"
+    static func clip(_ text: String, _ max: Int) -> String {
+        guard text.utf16.count > max else { return text }
+        var prefix = ""
+        for character in text {
+            guard prefix.utf16.count + character.utf16.count < max else { break }
+            prefix.append(character)
+        }
+        return prefix + "…"
     }
 
     @discardableResult
     public static func writeYouiRequest(projectRoot: String, projectName: String, pin: CanvasPin) -> URL? {
-        guard let dir = requestsDirectory(projectRoot: projectRoot, forId: pin.id) else { return nil }
+        guard !CanvasNote.tooLong(pin.body), let dir = requestsDirectory(projectRoot: projectRoot, forId: pin.id) else { return nil }
         do {
             let payload = youiRequestPayload(projectName: projectName, pin: pin)
             let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
@@ -901,13 +941,17 @@ public enum YouiCanvasStorage {
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let id = obj["id"] as? String,
                   let body = obj["body"] as? String,
+                  obj["schema"] as? String == "youi.request/v1",
+                  ["open", "addressed", "closed"].contains(obj["status"] as? String ?? ""),
                   CanvasPin.isPlainRequestId(id),
                   url.deletingPathExtension().lastPathComponent == id
             else { continue }
             let target = obj["target"] as? [String: Any]
             let canvas = obj["canvas"] as? [String: Any]
             let authorObj = obj["author"] as? [String: Any]
-            let kind = CanvasPinKind(rawValue: obj["kind"] as? String ?? "change") ?? .change
+            guard let kind = CanvasPinKind(rawValue: obj["kind"] as? String ?? ""), kind != .other,
+                  obj["canvas"] == nil || canvas != nil else { continue }
+            if let flag = canvas?["isDraft"], CFGetTypeID(flag as CFTypeRef) != CFBooleanGetTypeID() { continue }
 
             var linkedTaskId = canvas?["linkedTaskId"] as? String
             if linkedTaskId == nil {
@@ -926,7 +970,7 @@ public enum YouiCanvasStorage {
                 yFrac: (canvas?["yFrac"] as? Double) ?? 0.35,
                 kind: kind,
                 body: body,
-                author: CanvasPin.authorName(account: authorObj?["name"] as? String),
+                author: nil,
                 authorKind: (authorObj?["kind"] as? String) ?? "person",
                 elementName: (target?["scope"] as? String) == "element" ? target?["name"] as? String : nil,
                 elementSelector: canvas?["selector"] as? String,
@@ -939,7 +983,10 @@ public enum YouiCanvasStorage {
                 surface: canvas?["surface"] as? String,
                 appearance: canvas?["state"] as? String,
                 device: canvas?["device"] as? String,
-                captureStateKey: canvas?["captureStateKey"] as? String
+                captureStateKey: canvas?["captureStateKey"] as? String,
+                viewport: canvas?["viewport"] as? String,
+                captureKey: canvas?["captureKey"] as? String,
+                requestAuthor: authorObj?["name"] as? String
             ))
         }
         return pins.sorted { $0.createdAt < $1.createdAt }

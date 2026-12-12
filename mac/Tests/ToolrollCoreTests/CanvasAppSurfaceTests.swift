@@ -206,15 +206,15 @@ struct CanvasAppSurfaceTests {
                   captureStateKey: app ? "s-abc" : nil)
     }
 
-    @Test("Nobody signed in by name: the pin says \"you\", never a made-up person")
+    @Test("No author without a named account")
     func authorName() {
-        #expect(CanvasPin.authorName(account: "") == "you")
-        #expect(CanvasPin.authorName(account: nil) == "you")
-        #expect(CanvasPin.authorName(account: "  ") == "you")
+        #expect(CanvasPin.authorName(account: "") == nil)
+        #expect(CanvasPin.authorName(account: nil) == nil)
+        #expect(CanvasPin.authorName(account: "  ") == nil)
         #expect(CanvasPin.authorName(account: "rosa") == "rosa")
     }
 
-    @Test("The author's kind is written and read back, agent pins included")
+    @Test("Requests retain metadata without treating repository authors as verified")
     func authorKindRoundTrip() throws {
         let root = try tempDir("tr-pins")
         defer { try? FileManager.default.removeItem(atPath: root) }
@@ -223,10 +223,11 @@ struct CanvasAppSurfaceTests {
         YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: "p", pin: agent)
         YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: "p", pin: pin(author: "rosa"))
         let read = YouiCanvasStorage.loadPins(projectRoot: root)
-        #expect(read.first(where: { $0.id == "r-aaaaaaaaaa" })?.authorKind == "agent")
-        #expect(read.first(where: { $0.id == "r-aaaaaaaaaa" })?.author == "mcp:planner")
-        #expect(read.first(where: { $0.id == "r-0123456789" })?.authorKind == "person")
-        #expect(read.first(where: { $0.id == "r-0123456789" })?.author == "rosa")
+        #expect(read.count == 2)
+        #expect(read.allSatisfy { $0.author == nil })
+        let saved = try #require(read.first { $0.id == agent.id })
+        let metadata = YouiCanvasStorage.youiRequestPayload(projectName: "p", pin: saved)["author"] as? [String: String]
+        #expect(metadata == ["kind": "agent", "name": "mcp:planner"])
     }
 
     @Test("A draft options pin is marked a draft and asks nothing yet; a filed one carries youiyoux's task and offer")
@@ -290,6 +291,68 @@ struct CanvasAppSurfaceTests {
         #expect(body.contains("ios/ToolrollCompanion/WorkInboxView.swift"))
         let web = CanvasPinTaskText.body(batch: [pin()], surfaces: [surface])
         #expect(web.hasPrefix("1. Make the primary button calmer. (route `/flows` at (40%, 30%) · element `Button` · `src/button.tsx:12`"))
+    }
+
+    @Test("Mac and phone file the same saved review item, including the capture and source")
+    func savedReviewItem() throws {
+        let root = try tempDir("tr-review")
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let fixture = try Data(contentsOf: URL(fileURLWithPath: "\(repoRoot)/test/fixtures/canvas/review-item.json"))
+        let item = try #require(JSONSerialization.jsonObject(with: fixture) as? [String: Any])
+        let request = try #require(item["request"] as? [String: Any])
+        let json = try JSONSerialization.data(withJSONObject: request)
+        try write(String(decoding: json, as: UTF8.self), "\(root)/.youi/requests/r-123456abcd.json")
+        let saved = try #require(YouiCanvasStorage.loadPins(projectRoot: root).first)
+        #expect(CanvasPinTaskText.body(batch: [saved], surfaces: []) == item["goal"] as? String)
+    }
+
+    @Test("A phone pin reopens only on the original layout and tile, without a repository byline")
+    func exactCapture() throws {
+        let root = try tempDir("tr-pin-version")
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let tile = URL(fileURLWithPath: "\(root)/flows-mobile.png")
+        try Data("first".utf8).write(to: tile)
+        var web = CanvasArtboard(route: "Flows", path: "/flows", x: 0, y: 0, latestImagePath: tile.path)
+        let key = try #require(web.captureKey)
+        let phone = CanvasPin(id: "r-0123456789", artboardRoute: "Flows", artboardPath: "/flows", xFrac: 0.5, yFrac: 0.4,
+                              kind: .change, body: "Align the title", author: "From the repository", isDraft: false,
+                              viewport: "mobile", captureKey: key)
+        try #require(YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: "p", pin: phone))
+        let saved = try #require(YouiCanvasStorage.loadPins(projectRoot: root).first)
+        #expect(saved.author == nil)
+        #expect(saved.captureKey == key)
+        #expect(saved.shows(on: web, viewport: .mobile))
+        #expect(!saved.shows(on: web, viewport: .desktop))
+        #expect(!pin().shows(on: web, viewport: .mobile))
+        try Data("other".utf8).write(to: tile, options: .atomic)
+        web.latestImagePath = tile.path
+        #expect(!saved.shows(on: web, viewport: .mobile))
+        var app = CanvasArtboard(route: "Work", path: "app:ios/inbox", x: 0, y: 0)
+        app.surface = "ios"
+        app.appearance = "dark"
+        #expect(pin(app: true).shows(on: app, viewport: .desktop))
+        app.appearance = "light"
+        #expect(!pin(app: true).shows(on: app, viewport: .desktop))
+    }
+
+    @Test("A long note survives intact and a note over the wire limit is never saved as a prefix")
+    func noteLimit() throws {
+        let root = try tempDir("tr-long-note")
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        func save(_ text: String) -> URL? {
+            let note = CanvasPin(id: "r-0123456789", artboardRoute: "/", artboardPath: "/", xFrac: 0.5, yFrac: 0.4,
+                                 kind: .comment, body: text, author: "Rosa")
+            return YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: "p", pin: note)
+        }
+        let full = String(repeating: "📝", count: 2000)
+        #expect(save(full) != nil)
+        #expect(save(full + "!") == nil)
+        #expect(YouiCanvasStorage.loadPins(projectRoot: root).first?.body == full)
+        let options = CanvasPin(id: "r-0123456789", artboardRoute: "/", artboardPath: "/", xFrac: 0.5, yFrac: 0.4,
+                                kind: .options, body: full, author: "Rosa", isDraft: false)
+        let proposal = YouiCanvasStorage.optionsTask(for: options)
+        #expect(proposal["goal"] as? String == full)
+        #expect(try #require(proposal["title"] as? String).utf16.count <= 120)
     }
 
     @Test("The filed task's id comes from the page the filing landed on, never from the list")
@@ -414,9 +477,9 @@ struct CanvasAppSurfaceTests {
         #expect(!FileManager.default.fileExists(atPath: (root as NSString).appendingPathComponent("escaped.json")))
 
         let dir = (root as NSString).appendingPathComponent(".youi/requests")
-        try write(#"{"id":"../../planted","body":"x"}"#, (dir as NSString).appendingPathComponent("r-aaaaaaaaaa.json"))
-        try write(#"{"id":"r-bbbbbbbbbb","body":"x"}"#, (dir as NSString).appendingPathComponent("r-cccccccccc.json"))
-        try write(#"{"id":"r-dddddddddd","body":"ok"}"#, (dir as NSString).appendingPathComponent("r-dddddddddd.json"))
+        try write(#"{"schema":"youi.request/v1","kind":"change","status":"open","id":"../../planted","body":"x"}"#, (dir as NSString).appendingPathComponent("r-aaaaaaaaaa.json"))
+        try write(#"{"schema":"youi.request/v1","kind":"change","status":"open","id":"r-bbbbbbbbbb","body":"x"}"#, (dir as NSString).appendingPathComponent("r-cccccccccc.json"))
+        try write(#"{"schema":"youi.request/v1","kind":"change","status":"open","id":"r-dddddddddd","body":"ok"}"#, (dir as NSString).appendingPathComponent("r-dddddddddd.json"))
         #expect(YouiCanvasStorage.loadPins(projectRoot: root).map(\.id) == ["r-dddddddddd"])
     }
 
