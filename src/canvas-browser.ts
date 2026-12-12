@@ -120,5 +120,9 @@ export async function renderLive(browser: string, port: number, path: string, vi
     }
   } catch {
     throw new Error(`Couldn’t capture ${path}. Check that it loads from ${origin} without leaving that address.`);
-  } finally { rmSync(profile, { recursive: true, force: true }); }
+  } finally {
+    // Chrome's helpers can still be writing just after the main process exits (ENOTEMPTY); retry, and never let
+    // a leftover temp folder turn a finished capture into a failure.
+    try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* best effort */ }
+  }
 }

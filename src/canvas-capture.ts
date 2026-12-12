@@ -93,7 +93,7 @@ async function render(browser: string, argsForPage: readonly string[], html: str
   } catch {
     throw new Error("Chrome couldn’t save a screenshot. Check the HTML files and try again.");
   } finally {
-    rmSync(profile, { recursive: true, force: true });
+    try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* best effort: Chrome helpers may linger */ }
   }
 }
 
