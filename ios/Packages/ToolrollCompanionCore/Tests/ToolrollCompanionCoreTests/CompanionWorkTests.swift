@@ -347,6 +347,11 @@ func homeEvidence() throws {
     let steps = try CompanionDemoFixtures.steps(task: task)
     let other = try CompanionDemoFixtures.diff(task: CompanionDemoFixtures.doneTask)
     let own = try CompanionDemoFixtures.diff(task: task)
+    let old = StepCards(task: steps.task, chain: steps.chain,
+                        review: StepReview(run: 37, receipt: "old", source: "demo"))
+    #expect(row.homeSteps(old) == nil)
+    #expect(row.homeSteps(steps) == steps)
+    #expect(row.homeSteps(try CompanionDemoFixtures.steps(task: CompanionDemoFixtures.decideTask)) == nil)
     #expect(row.homeChanges(steps: steps, diff: own, tile: nil)?.added == own.totals?.additions)
     #expect(row.homeChanges(steps: steps, diff: other, tile: nil) == nil)
     #expect(row.homeChanges(steps: nil, diff: own, tile: nil) == nil)

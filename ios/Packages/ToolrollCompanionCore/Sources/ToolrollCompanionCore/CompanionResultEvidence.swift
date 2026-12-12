@@ -24,6 +24,11 @@ public struct TaskResultEvidence: Codable, Equatable, Sendable {
         self.checks = checks
     }
 
+    public func homeScreenshot(task: String, run: Int) -> ResultScreenshot? {
+        guard self.task == task, self.run == run else { return nil }
+        return HomeDecision.leadScreenshot(screenshots, caption: \.caption)
+    }
+
     /// Nothing to show: no screenshots and no saved check.
     public var isEmpty: Bool { screenshots.isEmpty && checks == nil }
 }

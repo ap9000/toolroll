@@ -242,6 +242,13 @@ public extension WorkRow {
         return kind.tone
     }
 
+    /// Suppress a previous result while the selected card loads its own steps.
+    func homeSteps(_ cached: StepCards?) -> StepCards? {
+        guard let cached, cached.task.id == id, cached.task.title == title else { return nil }
+        if kind == .review, let run = need?.action?.homeRun, cached.review?.run != run { return nil }
+        return cached
+    }
+
     func homeChanges(steps: StepCards?, diff: ResultDiff?, tile: LiveFleetTile?) -> HomeChanges? {
         guard steps == nil || steps?.task.id == id else { return nil }
         if kind == .running, let tile, tile.isActive {

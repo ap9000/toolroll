@@ -24,9 +24,30 @@ final class SmokeUITests: XCTestCase {
         let elements = app.descendants(matching: .any)
         let tabs = app.tabBars.firstMatch
         XCTAssertTrue(tabs.waitForExistence(timeout: 5))
+        app.buttons["Activity"].tap()
+        let activity = app.navigationBars["Activity"]
+        XCTAssertTrue(activity.waitForExistence(timeout: 5))
+        XCTAssertTrue(elements["activity.task.t-live-watch"].waitForExistence(timeout: 5))
+        activity.buttons["Done"].tap()
+        XCTAssertTrue(activity.waitForNonExistence(timeout: 5))
         scope.buttons["All"].tap()
         let finished = elements["work.task.t-restore-wipe"]
+        XCTAssertTrue(scope.buttons["All"].wait(for: \.isSelected, toEqual: true, timeout: 5))
+        let prompt = elements["work.prompt"]
+        XCTAssertTrue(prompt.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        app.swipeUp()
         XCTAssertTrue(finished.waitForExistence(timeout: 10))
+        XCTAssertTrue(finished.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertLessThan(finished.frame.maxY, prompt.frame.minY)
+        XCTAssertLessThan(prompt.frame.maxY, tabs.frame.minY)
+        prompt.tap()
+        XCTAssertTrue(tabs.waitForNonExistence(timeout: 5))
+        prompt.typeText("Check the last row on a small phone.")
+        XCTAssertTrue(prompt.isHittable)
+        app.buttons["Dismiss keyboard"].tap()
+        XCTAssertTrue(tabs.waitForExistence(timeout: 5))
+        app.swipeDown()
+        XCTAssertTrue(scope.wait(for: \.isHittable, toEqual: true, timeout: 5))
         app.buttons["Filter and sort"].tap()
         app.buttons["Running"].firstMatch.tap()
         XCTAssertTrue(finished.waitForNonExistence(timeout: 10))
@@ -38,6 +59,7 @@ final class SmokeUITests: XCTestCase {
                 let next = app.buttons["Next card"]
                 XCTAssertTrue(next.wait(for: \.isHittable, toEqual: true, timeout: 5))
                 next.tap()
+                XCTAssertTrue(elements["work.task.t-auth-refresh"].waitForNonExistence(timeout: 5))
             }
             let task = elements["work.task.\(id)"]
             XCTAssertTrue(task.wait(for: \.isHittable, toEqual: true, timeout: 10))

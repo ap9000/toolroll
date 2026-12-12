@@ -1,36 +1,27 @@
+import ImageIO
 import SwiftUI
 import ToolrollShared
-
-public struct HomeGreeting: View {
-    public init() {}
-
-    public var body: some View {
-        TimelineView(.everyMinute) { context in
-            let hour = Calendar.current.component(.hour, from: context.date)
-            Text(hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening")
-                .font(.system(.largeTitle, design: .serif, weight: .medium))
-                .accessibilityAddTraits(.isHeader)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
 
 public struct WorkMetadata: View {
     private let changes: HomeChanges?
     private let context: String
+    private let monochrome: Bool
 
-    public init(_ changes: HomeChanges?, project: String?, age: String?) {
+    public init(_ changes: HomeChanges?, project: String?, age: String?, pr: Int? = nil, monochrome: Bool = false) {
+        self.monochrome = monochrome
         self.changes = changes
-        context = [project, age?.replacingOccurrences(of: " ago", with: "")]
+        context = [project, pr.map { "PR #\($0)" }, age?.replacingOccurrences(of: " ago", with: "")]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
+
+    var isEmpty: Bool { changes == nil && context.isEmpty }
 
     public var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
             if let changes {
-                Text("+\(changes.added)").foregroundStyle(NativeTokens.success)
+                Text("+\(changes.added)").foregroundStyle(monochrome ? NativeTokens.ink : NativeTokens.success)
                     .accessibilityLabel("\(changes.added) additions")
-                Text("−\(changes.removed)").foregroundStyle(NativeTokens.danger)
+                Text("−\(changes.removed)").foregroundStyle(monochrome ? NativeTokens.ink : NativeTokens.danger)
                     .accessibilityLabel("\(changes.removed) deletions")
                 if !context.isEmpty { Text("·").accessibilityHidden(true) }
             }
@@ -38,65 +29,63 @@ public struct WorkMetadata: View {
                 Text(verbatim: context).lineLimit(1).truncationMode(.middle).layoutPriority(-1)
             }
         }
-        .font(.footnote.monospacedDigit())
+        .font(.footnote.monospaced())
         .lineLimit(1)
         .accessibilityElement(children: .combine)
     }
 }
 
-/// A highlight sweeps over the letters. The underlying label stays readable throughout.
 public struct WorkingLabel: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @State private var sweep = false
     private let animate: Bool
 
     public init(animate: Bool = true) { self.animate = animate }
 
     public var body: some View {
-        let label = Text("Working…").font(.footnote.weight(.medium))
-        label.foregroundStyle(NativeTokens.muted)
-            .overlay {
-                if animate && !reduceMotion && !reduceTransparency {
-                    label.foregroundStyle(NativeTokens.ink)
-                        .mask {
-                            GeometryReader { area in
-                                LinearGradient(colors: [.clear, .primary, .clear],
-                                               startPoint: .leading, endPoint: .trailing)
-                                    .offset(x: area.size.width * (sweep ? 1 : -1))
-                            }
-                        }
-                        .accessibilityHidden(true)
-                        .onAppear {
-                            withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: false)) { sweep = true }
-                        }
-                        .onDisappear { sweep = false }
-                }
-            }
+        HStack(spacing: 4) {
+            WorkStatusSymbol(.live, animate: animate)
+            Text("Working").font(.footnote).foregroundStyle(NativeTokens.muted)
+        }
     }
 }
 
-/// The whole card navigates. Only the task screen can approve, answer or complete work.
+/// Downsample the saved screenshot once, only for the visible result.
+public struct HomeFigure {
+    let image: CGImage
+    let caption: String
+
+    public init?(data: Data, caption: String) {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1080
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        self.image = image
+        self.caption = caption
+    }
+}
+
+/// A navigation label only. The task screen owns review, answers and approvals.
 public struct HomeDecisionLabel: View {
     private let title: String
-    private let decision: String?
-    private let evidence: String?
-    private let action: String
+    private let decision: HomeDecision
+    private let figure: HomeFigure?
+    private let action: String?
     private let metadata: WorkMetadata
     private let tone: WorkTone
     private let ink: Color
     private let muted: Color
     private let paper: Color
     private let onInk: Color
-    @Environment(\.dynamicTypeSize) private var typeSize
 
-    public init(title: String, decision: String?, evidence: String?, action: String,
-                metadata: WorkMetadata, tone: WorkTone,
+    public init(title: String, decision: HomeDecision, action: String?, metadata: WorkMetadata, tone: WorkTone,
+                figure: HomeFigure? = nil,
                 ink: Color = NativeTokens.ink, muted: Color = NativeTokens.muted,
                 paper: Color = NativeTokens.paper, onInk: Color = NativeTokens.onSignal) {
         self.title = title
         self.decision = decision
-        self.evidence = evidence
+        self.figure = figure
         self.action = action
         self.metadata = metadata
         self.tone = tone
@@ -108,61 +97,79 @@ public struct HomeDecisionLabel: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+            HStack(spacing: 4) {
                 WorkStatusSymbol(tone)
-                metadata.foregroundStyle(muted)
+                Text(decision.kind.rawValue).font(.subheadline.weight(.medium)).foregroundStyle(muted)
             }
             Text(verbatim: title).font(.title3.weight(.semibold))
-                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-            if let decision, !decision.isEmpty, decision != title {
-                Text(verbatim: decision).font(.callout)
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
-                    .foregroundStyle(muted)
+            if let answer = decision.summary, answer != title {
+                Text(verbatim: answer).font(.callout)
             }
-            Spacer(minLength: 0)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    fact.fixedSize()
-                    Spacer(minLength: 0)
-                    callToAction.fixedSize()
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    fact
-                    callToAction
-                }
+            if let figure {
+                Image(figure.image, scale: 1, label: Text(verbatim: figure.caption))
+                    .resizable().scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: 240)
+                    .background(NativeTokens.raised, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.md))
+            }
+            if !decision.facts.isEmpty || !metadata.isEmpty { factStrip }
+            ForEach(decision.failedChecks, id: \.self) { check in
+                Text(verbatim: check).font(.footnote).foregroundStyle(NativeTokens.danger)
+            }
+            if let action {
+                Text(action)
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 16)
+                    #if os(iOS)
+                    .frame(minHeight: 44)
+                    #else
+                    .frame(minHeight: 32)
+                    #endif
+                    .foregroundStyle(onInk)
+                    .background(ink, in: Capsule())
             }
         }
         .foregroundStyle(ink)
         .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(paper, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.card))
+        .background(paper, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.sheet))
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 
-    @ViewBuilder private var fact: some View {
-        if let evidence, !evidence.isEmpty, decision != evidence, evidence != title {
-            Text(verbatim: evidence).font(.footnote.weight(.medium))
-                .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
-                .foregroundStyle(tone == .failed ? NativeTokens.danger : muted)
+    private var factStrip: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                HStack(spacing: 12) { marks }.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 8)
+                metadata.fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { marks }.fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 6) { marks }
+                }
+                if !metadata.isEmpty { metadata }
+            }
         }
+        .font(.footnote)
+        .foregroundStyle(muted)
     }
 
-    private var callToAction: some View {
-        HStack(spacing: 6) {
-            Text(action)
-            Image(systemName: "arrow.right").accessibilityHidden(true)
+    @ViewBuilder private var marks: some View {
+        ForEach(decision.facts, id: \.label) { fact in
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                switch fact.level {
+                case .failed: WorkStatusSymbol(.failed)
+                case .warning: WorkStatusSymbol(.needs)
+                case .waiting: Image(systemName: "circle.fill").font(.system(size: 5)).accessibilityHidden(true)
+                case .passed: WorkStatusSymbol(.done)
+                }
+                Text(verbatim: fact.label)
+                    .foregroundStyle(fact.level == .failed ? NativeTokens.danger : muted)
+            }
         }
-        .font(.subheadline.weight(.semibold))
-        .padding(.horizontal, 13)
-        #if os(iOS)
-        .frame(minHeight: 44)
-        #else
-        .frame(minHeight: 32)
-        #endif
-        .foregroundStyle(onInk)
-        .background(ink, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.md))
     }
 }
 
@@ -173,15 +180,6 @@ public extension View {
             glassEffect(.regular, in: shape)
         } else {
             background(.regularMaterial, in: shape)
-                .overlay(shape.strokeBorder(NativeTokens.inputLine))
-        }
-    }
-
-    @ViewBuilder func homeIconButton() -> some View {
-        if #available(iOS 26, macOS 26, *) {
-            buttonStyle(.glass).buttonBorderShape(.circle)
-        } else {
-            buttonStyle(.plain).background(.regularMaterial, in: Circle())
         }
     }
 }

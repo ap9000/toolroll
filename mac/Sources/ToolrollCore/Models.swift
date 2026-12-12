@@ -161,6 +161,9 @@ public struct TaskQuestion: Codable, Sendable, Equatable, Identifiable {
 public struct NeedRow: Codable, Sendable, Equatable {
     public let id: String
     public var title: String? = nil
+    public var project: String? = nil
+    public var age: String? = nil
+    public var action: NeedAction? = nil
     public var at: String? = nil
     public let state: String
     public let ask: String?
@@ -908,6 +911,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
     public let pendingAgentChange: PendingAgentChange?
     public let cards: [StepCard]
     public let review: TaskReview?
+    public private(set) var finish: StepFinish? = nil
     public let failure: TaskFailure?
     public let planStopped: PlanStopped?
     public let plan: PlanAsk?
@@ -918,7 +922,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
     public let movedToRoadmap: StepMovedToRoadmap?
 
     enum CodingKeys: String, CodingKey {
-        case version, task, headline, cards, review, failure, plan, retry, held, question, models, scopeDigest, agentChoices, pendingAgentChange, check, movedToRoadmap
+        case version, task, headline, cards, review, finish, failure, plan, retry, held, question, models, scopeDigest, agentChoices, pendingAgentChange, check, movedToRoadmap
         case liveRun = "live_run"
         case latestRun = "latest_run"
         case planStopped = "plan_stopped"
@@ -984,6 +988,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
         pendingAgentChange = try? c.decodeIfPresent(PendingAgentChange.self, forKey: .pendingAgentChange)
         cards = (try? c.decodeIfPresent([StepCard].self, forKey: .cards)) ?? []
         review = try? c.decodeIfPresent(TaskReview.self, forKey: .review)
+        finish = try? c.decodeIfPresent(StepFinish.self, forKey: .finish)
         failure = try? c.decodeIfPresent(TaskFailure.self, forKey: .failure)
         planStopped = (try? c.decodeIfPresent(PlanStopped.self, forKey: .planStopped))
             ?? (try? alt.decodeIfPresent(PlanStopped.self, forKey: .planStopped))
@@ -1318,9 +1323,16 @@ public struct ResultDiffResponse: Codable, Sendable, Equatable {
     public let files: [DiffFileEntry]
     public let problem: String?
     public let live: Bool?
+    public private(set) var current: Bool? = nil
+
+    public func homeChanges(task: String, run: Int) -> HomeChanges? {
+        guard current != false, problem == nil, live != true else { return nil }
+        return HomeChanges(task: task, expectedRun: run, sourceTask: self.task, run: self.run,
+                           added: totals?.added, removed: totals?.removed)
+    }
 
     enum CodingKeys: String, CodingKey {
-        case version, task, run, totals, files, problem, live
+        case version, task, run, totals, files, problem, live, current
     }
 
     public init(
@@ -1349,6 +1361,7 @@ public struct ResultDiffResponse: Codable, Sendable, Equatable {
         totals = try c.decodeIfPresent(DiffTotals.self, forKey: .totals)
         files = try c.decodeIfPresent([DiffFileEntry].self, forKey: .files) ?? []
         problem = try c.decodeIfPresent(String.self, forKey: .problem)
+        current = try c.decodeIfPresent(Bool.self, forKey: .current)
         live = try c.decodeIfPresent(Bool.self, forKey: .live)
     }
 }

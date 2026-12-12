@@ -81,10 +81,11 @@ public struct InboxSidebarView: View {
                 .padding(.horizontal, 9)
                 .frame(height: 28)
                 .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(searchFocused ? ToolrollPalette.inputLine : ToolrollPalette.line, lineWidth: 1)
-                )
+                .overlay {
+                    if searchFocused {
+                        RoundedRectangle(cornerRadius: 8).strokeBorder(ToolrollPalette.muted, lineWidth: 2)
+                    }
+                }
                 .padding(.horizontal, 8)
                 .padding(.bottom, 6)
             }
@@ -110,10 +111,6 @@ public struct InboxSidebarView: View {
                 .padding(.horizontal, 9)
                 .frame(height: 24)
                 .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(ToolrollPalette.line, lineWidth: 1)
-                )
                 .padding(.horizontal, 8)
                 .padding(.bottom, 6)
             }
@@ -156,9 +153,6 @@ public struct InboxSidebarView: View {
             }
             .listStyle(.sidebar)
             .scrollContentBackground(WorkspaceThemeEngine.shared.config.sidebarVibrancy ? .hidden : .visible)
-
-            HairlineDivider()
-                .padding(.horizontal, 12)
 
             sidebarUtilityFooter
         }
@@ -262,12 +256,12 @@ public struct InboxSidebarView: View {
         let pending = store.leadChat.pendingProposals
         let active = max(store.liveFleetTiles.filter(\.isActive).count, store.runningRows.count)
         let waiting = store.automations?.automations.filter { $0.group == "needs" }.count ?? 0
-        navigationRow("Home", icon: "house", count: pending, selected: store.workspaceMode == .workbench && store.isShowingWorkHome) {
+        navigationRow("Work", icon: "tray.full", count: pending, selected: store.workspaceMode == .workbench && store.isShowingWorkHome) {
             store.openWorkHome()
             Task { await store.refreshLeadChat() }
         }
-        .accessibilityLabel(pending > 0 ? "Home, \(pending) proposals" : "Home")
-        .help("Home — Lead canvas and unified Lead, Chat, or Task launcher (⌘N)")
+        .accessibilityLabel(pending > 0 ? "Work, \(pending) proposals" : "Work")
+        .help("Open Work")
         navigationRow("Roadmap", icon: "rectangle.split.3x1", count: store.roadmapController.board?.totalCount ?? 0, selected: store.workspaceMode == .roadmap) {
             if store.workspaceMode == .roadmap { store.workspaceMode = .workbench } else { store.openRoadmap() }
         }
@@ -432,7 +426,7 @@ public struct InboxSidebarView: View {
         } label: {
             HStack(alignment: .center, spacing: 7) {
                 if isRunning {
-                    ToolrollKineticLoader(provider: thread.provider.rawValue, height: 11)
+                    StatusGlyph(tone: .running)
                         .frame(width: 20, height: 20)
                 } else {
                     ProviderBrandGlyph(provider: thread.provider.rawValue, size: 20)
@@ -455,7 +449,7 @@ public struct InboxSidebarView: View {
                             Text("+\(changedCount)")
                                 .font(.system(size: 10, weight: .medium))
                                 .monospacedDigit()
-                                .foregroundStyle(ToolrollPalette.success)
+                                .foregroundStyle(ToolrollPalette.ink)
                         }
                     }
                 }
@@ -612,12 +606,12 @@ private struct SidebarHoverPeekTaskRow: View {
                 }
 
                 HStack(spacing: 5) {
-                    WorkMetadata(store.liveTile(forTaskId: row.id)?.homeChanges(for: row), project: row.project, age: row.age)
-                        .foregroundStyle(ToolrollPalette.muted)
+                    WorkMetadata(store.liveTile(forTaskId: row.id)?.homeChanges(for: row), project: row.project, age: row.age, monochrome: true)
+                        .foregroundStyle(isSelected ? ToolrollPalette.ink : ToolrollPalette.muted)
                     if let summary = pres?.summary {
                         Text("· \(summary)")
                             .font(.system(size: 10.5))
-                            .foregroundStyle(ToolrollPalette.live)
+                            .foregroundStyle(ToolrollPalette.ink)
                             .lineLimit(1)
                     }
                     Spacer()

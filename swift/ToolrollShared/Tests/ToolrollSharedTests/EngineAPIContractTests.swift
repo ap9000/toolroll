@@ -161,10 +161,75 @@ func homePreviewIdentity() throws {
     let choice = DecideChoice(id: "accept", label: "Accept", tone: "primary", destructive: false,
                               swipeAllowed: false, requiresAuth: "none", opensPrompt: "card",
                               actKind: "accept", taskId: task, runId: 22, withAcceptance: false)
-    let result = DecideCard(id: "r", kind: "result", source: "needs-you", title: plan.title, age: "2m",
+    let result = DecideCard(id: "r", kind: "result", source: "needs-you", title: plan.title,
+                            summary: "Version 1.2 works. See the log.", age: "2m",
                             href: plan.href, chip: "Ready", chipTone: "done", swipeAllowed: false,
                             requiresAuth: "none", mainChoice: choice, taskId: task, isPaid: false,
                             hasSecurityFinding: false, alreadyAnswered: false, hasUnansweredRequiredQuestion: false)
+    #expect(result.homePreview(task: task, title: plan.title, at: nil, result: true) == nil)
     #expect(result.homePreview(task: task, title: plan.title, at: nil, result: true, run: 21) == nil)
-    #expect(result.homePreview(task: task, title: plan.title, at: nil, result: true, run: 22) != nil)
+    let matched = try #require(result.homePreview(task: task, title: plan.title, at: nil, result: true, run: 22))
+    #expect(matched.summary == "Version 1.2 works.")
+}
+
+@Test("Home preserves every distinct fact in urgency order and separates pull requests from build numbers")
+func homeFacts() {
+    let card = HomeDecision(summary: "Check the release. See the log.", facts: ["Build #72", "PR #14", "2 files", "2 files"],
+                            caveats: ["Protected work"], passed: "All 3 checks passed")
+    #expect(card.pr == 14)
+    #expect(card.facts.map(\.level) == [.warning, .waiting, .waiting, .passed])
+    let failed = HomeDecision(summary: nil, facts: ["Build #72", "Ready to accept", "Checks failed"],
+                              caveats: ["One exception"], check: .failed, passed: "All 3 checks passed")
+    #expect(failed.pr == nil)
+    #expect(failed.facts.map(\.level) == [.failed, .warning, .waiting])
+    #expect(failed.facts.last?.label == "Build #72")
+    let blocked = HomeDecision(kind: .attention, summary: "Resolve the merge conflict.", facts: ["Ready to accept"])
+    #expect(blocked.facts.isEmpty)
+    let stale = HomeDecision(summary: nil, facts: ["Checks passed"], check: .stale)
+    #expect(stale.facts.map(\.level) == [.warning])
+}
+
+@Test("Activity groups a task by its current state, even with a failed check on finished work")
+func homeActivity() {
+    func group(_ tone: WorkTone, waiting: Bool = false) -> WorkActivity.Section? {
+        WorkActivity(task: "one", title: "Update the guide", project: "docs", tone: tone, waiting: waiting)?.section
+    }
+    #expect(group(.failed) == .blocked)
+    #expect(group(.live, waiting: true) == .blocked)
+    #expect(group(.needs) == .blocked)
+    #expect(group(.live) == .working)
+    #expect(group(.done) == .done)
+    #expect(group(.neutral) == nil)
+}
+
+@Test("Home does not repeat failures, show an unsafe pass or turn a caveat into a pass")
+func homeBlockers() {
+    let failed = HomeDecision(summary: "Tests stopped. Check the output.", facts: ["Checks passed", "Ready to accept"],
+                              passed: "Checks passed", failures: ["Build timed out", "Build timed out"])
+    #expect(failed.failedChecks == ["Build timed out"])
+    #expect(failed.facts.map(\.level) == [.failed])
+    let warning = HomeDecision(summary: nil, facts: ["Protected work", "API key (paid)"],
+                               caveats: ["Protected work requires two approvers.", "Uses paid API-key billing."])
+    #expect(warning.facts.map(\.level) == [.warning, .warning])
+}
+
+@Test("A Home figure belongs to the displayed task and build and uses only its saved evidence")
+func homeFigureIdentity() {
+    func figure(_ path: String, task: String = "cart", run: Int? = 17) -> TaskResultScreenshot? {
+        let shot = TaskResultScreenshot(caption: "After checkout", path: "cart.png", url: path)
+        let result = TaskResultResponse(task: task, deliverable: "code", run: run, screenshots: [shot])
+        return result.homeScreenshot(task: "cart", run: 17)
+    }
+    let path = "/r/17/evidence/42"
+    let pair = TaskResultResponse(task: "cart", deliverable: "code", run: 17, screenshots: [
+        TaskResultScreenshot(caption: "Before: clipped", path: "old.png", url: "/r/17/evidence/41"),
+        TaskResultScreenshot(caption: "After: aligned", path: "cart.png", url: path)
+    ])
+    #expect(pair.homeScreenshot(task: "cart", run: 17)?.url == path)
+    #expect(figure(path)?.url == path)
+    #expect(figure(path, task: "other") == nil)
+    #expect(figure(path, run: nil) == nil)
+    #expect(figure(path, run: 16) == nil)
+    #expect(figure("/r/16/evidence/42") == nil)
+    #expect(figure("/r/17/evidence/42/other") == nil)
 }

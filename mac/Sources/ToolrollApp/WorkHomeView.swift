@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import ToolrollCore
 import ToolrollSharedUI
+import struct ToolrollShared.HomeDecision
 
 struct WorkHomeView: View {
     @Bindable var store: WorkbenchStore
@@ -10,6 +11,8 @@ struct WorkHomeView: View {
     @State private var deck: [DecideCard] = []
     @State private var deckClient: ObjectIdentifier?
     @State private var demoDeck = false
+    @State private var focusedCard: String?
+    @State private var reviewDetails: (key: [String], steps: StepCardsResponse, diff: ResultDiffResponse?, figure: HomeFigure?)?
 
     private enum ComposerGear: String {
         case lead
@@ -46,7 +49,6 @@ struct WorkHomeView: View {
         VStack(spacing: 0) {
             if let notice = store.notice {
                 noticeBar(notice)
-                HairlineDivider()
             } else if !store.activeProfile.isDemo && store.client == nil {
                 HStack(spacing: 10) {
                     if store.isAutoConnectingLocal || store.busyLabel != nil {
@@ -68,11 +70,11 @@ struct WorkHomeView: View {
                         } label: {
                             Text("Start Toolroll")
                                 .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(ToolrollPalette.onSignal)
+                                .foregroundStyle(ToolrollPalette.inverseInk)
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 5)
                                 .background(
-                                    RoundedRectangle(cornerRadius: NativeTokens.Radius.md).fill(ToolrollPalette.signal)
+                                    RoundedRectangle(cornerRadius: NativeTokens.Radius.md).fill(ToolrollPalette.ink)
                                 )
                         }
                         .buttonStyle(.plain)
@@ -81,7 +83,6 @@ struct WorkHomeView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
                 .background(ToolrollPalette.paper)
-                HairlineDivider()
             }
 
             if store.showLeadConversation {
@@ -113,7 +114,7 @@ struct WorkHomeView: View {
     private var activeLeadCanvas: some View {
         VStack(spacing: 0) {
             HStack {
-                Button { store.openWorkHome() } label: { Label("Home", systemImage: "chevron.left") }
+                Button { store.openWorkHome() } label: { Label("Work", systemImage: "chevron.left") }
                     .buttonStyle(.plain)
                 Spacer()
                 Text(store.leadChat.leadName).font(.headline)
@@ -215,7 +216,6 @@ struct WorkHomeView: View {
                                         .padding(10)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.card, style: .continuous))
-                                        .overlay(RoundedRectangle(cornerRadius: NativeTokens.Radius.card, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
                                 }
                             }
                             .padding(.horizontal, 2)
@@ -274,13 +274,29 @@ struct WorkHomeView: View {
     private var homeCanvas: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 22) {
-                HStack(spacing: 12) {
-                    HomeGreeting().foregroundStyle(ToolrollPalette.ink)
-                    Spacer(minLength: 0)
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Work").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                        if needsTotal > 0 {
+                            Text(needsTotal == 1 ? "1 needs you" : "\(needsTotal) need you")
+                                .font(.subheadline).foregroundStyle(ToolrollPalette.muted)
+                        }
+                    }
+                    Spacer()
+                    if needsTotal > 1 { NeedsOrderMenu(order: $store.needsOrder) }
+                    if needsTotal > 0, store.decideController.isEnabled {
+                        Button { store.openDecideDeck() } label: {
+                            Image(systemName: "rectangle.stack").frame(width: 32, height: 32)
+                        }
+                        .buttonStyle(.plain)
+                        .background(ToolrollPalette.paper, in: Circle())
+                        .accessibilityLabel("Open Decide deck").help("Open Decide deck")
+                    }
                     Button { store.openLeadCanvas() } label: {
                         Image(systemName: "bubble.left.and.bubble.right").frame(width: 32, height: 32)
                     }
-                    .homeIconButton()
+                    .buttonStyle(.plain)
+                    .background(ToolrollPalette.paper, in: Circle())
                     .help("Open lead conversation")
                     .accessibilityLabel("Lead conversation")
                 }
@@ -444,7 +460,6 @@ struct WorkHomeView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
                         .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.md, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: NativeTokens.Radius.md, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
                         .contentShape(RoundedRectangle(cornerRadius: NativeTokens.Radius.md, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -453,7 +468,6 @@ struct WorkHomeView: View {
         }
         .padding(14)
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.sheet, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: NativeTokens.Radius.sheet, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
     }
 
     private var unifiedComposer: some View {
@@ -540,7 +554,7 @@ struct WorkHomeView: View {
         .overlay {
             if isComposerDropTargeted || quickPromptFocused {
                 RoundedRectangle(cornerRadius: NativeTokens.Radius.sheet)
-                    .strokeBorder(isComposerDropTargeted ? ToolrollPalette.live : ToolrollPalette.inputLine)
+                    .strokeBorder(isComposerDropTargeted ? ToolrollPalette.live : ToolrollPalette.muted)
             }
         }
         .onComposerPaste(isActive: !store.activeProfile.isDemo && quickPromptFocused) { incoming in
@@ -783,7 +797,6 @@ struct WorkHomeView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(ToolrollPalette.raised.opacity(0.55), in: RoundedRectangle(cornerRadius: NativeTokens.Radius.card, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: NativeTokens.Radius.card, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
         }
     }
 
@@ -825,66 +838,96 @@ struct WorkHomeView: View {
     }
 
     private var needsAttentionSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(needsTotal == 1 ? "1 thing needs you" : "\(needsTotal) things need you")
-                    .font(.headline)
-                Spacer()
-                if needsTotal > 1 { NeedsOrderMenu(order: $store.needsOrder) }
-                if store.decideController.isEnabled {
-                    Button { store.openDecideDeck() } label: {
-                        Image(systemName: "rectangle.stack").frame(width: 32, height: 32)
-                    }
-                    .homeIconButton().accessibilityLabel("Open Decide deck").help("Open Decide deck")
-                }
+        let items = needItems
+        let current = items.first { $0.id == focusedCard } ?? items.first
+        let key = deckKey + [current?.id ?? ""]
+        return HomePager(items, selection: $focusedCard, animate: !WorkspaceThemeEngine.shared.config.reducedMotion) { item in
+            switch item {
+            case .task(let row): decisionCard(row, detailsKey: key)
+            case .ask(let need): askRow(need)
             }
-            LazyVGrid(columns: [GridItem(needsTotal == 1 ? .flexible() : .adaptive(minimum: 300), spacing: 14, alignment: .topLeading)], spacing: 14) {
-                ForEach(needItems) { item in
-                    switch item {
-                    case .task(let row): decisionCard(row)
-                    case .ask(let need):
-                        askRow(need)
-                            .padding(6)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.sheet))
-                    }
-                }
-            }
-            .task(id: deckKey) {
-                deck = []
-                let client = store.client
-                let demo = store.activeProfile.isDemo
-                guard !waiting.isEmpty else { return }
-                let response = demo ? DemoFixtures.decideDeck : (try? await client?.fetchDecideDeck())
-                guard !Task.isCancelled, store.client === client, demo == store.activeProfile.isDemo else { return }
-                deckClient = client.map(ObjectIdentifier.init)
-                demoDeck = demo
-                deck = response?.cards ?? []
-            }
+        }
+        .task(id: key) {
+            reviewDetails = nil
+            guard case .task(let row) = current, isReview(row), let client = store.client,
+                  let steps = try? await client.fetchSteps(taskId: row.id),
+                  steps.task.id == row.id, steps.task.title == row.title, let run = steps.review?.run,
+                  row.need?.action?.homeRun == nil || row.need?.action?.homeRun == run,
+                  !Task.isCancelled, client === store.client else { return }
+            reviewDetails = (key, steps, nil, nil)
+            let diff = try? await client.fetchDiff(taskId: row.id, runId: run)
+            guard !Task.isCancelled, client === store.client else { return }
+            reviewDetails = (key, steps, diff, nil)
+            guard diff?.current != false,
+                  let result = try? await client.fetchTaskResult(taskId: row.id, runId: run),
+                  let shot = result.homeScreenshot(task: row.id, run: run),
+                  !Task.isCancelled, client === store.client,
+                  let data = try? await client.fetchAuthenticatedBytes(path: shot.url),
+                  !Task.isCancelled, client === store.client else { return }
+            reviewDetails = (key, steps, diff, HomeFigure(data: data, caption: shot.caption))
+        }
+        .task(id: deckKey) {
+            deck = []
+            let client = store.client
+            let demo = store.activeProfile.isDemo
+            guard !waiting.isEmpty else { return }
+            let response = demo ? DemoFixtures.decideDeck : (try? await client?.fetchDecideDeck())
+            guard !Task.isCancelled, store.client === client, demo == store.activeProfile.isDemo else { return }
+            deckClient = client.map(ObjectIdentifier.init)
+            demoDeck = demo
+            deck = response?.cards ?? []
         }
     }
 
     private var deckKey: [String] {
         let client = store.client.map { String(describing: ObjectIdentifier($0)) } ?? ""
-        return [client, String(store.activeProfile.isDemo)] + waiting.map { "\($0.id):\($0.need?.at ?? ""):\($0.group)" }
+        return [client, String(store.activeProfile.isDemo)] + waiting.flatMap { row in
+            [row.id, row.title, row.need?.at ?? "", row.need?.action?.href ?? "",
+             row.group, row.check?.rawValue ?? "", row.problem ?? ""]
+        }
     }
 
-    private func decisionCard(_ row: WorkRow) -> some View {
-        let question = row.need?.question?.text
-        let review = row.group == "review" || row.need?.ask == "review"
-        let action = question != nil ? "Answer" : review ? "Open result" :
+    private func isReview(_ row: WorkRow) -> Bool {
+        row.group == "review" || row.need?.ask == "review"
+    }
+
+    private func decisionCard(_ row: WorkRow, detailsKey: [String]) -> some View {
+        let review = isReview(row)
+        let action = row.need?.question != nil ? "Answer" : review ? "Open result" :
             row.need?.ask == "approve" || row.chip == "Plan ready" ? "Review plan" : "Open task"
-        let issue = row.check != nil ? row.checkSummary(steps: nil).label : row.status == .failed ? row.word : row.problem
+        let details = reviewDetails?.key == detailsKey && reviewDetails?.steps.task.id == row.id ? reviewDetails : nil
+        let steps = details?.steps
+        let run = steps?.review?.run
         let sameWorkspace = deckClient == store.client.map(ObjectIdentifier.init) && demoDeck == store.activeProfile.isDemo
         let card = sameWorkspace ? deck.first { $0.taskId == row.id } : nil
-        let preview = card?.homePreview(task: row.id, title: row.title, at: row.need?.at, result: review)
-        let summary = row.homeSummary(preview: preview?.summary)
-        let evidence = issue ?? preview?.evidence ?? (row.detail == summary ? row.chip : row.detail)
+        let preview = card?.homePreview(task: row.id, title: row.title, at: row.need?.at, result: review, run: run ?? row.need?.action?.homeRun)
+        let check = row.checkSummary(steps: steps)
+        let failed = check.tone == .failed || preview?.facts.contains("Checks failed") == true
+        let blockers = steps?.review?.accept.blockers ?? []
+        let problem = row.problem ?? blockers.first
+        let issue = row.check ?? steps?.check
+        let build = steps?.cards.first { $0.key == "build" && $0.state == "done" }?.sentence
+        let message = failed ? "Review the failed checks before continuing." : "Check the latest result."
+        let summary = row.need?.question?.text ?? problem
+            ?? (failed || issue != nil ? message : row.homeSummary(preview: preview?.summary ?? build))
+        var facts = preview?.facts ?? []
+        if let run { facts.append("Build #\(run)") }
+        if let chip = row.chip, chip.hasPrefix("PR #") { facts.append(chip) }
+        let failures = failed ? steps?.cards.filter { $0.key == "checks" && $0.state == "stuck" }.map(\.sentence) ?? [] : []
+        let decision = HomeDecision(kind: row.status == .failed || row.group == "unblock" || problem != nil ? .attention : .decision,
+                                    summary: summary, facts: facts,
+                                    caveats: (preview?.caveats ?? []) + blockers.filter { $0 != summary },
+                                    check: failed ? .failed : issue,
+                                    passed: check.tone == .finished ? check.label : nil,
+                                    pr: steps?.finish?.run == run ? steps?.finish?.pr : nil, failures: failures)
+        let totals = run.flatMap { details?.diff?.homeChanges(task: row.id, run: $0) }
+        let changes = review ? totals : store.liveTile(forTaskId: row.id)?.homeChanges(for: row)
         return Button {
             Task { await store.selectTask(row.id) }
         } label: {
-            HomeDecisionLabel(title: row.title, decision: summary, evidence: evidence,
-                              action: action, metadata: metadata(row), tone: row.displayTone.workTone,
+            HomeDecisionLabel(title: row.title, decision: decision, action: action,
+                              metadata: WorkMetadata(changes, project: row.project, age: row.age, pr: decision.pr),
+                              tone: failed || row.status == .failed ? .failed : .needs, figure: details?.figure,
                               ink: ToolrollPalette.ink, muted: ToolrollPalette.muted,
                               paper: ToolrollPalette.paper, onInk: ToolrollPalette.inverseInk)
         }
@@ -902,15 +945,15 @@ struct WorkHomeView: View {
                 Button { store.openLiveFleet() } label: {
                     Image(systemName: "square.grid.2x2").frame(width: 32, height: 32)
                 }
-                .homeIconButton().accessibilityLabel("Live fleet").help("Live fleet")
+                .buttonStyle(.plain)
+                .background(ToolrollPalette.paper, in: Circle())
+                .accessibilityLabel("Live fleet").help("Live fleet")
             }
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(active) { row in
-                    if row.id != active.first?.id { HairlineDivider() }
                     taskRow(row)
                 }
                 ForEach(chats) { thread in
-                    if !active.isEmpty || thread.id != chats.first?.id { HairlineDivider() }
                     runningChatRow(thread)
                 }
             }
@@ -936,7 +979,7 @@ struct WorkHomeView: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 10)
-                working
+                Text("Working").font(.footnote).foregroundStyle(ToolrollPalette.muted)
             }
             .padding(.horizontal, 12)
             .frame(minHeight: 44)
@@ -964,7 +1007,7 @@ struct WorkHomeView: View {
                 if row.check != nil {
                     Text(row.checkSummary(steps: nil).label).foregroundStyle(ToolrollPalette.muted)
                 } else if row.status == .running && store.liveTile(forTaskId: row.id)?.isPaused != true {
-                    working
+                    Text("Working").font(.footnote).foregroundStyle(ToolrollPalette.muted)
                 } else {
                     Text(row.status == .running ? "Paused" : row.word).foregroundStyle(ToolrollPalette.muted)
                 }
@@ -982,30 +1025,19 @@ struct WorkHomeView: View {
         let heading = need.title?.isEmpty == false
             ? need.title!
             : (need.line ?? need.ask ?? need.reason ?? "Waiting on you")
+        let canDismiss = need.id.hasPrefix("harness-problem:")
+        let decision = HomeDecision(kind: canDismiss || need.ask == "wrong" ? .attention : .note,
+                                    summary: need.line ?? need.reason)
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                StatusGlyph(tone: .needs)
-                Text(verbatim: heading)
-                    .font(.system(size: 13, weight: need.agentQuote != nil ? .medium : .regular))
-                    .foregroundStyle(ToolrollPalette.ink)
-                    .lineLimit(2)
-                Spacer()
-                if need.id.hasPrefix("harness-problem:") {
-                    Button("Dismiss") {
-                        Task { await store.dismissHarnessProblem(needId: need.id) }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-            }
+            HomeDecisionLabel(title: heading, decision: decision, action: nil,
+                              metadata: WorkMetadata(nil, project: need.project, age: need.age),
+                              tone: need.ask == "wrong" ? .failed : .needs,
+                              ink: ToolrollPalette.ink, muted: ToolrollPalette.muted, paper: ToolrollPalette.paper)
             if let quote = need.agentQuote {
                 let byLine = (quote.count ?? 1) > 1
                     ? "\(quote.attribution) (\(quote.count ?? 1) reports)"
                     : quote.attribution
                 HStack(alignment: .top, spacing: 8) {
-                    Rectangle()
-                        .fill(ToolrollPalette.line)
-                        .frame(width: 2)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(verbatim: byLine)
                             .font(.system(size: 11, weight: .medium))
@@ -1020,19 +1052,18 @@ struct WorkHomeView: View {
                 .padding(.horizontal, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.sm, style: .continuous))
-                .padding(.leading, 16)
+                .padding([.horizontal, .bottom], 16)
             }
-            if let line = need.line ?? need.reason, line != heading, !line.isEmpty {
-                Text(verbatim: line)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 16)
+            if canDismiss {
+                Button("Dismiss") {
+                    Task { await store.dismissHarnessProblem(needId: need.id) }
+                }
+                .buttonStyle(KitButtonStyle())
+                .padding([.horizontal, .bottom], 16)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, need.agentQuote != nil ? 10 : 8)
-        .frame(minHeight: 42)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.sheet))
     }
 
     private func metadata(_ row: WorkRow) -> WorkMetadata {
