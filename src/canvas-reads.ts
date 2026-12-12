@@ -2,12 +2,12 @@
  * The Canvas, read on this Mac (docs/plans/companion-app: mobile Canvas, step 1): one read layer for the iPhone
  * companion's Canvas and, later, the agent MCP tools. Read only: nothing here writes a pin, a request or a capture.
  *
- * Where the Canvas lives (the Mac app writes all of it; mac/Sources/ToolrollCore/Canvas*.swift):
+ * The Mac app and the native capture scripts share this cache layout.
  * - Web tiles: `~/.cache/toolroll/canvas/<repo hash>/<state key>/<slug>-<desktop|mobile>.png`, the repo hash the first
  *   12 hex of sha256(the project's path), the state key a content key over the project's files (`s-<12 hex>`, plus the
  *   Mac's origin tag `-o<n>`), and a baseline copy under the main branch's short commit. No index: the time is the file's.
- * - App screens (App · iPhone): `<repo hash>/app/<surface>/<state key>/<screen>-<light|dark>.png` beside an
- *   `index.json` (`toolroll.app-captures/v1`, written by scripts/canvas-capture-ios.sh) naming each capture's commit and
+ * - App screens (iPhone and Mac): `<repo hash>/app/<surface>/<state key>/<screen>-<light|dark>.png` beside an
+ *   `index.json` (`toolroll.app-captures/v1`, written by scripts/canvas-capture-*.sh) naming each capture's commit and
  *   time. The screens themselves are the project's `.youi/screens/app.json` (`toolroll.app-screens/v1`).
  * - Pins: `<project>/.youi/requests/r-<10 hex>.json` (`youi.request/v1`, with Toolroll's own `canvas` block), and the
  *   task each one became: the store's `youiyoux_request` row first, else what the request (or `<id>.task.json`) names,
@@ -220,7 +220,7 @@ const commitOf = (value: unknown): string | null => typeof value === "string" &&
 
 // ------------------------------------------------------------ the project's own files (data)
 
-interface AppSurface { id: string; label: string; device: string; paths: string[]; appearances: ("light" | "dark")[]; screens: { id: string; title: string; view: string; appearances: ("light" | "dark")[] }[] }
+interface AppSurface { id: string; kind: "ios" | "mac"; device: string; paths: string[]; appearances: ("light" | "dark")[]; screens: { id: string; title: string; view: string; appearances: ("light" | "dark")[] }[] }
 
 const appearanceList = (value: unknown): ("light" | "dark")[] | null => Array.isArray(value) && value.length > 0 && value.length <= 2 && value.every(one => one === "light" || one === "dark")
   ? [...new Set(value as ("light" | "dark")[])] : null;
@@ -243,7 +243,7 @@ function readAppManifest(repo: string): AppSurface[] {
     const build = record(surface?.["build"]);
     const id = str(surface?.["id"], 40), appearances = appearanceList(surface?.["appearances"]);
     const paths = Array.isArray(surface?.["paths"]) ? (surface["paths"] as unknown[]) : [];
-    if (surface === null || id === null || !SLUG.test(id) || surface["kind"] !== "ios" || appearances === null || build === null
+    if (surface === null || id === null || !SLUG.test(id) || (surface["kind"] !== "ios" && surface["kind"] !== "mac") || appearances === null || build === null
       || typeof build["project"] !== "string" || !plainRelativePath(build["project"]) || paths.length === 0 || paths.length > 50
       || !paths.every(path => typeof path === "string" && plainRelativePath(path))) continue;
     const seen = new Set<string>();
@@ -256,7 +256,7 @@ function readAppManifest(repo: string): AppSurface[] {
       seen.add(sid);
       screens.push({ id: sid, title: line(title, 80), view, appearances: own });
     }
-    surfaces.push({ id, label: line(str(surface["label"], 80) ?? id, 80), device: line(str(surface["device"], 80) ?? "", 80), paths: paths as string[], appearances, screens });
+    surfaces.push({ id, kind: surface["kind"], device: line(str(surface["device"], 80) ?? "", 80), paths: paths as string[], appearances, screens });
   }
   return surfaces;
 }
@@ -585,7 +585,7 @@ function locate(deps: CanvasReadDeps, scope: CanvasScope | null, repo: string, k
       sections.push({ id: "web", kind: "web", title: "Web", device: null, capturedAt: webAt, commit: null, stale: anyStale(webScreens), screens: webScreens });
     }
 
-    // App · iPhone: the manifest's screens, from the capture set of the current state key (else the newest, stale).
+    // For each native surface, prefer the current capture set. Show the newest older one as stale.
     for (const surface of surfaces) {
       const key = known(keys?.surfaces.get(surface.id));
       const index = latestAppIndex(walker, surface.id, key);
@@ -602,7 +602,7 @@ function locate(deps: CanvasReadDeps, scope: CanvasScope | null, repo: string, k
         }
         return { id, title: screen.title, path: screen.view, variants, stale: variants.length === 0 ? null : stale, pins: 0 };
       });
-      sections.push({ id: surface.id, kind: "app", title: "App · iPhone", device: index?.device ?? (surface.device === "" ? null : surface.device),
+      sections.push({ id: surface.id, kind: "app", title: surface.kind === "mac" ? "App · Mac" : "App · iPhone", device: index?.device ?? (surface.device === "" ? null : surface.device),
         capturedAt: index?.capturedAt ?? null, commit: index?.commit ?? null, stale, screens });
     }
   });
@@ -638,7 +638,7 @@ const anyStale = (screens: readonly CanvasScreen[]): boolean | null => {
   return known.some(one => one === null) ? null : known.some(one => one === true);
 };
 
-/** A project's Canvas: its sections (Web, App · iPhone), each screen's captures, whether they are out of date (null
+/** A project's Canvas: its web and native sections, each screen's captures, whether they are out of date (null
  * while that isn't known) and pin counts. The out-of-date checks run on the freshness worker, never here. */
 export async function canvasList(deps: CanvasReadDeps, scope: CanvasScope, projectId: unknown): Promise<CanvasListing> {
   const repo = resolveCanvasProject(scope, projectId);

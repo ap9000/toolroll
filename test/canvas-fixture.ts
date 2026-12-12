@@ -91,9 +91,10 @@ export function canvasWorld(): CanvasWorld {
   return { base: parent, home, repo, cache, appDir, webDir };
 }
 
-export function writeAppIndex(dir: string, stateKey: string, entries: [string, string, string?][], at: string, commit = "0123456789"): void {
+export function writeAppIndex(dir: string, stateKey: string, entries: [string, string, string?][], at: string, commit = "0123456789", surface: "ios" | "mac" = "ios"): void {
   writeFileSync(join(dir, "index.json"), JSON.stringify({
-    schema: "toolroll.app-captures/v1", surface: "ios", device: "iPhone 17 Pro", os: "iOS 26.0", state_key: stateKey, commit, captured_at: at,
+    schema: "toolroll.app-captures/v1", surface, device: surface === "mac" ? "Mac" : "iPhone 17 Pro",
+    os: surface === "mac" ? "26.0" : "iOS 26.0", state_key: stateKey, commit, captured_at: at,
     captures: entries.map(([screen, appearance, file]) => ({ screen, appearance, file: file ?? `${screen}-${appearance}.png`, commit, captured_at: at })),
   }));
 }
