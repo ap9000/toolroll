@@ -1952,6 +1952,10 @@ public actor ToolrollClient {
         try await fileTask(title: title, project: project, body: body, planFirst: planFirst).message
     }
 
+    private static func validFiledTaskId(_ id: String) -> Bool {
+        id.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"#, options: .regularExpression) != nil
+    }
+
     /// The task id a filing landed on: the console answers a filing with its new task's page, `…/t/<id>`.
     public static func filedTaskId(landedAt: URL?, location: String?) -> String? {
         let candidates: [URL] = [location.flatMap { URL(string: $0, relativeTo: landedAt) }, landedAt].compactMap { $0 }
@@ -1959,29 +1963,49 @@ public actor ToolrollClient {
             let parts = url.path.split(separator: "/", omittingEmptySubsequences: true)
             guard parts.count >= 2, parts[parts.count - 2] == "t" else { continue }
             let id = String(parts[parts.count - 1])
-            if id.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"#, options: .regularExpression) != nil { return id }
+            if validFiledTaskId(id) { return id }
         }
         return nil
     }
 
-    /// File a task and say which one it is: the id comes from the page the filing landed on; nil when the console
-    /// didn't say (a remote workspace answers through the CLI, which names no page).
+    /// The local redirect or the remote task-add result must identify the filed task. Never guess from a list.
     /// A local filing always sends `plain`: without it the console may answer a Just code filing with its in-place
     /// Build-this offer, which the Mac can't show, so nothing would be filed. With it the task is filed and keeps the
     /// person's choice (`plan-first` only for Plan first; its absence means planning is skipped), as the remote CLI does.
-    public func fileTask(title: String, project: String?, body: String, planFirst: Bool) async throws -> (message: String, taskId: String?) {
+    public func fileTask(title: String, project: String?, body: String, planFirst: Bool, canvasKey: String? = nil) async throws -> (message: String, taskId: String?) {
         if !transport.isLocalSession {
             var argv = ["task", "add", title]
             if let project, !project.isEmpty { argv += ["--repo", project] }
             if !body.isEmpty { argv += ["--goal", body] }
             argv.append(planFirst ? "--plan" : "--just-code")
-            return (try await runRemoteCli(argv: argv, defaultDone: "Task filed."), nil)
+            if let canvasKey { argv += ["--key", canvasKey] }
+            argv.append("--json")
+            struct Reply: Decodable { let exitCode: Int; let stdout: String }
+            struct Filing: Decodable {
+                struct TaskRef: Decodable { let id: String }
+                let command: String
+                let ok: Bool
+                let task: TaskRef?
+                let message: String?
+            }
+            let payload = try JSONSerialization.data(withJSONObject: ["argv": argv])
+            let reply = try await send(try makeRequest(path: "/api/cli", method: "POST", body: payload), as: Reply.self)
+            let filing = try JSONDecoder().decode(Filing.self, from: Data(reply.stdout.utf8))
+            guard reply.exitCode == 0, filing.ok, filing.command == "task add",
+                  let id = filing.task?.id, Self.validFiledTaskId(id) else {
+                throw ToolrollClientError.refused(filing.message ?? "Task creation wasn’t confirmed. Check Tasks before retrying.")
+            }
+            return ("Task filed.", id)
         }
         var fields = [
             ("title", title),
             ("planning-policy", "choice"),
             ("plain", "1"),
         ]
+        if let canvasKey {
+            fields.append(("id", canvasKey))
+            fields.append(("acceptance", "Requested UI change from the Canvas pin is applied and verified. | manual-review"))
+        }
         if planFirst {
             fields.append(("plan-first", "1"))
         }

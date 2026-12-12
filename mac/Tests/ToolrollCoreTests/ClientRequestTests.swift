@@ -6,31 +6,75 @@ import Testing
 struct ClientRequestTests {
     @Test("Remote filing sends the goal and explicit planning choice", arguments: [true, false])
     func remoteFilingPreservesGoalAndPlanning(planFirst: Bool) async throws {
-        let server = StubServer { _, _ in .json(200, #"{"ok":true,"exit":0,"message":"Task filed."}"#) }
+        let server = StubServer { _, _ in
+            .json(200, #"{"exitCode":0,"stdout":"{\"ok\":true,\"command\":\"task add\",\"task\":{\"id\":\"t-42\"}}","stderr":""}"#)
+        }
         let port = StubRegistry.register(server)
         let profile = ConnectionProfile(name: "r", origin: "http://127.0.0.1:\(port)", account: "alice", token: "tok", label: "Remote")
         let client = ToolrollClient(profile: profile, session: StubURLProtocol.session())
         let goal = "Preserve the user's goal.\nKeep the planning choice too."
         let reply = try await client.fileTask(title: "Fix remote filing", project: "/repo", body: goal, planFirst: planFirst)
+        #expect(reply.taskId == "t-42")
         #expect(reply.message == "Task filed.")
         #expect(server.requests.count == 1)
         let request = try #require(server.requests.first)
         #expect(request.method == "POST")
         #expect(request.path == "/api/cli")
         let payload = try #require(JSONSerialization.jsonObject(with: Data(request.body.utf8)) as? [String: Any])
-        #expect(payload["argv"] as? [String] == ["task", "add", "Fix remote filing", "--repo", "/repo", "--goal", goal, planFirst ? "--plan" : "--just-code"])
+        #expect(payload["files"] == nil || payload["files"] is [String: String])
+        #expect(payload["argv"] as? [String] == ["task", "add", "Fix remote filing", "--repo", "/repo", "--goal", goal, planFirst ? "--plan" : "--just-code", "--json"])
     }
 
     @Test("Remote title-only filing still sends the explicit planning choice", arguments: [true, false])
     func remoteTitleOnlyFiling(planFirst: Bool) async throws {
-        let server = StubServer { _, _ in .json(200, #"{"ok":true,"exit":0}"#) }
+        let server = StubServer { _, _ in
+            .json(200, #"{"exitCode":0,"stdout":"{\"ok\":true,\"command\":\"task add\",\"task\":{\"id\":\"t-43\"}}","stderr":""}"#)
+        }
         let port = StubRegistry.register(server)
         let profile = ConnectionProfile(name: "r", origin: "http://127.0.0.1:\(port)", account: "alice", token: "tok", label: "Remote")
         let client = ToolrollClient(profile: profile, session: StubURLProtocol.session())
         _ = try await client.fileTask(title: "Fix remote filing", project: nil, body: "", planFirst: planFirst)
         let request = try #require(server.requests.first)
         let payload = try #require(JSONSerialization.jsonObject(with: Data(request.body.utf8)) as? [String: Any])
-        #expect(payload["argv"] as? [String] == ["task", "add", "Fix remote filing", planFirst ? "--plan" : "--just-code"])
+        #expect(payload["argv"] as? [String] == ["task", "add", "Fix remote filing", planFirst ? "--plan" : "--just-code", "--json"])
+    }
+
+    @Test("An unconfirmed remote filing leaves the same request key for the retry")
+    func remoteCanvasRetry() async throws {
+        let server = StubServer { _, index in
+            if index == 0 {
+                return .json(200, #"{"exitCode":0,"stdout":"{\"ok\":true,\"command\":\"task add\"}"}"#)
+            }
+            return .json(200, #"{"exitCode":0,"stdout":"{\"ok\":true,\"command\":\"task add\",\"task\":{\"id\":\"t-44\"}}"}"#)
+        }
+        let port = StubRegistry.register(server)
+        let profile = ConnectionProfile(name: "r", origin: "http://127.0.0.1:\(port)", account: "alice", token: "tok", label: "Remote")
+        let remote = ToolrollClient(profile: profile, session: StubURLProtocol.session())
+        func submit() async throws -> String? {
+            try await remote.fileTask(title: "Adjust spacing", project: "/repo", body: "Change the gap", planFirst: true, canvasKey: "canvas-123").taskId
+        }
+        await #expect(throws: ToolrollClientError.self) { try await submit() }
+        let id = try await submit()
+        #expect(id == "t-44")
+        for request in server.requests {
+            let payload = try #require(JSONSerialization.jsonObject(with: Data(request.body.utf8)) as? [String: Any])
+            #expect((payload["argv"] as? [String])?.suffix(3) == ["--key", "canvas-123", "--json"])
+        }
+    }
+
+    @Test("Canvas retries keep the pin identity and require the returned task ID")
+    func canvasRetry() async throws {
+        let server = StubServer { _, index in
+            if index == 0 { return .done("No task ID") }
+            return StubReply(status: 303, body: Data(), headers: ["Location": "/t/canvas-123"])
+        }
+        let (local, _) = client(server)
+        let first = try await local.fileTask(title: "Adjust spacing", project: "/repo", body: "Change the gap", planFirst: true, canvasKey: "canvas-123")
+        #expect(first.taskId == nil)
+        let retry = try await local.fileTask(title: "Adjust spacing", project: "/repo", body: "Change the gap", planFirst: true, canvasKey: "canvas-123")
+        #expect(retry.taskId == "canvas-123")
+        #expect(server.requests.map { $0.form["id"] } == ["canvas-123", "canvas-123"])
+        #expect(server.requests.allSatisfy { $0.form["acceptance"]?.contains("manual-review") == true })
     }
 
     @Test("Local filing files the task and keeps Just code or Plan first", arguments: [true, false])
