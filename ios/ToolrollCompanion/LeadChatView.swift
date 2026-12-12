@@ -560,32 +560,3 @@ struct AskLeadButton: View {
         .accessibilityHint("Opens this task's conversation with the lead")
     }
 }
-
-/// The inbox's way into the Lead tab.
-struct AskLeadEntry: View {
-    let appState: CompanionAppState
-
-    var body: some View {
-        Button {
-            appState.leadChat.open(.lead)
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "bubble.left.and.bubble.right")
-                    .foregroundStyle(ToolrollTheme.ink)
-                    .accessibilityHidden(true)
-                Text("Ask the lead")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(ToolrollTheme.ink)
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(ToolrollTheme.muted)
-                    .accessibilityHidden(true)
-            }
-            .frame(minHeight: 48)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint("Opens your conversation with the lead")
-    }
-}

@@ -34,8 +34,13 @@ final class SmokeUITests: XCTestCase {
         scope.buttons["Needs you"].tap()
 
         for (id, action) in [("t-auth-refresh", "Approve and build"), ("t-frame-limits", "Accept result")] {
+            if id == "t-frame-limits" {
+                let next = app.buttons["Next card"]
+                XCTAssertTrue(next.wait(for: \.isHittable, toEqual: true, timeout: 5))
+                next.tap()
+            }
             let task = elements["work.task.\(id)"]
-            XCTAssertTrue(task.waitForExistence(timeout: 10))
+            XCTAssertTrue(task.wait(for: \.isHittable, toEqual: true, timeout: 10))
             task.tap()
             let primary = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", action)).firstMatch
             XCTAssertTrue(primary.waitForExistence(timeout: 10))

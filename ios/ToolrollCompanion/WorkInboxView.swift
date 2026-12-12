@@ -46,6 +46,12 @@ struct WorkInboxView: View {
     @State private var showCanvas = false
     @State private var showBrowser = false
     @State private var showNewTask = false
+    @State private var filingPrompt = ""
+    @State private var filingScope: String?
+    @State private var focusedCard: String?
+    @State private var deck: [DecideCard] = []
+    @State private var deckScope: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// DEBUG `--screen canvas:<project id>:<name>[:<screen id>[@dark][@pin]]` opens that project's screens (and one of them).
     @State private var canvasDebugProject: CanvasProject?
     @State private var canvasDebugScreen: String?
@@ -73,6 +79,9 @@ struct WorkInboxView: View {
                 Section {
                     VStack(alignment: .leading, spacing: 10) {
                         topHeader
+                        if !appState.isTerminal {
+                            HomeGreeting().foregroundStyle(ToolrollTheme.ink)
+                        }
                         if let notice = appState.notice, appState.isPaired {
                             MacNoticeCard(text: notice) { appState.notice = nil }
                         }
@@ -98,10 +107,25 @@ struct WorkInboxView: View {
                 }
                 if !appState.isTerminal {
                     content
-                    Section { AskLeadEntry(appState: appState) }
                 }
             }
             .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(ToolrollTheme.paper.ignoresSafeArea())
+            .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !appState.isTerminal {
+                    homeComposer
+                }
+            }
+            .onChange(of: appState.chatScope, initial: true) { _, _ in
+                appState.leadChat.prepareHomeDraft()
+                if filingScope != appState.chatScope {
+                    filingScope = nil
+                    filingPrompt = ""
+                    showNewTask = false
+                }
+            }
             .listSectionSpacing(.compact)
             .contentMargins(.top, 12, for: .scrollContent)
             .environment(\.showsStaleData, appState.isOffline)
@@ -172,7 +196,12 @@ struct WorkInboxView: View {
                 }
             }
             .sheet(isPresented: $showNewTask) {
-                NewTaskView(appState: appState) { made in
+                NewTaskView(appState: appState, prompt: filingPrompt, onPromptFiled: {
+                    if filingScope == appState.chatScope, appState.leadChat.homeDraft == filingPrompt {
+                        appState.leadChat.homeDraft = ""
+                    }
+                }) { made in
+                    guard filingScope == appState.chatScope else { return }
                     path = [.task(made.task)]
                     Task { await appState.loadInbox(filter.view, quiet: true) }
                 }
@@ -347,42 +376,79 @@ struct WorkInboxView: View {
         .buttonStyle(.plain)
     }
 
-    private var shortcuts: some View {
-        HStack(spacing: 0) {
+    private func startTask() {
+        filingScope = appState.chatScope
+        filingPrompt = appState.leadChat.homeDraft
+        showNewTask = true
+    }
+
+    private var homeComposer: some View {
+        @Bindable var chat = appState.leadChat
+        return HStack(alignment: .bottom, spacing: 4) {
             if canStartWork {
-                Button {
-                    showNewTask = true
-                } label: {
-                    Image(systemName: "square.and.pencil").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                Button(action: startTask) {
+                    VStack(spacing: 2) {
+                        Image(systemName: "square.and.pencil")
+                        Text("Task").font(.caption2.weight(.medium))
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
                 .accessibilityLabel("New task")
+                .accessibilityHint("Opens this draft in New task")
             }
+            TextField("Plan, ask, build…", text: $chat.homeDraft, axis: .vertical)
+                .textFieldStyle(.plain)
+                .accessibilityIdentifier("work.prompt")
+                .lineLimit(1...4)
+                .padding(.leading, canStartWork ? 0 : 10)
+                .frame(minHeight: 44)
+            Button { chat.askFromHome() } label: {
+                VStack(spacing: 2) {
+                    Image(systemName: "arrow.up.right.circle.fill").font(.title3)
+                    Text("Lead").font(.caption2.weight(.medium))
+                }
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Ask the lead")
+            .accessibilityHint("Review your message in Lead before sending")
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(ToolrollTheme.ink)
+        .padding(5)
+        .homeGlass()
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+    }
+
+    private var shortcuts: some View {
+        HStack(spacing: 6) {
             if !appState.isTerminal {
                 Button {
                     showBrowser = true
                 } label: {
-                    Image(systemName: "globe").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    Image(systemName: "globe").frame(width: 44, height: 44).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .homeIconButton()
                 .accessibilityLabel("Browser")
                 .accessibilityHint("Open or take over shared browser sessions on your Mac")
 
                 Button {
                     showCanvas = true
                 } label: {
-                    Image(systemName: "square.grid.2x2").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    Image(systemName: "square.grid.2x2").frame(width: 44, height: 44).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .homeIconButton()
                 .accessibilityLabel("Canvas")
                 .accessibilityHint("Screens your Mac captured for each project")
             }
             Button {
                 showSettings = true
             } label: {
-                Image(systemName: "slider.horizontal.3").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .homeIconButton()
             .accessibilityLabel("Settings")
         }
     }
@@ -516,7 +582,7 @@ struct WorkInboxView: View {
     @ViewBuilder
     private var content: some View {
         if let value = page.value {
-            let sections = value.sections(needsOnly: filter == .needsYou, running: runningRows, order: appState.needsOrder)
+            let sections = value.sections(needsOnly: filter == .needsYou, running: runningRows, order: appState.needsOrder, unifiedDeck: true)
             if sections.isEmpty {
                 if let failure = page.failure {
                     failedState(failure)
@@ -534,7 +600,10 @@ struct WorkInboxView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                ForEach(sections) { section in
+                if let waiting = sections.first, waiting.id == .decide {
+                    decisionDeck(waiting.entries, more: value.next != nil)
+                }
+                ForEach(sections.filter { $0.id != .decide }) { section in
                     Section(section.id.rawValue) {
                         ForEach(section.entries) { entry in
                             switch entry {
@@ -556,6 +625,114 @@ struct WorkInboxView: View {
         }
     }
 
+    private func decisionDeck(_ entries: [NeedsEntry], more: Bool) -> some View {
+        let index = entries.firstIndex { $0.id == focusedCard } ?? 0
+        return Section {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 4) {
+                    Text(more ? "Needs you" : entries.count == 1 ? "1 thing needs you" : "\(entries.count) things need you")
+                        .font(.headline).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    if entries.count > 1 {
+                        deckArrow("Previous", icon: "chevron.left", index: index - 1, entries: entries)
+                        Text("\(index + 1) / \(entries.count)")
+                            .font(.footnote.monospacedDigit()).foregroundStyle(ToolrollTheme.muted)
+                        deckArrow("Next", icon: "chevron.right", index: index + 1, entries: entries)
+                    }
+                }
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(entries) { entry in
+                            Group {
+                                switch entry {
+                                case .task(let row): decisionLink(row)
+                                case .ask(let need):
+                                    NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:))
+                                        .padding(16).card()
+                                }
+                            }
+                            .containerRelativeFrame(.horizontal) { width, _ in
+                                entries.count > 1 ? width - 20 : width
+                            }
+                            .id(entry.id)
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .scrollIndicators(.hidden)
+                .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
+                .scrollPosition(id: $focusedCard, anchor: .leading)
+            }
+            .task(id: deckKey(entries)) {
+                deck = []
+                guard let scope = appState.chatScope, !appState.isOffline,
+                      entries.contains(where: { if case .task = $0 { true } else { false } }) else { return }
+                let read = try? await appState.chatFetch(scope: scope) { try await $0.decideDeck() }
+                guard !Task.isCancelled, scope == appState.chatScope else { return }
+                deckScope = scope
+                deck = read?.cards ?? []
+            }
+            .buttonStyle(.plain)
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+        }
+    }
+
+    private func deckKey(_ entries: [NeedsEntry]) -> [String] {
+        [appState.chatScope ?? "", String(appState.isOffline)] + entries.map { "\($0.id):\($0.raisedAt ?? "")" }
+    }
+
+    private func deckArrow(_ name: String, icon: String, index: Int, entries: [NeedsEntry]) -> some View {
+        Button {
+            guard entries.indices.contains(index) else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { focusedCard = entries[index].id }
+        } label: {
+            Image(systemName: icon).frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .disabled(!entries.indices.contains(index))
+        .accessibilityLabel("\(name) card")
+    }
+
+    private func decisionLink(_ row: WorkRow) -> some View {
+        let steps = appState.steps(row.id).value
+        let diff = appState.diff(row.id).value
+        let tile = appState.liveTile(for: row.id)
+        let action = row.kind == .review ? "Open result" : row.kind == .decide
+            ? (row.need?.ask == .answer ? "Answer" : "Review plan") : "Open task"
+        let terms = steps?.waitingTerms
+        let card = deckScope == appState.chatScope ? deck.first { $0.taskId == row.id } : nil
+        let preview = card?.homePreview(task: row.id, title: row.title, at: row.need?.at,
+                                        result: row.kind == .review, run: steps?.review?.run)
+        let issue = row.checkIssue(steps)
+        let outcome: String?
+        if row.kind == .review, let run = steps?.review?.run {
+            let result = "Build #\(run) is ready for review."
+            outcome = issue == nil ? preview?.summary ?? result : "Build #\(run)"
+        } else {
+            outcome = issue == nil ? preview?.summary ?? terms?.decision?.summary.first ?? row.askLine : nil
+        }
+        let blocker = steps?.review?.accept?.blockers.first ?? row.problem
+        let decision = row.need?.question?.text ?? blocker ?? outcome
+        let summary = row.workSummary(steps: steps, diff: diff)
+        let evidence: String?
+        if issue != nil || steps?.passedChecks != nil {
+            evidence = summary
+        } else {
+            evidence = preview?.evidence ?? terms?.rows.first { $0.label == "Files" }?.words ?? row.chip
+        }
+        return Button { path.append(.task(row.id)) } label: {
+            HomeDecisionLabel(title: row.title, decision: decision, evidence: evidence, action: action,
+                              metadata: row.metadata(steps: steps, diff: diff, tile: tile, offline: appState.isOffline),
+                              tone: row.workStatus(steps: steps))
+        }
+        .accessibilityIdentifier("work.task.\(row.id)")
+        .modifier(WorkRowPeekContextMenu(
+            appState: appState, row: row, steps: steps, liveTile: tile,
+            onOpen: { path.append(.task(row.id)) },
+            onWatchLive: { runId in watchTarget = LiveWatchTarget(taskId: row.id, run: runId, title: row.title) }
+        ))
+    }
+
     private func rowLink(_ row: WorkRow) -> some View {
         let steps = appState.steps(row.id).value
         let tile = appState.liveTile(for: row.id)
@@ -568,6 +745,7 @@ struct WorkInboxView: View {
                 offline: appState.isOffline
             )
         }
+        .listRowBackground(ToolrollTheme.surface)
         .accessibilityIdentifier("work.task.\(row.id)")
         .modifier(WorkRowPeekContextMenu(
             appState: appState,
@@ -695,7 +873,7 @@ struct WorkInboxView: View {
         case "all":
             filter = .all
         case "newtask":
-            showNewTask = true
+            startTask()
         case "task" where parts.count >= 2:
             path = [.task(parts[1])]
         case "exception" where parts.count >= 2:
@@ -872,7 +1050,13 @@ struct StatusLabel: View {
     }
 }
 
-/// The title and relative time share the first line. The summary has the whole text column.
+private extension WorkRow {
+    @MainActor func metadata(steps: StepCards?, diff: ResultDiff?, tile: LiveFleetTile?, offline: Bool) -> WorkMetadata {
+        let changes = homeChanges(steps: steps, diff: diff, tile: tile)
+        return WorkMetadata(changes, project: project, age: offline ? nil : age)
+    }
+}
+
 struct WorkRowCard: View {
     let row: WorkRow
     let steps: StepCards?
@@ -895,19 +1079,19 @@ struct WorkRowCard: View {
             StatusGlyph(tone: paused || (offline && row.kind == .running) ? .neutral : row.workStatus(steps: steps))
                 .font(.title3)
             VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(verbatim: row.title)
-                        .font(.body.weight(.semibold))
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if !dynamicTypeSize.isAccessibilitySize { age }
+                Text(verbatim: row.title)
+                    .font(.body.weight(.medium))
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                row.metadata(steps: steps, diff: diff, tile: liveTile, offline: offline)
+                    .foregroundStyle(ToolrollTheme.muted)
+                if row.kind == .running && !paused && !offline && row.workStatus(steps: steps) == .live {
+                    WorkingLabel()
+                } else if (row.kind != .done && row.kind != .queued) || row.checkIssue(steps) != nil || row.problem != nil || row.waiting != nil {
+                    Text(verbatim: summary)
+                        .font(.footnote)
+                        .foregroundStyle(row.workStatus(steps: steps) == .failed ? ToolrollTheme.danger : ToolrollTheme.muted)
                 }
-                Text(verbatim: summary)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize || row.kind == .running ? nil : 1)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if dynamicTypeSize.isAccessibilitySize { age }
             }
         }
         .multilineTextAlignment(.leading)
@@ -924,16 +1108,6 @@ struct WorkRowCard: View {
         return [action, row.project, liveTile?.agentLabel].compactMap { $0 }
             .filter { !$0.isEmpty && !text.contains($0) }
             .joined(separator: ", ")
-    }
-
-    @ViewBuilder
-    private var age: some View {
-        if !row.age.isEmpty, !offline {
-            Text(row.age.replacingOccurrences(of: " ago", with: ""))
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize()
-        }
     }
 }
 
