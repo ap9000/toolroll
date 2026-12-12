@@ -12,7 +12,7 @@ import { setLiveCommands } from "./live-detail.js";
 import { verifiedAuthor } from "./store.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
@@ -23,6 +23,9 @@ import { deleteProject, holdingsWords, MODEL_SETTINGS, PROJECT_SETTINGS, project
 import { modelsGenerationOf } from "./route-store.js";
 import { holdHandoff } from "./warm-slot.js";
 import { worktreePath } from "./worktree.js";
+import { projectLead, saveSubscriptionLead } from "./project-lead.js";
+import { indexLibrary } from "./library/indexer.js";
+import { libraryIdentity } from "./library/access.js";
 import { watchObservation } from "./flaky.js";
 
 let dir: string, file: string, store: Store, repo: string, evidence: string, pool: string;
@@ -236,6 +239,31 @@ test("deleting a project removes what Toolroll holds for it and keeps everything
   expect(entry).toMatchObject({ actor: "alex", repo, action: "project deleted", outcome: "deleted", source: "policy" });
   expect(String(entry["detail"])).toMatch(/^1 task, 1 version, 2 runs, 2 evidence files, 2 checkouts, 2 branches, 2 chats, 1 flow with 1 card, 1 subagent, 2 budgets, \d+ settings? → deleted from the command line$/);
   expect(count("SELECT COUNT(*) AS n FROM action_ledger WHERE repo = ? AND action <> 'project deleted'", repo)).toBeGreaterThan(0);
+});
+
+test("deletion clears Lead and indexed text before a new checkout takes the same path", async () => {
+  store.upsertProject(repo, "Pineapple", NOW);
+  saveSubscriptionLead(store, repo, { provider: "codex-subscription", model: "default" }, "alex", NOW);
+  const index = () => indexLibrary(store, evidence, path => path === repo, () => dir);
+  const search = () => store.handle.prepare("SELECT rowid FROM library_search_fts WHERE library_search_fts MATCH 'Pineapple'").all();
+  const item = () => store.handle.prepare("SELECT id, project_identity FROM library_item WHERE repo=? AND kind='canvas'").get(repo);
+  index();
+  const old = item()!;
+  expect(search()).toHaveLength(1);
+  expect(old["project_identity"]).toBe(libraryIdentity(repo));
+  expect(await deleteProject(store, repo, { actor: "alex", via: "console", now: NOW, evidenceRoot: evidence, poolRoot: pool })).toMatchObject({ ok: true });
+  expect(search()).toEqual([]);
+  expect(item()).toBeUndefined();
+  expect(projectLead(store, repo)).toBeNull();
+
+  renameSync(repo, join(dir, "previous"));
+  mkdirSync(repo);
+  git("init", "-q", "-b", "main");
+  store.upsertProject(repo, "Pineapple", NOW);
+  index();
+  expect(libraryIdentity(repo)).not.toBe(old["project_identity"]);
+  expect(item()).toMatchObject({ id: expect.not.stringMatching(String(old["id"])), project_identity: libraryIdentity(repo) });
+  expect(search()).toHaveLength(1);
 });
 
 test("nothing is deleted while the project's work is running", async () => {

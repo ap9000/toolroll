@@ -4,11 +4,11 @@ import { carriedChatDailyTurns, type SubscriptionChatProviderId, type ChatConfig
 
 // Only the routing choice belongs to the project. Credentials, the on/off switch and limits stay installation-wide.
 type LeadChoice = { provider: SubscriptionChatProviderId; model: string };
-const projectKey = (repo: string) => "project-lead.v1:" + repo;
+export const projectLeadKey = (repo: string) => "project-lead.v1:" + repo;
 
 export function projectLead(store: Store, repo: string | null): LeadChoice | null {
   if (repo === null) return null;
-  const raw = store.installationFact(projectKey(repo));
+  const raw = store.installationFact(projectLeadKey(repo));
   if (raw === null) return null;
   const choice = JSON.parse(raw) as LeadChoice;
   if (!isSubscriptionChatProvider(choice.provider) || typeof choice.model !== "string" || !validModelId(choice.model)) {
@@ -36,9 +36,9 @@ export function saveSubscriptionLead(store: Store, repo: string | null, choice: 
     if (choice === null) throw new Error("Choose a default Lead.");
     store.setChatConfig(subscriptionConfig(store.getChatConfig(), choice), by, now);
   } else if (choice === null) {
-    store.handle.prepare("DELETE FROM installation_fact WHERE key = ?").run(projectKey(repo));
+    store.handle.prepare("DELETE FROM installation_fact WHERE key = ?").run(projectLeadKey(repo));
   } else {
     store.handle.prepare("INSERT OR REPLACE INTO installation_fact (key, value, created_at) VALUES (?, ?, ?)")
-      .run(projectKey(repo), JSON.stringify(choice), now.toISOString());
+      .run(projectLeadKey(repo), JSON.stringify(choice), now.toISOString());
   }
 }

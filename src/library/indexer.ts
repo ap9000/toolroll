@@ -16,6 +16,7 @@ type Projection = {
   kind: "canvas" | "report" | "reference" | "file";
   repo: string | null;
   identity: string | null;
+  addedAt: string | null;
   native: string;
   version: string;
   digest: string;
@@ -41,6 +42,8 @@ function project(store: Store, p: Projection) {
     && prior["availability"] === state && prior["title"] === p.title) return;
   const id = prior ? String(prior["item_id"]) : randomUUID();
   store.transact(() => {
+    // A worker can finish reading a source after the project has been removed or re-added.
+    if (p.repo !== null && !db.prepare("SELECT 1 FROM project WHERE path=? AND added_at=?").get(p.repo,p.addedAt)) return;
     db.prepare(`INSERT INTO library_item(id,kind,scope,repo,project_identity,owner,audience,created_by_kind,actor_ref,title,summary,state,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,summary=excluded.summary,
       state=excluded.state,updated_at=excluded.updated_at,actor_ref=excluded.actor_ref`).run(id,p.kind,p.repo ? "project":"general",
@@ -58,12 +61,12 @@ function project(store: Store, p: Projection) {
 export function indexLibrary(store: Store, root: string, visible: (repo: string) => boolean, home?: () => string) {
   if (store.isDemo()) return;
   const db = store.handle;
-  const projects = new Map<string,string>();
+  const projects = new Map<string, { identity: string; addedAt: string }>();
   for (const {path:repo,name,addedAt} of store.listProjects()) {
     if (!visible(repo)) continue;
     const identity = libraryIdentity(repo);
     if (!identity) continue;
-    projects.set(repo,identity);
+    projects.set(repo,{identity,addedAt});
     // Canvas owns the manifests, pin draft rules and capture keys. Never run its capture or git paths.
     const scope = { idKey:Buffer.from(identity,"hex"), candidates:()=>[repo],
       canSee:(path:string)=>path === repo && visible(repo) && libraryIdentity(repo) === identity };
@@ -74,7 +77,7 @@ export function indexLibrary(store: Store, root: string, visible: (repo: string)
       const dates = [...captures.map(v=>v.capturedAt), ...notes.pins.map(p=>p.createdAt)];
       const at = dates.filter((t):t is string=>!!t && Number.isFinite(Date.parse(t))).sort().at(-1) ?? addedAt;
       const digest = learningSha(JSON.stringify([screens,notes.pins]));
-      project(store,{kind:"canvas",repo,identity,native:"canvas",version:at,digest,
+      project(store,{kind:"canvas",repo,identity,addedAt,native:"canvas",version:at,digest,
         policy:identity,creator:null,title:name,body:[...screens.map(s=>s.title),...notes.pins.map(p=>p.body)].join("\n"),at});
     } catch { /* An unreadable Canvas cannot contribute new search text. */ }
     const k = db.prepare(`SELECT k.*,c.actor,c.at FROM project_knowledge k JOIN knowledge_change c
@@ -85,7 +88,7 @@ export function indexLibrary(store: Store, root: string, visible: (repo: string)
         if (!asReadOnlyRequest(()=>acceptedIdentities(store,repo)).has(source)) continue;
         const read = readKnowledge(JSON.parse(String(k["payload"])));
         if (read.ok) for (const ref of read.value.references) {
-          project(store,{kind:"reference",repo,identity,native:ref.id,version:String(k["revision"]),digest:String(k["sha"]),
+          project(store,{kind:"reference",repo,identity,addedAt,native:ref.id,version:String(k["revision"]),digest:String(k["sha"]),
             policy:source,creator:String(k["actor"]),title:ref.title,body:ref.content,at:String(k["at"])});
         }
       } catch { /* Unreadable knowledge is never imported. */ }
@@ -93,14 +96,15 @@ export function indexLibrary(store: Store, root: string, visible: (repo: string)
   }
   for (const row of db.prepare(`SELECT DISTINCT t.id,t.repo,t.external_id FROM artifact a JOIN run r ON r.id=a.run
     JOIN task_ref t ON t.id=r.task_ref WHERE r.role='scout' AND a.kind='report'`).all()) {
-    const repo = String(row["repo"]), identity = projects.get(repo);
-    if (!identity) continue;
+    const repo = String(row["repo"]), source = projects.get(repo);
+    if (!source) continue;
+    const { identity, addedAt } = source;
     const ref = Number(row["id"]), task = String(row["external_id"]);
     const artifact = store.latestReportArtifact(ref);
     if (!artifact) continue;
     const result = readVerifiedReport(store,root,ref);
     const report = result?.ok ? result.report : null;
-    project(store,{kind:"report",repo,identity,native:task,policy:String(ref),version:String(artifact.id),digest:artifact.sha256,
+    project(store,{kind:"report",repo,identity,addedAt,native:task,policy:String(ref),version:String(artifact.id),digest:artifact.sha256,
       at:artifact.createdAt,creator:null,agent:true,title:report?.title ?? task,unavailable:!report,
       body:report ? [report.summary,report.report,...report.items.map(i=>i.title+" "+i.why)].join("\n") : ""});
   }
@@ -116,8 +120,8 @@ export function indexLibrary(store: Store, root: string, visible: (repo: string)
     WHERE f.state='attached' AND f.kind!='page' AND NOT EXISTS(SELECT 1 FROM team_conversation WHERE thread=t.id)`).all()) {
     const kind = f["scope_kind"], key = String(f["scope_key"]);
     const repo = kind === "task" ? store.lookupRef(key)?.repo : kind === "project" ? key : null;
-    const identity = repo ? projects.get(repo) : null;
-    if (kind !== "lead" && (!repo || !identity)) continue;
+    const source = repo ? projects.get(repo) : null;
+    if (kind !== "lead" && (!repo || !source)) continue;
     const existing = db.prepare(`SELECT 1 FROM library_origin WHERE adapter='file' AND scope_key=? AND native_id=?
       AND digest=? AND version=? AND availability='active'`).get(repo ?? "general",String(f["id"]),String(f["sha256"]),String(f["message"]));
     if (existing) continue;
@@ -125,7 +129,7 @@ export function indexLibrary(store: Store, root: string, visible: (repo: string)
     if (!row || row.state !== "attached" || row.sha256 !== f["sha256"]) continue;
     const text = attachmentTextOf(files,row);
     const unavailable = text === null && !files?.readBlob(row.sha256,row.bytes);
-    project(store,{kind:"file",repo:repo ?? null,identity:identity ?? null,native:String(f["id"]),version:String(f["message"]),
+    project(store,{kind:"file",repo:repo ?? null,identity:source?.identity ?? null,addedAt:source?.addedAt ?? null,native:String(f["id"]),version:String(f["message"]),
       digest:String(f["sha256"]),policy:String(f["thread"]),owner:String(f["account"]),creator:String(f["account"]),
       agent:f["origin"] === "lead",title:row.filename,body:text ?? "",unavailable,at:String(f["created_at"])});
   }
