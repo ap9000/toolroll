@@ -417,6 +417,15 @@ test("even a conditional read refuses continuous churn after the final uncached 
   expect(calls).toHaveBeenCalledTimes(3);
 });
 
+test("a direct revision change on the console connection reaches the next Work document", async () => {
+  expect((await get("/")).status).toBe(200);
+  // The wire budget moves only the workspace cursor, without a task write or another connection.
+  store.handle.exec("UPDATE service_cursor SET value=value+1 WHERE key='workspace-content:v1'");
+  const calls = vi.spyOn(readExecutorOf(store)!, "snapshot");
+  expect((await get("/")).status).toBe(200);
+  expect(calls).toHaveBeenCalledTimes(1);
+});
+
 test("the exact inclusive heartbeat endpoint can be read at that instant, never carried across it", async () => {
   store.handle.prepare("INSERT INTO runner(name,host,credential_hash,capacity,registered_at,heartbeat_at) VALUES ('runner','host','hash',1,?,?)")
     .run(now.toISOString(), new Date(now.getTime() - DEFAULT_LIVENESS_MS).toISOString());
@@ -425,6 +434,25 @@ test("the exact inclusive heartbeat endpoint can be read at that instant, never 
   expect((await get("/?format=workspace")).status).toBe(200);
   expect(calls).toHaveBeenCalledTimes(1);
   expect((await calls.mock.results[0]!.value).expiresAt).toBe(now.getTime());
+});
+
+test("Work retries on the pool when a full queue clears", async () => {
+  const reader = readExecutorOf(store)!;
+  const snapshot = reader.snapshot.bind(reader);
+  const stop = new AbortController();
+  const job = { now: now.toISOString(), chrome: null, pages: [] };
+  const queued = Array.from({ length: 1_001 }, () => snapshot(job, stop.signal).catch(() => null));
+  const calls = vi.spyOn(reader, "snapshot").mockImplementationOnce(async (...args) => {
+    try { return await snapshot(...args); }
+    finally { stop.abort(); }
+  });
+  try {
+    expect((await get("/work/rows")).status).toBe(200);
+    expect(calls).toHaveBeenCalledTimes(2);
+  } finally {
+    stop.abort();
+    await Promise.all(queued);
+  }
 });
 
 test("health and a live change progress during a blocked cold read, including a new summary after invalidation", async () => {

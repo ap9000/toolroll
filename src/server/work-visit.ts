@@ -1,7 +1,8 @@
 /** Admission and delivery stay with the console. Only the immutable read runs on a worker. */
+import { setTimeout as delay } from "node:timers/promises";
 import type { BuildDecideDeckInput } from "../decide-deck.js";
 import { EngineError } from "../engine-service.js";
-import { ReadExecutorError } from "../read-executor.js";
+import { ReadExecutorError, ReadQueueFull } from "../read-executor.js";
 import { WorkIndexCursorError } from "../work-index.js";
 import { SNAPSHOT_MAX_AGE_MS, type SnapshotJob, type WorkSnapshot } from "../work-snapshots.js";
 import type { HandlerContext } from "./handler-context.js";
@@ -29,7 +30,7 @@ export function snapshotStands(runtime: Pick<ServerRuntime, "clock"> & Partial<P
     && runtime.workRevision.placement() === value.placement && runtime.workRevision.current() === value.revision;
 }
 
-/** Retry only a moved read. The last attempt is still uncached, on the same bounded pool. Rows and Deck have
+/** Retry a moved read or a full queue. The last attempt is still uncached, on the same bounded pool. Rows and Deck have
  * never opted into chrome's one-revision lag. A rejected job is not a request to try another execution path. */
 export async function workVisit<T>(runtime: Pick<ServerRuntime, "store" | "clock" | "liveCeiling" | "workAccess" | "managedRepos">
     & Partial<Pick<ServerRuntime, "workReader" | "workRevision" | "workSnapshots" | "identities">>, ctx: HandlerContext | null, make: (now: Date) => WorkRead,
@@ -66,7 +67,16 @@ export async function workVisit<T>(runtime: Pick<ServerRuntime, "store" | "clock
         if (scope(work) !== admitted) throw new EngineError("standing_revoked", "Your access changed. Sign in again.");
       };
       // Preserve a failed job until its caller has been re-proved as well. A scope change wins over a cursor error.
-      const read = (job: SnapshotJob) => workReader.snapshot(job, controller.signal).catch((error: unknown) => ({ error }));
+      const read = async (job: SnapshotJob) => {
+        for (let retry = 0; ; retry++) {
+          try { return await workReader.snapshot(job, controller.signal); }
+          catch (error) {
+            if (!(error instanceof ReadQueueFull) || retry === 2) return { error };
+            // Let queued requests finish or disconnect. Never add to a full queue or read locally.
+            await delay(25 * (retry + 1), undefined, { signal: controller.signal });
+          }
+        }
+      };
       for (let attempt = 0; attempt < 3; attempt++) {
         const now = attempt === 0 ? started : clock();
         const work = attempt === 0 ? initial : make(now);

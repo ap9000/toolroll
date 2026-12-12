@@ -47,7 +47,7 @@ const ACTIVE_MS = 10_000;
 export const MAX_KEYS = 64;
 /** A kept snapshot is read again this long before it would age out, while its reader is active. */
 const AGE_AHEAD_MS = 1_500;
-/** How often the revision is looked at while any key is active (one PRAGMA data_version when nothing moved). */
+/** How often the revision cursor is read while any key is active. */
 const WATCH_MS = 100;
 
 /** A work index page (workIndexPage), or with `kind: 'states'` every family's state row (workStateRows; no options). */

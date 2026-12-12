@@ -69,6 +69,9 @@ export class ReadExecutorError extends Error {
   constructor(message: string) { super(message); this.name = 'ReadExecutorError'; }
 }
 
+/** Only queue saturation is safe to retry. A failed read or a closed pool stays final. */
+export class ReadQueueFull extends ReadExecutorError {}
+
 export class ReadExecutor {
   readonly #file: string;
   readonly #size: number;
@@ -163,7 +166,7 @@ export class ReadExecutor {
         return running.promise.then(value => structuredClone(value));
       }
     }
-    if (this.#queue.length >= READ_QUEUE_MAX) return Promise.reject(new ReadExecutorError('The server is too busy to read this now; try again shortly.'));
+    if (this.#queue.length >= READ_QUEUE_MAX) return Promise.reject(new ReadQueueFull('The server is too busy to read this now; try again shortly.'));
     const promise = new Promise<unknown>((resolve, reject) => {
       const pending: Pending = { id: this.#next++, job, resolve, reject };
       if (signal !== undefined) {
