@@ -7,7 +7,8 @@
 .so-work .k-tb { flex: none; }
 .so-work .k-tb-ctx { min-width: 0; max-width: 25%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .so-work-tools { display: flex; align-items: center; gap: var(--so-space-xs); max-width: 100%; flex-wrap: wrap; }
-.so-work-tools .so-needs-order .k-sel { height: 30px; line-height: 28px; }
+.so-work-tools .so-needs-order .k-sel { height: 30px; line-height: 28px; border-color: transparent; background-color: transparent; color: var(--so-muted); }
+@media (hover: hover) and (pointer: fine) { .so-work-tools .so-needs-order .k-sel:hover { background-color: var(--so-soft); color: var(--so-ink); } }
 [data-view] .so-work .so-work-setup { margin: 0; padding: 0 var(--so-space-2xl) var(--so-space-sm); font-size: 13px; }
 
 /* The list, wide; the panel beside it. */
@@ -66,7 +67,10 @@
 [data-view] .so-work.so-work-drawer-b { display: grid; gap: var(--so-space-lg); align-content: start; padding: var(--so-space-xl) var(--so-space-2xl) 40px; }
 
 @media (max-width: 900px) {
+  .so-work { background: var(--so-raised); }
   .so-work > .so-work-tools { padding: var(--so-space-sm) var(--so-phone-gutter) 0; }
+  /* The segment track sits a shade darker than the grouped background, like iOS. */
+  .so-work-tools .k-seg { background: color-mix(in srgb, var(--so-ink) 7%, var(--so-raised)); }
   .so-work-tools .k-seg { margin-right: auto; }
   .so-work-tools .k-face { flex-direction: row-reverse; gap: var(--so-space-xs); }
   [data-view] .so-work .so-work-setup { padding: 0 var(--so-phone-gutter) var(--so-space-sm); }
@@ -101,8 +105,9 @@
 [data-view] .so-work .so-work-grp > .so-work-row:first-of-type .k-row { border-top-left-radius: 12px; border-top-right-radius: 12px; }
 [data-view] .so-work .so-work-grp > .so-work-row:last-of-type .k-row { border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }
 .so-work-list .k-row { background: var(--so-paper); border: 0; grid-template-columns: 22px minmax(0, 1fr) auto auto; grid-template-areas: "c t m a" "c d d a"; column-gap: 12px; padding: 11px 16px; min-height: 60px; }
-.so-work-list .so-work-row + .so-work-row .k-row { box-shadow: inset 50px 1px 0 var(--so-paper), inset 0 1px 0 var(--so-line); }
-[data-view] .so-work .so-work-row[data-selected] .k-row { background: color-mix(in srgb, var(--so-info) 9%, var(--so-paper)); }
+/* Hairline between rows, starting at the title like an inset grouped list (glyph column 16 + 22 + 12 = 50px). */
+.so-work-list .so-work-row + .so-work-row .k-row { background-image: linear-gradient(var(--so-line), var(--so-line)); background-repeat: no-repeat; background-size: calc(100% - var(--so-sep-x, 50px)) 1px; background-position: right top; }
+[data-view] .so-work .so-work-row[data-selected] .k-row { background-color: color-mix(in srgb, var(--so-info) 9%, var(--so-paper)); }
 .so-work-list .k-row-c { display: flex; grid-area: c; align-self: start; padding-top: 1px; }
 .so-work-list .k-row-t { font-size: 14px; font-weight: 600; letter-spacing: -.012em; }
 .so-work-list .k-row-d { font-size: 13px; }
@@ -118,7 +123,7 @@
 .so-glyph[data-tone="live"] .so-glyph-mark { stroke: var(--so-info); stroke-width: 1.8; }
 @media (max-width: 760px) {
   [data-view] .so-work .so-work-list { padding: var(--so-space-sm) var(--so-space-lg) var(--so-space-2xl); }
-  .so-work-list .k-row { grid-template-columns: 22px minmax(0, 1fr) auto; grid-template-areas: "c t a" "c d a"; padding: 12px 14px; }
+  .so-work-list .k-row { grid-template-columns: 22px minmax(0, 1fr) auto; grid-template-areas: "c t a" "c d a"; padding: 12px 14px; --so-sep-x: 48px; }
 }
 .so-glyph[data-tone="muted"] .so-glyph-ring { stroke: color-mix(in srgb, var(--so-muted) 45%, transparent); }
 .so-glyph[data-tone="muted"] .so-glyph-mark { stroke: var(--so-muted); stroke-width: 1.6; }
