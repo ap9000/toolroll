@@ -19,6 +19,8 @@ New tasks start from a ready checkout, and agents can read your Canvas feedback.
   changes, is in use, or was switched to a branch is never touched.
 
 ### Fixed
+- **Dismissing a reported problem** that fails now says why, right on the item, on the web and iPhone; the item stays
+  so you can try again.
 - **Process checks** call macOS's own `lsof`, so they no longer depend on PATH.
 
 ## 0.9.169 — 2026-12-11
