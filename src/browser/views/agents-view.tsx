@@ -177,9 +177,9 @@ function AgentsList({ view }: { view: BrowserAgentsView }) {
   const offline = (view.computers?.list ?? []).filter(one => one.state === "offline" && !one.retired);
   const alive = (view.computers?.list ?? []).some(one => one.state !== "offline");
   const seg = <KSeg label="Finished in" current={range} onChange={choose} items={[{ key: "30m", label: "30 min" }, { key: "2h", label: "2 h" }, { key: "24h", label: "24 h" }]} />;
-  const right = <>{seg}<KLinkButton sm variant="ghost" href="/agents?view=live" label="Live view" />{view.terminals === true && <KLinkButton sm href="/agents/terminals" label="Terminals" />}</>;
+  const links = <><KLinkButton sm variant="ghost" href="/agents?view=live" label="Live view" />{view.terminals === true && <KLinkButton sm href="/agents/terminals" label="Terminals" />}</>;
   return <div className="agents-page" id="agents-view" data-agents-board>
-    <KPageHeader title="Agents" ctx={`All projects · ${plural(working.length, "agent", "agents")} building`} right={right} />
+    <KPageHeader title="Agents" ctx={`All projects · ${plural(working.length, "agent", "agents")} building`} right={<>{seg}{links}</>} />
     {view.computerSaid && <div className="agents-pad" data-computer-said>{view.computerSaid.tone === "error" ? <KNotice>{view.computerSaid.text}</KNotice> : <KInfoLine>{view.computerSaid.text}</KInfoLine>}</div>}
     {offline.map(one => <div key={one.name} className="agents-pad"><OfflineBox one={one} others={alive} /></div>)}
     {needs.length === 0 && working.length === 0 && <div data-agents-empty><KEmpty title="No agents are working." text="An agent starts when you approve a plan. What finished in the window you pick shows below."
@@ -191,7 +191,7 @@ function AgentsList({ view }: { view: BrowserAgentsView }) {
     {finished.length === 0 && <p className="agents-none">Nothing finished in {WINDOW_WORDS[range]}.</p>}
     {view.computers != null && <ComputersLink computers={view.computers} />}
     {view.phases != null && <Models view={view} />}
-    {view.terminals === true && <p className="agents-line k-phone-only"><a className="k-link" href="/agents/terminals">Terminals</a></p>}
+    <div className="agents-line k-phone-only"><KActs>{links}</KActs></div>
   </div>;
 }
 
