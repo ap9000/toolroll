@@ -472,9 +472,9 @@ describe("macOS process environment boundaries", () => {
     const { clearProtectedStorageMemory, prepareProtectedStorage, protectedStorageHere } = await import("./protected-storage.js");
     clearProtectedStorageMemory();
     const fakeHome = join(home, "user-home");
-    const safariDir = join(fakeHome, "Library", "Safari");
+    const discordDir = join(fakeHome, "Library", "Application Support", "discord");
     const chromeDir = join(fakeHome, "Library", "Application Support", "Google", "Chrome");
-    mkdirSync(safariDir, { recursive: true });
+    mkdirSync(discordDir, { recursive: true });
     mkdirSync(chromeDir, { recursive: true });
     const holder = "the program that keeps Toolroll running (/opt/node)";
     try {
@@ -490,7 +490,7 @@ describe("macOS process environment boundaries", () => {
             request.platform,
             () => {},
             path => {
-              if (path === realpathSync(safariDir)) throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+              if (path === realpathSync(discordDir)) throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
               return readdirSync(path, { withFileTypes: true });
             },
             () => {},
@@ -527,9 +527,9 @@ describe("macOS process environment boundaries", () => {
     // Doctor stays strictly read-only.
     expect(snapshot(home)).toEqual(before);
     const text = lines.join("\n");
-    expect(text).toContain("Protected storage: denying whole roots for Safari");
+    expect(text).toContain("Protected storage: denying whole roots for Discord");
     expect(text).toContain(holder);
-    expect(text).toContain(`Safari (${realpathSync(safariDir)}): unreadable (EPERM) — whole root denied`);
+    expect(text).toContain(`Discord (${realpathSync(discordDir)}): unreadable (EPERM) — whole root denied`);
     expect(text).toContain(`Chrome (${realpathSync(chromeDir)}): walked`);
     expect(text).toContain("Full Disk Access");
     expect(text).not.toMatch(/macOS is asking/i);
@@ -549,11 +549,11 @@ describe("macOS process environment boundaries", () => {
       holder,
       checkedAt: "2026-12-10T12:00:00.000Z",
       denyingWholeRoots: true,
-      wholeRootApps: ["Safari"],
+      wholeRootApps: ["Discord"],
     });
     expect(parsed.protectedStorage?.roots).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ app: "Safari", root: realpathSync(safariDir), status: "unreadable", wholeRootDenied: true }),
+        expect.objectContaining({ app: "Discord", root: realpathSync(discordDir), status: "unreadable", wholeRootDenied: true }),
         expect.objectContaining({ app: "Chrome", root: realpathSync(chromeDir), status: "walked", wholeRootDenied: false }),
       ]),
     );

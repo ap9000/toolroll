@@ -1,7 +1,7 @@
 /**
  * The storage check's child process (protected-storage.ts prepareProtectedStorage): it finds the protected roots, reads
- * Firefox's profiles.ini and walks every present root here, where a listing that waits on a macOS privacy prompt holds
- * up only this process. It writes `at\t<root>` before each walk, `root\t<json>` after each root, and `done\t<answer>`
+ * Firefox's profiles.ini and walks eligible roots. macOS private roots stay denied without a walk.
+ * It writes `at\t<root>` before each walk, `root\t<json>` after each root, and `done\t<answer>`
  * at the end; the parent kills it at its limit and denies unwalked roots whole when the OS sandbox enforces them.
  */
 import { protectedStorageHere } from "./protected-storage.js";
