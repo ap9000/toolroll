@@ -172,3 +172,15 @@ public struct LiveCanvasSource: CanvasDataSource {
         return try assembler.finish()
     }
 }
+
+public extension CanvasCaptureCapabilities {
+    var canStart: Bool { web || !app.isEmpty }
+
+    func permits(_ kind: CanvasSectionKind, id: String) -> Bool {
+        switch kind {
+        case .web: web
+        case .app: app.contains(id)
+        case .other: false
+        }
+    }
+}
