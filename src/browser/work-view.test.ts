@@ -488,3 +488,34 @@ test.each([
   expect(report.querySelector('[role="alert"]')).toBeNull();
   expect(document.querySelector("[data-work-said]")?.textContent).toContain("Dismissed.");
 });
+
+test("one Dismiss at a time per report, and a late success doesn't move a newer selection", async () => {
+  let finish: (response: Response) => void = () => {};
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+  const hpRow = row("harness-problem:77", {
+    title: "An agent reported a problem with a credential",
+    href: "/t/t-hp",
+    ask: "wrong",
+    group: "unblock",
+    reason: null,
+    line: "Check the credential, then retry.",
+    action: { label: "Open task", href: "/t/t-hp" },
+    agentQuote: { attribution: "Reported by builder in run #42 (task t-hp):", text: "GitHub token expired" },
+  });
+  const other = { ...hpRow, id: "harness-problem:78", title: "Second report" };
+  const third = { ...hpRow, id: "harness-problem:79", title: "Third report" };
+  await mount(view({
+    needs: [{ key: "unblock", label: "Unblock", count: 3, rows: [hpRow, other, third] }],
+    list: list({ rows: [] }),
+  }));
+  // The row's Dismiss and the open panel's Dismiss for the same report send one request between them.
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-dismiss-harness-problem="77"]')];
+  expect(buttons.length).toBeGreaterThanOrEqual(2);
+  await act(async () => { for (const one of buttons) one.click(); });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  // While it's in flight the person opens the third report; the late success must leave them there.
+  const thirdRow = document.querySelector<HTMLElement>('[data-row="harness-problem:79"]')!;
+  await act(async () => thirdRow.click());
+  await act(async () => finish(Response.json({ outcome: "done", words: "Dismissed." })));
+  expect(pane().querySelector(".so-open-t")?.textContent).toBe("Third report");
+});
