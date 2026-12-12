@@ -106,6 +106,10 @@ public final class WorkbenchStore {
     public private(set) var profiles: [ConnectionProfile] = []
     public private(set) var activeProfile: ConnectionProfile {
         didSet {
+            if oldValue.isDemo != activeProfile.isDemo {
+                approvalSecuritySettings = activeProfile.isDemo ? .default : ApprovalSecuritySettingsStore.load()
+                if !activeProfile.isDemo { loadChatPreferences() }
+            }
             guard oldValue.origin != activeProfile.origin || oldValue.account != activeProfile.account else { return }
             projectsRead = nil
             canvasDraftProblem = nil
@@ -142,7 +146,7 @@ public final class WorkbenchStore {
     }
     var pickerProject: String? { selectedChatThread?.projectName ?? activeProject ?? selectedProject ?? allProjects.first }
     private func pickerProjectChanged() {
-        guard let project = pickerProject, client != nil, isLocalSession else { return }
+        guard !activeProfile.isDemo, let project = pickerProject, client != nil, isLocalSession else { return }
         Task { try? await refreshDirectChatPicker(project: project) }
     }
     public var sidebarGrouping: SidebarGrouping = SidebarGrouping(
@@ -298,7 +302,7 @@ public final class WorkbenchStore {
     public private(set) var isLoadingLiveRun: Bool = false
     public private(set) var approvalCard: ApprovalCard?
     public var approvalPasswordPrompt: String?
-    public var approvalSecuritySettings: ApprovalSecuritySettings = ApprovalSecuritySettingsStore.load()
+    public var approvalSecuritySettings: ApprovalSecuritySettings = .default
     public var requireApprovalConfirmation: Bool { approvalSecuritySettings.requireConfirmation }
     public private(set) var passwordSet: Bool? = nil
     public var isSetPasswordOpen: Bool = false
@@ -340,17 +344,17 @@ public final class WorkbenchStore {
     public var chatShipError: String? = nil
     public var showBackgroundServiceBanner: Bool = false
     public var composerFocusTick: Int = 0
-    public var preferredOrchestrationMode: String = UserDefaults.standard.string(forKey: "toolroll.orchestrationMode") ?? "lead" {
-        didSet { UserDefaults.standard.set(preferredOrchestrationMode, forKey: "toolroll.orchestrationMode") }
+    public var preferredOrchestrationMode: String = "lead" {
+        didSet { if !activeProfile.isDemo && !loadingChatPreferences { preferences.set(preferredOrchestrationMode, forKey: "toolroll.orchestrationMode") } }
     }
-    public var defaultChatProvider: AgentChatProvider = AgentChatProvider(rawValue: UserDefaults.standard.string(forKey: "toolroll.chatProvider") ?? "claude") {
-        didSet { UserDefaults.standard.set(defaultChatProvider.rawValue, forKey: "toolroll.chatProvider") }
+    public var defaultChatProvider: AgentChatProvider = .claude {
+        didSet { if !activeProfile.isDemo && !loadingChatPreferences { preferences.set(defaultChatProvider.rawValue, forKey: "toolroll.chatProvider") } }
     }
-    public var defaultChatModelId: String = UserDefaults.standard.string(forKey: "toolroll.chatModelId") ?? AgentChatProvider.claude.defaultModelId {
-        didSet { UserDefaults.standard.set(defaultChatModelId, forKey: "toolroll.chatModelId") }
+    public var defaultChatModelId: String = AgentChatProvider.claude.defaultModelId {
+        didSet { if !activeProfile.isDemo && !loadingChatPreferences { preferences.set(defaultChatModelId, forKey: "toolroll.chatModelId") } }
     }
-    public var defaultChatEffort: String = UserDefaults.standard.string(forKey: "toolroll.chatEffort") ?? "high" {
-        didSet { UserDefaults.standard.set(defaultChatEffort, forKey: "toolroll.chatEffort") }
+    public var defaultChatEffort: String = "high" {
+        didSet { if !activeProfile.isDemo && !loadingChatPreferences { preferences.set(defaultChatEffort, forKey: "toolroll.chatEffort") } }
     }
     public private(set) var directChatModels: [DirectChatModelOption] = AgentChatProvider.fallbackCatalogModels
     public var useLeadForNextChat: Bool = false
@@ -383,6 +387,7 @@ public final class WorkbenchStore {
     public let decideController = DecideDeckController()
 
     private let profileStore: ProfileStore
+    private let preferences: UserDefaults
     private(set) var client: ToolrollClient? {
         didSet {
             if oldValue !== client { cancelQueuedReplies() }
@@ -393,9 +398,10 @@ public final class WorkbenchStore {
     private var lastLiveFrameAt = Date.distantPast
     private var demoApprovedTasks: Set<String> = []
 
-    public init(profileStore: ProfileStore = ProfileStore(), demoMode: Bool = CommandLine.arguments.contains("--demo")) {
+    public init(profileStore: ProfileStore = ProfileStore(), demoMode: Bool = CommandLine.arguments.contains("--demo"), preferences: UserDefaults = .standard) {
         self.profileStore = profileStore
-        self.isSetupOpen = !UserDefaults.standard.bool(forKey: "toolroll.setupCompletedV1")
+        self.preferences = preferences
+        self.isSetupOpen = !preferences.bool(forKey: "toolroll.setupCompletedV1")
         if UserDefaults.standard.object(forKey: "toolroll.sidebarVisible") != nil {
             self.isSidebarVisible = UserDefaults.standard.bool(forKey: "toolroll.sidebarVisible")
         }
@@ -406,13 +412,13 @@ public final class WorkbenchStore {
            let parsed = WorkspaceMode(rawValue: savedMode) {
             self.workspaceMode = parsed
         }
-        let loaded = profileStore.load()
+        let loaded = demoMode ? nil : profileStore.load()
         if demoMode {
             let demo = ProfileStore.demoProfile()
             self.profiles = [demo]
             self.activeProfile = demo
             self.client = nil
-        } else if let active = loaded.active {
+        } else if let loaded, let active = loaded.active {
             self.profiles = loaded.profiles
             self.activeProfile = active
             self.client = ToolrollClient(profile: active)
@@ -422,7 +428,67 @@ public final class WorkbenchStore {
             self.activeProfile = local
             self.client = nil
         }
+        if demoMode {
+            useSampleWorkspace()
+        } else {
+            approvalSecuritySettings = ApprovalSecuritySettingsStore.load()
+            loadChatPreferences()
+        }
         wireRoadmapAndDecideControllers()
+    }
+
+    private var loadingChatPreferences = false
+
+    private func loadChatPreferences() {
+        loadingChatPreferences = true
+        defer { loadingChatPreferences = false }
+        preferredOrchestrationMode = preferences.string(forKey: "toolroll.orchestrationMode") ?? "lead"
+        defaultChatProvider = AgentChatProvider(rawValue: preferences.string(forKey: "toolroll.chatProvider") ?? "claude")
+        defaultChatModelId = preferences.string(forKey: "toolroll.chatModelId") ?? defaultChatProvider.defaultModelId
+        defaultChatEffort = preferences.string(forKey: "toolroll.chatEffort") ?? "high"
+    }
+
+    private func useSampleWorkspace() {
+        preferredOrchestrationMode = "lead"
+        cancelModelChange()
+        localReconnectTask?.cancel()
+        localReconnectTask = nil
+        agentRequestPollTask?.cancel()
+        directChatPollTask?.cancel()
+        localSessionCookie = nil
+        pendingDroppedFolderURL = nil
+        localCliThreads = []
+        selectedCliThreadId = nil
+        selectedCliThreadMessages = []
+        selectedChatThreadId = nil
+        directChatAlerts = []
+        openArtifacts = []
+        activeArtifactId = nil
+        standingDirections = []
+        defaultChatProvider = .claude
+        defaultChatModelId = AgentChatProvider.claude.defaultModelId
+        defaultChatEffort = "high"
+        discoveredGitRepos = []
+        projectsRead = nil
+        selectedProject = nil
+        activeProject = nil
+        terminalsResponse = nil
+        archivedRows = []
+        automations = nil
+        activeAgentSetupTitle = nil
+        modelPickerSteps = nil
+        modelPickerTaskId = nil
+        pendingModelPick = nil
+        workRowsResponse = DemoFixtures.workRows
+        agentsRead = DemoFixtures.agents
+        modelsRead = DemoFixtures.models
+        directChatModels = AgentChatProvider.fallbackCatalogModels
+        chatThreads = DemoFixtures.directChatThreads
+        chatThreadDiffs = DemoFixtures.directChatDiffs
+        leadChat = DemoFixtures.leadChat
+        projectSettingsSnapshot = nil
+        geminiSubscription = nil
+        backgroundServiceStatus = nil
     }
 
     private func wireRoadmapAndDecideControllers() {
@@ -525,7 +591,26 @@ public final class WorkbenchStore {
         isInspectorVisible = inspector
     }
 
+    private func leavePreviewForLocalWorkspace() {
+        guard activeProfile.isDemo else { return }
+        activeProfile = ProfileStore.disconnectedLocalProfile()
+        profiles = [activeProfile]
+        selectedProject = nil
+        activeProject = nil
+        selectedTaskId = nil
+        selectedChatThreadId = nil
+        workRowsResponse = WorkRowsResponse()
+        leadChat = LeadChatResponse()
+        agentsRead = AgentsReadResponse()
+        modelsRead = ModelsReadResponse()
+        chatThreads = []
+        chatThreadDiffs = [:]
+        terminalSession.disconnect(clearOutput: true)
+    }
+
     public func startLocalEngine(silent: Bool = false, allowNpxFallback: Bool = true) async {
+        if silent && activeProfile.isDemo { return }
+        leavePreviewForLocalWorkspace()
         busyLabel = silent ? "Connecting to Local Toolroll…" : "Starting Local Toolroll Engine…"
         defer { busyLabel = nil }
 
@@ -533,6 +618,7 @@ public final class WorkbenchStore {
             allowNpxFallback: allowNpxFallback,
             timeoutSeconds: silent ? 8.0 : 12.0
         )
+        guard !activeProfile.isDemo else { return }
         if let proc = result.process {
             managedLocalEngineProcess = proc
         }
@@ -552,9 +638,11 @@ public final class WorkbenchStore {
 
     public func runAgentSetup(kind: String, agent: AgentRow) async {
         guard let client, isLocalSession else {
-            notice = WorkbenchNotice(kind: .refusal, message: "Connect to your local Toolroll engine to \(kind) \(agent.name).")
+            let action = kind == "install" ? "install \(agent.name)" : "sign in to \(agent.name)"
+            notice = WorkbenchNotice(kind: .refusal, message: "Connect to Toolroll on this Mac to \(action).")
             return
         }
+        notice = nil
         busyLabel = kind == "install" ? "Installing \(agent.name)…" : "Signing in to \(agent.name)…"
         defer { busyLabel = nil }
 
@@ -986,7 +1074,7 @@ public final class WorkbenchStore {
     public func setRequireApprovalConfirmation(_ enabled: Bool) {
         let next = ApprovalSecuritySettings(requireConfirmation: enabled)
         approvalSecuritySettings = next
-        ApprovalSecuritySettingsStore.save(next)
+        if !activeProfile.isDemo { ApprovalSecuritySettingsStore.save(next) }
     }
 
     public func openCanvas(for project: String?) {
@@ -1369,31 +1457,27 @@ public final class WorkbenchStore {
     }
 
     private func resolveLocalProjectRoot(for projectName: String) -> String? {
-        CanvasProjectRoot.resolve(projectName: projectName, recorded: projectsRead?.projects ?? [])
+        guard !activeProfile.isDemo else { return nil }
+        return CanvasProjectRoot.resolve(projectName: projectName, recorded: projectsRead?.projects ?? [])
     }
 
     public func completeSetup() {
-        UserDefaults.standard.set(true, forKey: "toolroll.setupCompletedV1")
+        if !activeProfile.isDemo { preferences.set(true, forKey: "toolroll.setupCompletedV1") }
         isSetupOpen = false
     }
 
     public func refreshSetupState() async {
+        guard !activeProfile.isDemo else { return }
         refreshLocalDiscovery()
-        if activeProfile.isDemo {
-            if await connectToLocalConsoleIfAvailable(silent: true) {
-                return
-            }
-            agentsRead = DemoFixtures.agents
-            modelsRead = DemoFixtures.models
-            return
-        }
         guard let client else { return }
         async let aReq = client.fetchAgents(project: pickerProject)
         async let mReq = client.fetchModels()
         async let pReq = client.fetchProjects()
-        if let a = try? await aReq { agentsRead = a }
-        if let m = try? await mReq { modelsRead = m }
-        if let p = try? await pReq { projectsRead = p }
+        let (agents, models, projects) = await (try? aReq, try? mReq, try? pReq)
+        guard !activeProfile.isDemo else { return }
+        if let agents { agentsRead = agents }
+        if let models { modelsRead = models }
+        if let projects { projectsRead = projects }
     }
 
     public func startFirstChatFromSetup(in projectName: String) {
@@ -1413,7 +1497,7 @@ public final class WorkbenchStore {
 
     public var allProjects: [String] {
         let fromTasks = workRowsResponse.rows.compactMap(\.project).filter { !$0.isEmpty }
-        let fromConsole = projectsRead?.projects.map(\.name) ?? []
+        let fromConsole = activeProfile.isDemo ? [] : (projectsRead?.projects.map(\.name) ?? [])
         return Set(fromTasks + fromConsole).sorted()
     }
 
@@ -1480,6 +1564,7 @@ public final class WorkbenchStore {
     }
 
     public var unconnectedGitRepos: [DiscoveredGitRepo] {
+        guard !activeProfile.isDemo else { return [] }
         let connectedNames = Set(allProjects.map { $0.lowercased() })
         let connectedPaths = Set((projectsRead?.projects ?? []).map { URL(fileURLWithPath: $0.path).standardizedFileURL.path.lowercased() })
 
@@ -1632,7 +1717,7 @@ public final class WorkbenchStore {
         async let list = client.fetchDirectChats(project: project)
         async let inventory = client.fetchAgents(project: project)
         let (models, agents) = try await (list, inventory)
-        guard pickerProject == project else { return }
+        guard self.client === client, pickerProject == project else { return }
         directChatModels = models.models
         agentsRead = agents
         reconcileDefaultChatModel()
@@ -1781,6 +1866,7 @@ public final class WorkbenchStore {
         do {
             let previousRunning = runningChatThreadIds
             let list = try await client.fetchDirectChats()
+            guard self.client === client else { return }
             directChatAvailable = list.available
             directChatProblem = list.problem
             directChatBackgroundOn = list.backgroundOn
@@ -2585,17 +2671,20 @@ public final class WorkbenchStore {
         await openChatShipSheet(threadId: threadId)
     }
 
-    public func refreshLocalDiscovery() {
-        Task.detached(priority: .utility) {
+    @discardableResult
+    public func refreshLocalDiscovery() -> Task<Void, Never>? {
+        guard !activeProfile.isDemo else { return nil }
+        return Task.detached(priority: .utility) {
             let repos = LocalWorkspaceDiscovery.scanGitRepositories(limit: 40)
             await MainActor.run { [weak self] in
-                guard let self else { return }
+                guard let self, !self.activeProfile.isDemo else { return }
                 self.discoveredGitRepos = repos
             }
         }
     }
 
     public func selectCliThread(_ thread: LocalCliThread) {
+        guard !activeProfile.isDemo else { return }
         isComposingNewWork = false
         workspaceMode = .workbench
         selectedCliThreadId = thread.id
@@ -2788,6 +2877,7 @@ public final class WorkbenchStore {
     }
 
     public func openMarkdownArtifact(path: String) {
+        guard !activeProfile.isDemo else { return }
         let url = URL(fileURLWithPath: path)
         guard let content = try? String(contentsOf: url, encoding: .utf8) else {
             notice = WorkbenchNotice(kind: .refusal, message: "Could not read \(url.lastPathComponent).")
@@ -2815,6 +2905,7 @@ public final class WorkbenchStore {
     }
 
     public func reloadArtifactFile(id: String) {
+        guard !activeProfile.isDemo else { return }
         guard let idx = openArtifacts.firstIndex(where: { $0.id == id }),
               let path = openArtifacts[idx].filePath,
               let content = try? String(contentsOfFile: path, encoding: .utf8)
@@ -2838,6 +2929,7 @@ public final class WorkbenchStore {
     }
 
     public func pickAndOpenMarkdownArtifact() {
+        guard !activeProfile.isDemo else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
@@ -2893,6 +2985,7 @@ public final class WorkbenchStore {
     }
 
     public func pickAndAddLocalFolder() {
+        guard !activeProfile.isDemo else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -2905,6 +2998,7 @@ public final class WorkbenchStore {
     }
 
     public func localFolderPath(for projectName: String) -> String? {
+        guard !activeProfile.isDemo else { return nil }
         if let direct = resolveLocalProjectRoot(for: projectName) {
             return direct
         }
@@ -2960,8 +3054,7 @@ public final class WorkbenchStore {
         defer { busyLabel = nil }
         let folderName = (folderPath as NSString).lastPathComponent
         if activeProfile.isDemo {
-            activeProject = folderName
-            notice = WorkbenchNotice(kind: .info, message: "Added \(folderName) (demo).")
+            notice = WorkbenchNotice(kind: .info, message: "Connect a workspace to add a folder.")
             return
         }
         guard let client else { return }
@@ -2989,6 +3082,7 @@ public final class WorkbenchStore {
     }
 
     public func registeredProjectName(forFolderURL url: URL) -> String? {
+        guard !activeProfile.isDemo else { return nil }
         let targetPath = url.standardizedFileURL.path.lowercased()
         if let matched = (projectsRead?.projects ?? []).first(where: {
             URL(fileURLWithPath: $0.path).standardizedFileURL.path.lowercased() == targetPath
@@ -3006,6 +3100,7 @@ public final class WorkbenchStore {
     }
 
     public func confirmDroppedProjectFolder(_ url: URL) async {
+        guard !activeProfile.isDemo else { return }
         pendingDroppedFolderURL = nil
         if let existing = registeredProjectName(forFolderURL: url) {
             selectedProject = existing
@@ -3023,6 +3118,7 @@ public final class WorkbenchStore {
     }
 
     public func attachDroppedFolderAsContext(_ url: URL) {
+        guard !activeProfile.isDemo else { return }
         pendingDroppedFolderURL = nil
         if let att = ComposerAttachmentStore.makeAttachment(for: url.standardizedFileURL) {
             appendUniqueAttachments([att], to: &workDraftAttachments)
@@ -3072,6 +3168,12 @@ public final class WorkbenchStore {
         } catch {
             modelChangeError = error.localizedDescription
         }
+    }
+
+    func cancelModelChange() {
+        pendingModelFields = nil
+        modelPasswordPrompt = nil
+        modelChangeError = nil
     }
 
     public func retryPendingModelChange(password: String) async {
@@ -3392,7 +3494,9 @@ public final class WorkbenchStore {
 
     @discardableResult
     public func connectToLocalConsoleIfAvailable(silent: Bool = false) async -> Bool {
-        if let creds = await LocalConsoleConnector.discoverAndConnect() {
+        if silent && activeProfile.isDemo { return false }
+        leavePreviewForLocalWorkspace()
+        if let creds = await LocalConsoleConnector.discoverAndConnect(), !activeProfile.isDemo {
             await adoptConnectedLocalSession(creds, silent: silent)
             return true
         }
@@ -3407,6 +3511,7 @@ public final class WorkbenchStore {
             _ = await connectToLocalConsoleIfAvailable(silent: false)
             return
         }
+        if activeProfile.isDemo && name == activeProfile.name { return }
         let loaded = profileStore.load()
         if let target = loaded.profiles.first(where: { $0.name == name }) {
             try? profileStore.setActive(name: name)
@@ -3418,9 +3523,11 @@ public final class WorkbenchStore {
         } else if name == "demo" {
             let demo = ProfileStore.demoProfile()
             activeProfile = demo
+            profiles = [demo]
             isLocalSession = false
             localDatabasePath = nil
             client = nil
+            useSampleWorkspace()
         }
         syncRoadmapAndDecideClient()
         terminalSession.disconnect(clearOutput: true)
@@ -3503,21 +3610,26 @@ public final class WorkbenchStore {
             async let fleetReq = client.fetchAgentsLive()
 
             let rows = try await rowsReq
+            guard !activeProfile.isDemo else { return }
             if order == needsOrder {
                 workRowsResponse = rows
                 processTaskNotifications(rows.rows)
             }
-            if let pres = try? await presReq { presence = pres }
-            if let terms = try? await termsReq { terminalsResponse = terms }
-            if let chat = try? await leadReq { leadChat = chat }
-            if let ag = try? await agentsReq { agentsRead = ag }
-            if let mod = try? await modelsReq { modelsRead = mod }
-            if let fleet = try? await fleetReq {
+            if let pres = try? await presReq, self.client === client { presence = pres }
+            if let terms = try? await termsReq, self.client === client { terminalsResponse = terms }
+            if let chat = try? await leadReq, self.client === client { leadChat = chat }
+            if let ag = try? await agentsReq, self.client === client { agentsRead = ag }
+            if let mod = try? await modelsReq, self.client === client { modelsRead = mod }
+            if let fleet = try? await fleetReq, self.client === client {
                 applyLiveFleetResponse(fleet)
             }
-            automations = try? await client.fetchAutomations()
-            projectsRead = try? await client.fetchProjects()
-            if let archived = try? await archivedReq { archivedRows = archived.rows }
+            let updates = try? await client.fetchAutomations()
+            guard self.client === client else { return }
+            automations = updates
+            let projects = try? await client.fetchProjects()
+            guard self.client === client else { return }
+            projectsRead = projects
+            if let archived = try? await archivedReq, self.client === client { archivedRows = archived.rows }
             await refreshDirectChats()
 
             if let id = selectedTaskId {
@@ -3540,17 +3652,17 @@ public final class WorkbenchStore {
         async let leadReq = client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject))
         async let termsReq = client.fetchTerminals()
         async let fleetReq = client.fetchAgentsLive()
-        if let rows = try? await rowsReq, order == needsOrder {
+        if let rows = try? await rowsReq, self.client === client, order == needsOrder {
             workRowsResponse = rows
             processTaskNotifications(rows.rows)
         }
-        if let archived = try? await archivedReq { archivedRows = archived.rows }
-        if let chat = try? await leadReq {
+        if let archived = try? await archivedReq, self.client === client { archivedRows = archived.rows }
+        if let chat = try? await leadReq, self.client === client {
             leadChat = chat
             if !chat.busy { leadBusyPollTask?.cancel() }
         }
-        if let terms = try? await termsReq { terminalsResponse = terms }
-        if let fleet = try? await fleetReq { applyLiveFleetResponse(fleet) }
+        if let terms = try? await termsReq, self.client === client { terminalsResponse = terms }
+        if let fleet = try? await fleetReq, self.client === client { applyLiveFleetResponse(fleet) }
         automations = try? await client.fetchAutomations()
         restartSSE()
     }
@@ -3701,7 +3813,7 @@ public final class WorkbenchStore {
                     project: row.project,
                     role: "builder",
                     provider: "claude",
-                    model: "claude-sonnet-4-6",
+                    model: AgentChatProvider.claude.label(for: AgentChatProvider.claude.defaultModelId),
                     state: pausedRunIds.contains(100 + idx) ? "paused" : "working",
                     now: row.detail ?? "Editing worktree and verifying checks",
                     subagentCount: idx == 0 ? 2 : 0,
@@ -4754,6 +4866,7 @@ public final class WorkbenchStore {
     }
 
     public func resolvedProjectPath(for nameOrPath: String?) -> String? {
+        guard !activeProfile.isDemo else { return nil }
         guard let raw = nameOrPath?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         if raw.hasPrefix("/") { return raw }
         if let matched = (projectsRead?.projects ?? []).first(where: { $0.name.caseInsensitiveCompare(raw) == .orderedSame }) {
@@ -5561,6 +5674,7 @@ public final class WorkbenchStore {
     }
 
     public var resolvedLocalDatabasePath: String? {
+        guard !activeProfile.isDemo else { return nil }
         if let localDatabasePath, !localDatabasePath.isEmpty { return localDatabasePath }
         return LocalConsoleConnector.candidateDatabasePaths().first {
             FileManager.default.fileExists(atPath: $0)
@@ -5568,6 +5682,7 @@ public final class WorkbenchStore {
     }
 
     public func refreshTouchIDState() {
+        guard !activeProfile.isDemo else { isTouchIDEnabled = false; return }
         isTouchIDAvailable = TouchIDVault.isAuthenticationAvailable()
         touchIDLabel = TouchIDVault.biometryLabel()
         touchIDSystemImage = TouchIDVault.biometrySystemImage()
@@ -5777,11 +5892,13 @@ public final class WorkbenchStore {
     }
 
     public func refreshBackgroundServiceStatus() async {
+        guard !activeProfile.isDemo else { return }
         backgroundServiceStatus = await BackgroundServiceBridge.fetchStatus(databasePath: resolvedLocalDatabasePath)
     }
 
     @discardableResult
     public func setBackgroundServiceEnabled(_ enabled: Bool) async -> (ok: Bool, message: String) {
+        guard !activeProfile.isDemo else { return (false, "Connect a workspace to change background settings.") }
         isUpdatingBackgroundService = true
         defer { isUpdatingBackgroundService = false }
         if enabled, let child = managedLocalEngineProcess, child.isRunning {
