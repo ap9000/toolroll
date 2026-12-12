@@ -54,8 +54,8 @@ extension WorkbenchStore {
         canvasAppArtboards[idx].y += dy
     }
 
-    func canvasPins(onApp board: CanvasArtboard) -> [CanvasPin] {
-        canvasPins.filter { $0.isAppPin && $0.surface == board.surface && $0.artboardPath == board.path && $0.appearance == board.appearance }
+    func canvasPins(on board: CanvasArtboard) -> [CanvasPin] {
+        canvasPins.filter { $0.shows(on: board, viewport: canvasViewport) }
     }
 
     func reloadCanvasAppSections() async {

@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import enum ToolrollShared.CanvasNote
 import UniformTypeIdentifiers
 import WebKit
 
@@ -62,7 +63,7 @@ struct ScreenFocusLightboxView: View {
     }
 
     private var pinsOnScreen: [CanvasPin] {
-        store.canvasPins.filter { !$0.isAppPin && ($0.artboardPath == board.path || $0.artboardRoute == board.route) }
+        store.canvasPins(on: board)
     }
 
     private var hasBeforeAfter: Bool {
@@ -98,7 +99,7 @@ struct ScreenFocusLightboxView: View {
     }
 
     private var canSubmitTask: Bool {
-        !taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !activeLiveEdits.isEmpty
+        !store.filingCanvasPins && !pinBody.isEmpty && !CanvasNote.tooLong(pinBody)
     }
 
     var body: some View {
@@ -1499,6 +1500,13 @@ struct ScreenFocusLightboxView: View {
                     .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 6))
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
 
+                    if let message = CanvasNote.notice(pinBody) {
+                        Text(message)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(CanvasNote.tooLong(pinBody) ? ToolrollPalette.danger : ToolrollPalette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
                     Picker("", selection: $planFirst) {
                         Text("Plan first").tag(true)
                         Text("Just code").tag(false)
@@ -1507,7 +1515,7 @@ struct ScreenFocusLightboxView: View {
                     .labelsHidden()
 
                     HStack(spacing: 8) {
-                        Button("Add to Batch") {
+                        Button("Save draft") {
                             submitFromFocus(fileImmediately: false)
                         }
                         .buttonStyle(KitButtonStyle(.ghost, compact: true))
@@ -1524,7 +1532,7 @@ struct ScreenFocusLightboxView: View {
                         .disabled(isAsking || taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .help("Ask the Lead about this, with what you selected; the answer opens beside the canvas")
 
-                        Button("File Task (⌘↵)") {
+                        Button(selectedKind == .options ? "Request options" : "Create task") {
                             submitFromFocus(fileImmediately: true)
                         }
                         .buttonStyle(KitButtonStyle(.primary))
@@ -1550,7 +1558,7 @@ struct ScreenFocusLightboxView: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("ON THIS SCREEN (\(pinsOnScreen.count))")
+                        Text("On this screen")
                             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                             .tracking(0.7)
                             .foregroundStyle(ToolrollPalette.muted)
@@ -1931,10 +1939,16 @@ struct ScreenFocusLightboxView: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(ToolrollPalette.ink)
                     .buttonStyle(.plain)
-                } else {
+                } else if pin.isDraft || pin.kind != .options {
+                    Button(pin.kind == .options ? "Request options" : "Create task") {
+                        Task { await store.submitPins([pin], grouping: .perPin, planFirst: planFirst) }
+                    }
+                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                    .disabled(store.filingCanvasPins)
                     Button("Remove") {
                         store.deleteCanvasPin(id: pin.id)
                     }
+                    .disabled(store.filingCanvasPins)
                     .font(.system(size: 10.5))
                     .foregroundStyle(ToolrollPalette.muted)
                     .buttonStyle(.plain)
@@ -1962,21 +1976,21 @@ struct ScreenFocusLightboxView: View {
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.line, lineWidth: 1))
     }
 
-    private func submitFromFocus(fileImmediately: Bool) {
-        let userNote = taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        let edits = activeLiveEdits
-        guard !userNote.isEmpty || !edits.isEmpty else { return }
-
+    private var pinBody: String {
         var parts: [String] = []
-        if !userNote.isEmpty {
-            parts.append(userNote)
-        }
+        if !taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { parts.append(taskPrompt) }
+        let edits = activeLiveEdits
         if !edits.isEmpty {
             let diffSummary = edits.map { "• " + $0.formattedForTask() }.joined(separator: "\n")
             parts.append("Visual tweaks previewed on \(board.route):\n\(diffSummary)")
         }
-        let combinedBody = parts.joined(separator: "\n\n")
+        return parts.joined(separator: "\n\n")
+    }
 
+    private func submitFromFocus(fileImmediately: Bool) {
+        guard canSubmitTask else { return }
+        let combinedBody = pinBody
+        let edits = activeLiveEdits
         let pt = pinnedPoint ?? CGPoint(x: 0.5, y: 0.35)
         let capturedEl = selectedElement
         let elName = capturedEl?.displayName ?? edits.first?.elementLabel
