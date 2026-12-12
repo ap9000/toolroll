@@ -1,4 +1,4 @@
-/** A disclosure for secondary detail. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** A disclosure for secondary detail. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import type { ReactNode } from "react";
 
 /** `onToggle`: told whether it is open after the person (or the page) opened or closed it, so a page that opens it

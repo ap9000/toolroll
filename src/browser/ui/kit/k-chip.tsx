@@ -1,4 +1,4 @@
-/** Status chips: the five words, one tone each (src/design/kit.ts STATUS). Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** Status chips: the five words, one tone each (src/design/kit.ts STATUS). Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import { STATUS, chipOfHeadline, type ChipTone, type StatusKey } from "../../../design/kit.js";
 import type { Headline } from "../../../task-status.js";
 import { cn } from "./utils.js";

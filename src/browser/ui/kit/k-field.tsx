@@ -1,4 +1,4 @@
-/** Fields: label, control, one hint line, the error tied to the control. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** Fields: label, control, one hint line, the error tied to the control. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import { useId } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { cn } from "./utils.js";

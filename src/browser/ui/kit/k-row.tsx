@@ -1,4 +1,4 @@
-/** List rows between hairlines under group headings. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** List rows between hairlines under group headings. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import type { ReactNode } from "react";
 import type { ChipTone } from "../../../design/kit.js";
 import { cn } from "./utils.js";

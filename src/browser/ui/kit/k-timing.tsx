@@ -1,4 +1,4 @@
-/** Steps on one elapsed-time axis. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** Steps on one elapsed-time axis. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { TIMING_WORDS, dur, timingBars, type TimingRow } from "../../../design/kit.js";

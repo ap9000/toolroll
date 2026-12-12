@@ -1,4 +1,4 @@
-/** The step rows: the steps of one object as the page itself. Rules: src/design/KIT.md; same markup as src/server/kit.ts
+/** The step rows: the steps of one object as the page itself. Rules: DESIGN.md; same markup as src/server/kit.ts
  * `stepRows`. */
 import type { ReactNode } from "react";
 import { STEP_ROW_WORDS, stepRowBodyId, type StepRowMark } from "../../../design/kit.js";

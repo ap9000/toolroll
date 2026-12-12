@@ -197,7 +197,7 @@ export function CheckProgressLine({ progress, id = "check-progress" }: { progres
 /**
  * Milestone progress: a section of the focused task (FocusTaskCard already contains it) or of a thread entry, not a
  * card of its own. A second card box here read as a copy of the task card nested inside it, so it follows the
- * src/design/SYSTEM.md list rule instead: rows between hairlines under a heading, never cards.
+ * DESIGN.md list rule instead: rows between hairlines under a heading, never cards.
  */
 export function MilestoneProgress({ milestones, planned, className }: { milestones: readonly MilestoneProgressView[] | null | undefined; planned?: boolean; className?: string }) {
   if (milestones == null || milestones.length === 0) return null;

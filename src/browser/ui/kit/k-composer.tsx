@@ -1,4 +1,4 @@
-/** The message box: auto-grow, + menu, project chip, attachments (drop, paste, picker), send and Stop. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** The message box: auto-grow, + menu, project chip, attachments (drop, paste, picker), send and Stop. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent, KeyboardEvent, ReactNode, Ref } from "react";
 import { composerSync, composerWatch, composerWorking, installKitBehavior, isPhone, openMenu } from "./behavior.js";
@@ -17,7 +17,7 @@ export type KComposerAttachment = {
 };
 
 /**
- * The message box (KIT.md "Composer"): one filled rounded object, the textarea grows rows → maxRows then
+ * The message box (DESIGN.md "Composer"): one filled rounded object, the textarea grows rows → maxRows then
  * scrolls, one bottom row inside (+ menu, the project as a filled pill chip with a dimmer `sub` word, small controls,
  * the round send ↔ Stop); its note and refusal sit under the box. `menu` adds items to the + menu (a conversation's
  * settings), after attach, mention and project. `gate` marks the

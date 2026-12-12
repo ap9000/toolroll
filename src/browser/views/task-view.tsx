@@ -1,4 +1,4 @@
-/** One task (src/design/KIT.md, docs/plans/task-page-steps.md): a reading page in one centred column. The title and
+/** One task (DESIGN.md, docs/plans/task-page-steps.md): a reading page in one centred column. The title and
  * its meta, Full record, Activity and Details; then the steps are the page — Plan, Approval, Build, Checks, Ready (four
  * for a report) as step rows: a finished step is one line that opens on press, the step happening now is open and
  * holds the one action, a step not reached is one grey line. Under the rows, "More about this task". Forms, ceremonies
@@ -92,7 +92,7 @@ function useNarrow(): boolean {
 }
 
 /**
- * Below 1100px the open work panel is a kit overlay (src/design/KIT.md "Overlays"): a scrim, the page behind it inert,
+ * Below 1100px the open work panel is a kit overlay (DESIGN.md "Overlays"): a scrim, the page behind it inert,
  * Tab kept inside, Escape and the scrim close it, focus back on what opened it. Nothing under it can be reached or
  * pressed while it is open. Beside the rows (1100px and wider) it is part of the page and none of this applies.
  */
@@ -248,7 +248,7 @@ function RecheckStopped({ form, label }: { form: NonNullable<BrowserTaskView["re
   </PostForm>;
 }
 
-/** The plan's approval (src/design/KIT.md "Approval"): four fixed slots, waiting. The act asks for a password only
+/** The plan's approval (DESIGN.md "Approval"): four fixed slots, waiting. The act asks for a password only
  * when the rules say so: a password popover when one is needed, one click with Passwordless on or a password
  * remembered on this computer, and nothing to press when a rule approves automatically. The approval covers exactly
  * what was shown: the box keeps the terms it first showed, and says so when newer ones arrive. */
@@ -433,7 +433,7 @@ function approvedWords(approved: NonNullable<BrowserTaskView["approved"]>): stri
     : `Approved by ${approved.by} · ${at}${approved.how === "" ? "" : ` · ${approved.how}`}`;
 }
 
-/** The status box: chip and heading, one sentence, the one act, and a terms line (src/design/KIT.md "Approval"
+/** The status box: chip and heading, one sentence, the one act, and a terms line (DESIGN.md "Approval"
  * slots). A live build says the step it is on, or the step it is stuck on with the act that helps; Pause, Resume and
  * Stop sit beside it. A failed task says what it missed and offers Retry with its note. The recorded reasons sit
  * under More. */
@@ -796,7 +796,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
   const loadedResult = useRef(view.result ?? null);
   const hasResult = loadedResult.current !== null;
   const rows = view.steps ?? null;
-  // The approval keeps the terms it first showed (src/design/KIT.md): a refresh never swaps them under a person's hands.
+  // The approval keeps the terms it first showed (DESIGN.md): reloading never swaps them under a person's hands.
   const shownApproval = useRef(view.approve ?? null);
   if (shownApproval.current === null && view.approve != null) shownApproval.current = view.approve;
   const approve = view.approve != null ? shownApproval.current : null;

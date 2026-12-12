@@ -1,4 +1,4 @@
-/** The text filter of a list. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** The text filter of a list. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import { KIcon } from "./k-icon.js";
 
 /** A list's text filter: a search field with its icon, narrowing the rows already on the page as you type. */

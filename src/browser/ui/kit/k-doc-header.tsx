@@ -1,4 +1,4 @@
-/** A reading page: the 760px column and its header. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** A reading page: the 760px column and its header. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import type { ReactNode } from "react";
 import { KIcon } from "./k-icon.js";
 

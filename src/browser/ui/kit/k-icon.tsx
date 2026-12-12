@@ -1,4 +1,4 @@
-/** One 24×24 stroke icon from the kit set (src/design/kit.ts KIT_ICONS). Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** One 24×24 stroke icon from the kit set (src/design/kit.ts KIT_ICONS). Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import { createElement } from "react";
 import { KIT_ICONS, type IconShape, type KitIcon } from "../../../design/kit.js";
 import { cn } from "./utils.js";

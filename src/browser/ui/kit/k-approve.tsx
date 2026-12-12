@@ -1,4 +1,4 @@
-/** The approve control: password, one click or nothing, by the rules. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** The approve control: password, one click or nothing, by the rules. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import { useId, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { approvalAsk, approvalHow, termsOf, type ApprovalFacts, type ApprovalKind } from "../../../design/kit.js";

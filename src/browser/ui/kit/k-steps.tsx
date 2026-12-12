@@ -1,4 +1,4 @@
-/** The progress line. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** The progress line. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import type { CSSProperties } from "react";
 import { STEP_WORDS, stepsFill, type StepItem } from "../../../design/kit.js";
 

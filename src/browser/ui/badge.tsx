@@ -1,6 +1,6 @@
 /** shadcn/ui Badge (MIT), with ReUI's light badge and status dot (MIT, keenthemes/reui@067aa0d,
  * registry-reui/bases/radix/reui/badge.tsx and example c-badge-22), cut to Signal's tones.
- * `fact` is the 18px badge for any fact; `chip` is the 20px status chip (youiyoux's spec, the Agents → Live chip).
+ * `fact` is the 18px badge for any fact; `chip` is the 20px status chip (Agents → Live).
  * `needs` is "Needs you": solid ink with paper words and no dot. `warning` is a caution: neutral, never a hue.
  * A chip's words are ink and its dot carries the tone, so every chip reads at 4.5:1 whatever its hue.
  * The dot is decoration; the word carries the meaning. See THIRD_PARTY_NOTICES.md. */

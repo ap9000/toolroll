@@ -1613,7 +1613,7 @@ function InsightsPanel({ view }: { view: BrowserFlowView }) {
 }
 
 const PHONE_QUERY = "(max-width: 760px)";
-/** The console's one breakpoint (src/design/KIT.md): a phone gets the list, a one-column canvas and the dock. */
+/** The console's one breakpoint (DESIGN.md): a phone gets the list, a one-column canvas and the dock. */
 function usePhone(): boolean {
   const [phone, setPhone] = useState(() => renderMatches(PHONE_QUERY));
   useEffect(() => {

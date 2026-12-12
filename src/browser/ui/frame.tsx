@@ -1,5 +1,5 @@
 /** ReUI Frame (MIT, keenthemes/reui@067aa0d, registry-reui/bases/radix/reui/frame.tsx), cut to Signal: a raised
- * well with a hairline that holds paper panels (youiyoux's panel and well). One geometry, no style variants, and no
+ * well with a hairline that holds paper panels. One geometry, no style variants, and no
  * shadow on a panel (the Hairline First and One Sheet Shadow rules). Panels sit concentric in the well: the panel's
  * corner is the card corner less the well's 4px padding and 1px border. A Frame never nests in a Card or a Frame.
  * See THIRD_PARTY_NOTICES.md. */

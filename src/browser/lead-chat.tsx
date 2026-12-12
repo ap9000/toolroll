@@ -1,5 +1,5 @@
 /** The lead chat (/chat and the Ask panel beside a page): the thread, the live reply and the composer, in the revamp's
- * chat look (src/design/KIT.md "Composer"; prototype pages/setup.js chatView). Yours: a soft bubble on the right, its
+ * chat look (DESIGN.md "Composer"; prototype pages/setup.js chatView). Yours: a soft bubble on the right, its
  * time and Edit below it. The lead's: plain text under its mark and name, code blocks with Copy, what it proposed as
  * slim rows, then Copy and Retry. Sending, the receipt and the queue are useWorkspace's (app.tsx), unchanged. */
 import { Fragment, useEffect, useId, useRef, useState } from "react";
@@ -258,7 +258,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const [commandsClosed, setCommandsClosed] = useState(false);
   const commandMatches = commandQuery === undefined || commandsClosed ? [] : commands.filter(one => one.command.startsWith(commandQuery));
   const commandList = useId();
-  // A refused send keeps the words in the box with the reason under it (KIT.md "Composer").
+  // A refused send keeps the words in the box with the reason under it (DESIGN.md "Composer").
   const [refused, setRefused] = useState(false);
   // Pending attachment uploads & attachment-specific validation/upload errors.
   const [uploading, setUploading] = useState<KComposerAttachment[]>([]);

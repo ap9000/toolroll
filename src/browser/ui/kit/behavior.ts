@@ -1,5 +1,5 @@
 /**
- * The revamp kit's client behaviour (src/design/KIT.md) for React kit components (`./k-*.tsx`).
+ * The revamp kit's client behaviour (DESIGN.md) for React kit components (`./k-*.tsx`).
  *
  * - The composer grows from its rows to its max rows, then scrolls, and keeps "has text" (the send's ink state).
  * - A gated send does nothing while the box is empty.

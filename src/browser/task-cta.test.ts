@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-/** The task page's approval follows the real rules (src/design/KIT.md "Approval", views/task-view.tsx): a password
+/** The task page's approval follows the real rules (DESIGN.md "Approval", views/task-view.tsx): a password
  * popover only when one is needed; one click with Passwordless on or a password remembered here; nothing to press when a
  * rule approves automatically; and the box keeps the terms it first showed. And the page never stacks folds: one More
  * on the status box, and a fold inside a fold opens with it. */

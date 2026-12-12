@@ -1,4 +1,4 @@
-/* The flow page (flow-view.tsx), on the kit (src/design/KIT.md): paper surfaces, hairlines, no resting shadows, ink
+/* The flow page (flow-view.tsx), on the kit (DESIGN.md): paper surfaces, hairlines, no resting shadows, ink
    only for what waits on you. Classes are fl-; colour comes only from --so- tokens. Every rule is scoped by
    :is([data-view] .fl-page, [data-view].fl-drawer-body) so it outranks the workspace's scoped preflight (tailwind.css) and still
    reaches the drawers the kit portals to <body>. */

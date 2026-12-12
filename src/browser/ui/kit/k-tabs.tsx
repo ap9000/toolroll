@@ -1,4 +1,4 @@
-/** Underline tabs: sections of one object, as addresses or in-page tabs. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** Underline tabs: sections of one object, as addresses or in-page tabs. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import type { ReactNode, KeyboardEvent as ReactKeyboardEvent } from "react";
 
 export type KTabItem = { key: string; label: string; count?: ReactNode; href?: string };

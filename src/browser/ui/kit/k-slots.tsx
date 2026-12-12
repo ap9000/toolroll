@@ -1,4 +1,4 @@
-/** The approval box: four fixed slots in every state. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** The approval box: four fixed slots in every state. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import type { ReactNode } from "react";
 import { cn } from "./utils.js";
 import { KNotice } from "./k-notice.js";

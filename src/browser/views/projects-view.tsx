@@ -1,4 +1,4 @@
-/** Projects on the kit (src/design/KIT.md): the desk top bar with Add project, then one quiet row per project — the
+/** Projects on the kit (DESIGN.md): the desk top bar with Add project, then one quiet row per project — the
  * chip only when something waits on you or runs, the row links to the project's page, one action. Add project opens
  * a drawer (a bottom sheet on a phone) with the server's add forms; a clone review a preview minted sits above the
  * list. Opening a project stays the server's POST (the session's project changes there). */

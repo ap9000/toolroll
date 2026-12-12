@@ -1,4 +1,4 @@
-/** The board: a list's rows as columns. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** The board: a list's rows as columns. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import { Children, type ReactNode } from "react";
 import { cn } from "./utils.js";
 

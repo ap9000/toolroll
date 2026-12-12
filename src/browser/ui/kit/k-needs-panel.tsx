@@ -1,4 +1,4 @@
-/** Waits that aren’t tasks, on their own page. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** Waits that aren’t tasks, on their own page. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import type { ReactNode } from "react";
 import { KCount } from "./k-count.js";
 

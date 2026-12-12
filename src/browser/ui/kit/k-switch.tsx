@@ -1,4 +1,4 @@
-/** Switches: an on/off setting that says its state. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** Switches: an on/off setting that says its state. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import type { ComponentProps } from "react";
 import { cn } from "./utils.js";
 

@@ -1,4 +1,4 @@
-/** The two-column settings row. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** The two-column settings row. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import type { ReactNode } from "react";
 import { cn } from "./utils.js";
 

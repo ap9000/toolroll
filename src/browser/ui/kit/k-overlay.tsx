@@ -1,4 +1,4 @@
-/** Popover, drawer, sheet and menu. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** Popover, drawer, sheet and menu. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import { useCallback, useId, useLayoutEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";

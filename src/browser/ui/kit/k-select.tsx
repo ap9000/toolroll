@@ -1,4 +1,4 @@
-/** A native select with the kit chevron. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** A native select with the kit chevron. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import type { ComponentProps } from "react";
 import { cn } from "./utils.js";
 
