@@ -3,16 +3,6 @@ import Foundation
 /// The adjacent text carries the state for VoiceOver.
 public enum WorkTone: Sendable {
     case needs, live, done, failed, neutral
-
-    public var systemImage: String {
-        switch self {
-        case .done: "checkmark.circle.fill"
-        case .failed: "xmark.circle.fill"
-        case .needs: "exclamationmark.circle"
-        case .live: "circle.dotted"
-        case .neutral: "minus.circle"
-        }
-    }
 }
 
 public extension WorkCheck {

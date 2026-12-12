@@ -4,6 +4,7 @@ import CoreImage.CIFilterBuiltins
 import Darwin
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
 
 struct PhonePairSheet: View {
     @Bindable var store: WorkbenchStore

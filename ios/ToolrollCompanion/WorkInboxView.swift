@@ -12,10 +12,10 @@ enum WorkFilter: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .needsYou: return "Needs you"
+        case .needsYou: return Vocabulary.Groups.you
         case .all: return "All"
         case .running: return "Running"
-        case .done: return "Done"
+        case .done: return Vocabulary.Groups.done
         }
     }
 
@@ -24,7 +24,7 @@ enum WorkFilter: String, CaseIterable, Identifiable {
         case .needsYou: return "Needs"
         case .all: return "All"
         case .running: return "Running"
-        case .done: return "Done"
+        case .done: return Vocabulary.Groups.done
         }
     }
 
@@ -424,10 +424,10 @@ struct WorkInboxView: View {
                 .lineLimit(1...4)
                 .frame(minHeight: 44)
                 .padding(.horizontal, 8)
-                .background(NativeTokens.composer, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.md))
+                .background(DesignTokens.surfaceRaised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
                 .overlay {
                     if promptFocused {
-                        RoundedRectangle(cornerRadius: NativeTokens.Radius.md).strokeBorder(ToolrollTheme.ink, lineWidth: 2)
+                        RoundedRectangle(cornerRadius: DesignTokens.radiusMd).strokeBorder(ToolrollTheme.ink, lineWidth: 2)
                     }
                 }
             if promptFocused {
@@ -710,7 +710,8 @@ struct WorkInboxView: View {
         return Button { path.append(.task(row.id)) } label: {
             HomeDecisionLabel(title: row.title, decision: decision, action: action,
                               metadata: row.metadata(steps: steps, diff: diff, tile: tile, offline: appState.isOffline, pr: decision.pr),
-                              tone: failed || failedTask ? .failed : .needs, figure: leadFigure?.key == key ? leadFigure?.image : nil)
+                              tone: failed || failedTask ? .failed : .needs, ready: row.kind == .review,
+                              figure: leadFigure?.key == key ? leadFigure?.image : nil)
         }
         .task(id: visible ? deckKey([.task(row)]) : []) {
             guard visible, !appState.isOffline else { return }
@@ -1197,8 +1198,8 @@ struct NeedsOrderMenu: View {
             .foregroundStyle(ToolrollTheme.ink)
             .padding(.horizontal, compact ? 10 : 14)
             .frame(minHeight: 44)
-            .background(Capsule().fill(ToolrollTheme.surface))
-            .contentShape(Capsule())
+            .background(RoundedRectangle(cornerRadius: DesignTokens.radiusMd).fill(ToolrollTheme.surface))
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
         }
         .accessibilityLabel("Sort")
         .accessibilityValue(order.title)
@@ -1231,8 +1232,8 @@ struct WorkProjectMenu: View {
             .foregroundStyle(ToolrollTheme.ink)
             .padding(.horizontal, 10)
             .frame(minHeight: 44)
-            .background(Capsule().fill(ToolrollTheme.surface))
-            .contentShape(Capsule())
+            .background(RoundedRectangle(cornerRadius: DesignTokens.radiusMd).fill(ToolrollTheme.surface))
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
         }
         .accessibilityLabel("Project")
         .accessibilityValue(project?.name ?? "All projects")

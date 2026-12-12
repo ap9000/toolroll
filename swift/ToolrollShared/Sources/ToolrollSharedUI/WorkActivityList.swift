@@ -12,7 +12,7 @@ public struct WorkActivityList: View {
 
     public var body: some View {
         if entries.isEmpty {
-            ContentUnavailableView("No recent activity", systemImage: "tray")
+            ContentUnavailableView("No recent activity", systemImage: Vocabulary.Symbols.inbox)
         } else {
             List {
                 ForEach(WorkActivity.Section.allCases, id: \.self) { section in
@@ -28,7 +28,7 @@ public struct WorkActivityList: View {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(verbatim: item.title).font(.body.weight(.medium))
                                             if let project = item.project {
-                                                Text(verbatim: project).font(.footnote).foregroundStyle(NativeTokens.muted)
+                                                Text(verbatim: project).font(.footnote).foregroundStyle(DesignTokens.textSecondary)
                                             }
                                         }
                                         Spacer(minLength: 0)

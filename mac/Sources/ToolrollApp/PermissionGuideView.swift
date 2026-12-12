@@ -1,3 +1,4 @@
+import ToolrollSharedUI
 import SwiftUI
 
 struct PermissionGuideView: View {
@@ -13,7 +14,7 @@ struct PermissionGuideView: View {
             HStack(spacing: 12) {
                 icon
                 Text("Manage Permissions")
-                    .font(.title2.weight(.semibold))
+                    .font(DesignTokens.typeTitle2)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
             }
@@ -26,12 +27,12 @@ struct PermissionGuideView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 12))
+                .background(DesignTokens.surfaceCell, in: RoundedRectangle(cornerRadius: DesignTokens.radiusGroup))
             }
             .scrollBounceBehavior(.basedOnSize)
             HStack {
                 if guide.selected != nil {
-                    Button(action: back) { Label("All permissions", systemImage: "chevron.left") }
+                    Button(action: back) { Label("All permissions", systemImage: Vocabulary.Symbols.back) }
                         .buttonStyle(.borderless)
                         .keyboardShortcut(.leftArrow, modifiers: .command)
                 }
@@ -50,7 +51,7 @@ struct PermissionGuideView: View {
     private func iconImage(_ url: URL) -> NSImage {
         if url == Bundle.main.bundleURL { return NSApp.applicationIconImage }
         if !FileManager.default.fileExists(atPath: url.path) {
-            return NSImage(systemSymbolName: "terminal", accessibilityDescription: nil) ?? NSApp.applicationIconImage
+            return NSImage(systemSymbolName: Vocabulary.Symbols.terminal, accessibilityDescription: nil) ?? NSApp.applicationIconImage
         }
         return NSWorkspace.shared.icon(forFile: url.path)
     }
@@ -78,9 +79,9 @@ struct PermissionGuideView: View {
                 .font(.title2).frame(width: 24).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 4) {
-                    Text(permission.rawValue).font(.headline)
+                    Text(permission.rawValue).font(DesignTokens.typeHeadline)
                     Button { info = permission } label: {
-                        Image(systemName: "info.circle").foregroundStyle(.primary.opacity(0.72))
+                        Image(systemName: Vocabulary.Symbols.info).foregroundStyle(DesignTokens.textSecondary)
                             .frame(width: 20, height: 20).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -90,7 +91,7 @@ struct PermissionGuideView: View {
                             .frame(width: 245, alignment: .leading).padding()
                     }
                 }
-                Text(permission == .network && guide.granted.contains(.network) ? "Last connected over your local network." : permission.reason).foregroundStyle(.primary.opacity(0.72))
+                Text(permission == .network && guide.granted.contains(.network) ? "Last connected over your local network." : permission.reason).foregroundStyle(DesignTokens.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -99,7 +100,7 @@ struct PermissionGuideView: View {
             } else if guide.granted.contains(permission) {
                 granted(permission)
             } else {
-                Button("Grant…") { grant(permission) }
+                Button { grant(permission) } label: { Label("Grant…", systemImage: Vocabulary.Marks.permission.sf) }
                     .accessibilityLabel("Grant \(permission.rawValue)")
                     .fixedSize()
             }
@@ -110,14 +111,14 @@ struct PermissionGuideView: View {
     }
 
     private func granted(_ permission: MacPermission) -> some View {
-        Label("Granted", systemImage: "checkmark").fixedSize()
+        Label("Granted", systemImage: Vocabulary.Marks.passed.sf).fixedSize()
             .accessibilityLabel("\(permission.rawValue) granted")
             .help(permission == .network ? "Last local pairing reached the other device." : permission.rawValue)
     }
 
     private func instructions(_ permission: MacPermission) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(permission.rawValue, systemImage: permission.symbol).font(.headline)
+            Label(permission.rawValue, systemImage: permission.symbol).font(DesignTokens.typeHeadline)
             if guide.serviceChanged {
                 Text("The program running Toolroll changed. Choose Full Disk Access again.")
             } else if guide.granted.contains(permission) {
@@ -135,12 +136,12 @@ struct PermissionGuideView: View {
                 }
                 ForEach(Array(guide.steps.enumerated()), id: \.offset) { index, step in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("\(index + 1)").monospacedDigit().fontWeight(.semibold).foregroundStyle(.primary.opacity(0.72))
+                        Text("\(index + 1)").monospacedDigit().fontWeight(.semibold).foregroundStyle(DesignTokens.textSecondary)
                         Text(step).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 if permission == .disk, guide.service?.granted == nil, guide.service?.item != nil {
-                    Text("Check the switch in System Settings. Toolroll can’t verify access.").foregroundStyle(.primary.opacity(0.72))
+                    Text("Check the switch in System Settings. Toolroll can’t verify access.").foregroundStyle(DesignTokens.textSecondary)
                 }
             }
         }

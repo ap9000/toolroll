@@ -3296,7 +3296,7 @@ public struct TaskCockpitView: View {
         }
         .padding(16)
         .foregroundStyle(ToolrollPalette.ink)
-        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.sheet))
+        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet))
     }
 
     private func stepTone(_ card: StepCard) -> TaskStatusTone {

@@ -112,6 +112,41 @@ pub mod groups {
     pub const WORKING: &str = "Working";
     pub const DONE: &str = "Done";
 }
+pub mod symbols {
+    pub const GENERAL: &str = "gearshape.fill";
+    pub const AGENTS: &str = "cpu";
+    pub const LEAD: &str = "bubble.left.and.bubble.right.fill";
+    pub const PROJECTS: &str = "folder.fill";
+    pub const COMPUTERS: &str = "laptopcomputer";
+    pub const APPROVALS: &str = "person.badge.key.fill";
+    pub const NOTIFICATIONS: &str = "bell.fill";
+    pub const APPEARANCE: &str = "circle.lefthalf.filled";
+    pub const DEMO: &str = "play.fill";
+    pub const SECURITY: &str = "lock.shield.fill";
+    pub const ABOUT: &str = "info";
+    pub const CLOSE: &str = "xmark";
+    pub const SEARCH: &str = "magnifyingglass";
+    pub const CLEAR_SEARCH: &str = "xmark.circle.fill";
+    pub const FOLDER: &str = "folder";
+    pub const UNLOCKED: &str = "lock.open";
+    pub const LOCKED: &str = "lock";
+    pub const CHAT: &str = "bubble.left.and.bubble.right";
+    pub const THREAD: &str = "checklist";
+    pub const SELECTED: &str = "checkmark";
+    pub const NEXT: &str = "chevron.right";
+    pub const BACK: &str = "chevron.left";
+    pub const REFRESH: &str = "arrow.clockwise";
+    pub const ADD: &str = "plus";
+    pub const DISK: &str = "internaldrive";
+    pub const SCREEN: &str = "rectangle.dashed.badge.record";
+    pub const ACCESSIBILITY: &str = "accessibility";
+    pub const ALERTS: &str = "bell";
+    pub const NETWORK: &str = "network";
+    pub const INFO: &str = "info.circle";
+    pub const TERMINAL: &str = "terminal";
+    pub const INBOX: &str = "tray";
+    pub const NEXT_UP: &str = "text.line.first.and.arrowtriangle.forward";
+}
 pub mod verbs {
     pub const REVIEW_PLAN: &str = "Review plan";
     pub const APPROVE: &str = "Approve";

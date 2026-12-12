@@ -1,3 +1,4 @@
+import ToolrollSharedUI
 import AppKit
 import ApplicationServices
 import Observation
@@ -26,11 +27,11 @@ enum MacPermission: String, CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
-        case .disk: "internaldrive"
-        case .screen: "rectangle.dashed.badge.record"
-        case .accessibility: "accessibility"
-        case .notifications: "bell"
-        case .network: "network"
+        case .disk: Vocabulary.Symbols.disk
+        case .screen: Vocabulary.Symbols.screen
+        case .accessibility: Vocabulary.Symbols.accessibility
+        case .notifications: Vocabulary.Symbols.alerts
+        case .network: Vocabulary.Symbols.network
         }
     }
 

@@ -10,17 +10,17 @@ private enum SettingsPage: String {
 
     var tile: (symbol: String, tint: Color) {
         switch self {
-        case .general: ("gearshape.fill", .gray)
-        case .agents: ("cpu", .purple)
-        case .lead: ("bubble.left.and.bubble.right.fill", .blue)
-        case .projects: ("folder.fill", .indigo)
-        case .macs: ("laptopcomputer", .teal)
-        case .approvals: ("person.badge.key.fill", .green)
-        case .notifications: ("bell.fill", .red)
-        case .appearance: ("circle.lefthalf.filled", .pink)
-        case .demo: ("play.fill", .mint)
-        case .security: ("lock.shield.fill", .cyan)
-        case .about: ("info", .brown)
+        case .general: (Vocabulary.Symbols.general, .gray)
+        case .agents: (Vocabulary.Symbols.agents, .purple)
+        case .lead: (Vocabulary.Symbols.lead, .blue)
+        case .projects: (Vocabulary.Symbols.projects, .indigo)
+        case .macs: (Vocabulary.Symbols.computers, .teal)
+        case .approvals: (Vocabulary.Symbols.approvals, .green)
+        case .notifications: (Vocabulary.Symbols.notifications, .red)
+        case .appearance: (Vocabulary.Symbols.appearance, .pink)
+        case .demo: (Vocabulary.Symbols.demo, .mint)
+        case .security: (Vocabulary.Symbols.security, .cyan)
+        case .about: (Vocabulary.Symbols.about, .brown)
         }
     }
 }
@@ -101,7 +101,7 @@ struct SettingsView: View {
             SettingsLink(.approvals, "Unlock on open", "unlock", "unlock approvals when I open Toolroll"),
             SettingsLink(.approvals, "Always ask", "always", DeviceUnlockName.current),
             SettingsLink(.approvals, "Passkeys", "keys", "iCloud keychain"),
-            SettingsLink(.appearance, "Theme", "theme", "auto system light dark"),
+            SettingsLink(.appearance, "Color scheme", "theme", "theme auto system light dark"),
             SettingsLink(.appearance, "Accent", "accent", "custom color colour " + SignalAccent.presets.map(\.name).joined(separator: " ")),
             SettingsLink(.security, "How it’s secured", "secured", "encryption relay keys noise"),
             SettingsLink(.about, "Version", "version", "build")
@@ -200,25 +200,25 @@ struct SettingsView: View {
 
     private var closeButton: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
-            Button("Close Settings", systemImage: "xmark") { dismiss() }
+            Button("Close Settings", systemImage: Vocabulary.Symbols.close) { dismiss() }
                 .labelStyle(.iconOnly)
                 .foregroundStyle(.primary)
                 .background {
-                    if #unavailable(iOS 26) { Circle().fill(.regularMaterial).frame(width: 40, height: 40) }
+                    if #unavailable(iOS 26) { RoundedRectangle(cornerRadius: DesignTokens.radiusMd).fill(DesignTokens.surfaceFloat).frame(width: 44, height: 44) }
                 }
         }
     }
 
     private var searchBar: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").accessibilityHidden(true)
+            Image(systemName: Vocabulary.Symbols.search).accessibilityHidden(true)
             TextField("Search Settings", text: $search)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
                 .focused($searching)
             if !search.isEmpty {
-                Button("Clear search", systemImage: "xmark.circle.fill") { search = "" }
+                Button("Clear search", systemImage: Vocabulary.Symbols.clearSearch) { search = "" }
                     .labelStyle(.iconOnly)
                     .frame(minWidth: 44, minHeight: 44)
                     .foregroundStyle(.secondary)
@@ -227,15 +227,18 @@ struct SettingsView: View {
         .padding(.leading, 14)
         .padding(.trailing, search.isEmpty ? 14 : 2)
         .frame(minHeight: 46)
-        .contentShape(Capsule())
+        .contentShape(Rectangle())
         .onTapGesture { searching = true }
         .modifier(SearchMaterial())
     }
 
     private struct SearchMaterial: ViewModifier {
+        @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
         @ViewBuilder func body(content: Content) -> some View {
-            if #available(iOS 26, *) { content.glassEffect(.regular, in: .capsule) }
-            else { content.background(.regularMaterial, in: Capsule()) }
+            let shape = RoundedRectangle(cornerRadius: DesignTokens.radiusGroup)
+            if #available(iOS 26, *), !reduceTransparency { content.glassEffect(.regular, in: shape) }
+            else { content.background(InterfaceStyle.glass.floating(reduceTransparency: reduceTransparency), in: shape) }
         }
     }
 
@@ -264,7 +267,7 @@ struct SettingsView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 26, height: 26)
-                    .background(tile.tint, in: RoundedRectangle(cornerRadius: 6))
+                    .background(tile.tint, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm))
             }
             .frame(minHeight: 30)
         }
@@ -333,7 +336,7 @@ struct SettingsView: View {
     @ViewBuilder private var projects: some View {
         if let models {
             if models.projects.isEmpty {
-                ContentUnavailableView("No projects", systemImage: "folder", description: Text("Add a project on your Mac."))
+                ContentUnavailableView("No projects", systemImage: Vocabulary.Symbols.folder, description: Text("Add a project on your Mac."))
             }
             ForEach(models.projects) { project in
                 NavigationLink(project.name) {
@@ -379,7 +382,7 @@ struct SettingsView: View {
 
     private var appearanceSettings: some View {
         Group {
-            Picker("Theme", selection: Bindable(appearance).scheme) {
+            Picker("Color scheme", selection: Bindable(appearance).scheme) {
                 ForEach(AppearanceScheme.allCases) { item in Text(item.title).tag(item) }
             }.id("theme")
             Section("Accent") {
@@ -388,11 +391,11 @@ struct SettingsView: View {
                         appearance.accentHex = preset.hex
                     } label: {
                         HStack {
-                            Circle().fill(ToolrollColor.signal(for: preset.hex, fallback: ToolrollTheme.ink))
+                            RoundedRectangle(cornerRadius: DesignTokens.radiusSm).fill(ToolrollColor.signal(for: preset.hex, fallback: DesignTokens.tint))
                                 .frame(width: 22, height: 22)
-                            Text(preset.name)
+                            Text(SignalAccent.isDefaultInk(preset.hex) ? "System" : preset.name)
                             Spacer()
-                            if appearance.accentHex == preset.hex { Image(systemName: "checkmark") }
+                            if appearance.accentHex == preset.hex { Image(systemName: Vocabulary.Symbols.selected) }
                         }.contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -456,13 +459,13 @@ struct SettingsView: View {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 if let until = appState.approvalsUnlockedUntil(now: context.date) {
                     HStack {
-                        Label("Unlocked until \(until.formatted(date: .omitted, time: .shortened))", systemImage: "lock.open")
+                        Label("Unlocked until \(until.formatted(date: .omitted, time: .shortened))", systemImage: Vocabulary.Symbols.unlocked)
                         Spacer()
                         Button("Lock now") { Task { _ = await appState.lockPasskeyApprovals() } }
                             .disabled(appState.actionInFlight)
                     }
                 } else {
-                    Label { labelStack(registered ? "Approvals locked" : "No passkey yet", lockedDetail) } icon: { Image(systemName: "lock") }
+                    Label { labelStack(registered ? "Approvals locked" : "No passkey yet", lockedDetail) } icon: { Image(systemName: Vocabulary.Symbols.locked) }
                 }
             }.id("lock")
             if let policy = appState.passkeyStatus?.policy, paired {

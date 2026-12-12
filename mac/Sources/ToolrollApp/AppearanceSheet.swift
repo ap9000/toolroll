@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
 
 struct AppearanceSheet: View {
     @Bindable var store: WorkbenchStore
@@ -76,7 +77,7 @@ struct AppearanceSheet: View {
                         ForEach(SignalAccent.presets) { preset in
                             let selected = cfg.accent == preset.hex
                             let swatch: Color = {
-                                if SignalAccent.isDefaultInk(preset.hex) { return ToolrollPalette.ink }
+                                if SignalAccent.isDefaultInk(preset.hex) { return DesignTokens.tint }
                                 if let rgb = SignalAccent.parseRGB(preset.hex) { return Color(red: rgb.r, green: rgb.g, blue: rgb.b) }
                                 return ToolrollPalette.ink
                             }()
@@ -88,9 +89,9 @@ struct AppearanceSheet: View {
                                         .fill(swatch)
                                         .frame(width: 22, height: 22)
                                     if selected {
-                                        Image(systemName: "checkmark")
+                                        Image(systemName: Vocabulary.Symbols.selected)
                                             .font(.system(size: 10, weight: .bold))
-                                            .foregroundStyle(SignalAccent.isDefaultInk(preset.hex) ? ToolrollPalette.inverseInk : .white)
+                                            .foregroundStyle(SignalAccent.isDefaultInk(preset.hex) ? DesignTokens.tintOnAction : .white)
                                     }
                                 }
                                 .frame(width: 28, height: 28)
@@ -102,9 +103,9 @@ struct AppearanceSheet: View {
                                 .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel(preset.name)
+                            .accessibilityLabel(SignalAccent.isDefaultInk(preset.hex) ? "System" : preset.name)
                             .accessibilityAddTraits(selected ? .isSelected : [])
-                            .help(preset.name)
+                            .help(SignalAccent.isDefaultInk(preset.hex) ? "System" : preset.name)
                         }
                         Spacer(minLength: 4)
                         ColorPicker("Custom", selection: Binding(
@@ -275,7 +276,7 @@ struct AppearanceSheet: View {
                     .lineLimit(1)
                 Spacer()
                 if active {
-                    Image(systemName: "checkmark")
+                    Image(systemName: Vocabulary.Symbols.selected)
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(ToolrollPalette.live)
                 }

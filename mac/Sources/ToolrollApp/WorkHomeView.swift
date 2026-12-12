@@ -70,11 +70,11 @@ struct WorkHomeView: View {
                         } label: {
                             Text("Start Toolroll")
                                 .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(ToolrollPalette.inverseInk)
+                                .foregroundStyle(ToolrollPalette.onSignal)
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 5)
                                 .background(
-                                    RoundedRectangle(cornerRadius: NativeTokens.Radius.md).fill(ToolrollPalette.ink)
+                                    RoundedRectangle(cornerRadius: DesignTokens.radiusMd).fill(ToolrollPalette.signal)
                                 )
                         }
                         .buttonStyle(.plain)
@@ -215,7 +215,7 @@ struct WorkHomeView: View {
                                         .textSelection(.enabled)
                                         .padding(10)
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.card, style: .continuous))
+                                        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
                                 }
                             }
                             .padding(.horizontal, 2)
@@ -326,7 +326,7 @@ struct WorkHomeView: View {
                         VStack(spacing: 0) {
                             ForEach(recentContinuityChats) { thread in continuityChatRow(thread) }
                         }
-                        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.sheet))
+                        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet))
                     }
                 }
                 if needsTotal == 0 && !hasActiveWork
@@ -386,7 +386,7 @@ struct WorkHomeView: View {
             .padding(.horizontal, 12)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
-            .toolrollHoverSurface(cornerRadius: NativeTokens.Radius.md, isSelected: false)
+            .toolrollHoverSurface(cornerRadius: DesignTokens.radiusMd, isSelected: false)
         }
         .buttonStyle(.plain)
     }
@@ -459,15 +459,15 @@ struct WorkHomeView: View {
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
-                        .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.md, style: .continuous))
-                        .contentShape(RoundedRectangle(cornerRadius: NativeTokens.Radius.md, style: .continuous))
+                        .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
             }
         }
         .padding(14)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.sheet, style: .continuous))
+        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet, style: .continuous))
     }
 
     private var unifiedComposer: some View {
@@ -537,8 +537,8 @@ struct WorkHomeView: View {
                 Button { submitQuickPrompt() } label: {
                     Image(systemName: "arrow.up").font(.body.bold())
                         .frame(width: 32, height: 32)
-                        .foregroundStyle(ToolrollPalette.inverseInk)
-                        .background(ToolrollPalette.ink, in: Circle())
+                        .foregroundStyle(ToolrollPalette.onSignal)
+                        .background(ToolrollPalette.signal, in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(submitLabel)
@@ -553,7 +553,7 @@ struct WorkHomeView: View {
         .homeGlass()
         .overlay {
             if isComposerDropTargeted || quickPromptFocused {
-                RoundedRectangle(cornerRadius: NativeTokens.Radius.sheet)
+                RoundedRectangle(cornerRadius: DesignTokens.radiusSheet)
                     .strokeBorder(isComposerDropTargeted ? ToolrollPalette.live : ToolrollPalette.muted)
             }
         }
@@ -796,7 +796,7 @@ struct WorkHomeView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(ToolrollPalette.raised.opacity(0.55), in: RoundedRectangle(cornerRadius: NativeTokens.Radius.card, style: .continuous))
+            .background(ToolrollPalette.raised.opacity(0.55), in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
         }
     }
 
@@ -893,8 +893,8 @@ struct WorkHomeView: View {
 
     private func decisionCard(_ row: WorkRow, detailsKey: [String]) -> some View {
         let review = isReview(row)
-        let action = row.need?.question != nil ? "Answer" : review ? "Open result" :
-            row.need?.ask == "approve" || row.chip == "Plan ready" ? "Review plan" : "Open task"
+        let action = row.need?.question != nil ? "Answer" : review ? Vocabulary.Verbs.openResult :
+            row.need?.ask == "approve" || row.chip == "Plan ready" ? Vocabulary.Verbs.reviewPlan : "Open task"
         let details = reviewDetails?.key == detailsKey && reviewDetails?.steps.task.id == row.id ? reviewDetails : nil
         let steps = details?.steps
         let run = steps?.review?.run
@@ -927,9 +927,9 @@ struct WorkHomeView: View {
         } label: {
             HomeDecisionLabel(title: row.title, decision: decision, action: action,
                               metadata: WorkMetadata(changes, project: row.project, age: row.age, pr: decision.pr),
-                              tone: failed || row.status == .failed ? .failed : .needs, figure: details?.figure,
+                              tone: failed || row.status == .failed ? .failed : .needs, ready: review, figure: details?.figure,
                               ink: ToolrollPalette.ink, muted: ToolrollPalette.muted,
-                              paper: ToolrollPalette.paper, onInk: ToolrollPalette.inverseInk)
+                              paper: ToolrollPalette.paper, tint: ToolrollPalette.signal, onTint: ToolrollPalette.onSignal)
         }
         .buttonStyle(.plain)
         .contextMenu { TaskRowMenuItems(store: store, row: row) }
@@ -957,7 +957,7 @@ struct WorkHomeView: View {
                     runningChatRow(thread)
                 }
             }
-            .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.sheet))
+            .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet))
         }
     }
 
@@ -984,7 +984,7 @@ struct WorkHomeView: View {
             .padding(.horizontal, 12)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
-            .toolrollHoverSurface(cornerRadius: NativeTokens.Radius.md, isSelected: false)
+            .toolrollHoverSurface(cornerRadius: DesignTokens.radiusMd, isSelected: false)
         }
         .buttonStyle(.plain)
     }
@@ -1015,7 +1015,7 @@ struct WorkHomeView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .contentShape(Rectangle())
-            .toolrollHoverSurface(cornerRadius: NativeTokens.Radius.md, isSelected: false)
+            .toolrollHoverSurface(cornerRadius: DesignTokens.radiusMd, isSelected: false)
         }
         .buttonStyle(.plain)
         .contextMenu { TaskRowMenuItems(store: store, row: row) }
@@ -1051,7 +1051,7 @@ struct WorkHomeView: View {
                 .padding(.vertical, 6)
                 .padding(.horizontal, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.sm, style: .continuous))
+                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
                 .padding([.horizontal, .bottom], 16)
             }
             if canDismiss {
@@ -1063,7 +1063,7 @@ struct WorkHomeView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.sheet))
+        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet))
     }
 
     private func metadata(_ row: WorkRow) -> WorkMetadata {

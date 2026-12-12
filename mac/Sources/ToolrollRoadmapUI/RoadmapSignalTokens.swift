@@ -3,18 +3,18 @@ import ToolrollShared
 import ToolrollSharedUI
 
 public enum RoadmapSignal {
-    public static let ground = NativeTokens.ground
-    public static let paper = NativeTokens.paper
-    public static let raised = NativeTokens.raised
-    public static let ink = NativeTokens.ink
-    public static let inverseInk = NativeTokens.onSignal
-    public static let muted = NativeTokens.muted
-    public static let line = NativeTokens.line
-    public static let inputLine = NativeTokens.inputLine
-    public static let selection = NativeTokens.selection
-    public static let danger = NativeTokens.danger
-    public static let success = NativeTokens.success
-    public static let live = NativeTokens.live
+    public static let ground = DesignTokens.surfaceWindow
+    public static let paper = DesignTokens.surfaceCell
+    public static let raised = DesignTokens.surfaceRaised
+    public static let ink = DesignTokens.textPrimary
+    public static let inverseInk = DesignTokens.tintOnAction
+    public static let muted = DesignTokens.textSecondary
+    public static let line = DesignTokens.separator
+    public static let inputLine = DesignTokens.separator
+    public static let selection = DesignTokens.selection
+    public static let danger = DesignTokens.statusFailed
+    public static let success = DesignTokens.statusDone
+    public static let live = DesignTokens.statusWorking
 }
 
 public struct RoadmapButtonStyle: ButtonStyle {
@@ -41,23 +41,18 @@ public struct RoadmapButtonStyle: ButtonStyle {
         }()
         let bg: Color = {
             switch variant {
-            case .primary: return RoadmapSignal.ink.opacity(configuration.isPressed ? 0.85 : 1)
-            case .outline: return configuration.isPressed ? RoadmapSignal.selection : RoadmapSignal.paper
+            case .primary: return DesignTokens.tintAction.opacity(configuration.isPressed ? 0.85 : 1)
+            case .outline: return configuration.isPressed ? RoadmapSignal.selection : RoadmapSignal.raised
             case .ghost: return configuration.isPressed ? RoadmapSignal.selection : Color.clear
             }
         }()
-        let border: Color = variant == .outline ? RoadmapSignal.line : Color.clear
         return configuration.label
             .font(.system(size: compact ? 11.5 : 12.5, weight: variant == .primary ? .semibold : .medium))
             .foregroundStyle(fg)
             .padding(.horizontal, compact ? 8 : 12)
             .padding(.vertical, compact ? 4 : 6)
-            .background(bg, in: RoundedRectangle(cornerRadius: NativeTokens.Radius.sm, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: NativeTokens.Radius.sm, style: .continuous)
-                    .strokeBorder(border, lineWidth: 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: NativeTokens.Radius.sm, style: .continuous))
+            .background(bg, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
     }
 }
 
@@ -70,8 +65,8 @@ public struct RoadmapColumnGlyph: View {
 
     public var body: some View {
         switch role {
-        case "inbox": Image(systemName: "tray").accessibilityHidden(true)
-        case "next_up": Image(systemName: "text.line.first.and.arrowtriangle.forward").accessibilityHidden(true)
+        case "inbox": Image(systemName: Vocabulary.Symbols.inbox).accessibilityHidden(true)
+        case "next_up": Image(systemName: Vocabulary.Symbols.nextUp).accessibilityHidden(true)
         case "in_progress": WorkStatusSymbol(.live)
         case "done": WorkStatusSymbol(.done)
         case "needs": WorkStatusSymbol(.needs)

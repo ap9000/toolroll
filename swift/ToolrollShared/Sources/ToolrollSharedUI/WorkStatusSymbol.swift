@@ -1,6 +1,18 @@
 import SwiftUI
 import ToolrollShared
 
+public extension WorkTone {
+    var systemImage: String {
+        switch self {
+        case .needs: Vocabulary.Status.needsYou.sf
+        case .live: Vocabulary.Status.building.sf
+        case .done: Vocabulary.Status.complete.sf
+        case .failed: Vocabulary.Status.failed.sf
+        case .neutral: Vocabulary.Status.waiting.sf
+        }
+    }
+}
+
 /// Pair with visible status text so VoiceOver announces the state once.
 public struct WorkStatusSymbol: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -18,25 +30,16 @@ public struct WorkStatusSymbol: View {
         case .failed: DesignTokens.statusFailed
         case .needs: DesignTokens.statusNeeds
         case .live: DesignTokens.statusWorking
-        case .neutral: .secondary
-        }
-    }
-
-    private var symbol: String {
-        switch tone {
-        case .done: Vocabulary.Status.complete.sf
-        case .failed: Vocabulary.Status.failed.sf
-        case .live: Vocabulary.Status.building.sf
-        case .needs, .neutral: tone.systemImage
+        case .neutral: DesignTokens.textSecondary
         }
     }
 
     public var body: some View {
         Group {
             if tone == .live && animate && !reduceMotion {
-                ProgressView().controlSize(.mini)
+                ProgressView().controlSize(.mini).tint(color)
             } else {
-                Image(systemName: symbol).foregroundStyle(color).font(.caption.weight(.semibold))
+                Image(systemName: tone.systemImage).foregroundStyle(color).font(.caption.weight(.semibold))
             }
         }
         .frame(width: 16)

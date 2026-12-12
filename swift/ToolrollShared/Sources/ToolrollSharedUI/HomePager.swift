@@ -21,11 +21,11 @@ public struct HomePager<Item: Identifiable, Card: View>: View where Item.ID == S
             VStack(spacing: 4) {
                 HStack {
                     Spacer()
-                    arrow("Previous card", icon: "chevron.left", to: index - 1)
+                    arrow("Previous card", icon: Vocabulary.Symbols.back, to: index - 1)
                     Text("\(index + 1) / \(items.count)")
-                        .font(.footnote.monospacedDigit()).foregroundStyle(NativeTokens.muted)
+                        .font(.footnote.monospacedDigit()).foregroundStyle(DesignTokens.textSecondary)
                         .accessibilityLabel("Card \(index + 1) of \(items.count)")
-                    arrow("Next card", icon: "chevron.right", to: index + 1)
+                    arrow("Next card", icon: Vocabulary.Symbols.next, to: index + 1)
                 }
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 0) {
@@ -55,7 +55,7 @@ public struct HomePager<Item: Identifiable, Card: View>: View where Item.ID == S
     private func arrow(_ name: String, icon: String, to index: Int) -> some View {
         Button {
             guard items.indices.contains(index) else { return }
-            withAnimation(reduceMotion || !animate ? nil : .easeOut(duration: 0.3)) { selection = items[index].id }
+            withAnimation(reduceMotion || !animate ? nil : .easeOut(duration: DesignTokens.motionPage)) { selection = items[index].id }
         } label: {
             Image(systemName: icon)
                 #if os(iOS)
@@ -63,7 +63,7 @@ public struct HomePager<Item: Identifiable, Card: View>: View where Item.ID == S
                 #else
                 .frame(width: 32, height: 32)
                 #endif
-                .background(NativeTokens.paper, in: Circle())
+                .background(DesignTokens.surfaceCell, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

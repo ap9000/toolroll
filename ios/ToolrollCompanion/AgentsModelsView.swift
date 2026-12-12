@@ -1,3 +1,4 @@
+import ToolrollSharedUI
 import SwiftUI
 import ToolrollCompanionCore
 
@@ -68,7 +69,7 @@ struct AgentsModelsView: View {
                         chat.open(.lead)
                         dismiss()
                     } label: {
-                        Label("All projects", systemImage: "bubble.left.and.bubble.right")
+                        Label("All projects", systemImage: Vocabulary.Symbols.chat)
                     }
                 }
             }
@@ -103,9 +104,9 @@ struct AgentsModelsView: View {
                             dismiss()
                         } label: {
                             HStack {
-                                Label(recent.title, systemImage: "checklist")
+                                Label(recent.title, systemImage: Vocabulary.Symbols.thread)
                                 Spacer()
-                                if recent.thread == chat.thread { Image(systemName: "checkmark") }
+                                if recent.thread == chat.thread { Image(systemName: Vocabulary.Symbols.selected) }
                             }
                             .frame(minHeight: 44)
                         }
@@ -151,7 +152,7 @@ struct AgentsModelsView: View {
                             }
                         }
                         Spacer(minLength: 0)
-                        if data.canChange { Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary) }
+                        if data.canChange { Image(systemName: Vocabulary.Symbols.next).font(.footnote).foregroundStyle(.secondary) }
                     }
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
@@ -188,12 +189,12 @@ struct AgentsModelsView: View {
             }
             Button { Task { await load(check: true) } } label: {
                 if checking { ProgressView("Checking…") }
-                else { Label("Check", systemImage: "arrow.clockwise") }
+                else { Label("Check", systemImage: Vocabulary.Symbols.refresh) }
             }
             .disabled(checking)
             .id("check")
             NavigationLink { setup(data) } label: {
-                Label("Add an agent", systemImage: "plus")
+                Label("Add an agent", systemImage: Vocabulary.Symbols.add)
             }.id("add")
         }
     }
@@ -280,7 +281,7 @@ private struct AgentMark: View {
             if let id, let mark = UIImage(named: "Agent-" + id) {
                 Image(uiImage: mark).resizable().scaledToFit()
             } else {
-                Image(systemName: "cpu")
+                Image(systemName: Vocabulary.Symbols.agents)
             }
         }
         .frame(width: 24, height: 24)
@@ -325,7 +326,7 @@ private struct ModelList: View {
                                 HStack {
                                     Text(option.label).multilineTextAlignment(.leading)
                                     Spacer()
-                                    if selected { Image(systemName: "checkmark") }
+                                    if selected { Image(systemName: Vocabulary.Symbols.selected) }
                                 }
                                 .frame(minHeight: 44)
                                 .contentShape(Rectangle())
