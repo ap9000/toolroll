@@ -199,8 +199,9 @@ const metaOf = (project: string | null, age: string): string => [project, age].f
  * and everyday decisions/questions/flows wear the kit's quiet ink-dot chip so the list can be triaged at a glance. */
 function askChipTone(row: BrowserHomeRow, word: string): Item["chip"]["tone"] {
   if (row.ask === "release") return "needs";
-  if (row.ask === "review" || word === "Ready") return "done";
+  // A failure reads as one whatever group it sits in (a failed build waits in Review).
   if (row.ask === "wrong" || /^(Failed|Blocked|Stopped|Plan didn't pass|Checks failed)/i.test(word)) return "failed";
+  if (row.ask === "review" || word === "Ready") return "done";
   return "ask";
 }
 /** A waiting row keeps its source's own chip and act (No builder → Connect a builder, Plan didn't pass → Plan again);

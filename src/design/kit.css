@@ -63,19 +63,19 @@
 @keyframes k-spin { to { transform: rotate(360deg); } }
 @keyframes k-draw { to { stroke-dashoffset: 0; } }
 
-/* ---------- Status: five words, one tone each ---------- */
-.k-chip { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 7px; border-radius: 6px; font: var(--so-typography-badge); background: var(--so-neutral-soft); color: var(--so-neutral-ink); white-space: nowrap; flex: none; }
-.k-chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--dot, var(--so-muted)); flex: none; }
-.k-chip.needs { background: var(--so-needs); color: var(--so-on-signal); }
-.k-chip.needs::before { display: none; }
-.k-chip.ask { background: var(--so-neutral-soft); color: var(--so-ink); --dot: var(--so-needs); }
-.k-chip.live { background: var(--so-info-soft); color: var(--so-live-ink); --dot: var(--so-info); }
-.k-chip.done { background: var(--so-success-soft); color: var(--so-done-ink); --dot: var(--so-success); }
-.k-chip.failed { background: var(--so-danger-soft); color: var(--so-fail-ink); --dot: var(--so-danger); }
-.k-chip.nodot::before { display: none; }
-.k-count { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; font: 500 11px/18px var(--so-font-sans); font-variant-numeric: tabular-nums; background: var(--so-neutral-soft); color: var(--so-neutral-ink); }
-.k-count.ink { background: var(--so-ink); color: var(--so-paper); }
-.k-count.zero { background: transparent; color: var(--so-muted); }
+/* ---------- Status: five words, one tone each ----------
+ * Status is type, not a capsule: a word in the line's own rhythm, coloured only where colour carries meaning
+ * (a failure, something live). No tinted backgrounds, no dots, no pills. Counts are plain tabular numerals. */
+.k-chip { display: inline-flex; align-items: baseline; height: auto; padding: 0; border-radius: 0; background: none; font: 500 13px/1.4 var(--so-font-sans); letter-spacing: -0.003em; color: var(--so-muted); white-space: nowrap; flex: none; }
+.k-chip::before { display: none; }
+.k-chip.needs { background: none; color: var(--so-ink); font-weight: 600; }
+.k-chip.ask { background: none; color: var(--so-ink); }
+.k-chip.live { background: none; color: var(--so-live-ink); }
+.k-chip.done { background: none; color: var(--so-muted); }
+.k-chip.failed { background: none; color: var(--so-fail-ink); }
+.k-count { display: inline-flex; align-items: baseline; min-width: 0; height: auto; padding: 0; border-radius: 0; background: none; font: 500 13px/1.4 var(--so-font-sans); font-variant-numeric: tabular-nums; color: var(--so-muted); }
+.k-count.ink { background: none; color: var(--so-ink); font-weight: 600; }
+.k-count.zero { background: none; color: var(--so-muted); }
 .k-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dot, var(--so-muted)); flex: none; display: inline-block; }
 .k-dot.needs { --dot: var(--so-needs); }
 
@@ -84,7 +84,7 @@
 .k-seg > a, .k-seg > button { display: inline-flex; align-items: center; gap: 6px; height: 26px; min-height: 0; margin: 0; padding: 0 9px; border: 0; border-radius: 7px; background: transparent; color: var(--so-muted); font: var(--so-typography-label); font-size: 12.5px; white-space: nowrap; text-decoration: none; cursor: pointer; box-shadow: none; }
 .k-seg > [aria-current], .k-seg > [aria-pressed="true"], .k-seg > [aria-selected="true"] { background: var(--so-paper); color: var(--so-ink); box-shadow: inset 0 0 0 1px var(--so-field-line); }
 .k-seg .k-count { background: transparent; padding: 0 1px; min-width: 0; color: inherit; height: auto; line-height: 1; }
-.k-seg .k-count.ink { background: var(--so-ink); color: var(--so-paper); padding: 0 5px; min-width: 18px; height: 18px; line-height: 18px; }
+.k-seg .k-count.ink { background: none; color: inherit; font-weight: 600; padding: 0 1px; min-width: 0; height: auto; line-height: 1; }
 .k-tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--so-line); margin: 0; padding: 0; }
 .k-tabs > button, .k-tabs > a { display: inline-flex; align-items: center; gap: 6px; min-height: 0; margin: 0 0 -1px; padding: 10px 0; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--so-muted); font: var(--so-typography-label); text-decoration: none; cursor: pointer; box-shadow: none; transition: color var(--m-quick) var(--m-ease), border-color var(--m-quick) var(--m-ease); }
 .k-tabs > [aria-selected="true"], .k-tabs > [aria-current] { color: var(--so-ink); border-bottom-color: var(--so-ink); }
