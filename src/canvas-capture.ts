@@ -50,6 +50,13 @@ export interface CanvasCaptureRunnerDeps {
 
 const SETUP = "Open Canvas on your Mac and choose Set up capture. Approve a server or HTML files.";
 
+function busyCapture(project: string, web: boolean): CanvasCaptureStatus {
+  return {
+    project, state: "failed", progress: null, capturedCount: 0, startedAt: null, finishedAt: null,
+    error: "A capture is already running. Try again in a moment.", capabilities: { web, app: [] },
+  };
+}
+
 // The outer document has no project markup. A sandboxed data frame has an opaque origin, no scripts,
 // forms, popups or top navigation. Both documents forbid network resources, even during parsing.
 function offlineDocument(html: string): string {
@@ -141,7 +148,8 @@ export class CanvasCaptureManager {
     const digest = this.digest(repo);
     const capabilities = { web: digest !== null, app: [] };
     const saved = this.jobs.get(repo);
-    if (saved && (saved.digest === digest || saved.job.state === "running")) return { ...saved.job, project: projectId, capabilities };
+    if (saved && saved.digest === digest) return { ...saved.job, project: projectId, capabilities };
+    if (saved?.job.state === "running") return busyCapture(projectId, capabilities.web);
     return {
       project: projectId,
       state: "idle",
@@ -155,8 +163,14 @@ export class CanvasCaptureManager {
   }
 
   start(input: CanvasCaptureStartInput, checkAccess: () => void = () => {}): CanvasCaptureStatus {
-    const existing = this.jobs.get(input.repo)?.job;
-    if (existing?.state === "running") return this.status(input.projectId, input.repo);
+    const web = (input.target === "all" || input.target === "web") && input.surface === undefined;
+    const existing = this.jobs.get(input.repo);
+    if (existing?.job.state === "running") {
+      if (web && (input.digest === undefined || input.digest === existing.digest)) {
+        return this.status(input.projectId, input.repo);
+      }
+      return busyCapture(input.projectId, this.digest(input.repo) !== null);
+    }
     if (this.activeProject !== null || this.shutdown.signal.aborted) {
       throw Object.assign(new Error("Another project is capturing screens on your Mac right now. Try again in a moment."), { code: "busy" });
     }
@@ -175,7 +189,6 @@ export class CanvasCaptureManager {
       capabilities,
     };
     this.jobs.set(input.repo, { digest: config?.digest ?? null, job });
-    const web = (input.target === "all" || input.target === "web") && input.surface === undefined;
     if (!config || !web || (input.digest !== undefined && input.digest !== config.digest)) {
       job.state = "failed";
       job.progress = null;
@@ -208,7 +221,6 @@ export class CanvasCaptureManager {
       this.onUpdated?.();
     }).catch((err: unknown) => {
       job.state = "failed";
-      this.jobs.set(input.repo, { digest: this.digest(input.repo), job });
       job.error = err instanceof Error && !("path" in err) && !("syscall" in err)
         ? err.message : "Couldn't save the screens. Check the available disk space on your Mac.";
       job.progress = null;
@@ -224,7 +236,11 @@ export class CanvasCaptureManager {
     const check = () => {
       checkAccess();
       this.shutdown.signal.throwIfAborted();
-      if (this.digest(repo) !== config.digest) throw new Error(SETUP);
+      if (this.digest(repo) !== config.digest) {
+        // Report the changed target before cleanup releases the capture slot.
+        this.onUpdated?.();
+        throw new Error(SETUP);
+      }
     };
     const stateKey = await canvasWebStateKey(repo) ?? "latest";
     check();

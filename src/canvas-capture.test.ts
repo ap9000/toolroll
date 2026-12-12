@@ -75,6 +75,31 @@ test("errors from one job do not follow a replacement target", async () => {
   expect(manager.status("one", repo).state).toBe("idle");
 });
 
+test.each(["fails", "succeeds"])("a replacement can retry after the running capture %s", async outcome => {
+  const { repo, home } = world;
+  approveServer(home, repo);
+  const first = Promise.withResolvers<number>();
+  execute.mockReturnValueOnce(first.promise);
+  manager.start({ projectId: "mac", repo, target: "web", digest: manager.digest(repo)! });
+  approveStatic(home, repo);
+  const replacement = { projectId: "phone", repo, target: "all" as const, digest: manager.digest(repo)! };
+  const refused = manager.start(replacement);
+  const pending = manager.status("phone", repo);
+  if (outcome === "fails") first.reject(new Error("Server stopped"));
+  else first.resolve(7);
+  expect(refused).toMatchObject({
+    project: "phone", state: "failed", error: expect.stringMatching(/already running/i), startedAt: null, progress: null,
+  });
+  expect(pending.state).not.toBe("running");
+  await vi.waitFor(() => expect(manager.status("phone", repo)).toMatchObject({ state: "idle", capturedCount: 0, error: null }));
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(manager.start(replacement).state).toBe("running");
+  await manager.close();
+  expect(execute).toHaveBeenCalledTimes(2);
+  expect(execute).toHaveBeenLastCalledWith(replacement, expect.any(Function));
+  expect(manager.status("phone", repo)).toMatchObject({ state: "done", capturedCount: 2, error: null });
+});
+
 test("a rehearsal cannot use the person's approval", () => {
   const { repo, home } = world;
   approveStatic(home, repo);
