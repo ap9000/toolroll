@@ -69,7 +69,7 @@ test("All leads with what needs you, Decide / Review / Unblock with exact counts
   expect(document.querySelector('[data-row="a"] .k-row-d')?.textContent).toBe("Plan ready");
   expect(document.querySelector('[data-row="r"] .k-row-d .k-chip')).not.toBeNull();
   expect(document.querySelector('[data-row="r"] .k-chip')?.textContent).toBe("Review needed");
-  expect(document.querySelector('[data-row="w"] .k-chip.live')?.textContent).toBe("Building");
+  expect(document.querySelector('[data-row="w"] [role=status]')?.getAttribute("aria-label")).toBe("Building");
   expect(document.querySelector('[data-row="a"] .k-row-t')?.getAttribute("href")).toBe("/t/a");
   expect(document.querySelector('[data-row="setup:builder"] .k-row-t')?.getAttribute("href")).toBe("/start-builder");
   expect([...document.querySelectorAll("[data-row] .k-row-a .k-btn")].map(one => one.textContent)).toEqual(["Review plan", "Answer", "Review and retry", "Start a builder", "Watch"]);
@@ -133,7 +133,7 @@ test("900px and narrower: one column, Needs you first, no panel, and a row is a 
   await act(async () => { link.dispatchEvent(click); });
   expect(click.defaultPrevented).toBe(false);
   expect(document.querySelector("[data-group]")?.getAttribute("data-group")).toBe("decide");
-  expect(document.querySelector(".k-dock")?.textContent).toContain("New task");
+  expect(document.querySelector<HTMLSelectElement>("#home-mode")?.value).toBe("task");
 });
 
 test("Work uses the result’s own outcome in All and the review filter, even when its ask says Ready", async () => {
@@ -213,7 +213,7 @@ test("901 to 1149px: nothing opens by itself; a chosen row opens as a drawer ove
 test("no task yet: what to do first and New task", async () => {
   await mount(view({ needs: [], needsCount: 0, empty: { title: "No tasks yet", text: "Describe a change in a sentence; an agent writes a plan for you to approve." }, list: list({ rows: [] }) }));
   expect(document.querySelector(".k-empty-t")?.textContent).toBe("No tasks yet");
-  expect(document.querySelector(".so-work-list .k-btn-primary")?.getAttribute("href")).toBe("/tasks/new");
+  expect(document.querySelector(".so-work-list .k-empty a")?.getAttribute("href")).toBe("/tasks/new");
 });
 
 // The yellow word itself is guarded everywhere by the design folder's own test; here, the tokens Work must not reach for.
@@ -559,7 +559,7 @@ test.each([
   );
   expect(report.isConnected).toBe(true);
   expect(report.querySelector('[role="alert"]')?.textContent).toBe(words);
-  expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  expect([...document.querySelectorAll('[role="alert"]')].map(alert => alert.textContent).filter(Boolean)).toEqual([words]);
   expect(report.querySelector("blockquote")?.textContent).toBe(hpRow.agentQuote!.text);
   expect(document.querySelector("[data-work-said]")).toBeNull();
   await act(async () => dismiss.click());
@@ -597,4 +597,37 @@ test("one Dismiss at a time per report, and a late success doesn't move a newer 
   await act(async () => thirdRow.click());
   await act(async () => finish(Response.json({ outcome: "done", words: "Dismissed." })));
   expect(pane().querySelector(".so-open-t")?.textContent).toBe("Third report");
+});
+
+test("phone card navigation keeps the exact result and never answers a decision", async () => {
+  narrow(390);
+  await mount(view());
+  const first = document.querySelector<HTMLAnchorElement>('[data-row="a"] .k-row-t')!;
+  first.focus();
+  await act(async () => { first.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+  expect(document.activeElement?.closest("[data-row]")?.getAttribute("data-row")).toBe("q");
+  expect(document.querySelector('[data-row="r"] .k-row-t')?.getAttribute("href")).toBe("/t/r?tab=result&run=3");
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("the list exposes only supplied diff totals and distinguishes active work from a queue", async () => {
+  const rows = list().rows;
+  rows[3] = { ...rows[3]!, diff: { additions: 519, deletions: 259 } };
+  await mount(view({ list: list({ rows }) }));
+  expect(document.querySelector('[data-row="d"]')?.textContent).toContain("+519 −259");
+  expect(document.querySelector('[data-row="w"] [role=status]')).not.toBeNull();
+  expect(document.querySelector('[data-row="k"] [role=status]')).toBeNull();
+  expect(document.querySelector('[data-row="k"]')?.textContent).not.toContain("+0");
+});
+
+test("Home keeps plan evidence with the right task and shows a blocked build without an active status", async () => {
+  const rows = list().rows;
+  rows[0] = { ...rows[0]!, need: { ...row("a"), plan: { summary: "Round the balance after tax", facts: ["2 paths", "1 check"] } } };
+  rows[1] = { ...rows[1]!, blocked: true, detail: "Waiting for ledger access" };
+  await mount(view({ list: list({ rows }), needs: [{ key: "decide", label: "Decide", count: 1, rows: [] }] }));
+  const plan = document.querySelector('[data-row="a"]')!;
+  expect(plan.textContent).toContain("Round the balance after tax");
+  expect(plan.textContent).toContain("2 paths · 1 check");
+  expect(document.querySelector('[data-row="w"] [role=status]')).toBeNull();
+  expect(document.querySelector('[data-row="w"]')?.textContent).toContain("Waiting for ledger access");
 });

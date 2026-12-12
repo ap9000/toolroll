@@ -754,3 +754,58 @@ test("a Send back still on its way when the person leaves and comes back: no sec
   expect(pane().querySelector("[data-work-said-act=in-flight]")).toBeNull();
   expect(posts()).toHaveLength(1);
 });
+
+test.each(["refused", "queued", "lost", "existing"])("Home sends only to the selected chat and preserves drafts (%s)", async outcome => {
+  const { askDraft, restoreDraft, saveDraft, emptyDraft, editDraft } = await import("./workspace-client.js");
+  const navigate = vi.spyOn(window.location, "assign").mockImplementation(() => {});
+  sessionStorage.clear();
+  const project = "/shop";
+  const view = { ...homeOf([]), project };
+  const workspace = workspaceOf("a", null, { view, path: "/" });
+  const request = "d".repeat(32);
+  const session = outcome === "lost" ? 0 : 5;
+  const scope = { user: "alex", session, task: "project:" + project };
+  const chat = workspaceOf("a", null, { path: "/chat", refreshUrl: "/chat?project=%2Fshop", view: null, conversation: { sessionId: session, user: "alex", version: "1", messages: [],
+    taskId: null, project, resultRunId: null, pendingTurnId: null, requestId: request, maxChars: 1000 } });
+  let different = true;
+  if (outcome === "existing") saveDraft(sessionStorage, scope, editDraft(emptyDraft(request), "Keep my question"));
+  answer = call => {
+    if (call.method === "GET") {
+      if (call.url.includes("request=" + request)) return json({ ...chat, conversation: { ...chat.conversation, sessionId: 7 }, receipt: { request, received: true } });
+      return json(different ? { ...chat, conversation: { ...chat.conversation, project: "/other" } } : chat);
+    }
+    if (outcome === "lost") throw new TypeError("connection lost");
+    if (outcome === "queued") return json({ ok: true, queued: true, session, request }, 202);
+    return json({ ok: false, said: "Chat unavailable" }, 409);
+  };
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  await act(async () => root!.render(createElement(FormToken.Provider, { value: workspace.csrf }, createElement(WorkView, { view, workspace }))));
+  const box = host.querySelector<HTMLTextAreaElement>("#home-text")!;
+  const mode = host.querySelector<HTMLSelectElement>("#home-mode")!;
+  await act(async () => { mode.value = "ask"; mode.dispatchEvent(new Event("change", { bubbles: true })); });
+  const text = "Where did the receipts go?";
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, text);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const send = host.querySelector<HTMLButtonElement>(".k-send")!;
+  await act(async () => { send.click(); });
+  expect(posts()).toHaveLength(0);
+  different = false;
+  await act(async () => { send.click(); send.click(); });
+  if (outcome === "existing") {
+    expect(posts()).toHaveLength(0);
+    expect(restoreDraft(sessionStorage, scope, request, 1000).text).toBe("Keep my question");
+    expect(box.value).toBe(text);
+  } else {
+    expect(posts()).toHaveLength(1);
+    expect(posts()[0]?.url).toBe("/chat");
+    expect(Object.fromEntries(new URLSearchParams(posts()[0]!.body))).toMatchObject({ message: text, project, request, "request-session": String(session) });
+    expect(restoreDraft(sessionStorage, scope, request, 1000).pending).toBeNull();
+    expect(askDraft(workspace.csrf, project)).toBe(outcome === "refused" ? text : "");
+    if (outcome === "refused") expect(box.value).toBe(text);
+    else expect(navigate).toHaveBeenCalledWith("/chat?project=%2Fshop");
+  }
+  sessionStorage.clear();
+});

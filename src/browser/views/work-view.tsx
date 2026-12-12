@@ -14,7 +14,7 @@
  */
 import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import type { BrowserHomeAsk, BrowserHomeRow, BrowserTaskRow, BrowserTaskView, BrowserWorkspace, BrowserWorkView } from "../../browser-workspace.js";
-import { KButton, KChip, KComposer, KCount, KDisclose, KDock, KEmpty, KGroup, KLinkButton, KLinkSeg, KNotice, KPageHeader, KRadios, KRow, RowStatusGlyph, pressedByPerson, useKMenu } from "../ui/kit/index.js";
+import { KButton, KChip, KComposer, KCount, KDisclose, KEmpty, KGroup, KLinkButton, KLinkSeg, KNotice, KPageHeader, KRadios, KRow, RowStatusGlyph, pressedByPerson, useKMenu } from "../ui/kit/index.js";
 import { FormToken, PostForm } from "../ui/index.js";
 import { WORKSPACE_NUDGE } from "../live-task.js";
 import { matchesTeamFilter, presenceSummary, useWorkspacePresence, type TeamFilter } from "../presence.js";
@@ -22,13 +22,14 @@ import { keyed } from "../mutation-key.js";
 import { ACT_TIMEOUT_MS, mintedNonce, mintRead, postInPlace, REDRAW_HOLD_MS, selectionRead, sentence, snapshotOf, taskViewOf } from "../act.js";
 import type { DecideDeckActApi } from "./decide-deck.js";
 import type { MoveTaskRef } from "./move-to-roadmap-dialog.js";
+import { HomeComposer } from "./home-composer.js";
 import { HomeApproval, SELECTION_SETTLE_MS } from "./home-approval.js";
 import { AgentReport } from "./agent-report.js";
 import { ShellOverlay, useNeeds } from "../shell.js";
 import { RestoreAct, TaskBoard, ToolsMenu, usageSummary } from "./tasks-view.js";
 import { TaskVitals, WithCode } from "./task-facts.js";
 import { keepNeedsOrder, NeedsOrderSelect, ORDER_WORDS, withNeedsOrder, workNeedGroups, type NeedsOrder } from "../needs-order.js";
-import { ON_SERVER, renderMatches, searchOf, useBrowserState, usePagePath } from "../render-env.js";
+import { ON_SERVER, renderMatches, renderNow, renderZone, searchOf, useBrowserState, usePagePath } from "../render-env.js";
 
 const nudge = () => window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
 const matches = (query: string): boolean => renderMatches(query);
@@ -194,7 +195,7 @@ type Item = { id: string; title: string; href: string; meta: string; detail: str
   home: BrowserHomeRow | null; task: BrowserTaskRow | null };
 type Section = { key: string; label: string; count: number; items: Item[] };
 
-const metaOf = (project: string | null, age: string): string => [project, age].filter(Boolean).join(" · ");
+const metaOf = (project: string | null, age: string): string => [project, age.replace(/ ago$/, "")].filter(Boolean).join(" · ");
 /** A task carries its projected outcome even inside Needs you. Keep an approval refusal or a changed route
  * visible, and drop only the ordinary plan prompt. Non-task asks have their own line and action. */
 function homeItem(row: BrowserHomeRow, task?: BrowserTaskRow): Item {
@@ -202,8 +203,10 @@ function homeItem(row: BrowserHomeRow, task?: BrowserTaskRow): Item {
   const act = row.action?.label ?? ASK_ACT[ask];
   const plan = ask === "approve" && act === "Review plan" && (!task?.chip || task.chip === "Plan");
   const chip: Item["chip"] = task && !plan ? task.word : { word: ASK_CHIP[ask], tone: ask === "wrong" ? "failed" : "ask" };
-  const detail = task?.ask === "review" ? task.detail ?? task.reviewCheck ?? null : plan && !task?.detail ? null : row.agentQuote ? row.line : row.reason ?? row.line;
-  return { id: row.id, title: row.title, href: row.href, meta: metaOf(row.project, row.age), detail, chip, act, home: row, task: task ?? null };
+  const detail = task?.ask === "review" ? task.detail ?? task.reviewCheck ?? null
+    : plan && !task?.detail ? row.plan?.summary ?? null
+    : row.agentQuote ? row.line : row.reason ?? row.line;
+  return { id: row.id, title: row.title, href: row.href, meta: metaOf(row.project ?? task?.project ?? null, row.age), detail, chip, act, home: row, task: task ?? null };
 }
 const taskItem = (row: BrowserTaskRow, act: string): Item => ({ id: row.id, title: row.title, href: row.href, meta: metaOf(row.project, row.age), detail: row.detail ?? row.reviewCheck ?? null,
   chip: row.word, act, home: null, task: row });
@@ -259,6 +262,13 @@ export type DecideDeckSlot = ComponentType<{ project: string | null; projectName
 function WorkNeedsCount({ workspace }: { workspace: BrowserWorkspace }) {
   const { count, saturated } = useNeeds(workspace);
   return <><KCount n={count} ink />{saturated && "+"}</>;
+}
+
+function greeting(user: string): string {
+  const hour = Number(new Intl.DateTimeFormat("en", { hour: "numeric", hourCycle: "h23", timeZone: renderZone() }).format(renderNow()));
+  const name = user.trim().split(/[ @._-]/)[0] ?? "";
+  const time = hour < 12 ? "morning" : hour < 18 ? "afternoon" : "evening";
+  return `Good ${time}${name ? ", " + name.charAt(0).toUpperCase() + name.slice(1) : ""}`;
 }
 
 export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkView; DecideDeck?: DecideDeckSlot; workspace?: BrowserWorkspace | null }) {
@@ -396,6 +406,74 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
       board ? { label: "List", href: view.list.layouts.list } : { label: "Board", href: view.list.layouts.board },
     ]} />
   </div>;
+  const cards = sections.filter(section => view.needs.some(group => group.key === section.key));
+  const rest = sections.filter(section => !cards.includes(section));
+  const count = cards.reduce((sum, section) => sum + section.count, 0);
+  const sectionView = (section: Section) => <section key={section.key} className="so-work-grp" aria-label={`${section.label}, ${section.count}`} data-group={section.key}>
+    <KGroup label={section.label} count={<KCount n={section.count} />} />
+    {section.items.map(item => {
+      const canPick = selecting && movableById.has(item.id);
+      const checked = canPick && picked.has(item.id);
+      const problemId = harnessProblemIdOf(item.id);
+      const error = problemId === null ? undefined : dismissErrors[problemId];
+      const diff = item.task?.diff;
+      const working = item.home === null && item.chip.tone === "live" && item.task?.rank === 1 && !item.task.blocked;
+      const check = item.home && item.task?.reviewCheck;
+      const showWord = !item.task?.blocked && (item.home !== null || item.chip.word !== section.label);
+      const detail = item.detail !== item.chip.word && item.detail !== item.title ? item.detail : null;
+      const meta = [
+        ...(item.home?.plan?.facts ?? []),
+        check && check !== item.detail && check !== item.chip.word ? check : null,
+        !item.home?.project && !item.task?.project && view.project ? view.projectName : null,
+        item.meta, presenceSummary(presence?.tasks[item.id]),
+      ].filter(Boolean).join(" · ");
+      const quote = item.home?.agentQuote;
+      const action = item.home?.action ?? item.task?.need?.action ?? item.task?.action;
+      const link = item.act === "Open result" && action ? action.href : item.href;
+      const navigate = item.act === "Open result" || item.act === "Open";
+      return <div key={item.id} data-row={item.id} data-selected={item.id === shownId && !oneColumn ? "" : undefined}
+        className={`so-work-row${item.home ? " so-decision" : ""}${item.id === leaving ? " so-ti-leave" : ""}${canPick ? " so-work-row-pick" : ""}`}
+        onClick={event => {
+          const target = event.target as HTMLElement;
+          if (target.closest("input, form, button")) return;
+          if (canPick) {
+            if (target.closest("a")) event.preventDefault();
+            togglePick(item.id);
+            return;
+          }
+          if (oneColumn || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+          // The row is one choice: its title and its act both select it, in place.
+          if (target.closest("a")) event.preventDefault();
+          if (drawer) event.currentTarget.querySelector<HTMLElement>(".k-row-t")?.focus({ preventScroll: true });
+          choose(item.id);
+        }}>
+        {canPick && (
+          <input type="checkbox" className="so-work-check" aria-label={`Select ${item.title}`}
+            checked={checked} data-work-pick={item.id} onChange={() => togglePick(item.id)} />
+        )}
+        <KRow href={link} chip={<RowStatusGlyph tone={item.task?.blocked ? "" : item.chip.tone} verified={item.detail?.startsWith("Checks passed") ?? false} />} title={item.title}
+          desc={<>{working ? <span className="so-shimmer" role="status" aria-label={item.chip.word}>Working…</span>
+            : showWord && <KChip word={item.chip.word} tone={item.chip.tone} dot={false} />}
+            {detail && <>{(working || showWord) && " · "}{quote ? detail : <WithCode text={detail} />}</>}</>}
+          meta={<>
+            {diff && <><span className="so-work-diff"><span>+{diff.additions}</span> <span>−{diff.deletions}</span></span>{meta && " · "}</>}
+            {meta}
+            {item.home && navigate && problemId === null && <span className="so-card-open" aria-hidden="true">{item.act} →</span>}
+          </>}
+          action={item.task?.tidy?.label === "Restore"
+            ? <RestoreAct tidy={item.task.tidy} />
+            : problemId !== null
+              ? <DismissHarnessProblemButton problemId={problemId} rowId={item.id} onDone={done}
+                  onError={message => setDismissErrors(previous => ({ ...previous, [problemId]: message }))} />
+              : navigate ? item.act
+              : <KLinkButton sm label={item.act} href={action?.href ?? item.href} />}
+          message={error || quote ? <>
+            {error && <KNotice>{error}</KNotice>}
+            {quote && <AgentQuoteBlock quote={quote} inline />}
+          </> : undefined} />
+      </div>;
+    })}
+  </section>;
   return <div className="so-home so-work" data-kit-page data-work data-work-view={deckOn ? "deck" : current}>
     {phone ? tools : <KPageHeader title="Work" ctx={view.projectName} right={tools} />}
     {view.setup && <p className="so-work-setup" data-work-setup><a className="k-link" href={view.setup}>Finish setup</a></p>}
@@ -414,86 +492,58 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
       <div className="so-work-team-filter" role="group" aria-label="Team filter" data-team-filter={teamFilter}
         style={{ display: "flex", gap: "6px", alignItems: "center", padding: "0 0 8px", flexWrap: "wrap" }}>
         {([["everyone", "Everyone"], ["mine", "Assigned to me"], ["team", "Waiting on team"], ["unassigned", "Unassigned"]] as const).map(([key, label]) => (
-          <KButton key={key} sm variant={teamFilter === key ? "primary" : "ghost"} label={label}
+          <KButton key={key} sm variant={teamFilter === key ? "outline" : "ghost"} label={label}
             aria-pressed={teamFilter === key} onClick={() => setTeamFilter(key)} />
         ))}
       </div>
     )}
     <div className={`so-triage so-work-split${shown !== null && !drawer && !oneColumn ? " has-panel" : ""}`}>
-      <div className="so-tri-list so-work-list so-inset" ref={list} aria-label="Tasks" onKeyDown={event => {
-        if (oneColumn || board) return;
-        if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); move(event.key === "ArrowDown" ? 1 : -1); }
-      }}>
-        {said && <p className="so-home-approved" role="status" data-work-said><span className="so-work-said-t">{said.title}</span> {said.words}</p>}
-        {selecting && !board && (
-          <div className="so-work-select-bar" role="region" aria-label="Bulk actions" data-work-select-bar="">
-            <span className="k-note">{picked.size} selected</span>
-            <span className="k-grow" />
-            <KButton sm variant="outline" label="Move to Roadmap" disabled={picked.size === 0} data-work-bulk-move=""
-              onClick={event => openMoveDialog(event.currentTarget)} />
-            <KButton sm variant="ghost" label="Clear" onClick={() => { setPicked(new Set()); setSelecting(false); }} />
-          </div>
-        )}
-        {view.empty ? <KEmpty title={view.empty.title} text={view.empty.text} action={<KLinkButton sm variant="primary" lead="plus" label="New task" href={view.list.newTask.href} />} />
-          : board ? <TaskBoard view={view.list} match={() => true} />
-          : sections.length === 0 ? <KEmpty title={current === "needs-you" ? "Nothing needs you." : view.list.empty?.text ?? "Nothing here."}
-            {...(view.list.empty?.action && current !== "needs-you" ? { action: <KLinkButton sm label={view.list.empty.action.label} href={view.list.empty.action.href} /> } : {})} />
-          : sections.map(section => <section key={section.key} className="so-work-grp" aria-label={`${section.label}, ${section.count}`} data-group={section.key}>
-            <KGroup label={section.label} count={<KCount n={section.count} />} />
-            {section.items.map(item => {
-              const canPick = selecting && movableById.has(item.id);
-              const checked = canPick && picked.has(item.id);
-              const problemId = harnessProblemIdOf(item.id);
-              const error = problemId === null ? undefined : dismissErrors[problemId];
-              const quote = item.home?.agentQuote;
-              const action = item.home?.action ?? item.task?.need?.action ?? item.task?.action;
-              const link = item.act === "Open result" && action ? action.href : item.href;
-              const navigate = item.act === "Open result" || item.act === "Open";
-              return <div key={item.id} data-row={item.id} data-selected={item.id === shownId && !oneColumn ? "" : undefined}
-                className={`so-work-row${item.id === leaving ? " so-ti-leave" : ""}${canPick ? " so-work-row-pick" : ""}`}
-                onClick={event => {
-                  const target = event.target as HTMLElement;
-                  if (target.closest("input, form, button")) return;
-                  if (canPick) {
-                    if (target.closest("a")) event.preventDefault();
-                    togglePick(item.id);
-                    return;
-                  }
-                  if (oneColumn || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
-                  // The row is one choice: its title and its act both select it, in place.
-                  if (target.closest("a")) event.preventDefault();
-                  if (drawer) event.currentTarget.querySelector<HTMLElement>(".k-row-t")?.focus({ preventScroll: true });
-                  choose(item.id);
-                }}>
-                {canPick && (
-                  <input type="checkbox" className="so-work-check" aria-label={`Select ${item.title}`}
-                    checked={checked} data-work-pick={item.id} onChange={() => togglePick(item.id)} />
-                )}
-                <KRow href={link} chip={<RowStatusGlyph tone={item.chip.tone} verified={item.detail?.startsWith("Checks passed") ?? false} />} title={item.title}
-                  desc={<><KChip word={item.chip.word} tone={item.chip.tone} />
-                    {item.detail && item.detail !== item.chip.word && <> · {quote ? item.detail : <WithCode text={item.detail} />}</>}</>}
-                  meta={[item.meta, presenceSummary(presence?.tasks[item.id])].filter(Boolean).join(" · ")}
-                  action={item.task?.tidy?.label === "Restore"
-                    ? <RestoreAct tidy={item.task.tidy} />
-                    : problemId !== null
-                      ? <DismissHarnessProblemButton problemId={problemId} rowId={item.id} onDone={done}
-                          onError={message => setDismissErrors(previous => ({ ...previous, [problemId]: message }))} />
-                      : navigate ? item.act
-                      : <KLinkButton sm label={item.act} href={action?.href ?? item.href} />}
-                  message={error || quote ? <>
-                    {error && <KNotice>{error}</KNotice>}
-                    {quote && <AgentQuoteBlock quote={quote} inline />}
-                  </> : undefined} />
-              </div>;
-            })}
-          </section>)}
-        {usageTiles && <p className="k-foot so-work-pages" data-usage-summary>Usage: <a href="/spend">{usageTiles.map((one, idx) => <Fragment key={one.key}>{idx > 0 && " · "}<span data-limit={one.key}>{one.text}</span></Fragment>)}</a></p>}
-        {!board && current === "completed" && view.list.archived && !view.list.archived.active && <p className="k-foot so-work-pages"><a href={view.list.archived.href}>Archived tasks · {view.list.archived.count}</a></p>}
-        {!board && (view.list.pages.first || view.list.pages.next) && <p className="k-foot so-work-pages">
-          {view.list.pages.first && <a href={view.list.pages.first}>First page</a>}{view.list.pages.first && view.list.pages.next && " · "}{view.list.pages.next && <a href={view.list.pages.next} rel="next">Next page</a>}
-        </p>}
+      <div className="so-work-feed">
+        <div className="so-tri-list so-work-list so-inset" ref={list} aria-label="Tasks" onKeyDown={event => {
+          const target = event.target as HTMLElement;
+          if (board || target.closest("input,textarea,select,button")) return;
+          // Arrows on a card browse without answering. A touch swipe is native scrolling.
+          if (target.closest(".so-work-cards") && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+            const links = [...event.currentTarget.querySelectorAll<HTMLElement>(".so-work-cards .k-row-t")];
+            if (!links.includes(target)) return;
+            const next = links[links.indexOf(target) + (event.key === "ArrowRight" ? 1 : -1)];
+            if (next) { event.preventDefault(); next.focus(); }
+            return;
+          }
+          if (oneColumn) return;
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); move(event.key === "ArrowDown" ? 1 : -1); }
+        }}>
+          {!board && (current === "all" || current === "needs-you") && <div className="so-work-hero">
+            <p>{greeting(workspace?.user ?? "")}</p>
+            {count > 0 && <span>{count === 1 ? "1 thing needs you" : `${count} things need you`}</span>}
+          </div>}
+          {said && <p className="so-home-approved" role="status" data-work-said><span className="so-work-said-t">{said.title}</span> {said.words}</p>}
+          {selecting && !board && (
+            <div className="so-work-select-bar" role="region" aria-label="Bulk actions" data-work-select-bar="">
+              <span className="k-note">{picked.size} selected</span>
+              <span className="k-grow" />
+              <KButton sm variant="outline" label="Move to Roadmap" disabled={picked.size === 0} data-work-bulk-move=""
+                onClick={event => openMoveDialog(event.currentTarget)} />
+              <KButton sm variant="ghost" label="Clear" onClick={() => { setPicked(new Set()); setSelecting(false); }} />
+            </div>
+          )}
+          {view.empty ? <KEmpty title={view.empty.title} action={<KLinkButton sm variant="ghost" label="New task" href={view.list.newTask.href} />} />
+            : board ? <TaskBoard view={view.list} match={() => true} />
+            : sections.length === 0 ? <KEmpty title={current === "needs-you" ? "Nothing needs you." : view.list.empty?.text ?? "Nothing here."}
+              {...(view.list.empty?.action && current !== "needs-you" ? { action: <KLinkButton sm label={view.list.empty.action.label} href={view.list.empty.action.href} /> } : {})} />
+            : <>
+              {cards.length > 0 && <div className="so-work-cards" data-single={count === 1 || undefined} role="region" aria-label="Decisions">{cards.map(sectionView)}</div>}
+              {rest.map(sectionView)}
+            </>}
+          {usageTiles && <p className="k-foot so-work-pages" data-usage-summary>Usage: <a href="/spend">{usageTiles.map((one, idx) => <Fragment key={one.key}>{idx > 0 && " · "}<span data-limit={one.key}>{one.text}</span></Fragment>)}</a></p>}
+          {!board && current === "completed" && view.list.archived && !view.list.archived.active && <p className="k-foot so-work-pages"><a href={view.list.archived.href}>Archived tasks · {view.list.archived.count}</a></p>}
+          {!board && (view.list.pages.first || view.list.pages.next) && <p className="k-foot so-work-pages">
+            {view.list.pages.first && <a href={view.list.pages.first}>First page</a>}{view.list.pages.first && view.list.pages.next && " · "}{view.list.pages.next && <a href={view.list.pages.next} rel="next">Next page</a>}
+          </p>}
+        </div>
+        <HomeComposer key={JSON.stringify([csrf, view.project])} view={view} user={workspace?.user ?? ""} />
       </div>
-      {!oneColumn && !drawer && <section className="so-tri-open so-work-panel" aria-label="Selected task" aria-live="polite" data-work-panel>{panel ?? <p className="so-open-x so-work-none">Choose a task to see it here.</p>}</section>}
+      {panel && !oneColumn && !drawer && <section className="so-tri-open so-work-panel" aria-label="Selected task" aria-live="polite" data-work-panel>{panel}</section>}
     </div>
     {drawer && open && panel !== null && <WorkDrawer onClose={() => setOpen(false)}>{panel}</WorkDrawer>}
     {moveOpen !== null && MoveDialog !== null && (
@@ -516,7 +566,6 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
         }}
       />
     )}
-    <KDock><KLinkButton variant="primary" lead="plus" label="New task" href={view.list.newTask.href} /></KDock>
     </>}
   </div>;
 }

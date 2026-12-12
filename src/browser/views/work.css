@@ -12,18 +12,16 @@
 [data-view] .so-work .so-work-setup { margin: 0; padding: 0 var(--so-space-2xl) var(--so-space-sm); font-size: 13px; }
 
 /* The list, wide; the panel beside it. */
-[data-view] .so-work .so-work-split { grid-template-columns: minmax(0, 1fr); border-top: 0; }
+[data-view] .so-work .so-work-split { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr); border-top: 0; }
 [data-view] .so-work .so-work-split.has-panel { grid-template-columns: minmax(0, 1fr) minmax(360px, 440px); }
-[data-view] .so-work .so-work-split:not(.has-panel) .so-work-list { border-right: 0; }
+[data-view] .so-work .so-work-split.has-panel .so-work-feed { border-right: 1px solid var(--so-line); }
 .so-work-grp .k-count { font: var(--so-typography-mono-count); line-height: 18px; }
 [data-view] .so-inset .so-work-row { padding: 0; cursor: pointer; }
 [data-view] .so-work .so-work-pages { padding: var(--so-space-md) var(--so-space-xl) 0; }
-[data-view] .so-work .so-work-none { color: var(--so-muted); }
 [data-view] .so-work .so-work-said-t { font-weight: 600; }
 [data-view] .so-work [data-work-said] { padding: 10px var(--so-space-xl) var(--so-space-xs); }
 
 /* KRow stretches the title link over the row. Only real controls sit above that target. */
-.so-work-list .k-row-m { max-width: 20ch; overflow: hidden; display: block; text-overflow: ellipsis; }
 .so-work-list .k-row-msg { grid-column: 1 / -1; }
 /* The kit select chevron, turned towards the destination. Reserve its space even when hidden. */
 .so-work-list .k-row-a:empty { display: flex; width: 14px; justify-content: center; pointer-events: none; }
@@ -58,19 +56,17 @@
 [data-view] .so-work.so-work-drawer-b { display: grid; gap: var(--so-space-lg); align-content: start; padding: var(--so-space-xl) var(--so-space-2xl) 40px; }
 
 @media (max-width: 900px) {
-  .so-work { background: var(--so-raised); }
+  .so-work { background: var(--so-ground); }
   .so-work > .so-work-tools { padding: var(--so-space-sm) var(--so-phone-gutter) 0; }
   /* The segment track sits a shade darker than the grouped background, like iOS. */
   .so-work-tools .k-seg { background: color-mix(in srgb, var(--so-ink) 7%, var(--so-raised)); }
   .so-work-tools .k-seg { margin-right: auto; }
   .so-work-tools .k-face { flex-direction: row-reverse; gap: var(--so-space-xs); }
   [data-view] .so-work .so-work-setup { padding: 0 var(--so-phone-gutter) var(--so-space-sm); }
-  [data-view] .so-work .so-work-list { border-right: 0; overflow: visible; }
+
 }
 @media (max-width: 760px) {
-  [data-view]:has(> .so-work) { min-height: auto; }
   .so-work-tools .k-btn:not(.k-btn-icon) { padding-inline: var(--so-space-sm); }
-  [data-view] .so-work .so-work-split { display: block; flex: none; }
 }
 [data-view] .so-archive .so-archive-search { display: flex; align-items: center; gap: var(--so-space-sm); padding: var(--so-space-md) var(--so-space-xl); flex-wrap: wrap; }
 .so-archive .k-row-a .k-btn { white-space: nowrap; }
@@ -130,3 +126,61 @@
 .so-glyph-muted { color: var(--so-muted); }
 .so-glyph-muted::before { opacity: .45; }
 .so-glyph-muted::after { width: 8px; border-top: 2px solid; }
+
+/* Reserve the composer's actual height, including a wrapped draft or a delivery error. */
+.so-work-feed { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--so-ground); }
+[data-view] .so-work-feed .so-work-list.so-inset { flex: 1; overflow: auto; border: 0; background: none; padding-bottom: var(--so-space-sm); }
+.so-home-ask { flex: none; align-self: center; width: min(100%, 680px); padding: var(--so-space-sm) var(--so-space-lg) max(var(--so-space-lg), var(--safe-bottom)); }
+.so-work-feed .so-home-ask .k-composer-field { border-radius: 26px; }
+.so-home-ask .k-composer.line { background: transparent; align-items: end; }
+.so-home-ask .k-composer.line .k-composer-bar { padding: 0; min-height: 42px; }
+.so-home-ask .k-selw.sm .k-sel { background: transparent; border-color: transparent; color: var(--so-nav-ink); }
+.so-home-ask .k-composer-err:not(:empty) { overflow-wrap: anywhere; padding: 0 var(--so-space-lg) var(--so-space-md); }
+/* A lost connection puts a status line at the bottom of the shell. Give it its own space. */
+.so-workspace:has(.so-live-state:not(:empty)) .so-home-ask { padding-bottom: calc(48px + var(--safe-bottom)); }
+.so-work-hero { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--so-space-xs) var(--so-space-md); padding: var(--so-space-md) var(--so-space-xs) var(--so-space-xl); color: var(--so-nav-ink); font-size: 14px; }
+[data-view] .so-work-hero p { margin: 0; font: 500 clamp(26px, 3vw, 36px)/1.12 var(--so-font-serif); letter-spacing: -.035em; color: var(--so-ink); overflow-wrap: anywhere; }
+
+/* Keep evidence next to the title, even on a phone. */
+.so-work-list.so-inset .k-row { grid-template-columns: 22px minmax(0, 1fr) auto; grid-template-areas: "c t a" "c m a" "c d a"; }
+.so-work-list .k-row-t { white-space: normal; }
+.so-work-list .k-row-d:empty { display: none; }
+.so-work-list .k-row-m { display: block; white-space: normal; overflow-wrap: anywhere; line-height: 18px; font-size: 12.5px; }
+.so-work-list .k-row-a .k-btn { min-width: auto; white-space: nowrap; }
+.so-work-diff { font-variant-numeric: tabular-nums; font-weight: 500; white-space: nowrap; }
+.so-work-diff > :first-child { color: var(--so-done-ink); }
+.so-work-diff > :last-child { color: var(--so-fail-ink); }
+
+/* Group names stay available to assistive technology. The cards form one sequence across groups. */
+.so-work-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 212px), 1fr)); gap: var(--so-space-md); margin-bottom: var(--so-space-xl); }
+.so-work-cards .so-work-grp { display: contents; }
+.so-work-cards .k-grp { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; min-height: 0; overflow: hidden; padding: 0; }
+.so-decision { min-width: 0; }
+.so-work-list .so-decision .k-row {
+  height: 100%; min-height: 164px; align-items: start;
+  grid-template-columns: 18px minmax(0, 1fr); grid-template-rows: auto auto 1fr auto auto;
+  grid-template-areas: "c t" "d d" "q q" "m m" "a a";
+  gap: var(--so-space-sm); padding: var(--so-space-lg);
+  border: 1px solid var(--so-line); border-radius: var(--so-radius-sheet); background: var(--so-paper);
+}
+.so-decision[data-selected] .k-row { border-color: var(--so-ink); }
+.so-decision .k-row-t { font-size: 16px; letter-spacing: -.02em; }
+.so-decision .k-row-d { display: block; overflow: visible; color: var(--so-nav-ink); font-size: 14px; line-height: 1.45; }
+.so-work-list .so-decision .k-row-msg { grid-area: q; overflow-wrap: anywhere; }
+.so-decision .k-row-a { justify-content: start; }
+.so-work-list .so-decision .k-row-a:empty { display: none; }
+.so-work-list .so-decision .k-btn { max-width: 100%; }
+.so-card-open { display: block; margin-top: var(--so-space-md); color: var(--so-ink); font: 600 13px/1.5 var(--so-font-sans); }
+@media (hover: hover) and (pointer: fine) {
+  .so-decision .k-row:hover { border-color: var(--so-muted); }
+}
+@media (max-width: 760px) {
+  .so-work-cards { display: flex; overflow-x: auto; overscroll-behavior-inline: contain; scroll-snap-type: x mandatory; padding: var(--so-space-xs); margin-inline: calc(-1 * var(--so-space-xs)); scroll-padding: var(--so-space-xs); }
+  .so-decision { flex: 0 0 91%; scroll-snap-align: start; }
+  .so-work-cards[data-single] .so-decision { flex-basis: 100%; }
+  .so-home-ask .k-selw.sm .k-sel { min-height: 44px; }
+}
+@media (max-width: 360px) {
+  .so-home-ask .k-composer.line { grid-template-columns: minmax(0, 1fr); }
+  .so-home-ask .k-composer-bar { justify-content: space-between; }
+}
