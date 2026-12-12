@@ -35,7 +35,6 @@ import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { withDirScope, type DirScope, type HeldDir } from "./canvas-fs.js";
-import { TEXT_LIMITS } from "./text-limits.js";
 import { SCREEN_ID } from "./contracts/canvas.js";
 import { CanvasFreshness, type Freshness } from "./canvas-freshness.js";
 
@@ -153,9 +152,9 @@ export interface CanvasScope {
 }
 
 /** A task as the reader may see it, or null (hidden and missing alike). */
-type CanvasTaskLookup = (taskId: string) => { id: string; title: string | null; status: string | null } | null;
+type CanvasTaskLookup = (taskId: string, repo: string) => { id: string; title: string | null; status: string | null } | null;
 /** The store's record of a request filed as a task (youiyoux-intake.ts), or null. */
-type CanvasFiledLookup = (repo: string, requestId: string) => { taskId: string | null; status: string | null } | null;
+type CanvasFiledLookup = (repo: string, requestId: string) => { taskId: string | null; status: string | null; kind?: string } | null;
 type CanvasThumbnailMaker = (image: Buffer) => Promise<{ bytes: Buffer; mime: "image/png" | "image/jpeg" }>;
 
 export interface CanvasReadDeps {
@@ -203,7 +202,7 @@ const str = (value: unknown, max: number): string | null => typeof value === "st
 /** Outside text as one clean line: control and hidden characters out, at most `max` characters. */
 function line(text: string, max: number): string {
   const clean = text.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, " ").replace(/\s+/g, " ").trim();
-  return clean.length > max ? `${clean.slice(0, max - 1).trimEnd()}…` : clean;
+  return clean.length > max ? `${clean.slice(0, max - 1).replace(/[\ud800-\udbff]$/u, "").trimEnd()}…` : clean;
 }
 
 /** Keep the full note, including indentation and emoji. Strip hidden controls in project text. */
@@ -591,7 +590,11 @@ function locate(deps: CanvasReadDeps, scope: CanvasScope | null, repo: string, k
   if (withPins) {
     const counts = new Map<string, number>();
     // Count before the response byte limit for full notes and task titles.
-    for (const id of scanPins(repo, listing, undefined, file => file.fields.screen).pins) counts.set(id, (counts.get(id) ?? 0) + 1);
+    const visible = scanPins(repo, listing, undefined, file => {
+      if (file.pendingOptions && !acceptedOptions(deps, repo, file.fields.id)) return null;
+      return file.fields.screen;
+    });
+    for (const id of visible.pins) counts.set(id, (counts.get(id) ?? 0) + 1);
     for (const section of sections) for (const screen of section.screens) screen.pins = counts.get(screen.id) ?? 0;
   }
   return { listing, captures, repo, surfaces };
@@ -872,7 +875,7 @@ export function canvasReviewItem(raw: Record<string, unknown>) {
   const target = record(raw["target"]), canvas = record(raw["canvas"]);
   const hint = (value: unknown, max = 500) => typeof value === "string" ? line(value, max) || null : null;
   const surface = str(canvas?.["surface"], 40);
-  const appearance = canvas?.["state"], viewport = canvas?.["viewport"];
+  const appearance = canvas?.["state"], viewport = canvas?.["viewport"] ?? appearance;
   const variant: CanvasVariant | null = surface === null
     ? viewport === "mobile" || viewport === "desktop" ? viewport : null
     : appearance === "dark" || appearance === "light" ? appearance : null;
@@ -896,9 +899,11 @@ type PinFile = {
   bytes: Buffer;
   done: boolean;
   named: string | null;
+  pendingOptions: boolean;
 };
 
-/** All readers count and project only published pins. Neither a request nor its task proves authorship. */
+/** Only submitted options can pass the draft filter, pending confirmation in the project ledger.
+ * Neither a request nor its task file proves acceptance or authorship. */
 function scanPins<T>(repo: string, listing: CanvasListing, screen: string | undefined, project: (file: PinFile) => T | null): { pins: T[]; more: boolean } {
   return withDirScope(dirs => {
     const folder = youiFolder(dirs, repo, "requests");
@@ -920,12 +925,15 @@ function scanPins<T>(repo: string, listing: CanvasListing, screen: string | unde
       if (file === null) continue;
       let raw: Record<string, unknown> | null;
       try { raw = record(JSON.parse(file.bytes.toString("utf8"))); } catch { continue; }
-      const body = str(raw?.["body"], TEXT_LIMITS.note);
+      const body = str(raw?.["body"], REQUEST_BYTES);
       if (raw === null || raw["id"] !== id || body === null || raw["schema"] !== "youi.request/v1") continue;
       const kind = raw["kind"], done = raw["status"] === "addressed" || raw["status"] === "closed";
       const canvas = record(raw["canvas"]), draft = canvas?.["isDraft"];
+      // Older Mac clients cleared the draft flag when writing the offer, before intake accepted it.
+      const pendingOptions = kind === "options" && ((draft === true && canvas?.["optionsRequested"] === true)
+        || (draft === false && raw["task"] !== undefined));
       if ((kind !== "change" && kind !== "comment" && kind !== "options") || (raw["status"] !== "open" && !done)
-        || (raw["canvas"] !== undefined && canvas === null) || (draft !== undefined && draft !== false)) continue;
+        || (raw["canvas"] !== undefined && canvas === null) || (draft !== undefined && draft !== false && !pendingOptions)) continue;
       const item = canvasReviewItem(raw);
       const { surface, route, path, variant, captureKey, element, x, y } = item;
       const on = surface === null ? webByPath.get(path ?? "") ?? webByPath.get(route ?? "")
@@ -936,7 +944,7 @@ function scanPins<T>(repo: string, listing: CanvasListing, screen: string | unde
       if (draft === undefined && named === null) continue;
       const fields = { id, screen: on, variant, captureKey, kind, body: paragraphs(body), author: null,
         element, x, y, createdAt: str(raw["createdAt"], 40) } as const;
-      const pin = project({ fields, item, bytes: file.bytes, done, named });
+      const pin = project({ fields, item, bytes: file.bytes, done, named, pendingOptions });
       if (pin === null) continue;
       weight += Buffer.byteLength(JSON.stringify(pin));
       if (weight > PINS_JSON_BUDGET) { more = true; break; }
@@ -946,24 +954,30 @@ function scanPins<T>(repo: string, listing: CanvasListing, screen: string | unde
   });
 }
 
+function acceptedOptions(deps: CanvasReadDeps, repo: string, id: string): boolean {
+  const filed = deps.filed?.(repo, id);
+  return filed?.kind === "options" && filed.taskId !== null && deps.task?.(filed.taskId, repo) != null;
+}
+
 function readPins(deps: CanvasReadDeps, repo: string, listing: CanvasListing, screen?: string): { pins: CanvasPin[]; more: boolean } {
-  return scanPins<CanvasPin>(repo, listing, screen, ({ fields, done, named: claimed }) => {
+  return scanPins<CanvasPin>(repo, listing, screen, ({ fields, done, named: claimed, pendingOptions }) => {
     const filed = deps.filed?.(repo, fields.id) ?? null;
     const named = filed?.taskId ?? claimed;
-    const found = named !== null && CANVAS_TASK_ID.test(named) ? deps.task?.(named) ?? null : null;
+    const found = named !== null && CANVAS_TASK_ID.test(named) ? deps.task?.(named, repo) ?? null : null;
+    if (pendingOptions && (filed?.kind !== "options" || filed.taskId === null || found === null)) return null;
     const task = found === null ? null : { id: found.id, title: found.title === null ? null : line(found.title, 200), status: filed?.status ?? found.status };
     return { ...fields, task, status: done || task?.status === "done" ? "done" : task !== null ? "filed" : "open" };
   });
 }
 
 /** Filesystem phase only. The caller must reauthorize before resolving task claims or returning any text. */
-export function publishedCanvas(repo: string, screen?: string, home?: () => string) {
+export function canvasCandidates(repo: string, screen?: string, home?: () => string) {
   if (!withDirScope(dirs => dirs.root(repo) !== null)) throw new CanvasReadError("not_found", "No such project.");
   const { listing } = locate(home === undefined ? {} : { home }, null, repo, null, false);
   const screens = listing.sections.flatMap(section => section.screens).filter(one => SCREEN_ID.test(one.id));
   if (screen !== undefined && !screens.some(one => one.id === screen)) throw new CanvasReadError("not_found", "No such screen on this Canvas.");
-  const result = scanPins(repo, listing, screen, ({ fields, item, bytes, done, named }) => ({
-    ...fields, done, named, body: screen === undefined ? "" : fields.body,
+  const result = scanPins(repo, listing, screen, ({ fields, item, bytes, done, named, pendingOptions }) => ({
+    ...fields, done, named, pendingOptions, body: screen === undefined ? "" : fields.body,
     version: createHash("sha256").update(bytes).digest("base64url"),
     selector: item.selector, file: item.file, line: item.line,
   }));

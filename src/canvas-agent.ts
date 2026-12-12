@@ -2,7 +2,7 @@
 import { basename, dirname, join } from "node:path";
 import type { z } from "zod";
 import { fence, fenceLines } from "./brief-fence.js";
-import { CANVAS_TASK_ID, CanvasReadError, publishedCanvas } from "./canvas-reads.js";
+import { CANVAS_TASK_ID, CanvasReadError, canvasCandidates } from "./canvas-reads.js";
 import { CANVAS_INPUTS, type CANVAS_OUTPUTS, type CanvasTool } from "./contracts/canvas.js";
 import { parseContract } from "./contracts/contract.js";
 import { authenticateCoordinator } from "./coordinator.js";
@@ -13,7 +13,7 @@ import type { Store } from "./store.js";
 type Listing = z.infer<typeof CANVAS_OUTPUTS.canvas_list_screens>;
 type Feedback = z.infer<typeof CANVAS_OUTPUTS.canvas_read_pins>;
 type Pin = Feedback["pins"][number];
-type Files = ReturnType<typeof publishedCanvas>;
+type Files = ReturnType<typeof canvasCandidates>;
 type Refusal = { ok: false; reason: "usage" | "unauthenticated" | "not-found" | "ambiguous" | "database" | "unavailable"; message: string };
 type Answer = Refusal | { ok: true; body: Listing | Feedback };
 type Access = { identity: string; allows: (repo: string) => boolean };
@@ -79,10 +79,11 @@ function admit(reader: CanvasReader, tool: CanvasTool, args: unknown): Admission
 
 /** The ledger takes precedence over a repository claim. Neither conveys access or binds an author. */
 function visibleTasks(store: Store, repo: string, files: Files) {
-  const ledger = store.handle.prepare("SELECT task_id, status FROM youiyoux_request WHERE repo = ? AND request = ?");
+  const ledger = store.handle.prepare("SELECT task_id, status, kind FROM youiyoux_request WHERE repo = ? AND request = ?");
   const known = new Map<string, Pin["task"]>();
   return files.pins.map(pin => {
     const filed = ledger.get(repo, pin.id);
+    if (pin.pendingOptions && (filed?.["kind"] !== "options" || filed["task_id"] === null)) return null;
     const id = filed?.["task_id"] ?? pin.named;
     if (typeof id !== "string" || !CANVAS_TASK_ID.test(id)) return null;
     if (!known.has(id)) {
@@ -120,6 +121,7 @@ function projectFiles(files: Files, tasks: ReturnType<typeof visibleTasks>, scre
   let more = files.more;
   for (const [index, pin] of files.pins.entries()) {
     const task = tasks[index] ?? null;
+    if (pin.pendingOptions && task === null) continue;
     const done = pin.done || task?.status === "done";
     if (screen === undefined) {
       const count = counts.get(pin.screen) ?? { pins: 0, outstanding: 0 };
@@ -166,7 +168,7 @@ export function readAgentCanvas(reader: CanvasReader, tool: CanvasTool, args: un
     if (!first.ok) return first;
     let files: Files | undefined;
     let problem: Refusal | undefined;
-    try { files = publishedCanvas(first.repo, first.screen, reader.home); }
+    try { files = canvasCandidates(first.repo, first.screen, reader.home); }
     catch (error) {
       problem = error instanceof CanvasReadError ? { ok: false, reason: "not-found", message: error.message }
         : { ok: false, reason: "unavailable", message: "Canvas could not be read." };

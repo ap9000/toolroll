@@ -166,6 +166,7 @@ describe("filing", () => {
 
   test.each([
     ["an options pin", () => { const one = options(); delete one.task; return { ...one, canvas: { isDraft: true, xFrac: 0.4, yFrac: 0.3 } }; }],
+    ["an unsubmitted options pin with an offer", () => ({ ...options(), canvas: { isDraft: true } })],
     ["a change pin with a task", () => ({ ...request(), canvas: { isDraft: true } })],
   ])("%s still a draft on the Mac Canvas is neither filed nor counted unreadable", (_what, make) => {
     save(`${ID}.json`, make());
