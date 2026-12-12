@@ -27,6 +27,8 @@ import { approvalOf } from "./scope.js";
 import { approvalSummaryOf, summaryContextOf } from "./approval-summary.js";
 import { approvalDecisionFor } from "./approval-decision.js";
 import { taskWorkSummaryOf, type WorkSummaryAccess } from "./work-summary.js";
+import { prefetchResultRuns } from "./work-index.js";
+import { workReadsOf } from "./work-reads.js";
 import { structuredHandoffView, terminalDiffView } from "./result-evidence-readers.js";
 import { parseReviewDiff, proofBundleView } from "./result-projection.js";
 import { parseReport } from "./scout-report.js";
@@ -77,12 +79,20 @@ type StepRead = { store: Store; family: TaskFamily; now: Date; access: WorkSumma
 export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer = null, withChoices = false,
   canSee = repo => repo === null ? access.principal === "operator" && access.includeUnplaced === true : access.repos === null || access.repos.includes(repo) }: StepRead): StepCards {
   const current = family.current, root = family.root;
-  const ref = store.lookupRef(current.id);
-  const scope = store.getScope(current.id);
-  const runs = ref === null ? [] : store.runsFor(ref.id);
+  // Share the assignment's request-local reads of the current task and its check history.
+  const reads = workReadsOf(store), reader = reads?.store ?? store;
+  const ref = reader.lookupRef(current.id);
+  const scope = reader.getScope(current.id);
+  const runs = ref === null ? [] : reader.runsFor(ref.id);
+  // Each version contributes one result to the assignment. Read their ledger entries in one
+  // pass, as on Work, instead of scanning the ledger separately for every check and follow-up.
+  if (reads) prefetchResultRuns(store, family.versions.flatMap(version => {
+    const result = (version.id === current.id ? runs : reader.runsFor(version.refId)).find(isResultRun);
+    return result ? [result.id] : [];
+  }), reads);
   const assignment = assignmentOf(store, current.id, now, access, evidenceRoot);
   // The task's own work status (one task's facts, not the whole Work projection), as the task page reads it.
-  const item = taskWorkSummaryOf(store, current.id, now, access);
+  const item = taskWorkSummaryOf(reader, current.id, now, access);
   const live = runs.find(run => run.finishedAt === null) ?? null;
   const planning = live?.role === "planner";
   const card = assignment === null || item === null ? null : assignmentCardOf(assignment, { workStatus: item.status, planning });

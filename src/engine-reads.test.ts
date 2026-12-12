@@ -6,7 +6,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
-import { runFacts } from "./engine-reads.js";
+import { runFacts, stepCardsOf } from "./engine-reads.js";
+import { withWorkReads } from "./work-reads.js";
+import { RUN_LEVEL_ACTION } from "./check-levels.js";
+import { CHECKS_STARTED } from "./result-follow-ups.js";
 import { providerSpendRows, runSpendWords } from "./server/task-view-data.js";
 import { NO_USAGE_WORDS, runCostWords } from "./summary.js";
 
@@ -33,6 +36,35 @@ function build(fixture: { authMode: "api-key" | "subscription"; costUsd: number 
   }
   return ref;
 }
+
+test("step cards scan check levels and follow-ups together once per request, including the assignment", () => {
+  const ref = build({ authMode: "subscription", costUsd: null, spend: null });
+  const family = store.taskFamilyOf(`t-${serial}`, null, true)!;
+  expect(family.current.refId).toBe(ref);
+  const db = store.handle, prepare = db.prepare.bind(db);
+  let reads = 0;
+  db.prepare = sql => {
+    const statement = prepare(sql);
+    if (/FROM action_ledger/i.test(sql)) {
+      const get = statement.get.bind(statement), all = statement.all.bind(statement);
+      statement.get = (...params) => {
+        if (params.includes(RUN_LEVEL_ACTION) || params.includes(CHECKS_STARTED)) reads++;
+        return get(...params);
+      };
+      statement.all = (...params) => {
+        if (params.includes(RUN_LEVEL_ACTION) || params.includes(CHECKS_STARTED)) reads++;
+        return all(...params);
+      };
+    }
+    return statement;
+  };
+  const read = () => withWorkReads(() => stepCardsOf({ store, family, now: AT, evidenceRoot: dir,
+    access: { principal: "operator", repos: null, includeUnplaced: true } }));
+  read();
+  expect(reads).toBe(1);
+  read();
+  expect(reads).toBe(2);
+});
 
 test("an API-key build priced from its tokens shows that spend, on the web and on the step card", () => {
   const ref = build({ authMode: "api-key", costUsd: null, spend: { microusd: 1_234_567, billing: "api-key" }, tokens: [12_000, 3_000] });
