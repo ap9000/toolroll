@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { run, type ExecResult, type RunOptions } from "./exec.js";
 import { createSampleProject, registerSampleCheck, SAMPLE_CHECK_ACTOR, SAMPLE_CHECK_COMMAND } from "./sample-project.js";
+import { HANDOFF_HOLD } from "./checkout-hold.js";
 import { openStore } from "./store.js";
 
 let dir: string, root: string;
@@ -76,6 +77,12 @@ describe("createSampleProject", () => {
     const failing = async (): Promise<ExecResult> => ({ code: 1, stdout: "", stderr: "no", timedOut: false, notFound: false });
     expect(await createSampleProject(root, failing)).toMatchObject({ ok: false, reason: "failed" });
     expect(existsSync(join(root, "toolroll-sample"))).toBe(false);
+    const checkout = join(root, "toolroll-sample");
+    await createSampleProject(root, async () => {
+      writeFileSync(checkout + HANDOFF_HOLD, "");
+      return failing();
+    });
+    expect(existsSync(checkout)).toBe(true);
     expect(await createSampleProject(null)).toMatchObject({ ok: false, reason: "no-root" });
     expect(await createSampleProject("relative/path")).toMatchObject({ ok: false, reason: "no-root" });
     expect(await createSampleProject(join(dir, "missing"))).toMatchObject({ ok: false, reason: "no-root" });
