@@ -759,7 +759,7 @@ export type SpendViewData = Omit<SpendView, "subagentNames" | "savings"> & {
 };
 
 /** Union of all Settings, Phone, Sessions, People, and Caps BrowserView payloads. */
-export type SettingsBrowserView =
+export type SettingsBrowserView = { nav?: import("../../settings-shared.js").SettingsNav } & (
   | {
       kind: "settings-home";
       group: SettingsGroup;
@@ -966,4 +966,4 @@ export type SettingsBrowserView =
   | {
       kind: "caps";
       data: CapsViewData;
-    };
+    });
