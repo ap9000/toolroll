@@ -26,11 +26,12 @@ import { hkdfSync, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { basename, join } from "node:path";
 import { MAX_LOGICAL_UNARY_RESPONSE_BYTES } from "./framing.js";
-import { canvasImagePiece, canvasList, canvasPins, canvasProjects, CanvasReadError, canvasScreenThumb, resolveCanvasProject, type CanvasPin, type CanvasReadDeps, type CanvasScope } from "../canvas-reads.js";
+import { canvasImagePiece, canvasList, canvasPins, canvasProjects, CanvasReadError, canvasReviewItem, canvasScreenThumb, resolveCanvasProject, type CanvasPin, type CanvasReadDeps, type CanvasScope } from "../canvas-reads.js";
 import { CanvasCaptureManager, type CanvasCaptureRunnerDeps } from "../canvas-capture.js";
 import { storedTaskStatus } from "../flow-card-task.js";
 import { STATUS_OF_HEADLINE } from "../youiyoux-intake.js";
 import { REQUEST_ID } from "../contracts/youiyoux-request.js";
+import { TEXT_LIMITS } from "../text-limits.js";
 import { fileTaskProposal } from "../proposal.js";
 import { scanForSecrets } from "../evidence.js";
 import { hasDisguisedText } from "../decision.js";
@@ -166,7 +167,6 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
     };
   }
 
-  const MAX_PIN_BODY = 4_000;
   const PIN_FILE_MAX_BYTES = 64 * 1024;
   const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
   const NONBLOCK = constants.O_NONBLOCK ?? 0;
@@ -249,9 +249,9 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
 
   function cleanPinBody(raw: unknown): string {
     if (typeof raw !== "string") throw new CanvasReadError("invalid_params", "Say what should change or note on this pin.");
-    const text = raw.replace(/\r\n?/g, "\n").trim();
-    if (text.length === 0) throw new CanvasReadError("invalid_params", "Say what should change or note on this pin.");
-    if (text.length > MAX_PIN_BODY) throw canvasActionError("too_long", `Keep pin notes to ${MAX_PIN_BODY.toLocaleString("en-US")} characters.`);
+    const text = raw.replace(/\r\n?/g, "\n");
+    if (text.trim().length === 0) throw new CanvasReadError("invalid_params", "Say what should change or note on this pin.");
+    if (text.length > TEXT_LIMITS.note) throw canvasActionError("too_long", `Keep pin notes to ${TEXT_LIMITS.note.toLocaleString("en-US")} characters.`);
     if (hasDisguisedText(text)) throw new CanvasReadError("invalid_params", "That note contains unsupported control characters.");
     if (scanForSecrets(text).length > 0) throw canvasActionError("secret_refused", "That looks like a secret or key. Remove it before saving.");
     return text;
@@ -261,12 +261,29 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
     const firstLine = body.split("\n").map(one => one.trim()).find(one => one.length > 0) ?? body;
     const clean = firstLine.replace(/\s+/g, " ").trim();
     const titled = clean.length >= 4 ? clean : `${screenTitle}: ${clean}`;
-    return titled.length <= 120 ? titled : `${titled.slice(0, 119).trimEnd()}…`;
+    return titled.length <= 120 ? titled : `${titled.slice(0, 119).replace(/[\ud800-\udbff]$/u, "").trimEnd()}…`;
   }
 
-  function fileTaskForPin(principal: PairedDevicePrincipal, repo: string, pinId: string, body: string, route: string, component: string): { id: string; title: string; status: string } {
+  /** Keep this format in sync with CanvasPinTaskText.body via test/fixtures/canvas/review-item.json. */
+  function fileTaskForPin(principal: PairedDevicePrincipal, repo: string, pinId: string, raw: Record<string, unknown>): { id: string; title: string; status: string } {
+    const body = cleanPinBody(raw["body"]);
+    const item = canvasReviewItem(raw);
+    const route = item.path ?? "/", label = item.route ?? route, component = item.element ?? label;
     const title = taskTitleFromPin(body, component);
-    const goal = `Canvas pin ${pinId} on ${component} (${route}):\n\n${body}`;
+    const percent = (fraction: number) => Math.round(fraction * 10_000) / 100;
+    const app = item.surface !== null;
+    let meta = app
+      ? `iPhone${item.variant === null ? "" : " · " + item.variant} · screen \`${label}\` (\`${route}\`)`
+      : `route \`${route}\``;
+    meta += ` at (${percent(item.x)}%, ${percent(item.y)}%)`;
+    if (app && item.device !== null) meta += ` · captured on ${item.device}`;
+    if (item.element !== null) meta += ` · element \`${item.element}\``;
+    if (item.selector !== null) meta += ` · selector \`${item.selector}\``;
+    if (item.file !== null) meta += ` · \`${item.file}${item.line === null ? "" : ":" + item.line}\``;
+    if (item.screenshot !== null) meta += ` · ${app ? "screenshot" : "element screenshot"} \`${item.screenshot}\``;
+    if (!app && item.variant !== null) meta += ` · ${item.variant}`;
+    if (item.captureKey !== null) meta += ` · capture \`${item.captureKey}\``;
+    const goal = `1. ${raw["kind"] === "options" ? "[Options A/B/C/D] " : ""}${body} (${meta} · pin \`${pinId}\`)`;
     const now = runtime.clock();
     const result = store.transact(() => {
       admit(principal);
@@ -334,25 +351,25 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
         const xFrac = Math.min(0.98, Math.max(0.02, Math.round(xRaw * 10_000) / 10_000));
         const yFrac = Math.min(0.98, Math.max(0.02, Math.round(yRaw * 10_000) / 10_000));
         const createTask = params["createTask"] === true;
-        const variantRaw = params["variant"];
-        const variant = variantRaw === "light" || variantRaw === "dark" || variantRaw === "desktop" || variantRaw === "mobile" ? variantRaw : null;
+        const key = params["key"];
+        if (typeof key !== "string" || !/^[0-9a-f]{24}$/.test(key)) throw new CanvasReadError("invalid_params", "Update the phone app and reopen the screenshot to place a pin.");
         const listing = await canvasList(reads, scope, params["project"]);
         const matchSection = listing.sections.find(sec => sec.screens.some(one => one.id === screenId));
         const matchScreen = matchSection?.screens.find(one => one.id === screenId);
         if (matchSection === undefined || matchScreen === undefined) throw new CanvasReadError("not_found", "No such screen on this Canvas.");
         if (!scope.canSee(repo)) throw new CanvasReadError("not_found", "No such project.");
+        const capture = matchScreen.variants.find(one => one.variant === params["variant"] && one.key === key);
+        if (capture === undefined) throw new CanvasReadError("not_found", "That screenshot changed. Open it again to place the pin.");
         const dir = safeRequestsDir(repo, true);
         const pinId = `r-${randomBytes(5).toString("hex")}`;
         const nowIso = runtime.clock().toISOString();
         const isApp = matchSection.kind === "app" && screenId.startsWith("app:");
-        const surface = isApp ? screenId.slice(4).split("/")[0] : null;
         const route = isApp ? screenId : (matchScreen.path ?? matchScreen.title);
+        const source = isApp ? matchScreen.path : matchScreen.sourceFile;
         const canvasMeta: Record<string, unknown> = {
-          xFrac, yFrac, route,
-          isDraft: !createTask,
-          linkedTaskId: null,
-          ...(surface !== null ? { surface } : {}),
-          ...(variant === "light" || variant === "dark" ? { state: variant } : {}),
+          xFrac, yFrac, route: matchScreen.title, captureKey: key,
+          isDraft: true, linkedTaskId: null,
+          ...(isApp ? { surface: matchSection.id, state: capture.variant, device: matchSection.device } : { viewport: capture.variant }),
         };
         const recordPayload: Record<string, unknown> = {
           schema: "youi.request/v1",
@@ -364,20 +381,24 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
           author: { kind: "person", name: principal.accountName },
           createdAt: nowIso,
           updatedAt: nowIso,
-          target: { route, scope: "here", name: matchScreen.title },
+          target: { route, scope: "here", name: matchScreen.title, ...(source ? { file: source } : {}) },
           canvas: canvasMeta,
           thread: [],
         };
         writePinJsonAtomic(dir, `${pinId}.json`, recordPayload);
         let task: { id: string; title: string; status: string } | null = null;
         if (createTask) {
-          task = fileTaskForPin(principal, repo, pinId, body, route, matchScreen.title);
+          task = fileTaskForPin(principal, repo, pinId, recordPayload);
           canvasMeta["isDraft"] = false;
           canvasMeta["linkedTaskId"] = task.id;
           writePinJsonAtomic(dir, `${pinId}.json`, recordPayload);
         }
         deps.onMutated?.();
-        const created = pinById(reads, scope, params["project"], screenId, pinId);
+        // A private draft has a receipt for its creator, never an entry in the published list.
+        const created: CanvasPin | null = task === null ? {
+          id: pinId, screen: screenId, variant: capture.variant, captureKey: key, kind, body, x: xFrac, y: yFrac,
+          status: "open", author: null, element: null, createdAt: nowIso, task: null,
+        } : pinById(reads, scope, params["project"], screenId, pinId);
         return { pin: created, ...(task === null ? {} : { task }) };
       }
       case "canvas.pin.task": {
@@ -388,12 +409,8 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
         if (!scope.canSee(repo)) throw new CanvasReadError("not_found", "No such project.");
         const dir = safeRequestsDir(repo, false);
         const raw = readPinJson(dir, pinId);
-        const body = cleanPinBody(raw["body"]);
-        const target = typeof raw["target"] === "object" && raw["target"] !== null && !Array.isArray(raw["target"]) ? raw["target"] as Record<string, unknown> : {};
         const canvasMeta = typeof raw["canvas"] === "object" && raw["canvas"] !== null && !Array.isArray(raw["canvas"]) ? raw["canvas"] as Record<string, unknown> : {};
-        const route = typeof canvasMeta["route"] === "string" ? canvasMeta["route"] : typeof target["route"] === "string" ? target["route"] : "/";
-        const component = typeof target["name"] === "string" && target["name"].trim() !== "" ? target["name"].trim() : route;
-        const task = fileTaskForPin(principal, repo, pinId, body, route, component);
+        const task = fileTaskForPin(principal, repo, pinId, raw);
         canvasMeta["isDraft"] = false;
         canvasMeta["linkedTaskId"] = task.id;
         raw["canvas"] = canvasMeta;

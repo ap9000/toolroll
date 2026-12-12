@@ -1,0 +1,28 @@
+{
+  "request": {
+    "schema": "youi.request/v1",
+    "id": "r-123456abcd",
+    "project": "shop",
+    "kind": "change",
+    "status": "open",
+    "body": "Move the button below the total.\nKeep its label.",
+    "target": {
+      "scope": "element",
+      "name": "Pay",
+      "route": "/checkout",
+      "file": "src/Checkout.tsx",
+      "line": 74,
+      "screenshot": ".youi/requests/r-123456abcd.png"
+    },
+    "canvas": {
+      "route": "Checkout",
+      "xFrac": 0.425,
+      "yFrac": 0.31,
+      "selector": "#pay",
+      "viewport": "mobile",
+      "captureKey": "0123456789abcdef01234567",
+      "isDraft": true
+    }
+  },
+  "goal": "1. Move the button below the total.\nKeep its label. (route `/checkout` at (42.5%, 31%) · element `Pay` · selector `#pay` · `src/Checkout.tsx:74` · element screenshot `.youi/requests/r-123456abcd.png` · mobile · capture `0123456789abcdef01234567` · pin `r-123456abcd`)"
+}

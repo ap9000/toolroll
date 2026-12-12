@@ -1,3 +1,4 @@
+import { inboxCaptureKey } from "../canvas-fixture.js";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -225,7 +226,7 @@ describe("Tier 3 — Cross-Feature Pairwise Combinations (P1–P20)", () => {
     await phone.call("device.hello");
     const projs = await phone.call("canvas.projects") as { ok: true; result: { projects: Array<{ id: string }> } };
     const pid = projs.result.projects[0]!.id;
-    const created = await phone.call("canvas.pin.create", { project: pid, screen: "app:ios/inbox", variant: "light", x: 0.5, y: 0.5, body: "P13 Canvas Pin Task", createTask: true }) as { ok: true; result: { task: { id: string } } };
+    const created = await phone.call("canvas.pin.create", { project: pid, screen: "app:ios/inbox", variant: "light", key: await inboxCaptureKey(phone, pid, "light"), x: 0.5, y: 0.5, body: "P13 Canvas Pin Task", createTask: true }) as { ok: true; result: { task: { id: string } } };
     expect(created.ok).toBe(true);
     const tid = created.result.task.id;
     const rows = workRowsSchema.parse((await admin.getJson("/work/rows")).data);

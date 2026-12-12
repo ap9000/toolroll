@@ -8,7 +8,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
@@ -22,7 +22,7 @@ import { canvasIdKey, CanvasLimiter, createCompanionCanvas } from "./canvas.js";
 import { FrameType, MAX_LOGICAL_UNARY_RESPONSE_BYTES } from "./framing.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
 import { EngineWire, PairingPhone, PhoneSession, type PairedPhone } from "../../test/companion-phone.js";
-import { canvasWorld, dropCanvasWorld, png, writePin, type CanvasWorld } from "../../test/canvas-fixture.js";
+import { canvasWorld, dropCanvasWorld, inboxCaptureKey, png, writePin, type CanvasWorld } from "../../test/canvas-fixture.js";
 
 const T0 = new Date("2026-11-28T10:00:00.000Z");
 let store: Store, server: Server, evidenceRoot: string, mine: CanvasWorld, hidden: CanvasWorld, reads: CompanionReadHandlers, principal: PairedDevicePrincipal;
@@ -71,6 +71,57 @@ afterEach(async () => {
 
 describe("the Canvas reads, as the phone's account", () => {
   const call = (method: string, params: Record<string, unknown> = {}) => reads.canvas!.call(principal, method, params);
+
+  test("phone web pins stay on the capture shown, refusing missing, mismatched and replaced captures", async () => {
+    const project = idOf(mine.repo), screen = "web:work";
+    writeFileSync(join(mine.repo, ".youi", "screens", "screens.json"), JSON.stringify({
+      screens: [{ route: "Work", path: "/work", sourceFile: "src/Work.tsx" }],
+    }));
+    const mobile = join(mine.webDir, "work-mobile.png");
+    writeFileSync(mobile, png(18, 32));
+    const listing = await call("canvas.list", { project }) as import("../canvas-reads.js").CanvasListing;
+    const variants = listing.sections.flatMap(s => s.screens).find(s => s.id === screen)!.variants;
+    const input = { project, screen, variant: "mobile", x: 0.42, y: 0.31, body: "Align the total", createTask: true };
+    const key = variants.find(v => v.variant === "mobile")!.key;
+    const saved = await call("canvas.pin.create", { ...input, key }) as { pin: { id: string }; task: { id: string } };
+    expect(saved.pin).toMatchObject({ screen, variant: "mobile", captureKey: key });
+    const path = join(mine.repo, ".youi", "requests", saved.pin.id + ".json");
+    expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ canvas: { viewport: "mobile", captureKey: key } });
+    expect(store.getScope(saved.task.id)?.goal).toContain(key);
+    expect(store.getScope(saved.task.id)?.goal).toContain("src/Work.tsx");
+    expect(await call("canvas.pins", { project, screen })).toMatchObject({ pins: [{ variant: "mobile", captureKey: key }] });
+    for (const bad of [{ ...input, variant: "dark", key }, { ...input, variant: "desktop", key }, { ...input, variant: undefined, key }, input]) {
+      await expect(call("canvas.pin.create", bad)).rejects.toBeInstanceOf(CanvasReadError);
+    }
+    writeFileSync(mobile, png(20, 34, [22, 33, 44]));
+    await expect(call("canvas.pin.create", { ...input, key })).rejects.toBeInstanceOf(CanvasReadError);
+    expect(await call("canvas.pins", { project, screen })).toMatchObject({ pins: [{ captureKey: key }] });
+  });
+
+  test("4,000 units of feedback survive the draft receipt, publishing, shared read and task", async () => {
+    const project = idOf(mine.repo), screen = "app:ios/inbox", variant = "dark";
+    const { key } = await call("canvas.screen.image", { project, screen, variant, offset: 0, length: 16 }) as { key: string };
+    const body = "  " + "Line 1.\n".repeat(499) + "End!  ";
+    expect(body.length).toBe(4000);
+    const input = { project, screen, variant, key, body, x: 0.5, y: 0.2, createTask: false };
+    expect(await refusal(() => call("canvas.pin.create", { ...input, body: body + "!" }))).toMatchObject({ code: "too_long" });
+    const { pin } = await call("canvas.pin.create", input) as { pin: { id: string } };
+    expect(pin).toMatchObject({ body, variant, captureKey: key });
+    expect(await call("canvas.pins", { project })).toMatchObject({ pins: [] });
+    const { task } = await call("canvas.pin.task", { project, pin: pin.id }) as { task: { id: string } };
+    const goal = store.getScope(task.id)?.goal;
+    expect(goal).toContain(body);
+    expect(goal).toContain("ios/App.swift");
+    expect(goal).toContain(key);
+    expect(await call("canvas.pins", { project })).toMatchObject({ pins: [{ body, author: null, captureKey: key }] });
+  });
+
+  test("filing a saved review item uses the Mac goal, including coordinates, selector, source and screenshot", async () => {
+    const { request, goal } = JSON.parse(readFileSync("test/fixtures/canvas/review-item.json", "utf8")) as { request: { id: string }; goal: string };
+    writeFileSync(join(mine.repo, ".youi", "requests", request.id + ".json"), JSON.stringify(request));
+    const { task } = await call("canvas.pin.task", { project: idOf(mine.repo), pin: request.id }) as { task: { id: string } };
+    expect(store.getScope(task.id)?.goal).toBe(goal);
+  });
 
   test("projects: only the account's; a hidden project answers exactly like a missing one, for every read", async () => {
     const { projects } = await call("canvas.projects") as { projects: { id: string; name: string; hasCanvas: boolean }[] };
@@ -188,7 +239,7 @@ describe("over the daemon's wire", () => {
     const project = idOf(mine.repo);
     // 1. Secret refusal
     const secret = await s.call("canvas.pin.create", {
-      project, screen: "app:ios/inbox", variant: "dark", kind: "change",
+      project, screen: "app:ios/inbox", variant: "dark", key: await inboxCaptureKey(s, project, "dark"), kind: "change",
       body: "Use key sk-ant-api03-1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
       x: 0.4, y: 0.5, createTask: false,
     });
@@ -196,7 +247,7 @@ describe("over the daemon's wire", () => {
 
     // 2. Create open pin without filing a task yet
     const created = await s.call("canvas.pin.create", {
-      project, screen: "app:ios/inbox", variant: "dark", kind: "change",
+      project, screen: "app:ios/inbox", variant: "dark", key: await inboxCaptureKey(s, project, "dark"), kind: "change",
       body: "Tighten the spacing above the hero headline",
       x: 0.42, y: 0.31, createTask: false,
     });
@@ -232,7 +283,7 @@ describe("over the daemon's wire", () => {
 
     // 5. Create pin + task in one step
     const oneStep = await s.call("canvas.pin.create", {
-      project, screen: "app:ios/inbox", variant: "light", kind: "change",
+      project, screen: "app:ios/inbox", variant: "light", key: await inboxCaptureKey(s, project, "light"), kind: "change",
       body: "Align the filter pills with the card edge",
       x: 0.25, y: 0.6, createTask: true,
     });
