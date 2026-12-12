@@ -396,6 +396,32 @@ final class CompanionAppState {
         }
     }
 
+    var supportsModels: Bool {
+        !isDemoMode && !isDebugFrozen && macFeatures?.contains("models.v1") == true
+    }
+
+    func agentSettings(project: String, check: Bool) async throws -> AgentSettings {
+        try await fetch { try await $0.agentSettings(project: project, check: check) }
+    }
+
+    /// Keep the read, system prompt and single-use write on the same pairing. A lost write reply needs a read.
+    func setModel(_ change: ModelChange, pairing: String?) async throws -> AgentSettings {
+        guard !actionInFlight, supportsModels, canRunActions, pairing != nil, pairing == chatScope,
+              let ticket = sessions.ticket(), let session = sessions.current(ticket) else { throw OfflineError() }
+        actionInFlight = true
+        defer { actionInFlight = false }
+        let challenge = try await session.source.modelChallenge(change)
+        guard isCurrent(ticket, session), change.matches(challenge) else {
+            throw ApprovalLocalRefusal("The settings changed. Reload and choose again.")
+        }
+        let assertion = try await confirmWithPasskey(challenge, demo: false)
+        guard isCurrent(ticket, session), pairing == chatScope else { throw CompanionMacRoutingError.notActive }
+        let result = try await session.source.setModel(change, challenge: challenge.challenge, assertion: assertion)
+        guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
+        if change.role == "lead" { leadChat.leadSettingChanged() }
+        return result
+    }
+
     /// True when this paired Mac advertises `update.v1` (standing instance operators only).
     var supportsUpdates: Bool {
         !isDemoMode && !isDebugFrozen && macFeatures?.contains(UpdateFeature.flag) == true

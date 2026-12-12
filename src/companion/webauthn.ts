@@ -108,6 +108,7 @@ export type VerbChallengeBinding =
   | { verb: "policy"; minutes: number }
   /** Switch the installation's owner mode from secure to fast (plan-v2 §Slice B #2). */
   | { verb: "policy"; ownerMode: "fast" }
+  | { verb: "policy"; action: "models"; project: string; title: string; digest: string; role: string; provider: string | null; model: string | null }
   /** Toolroll's own update (A51 exact-attempt binding): always a fresh single-use assertion, never a lease. */
   | {
     verb: "update";
@@ -204,6 +205,9 @@ function wordingForBinding(binding: VerbChallengeBinding): string {
     case "resume":
       return `Resume task ${binding.taskId} from attempt #${binding.runId}`;
     case "policy":
+      if ("action" in binding) return binding.provider === null
+        ? `${binding.title}: reset ${binding.role} to defaults`
+        : `${binding.title}: use ${binding.provider} · ${binding.model} for ${binding.role}`;
       return "ownerMode" in binding
         ? "Switch Toolroll to Fast mode"
         : `Change approvals on this iPhone (${binding.minutes} minutes)`;

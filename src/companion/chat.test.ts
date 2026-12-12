@@ -7,6 +7,10 @@ import { addApprover, approve, machineActing } from "../scope.js";
 import { openStore, type ChatConfig, type Store } from "../store.js";
 import { fileTaskProposal } from "../proposal.js";
 import { PersonalQueue } from "../lead-queue.js";
+import { canvasProjectId } from "../canvas-reads.js";
+import { leadConfigFor, saveSubscriptionLead } from "../project-lead.js";
+import { canvasIdKey } from "./canvas.js";
+import { phoneProjects } from "./projects.js";
 import { createPersonalQueueRuntime } from "../lead-queue-runtime.js";
 import { verifyApproverStanding } from "../principal.js";
 import { subscriptionCredentialKey } from "../converse.js";
@@ -299,6 +303,22 @@ describe("chat.read: every field bounded, the whole envelope checked (review rou
 });
 
 describe("the watch (F7)", () => {
+  test("changing Lead on the Mac wakes only the affected project, even before its first message", async () => {
+    const { chat } = harness();
+    const phone = pairPhone("dev-a");
+    const project = canvasProjectId(REPO, canvasIdKey(store));
+    const records: unknown[] = [];
+    const watches = [LEAD, { kind: "project", project }].map(thread =>
+      chat.chatWatchSubscribe(phone, { thread }, record => records.push(JSON.parse(record.toString("utf8")))));
+    try {
+      await Promise.resolve();
+      store.transact(() => saveSubscriptionLead(store, REPO, { provider: "codex-subscription", model: "default" }, "alex", T0));
+      chat.turnStarted(0);
+      expect(records).toEqual([expect.objectContaining({ k: "changed", thread: "project:" + project })]);
+      expect(counts().threads).toBe(0);
+    } finally { for (const watch of watches) if (watch.ok) watch.unsubscribe(); }
+  });
+
   test("a new message in the thread is a `changed`; a retired iPhone ends the watch as denied", async () => {
     const { chat } = harness();
     const phone = pairPhone("dev-a");
@@ -344,6 +364,25 @@ describe("the queued phone turn (F2, F3)", () => {
   });
   const answer = (text: string, calls: { id: string; name: string; args: Record<string, unknown> }[] = []) =>
     ({ ok: true as const, answer: { text, calls, tokensIn: 1, tokensOut: 1, reportedCostMicrousd: null } });
+
+  test("the queued project reply runs under its own membership and leaves the central Lead alone", async () => {
+    const { chat, queue } = harness();
+    const phone = pairPhone("dev-project");
+    const project = canvasProjectId(REPO, canvasIdKey(store));
+    store.transact(() => saveSubscriptionLead(store, REPO, { provider: "codex-subscription", model: "default" }, "alex", T0));
+    const sent = send(chat, phone, "What is next?", KEY(1), { kind: "project", project });
+    const seen: (string | null)[] = [];
+    const runtime = runtimeWith(async () => answer("Done."), {
+      provider: repo => { seen.push(repo); return { config: leadConfigFor(store, repo)!, key: null }; },
+    });
+    try {
+      await runtime.drain();
+      expect(seen).toContain(REPO);
+      expect(queue.get(sent.message)).toMatchObject({ status: "answered" });
+      expect(store.activeLeadSession("alex")?.credentialKey).toEqual(subscriptionCredentialKey("codex-subscription"));
+      expect(leadConfigFor(store, null)).toEqual(CONFIG);
+    } finally { await runtime.close(); }
+  });
 
   test("it runs as the lead's own work: a machine actor, so an approval attempted inside it is refused", async () => {
     const { chat, queue } = harness();
@@ -449,4 +488,28 @@ describe("the queued phone turn (F2, F3)", () => {
     expect(store.handle.prepare("SELECT count(*) AS n FROM lead_queue WHERE origin = 'phone' AND status IN ('queued','running')").get()!["n"]).toBe(0);
     expect(store.handle.prepare("SELECT count(*) AS n FROM companion_chat_origin").get()!["n"]).toBe(0);
   });
+});
+
+test("project chat joins the console thread, binds retries to it and keeps the Mac path off the wire", () => {
+  const { chat, queue } = harness();
+  const phone = pairPhone("dev-project");
+  const project = canvasProjectId(REPO, canvasIdKey(store));
+  const thread = { kind: "project", project };
+  const reply = send(chat, phone, "Where are we?", KEY(801), thread);
+  const row = queue.get(reply.message)!;
+  expect(store.liveLeadThreadFor("alex", { kind: "project", key: REPO })?.id).toBe(row.thread);
+  expect(row.context).toEqual({ project: REPO });
+  expect(codeOf(() => send(chat, phone, "Where are we?", KEY(801)))).toBe("idempotency_key_conflict");
+  const read = chat.chatRead(phone, { thread });
+  expect(read).toMatchObject({ key: "project:" + project, thread });
+  expect(JSON.stringify(read)).not.toContain(REPO);
+  expect(codeOf(() => chat.chatRead(phone, { thread: { ...thread, project: canvasProjectId("/hidden", canvasIdKey(store)) } }))).toBe("not_found");
+});
+
+test("the project picker and signing labels distinguish same-named projects and the installation without exposing paths", () => {
+  const phone = pairPhone("dev-a");
+  const repos = ["/private/first/app", "/private/second/app", "/private/All projects"];
+  const projects = phoneProjects({ store, managedRepos: () => repos, visible: () => true }, phone);
+  expect(new Set(["All projects", ...projects.map(one => one.name)]).size).toBe(4);
+  for (const project of projects) expect(project.name).not.toContain("/private");
 });

@@ -270,7 +270,7 @@ export type ModelAuthority = {
   method: string;
   live: () => boolean;
 };
-const PERSON_PROOFS = new Set(["password-now", "sso-now", "session", "cli-login"]);
+const PERSON_PROOFS = new Set(["password-now", "passkey-now", "sso-now", "session", "cli-login"]);
 export type ApplyInput = {
   scope: string;
   change: readonly ModelChange[];

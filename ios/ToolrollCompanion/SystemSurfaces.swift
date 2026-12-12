@@ -277,52 +277,29 @@ struct SystemSurfacesSettingsSection: View {
     @Bindable private var surfaces = SystemSurfaces.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            SectionLabel("Widgets and Live Activity")
-                .padding(.horizontal, 4)
-                .padding(.top, 12)
-            VStack(spacing: 0) {
-                Toggle(isOn: $surfaces.showsTitles) {
-                    labelStack("Show task titles", "On widgets, the Lock Screen, the Live Activity and Siri. Off shows counts only.")
-                }
-                .tint(ToolrollTheme.toggleOn)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                Divider().overlay(ToolrollTheme.hairline)
-                Toggle(isOn: $surfaces.liveActivityEnabled) {
-                    labelStack("Live Activity while work runs", "Running work and what needs you, on the Lock Screen and in the Dynamic Island. Updates while Toolroll is open.")
-                }
-                .tint(ToolrollTheme.toggleOn)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                if let problem = surfaces.scrubProblem {
-                    Divider().overlay(ToolrollTheme.hairline)
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text(problem)
-                            .font(.footnote)
-                            .foregroundStyle(ToolrollTheme.danger)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
-                        Button("Try again") { surfaces.retryScrub() }
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(ToolrollTheme.ink)
-                    }
-                    .padding(16)
-                }
+        Section {
+            Toggle(isOn: $surfaces.showsTitles) {
+                labelStack("Show task titles", "On widgets, the Lock Screen, the Live Activity and Siri. Off shows counts only.")
+            }.id("titles")
+            Toggle(isOn: $surfaces.liveActivityEnabled) {
+                labelStack("Live Activity while work runs", "Show progress on the Lock Screen and in the Dynamic Island while Toolroll is open.")
+            }.id("activity")
+            if let problem = surfaces.scrubProblem {
+                Text(problem).foregroundStyle(ToolrollTheme.danger)
+                Button("Try again") { surfaces.retryScrub() }
             }
-            .card()
-            Text("Widgets, Siri and the Lock Screen only show and open things. Decisions happen in the app.")
-                .font(.footnote)
-                .foregroundStyle(ToolrollTheme.muted)
-                .padding(.horizontal, 6)
-                .padding(.top, 2)
+        } header: {
+            Text("Widgets and Live Activity")
+        } footer: {
+            Text("Decisions always happen in the app.")
         }
+        .tint(ToolrollTheme.toggleOn)
     }
 
     private func labelStack(_ title: String, _ detail: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.system(size: 15)).foregroundStyle(ToolrollTheme.ink)
-            Text(detail).font(.footnote).foregroundStyle(ToolrollTheme.muted).fixedSize(horizontal: false, vertical: true)
+            Text(title)
+            Text(detail).font(.footnote).foregroundStyle(.secondary)
         }
     }
 }

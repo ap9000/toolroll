@@ -27,6 +27,7 @@ actor DemoChatBook {
     func read(_ thread: ChatThread) -> PhoneChat {
         let key = thread.key
         let info: PhoneChatThreadInfo = switch thread {
+        case .project(let id): PhoneChatThreadInfo(kind: "project", project: id)
         case .lead: PhoneChatThreadInfo(kind: "lead")
         case .task(let id): PhoneChatThreadInfo(kind: "task", task: id, title: Self.title(of: id))
         }
@@ -141,7 +142,7 @@ actor DemoChatBook {
         switch thread {
         case .task(let id):
             return "This is the demo, so my answer is scripted. On your Mac I'd read **\(title(of: id))** first, then answer here and propose any change as a card for you to confirm."
-        case .lead:
+        case .lead, .project:
             return """
             This is the demo, so my answer is scripted. Here's what I'd check first:
 

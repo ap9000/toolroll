@@ -1,0 +1,389 @@
+import SwiftUI
+import ToolrollCompanionCore
+
+/// The Lead sheet and Settings share the same scope and model controls. Only the conversation picker switches threads.
+struct AgentsModelsView: View {
+    let appState: CompanionAppState
+    let chat: LeadChatModel?
+    let leadOnly: Bool
+    let focus: String?
+    @Environment(\.dismiss) private var dismiss
+    @State private var project: String
+    @State private var settings: AgentSettings?
+    @State private var editing: AgentSettings.Choice?
+    @State private var problem: String?
+    @State private var checking = false
+    @State private var showSetup = false
+    @State private var didJump = false
+    @State private var modelQuery: String
+
+    init(appState: CompanionAppState, chat: LeadChatModel? = nil, project: String = "all", leadOnly: Bool = false, focus: String? = nil, modelQuery: String = "") {
+        self.appState = appState
+        self.chat = chat
+        self.leadOnly = leadOnly || chat != nil
+        self.focus = focus
+        _modelQuery = State(initialValue: modelQuery)
+        if case .project(let id) = chat?.thread {
+            _project = State(initialValue: id)
+        } else {
+            _project = State(initialValue: project)
+        }
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            content
+                .onChange(of: settings?.project) { _, _ in
+                    guard !didJump, let focus, let settings else { return }
+                    didJump = true
+                    if settings.canChange, let role = settings.roles.first(where: { $0.role == focus }) {
+                        editing = role
+                    } else if settings.canChange && (focus == "add" || focus.hasPrefix("install-")) {
+                        showSetup = true
+                    } else {
+                        proxy.scrollTo(focus, anchor: .center)
+                    }
+                }
+        }
+        .navigationTitle(leadOnly ? "Lead" : "Agents & Models")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: project) { await load() }
+        .navigationDestination(isPresented: $showSetup) {
+            if let settings { setup(settings) }
+        }
+        .sheet(item: $editing, onDismiss: { modelQuery = "" }) { choice in
+            if let settings {
+                ModelList(appState: appState, settings: settings, choice: choice, saved: { updated in
+                    self.settings = updated
+                }, search: modelQuery)
+            }
+        }
+    }
+
+    private var content: some View {
+        Form {
+            if let chat, problem != nil {
+                Section {
+                    Button {
+                        chat.open(.lead)
+                        dismiss()
+                    } label: {
+                        Label("All projects", systemImage: "bubble.left.and.bubble.right")
+                    }
+                }
+            }
+            if let problem {
+                Section {
+                    Text(problem)
+                    Button("Reload") { Task { await load() } }
+                    if project != "all" && chat == nil {
+                        Button("All projects") { project = "all" }
+                    }
+                }
+            } else if let settings, settings.project == project {
+                scopePicker(settings).id("scope")
+                if chat?.thread.taskId == nil { roleRows(settings) }
+                if leadOnly {
+                    Section {
+                        NavigationLink("Agents & Models…") {
+                            AgentsModelsView(appState: appState, project: project)
+                        }
+                    }
+                } else if settings.canChange {
+                    inventory(settings)
+                }
+            } else {
+                ProgressView("Loading settings…")
+            }
+            if let chat, !chat.recents.isEmpty {
+                Section("Tasks") {
+                    ForEach(chat.recents) { recent in
+                        Button {
+                            chat.open(recent.thread, title: recent.title)
+                            dismiss()
+                        } label: {
+                            HStack {
+                                Label(recent.title, systemImage: "checklist")
+                                Spacer()
+                                if recent.thread == chat.thread { Image(systemName: "checkmark") }
+                            }
+                            .frame(minHeight: 44)
+                        }
+                        .foregroundStyle(.primary)
+                        .accessibilityAddTraits(recent.thread == chat.thread ? .isSelected : [])
+                    }
+                }
+            }
+        }
+    }
+
+    private func scopePicker(_ data: AgentSettings) -> some View {
+        Section {
+            Picker("Project", selection: Binding(get: { chat?.thread.taskId == nil ? project : "task" }, set: { id in
+                guard id != "task" else { return }
+                project = id
+                if id == "all" { chat?.open(.lead) }
+                else if let item = data.projects.first(where: { $0.id == id }) {
+                    chat?.open(.project(id), title: item.name)
+                }
+            })) {
+                if let chat, chat.thread.taskId != nil { Text(chat.threadTitle).tag("task") }
+                Text("All projects").tag("all")
+                ForEach(data.projects) { item in Text(item.name).tag(item.id) }
+            }
+            .disabled(checking)
+            .accessibilityIdentifier("models.scope")
+        }
+    }
+
+    private func roleRows(_ data: AgentSettings) -> some View {
+        Section {
+            ForEach(data.roles.filter { !leadOnly || $0.role == "lead" }) { choice in
+                Button { editing = choice } label: {
+                    HStack(spacing: 12) {
+                        let group = data.catalog.first { $0.provider == choice.provider }
+                        AgentMark(id: group?.logo ?? choice.provider?.replacingOccurrences(of: "-subscription", with: ""))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(choice.title)
+                            Text(choice.summary(group)).foregroundStyle(.secondary)
+                            if project != "all" && !choice.overridden {
+                                Text("Using defaults").font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        if data.canChange { Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary) }
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!data.canChange || checking)
+                .accessibilityIdentifier("models.role.\(choice.role)")
+                .id(choice.role)
+            }
+        } footer: {
+            if let notice = data.notice { Text(notice) }
+            else if !data.canChange { Text("Only a workspace operator can change these settings.") }
+        }
+    }
+
+    private func inventory(_ data: AgentSettings) -> some View {
+        let installed = data.agents.filter { $0.state != "not-installed" }
+        return Section("Agents on \(appState.workspaceLabel)") {
+            if installed.isEmpty {
+                Text(data.checkedAt == nil ? "Agents haven’t been checked yet." : "No installed agents found.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(installed) { agent in
+                HStack(spacing: 12) {
+                    AgentMark(id: agent.logo)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(agent.name)
+                        Text(agent.state == "signed-in" ? "Signed in" : agent.state == "signed-out" ? "Sign in on your Mac" : "Sign-in unknown")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(minHeight: 44)
+                .id(agent.id)
+            }
+            Button { Task { await load(check: true) } } label: {
+                if checking { ProgressView("Checking…") }
+                else { Label("Check", systemImage: "arrow.clockwise") }
+            }
+            .disabled(checking)
+            .id("check")
+            NavigationLink { setup(data) } label: {
+                Label("Add an agent", systemImage: "plus")
+            }.id("add")
+        }
+    }
+
+    private func setup(_ data: AgentSettings) -> some View {
+        ScrollViewReader { scroll in
+            List {
+                Section {
+                    Text("Open Toolroll on your Mac and choose Settings → Agents to install or sign in. Then tap Check here.")
+                }
+                ForEach(data.agents.filter { $0.state == "not-installed" }) { agent in
+                    HStack { AgentMark(id: agent.logo); Text(agent.name) }.id("install-" + agent.id)
+                }
+            }
+            .onAppear { if let focus { scroll.scrollTo(focus, anchor: .center) } }
+        }
+        .navigationTitle("Set up on your Mac")
+    }
+
+    private func load(check: Bool = false) async {
+        let pairing = appState.chatScope
+        let requested = project
+        problem = nil
+        checking = check
+        defer { if project == requested { checking = false } }
+        do {
+            let read = try await appState.agentSettings(project: requested, check: check)
+            guard pairing == appState.chatScope, project == requested, !Task.isCancelled else { return }
+            settings = read
+        } catch {
+            guard pairing == appState.chatScope, project == requested, !Task.isCancelled else { return }
+            settings = nil
+            problem = modelLoadProblem(error)
+        }
+    }
+}
+
+func modelLoadProblem(_ error: Error) -> String {
+    guard let rpc = error as? CompanionRPCError else { return "Couldn’t reach your Mac." }
+    return rpc.code == "route_not_allowed" ? "Update Toolroll on your Mac to manage agents." : rpc.message
+}
+
+extension AgentSettings {
+    func shortName(_ role: String) -> String? {
+        guard let choice = roles.first(where: { $0.role == role }), let provider = choice.provider else { return nil }
+        let group = catalog.first { $0.provider == provider }
+        guard let model = choice.model, model != "default" else { return group?.label ?? choice.agentName }
+        let name = group?.options.first { $0.value == model }?.label.components(separatedBy: " · ").first ?? model
+        return name.hasPrefix("Claude ") ? String(name.dropFirst(7)) : name
+    }
+}
+
+private extension AgentSettings.Choice {
+    var title: String {
+        switch role {
+        case "plan": "Plans with"
+        case "build": "Builds with"
+        case "review": "Reviews with"
+        case "lead": "Lead"
+        default: role
+        }
+    }
+
+    var agentName: String {
+        let name = (provider ?? "").replacingOccurrences(of: "-subscription", with: "")
+        return name.prefix(1).uppercased() + name.dropFirst()
+    }
+
+    func summary(_ group: AgentSettings.Group?) -> String {
+        guard let provider else { return "Not set" }
+        let name = group?.label ?? agentName
+        if provider.hasSuffix("-api") { return "\(name) · \(model ?? "Default") · Mac only" }
+        guard let model, model != "default" else { return name }
+        let label = group?.options.first { $0.value == model }?.label.components(separatedBy: " · ").first
+        return "\(name) · \(label ?? model)"
+    }
+}
+
+private struct AgentMark: View {
+    let id: String?
+
+    var body: some View {
+        Group {
+            if let id, let mark = UIImage(named: "Agent-" + id) {
+                Image(uiImage: mark).resizable().scaledToFit()
+            } else {
+                Image(systemName: "cpu")
+            }
+        }
+        .frame(width: 24, height: 24)
+        .foregroundStyle(.primary)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct ModelList: View {
+    let appState: CompanionAppState
+    let settings: AgentSettings
+    let choice: AgentSettings.Choice
+    let saved: (AgentSettings) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State var search = ""
+    @State private var saving = false
+    @State private var problem: String?
+
+    var body: some View {
+        NavigationStack {
+            let groups = settings.groups(for: choice.role, search: search)
+            List {
+                Section {
+                    if appState.hasSeveralMacs { LabeledContent("Mac", value: appState.workspaceLabel) }
+                    LabeledContent("Project", value: settings.scopeLabel ?? "Unavailable")
+                    if choice.overridden && search.isEmpty {
+                        Button("Reset to defaults") { save(provider: nil, model: nil) }
+                    }
+                }
+                if groups.isEmpty {
+                    if search.isEmpty {
+                        Text("Set up an agent on your Mac to see models here.")
+                    } else {
+                        ContentUnavailableView.search(text: search)
+                    }
+                }
+                ForEach(groups) { group in
+                    Section {
+                        ForEach(group.options) { option in
+                            let selected = group.provider == choice.provider && option.value == choice.model
+                            Button { save(provider: group.provider, model: option.value) } label: {
+                                HStack {
+                                    Text(option.label).multilineTextAlignment(.leading)
+                                    Spacer()
+                                    if selected { Image(systemName: "checkmark") }
+                                }
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            .accessibilityIdentifier("model.\(group.provider).\(option.value)")
+                        }
+                    } header: {
+                        HStack {
+                            AgentMark(id: group.logo)
+                            Text(group.label)
+                            if let agent = settings.agents.first(where: { $0.id == group.logo }) {
+                                if agent.state == "signed-out" { Text("Sign in on your Mac") }
+                                if choice.role == "lead" && agent.state == "not-installed" { Text("Not installed") }
+                            }
+                        }
+                        .textCase(nil)
+                    }
+                }
+            }
+            .disabled(saving)
+            .searchable(text: $search, prompt: "Agent or model")
+            .navigationTitle(choice.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(saving) }
+                ToolbarItem(placement: .confirmationAction) {
+                    if saving { ProgressView("Saving…") }
+                }
+            }
+            .alert("Couldn’t confirm the change", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+                Button("OK") { dismiss() }
+            } message: { Text(problem ?? "") }
+        }
+        .interactiveDismissDisabled(saving)
+    }
+
+    private func save(provider: String?, model: String?) {
+        guard !saving else { return }
+        saving = true
+        let change = ModelChange(settings: settings, role: choice.role, provider: provider, model: model)
+        let pairing = appState.chatScope
+        Task {
+            defer { saving = false }
+            do {
+                saved(try await appState.setModel(change, pairing: pairing))
+                dismiss()
+            } catch is CancellationError {
+                return
+            } catch {
+                problem = (error as? CompanionRPCError)?.message ?? (error as? ApprovalLocalRefusal)?.message
+                    ?? "Check the saved choice when your Mac reconnects."
+                if appState.chatScope == pairing,
+                   let latest = try? await appState.agentSettings(project: change.project, check: false) {
+                    saved(latest)
+                }
+            }
+        }
+    }
+}

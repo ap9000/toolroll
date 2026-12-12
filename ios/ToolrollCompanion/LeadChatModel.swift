@@ -11,7 +11,7 @@ enum RootTab: Hashable {
     case roadmap
 }
 
-/// The Lead tab: one conversation on screen (the central thread or a task's), its live reply, and this phone's sends.
+/// The Lead tab: one conversation on screen (the central thread, a project or a task), its live reply, and this phone's sends.
 ///
 /// Rules it keeps:
 /// - Nothing is sent without a tap. A message typed while the Mac can't be reached stays a draft ("Draft — tap Send when
@@ -218,7 +218,7 @@ final class LeadChatModel {
         ChatTimeline.merge(chat: chat, outbox: book.outbox, threadKeys: threadKeys)
     }
 
-    var recents: [ChatRecentThread] { book.recents.filter { $0.thread != .lead } }
+    var recents: [ChatRecentThread] { book.recents.filter { $0.thread.taskId != nil } }
 
     // MARK: Attachments
 
@@ -821,6 +821,12 @@ final class LeadChatModel {
 
     // MARK: Reading and watching
 
+    func leadSettingChanged() {
+        guard visible else { return }
+        readGate.invalidate()
+        restart()
+    }
+
     private func restart() {
         stopWatch()
         let gen = readGate.ticket()
@@ -866,7 +872,7 @@ final class LeadChatModel {
         stale = false
         savedAt = Date()
         if read.key != stream.threadKey { stream.adoptKey(read.key) }
-        if case .task = thread, let title = read.thread.title, !title.isEmpty {
+        if thread != .lead, let title = read.thread.title, !title.isEmpty {
             threadTitle = title
             book.noteOpened(thread, title: title, at: Date())
         }

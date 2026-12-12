@@ -353,3 +353,15 @@ func lateSendRefusalClearsOnlyItsThread() {
     #expect(book.chats["lead"] != nil)
     #expect(ChatAccessRefusal.notApprover.affects(screenKeys: ["lead"], refused: []))
 }
+
+@Test("Project chat and a pending send keep their project key through storage and Noise")
+func projectThreadWire() throws {
+    let id = "p0123456789abcdef"
+    let data = Data(#"{"kind":"project","project":"p0123456789abcdef"}"#.utf8)
+    let thread = try JSONDecoder().decode(ChatThread.self, from: data)
+    #expect(thread.key == "project:" + id)
+    #expect(ChatThread(key: thread.key) == thread)
+    #expect(try JSONDecoder().decode(PhoneChatThreadInfo.self, from: JSONEncoder().encode(thread)).thread == thread)
+    #expect(thread != .task(id))
+    #expect(CompanionHandoff.chatURL(consoleUrl: "https://example.org", thread: thread) == nil)
+}
