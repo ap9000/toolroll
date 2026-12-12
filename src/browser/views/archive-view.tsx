@@ -5,7 +5,7 @@
  */
 import { useState, type FormEvent } from "react";
 import type { BrowserArchiveView } from "../../browser-workspace.js";
-import { KButton, KChip, KCount, KEmpty, KFilter, KLinkButton, KLinkSeg, KPageHeader, KRow } from "../ui/kit/index.js";
+import { KButton, KChip, KCount, KEmpty, KFilter, KLinkButton, KPageHeader, KRow, KSelect } from "../ui/kit/index.js";
 import { PostForm } from "../ui/index.js";
 
 export function ArchiveView({ view }: { view: BrowserArchiveView }) {
@@ -15,55 +15,39 @@ export function ArchiveView({ view }: { view: BrowserArchiveView }) {
     ? view.rows
     : view.rows.filter(row => `${row.title} ${row.id} ${row.reason} ${row.by}`.toLowerCase().includes(needle));
 
+  const scope = new URLSearchParams(view.project === null ? { scope: "all" } : { project: view.project });
+  const clear = `/archive?${scope}`;
+  const empty = !view.totalCount && !view.q && !view.pages.first;
+  const putAway = view.putAway && <KLinkButton sm label={view.putAway.label} href={view.putAway.href} />;
   const submitSearch = (event: FormEvent) => {
     event.preventDefault();
-    const params = new URLSearchParams();
-    if (view.project !== null) params.set("project", view.project);
-    if (query.trim() !== "") params.set("q", query.trim());
-    const qs = params.toString();
-    window.location.assign(qs === "" ? "/archive" : `/archive?${qs}`);
+    const params = new URLSearchParams(scope);
+    if (needle) params.set("q", query.trim());
+    window.location.assign(`/archive?${params}`);
   };
 
   return (
     <div className="so-home so-archive" data-kit-page data-archive-page="">
-      <KPageHeader
-        title="Archive"
-        ctx={view.totalCount > 0 ? <KCount n={view.totalCount} /> : undefined}
-        right={
-          <div className="k-acts">
-            {view.projects && (
-              <KLinkSeg
-                label="Project"
-                current={view.project ?? ""}
-                items={view.projects.map(one => ({ key: one.key, label: one.label, href: one.href }))}
-              />
-            )}
-            {view.putAway && <KLinkButton sm variant="outline" label={view.putAway.label} href={view.putAway.href} />}
-          </div>
-        }
-      />
+      <KPageHeader title="Archive" ctx={view.totalCount > 0 && <KCount n={view.totalCount} />} />
+      {(view.projects || !empty) && <form className="so-archive-search" method="GET" action="/archive" onSubmit={submitSearch}>
+        {view.projects && <KSelect aria-label="Project" value={view.project ?? ""}
+          items={view.projects.map(one => [one.key, one.key ? one.label : "All projects"] as const)}
+          onChange={event => {
+            const project = view.projects?.find(one => one.key === event.target.value);
+            if (project) window.location.assign(project.href);
+          }} />}
+        {!empty && <>
+          <KFilter label="Search archive" value={query} onChange={setQuery} />
+          {needle && query.trim() !== view.q && <KButton sm type="submit" label="Search" />}
+          {(view.q || needle) && <KLinkButton sm variant="ghost" label="Clear search" href={clear} />}
+          {!view.q && !needle && putAway}
+        </>}
+      </form>}
 
-      <form className="so-archive-search" method="GET" action="/archive" onSubmit={submitSearch}>
-        {view.project !== null && <input type="hidden" name="project" value={view.project} />}
-        <KFilter label="Search archive" placeholder="Search title, ID, or reason…" value={query} onChange={setQuery} />
-        {query.trim() !== view.q.trim() && <KButton sm variant="outline" type="submit" label="Search" />}
-        {view.q !== "" && <KLinkButton sm variant="ghost" label="Clear" href={view.project === null ? "/archive" : `/archive?project=${encodeURIComponent(view.project)}`} />}
-      </form>
-
-      {visibleRows.length === 0 ? (
-        view.q !== "" || needle !== "" ? (
-          <KEmpty
-            title={`No archived tasks match “${query.trim()}”.`}
-            text="Try another word, or clear the search to see every put-away task."
-            action={<KLinkButton sm variant="outline" label="Clear search" href="/archive" />}
-          />
-        ) : (
-          <KEmpty
-            title="Archive is empty."
-            text="Put-away tasks you're done with live here. Tasks you still want tracked belong on the Roadmap."
-            action={<KLinkButton sm variant="outline" label="Open Work" href="/" />}
-          />
-        )
+      {empty ? (
+        <KEmpty title="No archived tasks" action={putAway ?? <KLinkButton sm label="Open Work" href={`/?${scope}`} />} />
+      ) : visibleRows.length === 0 ? (
+        <KEmpty title="No matching tasks" />
       ) : (
         <div className="k-list" data-archive-list="">
           {visibleRows.map(row => (
