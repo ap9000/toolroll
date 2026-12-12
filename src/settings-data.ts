@@ -475,6 +475,7 @@ export type ToolsView = {
 // ---- Project settings ---------------------------------------------------------------------------------------------
 
 export type ProjectSettingsView = {
+  canvasHref?: string | null;
   canCapture?: boolean;
   remoteUrl?: string | null;
   codeMap?: { on: boolean; href: string };

@@ -1,4 +1,5 @@
 import { PASSWORDLESS_OTHERS, PASSWORDLESS_STILL_ASKS, PASSWORDLESS_TRADE, passwordlessSetting, setPasswordless } from "../passwordless.js";
+import { projectCanvas } from "./library.js";
 import { acknowledgeDirectChatCharge, heldDirectChatCharges } from "../agent-thread/chat-spend.js";
 import { forgetOpenRouterKey, keepOpenRouterKey, openRouterKeyConflict, readOpenRouterManagementKey, saveOpenRouterKey } from "../openrouter-key.js";
 import { openRouterCreditsNeedManagementKey } from "../subscription-usage.js";
@@ -489,6 +490,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const view = chosen === ""
       ? { repo: "", name: "Projects", holdings: { tasks: 0, runs: 0, chats: 0, artifacts: 0 } as unknown as ProjectSettingsView["holdings"], running: [], canDelete: false }
       : {
+          canvasHref: projectCanvas(runtime, ctx, chosen),
           ...projectViewOf(chosen, who),
           remoteUrl: store.projectRemote(chosen),
           codeMap: codeMapView(chosen),
