@@ -72,11 +72,15 @@ describe("decision card contract", () => {
 
   test("reads question, short summary, counts and agents from the plan and sealed route", () => {
     const scope = file("decision", { touches: ["src/lessons.ts", "src/knowledge.ts"] });
-    const planDocument = renderExecutionPlanDocument({ approach: `List waiting lessons. Keep and Drop save the decision. ${"A".repeat(100)}. A fourth sentence.`,
-      milestones: ["Read lessons", "List lessons", "Save decisions"], dependencies: ["None found."], risks: ["None found."], proof: ["Run checks"] });
+    const outcome = "Show all waiting lessons in one place so the team can choose which ones to keep before the next build.";
+    const step = "Read the lessons from src/lessons.ts and keep the original project order when two dates match.";
+    const planDocument = renderExecutionPlanDocument({ approach: `${outcome} Keep and Drop save the decision.`,
+      milestones: [step, "List lessons. Include dates.", "Save decisions"], dependencies: ["None found."], risks: ["None found."], proof: ["Run checks"] });
     const card = decision(scope, { planDocument, planner: { provider: "claude", model: "opus" } });
     expect(card).toMatchObject({ question: "Build “Show learned lessons”?", from: "Claude Opus", planSteps: 3, planFiles: 2,
-      summary: ["List waiting lessons.", "Keep and Drop save the decision.", `${"A".repeat(79)}…`], waiting: { index: 1, total: 4 } });
+      summary: [outcome, step, "List lessons."], waiting: { index: 1, total: 4 } });
+    const titleOnly = planDocument.replace(`${outcome} Keep and Drop save the decision.`, "Show learned lessons.");
+    expect(decision({ ...scope, goal: outcome }, { planDocument: titleOnly }).summary).toEqual([outcome, step, "List lessons."]);
     for (const phase of ["plan", "build", "review"] as const) {
       const leg = routeFromJson(scope.proposedRouteJson!)!.legs.find(one => one.phase === phase)!;
       expect(card.agents[phase]).toBe(agentModelName(leg.provider, leg.model));
@@ -86,7 +90,10 @@ describe("decision card contract", () => {
   });
 
   test("without a plan, uses the goal and leaves plan facts and planner null", () => {
-    const scope = file("no-plan", { goal: "Show waiting lessons." });
+    const scope = file("no-plan", { goal: "Show waiting lessons. Keep their existing order." });
+    const goal = "Show learned lessons so a reviewer can compare today’s results with last week’s before choosing a project. Keep their existing order.";
+    expect(decision({ ...scope, goal }).summary).toEqual(["A reviewer can compare today’s results with last week’s before choosing a project."]);
+    expect(decision({ ...scope, goal: "Show learned lessons. Reviewers can see what changed." }).summary).toEqual(["Reviewers can see what changed."]);
     expect(decision(scope)).toMatchObject({ summary: ["Show waiting lessons."], from: null, planSteps: null, planFiles: null, estimateMinutes: null });
   });
 
@@ -555,13 +562,16 @@ describe("exact consent", () => {
 
 describe("the engine API's Approval step", () => {
   test("carries the same summary and the key a yes pins, only while the approval waits", () => {
-    file("t-steps");
+    const goal = "Each project can download one CSV that reconciles with the settlement ledger to the cent, including refunds.";
+    file("t-steps", { goal });
     const steps = () => stepCardsOf({ store, family: store.taskFamilyOf("t-steps", null, true)!, now: at, access: { principal: "operator", repos: null }, evidenceRoot: dir });
     const approveCard = steps().cards?.find(one => one.key === "approve");
     expect(approveCard?.terms?.key).toBe(approvalSummaryFor(store, "t-steps", at)!.key);
     expect(approveCard?.terms?.rows.map(one => one.label)).toEqual(["Goal", "Done when", "Agent", "Files", "Network", "Tools", "May cost"]);
     expect(approveCard?.terms?.usualLabel).toBe("Your usual project settings");
+    expect(approveCard?.terms?.rows.find(row => row.label === "Goal")?.words).toBe(goal);
     expect(stepCardsSchema.parse(steps())).toEqual(steps());
+    expect(approveCard?.terms?.decision?.summary).toEqual([]);
     expect(steps().cards?.filter(one => one.terms !== undefined).map(one => one.key)).toEqual(["approve"]);
   });
 });
