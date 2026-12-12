@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import Observation
 import ToolrollCore
@@ -106,6 +107,7 @@ public final class WorkbenchStore {
         didSet {
             guard oldValue.origin != activeProfile.origin || oldValue.account != activeProfile.account else { return }
             projectsRead = nil
+            canvasDraftProblem = nil
             resetCanvasProject()
             refreshTouchIDState()
         }
@@ -239,6 +241,8 @@ public final class WorkbenchStore {
     public private(set) var canvasSession = UUID()
     public private(set) var canvasPins: [CanvasPin] = []
     public private(set) var filingCanvasPins = false
+    var canvasDraftProblem: String?
+    private var interruptedCanvasDrafts: [CanvasProject: [CanvasPin]] = [:]
     public private(set) var canvasProjectName: String = ""
     public private(set) var canvasProjectRoot: String? = nil
     public private(set) var canvasStateKey: String = "latest"
@@ -657,6 +661,9 @@ public final class WorkbenchStore {
                 originY: webOriginY
             )
             canvasPins = facts.pins.map(bindPin)
+            for draft in interruptedCanvasDrafts[canvasProject] ?? [] where !canvasPins.contains(where: { $0.id == draft.id }) {
+                canvasPins.append(bindPin(draft))
+            }
         } else {
             updateOptionsReceipts(facts.pins)
         }
@@ -1037,6 +1044,24 @@ public final class WorkbenchStore {
         }
     }
 
+    fileprivate struct CanvasProject: Hashable {
+        let workspace: String
+        let account: String
+        let name: String
+        let root: String?
+    }
+
+    private var canvasProject: CanvasProject {
+        CanvasProject(workspace: localDatabasePath ?? activeProfile.workspaceId ?? activeProfile.origin,
+                      account: activeProfile.account, name: canvasProjectName, root: canvasProjectRoot)
+    }
+
+    struct CanvasDraft {
+        fileprivate let project: CanvasProject
+        fileprivate let pin: CanvasPin
+        fileprivate let screenshot: Data?
+    }
+
     public func createCanvasPin(
         session: UUID,
         route: String,
@@ -1054,25 +1079,29 @@ public final class WorkbenchStore {
         fileImmediately: Bool,
         planFirst: Bool = true
     ) async {
+        guard let draft = prepareCanvasPin(session: session, route: route, path: path, xFrac: xFrac, yFrac: yFrac,
+                                           kind: kind, body: body, elementName: elementName, elementSelector: elementSelector,
+                                           elementFile: elementFile, elementLine: elementLine, appBoardId: appBoardId) else { return }
+        await saveCanvasPin(draft, screenshotPNG: screenshotPNG, fileImmediately: fileImmediately, planFirst: planFirst)
+    }
+
+    func prepareCanvasPin(
+        session: UUID, route: String, path: String, xFrac: Double, yFrac: Double, kind: CanvasPinKind, body: String,
+        elementName: String? = nil, elementSelector: String? = nil, elementFile: String? = nil,
+        elementLine: Int? = nil, appBoardId: String? = nil
+    ) -> CanvasDraft? {
         guard session == canvasSession, canvasIsCurrent else {
             notice = WorkbenchNotice(kind: .refusal, message: "The project changed. Reopen the original screen to add this pin.")
-            return
+            return nil
         }
         if CanvasNote.tooLong(body) {
             notice = WorkbenchNotice(kind: .refusal, message: CanvasNote.overLimit)
-            return
+            return nil
         }
         let appBoard = appBoardId.flatMap { id in canvasAppArtboards.first(where: { $0.id == id }) }
         let appSection = appBoard.flatMap { board in canvasAppSections.first(where: { $0.id == board.surface }) }
         let fallbackFile = elementFile ?? canvasArtboards.first(where: { $0.path == path })?.sourceFile ?? appBoard?.sourceFile
-        let pinId = CanvasPin.newRequestId()
-        var savedShot: String? = nil
-        let png = screenshotPNG ?? appBoard.flatMap { appCaptureImage($0) }
-        if let png, let root = canvasProjectRoot {
-            savedShot = YouiCanvasStorage.savePinScreenshot(png, projectRoot: root, pinId: pinId)
-        }
         let pin = bindPin(CanvasPin(
-            id: pinId,
             artboardRoute: route,
             artboardPath: path,
             xFrac: xFrac,
@@ -1085,7 +1114,6 @@ public final class WorkbenchStore {
             elementSelector: elementSelector,
             elementFile: fallbackFile,
             elementLine: elementLine,
-            screenshotPath: savedShot,
             isDraft: true,
             surface: appBoard?.surface,
             appearance: appBoard?.appearance,
@@ -1094,23 +1122,57 @@ public final class WorkbenchStore {
             viewport: appBoard == nil ? canvasViewport.rawValue.lowercased() : nil,
             captureKey: appBoard?.captureKey
         ))
-        canvasPins.append(pin)
+        return CanvasDraft(project: canvasProject, pin: pin, screenshot: appBoard.flatMap { appCaptureImage($0) })
+    }
 
-        if let root = canvasProjectRoot,
-           YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: canvasProjectName.isEmpty ? "toolroll" : canvasProjectName, pin: pin) == nil {
-            notice = WorkbenchNotice(kind: .refusal, message: "Couldn’t save the draft. It’s still open in Canvas.")
+    func saveCanvasPin(_ draft: CanvasDraft, screenshotPNG: Data? = nil, requiresScreenshot: Bool = false,
+                       fileImmediately: Bool, planFirst: Bool = true, onSaved: () -> Void = {}) async {
+        var pin = draft.pin
+        let project = draft.project
+        guard pin.canvasSession == canvasSession, canvasIsCurrent, project == canvasProject else {
+            let sameAccount = project.workspace == canvasProject.workspace && project.account == canvasProject.account
+            let saved = project.root.map { root in
+                sameAccount && resolveLocalProjectRoot(for: project.name) == root
+                    && YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: project.name, pin: pin) != nil
+            } ?? false
+            if !saved { interruptedCanvasDrafts[project, default: []].append(pin) }
+            if project == canvasProject && canvasIsCurrent { canvasPins.append(bindPin(pin)) }
+            let original = sameAccount ? project.name : "the original workspace"
+            let message = saved
+                ? "Project changed. Your feedback is an unsent draft in \(original)."
+                : "Feedback wasn’t sent. Return to \(original) before quitting to recover your draft."
+            canvasDraftProblem = message
+            notice = WorkbenchNotice(kind: .refusal, message: message)
             return
         }
-
+        let png = screenshotPNG ?? draft.screenshot
+        if requiresScreenshot || png != nil {
+            guard let png, let root = project.root,
+                  let path = YouiCanvasStorage.savePinScreenshot(png, projectRoot: root, pinId: pin.id) else {
+                notice = WorkbenchNotice(kind: .refusal, message: "Couldn’t save the screenshot. Try again.")
+                return
+            }
+            pin.screenshotPath = path
+        }
+        if let root = project.root,
+           YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: project.name, pin: pin) == nil {
+            notice = WorkbenchNotice(kind: .refusal, message: "Couldn’t save the draft. Try again.")
+            return
+        }
+        canvasPins.append(pin)
+        canvasDraftProblem = nil
+        onSaved()
         if fileImmediately {
             await submitPins([pin], grouping: .perPin, planFirst: planFirst)
         } else {
-            notice = WorkbenchNotice(kind: .info, message: "Draft saved on \(route).")
+            notice = WorkbenchNotice(kind: .info, message: "Draft saved on \(pin.artboardRoute).")
         }
     }
 
     public func deleteCanvasPin(id: String) {
         guard !filingCanvasPins else { return }
+        canvasDraftProblem = nil
+        interruptedCanvasDrafts[canvasProject]?.removeAll { $0.id == id }
         canvasPins.removeAll { $0.id == id }
     }
 
@@ -1120,12 +1182,42 @@ public final class WorkbenchStore {
         await submitPins(drafts, grouping: grouping)
     }
 
+    private struct CanvasFiling: Codable {
+        let feedbackDigest: Data
+        let title: String
+        let body: String
+        let planFirst: Bool
+    }
+
+    private func pendingCanvasFiling(project: String, batch: [CanvasPin], label: String,
+                                     surfaces: [AppSurface], planFirst: Bool) throws -> (CanvasFiling, URL) {
+        let scope = [canvasProject.workspace, activeProfile.account, canvasProjectRoot ?? "", project].joined(separator: "\0")
+        let name = CanvasPinTaskText.filingKey(project: scope, batch: batch)
+        let notes = batch.sorted { $0.id < $1.id }.map { [$0.id, $0.artboardRoute, $0.artboardPath, $0.body] }
+        let digest = Data(SHA256.hash(data: try JSONEncoder().encode(notes)))
+        let folder = profileStore.fileURL.deletingLastPathComponent().appendingPathComponent("canvas-filings", isDirectory: true)
+        let file = folder.appendingPathComponent(name + ".json")
+        if FileManager.default.fileExists(atPath: file.path) {
+            let filing = try JSONDecoder().decode(CanvasFiling.self, from: Data(contentsOf: file))
+            guard filing.feedbackDigest == digest else {
+                throw ToolrollClientError.refused("The feedback changed. Review it and create a new pin.")
+            }
+            return (filing, file)
+        }
+        let filing = CanvasFiling(feedbackDigest: digest, title: CanvasPinTaskText.title(label: label, batch: batch, surfaces: surfaces),
+                                  body: CanvasPinTaskText.body(batch: batch, surfaces: surfaces), planFirst: planFirst)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try JSONEncoder().encode(filing).write(to: file, options: .withoutOverwriting)
+        return (filing, file)
+    }
+
     public func submitPins(_ pins: [CanvasPin], grouping: PinBatchGrouping, planFirst: Bool = true) async {
         guard !filingCanvasPins, canvasIsCurrent, !canvasProjectName.isEmpty else { return }
         let session = canvasSession
         guard pins.allSatisfy({ $0.canvasSession == session && $0.projectRoot == canvasProjectRoot && canvasPins.contains($0) }) else { return }
         let pending = canvasPins.filter { $0.canSubmit && pins.contains($0) }
         guard !pending.isEmpty else { return }
+        canvasDraftProblem = nil
         filingCanvasPins = true
         defer { filingCanvasPins = false }
         let root = canvasProjectRoot
@@ -1133,6 +1225,7 @@ public final class WorkbenchStore {
         let project = isLocalSession ? root ?? name : name
         let surfaces = canvasAppSections.map(\.surface)
 
+        let owner = canvasProject
         let optionPins = pending.filter { $0.kind == .options }
         for var pin in optionPins {
             pin.optionsRequested = true
@@ -1140,6 +1233,7 @@ public final class WorkbenchStore {
                 notice = WorkbenchNotice(kind: .refusal, message: "Couldn’t send the options request. The pin is still a draft.")
                 return
             }
+            interruptedCanvasDrafts[owner]?.removeAll { $0.id == pin.id }
             if let i = canvasPins.firstIndex(where: { $0.id == pin.id }) { canvasPins[i] = pin }
         }
         if !optionPins.isEmpty {
@@ -1162,13 +1256,23 @@ public final class WorkbenchStore {
 
         for (label, batch) in groups where !batch.isEmpty {
             guard canvasSession == session, canvasIsCurrent else { return }
-            let title = CanvasPinTaskText.title(label: label, batch: batch, surfaces: surfaces)
-            let details = CanvasPinTaskText.body(batch: batch, surfaces: surfaces)
+            let (filing, file): (CanvasFiling, URL)
+            do {
+                (filing, file) = try pendingCanvasFiling(project: project, batch: batch, label: label,
+                                                        surfaces: surfaces, planFirst: planFirst)
+            } catch {
+                let message = (error as? ToolrollClientError)?.errorDescription ?? "Couldn’t save or read the task details. Check your disk and try again."
+                canvasDraftProblem = message
+                notice = WorkbenchNotice(kind: .refusal, message: message)
+                return
+            }
             let key = CanvasPinTaskText.filingKey(project: project, batch: batch)
-            guard let taskId = await createTask(title: title, project: project, body: details, planFirst: planFirst, canvasKey: key) else { return }
+            guard let taskId = await createTask(title: filing.title, project: project, body: filing.body,
+                                                planFirst: filing.planFirst, canvasKey: key) else { return }
 
             var saved = true
             for var pin in batch {
+                interruptedCanvasDrafts[owner]?.removeAll { $0.id == pin.id }
                 pin.isDraft = false
                 pin.linkedTaskId = taskId
                 if let root, YouiCanvasStorage.writeYouiRequest(projectRoot: root, projectName: name, pin: pin) == nil {
@@ -1182,6 +1286,7 @@ public final class WorkbenchStore {
                 notice = WorkbenchNotice(kind: .refusal, message: "Task \(taskId) was created, but its pin link couldn’t be saved.")
                 return
             }
+            try? FileManager.default.removeItem(at: file)
             guard canvasSession == session, canvasIsCurrent else { return }
             for board in canvasArtboards where batch.contains(where: { $0.shows(on: board, viewport: canvasViewport) }) {
                 setArtboardBaselineCheckpoint(boardId: board.id)

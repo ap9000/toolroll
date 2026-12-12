@@ -53,6 +53,7 @@ struct ScreenFocusLightboxView: View {
     @State private var selectedKind: CanvasPinKind = .change
     @State private var planFirst: Bool = true
     @State private var taskPrompt: String = ""
+    @State private var isSavingPin = false
     @State private var isAsking: Bool = false
     @State private var askProblem: String? = nil
     @State private var routeDraft: String = ""
@@ -100,7 +101,7 @@ struct ScreenFocusLightboxView: View {
     }
 
     private var canSubmitTask: Bool {
-        !store.filingCanvasPins && !pinBody.isEmpty && !CanvasNote.tooLong(pinBody)
+        !isSavingPin && !isAsking && !store.filingCanvasPins && !pinBody.isEmpty && !CanvasNote.tooLong(pinBody)
     }
 
     var body: some View {
@@ -1530,7 +1531,7 @@ struct ScreenFocusLightboxView: View {
                             Label("Ask Lead", systemImage: "bubble.left")
                         }
                         .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                        .disabled(isAsking || taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(isSavingPin || isAsking || taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .help("Ask the Lead about this, with what you selected; the answer opens beside the canvas")
 
                         Button(selectedKind == .options ? "Request options" : "Create task") {
@@ -2002,38 +2003,35 @@ struct ScreenFocusLightboxView: View {
         let elLine = capturedEl?.line ?? edits.first?.line
         let shouldPlan = planFirst
         let kind = selectedKind
-        let shouldCropShot = (viewMode == .live && capturedEl != nil && bridge.webView != nil)
+        let shouldCropShot = viewMode == .live && capturedEl != nil
         let cropFrac: CGRect? = capturedEl.map {
             CGRect(x: $0.rectXFrac, y: $0.rectYFrac, width: $0.rectWFrac, height: $0.rectHFrac)
         }
 
-        taskPrompt = ""
-        isStylePopoverOpen = false
-        isContextMenuOpen = false
-        isEditingCopy = false
-        pendingEdits.removeAll()
-
+        guard let draft = store.prepareCanvasPin(
+            session: session, route: board.route, path: board.path, xFrac: Double(pt.x), yFrac: Double(pt.y),
+            kind: kind, body: combinedBody, elementName: elName, elementSelector: elSel, elementFile: elFile, elementLine: elLine
+        ) else {
+            askProblem = store.notice?.message
+            return
+        }
+        isSavingPin = true
+        askProblem = nil
         Task {
-            var shotData: Data? = nil
-            if shouldCropShot {
-                shotData = await bridge.captureSnapshot(cropRectFrac: cropFrac)?.pngData
+            defer { isSavingPin = false }
+            let shot = shouldCropShot ? await bridge.captureSnapshot(cropRectFrac: cropFrac)?.pngData : nil
+            await store.saveCanvasPin(draft, screenshotPNG: shot, requiresScreenshot: shouldCropShot,
+                                      fileImmediately: fileImmediately, planFirst: shouldPlan) {
+                guard pinBody == combinedBody else { return }
+                taskPrompt = ""
+                isStylePopoverOpen = false
+                isContextMenuOpen = false
+                isEditingCopy = false
+                pendingEdits.removeAll()
             }
-            await store.createCanvasPin(
-                session: session,
-                route: board.route,
-                path: board.path,
-                xFrac: Double(pt.x),
-                yFrac: Double(pt.y),
-                kind: kind,
-                body: combinedBody,
-                elementName: elName,
-                elementSelector: elSel,
-                elementFile: elFile,
-                elementLine: elLine,
-                screenshotPNG: shotData,
-                fileImmediately: fileImmediately,
-                planFirst: shouldPlan
-            )
+            if session == store.canvasSession, store.notice?.kind == .refusal {
+                askProblem = store.notice?.message
+            }
         }
     }
 

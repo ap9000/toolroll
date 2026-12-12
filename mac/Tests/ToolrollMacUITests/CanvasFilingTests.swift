@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 @testable import ToolrollApp
-import ToolrollCore
+@testable import ToolrollCore
 
 @Test("A disconnected Mac keeps an immediate pin as the same draft through retries")
 @MainActor
@@ -103,4 +103,139 @@ func canvasOptionsReceipt() async throws {
     await store.loadCanvasForCurrentProject()
     let accepted = try #require(store.canvasPins.first)
     #expect(!accepted.isDraft && accepted.linkedTaskId == "chosen")
+}
+
+private final class CanvasFilingProtocol: URLProtocol {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var attempts: [[String]] = []
+    static var filings: [[String]] { lock.withLock { attempts } }
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "canvas-filing.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        var data = request.httpBody ?? Data()
+        if let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var bytes = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&bytes, maxLength: bytes.count)
+                guard count > 0 else { break }
+                data.append(bytes, count: count)
+            }
+        }
+        if let payload = try? JSONDecoder().decode([String: [String]].self, from: data), let argv = payload["argv"] {
+            Self.lock.withLock { Self.attempts.append(argv) }
+        }
+        client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+    }
+
+    override func stopLoading() {}
+}
+
+@Test("A retry from a reopened pin keeps the exact Just code filing")
+@MainActor
+func canvasJustCodeRetry() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try #require(URLProtocol.registerClass(CanvasFilingProtocol.self))
+    defer { URLProtocol.unregisterClass(CanvasFilingProtocol.self) }
+    let profiles = ProfileStore(fileURL: root.appendingPathComponent("profiles.json"))
+    try profiles.save(profile: .init(name: "studio", origin: "https://canvas-filing.invalid", account: "alex", token: ""))
+    let store = try canvasStore(root)
+    await store.loadCanvasForCurrentProject()
+    let surface = AppSurface(id: "ios", kind: "ios", label: "Phone",
+                             build: AppSurfaceBuild(project: "App.xcodeproj", scheme: "App", bundleId: "dev.test.app"),
+                             device: "iPhone", paths: ["ios"], appearances: ["light"], screens: [])
+    store.canvasAppSections = [CanvasAppSection(surface: surface, stateKey: "preview", captures: nil)]
+    var board = CanvasArtboard(route: "Inbox", path: "app:ios/inbox", x: 0, y: 0)
+    board.surface = surface.id
+    board.appearance = "light"
+    store.canvasAppArtboards = [board]
+    await store.createCanvasPin(session: store.canvasSession, route: board.route, path: board.path, xFrac: 0.3, yFrac: 0.7,
+                                kind: .change, body: "Align the filter.\nKeep the label.", appBoardId: board.id,
+                                fileImmediately: true, planFirst: false)
+    let reopened = try canvasStore(root)
+    await reopened.loadCanvasForCurrentProject()
+    let pin = try #require(reopened.draftCanvasPins.first)
+    await reopened.submitPins([pin], grouping: .perPin)
+    let first = try #require(CanvasFilingProtocol.filings.first)
+    #expect(first.contains("--just-code"))
+    #expect(first.contains { $0.contains("iPhone · Inbox") })
+    #expect(reopened.canvasAppSections.isEmpty)
+    #expect(first.contains(CanvasPinTaskText.filingKey(project: "Alpha", batch: [pin])))
+    #expect(CanvasFilingProtocol.filings == [first, first])
+
+    let file = root.appendingPathComponent("Alpha/.youi/requests/\(pin.id).json")
+    var edited = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+    edited["body"] = "Remove the filter."
+    try JSONSerialization.data(withJSONObject: edited).write(to: file)
+    await reopened.loadCanvasForCurrentProject(forceRefresh: true)
+    await reopened.submitDraftPins(grouping: .perPin)
+    #expect(CanvasFilingProtocol.filings.count == 2)
+}
+
+@Test("A project switch during capture leaves the unsent feedback only in its original project", arguments: [true, false])
+@MainActor
+func canvasCaptureSwitch(canWrite: Bool) async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try canvasStore(root)
+    await store.loadCanvasForCurrentProject()
+    let session = store.canvasSession
+    let prompt = "Keep the search field visible.\nMove the filters below it."
+    let pending = try #require(store.prepareCanvasPin(session: session, route: "/", path: "/", xFrac: 0.3,
+                                                       yFrac: 0.7, kind: .change, body: prompt))
+    let original = root.appendingPathComponent("Alpha")
+    if !canWrite { try Data().write(to: original.appendingPathComponent(".youi")) }
+    store.selectedProject = "Beta"
+    await store.loadCanvasForCurrentProject()
+    var editor = prompt
+    await store.saveCanvasPin(pending, screenshotPNG: Data([1]), requiresScreenshot: true, fileImmediately: true) { editor = "" }
+    #expect(editor == prompt)
+    #expect(store.canvasDraftProblem != nil)
+    #expect(store.canvasPins.isEmpty)
+    #expect(YouiCanvasStorage.loadPins(projectRoot: root.appendingPathComponent("Beta").path).isEmpty)
+    #expect(YouiCanvasStorage.loadPins(projectRoot: original.path).map(\.body) == (canWrite ? [prompt] : []))
+    #expect(store.notice?.kind == .refusal)
+    store.selectedProject = "Alpha"
+    await store.loadCanvasForCurrentProject()
+    let draft = try #require(store.draftCanvasPins.first)
+    #expect(draft.body == prompt)
+    #expect(draft.screenshotPath == nil)
+    #expect(draft.linkedTaskId == nil)
+    #expect(draft.projectRoot == store.canvasProjectRoot)
+    #expect(draft.canvasSession == store.canvasSession)
+}
+
+@Test("The editor releases feedback only after both the screenshot and the draft are saved")
+@MainActor
+func canvasCaptureSave() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try canvasStore(root)
+    await store.loadCanvasForCurrentProject()
+    let prompt = "Keep the search field visible."
+    var editor = prompt
+    let pending = try #require(store.prepareCanvasPin(session: store.canvasSession, route: "/", path: "/", xFrac: 0.3,
+                                                       yFrac: 0.7, kind: .change, body: prompt))
+    await store.saveCanvasPin(pending, requiresScreenshot: true, fileImmediately: true) { editor = "" }
+    #expect(editor == prompt && store.canvasPins.isEmpty)
+    let blocked = root.appendingPathComponent("Alpha/.youi")
+    try Data().write(to: blocked)
+    await store.saveCanvasPin(pending, fileImmediately: true) { editor = "" }
+    #expect(editor == prompt && store.canvasPins.isEmpty)
+    try FileManager.default.removeItem(at: blocked)
+    let shot = Data([1, 2, 3])
+    await store.saveCanvasPin(pending, screenshotPNG: shot, requiresScreenshot: true, fileImmediately: false) {
+        let saved = YouiCanvasStorage.loadPins(projectRoot: root.appendingPathComponent("Alpha").path)
+        #expect(saved.map(\.body) == [prompt])
+        if let path = saved.first?.screenshotPath {
+            #expect((try? Data(contentsOf: root.appendingPathComponent("Alpha/" + path))) == shot)
+            editor = ""
+        }
+    }
+    #expect(editor.isEmpty)
+    #expect(store.draftCanvasPins.count == 1)
 }

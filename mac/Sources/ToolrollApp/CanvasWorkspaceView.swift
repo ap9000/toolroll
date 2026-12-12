@@ -21,6 +21,7 @@ public struct CanvasWorkspaceView: View {
 
     @State private var draftPin: PendingPinDraft? = nil
     @State private var draftPinText: String = ""
+    @State private var isSavingPin = false
     @State private var selectedPinId: String? = nil
     @State private var focusedArtboardId: String? = nil
 
@@ -47,6 +48,20 @@ public struct CanvasWorkspaceView: View {
         VStack(spacing: 0) {
             canvasControlStrip
             HairlineDivider()
+            if let problem = store.canvasDraftProblem {
+                HStack {
+                    Text(problem)
+                        .font(.callout)
+                        .foregroundStyle(ToolrollPalette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Dismiss") { store.canvasDraftProblem = nil }
+                        .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(ToolrollPalette.raised)
+            }
 
             GeometryReader { geo in
                 ZStack {
@@ -896,7 +911,7 @@ public struct CanvasWorkspaceView: View {
                 }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
             }
-            .disabled(store.filingCanvasPins || draftPinText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || CanvasNote.tooLong(draftPinText))
+            .disabled(isSavingPin || store.filingCanvasPins || draftPinText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || CanvasNote.tooLong(draftPinText))
         }
         .padding(14)
         .frame(width: 315)
@@ -906,24 +921,22 @@ public struct CanvasWorkspaceView: View {
     private func commitDraftPin(_ draft: PendingPinDraft, fileImmediately: Bool) {
         let body = draftPinText
         guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !CanvasNote.tooLong(body) else { return }
-        draftPin = nil
-        draftPinText = ""
+        guard !isSavingPin, let pin = store.prepareCanvasPin(
+            session: draft.session, route: draft.route, path: draft.path, xFrac: draft.xFrac, yFrac: draft.yFrac,
+            kind: draft.kind, body: body, elementName: draft.elementName, elementSelector: draft.elementSelector,
+            elementFile: draft.elementFile, elementLine: draft.elementLine, appBoardId: draft.appBoardId
+        ) else { return }
+        isSavingPin = true
         Task {
-            await store.createCanvasPin(
-                session: draft.session,
-                route: draft.route,
-                path: draft.path,
-                xFrac: draft.xFrac,
-                yFrac: draft.yFrac,
-                kind: draft.kind,
-                body: body,
-                elementName: draft.elementName,
-                elementSelector: draft.elementSelector,
-                elementFile: draft.elementFile,
-                elementLine: draft.elementLine,
-                appBoardId: draft.appBoardId,
-                fileImmediately: fileImmediately
-            )
+            defer { isSavingPin = false }
+            await store.saveCanvasPin(pin, fileImmediately: fileImmediately) {
+                guard draftPin == draft, draftPinText == body else { return }
+                draftPin = nil
+                draftPinText = ""
+            }
+            if draft.session == store.canvasSession, store.notice?.kind == .refusal {
+                store.canvasDraftProblem = store.notice?.message
+            }
         }
     }
 
