@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import SwiftUI
 import ToolrollCore
 import UniformTypeIdentifiers
 
@@ -382,7 +383,7 @@ public final class WorkbenchStore {
     private var lastLiveFrameAt = Date.distantPast
     private var demoApprovedTasks: Set<String> = []
 
-    public init(profileStore: ProfileStore = ProfileStore()) {
+    public init(profileStore: ProfileStore = ProfileStore(), demoMode: Bool = CommandLine.arguments.contains("--demo")) {
         self.profileStore = profileStore
         self.isSetupOpen = !UserDefaults.standard.bool(forKey: "toolroll.setupCompletedV1")
         if UserDefaults.standard.object(forKey: "toolroll.sidebarVisible") != nil {
@@ -396,7 +397,7 @@ public final class WorkbenchStore {
             self.workspaceMode = parsed
         }
         let loaded = profileStore.load()
-        if CommandLine.arguments.contains("--demo") {
+        if demoMode {
             let demo = ProfileStore.demoProfile()
             self.profiles = [demo]
             self.activeProfile = demo
@@ -1600,7 +1601,7 @@ public final class WorkbenchStore {
                 runningChatThreadIds.remove(threadId)
                 if let queued, queued == chatReplyDrafts[threadId]?.queueID,
                    let sent = chatReplyDrafts[threadId]?.turnEnded(
-                       running: updated.running, turn: updated.messages.last?.id, status: updated.lastStatus,
+                       running: updated.running, turn: detail.turns.last?.id, status: detail.turns.last?.status,
                        held: detail.queuedSwitch?.held ?? detail.queuedFollowUp?.held
                    ) {
                     deliverChatMessage(threadId: threadId, sent: sent)
@@ -1843,7 +1844,7 @@ public final class WorkbenchStore {
     public func sendChatMessage(threadId: String) {
         guard let thread = chatThreads.first(where: { $0.id == threadId }) else { return }
         let running = runningChatThreadIds.contains(threadId) || thread.running
-        let turn = thread.messages.last.flatMap { $0.isStreaming && !threadId.hasPrefix("pending-") ? $0.id : nil }
+        let turn = thread.messages.last.flatMap { running && $0.isStreaming && !threadId.hasPrefix("pending-") ? $0.turnID : nil }
         guard let sent = chatReplyDrafts[threadId]?.begin(running: running, turn: turn) else {
             ensureDirectChatPolling()
             return
@@ -1878,7 +1879,7 @@ public final class WorkbenchStore {
                 guard self.client === client, !deletingChatThreadIds.contains(threadId) else {
                     throw ToolrollClientError.refused("The chat is no longer connected.")
                 }
-                _ = try await client.sendDirectChatMessage(threadId: threadId, prompt: prompt, requestId: sent.key)
+                _ = try await client.sendDirectChatMessage(threadId: threadId, prompt: prompt, requestId: sent.key, expectedPredecessor: sent.expectedPredecessor)
                 chatReplyDrafts[threadId]?.finish(sent, error: nil)
                 guard self.client === client, !deletingChatThreadIds.contains(threadId) else { return }
                 runningChatThreadIds.insert(threadId)
@@ -4102,7 +4103,23 @@ public final class WorkbenchStore {
         }
     }
 
-    func fileTask(title: String, project: String?, body: String, planFirst: Bool) async throws -> String? {
+    @discardableResult
+    func submitTaskDraft(_ draft: Binding<ComposerDraft>, project: String?, planFirst: Bool, details: String? = nil) -> Task<Void, Never>? {
+        let destination = ["task", activeProfile.origin, activeProfile.account, project, String(planFirst), details]
+        guard let sent = draft.wrappedValue.begin(destination: destination) else { return nil }
+        let composed = ComposerAttachmentStore.composeSubmission(text: sent.text, attachments: sent.attachments)
+        return Task { [client] in
+            do {
+                guard self.client === client else { throw ToolrollClientError.refused("The connection changed. Check the project and retry.") }
+                _ = try await fileTask(title: composed.title, project: project, body: details ?? composed.goal, planFirst: planFirst, key: sent.key)
+                draft.wrappedValue.finish(sent, error: nil)
+            } catch {
+                draft.wrappedValue.finish(sent, error: error.localizedDescription)
+            }
+        }
+    }
+
+    func fileTask(title: String, project: String?, body: String, planFirst: Bool, key: String = DirectChatDateParser.makeHex32RequestId()) async throws -> String? {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw ToolrollClientError.refused("Enter a task title.") }
         busyLabel = "Filing task…"
@@ -4114,7 +4131,7 @@ public final class WorkbenchStore {
             return nil
         }
         guard let client else { throw ToolrollClientError.refused("Not connected to Toolroll.") }
-        let reply = try await client.fileTask(title: trimmed, project: project, body: body, planFirst: planFirst)
+        let reply = try await client.fileTask(title: trimmed, project: project, body: body, planFirst: planFirst, key: key)
         isNewTaskSheetOpen = false
         isComposingNewWork = false
         notice = WorkbenchNotice(kind: .info, message: reply.message)
@@ -4436,11 +4453,12 @@ public final class WorkbenchStore {
         }
     }
 
-    func submitSteerDraft(taskId: String) {
+    @discardableResult
+    func submitSteerDraft(taskId: String) -> Task<Void, Never>? {
         let run = stepCards?.task.id == taskId ? stepCards?.liveRun : nil
-        guard let sent = taskSteerDrafts[taskId]?.begin(run: run) else { return }
+        guard let sent = taskSteerDrafts[taskId]?.begin(run: run) else { return nil }
         let note = ComposerAttachmentStore.composeSubmission(text: sent.text, attachments: sent.attachments).combinedMessage
-        Task {
+        return Task {
             do {
                 try await deliverSteer(taskId: taskId, note: note, run: sent.run, key: sent.key)
                 taskSteerDrafts[taskId]?.finish(sent, error: nil)
@@ -4456,8 +4474,7 @@ public final class WorkbenchStore {
         busyLabel = "Delivering note…"
         defer { busyLabel = nil }
         if activeProfile.isDemo {
-            notice = WorkbenchNotice(kind: .info, message: "Delivered steering note to \(taskId).")
-            return
+            throw ToolrollClientError.refused("Demo mode can’t send steering notes.")
         }
         guard let client else { throw ToolrollClientError.refused("Not connected to Toolroll.") }
         let reply = try await client.steerTask(taskId: taskId, note: trimmed, liveRun: run, key: key)
@@ -4753,7 +4770,26 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    public func sendLeadMessage(_ text: String, attachments: [ComposerAttachment] = [], projectOverride: String? = nil, homeRequestID: String? = nil) async -> String? {
+    func submitLeadDraft(_ draft: Binding<ComposerDraft>, text: String? = nil, project: String? = nil) -> Task<Void, Never>? {
+        let message = ComposerAttachmentStore.composeSubmission(text: text ?? draft.wrappedValue.text,
+                                                               attachments: draft.wrappedValue.attachments).combinedMessage
+        let destination = ["lead", activeProfile.origin, activeProfile.account, project, selectedProject, message]
+        guard leadChat.canSend || activeProfile.isDemo,
+              let sent = draft.wrappedValue.begin(destination: destination, leadSession: leadChat.session ?? 0) else { return nil }
+        return Task { [client] in
+            guard self.client === client else {
+                draft.wrappedValue.finish(sent, error: "The connection changed. Check the conversation and retry.")
+                return
+            }
+            let problem = await sendLeadMessage(message, attachments: sent.attachments, projectOverride: project,
+                                                homeRequestID: sent.key, draftSession: sent.leadSession)
+            draft.wrappedValue.finish(sent, error: problem)
+        }
+    }
+
+    @discardableResult
+    public func sendLeadMessage(_ text: String, attachments: [ComposerAttachment] = [], projectOverride: String? = nil,
+                                homeRequestID: String? = nil, draftSession: Int? = nil) async -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return nil }
         let baseMessage = trimmed.isEmpty
@@ -4808,7 +4844,7 @@ public final class WorkbenchStore {
             _ = try await client.sendLeadMessage(
                 message: finalMessage,
                 project: scopedProjectPath,
-                session: leadChat.session,
+                session: draftSession ?? leadChat.session,
                 images: imageUploads,
                 attachmentIds: attachmentIds,
                 requestId: homeRequestID ?? DirectChatDateParser.makeHex32RequestId()
