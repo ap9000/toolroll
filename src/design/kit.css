@@ -58,10 +58,8 @@
 .k-face { display: inline-flex; align-items: center; gap: 6px; }
 .k-btn.swap .k-face { animation: k-face var(--m-base) var(--m-ease) both; }
 .k-spin { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid currentColor; border-right-color: transparent; animation: k-spin 600ms linear infinite; }
-.k-check-draw path { stroke-dasharray: 24; stroke-dashoffset: 24; animation: k-draw var(--m-slow) var(--m-ease) 40ms forwards; }
 @keyframes k-face { from { opacity: 0; transform: translateY(3px); } }
 @keyframes k-spin { to { transform: rotate(360deg); } }
-@keyframes k-draw { to { stroke-dashoffset: 0; } }
 
 /* ---------- Status: five words, one tone each ----------
  * Status is type, not a capsule: a word in the line's own rhythm, coloured only where colour carries meaning
@@ -73,8 +71,6 @@
 .k-chip.failed { color: var(--so-fail-ink); }
 .k-count { font: 500 13px/1.4 var(--so-font-sans); font-variant-numeric: tabular-nums; color: var(--so-muted); }
 .k-count.ink { color: var(--so-ink); font-weight: 600; }
-.k-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dot, var(--so-muted)); flex: none; display: inline-block; }
-.k-dot.needs { --dot: var(--so-needs); }
 
 /* ---------- Segmented filter and tabs ---------- */
 .k-seg { display: inline-flex; padding: 2px; gap: 2px; border-radius: 9px; background: var(--so-raised); }
@@ -111,9 +107,6 @@
 .k-selw.sm .k-sel { height: 28px; border-radius: 999px; font: 500 12.5px/26px var(--so-font-sans); padding: 0 26px 0 11px; }
 .k-selw.sm::after { right: 11px; }
 .k-selw.wide { display: block; width: 100%; }
-/* A select drawn as a pill chip (a composer's project): filled, no box, works without script. */
-.k-selw-chip::after { right: 12px; }
-.k-selw-chip .k-sel.k-sel { height: 36px; border-radius: 999px; padding: 0 30px 0 14px; background: var(--so-composer-control); font: 500 13.5px/1 var(--so-font-sans); }
 /* Switch: a button[role=switch] that says its state, or a checkbox[role=switch] for a form. */
 .k-switch { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 28px; margin: 0; padding: 0; border: 0; background: transparent; font: 500 12.5px/1 var(--so-font-sans); color: var(--so-muted); cursor: pointer; box-shadow: none; }
 .k-trk { position: relative; width: 32px; height: 18px; border-radius: 9px; border: 1px solid var(--so-field-line); background: var(--so-paper); transition: background-color var(--m-quick) var(--m-ease), border-color var(--m-quick) var(--m-ease); flex: none; box-sizing: border-box; }
@@ -164,8 +157,7 @@
 .k-empty-t { color: var(--so-ink); font-weight: 600; font-size: 14px; margin: 0; }
 .k-empty-x { color: var(--so-muted); font-size: 13px; margin: 0; max-width: 60ch; }
 /* Inside a reading column, a settings page, a drawer or a tab, an empty state lines up with the text. */
-.k-doc .k-empty, .k-sbody .k-empty, .k-drawer .k-empty, .k-tabbody .k-empty { padding: 16px 0; }
-.k-terms { margin: 0; font-size: 13px; font-weight: 500; padding: 8px 10px; background: var(--so-raised); border-radius: 7px; justify-self: start; }
+.k-doc .k-empty, .k-sbody .k-empty, .k-drawer .k-empty { padding: 16px 0; }
 .k-disclose > summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 6px; min-height: 0; margin: 0; padding: 0; font-size: 12.5px; font-weight: 400; color: var(--so-ink); text-decoration: underline; text-decoration-color: var(--so-field-line); text-underline-offset: 3px; }
 .k-disclose > summary::-webkit-details-marker { display: none; }
 .k-disclose > summary::before { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); transition: transform var(--m-quick) var(--m-ease); margin-right: 2px; }
@@ -349,8 +341,6 @@ button.k-steprow-head[aria-expanded="true"]::after { transform: rotate(45deg); }
 .k-slot-body { display: grid; gap: 12px; min-width: 0; }
 /* A short tag on a radio card (Recommended): the card's third column. */
 .k-opt > .k-chip { align-self: start; }
-/* The password a step-up asks for, inside the slots' form: label above, never a placeholder in its place. */
-.k-reauth { display: grid; gap: 6px; max-width: 320px; }
 /* The Needs-you panel: waits that aren't tasks, on their own page. */
 .k-needs { border: 1px solid var(--so-needs); border-radius: var(--so-radius-card); background: var(--so-paper); }
 .k-needs-h { display: flex; align-items: center; gap: 8px; margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--so-line); font: 600 13px/1.3 var(--so-font-sans); }
@@ -394,10 +384,6 @@ button.k-steprow-head[aria-expanded="true"]::after { transform: rotate(45deg); }
 .k-drawer.k-grow-in, .k-sheet.k-grow-in { animation-duration: var(--m-slow); }
 @keyframes k-grow { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: none; } }
 @keyframes k-fade { from { opacity: 0; } }
-.k-msg-in { animation: k-msg var(--m-base) var(--m-ease) both; }
-@keyframes k-msg { from { opacity: 0; transform: translateY(-3px); } }
-.k-swap-in { animation: k-swap var(--m-base) var(--m-ease) both; }
-@keyframes k-swap { from { opacity: 0; transform: translateY(4px); } }
 
 /* ---------- Composer: one filled rounded object (KIT.md "Composer"); the textarea grows 1 → 8 lines; one bottom row
    of filled circles and pills inside; its note and refusal sit under it, outside the box ---------- */
@@ -430,10 +416,7 @@ html:not(.k-js) .k-composer:focus-within, html.k-kbd .k-composer:focus-within { 
    on; the checkbox inside is the control (role=switch), so it works without script. */
 .k-tchip { position: relative; box-sizing: border-box; height: 36px; margin: 0; display: inline-flex; align-items: center; gap: 8px; padding: 0 14px 0 12px; border-radius: 999px; background: var(--so-composer-control); color: var(--so-nav-ink); font: 500 13.5px/1 var(--so-font-sans); cursor: pointer; transition: color var(--m-quick) var(--m-ease); }
 .k-tchip > input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; z-index: 1; }
-.k-tchip-mark { box-sizing: border-box; width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid currentColor; flex: none; display: grid; place-items: center; transition: background-color var(--m-quick) var(--m-ease), border-color var(--m-quick) var(--m-ease); }
 .k-tchip:has(input:checked) { color: var(--so-ink); }
-.k-tchip:has(input:checked) .k-tchip-mark { background: var(--so-ink); border-color: var(--so-ink); }
-.k-tchip:has(input:checked) .k-tchip-mark::after { content: ""; width: 3px; height: 6px; margin-top: -2px; border: solid var(--so-paper); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
 .k-tchip:has(input:focus-visible) { outline: 2px solid var(--so-ring); outline-offset: 2px; }
 /* The round send: solid ink with a paper arrow once there are words, the muted control fill until then; Stop takes
    its place while the work runs. */
@@ -465,8 +448,6 @@ html:not(.k-js) .k-composer:focus-within, html.k-kbd .k-composer:focus-within { 
 .k-composer.line .k-composer-bar { padding: 0 0 3px; min-height: 0; }
 .k-composer.line .k-composer-bar .k-grow { display: none; }
 .k-composer.line .k-composer-files { grid-column: 1 / -1; }
-/* A composer docked to the bottom rides above the phone keyboard (kit behaviour sets html.kb-open and --kb). */
-.k-composer-dock { position: sticky; bottom: 0; z-index: 4; padding: 12px 24px 14px; background: var(--so-paper); border-top: 1px solid var(--so-line); }
 
 /* ---------- Timing rows: steps on one elapsed-time axis ---------- */
 .k-timing { border: 1px solid var(--so-line); border-radius: var(--so-radius-card); background: var(--so-paper); overflow: hidden; }
@@ -513,7 +494,6 @@ html:not(.k-js) .k-composer:focus-within, html.k-kbd .k-composer:focus-within { 
 .k-nav[aria-current] { background: var(--so-nav-hover); color: var(--so-ink); }
 .k-nav > .k-nav-l { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .k-nav-top { margin-bottom: 8px; }
-.k-nav-flag { width: 6px; height: 6px; border-radius: 50%; background: var(--so-needs); flex: none; }
 .k-sbody { box-sizing: border-box; max-width: 760px; width: 100%; padding: 24px 32px 80px; display: grid; gap: 24px; align-content: start; }
 .k-sbody > header h2 { margin: 0; font: 600 20px/1.3 var(--so-font-sans); letter-spacing: -0.015em; }
 .k-sbody > header p { margin: 4px 0 0; color: var(--so-muted); }
@@ -541,7 +521,6 @@ html:not(.k-js) .k-composer:focus-within, html.k-kbd .k-composer:focus-within { 
   .k-composer-plus:hover, .k-composer-chip:hover, .k-tchip:hover { color: var(--so-ink); background: color-mix(in srgb, var(--so-composer-control) 88%, var(--so-ink)); }
   .k-input:hover, .k-textarea:hover, .k-sel:hover { background: color-mix(in srgb, var(--so-field) 94%, var(--so-ink)); }
   .k-composer-chip:hover .k-chip-sub { color: inherit; }
-  .k-selw-chip .k-sel:hover { background: color-mix(in srgb, var(--so-composer-control) 88%, var(--so-ink)); }
   .k-nav:hover { background: var(--so-nav-hover); color: var(--so-ink); }
   .k-crumbs a:hover { color: var(--so-ink); }
 }
@@ -644,12 +623,9 @@ html:not(.k-js) .k-composer:focus-within, html.k-kbd .k-composer:focus-within { 
   .k-send-slot, .k-send-slot .k-send { width: 44px; height: 44px; }
   .k-send::before { content: none; }
   .k-composer-plus { width: 44px; height: 44px; }
-  .k-composer-chip, .k-tchip, .k-selw-chip .k-sel.k-sel { height: 44px; }
-  .k-selw-chip .k-sel.k-sel { font-size: 16px; }
+  .k-composer-chip, .k-tchip { height: 44px; }
   .k-composer-bar { gap: 6px; }
   .k-composer-file button { width: 32px; height: 32px; }
-  .k-composer-dock { padding: 12px 16px 16px; }
-  html.kb-open .k-composer-dock { position: fixed; left: 0; right: 0; bottom: var(--kb, 0px); z-index: 13; }
   html.kb-open .k-dock { display: none; }
   .k-crow { grid-template-columns: 14px minmax(0, 1fr) 52px 48px; gap: 6px; font-size: 12.5px; }
   .k-crow-lane { display: none; }
@@ -693,30 +669,11 @@ main:has(> .k-out) { max-width: none; margin: 0; padding: 0; }
 /* A refusal's words come from many callers; its first letter is always a capital. */
 .k-refusal .k-empty-t::first-letter, .k-refusal .k-notice > span::first-letter { text-transform: uppercase; }
 
-/* A composer's note can follow its switch: k-on-note while it is on, k-off-note while it is off (no script). */
-.k-composer-field .k-off-note { display: none; }
-.k-composer-field:has(.k-switch-input):not(:has(.k-switch-input:checked)) .k-on-note { display: none; }
-.k-composer-field:has(.k-switch-input):not(:has(.k-switch-input:checked)) .k-off-note { display: inline; }
-
 /* The composer's focus is the box's (KIT.md): the workspace's own :focus-visible ring never lands on its textarea. */
 .k-composer .k-composer-ta.k-composer-ta:focus-visible { outline: none; box-shadow: none; }
 
 /* An approval form that carries its terms fills the slots' actions row. */
 .k-slot-acts > form.k-approve.k-form { flex: 1 1 100%; min-width: 0; }
-
-/* ---------- Guided steps: the first run's checklist (Wave E) ---------- */
-.k-check { display: grid; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--so-line); }
-.k-check-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 12px; align-items: center; min-height: 56px; margin: 0; padding: 10px 0; border-bottom: 1px solid var(--so-line); }
-.k-check-mark { box-sizing: border-box; width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--so-field-line); display: grid; place-items: center; background: var(--so-paper); }
-.k-check-mark.ok { background: var(--so-success); border-color: var(--so-success); color: var(--so-paper); }
-.k-check-mark.ok .k-i { width: 11px; height: 11px; stroke-width: 3; }
-.k-check-mark.run { border-color: var(--so-info); background: color-mix(in srgb, var(--so-info) 22%, transparent); }
-.k-check-t { display: grid; gap: 2px; min-width: 0; }
-.k-check-t b { font-weight: 600; font-size: 13.5px; color: var(--so-ink); }
-.k-check-row.done .k-check-t b { font-weight: 500; color: var(--so-muted); }
-.k-check-t > span { font-size: 12.5px; line-height: 1.45; color: var(--so-muted); overflow-wrap: anywhere; }
-.k-check-a { display: flex; justify-content: flex-end; }
-.k-check-a .k-btn { min-width: 108px; }
 .k-hello { display: grid; gap: 6px; }
 .k-hello h1, .k-hello h2 { margin: 0; font: 600 20px/1.3 var(--so-font-sans); letter-spacing: -0.015em; color: var(--so-ink); }
 .k-hello p { margin: 0; font-size: 13px; color: var(--so-muted); }
@@ -732,12 +689,8 @@ main:has(> .k-out) { max-width: none; margin: 0; padding: 0; }
   .k-out-brand { min-height: 44px; margin-bottom: 0; }
   .k-out .k-facts { grid-template-columns: 1fr; }
   .k-out .k-disclose > summary { min-height: 44px; }
-  .k-check-row { grid-template-columns: 20px minmax(0, 1fr); }
-  .k-check-a { grid-column: 2; justify-content: flex-start; }
-  .k-check-a:empty, .k-check-a:not(:has(.k-btn:not(.k-docked))) { display: none; }
   .k-btn.k-idea { min-height: 44px; padding: 10px 14px; font-size: 14px; }
   /* The dock carries the screen's one primary: the step's copy of it hides, and the column clears the dock. */
-  .k-check-a .k-btn.k-docked { display: none; }
   .k-doc:has(~ .k-dock) { padding-bottom: 96px; }
   /* A form whose send the phone dock carries: the box keeps its words, the dock its one primary. */
   .k-dock-send .k-composer .k-send-slot { display: none; }
@@ -745,10 +698,9 @@ main:has(> .k-out) { max-width: none; margin: 0; padding: 0; }
 
 /* ---------- Reduced motion changes presentation only ---------- */
 @media (prefers-reduced-motion: reduce) {
-  .k-btn, .k-send, .k-composer, .k-composer-plus, .k-composer-chip, .k-tchip, .k-tchip-mark, .k-input, .k-textarea, .k-sel, .k-trk, .k-trk::after, .k-tabs > *, .k-slots, .k-crow-bar { transition: none; }
+  .k-btn, .k-send, .k-composer, .k-composer-plus, .k-composer-chip, .k-tchip, .k-input, .k-textarea, .k-sel, .k-trk, .k-trk::after, .k-tabs > *, .k-slots, .k-crow-bar { transition: none; }
   .k-steps-fill { transition: none; }
-  .k-grow-in, .k-msg-in, .k-swap-in, .k-scrim, .k-btn.swap .k-face, .k-check-draw path, .k-composer .k-i { animation: none !important; }
-  .k-check-draw path { stroke-dashoffset: 0; }
+  .k-grow-in, .k-scrim, .k-btn.swap .k-face, .k-composer .k-i { animation: none !important; }
   .k-spin { animation: none; border-right-color: currentColor; opacity: .5; }
 }
 
@@ -766,10 +718,7 @@ main:has(> .k-out) { max-width: none; margin: 0; padding: 0; }
 .k-sl-h { font-size: 12.5px; color: var(--so-muted); line-height: 1.45; overflow-wrap: anywhere; }
 .k-slink-r { display: flex; align-items: center; gap: 8px; }
 .k-chev { width: 7px; height: 7px; border: solid var(--so-muted); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); justify-self: center; }
-.k-sflag { display: inline-flex; align-items: center; gap: 6px; font: 500 12px/1 var(--so-font-sans); color: var(--so-neutral-ink); }
-.k-sflag::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--so-needs); }
 .k-srec { display: grid; grid-template-columns: minmax(0, 1fr) auto 124px; gap: 4px 16px; align-items: center; min-height: 52px; padding: 10px 0; border-bottom: 1px solid var(--so-line); }
-.k-srec-when { font-size: 12px; color: var(--so-muted); white-space: nowrap; }
 .k-srec-a { display: flex; justify-content: flex-end; gap: 8px; }
 .k-srec-a .k-btn { min-width: 108px; }
 .k-srec-more { grid-column: 1 / -1; min-width: 0; }
@@ -802,7 +751,6 @@ html.k-js .k-sform[data-k-gate]:not([data-dirty]) .k-ssave:has(.k-ssave-said:emp
 @media (max-width: 760px) {
   .k-slink { min-height: 64px; padding: 12px 0; }
   .k-srec { grid-template-columns: minmax(0, 1fr) auto; }
-  .k-srec-when { grid-column: 1; }
   .k-srec-a { grid-column: 2; grid-row: 1 / span 2; }
   .k-srec-a .k-btn { min-width: 0; }
   .k-ssave .k-btn { min-height: 44px; }
@@ -820,8 +768,6 @@ pre.k-scode { white-space: pre-wrap; }
 .k-phone-addr-k { min-width: 120px; font-size: 12.5px; color: var(--so-muted); }
 .k-phone-addrs .k-mono { font-size: 12.5px; color: var(--so-ink); }
 .k-phone-line { display: block; margin-top: 6px; }
-.k-phone-hosted { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 12px; font-size: 12.5px; line-height: 1.45; color: var(--so-muted); }
-.k-phone-hosted input { margin-top: 2px; flex: none; }
 .k-phone-pairing { display: grid; gap: 0; }
 .k-phone-pairing [hidden] { display: none !important; }
 .k-phone-steps { margin: 0 0 12px; padding-left: 1.2em; font-size: 12.5px; line-height: 1.55; color: var(--so-muted); }
@@ -836,11 +782,6 @@ pre.k-scode { white-space: pre-wrap; }
 .k-phone-pairing .k-acts { margin-top: 12px; }
 .k-phone-pairing .k-acts form { display: inline; }
 .k-phone-sub { margin: 18px 0 0; font-size: 12px; font-weight: 500; color: var(--so-muted); }
-details.k-phone-rename { margin: 2px 0 6px; padding: 0; border: 0; border-radius: 0; background: none; }
-details.k-phone-rename > summary { display: inline-block; min-height: 0; padding: 2px 0; font-size: 12.5px; font-weight: 400; cursor: pointer; }
-.k-phone-rename form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
-.k-phone-rename-f { flex: 1 1 200px; max-width: 320px; }
 @media (max-width: 760px) {
   .k-phone-code { font-size: 28px; }
-  .k-phone-rename .k-input { height: 44px; font-size: 16px; }
 }
