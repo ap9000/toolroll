@@ -335,14 +335,17 @@ test("a checkout Toolroll made that someone switched to a branch of their own is
   expect(git("branch", "--list", "feature/customer-work")).toContain("feature/customer-work");
 });
 
-test.each(["unrecorded", "detached", "unregistered", "missing folder", "default pool", "missing repo"])("project deletion preserves a held checkout and branch (%s)", async state => {
+test.each(["unrecorded", "detached", "custom pool, detached", "unregistered", "missing folder", "default pool", "missing repo"])("project deletion preserves a held checkout and branch (%s)", async state => {
   const { id } = task(repo);
   const { path, branch } = store.listWorktrees()[0]!;
   const head = git("rev-parse", branch);
   let held = path;
   if (state === "unrecorded") store.handle.prepare("UPDATE run SET worktree = ? WHERE worktree = ?").run(join(pool, "old"), path);
-  if (state === "detached") git("-C", path, "checkout", "--detach", "-q");
-  if (state === "unrecorded" || state === "detached") store.forgetWorktree(path);
+  const customDetached = state === "custom pool, detached";
+  if (state === "detached" || customDetached) git("-C", path, "checkout", "--detach", "-q");
+  if (state === "unrecorded" || state === "detached" || customDetached) store.forgetWorktree(path);
+  // A worker on a custom pool: no run row points at the checkout, and deletion consults only the default pool.
+  if (customDetached) store.handle.prepare("UPDATE run SET worktree = ? WHERE worktree = ?").run(join(pool, "old"), path);
   if (state === "unregistered") {
     git("worktree", "remove", "--force", path);
     mkdirSync(path);
@@ -359,7 +362,7 @@ test.each(["unrecorded", "detached", "unregistered", "missing folder", "default 
   if (state === "missing repo") rmSync(repo, { recursive: true });
   holdHandoff(pool, held, join(pool, "slot"), repo, branch);
   const done = await deleteProject(store, repo, { actor: "alex", via: "console", now: NOW, evidenceRoot: evidence,
-    poolRoot: state === "default pool" ? null : pool });
+    poolRoot: state === "default pool" || customDetached ? null : pool });
   expect(done).toMatchObject({ ok: true, removed: { tasks: 1, checkouts: 0, branches: 0 } });
   if (!done.ok) throw Error(done.said);
   expect(done.left.join(" ")).toContain(held);

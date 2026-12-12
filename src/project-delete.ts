@@ -278,7 +278,15 @@ async function removeCheckoutsAndBranches(store: Store, repo: string, d: Doomed,
   }
   // A blanket prune could erase the registration of a missing, held checkout.
   if (held.size === 0) await git(["worktree", "prune"], repo, () => !trees.some(tree => keep(tree.path, tree.branch)));
+  // A held checkout with a detached HEAD (a transfer that failed in a pool we can't enumerate) names no branch, so
+  // which branch holds its work is unknown: keep every one of the project's branches rather than guess.
+  const heldDetached = trees.some(tree => tree.branch === null && keep(tree.path, null));
   const existing = await git(["for-each-ref", "--format=%(refname:short)", ...OWN_BRANCHES.map(prefix => `refs/heads/${prefix}`)], repo);
+  if (heldDetached) {
+    const kept = existing.code === 0 ? existing.stdout.split("\n").map(one => one.trim()).filter(branch => branch !== "" && ours.has(branch)) : [];
+    left.push(`the project's task branches${kept.length > 0 ? ` (${kept.join(", ")})` : ""}, because a checkout whose transfer didn't finish has no branch name`);
+    return { checkouts, branches, left };
+  }
   for (const branch of existing.code === 0 ? existing.stdout.split("\n").map(one => one.trim()).filter(Boolean) : []) {
     if (!ours.has(branch) || protectedBranches.has(branch)) continue;
     const allowed = () => !(holdRoot !== null && keep(worktreePath(holdRoot, repo, branch), branch))
