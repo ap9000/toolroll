@@ -1151,6 +1151,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         },
         now,
       );
+      if (filed.ok && filed.replayed) return filed;
       if (filed.ok && after !== "") {
         const afterRef = store.lookupRef(after);
         const chained = store.getTask(after) !== null && afterRef !== null && visible(afterRef.repo)
