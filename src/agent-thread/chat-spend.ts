@@ -149,7 +149,7 @@ export function directChatLaunchSource(agent: string): DirectChatSource {
 
 /** What a turn admitted on a paid or untrusted source carries to its launch. */
 type DirectChatCharge = { turnId: string; trust: "priced" | "untrusted"; capMicrousd: number | null; reservedMicrousd: number };
-type DirectChatRefusal = "turn-running" | "held-unknown" | "budget" | "budget-unpriced" | "cap-unenforceable" | "untrusted-budget" | "untrusted-cap";
+type DirectChatRefusal = "turn-changed" | "turn-running" | "held-unknown" | "budget" | "budget-unpriced" | "cap-unenforceable" | "untrusted-budget" | "untrusted-cap";
 export type DirectChatAdmission = { ok: true; charge: DirectChatCharge | null } | { ok: false; reason: DirectChatRefusal; message: string };
 
 /** What an uncapped priced turn reserves against the budgets until it settles (clamped to what is left of them). */
@@ -166,9 +166,16 @@ const sourceWords = (billing: Extract<DirectChatBilling, { kind: "priced" }>): s
  * before, with no charge. `billing` given as a function is decided inside that transaction, from records read there (an
  * ACP agent's billing declaration): a declaration changed a moment before can't stand in for the one admitted.
  */
-export function admitDirectChatTurn(store: Store, input: { turnId: string; threadId: string; person: string; repo: string; billing: DirectChatBilling | (() => DirectChatBilling); now: Date; resumedSession?: string | null }, write: () => void): DirectChatAdmission {
+export function admitDirectChatTurn(store: Store, input: { turnId: string; threadId: string; person: string; repo: string; billing: DirectChatBilling | (() => DirectChatBilling); now: Date; resumedSession?: string | null; expectedPredecessor?: string }, write: () => void): DirectChatAdmission {
   const { now } = input;
   return store.transact((): DirectChatAdmission => {
+    // Check after asynchronous preparation, under the same write lock as the turn and any charge.
+    if (input.expectedPredecessor !== undefined) {
+      const last = store.handle.prepare("SELECT id, status FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT 1").get(input.threadId);
+      if (last?.["id"] !== input.expectedPredecessor || last["status"] !== "completed") {
+        return { ok: false, reason: "turn-changed", message: "The conversation changed. Review and edit your message before sending." };
+      }
+    }
     // The home is reserved in the same transaction as the turn and its charge, across hosts too.
     if (store.handle.prepare("SELECT 1 FROM direct_chat_turn t WHERE t.thread_id = ? AND (t.status = 'running' OR EXISTS (SELECT 1 FROM direct_chat_custody c WHERE c.turn_id = t.id AND c.settled_at IS NULL)) LIMIT 1").get(input.threadId) !== undefined) {
       return { ok: false, reason: "turn-running", message: "A turn is already running or stopping in this chat." };

@@ -92,6 +92,33 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
     } finally { hostB.close(); storeB.close(); }
   });
 
+  test("a queued reply requires its completed predecessor at admission, but its receipt can still replay", async () => {
+    const root = tempDir(), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), custody = new FakeCustody();
+    let launches = 0;
+    const host = makeHost(store, join(root, "state"), custody, i => {
+      mkdirSync(dirname(i.logPath), { recursive: true });
+      writeFileSync(i.logPath, JSON.stringify({ type: "result", subtype: "success", result: "Done" }) + "\n");
+      const pid = fakePid(300 + ++launches);
+      custody.add(pid, pid, "start");
+      return { pid, pgid: pid, startIdentity: "start" };
+    });
+    try {
+      const started = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "1".repeat(32), repo, provider: "claude", prompt: "Check totals" });
+      if (!started.ok) throw new Error(started.error);
+      custody.kill(fakePid(301));
+      host.reconcileRunningTurns();
+      const reply = { owner: "alex", threadId: started.thread.id, requestId: "2".repeat(32), expectedPredecessor: started.turn.id, prompt: "Keep cents" };
+      expect(await host.sendMessage({ ...reply, expectedPredecessor: "" })).toMatchObject({ ok: false, status: 400 });
+      const second = await host.sendMessage(reply);
+      if (!second.ok) throw new Error(second.error);
+      custody.kill(fakePid(302));
+      host.reconcileRunningTurns();
+      expect(await host.sendMessage(reply)).toMatchObject({ ok: true, created: false, turn: { id: second.turn.id } });
+      expect(await host.sendMessage({ ...reply, requestId: "3".repeat(32) })).toMatchObject({ ok: false, status: 409 });
+      expect(launches).toBe(2);
+    } finally { host.close(); store.close(); }
+  });
+
   test("idempotent requestId, queued mid-turn switchModel while running, stopThread SIGTERM, switchModel handoff, and deleteThread 409/keepClone", async () => {
     const root = tempDir(), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), custody = new FakeCustody(), prompts: string[] = [];
     let pidSeq = 120;
