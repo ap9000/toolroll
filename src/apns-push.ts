@@ -22,7 +22,7 @@
  */
 
 import { createPrivateKey, sign as cryptoSign, type KeyObject } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import * as http2 from "node:http2";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -36,8 +36,7 @@ export const APNS_JWT_MAX_AGE_MS = 50 * 60 * 1000;
 const APNS_REQUEST_TIMEOUT_MS = 10_000;
 export const APNS_DECISION_CATEGORY = "TOOLROLL_DECISION";
 
-/** Auto-discovery defaults for Toolroll's APNs key on disk (never contains key bytes). */
-export const DEFAULT_APNS_KEY_ID = "ZD3WH3M3Q5";
+/** Defaults for the app's public identifiers (both are published by Apple in the app and its site association). */
 export const DEFAULT_APNS_TEAM_ID = "R2LSGQ532L";
 export const DEFAULT_APNS_BUNDLE_ID = "dev.toolroll.ios";
 
@@ -103,12 +102,20 @@ function parseBoolEnv(raw: string | undefined): boolean | undefined {
   return undefined;
 }
 
+/** The single `AuthKey_<KEYID>.p8` in a folder; none or several (ambiguous) means no auto-discovered key. */
+function discoverKeyFile(dir: string): string | undefined {
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return undefined; }
+  const keys = names.filter(name => /^AuthKey_[A-Za-z0-9]{10}\.p8$/.test(name));
+  return keys.length === 1 ? join(dir, keys[0]!) : undefined;
+}
+
 /**
  * Resolve APNs configuration from:
  * 1. Environment variables (`TOOLROLL_APNS_KEY_PATH`, `TOOLROLL_APNS_KEY_ID`,
  *    `TOOLROLL_APNS_TEAM_ID`, `TOOLROLL_APNS_BUNDLE_ID`, `TOOLROLL_APNS_SANDBOX`, `TOOLROLL_APNS_SHOW_TITLES`)
  * 2. `<configDir>/apns.json` or `~/.toolroll/apns.json`
- * 3. Auto-discovery fallback for `~/.toolroll/keys/AuthKey_ZD3WH3M3Q5.p8`
+ * 3. Auto-discovery: the one `AuthKey_<KEYID>.p8` in `~/.toolroll/keys` (the key ID is read from its name)
  *
  * Returns `null` if no usable `.p8` key file exists on disk (or if `TOOLROLL_APNS_DISABLED=1`).
  */
@@ -122,11 +129,11 @@ export function loadApnsConfig(opts: LoadApnsConfigOptions = {}): ApnsConfig | n
     (opts.configDir !== undefined ? readJsonFile(join(opts.configDir, "apns.json")) : null) ??
     readJsonFile(join(toolrollDir, "apns.json"));
 
-  const defaultKeyPath = join(toolrollDir, "keys", `AuthKey_${DEFAULT_APNS_KEY_ID}.p8`);
+  const defaultKeyPath = discoverKeyFile(join(toolrollDir, "keys"));
 
   const envKeyPath = env["TOOLROLL_APNS_KEY_PATH"]?.trim();
   const jsonKeyPath = typeof json?.keyPath === "string" && json.keyPath.trim() !== "" ? json.keyPath.trim() : undefined;
-  const candidateKeyPath = envKeyPath || jsonKeyPath || (existsSync(defaultKeyPath) ? defaultKeyPath : undefined);
+  const candidateKeyPath = envKeyPath || jsonKeyPath || defaultKeyPath;
 
   if (candidateKeyPath === undefined) return null;
   const keyPath = expandHome(candidateKeyPath, home);
@@ -136,8 +143,8 @@ export function loadApnsConfig(opts: LoadApnsConfigOptions = {}): ApnsConfig | n
   const keyId =
     env["TOOLROLL_APNS_KEY_ID"]?.trim() ||
     (typeof json?.keyId === "string" && json.keyId.trim() !== "" ? json.keyId.trim() : undefined) ||
-    inferredKeyIdMatch?.[1] ||
-    DEFAULT_APNS_KEY_ID;
+    inferredKeyIdMatch?.[1];
+  if (keyId === undefined) return null;
 
   const teamId =
     env["TOOLROLL_APNS_TEAM_ID"]?.trim() ||
