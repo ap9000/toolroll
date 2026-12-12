@@ -149,7 +149,8 @@ class LocalServer {
   pid(): number | null { return this.child?.pid ?? null; }
 
   private start(): ChildProcess | null {
-    const env = serverEnv(this.options.env ?? process.env, this.options.omitEnv ?? [], { ...playwrightMcpEnv(this.tool.spec, { ...this.options.pass, ...this.tool.values }), ...this.options.pass }, this.tool.values);
+    const childEnv = serverEnv(this.options.env ?? process.env, this.options.omitEnv ?? [], this.options.pass ?? {}, this.tool.values);
+    const env = { ...playwrightMcpEnv(this.tool.spec, childEnv), ...childEnv };
     const planted = workspaceBytes(this.tool.spec.command!, this.tool.spec.args, this.options.cwd, env["PATH"], this.options.untrusted ?? []);
     if (planted !== null) { this.refusal = `The tool's server would run ${planted}, inside what this build can write, so it was not started.`; return null; }
     const wrap = this.options.wrap?.() ?? null;
