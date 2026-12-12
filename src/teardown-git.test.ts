@@ -39,11 +39,30 @@ import { run } from "./exec.js";
 import { carriedSettings, checkoutGit, CONFIG_READ_BYTES, CONFIG_READ_MS, resolveGitExecutable, setActiveGitEngineClient, syncWriteArgv, teardownGit, TEARDOWN_FLAGS, viewedGitSync } from "./teardown-git.js";
 import { setEngineBinaryForTests } from "./engine-launch.js";
 import { onGitIncident, type GitIncident } from "./git-incident.js";
+import { HANDOFF_HOLD } from "./warm-slot.js";
+import { makeRepo, gitIn } from "../test/warm-pool.js";
 import { WorktreePool } from "./worktree.js";
 import { openStore } from "./store.js";
 
 test.each(["GPG.SSH.defaultKeyCommand", "FiLtEr.X.ClEaN", "IncludeIf.gitdir:X.PATH", "submodule.x.update"])("refuses mixed-case %s", key => {
   expect(commandSetting(listing(["local", key, "!command"]))).toBe(key.toLowerCase());
+});
+
+test.each(["teardown", "build"])("a hold appearing during %s preflight stops a forced removal", async kind => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "teardown-hold-")));
+  try {
+    const repo = makeRepo(root), target = join(root, "target");
+    gitIn(repo, "worktree", "add", "-q", "--detach", target);
+    const runner: typeof run = async (file, args, options) => {
+      if (args.includes("config")) writeFileSync(target + HANDOFF_HOLD, "");
+      return run(file, args, options);
+    };
+    const args = ["worktree", "remove", "--force", target];
+    const result = kind === "teardown" ? await teardownGit(runner)(repo, args) : await checkoutGit(runner, "build")("git", args, { cwd: repo });
+    expect(existsSync(target + HANDOFF_HOLD)).toBe(true);
+    expect(refusal(result)).not.toBeNull();
+    expect(existsSync(target)).toBe(true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("removal scans the target config immediately and refuses its command", async () => {

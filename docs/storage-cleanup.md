@@ -21,9 +21,9 @@ Both choices are in Settings → Storage, take an instance operator, and land in
 
 ## Incomplete checkout transfers
 
-If Toolroll can't confirm where a standby checkout ended up, Settings → Storage → Stays and
-`toolroll storage` show the folder for inspection. Toolroll leaves it alone, even when disk space is low.
-Retrying the task, reconciling the pool or cleaning the files does not lift the hold.
+If a checkout transfer stops partway through, Settings → Storage → Stays and `toolroll storage`
+list each location on hold. A missing folder takes no space, but its hold still blocks retries.
+Discarding changes or deleting the project leaves the held checkout and its branch in place.
 
 For manual recovery, stop work on the project and make sure no process is using either folder.
 The `.warm-handoff` file beside the folder names the other location. Inspect both locations and the

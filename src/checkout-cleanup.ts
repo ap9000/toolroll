@@ -65,6 +65,8 @@ export type KeepWhy =
 
 export type CheckoutItem = {
   path: string; repo: string; branch: string; taskId: string | null; bytes: number; releasedAt: string | null;
+  /** The transfer hold outlived the folder. */
+  missing?: true;
   /** null: it goes. */
   why: KeepWhy | null;
   /** With "not due yet" or "release candidate": when it may go. */
@@ -78,7 +80,7 @@ export type CheckoutItem = {
 export type CheckoutPlan = {
   at: string; cleanup: CheckoutCleanup; idle: CheckoutIdle; manual: boolean;
   go: CheckoutItem[]; stay: CheckoutItem[];
-  /** Every checkout on disk. */
+  /** Every checkout on disk and every hold without a checkout. */
   count: number; totalBytes: number; freeBytes: number;
   waitingReview: number; withChanges: number;
   /** What the next sweep's idle cleanup takes. */
@@ -647,7 +649,7 @@ export async function checkoutPlan(
   const recorded = new Set(rows.map(row => row.path));
   const held = heldCheckouts(pool.root).filter(one =>
     !recorded.has(one.path) && (options.repo === undefined || one.repo === options.repo));
-  const paths = [...rows, ...held].map(row => row.path);
+  const paths = [...rows, ...held.filter(one => !one.missing)].map(row => row.path);
   const budgeted = options.budgetMs !== undefined || options.cacheOnly === true;
   let scanning = false;
   let sizes: Map<string, number>;
@@ -1291,10 +1293,12 @@ export async function discardCheckout(store: Store, pool: WorktreePool, path: st
 }
 
 /** "Waiting for review", "Has changes" … as a sentence fragment for a person. */
-export function whyWords(item: Pick<CheckoutItem, "why" | "dueAt" | "idleSince">): string {
+export function whyWords(item: Pick<CheckoutItem, "why" | "dueAt" | "idleSince" | "missing">): string {
   switch (item.why) {
     case null: return "goes";
-    case "quarantined": return "checkout transfer incomplete. Inspect this folder before reuse";
+    case "quarantined": return item.missing
+      ? "folder missing. An incomplete transfer still blocks retries"
+      : "checkout transfer incomplete. Inspect this folder before reuse";
     case "in use": return "in use";
     case "task not finished": return "its task isn't finished";
     case "waiting for review": return "its result is waiting for review";

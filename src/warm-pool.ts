@@ -230,7 +230,7 @@ function writeWarmMeta(metaPath: string, meta: WarmSlotMeta): void {
 
 /** Failed transfers have no lease row. For Storage, look only beside task and standby
  * checkouts, never inside one. The note labels the row but never supplies its path. */
-export function heldCheckouts(root: string): { path: string; repo: string; branch: string }[] {
+export function heldCheckouts(root: string): { path: string; repo: string; branch: string; missing?: true }[] {
   const names = (dir: string) => {
     if (!safePoolPath(root, dir)) return [];
     try { return readdirSync(dir); } catch { return []; }
@@ -245,7 +245,7 @@ export function heldCheckouts(root: string): { path: string; repo: string; branc
         const leaf = name.slice(0, -HANDOFF_HOLD.length);
         if (!/^[a-zA-Z0-9._-]+-[0-9a-f]{8}$/.test(leaf)) continue;
         const path = join(dir, leaf);
-        if (!safePoolPath(root, path) || !existsSync(path)) continue;
+        if (!safePoolPath(root, path)) continue;
         let repo = "unknown", branch = "unknown";
         try {
           const bytes = readRegularBounded(path + HANDOFF_HOLD, 16 * 1024);
@@ -255,7 +255,7 @@ export function heldCheckouts(root: string): { path: string; repo: string; branc
             if (typeof note.branch === "string") branch = note.branch;
           }
         } catch { /* An unreadable hold still appears in Storage. */ }
-        held.push({ path, repo, branch });
+        held.push({ path, repo, branch, ...(existsSync(path) ? {} : { missing: true as const }) });
       }
     }
   }
@@ -697,7 +697,7 @@ export async function claimWarmSlot(args: Claim): Promise<WarmClaimResult> {
       if (result.ok) {
         try { rmSync(slot.metaPath, { force: true }); } catch { /* no slot remains here */ }
       } else if (result.reason !== "checkout-kept") {
-        await args.teardown(repo, ["update-ref", "--no-deref", "-d", ref, oid]);
+        await args.teardown(repo, ["update-ref", "--no-deref", "-d", ref, oid], () => !quarantined(target) && !quarantined(path));
       }
       return result;
     } finally {

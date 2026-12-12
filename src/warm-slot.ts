@@ -6,14 +6,9 @@ import { trustedWorktreeBinding } from "./agent-fence.js";
 import { matchesSharedLinks } from "./shared-deps.js";
 import { processesInStrict } from "./stop-proof.js";
 import { safePoolPath, worktreeProcessOccupancy, type WorktreePool } from "./worktree.js";
+import { HANDOFF_HOLD, quarantined } from "./checkout-hold.js";
 
-export const HANDOFF_HOLD = ".warm-handoff";
-
-/** Only absence permits reuse. A malformed hold, a symlink or a read error still blocks the path. */
-export function quarantined(path: string): boolean {
-  try { return lstatSync(path + HANDOFF_HOLD, { throwIfNoEntry: false }) !== undefined; }
-  catch { return true; }
-}
+export { HANDOFF_HOLD, quarantined } from "./checkout-hold.js";
 
 /** Publish beside the checkout, outside build write access. Only this transfer, while it
  * still holds the reservation, can release the file it created. A crash leaves it held. */

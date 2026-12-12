@@ -4,7 +4,7 @@ import { expect, test } from "vitest";
 import { gitIn, standby } from "../test/warm-pool.js";
 import { checkoutPlan } from "./checkout-cleanup.js";
 import { evictWarmPool, refreshWarmPool } from "./warm-pool.js";
-import { HANDOFF_HOLD } from "./warm-slot.js";
+import { HANDOFF_HOLD, holdHandoff } from "./warm-slot.js";
 import { WorktreePool } from "./worktree.js";
 
 const failure = { code: 1, stdout: "", stderr: "refused", timedOut: false, notFound: false };
@@ -35,6 +35,27 @@ test.each(["restored", "move refused", "already attached"])("failed attachment p
   }
 });
 
+test("Storage cannot discard changes in a held checkout even with a released row", async () => {
+  const { pool, target, request, store, repo, slot } = await standby();
+  expect((await pool.lease(request)).ok).toBe(true);
+  expect((await pool.release(target, request.now)).ok).toBe(true);
+  holdHandoff(pool.root, target, slot, repo, request.branch);
+  writeFileSync(join(target, "draft"), "keep");
+  expect(await pool.discardChanges(target)).toMatchObject({ ok: false });
+  expect(readFileSync(join(target, "draft"), "utf8")).toBe("keep");
+  expect(store.getWorktree(target)).not.toBeNull();
+});
+
+test("Storage lists a missing checkout whose hold still blocks retries", async () => {
+  const { pool, target, request, repo, slot, store } = await standby();
+  mkdirSync(join(target, ".."), { recursive: true });
+  holdHandoff(pool.root, target, slot, repo, request.branch);
+  expect(await pool.lease(request)).toMatchObject({ ok: false });
+  expect(await checkoutPlan(store, pool, request.now, { manual: true, repo, cacheOnly: true })).toMatchObject({
+    count: 1, go: [], stay: [{ path: target, branch: request.branch, why: "quarantined", missing: true, bytes: 0 }],
+  });
+});
+
 test("a failed return with only ignored files stays quarantined across adoption, retry and cleanup", async () => {
   const { pool, slot, target, request, store, repo } = await standby();
   const runCheckout = pool.runCheckoutGit.bind(pool);
@@ -58,7 +79,11 @@ test("a failed return with only ignored files stays quarantined across adoption,
   expect(adoption).toMatchObject({ adopted: [] });
   expect(store.getWorktree(target)).toBeNull();
   const plan = () => checkoutPlan(store, next, request.now, { manual: true, repo });
-  expect(await plan()).toMatchObject({ go: [], stay: [{ path: target, why: "quarantined" }] });
+  const heldPlan = { count: 2, go: [], stay: expect.arrayContaining([
+    expect.objectContaining({ path: target, why: "quarantined" }),
+    expect.objectContaining({ path: slot, why: "quarantined", missing: true, bytes: 0 }),
+  ]) };
+  expect(await plan()).toMatchObject(heldPlan);
 
   // Even a released row from another reconciliation cannot authorize reuse or removal.
   const at = request.now.toISOString();
@@ -68,7 +93,7 @@ test("a failed return with only ignored files stays quarantined across adoption,
   expect(await next.slim(row, () => true)).toMatchObject({ ok: false });
   expect((await next.prune([row], () => true)).removed).toEqual([]);
   expect(await next.discard(target, request.now)).toMatchObject({ ok: false });
-  expect(await plan()).toMatchObject({ go: [], stay: [{ path: target, why: "quarantined" }] });
+  expect(await plan()).toMatchObject(heldPlan);
   expect(readFileSync(extra, "utf8")).toBe("keep");
 
   // Removing the checkout by hand does not silently lift the hold. Only explicit recovery does.
