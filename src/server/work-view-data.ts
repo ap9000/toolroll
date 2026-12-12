@@ -156,7 +156,7 @@ export function buildTasksView(
       rank: row.status.rank,
       ...(row.check === undefined ? {} : { check: row.check }),
       action: actionHref === null || row.primaryAction === null || row.ask === null ? null : { label: row.primaryAction.label, href: actionHref },
-      detail: needsYouDetail ? row.status.detail : (row as { progress?: string }).progress ?? (row.ask === null && row.status.detail !== row.status.label ? row.status.detail : null),
+      detail: row.review ? row.review.detail : needsYouDetail ? row.status.detail : (row as { progress?: string }).progress ?? (row.ask === null && row.status.detail !== row.status.label ? row.status.detail : null),
       problem: row.familyProblem,
       notes: (row.status.diagnostics ?? []).map(one => `${one.label} · ${one.detail}`),
       tidy,

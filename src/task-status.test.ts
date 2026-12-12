@@ -9,7 +9,7 @@ import {
 import { htmlString } from "./html.js";
 import type { AssignmentSnapshot } from "./assignment.js";
 import { mixedCheckScreenshot } from "../test/status-evidence-fixture.js";
-import { requirementWordOf, completionBlockersOf } from "./task-status.js";
+import { requirementWordOf, completionBlockersOf, reviewOutcomeOf } from "./task-status.js";
 
 describe("release coverage requires validated non-check evidence", () => {
   test.each([null, { path: "", ok: false, problem: "missing file" }, { path: "", ok: true, bytes: 40, dims: { width: 1, height: 1 } }])("invalid screenshot stays unresolved: %j", shot => {
@@ -38,6 +38,26 @@ const failed: ChecksFact = { status: "failed", exitCode: 1, head: HEAD };
 const pr = (state: PullRequestFact["state"], ci: PullRequestFact["ci"] = null): PullRequestFact =>
   ({ state, number: state === "failed" || state === "opening" || state === "none" ? null : 12, url: state === "failed" ? null : "https://github.com/acme/shop/pull/12", ci, error: state === "failed" ? "remote: GH006: Protected branch update failed." : null });
 const row = (status: ReturnType<typeof taskStatusOf>, key: string) => status.details.find(one => one.key === key);
+
+describe("Work review outcomes keep check evidence separate from the decision", () => {
+  const missed = { met: 1, total: 3, missed: 2, yours: 0 };
+  test.each([
+    [{ checks: passed }, "Ready", "", "Checks passed on a1b2c3d"],
+    [{ checks: { ...passed, level: "quick" } }, "Ready", "", "Quick checks passed on a1b2c3d"],
+    [{ checks: failed, mismatch: true, requirements: missed }, "Checks failed", "failed", null],
+    [{ checks: passed, mismatch: true }, "Mismatch", "", null],
+    [{ checks: { ...passed, status: "unavailable" }, accepted: true }, "Checks unavailable", "", null],
+    [{ checks: { ...passed, status: "unavailable", cause: "command-changed" } }, "Checks out of date", "", null],
+    [{ checks: passed, requirements: missed }, "2 requirements unmet", "", null],
+    [{ checks: passed, requirements: { ...missed, missed: 1, met: 2 } }, "1 requirement unmet", "", null],
+    [{ checks: passed, holdUp: { noCommit: true } }, "No saved commit", "", null],
+    [{ checks: null, holdUp: { unfinished: true } }, "Unfinished attempt", "", null],
+    [{ checks: null }, "Checks unavailable", "", null],
+    [{ checks: null, report: true }, "Report ready", "", null],
+  ] as const)("presents %j as %s", (facts, word, tone, detail) => {
+    expect(reviewOutcomeOf(facts)).toEqual({ word, tone, detail });
+  });
+});
 
 describe("the brief's states", () => {
   test("checks failed: the only red headline, its checks row red too", () => {
