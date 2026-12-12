@@ -42,6 +42,15 @@ const VALID_TOKEN = "a".repeat(64);
 const VALID_LA_TOKEN = "b".repeat(128);
 
 describe("loadApnsConfig", () => {
+  test("a custom filename needs an explicit key ID", () => {
+    const home = tempDir();
+    const path = join(home, "custom.p8");
+    writeFileSync(path, makeTestKeyPair().privateKeyPem);
+    const env = { TOOLROLL_APNS_KEY_PATH: path };
+    expect(loadApnsConfig({ homeDir: home, env })).toBeNull();
+    expect(loadApnsConfig({ homeDir: home, env: { ...env, TOOLROLL_APNS_KEY_ID: "KEYID12345" } })).toMatchObject({ keyId: "KEYID12345" });
+  });
+
   test("does not guess between several key files in ~/.toolroll/keys", () => {
     const home = tempDir();
     const { privateKeyPem } = makeTestKeyPair();

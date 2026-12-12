@@ -102,6 +102,15 @@ function parseBoolEnv(raw: string | undefined): boolean | undefined {
   return undefined;
 }
 
+let reportedMissingKey = false;
+function missingKey(): null {
+  if (!reportedMissingKey) {
+    reportedMissingKey = true;
+    console.warn("iPhone push is off. Put one AuthKey_<ID>.p8 in ~/.toolroll/keys or set keyPath and keyId in ~/.toolroll/apns.json.");
+  }
+  return null;
+}
+
 /** The single `AuthKey_<KEYID>.p8` in a folder; none or several (ambiguous) means no auto-discovered key. */
 function discoverKeyFile(dir: string): string | undefined {
   let names: string[];
@@ -135,16 +144,13 @@ export function loadApnsConfig(opts: LoadApnsConfigOptions = {}): ApnsConfig | n
   const jsonKeyPath = typeof json?.keyPath === "string" && json.keyPath.trim() !== "" ? json.keyPath.trim() : undefined;
   const candidateKeyPath = envKeyPath || jsonKeyPath || defaultKeyPath;
 
-  if (candidateKeyPath === undefined) return null;
+  const explicitId = env["TOOLROLL_APNS_KEY_ID"]?.trim() ||
+    (typeof json?.keyId === "string" ? json.keyId.trim() : "");
+  if (candidateKeyPath === undefined) return explicitId ? null : missingKey();
   const keyPath = expandHome(candidateKeyPath, home);
+  const keyId = explicitId || /AuthKey_([A-Za-z0-9]{10})\.p8$/.exec(keyPath)?.[1];
+  if (!keyId) return missingKey();
   if (!existsSync(keyPath)) return null;
-
-  const inferredKeyIdMatch = /AuthKey_([A-Za-z0-9]{10})\.p8$/.exec(keyPath);
-  const keyId =
-    env["TOOLROLL_APNS_KEY_ID"]?.trim() ||
-    (typeof json?.keyId === "string" && json.keyId.trim() !== "" ? json.keyId.trim() : undefined) ||
-    inferredKeyIdMatch?.[1];
-  if (keyId === undefined) return null;
 
   const teamId =
     env["TOOLROLL_APNS_TEAM_ID"]?.trim() ||
