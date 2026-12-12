@@ -3,7 +3,8 @@ import { detailShown, type LedgerEntry } from "../action-ledger.js";
 import { ACTIVITY_ACTORS, activityAge, activityLimit, activityMetrics, activityScope } from "../project-activity.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest, sendTerminalConnectionRefusal } from "../terminal-connection.js";
 import { remoteAllows } from "../operate-remote.js";
-import { spendLineOf } from "../settings-data.js";
+import { listOptions, type ListRead, type WorkResult } from "./work-read.js";
+import { askInputs, workVisit } from "./work-visit.js";
 import { projectOutcomes } from '../project-outcomes.js';
 import { steerControlsFor } from "../steer-controls.js";
 import { canReveal, cdCommandOf, localCheckoutOf } from "../checkout-proof.js";
@@ -25,8 +26,6 @@ import { createHmac,randomBytes } from "node:crypto";
 import { type ServerResponse } from "node:http";
 import { homedir,hostname } from "node:os";
 import { dirname,join,resolve } from "node:path";
-import { builderReadyFor, firstRunBuilderRepo } from "../dispatch.js";
-import { withBuilderStep } from "../first-run.js";
 import { folderFacts,listFolder,localOrigins } from "../folder-look.js";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -45,7 +44,7 @@ import { agentRowOf, agentsListOf, agentFactsFor, sealedDiffOf } from "../agents
 import { computersOf, phasesOf, systemOf } from "./agents-computers.js";
 import { agentsLiveOf } from "../agents-live.js";
 import { leadFiledLinks } from "./agents-live-filed.js";
-import type { BrowserAgentDetail, BrowserAgentsView, BrowserBlockedProject, BrowserCheckingProject, BrowserHomeRow, BrowserProjectCloneReview, BrowserProjectRow, BrowserProjectsView, BrowserWorkView } from "../browser-workspace.js";
+import type { BrowserAgentDetail, BrowserAgentsView, BrowserBlockedProject, BrowserCheckingProject, BrowserHomeRow, BrowserProjectCloneReview, BrowserProjectRow, BrowserProjectsView } from "../browser-workspace.js";
 import { getDeferredProjectBlock, isDeferredRetryPending, listDeferredProjectBlocks, requestDeferredProjectRetry } from "../deferred-project-access.js";
 import { prometheusMetrics } from "../metrics.js";
 import { readMonitoring } from "../monitoring-settings.js";
@@ -92,27 +91,22 @@ import { FLAKY_WINDOW_DAYS, fixTaskOf, flakyList, flakyShow, type FlakyList, typ
 import { flakyCoverageWords, flakyStatusWords } from "../flaky-cli.js";
 import { configBase, NAMES } from "../names.js";
 import { capsViewData, shortPathOf, projectHref, unknownProject, peekWords, type AddLocalFacts, type ProblemAt, type ProjectPageTask } from "../settings-data.js";
-import { consentDoorOf, githubIdentityOf, type OnboardCardState, type ProjectPeek } from "../task-projection.js";
+import { githubIdentityOf, type OnboardCardState, type ProjectPeek } from "../task-projection.js";
 import { type ProjectOutcomes } from "../project-outcomes.js";
 import { CHECK_LEVEL_WORDS } from "../check-levels.js";
 import { oneTimeTokenScreen, settingsViewScreen } from "./one-time-secret.js";
 import { type Who } from "./session.js";
 import { rereadBrowser } from "./live.js";
-import { workNeeds } from "./home.js";
-import type { WorkList } from "./tasks.js";
 import { dismissHarnessProblem } from "../harness-problems.js";
-import { blockedProjectAsks, flowAsks, harnessProblemAsks, NO_HOME_ASKS, releaseAsks, setupAsks, type HomeAsks } from "./home-asks.js";
 import { movedToRoadmapLabel } from "../move-to-roadmap.js";
 import { workIndexPage } from "../work-index.js";
 import { checkEngineResponse, ENGINE_API_VERSION, type WorkRows } from "../contracts/engine-api.js";
 import { readRunLive } from "./engine-api.js";
-import { waitingForTasks } from "../engine-reads.js";
-import { landedRowsOf } from "../landed-rows.js";
 import { FOUND_PLACES_MAX,FOUND_REPOS_MAX,foundReposCache } from "./found-repos.js";
 /** The common places in the home folder the picker offers as shortcuts (and GET /engine/projects looks in). */
 const PICKER_PLACES = ["Developer", "Documents", "code", "Projects"] as const;
-/** What Work borrows from the tasks handlers (tasks.ts): its list for an address, and the queue's order page. */
-export type WorkListDeps = { listFor: (ctx: HandlerContext) => Promise<WorkList | null>; showOrder: (ctx: HandlerContext) => Promise<void> };
+/** What Work borrows from the tasks handlers (tasks.ts): the queue's order page. */
+export type WorkListDeps = { showOrder: (ctx: HandlerContext) => Promise<void> };
 
 export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) {
   const { identities, clock, lastChecks, store, visible, consoleProjects, deferredProjectVisible, blockedProjectVisible, restricted, ceiling, options, projectFamilyPeek, sendScreen, chromeFor, unscopedMode, admissionList, taskRepoOf, runVisible, evidenceRoot, workAccess, identify, liveCeiling, sessions, deletedRepos, authenticateApprover, authenticateCredential, consumeApprovalNonce, projectOf, lookupSession, firstRunStepsNow, outsideAdmissions } = runtime;
@@ -227,14 +221,14 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
   // reads it through the task's own page, whose resource admission decides. A first run with nothing filed yet keeps its
   // checklist in the chat; the queue's order view is its own page.
   async function homeRedirect(ctx: HandlerContext): Promise<void> {
-    const { url, who, response, now } = ctx;
+    const { url, who, response } = ctx;
     if (url.searchParams.get("view") === "order") return work.showOrder(ctx);
     // Only Work itself: an address that names a view, a project or a task is that list, even before the first task.
-    if (who.via === "cookie" && url.search === "" && firstRunStepsNow(now) !== null && !store.hasAnyWork()) return redirect(response, "/chat");
-    const built = await workViewOf(ctx);
-    if (built === null) return;
-    const { view, chrome } = built;
-    return sendScreen(response, 200, viewScreen("Work", view, { chrome }));
+    await visitList(ctx, built => {
+      if (who.via === "cookie" && url.search === "" && built.view.setup !== null && !store.hasAnyWork()) return redirect(response, "/chat");
+      const chrome = chromeFor(ctx.project, "work", undefined, ctx.project === null && !unscopedMode ? "all" : undefined);
+      sendScreen(response, 200, viewScreen("Work", built.view, { chrome }));
+    });
   }
 
   // Search (UI revamp wave B): the ⌘K menu's "See all results". The places come from the page; the tasks here are the
@@ -814,6 +808,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     deletedRepos.delete(admitted.repo);
     who.session.project = admitted.repo;
     who.session.projectRevision++;
+    sessions.persist(who.session);
     // The switcher (board pass) opens a project from any screen and
     // returns there — a same-site path only, never an off-site road.
     return redirect(response, back);
@@ -1005,6 +1000,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     deletedRepos.delete(admitted);
     who.session.project = admitted;
     who.session.projectRevision += 1;
+    sessions.persist(who.session);
     return projectsScreen(
       response,
       who,
@@ -1393,17 +1389,6 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     "edge.font": fontAsset,
     "edge.desktop-health": desktopHealth,
   });
-  /** What else waits on this person at Home (home-asks.ts): releases and held publications in the work index's own
-   * access, flow cards in the projects this person may pick (the Flows list's admission, each flow's project re-checked
-   * against the account), and the first-run steps with the builder step as Chat reads them. Approvers only. */
-  function homeAsksFor(who: Who & { via: "cookie" }, access: ReturnType<typeof workAccess>, now: Date, project: string | null): HomeAsks {
-    const approver = who.role === "approver";
-    const steps = withBuilderStep(firstRunStepsNow(now), builderReadyFor(store, firstRunBuilderRepo(store, project, visible, runtime.managedRepos()), now));
-    return { ...releaseAsks(store, now, access, project, approver), flows: flowAsks(store, consoleProjects(), { name: who.name, approver }, project),
-      setup: setupAsks(steps, approver), projects: blockedProjectAsks(store, project, approver && !restricted(), blockedProjectVisible),
-      harnessProblems: harnessProblemAsks(store, project, approver, repo => store.accountCanAccess(who.name, repo), store.accountOf(who.name)?.projects === null, now) };
-  }
-
   // ---- Adding a repository: the picker and the checks every addition passes ---------------------------------------
   // A repository added through the exact path or the picker is judged by the same folder rules wherever it is (hidden
   // folders, Toolroll's own settings and checkouts, ~/Library, the system's folders), on identity, read off the console's
@@ -1596,94 +1581,49 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     return respond(response, 200, "application/json", JSON.stringify(checkEngineResponse("projects", { version: ENGINE_API_VERSION, canAdd, projects, found })));
   }
 
-  // The engine API (solo-workbench plan A0), kept after every other handler: Work's view, read once for its page and for
-  // its rows as data.
-  /** Work's view for this address (homeRedirect's, and GET /work/rows'): the list page shown, what waits on this person
-   * from that very page, each waiting task's row carrying its ask. Null: the list answered the request itself. */
-  async function workViewOf(ctx: HandlerContext): Promise<{ view: BrowserWorkView; needs: ReturnType<typeof workNeeds>; listed: NonNullable<Awaited<ReturnType<WorkListDeps["listFor"]>>>["screen"]; chrome: ReturnType<typeof chromeFor>;
-    work: NonNullable<Awaited<ReturnType<WorkListDeps["listFor"]>>>["work"] } | null> {
-    const { who, now, project } = ctx;
-    const found = await work.listFor(ctx);
-    if (found === null) return null;
-    const listed = found.screen;
-    const list = listed.workspace?.view;
-    if (list?.kind !== "tasks") throw new Error("Work's list is not the Tasks list");
-    const chrome = listed.chrome ?? chromeFor(project, "work");
-    const access = workAccess(), approver = who.via === "cookie" && who.role === "approver";
-    const closedDoor = (taskId: string) => {
-      const scope = store.getScope(taskId);
-      const door = consentDoorOf(scope, runtime.routeViewOf(taskId, store.lookupRef(taskId), scope, now, who));
-      return door.open ? null : door;
+  type WorkList = Extract<WorkResult, { kind: "list" }>;
+
+  /** One admission and view builder for the document, workspace, engine rows and paired phone. */
+  async function visitList<T>(ctx: HandlerContext, deliver: (list: WorkList) => T): Promise<T | null> {
+    const { project, who } = ctx;
+    const options = listOptions(ctx.url, ctx.request.headers.cookie);
+    if (!options) { refuse(ctx.response, who, 400, "no such state", "/"); return null; }
+    const rows = ctx.route.id === "work.rows";
+    const browser = who.via === "cookie", approver = browser && who.role === "approver";
+    const make = (now: Date): ListRead => {
+      const managed = runtime.managedRepos(), projectScoped = restricted();
+      const operator = browser && store.isInstanceOperator(who.name);
+      const asks = approver && options.state === null && options.cursor === null ? askInputs(runtime, who.name, project, now) : null;
+      return {
+        kind: "list", options, access: workAccess(), evidenceRoot, project, projects: runtime.sidebarProjects(),
+        role: who.role, approver, projectScoped, chat: !projectScoped && !unscopedMode && managed.length > 0,
+        rows, operator, localOwner: browser && who.authority === "local-owner", showLimits: !rows && operator && advancedShownNow(),
+        crew: browser && !rows ? managed : null, swipe: requestContext.getStore()?.swipeDecide === true,
+        welcome: !rows && (asks ? asks.steps : firstRunStepsNow(now, runtime.workReader !== null)) !== null, asks,
+      };
     };
-    // What waits on this person, from the very list page shown (its view, filters and cursor); the asks that aren't tasks
-    // ride the first unfiltered page.
-    const needs = workNeeds({ store, now, access, evidenceRoot, project, projects: chrome.projects ?? [], chat: false, canAnswer: approver, approver, closedDoor,
-      asks: who.via === "cookie" && !found.filtered ? homeAsksFor(who, access, now, project) : NO_HOME_ASKS }, found.work, found.filtered);
-    // Needs you is the page's own rows: each waiting task's row carries what it asks; the groups keep their counts and the
-    // asks that are no task's row (one copy of every row, S2a review round 2).
-    const asked = new Map(needs.groups.flatMap(group => group.rows).map(row => [row.id, row] as const));
-    const rows = list.rows.map(row => { const need = asked.get(row.id); return need === undefined ? row : { ...row, need }; });
-    const onRows = new Set(rows.flatMap(row => row.need === undefined ? [] : [row.id]));
-    const swipeDecide = requestContext.getStore()?.swipeDecide === true;
-    const deck = ctx.url.searchParams.get("view") === "deck";
-    const view: BrowserWorkView = {
-      kind: "work", list: { ...list, rows }, needs: needs.groups.map(group => ({ ...group, rows: group.rows.filter(row => !onRows.has(row.id)) })), needsCount: needs.total, project,
-      projectName: project === null ? "All projects" : (chrome.projects ?? []).find(one => one.path === project)?.name ?? projectName(project),
-      // Until the first result: the welcome's three steps stay one link away.
-      setup: firstRunStepsNow(now) !== null ? "/welcome" : null,
-      empty: needs.any || needs.total > 0 ? null : { title: "No tasks yet", text: "Describe a change in a sentence; an agent writes a plan for you to approve." },
-      ...(swipeDecide ? { swipeDecide: true as const } : {}),
-      ...(deck ? { deck: true as const } : {}),
-    };
-    return { view, needs, listed, chrome, work: found.work };
+    return workVisit(runtime, ctx, make, result => {
+      if (result.kind !== "list") throw Error("Missing Work list");
+      return deliver(result);
+    });
   }
 
-  /** GET /work/rows: Work's list as data (contracts/engine-api.ts workRows), the same address keys, grouping and
-   * Needs-you facts as the page, admitted as Work is; the room to follow is the workspace's. */
   async function workRows(ctx: HandlerContext): Promise<void> {
-    const { request, response, who, now } = ctx;
-    const built = await workViewOf(ctx);
-    if (built === null) return;
-    if (who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request)) {
-      const after = admitRemoteTerminalRequest(request, store, who.principal, clock);
-      if (!after.ok) return sendTerminalConnectionRefusal(request, response, after.status, after.error);
-    }
-    return respond(response, 200, "application/json", JSON.stringify(checkEngineResponse("workRows", workRowsBodyOf(built, who, now))));
+    await visitList(ctx, built => respond(ctx.response, 200, "application/json", JSON.stringify(workRowsBodyOf(built))));
   }
 
-  /** The paired phone's work.rows (companion/reads.ts): the very view and rows GET /work/rows sends, or null when the
-   * list refused the address (it has answered `ctx.response` with why). The caller proves who may read first. */
-  async function readWorkRows(ctx: HandlerContext): Promise<WorkRows | null> {
-    const built = await workViewOf(ctx);
-    return built === null ? null : checkEngineResponse("workRows", workRowsBodyOf(built, ctx.who, ctx.now));
+  function readWorkRows(ctx: HandlerContext): Promise<WorkRows | null> {
+    return visitList(ctx, workRowsBodyOf);
   }
 
-  /** Work's rows as data for a view already built: GET /work/rows' body, and the paired phone's. */
-  function workRowsBodyOf(built: NonNullable<Awaited<ReturnType<typeof workViewOf>>>, who: Who, now: Date): WorkRows {
+  function workRowsBodyOf(built: WorkList): WorkRows {
     const { view } = built, list = view.list;
-    // The cost line: the Limits view's own audience (an instance operator on a browser-style session), else nothing.
-    // The providers' windows: the same audience, or this computer's own local owner. One operator check and one
-    // provider_limit read serve both (the wire budget counts every statement).
-    const operator = who.via === "cookie" && store.isInstanceOperator(who.name);
-    const providerRows = operator || (who.via === "cookie" && who.authority === "local-owner")
-      ? (() => { try { return store.providerLimits(); } catch { return null; } })()
-      : null;
-    const spend = (() => {
-      if (!operator || providerRows === null) return null;
-      // Today's items only (one read of the day, never the month's), and the plan windows the providers last reported.
-      const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
-      try { return spendLineOf(store.spendBetween(dayStart, new Date(now.getTime() + 1).toISOString()), providerRows, now); } catch { return null; }
-    })();
-    const limits = providerRows === null ? null : providerRows.map(one => ({ provider: one.provider, plan: one.plan, window: one.window,
-      usedPercent: one.usedPercent, reached: one.reached, resetsAt: one.resetsAt, observedAt: one.observedAt }));
+    if (!built.rows) throw Error("Missing Work rows");
+    const { waiting, landed, spend, limits, metadata } = built.rows;
     const needOf = (row: BrowserHomeRow) => ({ id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, ...(row.at === undefined ? {} : { at: row.at }), state: row.state, ask: row.ask,
       ...(row.group === undefined ? {} : { group: row.group }), reason: row.reason, line: row.line, action: row.action, question: row.question,
       ...(row.agentQuote == null ? {} : { agentQuote: row.agentQuote }) });
-    // Every row's wait, read at once (one statement, never a few per row: the wire budgets hold it).
-    const waiting = waitingForTasks(store, list.rows.map(row => row.id), now);
-    // Complete work already on its branch: its landing words, the mark the terminal's row shows (display only).
-    const landed = landedRowsOf(store, built.work.items);
-    const rawById = new Map(built.work.items.map(one => [one.rootId, one]));
+    const rawById = new Map(metadata.map(one => [one.rootId, one]));
     const body: WorkRows = {
       version: ENGINE_API_VERSION, project: view.project, projectName: view.projectName, needsCount: view.needsCount, groups: list.groups,
       rows: list.rows.map(row => {
@@ -1698,7 +1638,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       needs: view.needs.map(group => ({ key: group.key, label: group.label, count: group.count, rows: group.rows.map(needOf) })),
       next: list.pages.next, room: "workspace", spend, limits,
     };
-    return body;
+    return checkEngineResponse("workRows", body);
   }
 
   return { registrations, projectsScreen, readWorkRows };

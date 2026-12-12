@@ -6,24 +6,21 @@
  * under the exact same project/account visibility as `/work/rows` and `/engine/roadmap`.
  */
 import { checkEngineResponse } from "../contracts/engine-api.js";
-import { buildDecideDeck, type DecideDeckViewer } from "../decide-deck.js";
-import { builderReadyFor, firstRunBuilderRepo } from "../dispatch.js";
-import { withBuilderStep } from "../first-run.js";
+import type { DecideDeckViewer } from "../decide-deck.js";
 import { projectName } from "../project.js";
-import { consentDoorOf } from "../task-projection.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest, sendTerminalConnectionRefusal } from "../terminal-connection.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
-import { blockedProjectAsks, flowAsks, harnessProblemAsks, NO_HOME_ASKS, releaseAsks, setupAsks } from "./home-asks.js";
 import { respond } from "./http.js";
 import { rereadBrowser } from "./live.js";
+import { askInputs, workVisit } from "./work-visit.js";
 import type { ServerRuntime } from "./runtime.js";
 
 export function createDecideHandlers(runtime: ServerRuntime) {
   const { store } = runtime;
 
   async function decideDeck(ctx: HandlerContext): Promise<void> {
-    const { request, response, url, who, now } = ctx;
+    const { request, response, url, who } = ctx;
 
     // Re-verify caller standing on read.
     let viewer: DecideDeckViewer;
@@ -79,37 +76,9 @@ export function createDecideHandlers(runtime: ServerRuntime) {
     const cursorParams = url.searchParams.getAll("cursor");
     const cursor = cursorParams.length === 1 ? (cursorParams[0]?.trim() || null) : null;
 
-    const consoleProjects = runtime.consoleProjects();
-    const projects = consoleProjects.map(path => ({ path, name: projectName(path) }));
-    const access = runtime.workAccess();
-    const approver = viewer.role === "approver" && who.via === "cookie";
-    const asks = approver
-      ? {
-          ...releaseAsks(store, now, access, project, true),
-          flows: flowAsks(store, consoleProjects, { name: viewer.name, approver: true }, project),
-          setup: runtime.restricted()
-            ? []
-            : setupAsks(
-                withBuilderStep(
-                  runtime.firstRunStepsNow(now),
-                  builderReadyFor(store, firstRunBuilderRepo(store, project, runtime.visible, runtime.managedRepos()), now),
-                ),
-                true,
-              ),
-          projects: blockedProjectAsks(store, project, !runtime.restricted(), runtime.blockedProjectVisible),
-          harnessProblems: harnessProblemAsks(store, project, true, repo => store.accountCanAccess(viewer.name, repo), store.accountOf(viewer.name)?.projects === null, now),
-        }
-      : NO_HOME_ASKS;
-
-    const closedDoor = (taskId: string) => {
-      const scope = store.getScope(taskId);
-      const door = consentDoorOf(scope, runtime.routeViewOf(taskId, store.lookupRef(taskId), scope, now, who));
-      return door.open ? null : door;
-    };
-
     const planAuthPreview = who.via === "cookie"
       ? (taskId: string) => {
-          const view = runtime.taskViewData(taskId, who, null, { mintNonce: false });
+          const view = runtime.taskViewData(taskId, who, null, { mintNonce: false, approvalOnly: true });
           if (view === null) return null;
           const freshAt = view.approvalFresh != null ? Date.parse(view.approvalFresh) : null;
           return {
@@ -121,27 +90,15 @@ export function createDecideHandlers(runtime: ServerRuntime) {
         }
       : undefined;
 
-    const payload = buildDecideDeck({
-      store,
-      now,
-      evidenceRoot: runtime.evidenceRoot,
-      project,
-      projects,
-      viewer,
-      surface: "web",
-      asks,
-      closedDoor,
-      ...(cursor !== null ? { cursor } : {}),
-      ...(planAuthPreview === undefined ? {} : { planAuthPreview }),
-    });
-
-    // Re-check remote bearer standing before emitting bytes.
-    if (who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request)) {
-      const after = admitRemoteTerminalRequest(request, store, who.principal, runtime.clock);
-      if (!after.ok) return sendTerminalConnectionRefusal(request, response, after.status, after.error);
-    }
-
-    return respond(response, 200, "application/json", JSON.stringify(checkEngineResponse("decideDeck", payload)));
+    await workVisit(runtime, ctx, now => ({
+      kind: "deck", evidenceRoot: runtime.evidenceRoot, project, cursor,
+      projects: runtime.consoleProjects().map(path => ({ path, name: projectName(path) })),
+      access: runtime.workAccess(), viewer, surface: "web",
+      asks: viewer.role === "approver" && who.via === "cookie" ? askInputs(runtime, viewer.name, project, now) : null,
+    }), result => {
+      if (result.kind !== "deck") throw Error("Missing decision deck");
+      respond(response, 200, "application/json", JSON.stringify(checkEngineResponse("decideDeck", result.deck)));
+    }, planAuthPreview);
   }
 
   return {

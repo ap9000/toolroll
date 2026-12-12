@@ -41,9 +41,9 @@ import { phoneFinishOf } from "./finish.js";
 import { canvasProjectId } from "../canvas-reads.js";
 import { canvasIdKey } from "./canvas.js";
 import { releaseApprovalCard, releaseCardView } from "../release-approval.js";
-import { buildDecideDeck } from "../decide-deck.js";
+import { workVisit } from "../server/work-visit.js";
 import { projectName } from "../project.js";
-import { harnessProblemAsks, NO_HOME_ASKS, releaseAsks } from "../server/home-asks.js";
+
 import { activePasskeyLease } from "./passkey-gate.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 import type { LiveDevice, LiveDeviceRecord } from "../live-device.js";
@@ -52,7 +52,7 @@ import type { LiveDevice, LiveDeviceRecord } from "../live-device.js";
 const CompanionReadError = EngineError;
 type CompanionReadError = EngineError;
 
-export type CompanionReadRuntime = Pick<ServerRuntime, "store" | "clock" | "evidenceRoot" | "visible" | "familyOf" | "runVisible" | "taskRepoOf" | "workAccess" | "options" | "liveCeiling" | "managedRepos">;
+export type CompanionReadRuntime = Pick<ServerRuntime, "store" | "clock" | "evidenceRoot" | "visible" | "familyOf" | "runVisible" | "taskRepoOf" | "workAccess" | "options" | "liveCeiling" | "managedRepos"> & Partial<Pick<ServerRuntime, "workReader" | "workRevision" | "identities">>;
 
 export interface CompanionReadDeps {
   runtime: CompanionReadRuntime;
@@ -121,8 +121,8 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
   function accessSignature(principal: PairedDevicePrincipal): string {
     const account = store.accountOf(principal.accountName);
     const ceiling = runtime.liveCeiling();
-    return JSON.stringify([stands(principal), account?.generation ?? null, account?.revokedAt ?? null, account?.projects ?? null,
-      [...ceiling.repos].sort(), [...ceiling.roots].sort()]);
+    return JSON.stringify([stands(principal), account?.role, account?.generation ?? null, account?.revokedAt ?? null, account?.projects ?? null,
+      runtime.identities?.generation(), [...ceiling.repos].sort(), [...ceiling.roots].sort()]);
   }
 
   /** The project a phone names by its task.projects id (companion/work.ts projectsOf): a known project the console's
@@ -289,9 +289,18 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         // no local owner, no remote-terminal path, no instance-operator spend.
         who: { name: principal.accountName, via: "bearer", role: "viewer", generation: account.generation },
       };
+      const signature = accessSignature(principal);
+      ctx.proveWork = () => {
+        gate.admit(principal);
+        if (signature !== accessSignature(principal)) refuse("standing_revoked", "Your access changed.");
+        if (projectId !== null && projectInView(principal, projectId) !== project) refuse("not_found", "No such project.");
+        return true;
+      };
       const rows = await deps.readWorkRows(ctx);
-      if (projectId !== null && projectInView(principal, projectId) !== project) refuse("not_found", "No such project.");
+      ctx.proveWork();
       if (rows === null) {
+        if (response.statusCode === 403) refuse("standing_revoked", "Your access changed.");
+        if (response.statusCode === 503) refuse("unavailable", "Work is unavailable. Try again shortly.");
         if (cursor !== null) refuse("invalid_cursor", "This page has expired. Open the first page.");
         refuse("invalid_params", "Work refused that view.");
       }
@@ -300,7 +309,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       return { ...rows, next: nextCursor, spend: null, limits: null };
     }),
 
-    decideDeck: (principal, params) => asDevice(principal, () => {
+    decideDeck: (principal, params) => asDevice(principal, async () => {
       onlyKeys(params, ["project", "cursor"]);
       const rawProject = stringParam(params, "project");
       const project = rawProject !== null && rawProject !== "" && rawProject !== "__all" ? rawProject : null;
@@ -309,41 +318,37 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       const cursor = rawCursor !== null && rawCursor !== "" ? rawCursor : null;
       const account = store.accountOf(principal.accountName);
       if (account === null || account.revokedAt !== null) refuse("standing_revoked", "This iPhone is no longer paired.");
-      const now = runtime.clock();
-      const access = runtime.workAccess();
-      const approver = account.role === "approver";
-      const passkeyUnlocked = approver && activePasskeyLease(store, principal.deviceId, principal.accountName, now) !== null;
-      const managed = runtime.managedRepos().filter(repo => runtime.visible(repo));
-      const projects = managed.map(path => ({ path, name: projectName(path) }));
-      const asks = approver
-        ? {
-            ...NO_HOME_ASKS,
-            ...releaseAsks(store, now, access, project, true),
-            harnessProblems: harnessProblemAsks(store, project, true, repo => store.accountCanAccess(principal.accountName, repo), account.projects === null, now),
-          }
-        : NO_HOME_ASKS;
-      const deck = buildDecideDeck({
-        store,
-        now,
-        evidenceRoot: runtime.evidenceRoot,
-        project,
-        projects,
-        viewer: {
-          name: principal.accountName,
-          role: approver ? "approver" : "viewer",
-          via: "companion",
-          localOwner: false,
-          freshAt: null,
-          passwordless: false,
-          repos: access.repos,
-          includeUnscoped: access.repos === null && runtime.visible(null),
-          passkeyUnlocked,
-        },
-        surface: "companion",
-        asks,
-        ...(cursor !== null ? { cursor } : {}),
-      });
-      return checkEngineResponse("decideDeck", deck);
+      const signature = accessSignature(principal);
+      const prove = () => {
+        gate.admit(principal);
+        if (signature !== accessSignature(principal) || (project !== null && !runtime.visible(project))) refuse("standing_revoked", "Your access changed.");
+      };
+      return workVisit(runtime, null, () => {
+        const access = runtime.workAccess();
+        const approver = account.role === "approver";
+        const passkeyUnlocked = approver && activePasskeyLease(store, principal.deviceId, principal.accountName, runtime.clock()) !== null;
+        const managed = runtime.managedRepos().filter(repo => runtime.visible(repo));
+        return {
+          kind: "deck", access, evidenceRoot: runtime.evidenceRoot, project, cursor,
+          projects: managed.map(path => ({ path, name: projectName(path) })),
+          viewer: {
+            name: principal.accountName,
+            role: approver ? "approver" : "viewer",
+            via: "companion",
+            localOwner: false,
+            freshAt: null,
+            passwordless: false,
+            repos: access.repos,
+            includeUnscoped: access.repos === null && runtime.visible(null),
+            passkeyUnlocked,
+          },
+          surface: "companion",
+          asks: approver ? { name: principal.accountName, phone: true, managed: [], flows: [], steps: null, blocked: [] } : null,
+        };
+      }, result => {
+        if (result.kind !== "deck") refuse("unavailable", "Work is unavailable. Try again shortly.");
+        return checkEngineResponse("decideDeck", result.deck);
+      }, undefined, prove);
     }),
 
     taskSteps: (principal, params) => asDevice(principal, () => {

@@ -1,0 +1,128 @@
+/** Admission and delivery stay with the console. Only the immutable read runs on a worker. */
+import type { BuildDecideDeckInput } from "../decide-deck.js";
+import { EngineError } from "../engine-service.js";
+import { ReadExecutorError } from "../read-executor.js";
+import { WorkIndexCursorError } from "../work-index.js";
+import { SNAPSHOT_MAX_AGE_MS, type SnapshotJob, type WorkSnapshot } from "../work-snapshots.js";
+import type { HandlerContext } from "./handler-context.js";
+import { blockedProjectAsks } from "./home-asks.js";
+import { respond } from "./http.js";
+import { requestContext } from "./request-context.js";
+import type { ServerRuntime } from "./runtime.js";
+import { readWork, type AskInputs, type WorkRead, type WorkResult } from "./work-read.js";
+
+export function askInputs(runtime: ServerRuntime, name: string, project: string | null, now: Date): AskInputs {
+  return {
+    name, phone: false, managed: runtime.managedRepos(), flows: runtime.consoleProjects(),
+    steps: runtime.firstRunStepsNow(now, runtime.workReader !== null),
+    blocked: blockedProjectAsks(runtime.store, project, !runtime.restricted(), runtime.blockedProjectVisible),
+  };
+}
+
+export function snapshotStands(runtime: Pick<ServerRuntime, "clock"> & Partial<Pick<ServerRuntime, "workRevision">>, value: WorkSnapshot): boolean {
+  if (!runtime.workRevision) return false;
+  const at = runtime.clock().getTime(), read = Date.parse(value.now);
+  // A runner is alive through the exact millisecond of its liveness endpoint. A direct, uncached read
+  // AT that instant can answer only at the very same instant. Never reuse an earlier read at its expiry.
+  const exactEndpoint = read === value.expiresAt && at === read;
+  return at >= read && at - read <= SNAPSHOT_MAX_AGE_MS && (at < value.expiresAt || exactEndpoint)
+    && runtime.workRevision.placement() === value.placement && runtime.workRevision.current() === value.revision;
+}
+
+/** Retry only a moved read. The last attempt is still uncached, on the same bounded pool. Rows and Deck have
+ * never opted into chrome's one-revision lag. A rejected job is not a request to try another execution path. */
+export async function workVisit<T>(runtime: Pick<ServerRuntime, "store" | "clock" | "liveCeiling" | "workAccess" | "managedRepos">
+    & Partial<Pick<ServerRuntime, "workReader" | "workRevision">>, ctx: HandlerContext | null, make: (now: Date) => WorkRead,
+  deliver: (result: WorkResult) => T, preview?: BuildDecideDeckInput["planAuthPreview"], deviceProof?: () => void): Promise<T | null> {
+  const { store, workReader, clock } = runtime;
+  const response = ctx?.response;
+  const prove: (() => boolean | void) | undefined = ctx?.proveWork ?? deviceProof;
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  response?.once("close", abort);
+  let ready: WorkResult | undefined;
+  try {
+    const started = ctx?.now ?? clock();
+    const initial = make(started);
+    if (!workReader) {
+      // A file-backed console always supplies a reader. Only isolated tests can omit it for a file.
+      if (process.env["VITEST"] === undefined && !store.isDemo() && store.databaseFile() !== null)
+        throw new ReadExecutorError("No reader for this console.");
+      if (prove?.() === false) return null;
+      ready = readWork(store, started, initial);
+      if (ready.kind === "previews" && initial.kind === "deck" && preview) {
+        const previews = new Map(ready.plans.map(id => [id, preview(id)]));
+        ready = readWork(store, started, { ...initial, previews });
+      }
+      const facts = requestContext.getStore();
+      if (facts && ready.kind === "list" && ready.counts) facts.workCounts = ready.counts;
+      if (facts && (ready.kind === "order" || ready.kind === "list") && ready.crew) facts.workCrew = ready.crew;
+    } else {
+      if (!prove) throw new ReadExecutorError("Missing Work admission.");
+      const scope = (work: WorkRead) => JSON.stringify([runtime.liveCeiling(), work.access, runtime.managedRepos(),
+        work.kind === "list" ? [work.role, work.projectScoped, work.operator, work.localOwner] : work.kind === "deck" ? work.viewer : null]);
+      const admitted = scope(initial);
+      const authorize = (work: WorkRead) => {
+        if (scope(work) !== admitted) throw new EngineError("standing_revoked", "Your access changed. Sign in again.");
+      };
+      // Preserve a failed job until its caller has been re-proved as well. A scope change wins over a cursor error.
+      const read = (job: SnapshotJob) => workReader.snapshot(job, controller.signal).catch((error: unknown) => ({ error }));
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const now = attempt === 0 ? started : clock();
+        const work = attempt === 0 ? initial : make(now);
+        if (attempt > 0) authorize(work);
+        const chrome = work.kind === "list" ? work.crew !== null : work.kind === "order" && !work.fragment;
+        const job: SnapshotJob = { now: now.toISOString(), work, pages: [],
+          chrome: chrome && work.kind !== "deck" ? { actor: work.access.viewer ?? "", access: work.access, projects: work.projects, evidenceRoot: work.evidenceRoot } : null };
+        const validate = (answer: WorkSnapshot | { error: unknown }): WorkSnapshot | "moved" | null => {
+          if (response?.destroyed || response?.writableEnded || prove() === false) return null;
+          const current = make(now);
+          authorize(current);
+          if ("error" in answer) throw answer.error;
+          // Non-authority inputs (e.g. the first-run checklist) can change independently of the SQL revision.
+          return answer.now === job.now && snapshotStands(runtime, answer) && JSON.stringify(current) === JSON.stringify(work)
+            ? answer : "moved";
+        };
+        let answer = validate(await read(job));
+        if (answer === null) return null;
+        if (answer === "moved") continue;
+        if (answer.work?.kind === "previews" && work.kind === "deck" && preview) {
+          const previous = answer;
+          const ids = answer.work.plans;
+          const previews = new Map(ids.map(id => [id, preview(id)]));
+          answer = validate(await read({ ...job, work: { ...work, previews } }));
+          if (answer === null) return null;
+          if (answer === "moved" || !snapshotStands(runtime, previous)) continue;
+          if (ids.some(id => JSON.stringify(preview(id)) !== JSON.stringify(previews.get(id)))) continue;
+        }
+        const result = answer.work;
+        if (!result || result.kind !== work.kind) throw new ReadExecutorError("Incomplete Work read.");
+        if ((result.kind === "list" && !result.rows) || (result.kind === "order" && !result.fragment)) {
+          const facts = requestContext.getStore();
+          const counts = result.kind === "list" ? result.counts : answer.counts;
+          if (!facts || !counts || (chrome && !answer.summary) || (work.kind !== "deck" && work.crew !== null && !result.crew)) throw new ReadExecutorError("Incomplete Work chrome.");
+          facts.workCounts = counts;
+          if (result.crew) facts.workCrew = result.crew;
+          if (answer.summary) facts.workSummary = answer.summary;
+        }
+        if (answer.firstBuiltAt !== undefined) store.recordInstallationFact("first-success-at", answer.firstBuiltAt, now);
+        ready = result;
+        break;
+      }
+    }
+    if (!ready || ready.kind === "previews") throw new ReadExecutorError("Work changed while reading.");
+  } catch (error) {
+    if (response?.destroyed || response?.writableEnded) return null;
+    const cursor = error instanceof WorkIndexCursorError;
+    const denied = error instanceof EngineError;
+    const message = cursor ? "This task page has expired. Open the first page." : denied ? error.message : "Work is unavailable. Try again shortly.";
+    if (!response) throw denied ? error : new EngineError(cursor ? "invalid_cursor" : "unavailable", message);
+    if (!cursor && !denied) response.setHeader("Retry-After", "1");
+    respond(response, cursor ? 400 : denied ? 403 : 503, "application/json", JSON.stringify({ error: message }));
+    return null;
+  } finally {
+    response?.off("close", abort);
+  }
+  // No waits between the last proof and synchronous delivery. Never retry a handler or a write.
+  return deliver(ready);
+}

@@ -199,7 +199,8 @@ type FreshFacts
 } from "./scope.js";
 import { instrumentRequest } from "./server-telemetry.js";
 import { createChatHandlers } from './server/chat.js';
-import { createLiveHandlers } from './server/live.js';
+import { snapshotStands } from "./server/work-visit.js";
+import { createLiveHandlers, rereadBrowser } from './server/live.js';
 import { createTerminalHandlers, terminalHostFor } from './server/terminals.js';
 import { createDirectChatHandlers } from './server/direct-chat.js';
 import { declareSoloOnUpgrade, sessionStandsIn } from './install-mode.js';
@@ -345,7 +346,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const clock = options.clock ?? (() => new Date());
   // Heavy reads (the work index behind `task list`) run on read-only worker connections, off the request loop.
   const readFile = store.isDemo() ? null : store.databaseFile();
-  const readWorkers = options.readWorkers ?? (process.env["VITEST"] !== undefined ? 0 : defaultReadWorkers());
+  const readWorkers = options.readWorkers === 0 && process.env["VITEST"] !== undefined ? 0
+    : options.readWorkers && options.readWorkers > 0 ? options.readWorkers : defaultReadWorkers();
   const reads = readFile === null || readWorkers < 1 ? null : new ReadExecutor(readFile, readWorkers);
   const detachReads = reads === null ? () => {} : attachReadExecutor(store, reads);
   /** Task checkouts, for Settings → Storage: the pool's own root, or the folder beside the database. */
@@ -1075,6 +1077,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         : respond(response, 401, "text/plain; charset=utf-8", "authenticate first");
     }
 
+    const workRoute = matchedRoute?.stage === "console" && (matchedRoute.id === "work.rows" || matchedRoute.id === "engine.decide.deck"
+      || matchedRoute.id === "home");
     const requestFacts = {
       theme: pinnedTheme(request.headers.cookie),
       accent: pinnedAccent(request.headers.cookie),
@@ -1110,8 +1114,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       // Cockpit B2: "fresh" is an explicit re-check made on request and not yet spent (read live; one step-up uses it).
       sso: who.via === 'cookie' && who.session.sso !== undefined ? { label: ssoSettings()?.label ?? "your identity provider",
         get fresh() { return freshFacts.getStore() != null && ssoNowAvailable(who.name); } } : undefined,
-      refusal: (answer: ServerResponse, status: number, view: BrowserRefusalView) => sendScreen(answer, status,
-        viewScreen(status === 404 ? "Not found" : "Request refused", view, { chrome: chromeFor(who.via === "cookie" ? who.session.project : null, "work") })),
+      // Refusals before a Work snapshot is available must not build a sidebar on this thread.
+      ...(workRoute && reads !== null ? {} : { refusal: (answer: ServerResponse, status: number, view: BrowserRefusalView) => sendScreen(answer, status,
+        viewScreen(status === 404 ? "Not found" : "Request refused", view, { chrome: chromeFor(who.via === "cookie" ? who.session.project : null, "work") })) }),
       workspaceRead,
       readPurpose: purpose,
       ...(workspaceRead && request.headers[PAGE_WORK_HEADER] === String(PAGE_WORK_VERSION) ? { appWork: true } : {}),
@@ -1187,7 +1192,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
             // no database row changed (for example an expired worker lease).
             facts.workspaceValidator = { key, revision, expiresAt,
               etag: weakValidator(createHash('sha256').update(`${key}:${revision}:${expiresAt}`).digest('hex')) };
-          } else if (facts?.workspaceRead && who.via === 'cookie' && EARLY_PAGES.has(route.id) && facts.freshWork !== true) {
+          } else if (!(workRoute && reads !== null) && facts?.workspaceRead && who.via === 'cookie' && EARLY_PAGES.has(route.id) && facts.freshWork !== true) {
             // Home's and Projects' re-reads: the body this exact session, address and form last received at this
             // revision (its content validator) is still the body while the revision and the clock boundary stand, so
             // it hears 304 before anything is built. Never across sessions, accounts, scopes or forms of the page: each
@@ -1206,7 +1211,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
             }
             facts.earlyValidator = { key, revision, expiresAt: Math.min(workspaceRevision.expiresAt(now), now.getTime() + EARLY_MAX_AGE_MS) };
           }
-          const ahead = await prefetchChrome(route, url, who);
+          // Work knows its exact inputs at the handler, including the very first visit.
+          const ahead = workRoute ? null : await prefetchChrome(route, url, who);
           // A validator stands for the OLDEST revision and the earliest clock boundary of everything the page reads: a
           // snapshot one revision behind lowers its revision (it will then never match a later request at the newer
           // one), and a snapshot's own boundary (a hold or lease ending) caps its expiry, whichever revision it read.
@@ -1389,7 +1395,44 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       !(route.id === "review" && url.searchParams.has("result")) &&
       !(route.id === "board" && url.searchParams.get("scope") === "all") && !(route.id === "tasks" && url.searchParams.get("scope") === "all");
     if (needsProject) return redirect(response, `/projects?return=${encodeURIComponent(safeReturn(url.pathname + url.search))}`);
-    return dispatchConsole(route, { url, who, request, response, route, now, project, chosenProject, posted: new URLSearchParams() });
+    const context = { url, who, request, response, route, now, project, chosenProject, posted: new URLSearchParams() };
+    if (route.id !== "home" && route.id !== "work.rows" && route.id !== "engine.decide.deck") return dispatchConsole(route, context);
+    const session = who.via === "cookie" ? { project: who.session.project, revision: who.session.projectRevision } : null;
+    const address = url.href, generation = identities.generation();
+    const proveWork = (): boolean => {
+      const deny = () => { respond(response, 403, "application/json", JSON.stringify({ error: "Your access changed. Sign in again." })); return false; };
+      const remote = who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request);
+      const account = store.accountOf(who.name);
+      if (who.via === "cookie") {
+        const current = rereadBrowser(handlerRuntime, request, who);
+        const hash = sessions.hashOf(who.session);
+        const saved = hash === null ? null : store.webSession(hash);
+        if (!current || !saved || saved.keyEpoch !== who.session.keyEpoch || saved.keyHash !== who.session.keyHash) {
+          redirect(response, loginHref(url.pathname + url.search));
+          return false;
+        }
+        if (saved.project !== session?.project || saved.projectRevision !== session.revision
+          || who.session.project !== session.project || who.session.projectRevision !== session.revision) return deny();
+      } else if (who.principal !== undefined) {
+        if (remote) {
+          const after = admitRemoteTerminalRequest(request, store, who.principal, clock);
+          if (!after.ok) { sendTerminalConnectionRefusal(request, response, after.status, after.error); return false; }
+        }
+        const current = identify(request, false, remote, undefined, false);
+        if (current?.via !== "bearer" || current.name !== who.name || current.generation !== who.generation || current.role !== who.role
+          || JSON.stringify(current.principal) !== JSON.stringify(who.principal)) return deny();
+      } else if (!passwordAllowed(who.name)) return deny();
+      if (!account || account.revokedAt !== null || account.generation !== (who.via === "cookie" ? who.session.generation : who.generation)
+        || (who.via === "bearer" && who.principal?.scope === "read" ? "viewer" : account.role) !== who.role
+        || (who.via === "cookie" && who.authority !== "full" && (route.local !== "allow" || localPrincipalOf(who, route) === null))
+        || (project !== null && !visible(project)) || url.href !== address || identities.generation() !== generation) return deny();
+      if (route.id === "home" && project !== null && !sidebarProjects().some(one => one.path === project)) return deny();
+      const policy = evaluateRoutePolicy(route, routePrincipalOf(who),
+        source => projectRequestAllowed(route, source, url, who, request, response, null));
+      if (policy.ok) return true;
+      return response.writableEnded ? false : deny();
+    };
+    return dispatchConsole(route, { ...context, proveWork });
   }
 
   /**
@@ -1399,8 +1442,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
    * review, finding 14). Each step is either something this console can do,
    * or the exact command where only the CLI can (finding e).
    */
-  function firstRunStepsNow(now: Date): FirstRunStep[] | null {
-    if (restricted() || store.isDemo() || store.firstSuccessAt(now) !== null) return null;
+  function firstRunStepsNow(now: Date, deferHistory = false): FirstRunStep[] | null {
+    if (restricted() || store.isDemo() || (deferHistory ? store.installationFact("first-success-at") : store.firstSuccessAt(now)) !== null) return null;
     return firstRunSteps({ agentSignedIn: agentSignedIn(now), projects: managedRepos().length, hasTask: store.hasAnyWork(), firstResultAt: null, signInCommand: agentSignInCommand() });
   }
   /**
@@ -1853,7 +1896,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       let crew: Pick<BrowserWorkspace, 'crew' | 'crewTruncated'> = { crew: [], crewTruncated: false };
       try {
         const project = s.chrome.active === 'chat' ? null : s.chrome.project;
-        crew = extras.team?.tasks ? browserCrewFromIndex(extras.team.tasks, extras.team.selected?.id) : requestFacts.workCrew?.project === project ? browserCrewFromIndex(requestFacts.workCrew.page)
+        crew = extras.team?.tasks ? browserCrewFromIndex(extras.team.tasks, extras.team.selected?.id) : requestFacts.workCrew !== undefined ? requestFacts.workCrew
           : (() => {
             const access = { principal: 'operator' as const, repos: managedRepos(), includeUnplaced: false, viewer: requestFacts.actor ?? null };
             return chromeRead(`crew\u0000${accessKey(access)}\u0000${project ?? ''}`, () => browserCrewOf(store, clock(), access, { evidenceRoot, project }));
@@ -1861,7 +1904,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       } catch { notices.push('Crew updates are unavailable. Open Tasks to inspect saved work.'); }
       try {
         const now = clock(), live = new Map<string, RunActivity>();
-        if (crew.crew.length > 0) for (const run of store.liveRuns(now)) {
+        if (requestFacts.workCrew === undefined && crew.crew.length > 0) for (const run of store.liveRuns(now)) {
           const root = familyOf(run.taskId)?.root.id;
           if (root !== undefined && !live.has(root)) live.set(root, runActivityOf(store, run, now));
         }
@@ -2033,7 +2076,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const projects = sidebarProjects();
     const actor = requestContext.getStore()?.actor ?? '';
     const access = workAccess();
-    const rows = chromeRead(summaryKey(actor, access, projects), () => projectSummaryOf(store, clock(), access, actor, projects, evidenceRoot));
+    const rows = requestContext.getStore()?.workSummary ?? chromeRead(summaryKey(actor, access, projects), () => projectSummaryOf(store, clock(), access, actor, projects, evidenceRoot));
     // Each project's Needs-you count, as the Tasks list counts it (the rail's figure; the badge's when it is scoped to
     // one project), so a live snapshot keeps them current. Orientation only: without them the rows are as ever.
     let counts: ReturnType<typeof projectCounts>;
@@ -2045,21 +2088,36 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   }
   /** What one account may see now, as the summary room keys it: a narrowed ceiling or grant is a different key, so a
    * snapshot read for the wider scope never reaches it. Null: no such account. */
-  const projectScopeFor = (account: string): string | null =>
-    store.accountOf(account) === null ? null : requestContext.run({ csrf: '', returnTo: '/', actor: account }, () => {
+  const projectScopeFor = (account: string): string | null => {
+    const reader = store.accountOf(account);
+    if (!reader || reader.revokedAt !== null) return null;
+    return requestContext.run({ csrf: '', returnTo: '/', actor: account }, () => {
       // Canonical: what may be seen, never the order it was last opened in.
       const access = workAccess();
-      return JSON.stringify({ projects: sidebarProjects().map(one => one.path).sort(), access: { ...access, repos: access.repos === null ? null : [...access.repos].sort() } });
+      return JSON.stringify({ generation: reader.generation, placement: identities.generation(), projects: sidebarProjects().map(one => one.path).sort(), access: { ...access, repos: access.repos === null ? null : [...access.repos].sort() } });
     });
+  };
   /** One account's summary snapshot, read as that account for this exact scope, then a newline and its Needs-you count
    * over every project (the badge's own figure, needsYouCount): the summary room's fingerprint, which live.ts
    * summaryFrame splits. Null when the account is gone or its scope moved. */
-  const projectSummaryFor = (account: string, scope: string): string | null =>
-    // One snapshot is one read: its own work reads (work-reads.ts), gone when it is made.
-    projectScopeFor(account) !== scope ? null : requestContext.run({ csrf: '', returnTo: '/', actor: account }, () => withWorkReads(() => {
-      const states = JSON.stringify(projectSummary());
-      try { return `${states}\n${needsYouCount(null).count}`; } catch { return states; }
-    }));
+  const projectSummaryFor = (account: string, scope: string, signal: AbortSignal): Promise<string | null> =>
+    requestContext.run({ csrf: "", returnTo: "/", actor: account }, async () => {
+      if (projectScopeFor(account) !== scope) return null;
+      if (reads === null) return withWorkReads(() => {
+        const states = JSON.stringify(projectSummary());
+        return `${states}\n${needsYouCount(null).count}`;
+      });
+      const access = workAccess(), projects = sidebarProjects();
+      const answer = await reads.snapshot({ now: clock().toISOString(), pages: [],
+        chrome: { actor: account, access, projects, evidenceRoot } }, signal);
+      if (signal.aborted || projectScopeFor(account) !== scope) return null;
+      if (!snapshotStands(handlerRuntime, answer) || !answer.summary || !answer.counts
+        || JSON.stringify(projects) !== JSON.stringify(sidebarProjects())) throw Error("Summary changed during read.");
+      const facts = requestContext.getStore()!;
+      facts.workSummary = answer.summary;
+      facts.workCounts = answer.counts;
+      return `${JSON.stringify(projectSummary())}\n${needsYouCount(null).count}`;
+    });
 
   /** The sidebar's facts for this request. */
   function chromeFor(
@@ -2531,6 +2589,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   }) as Server['close'];
 
   const handlerRuntime: ServerRuntime = {
+    workReader: reads, workRevision: workspaceRevision, sidebarProjects,
     codingActorAllowed, codingProjectAllowed, store, sendScreen, chromeFor, visible, managedRepos, unscopedMode, admissionList, routeViewOf,
     workAccess, evidenceRoot, firstRunStepsNow, restricted, revisionDocOf, familyOf, failureOf, dockedConversation, planViewOf, mintApprovalNonce,
     planContractViewOf, familiesInView, runIsTaskResult, explainAttempt, taskChatFocus, familyTasksInView, clock, taskRooms, identify, liveCeiling,
@@ -2560,7 +2619,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     get defaultProject() { return defaultProject(); },
   };
   const tasksHandlers = createTasksHandlers(handlerRuntime);
-  const pagesHandlers = createPagesHandlers(handlerRuntime, { listFor: tasksHandlers.workListFor, showOrder: tasksHandlers.showOrder });
+  const pagesHandlers = createPagesHandlers(handlerRuntime, { showOrder: tasksHandlers.showOrder });
   // Phone access (the Toolroll iPhone app): off until an approver turns it on in Settings → Phone. Its reads are the
   // Engine API's own, for the paired device's account, in this process (companion/reads.ts).
   // The Canvas reads & pin actions (companion/canvas.ts) ride along under the same account & approver checks.

@@ -45,7 +45,7 @@ import { updateStatus } from "../update-status.js";
 import { PACKAGE_VERSION } from "../version.js";
 import { updateChangeKey } from "./engine-api.js";
 import type { ServerRuntime } from "./runtime.js";
-import type { Who } from "./session.js";
+import { sessionWithinLifetime, type Who } from "./session.js";
 import { createAgentsLiveRooms, fileMark } from "./agents-live-room.js";
 import { leadTilesFor } from "./agents-live-lead.js";
 import { roadmapFingerprint } from "../roadmap-reads.js";
@@ -184,11 +184,13 @@ type ChatViewer = LiveViewer & { scope: LeadThreadScope; valid: (thread?: number
  * a live terminal's re-proof. Null when it was signed out, ended elsewhere, revoked, rotated or re-roled. */
 export function rereadBrowser(runtime: Pick<ServerRuntime, "identify" | "sessions" | "store">, request: IncomingMessage, who: Who & { via: "cookie" }): (Who & { via: "cookie" }) | null {
   const again = runtime.identify(request, false);
-  if (again?.via !== "cookie" || again.name !== who.name || again.session.generation !== who.session.generation) return null;
+  if (again?.via !== "cookie" || again.name !== who.name || again.session !== who.session) return null;
   // The in-memory session may still exist after another process ends the saved session.
   const hash = runtime.sessions.hashOf(again.session);
   const saved = hash === null ? null : runtime.store.webSession(hash), account = runtime.store.accountOf(again.name);
-  if (saved === null || account === null || account.revokedAt !== null || account.generation !== again.session.generation
+  if (saved === null || !sessionWithinLifetime(saved, Date.now()) || saved.account !== who.name || saved.csrf !== who.session.csrf
+    || saved.authority !== who.authority || saved.localGeneration !== who.session.localGeneration
+    || account === null || account.revokedAt !== null || account.generation !== again.session.generation
     || saved.generation !== account.generation || saved.role !== account.role || again.role !== account.role) return null;
   return again;
 }
@@ -198,7 +200,7 @@ const json = (response: ServerResponse, status: number, value: unknown): void =>
 export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus; workspaceRevision: WorkspaceRevision; chatProjectOf: (projects: string[]) => string | null | undefined;
   /** One account's sidebar snapshot for one scope, then a newline and its Needs-you count (serve.ts projectSummaryFor);
    * null: gone, or the scope moved. */
-  projectSummaryFor: (account: string, scope: string) => string | null;
+  projectSummaryFor: (account: string, scope: string, signal: AbortSignal) => Promise<string | null> | string | null;
   /** What one account may see now (serve.ts projectScopeFor); null: no such account. */
   projectScopeFor: (account: string) => string | null }) {
   const { store, identify, liveCeiling, familyOf, taskRooms, flowRooms, clock, leadPrincipal, chatScopeOf, liveTurns, team, visible } = runtime;
@@ -216,10 +218,10 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
   const summaryKey = (account: string, scope: string) => JSON.stringify([account, scope]);
   // The fingerprint is the snapshot and, after a newline (JSON never holds a raw one), every project's Needs-you count:
   // the frame carries them apart (`at`, `needsYou`), so a page keeps its badge current without reading a list again.
-  const summaryRooms = createLiveRooms<string, Viewer>(key => {
+  const summaryRooms = createLiveRooms<string, Viewer>({ read: async (key, signal) => {
     const [account, scope] = JSON.parse(key) as [string, string];
-    return live.projectSummaryFor(account, scope);
-  }, null, { bus: live.bus, minIntervalMs: WORKSPACE_SETTLE_MS, readSettleMs: WORKSPACE_SETTLE_MS, frame: summaryFrame });
+    return live.projectSummaryFor(account, scope, signal);
+  } }, null, { bus: live.bus, readSettleMs: WORKSPACE_SETTLE_MS, frame: summaryFrame });
   // A team audience is per actor (and per token): its key carries who reads, the room keeps how to read as them.
   const teamActors = new Map<string, TeamActor>();
   const teamRooms = createLiveRooms<string, Viewer>(key => {

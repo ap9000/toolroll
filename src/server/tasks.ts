@@ -1,4 +1,3 @@
-import { advancedShownNow } from "../advanced-view.js";
 import type {
   BrowserCodeShippingView,
   BrowserCodeThreadView,
@@ -6,7 +5,6 @@ import type {
   BrowserFastStartView,
   BrowserImportTaskView,
   BrowserNewTaskView,
-  BrowserQueueOrderView,
   BrowserReleaseSheetView,
   BrowserRunView,
 } from "../browser/views/extra-types.js";
@@ -51,7 +49,7 @@ import { ACCEPT_NEEDS_REASON } from '../result-acts.js';
 import { codingHandoffPreview, createCodingHandoff, CodingActionError, type CodingRequest, type CodingSession, type CodingSnapshot } from '../agent-thread/coding-compat.js';
 import { checkResponse, CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
 import { AGENTS_PICK_AGAIN, LOCAL_TASK_CHANGED, localOwnerChangeAgents, PLAN_AGAIN_FIRST, planAgainAsLocalOwner, planSourceOf, RESOLVE_INCIDENT_FIRST, requestPlanAsLocalOwner, retryAsLocalOwner, retryPinsOf, type AgentPickWhen } from "../local-owner-acts.js";
-import { diagnoseTaskDispatch } from "../dispatch.js";
+import { workVisit } from "./work-visit.js";
 import { firstTaskSuggestions } from "../first-run.js";
 import { fastTermsRows } from "../fast-terms.js";
 import { fileReadGithubItem, readGithubItem } from "../github-import.js";
@@ -68,7 +66,6 @@ import { fastStartBuild, keepGrownChange, prepareFastStart, type PasswordFacts }
 import { evidencePack } from "../evidence-pack.js";
 import { readVerifiedArtifact,readVerifiedReport,scanForSecrets,writeEvidenceFile } from "../evidence.js";
 import type { BrowserLivePeek, BrowserResultView } from "../browser-workspace.js";
-import { limitsView } from "../settings-data.js";
 import { liveWindowLines, liveWindowRecords, readLiveWindow } from "../live.js";
 import { validKeyTail } from "../live-records.js";
 import { runNotes } from "../live-notes.js";
@@ -78,7 +75,7 @@ import { proveRunStopped } from "../stop-proof.js";
 import { aggregateNewNames,observeWorktree,parseBaseTreeSnapshot,PEEK_LIMITS } from "../peek.js";
 import { isTaskSize,PHASES as ROUTE_PHASES,type RouteOverride } from "../phase-routing.js";
 import { applyModeToNewFiling,authorizePlanUnderMode } from "../plan-auto.js";
-import { milestonesOf,parseExecutionPlanDocument } from "../plan.js";
+import { parseExecutionPlanDocument } from "../plan.js";
 import { levelOfProfile } from "../policy.js";
 import {
   authorizedProject, projectName,
@@ -108,14 +105,12 @@ modeFilingCoverage,PLACEHOLDER_RUBRIC,
 proposeGuarded,
 type UnattendedPermissionMode
 } from "../scope.js";
-import { subagentNames as subagentNamesOf } from "../spend.js";
 import {
 verifiedAuthor,
 type Artifact,
 type CheckProgress,
 type Run,
-type Store,
-type TaskState
+type Store
 } from "../store.js";
 import { canRetryBuildReview, retryBuildReview } from "../build-review.js";
 import { runCostWords } from "../summary.js";
@@ -123,22 +118,18 @@ import { requestTaskStop,resumeTaskStop } from "../task-control.js";
 import { templateByName } from "../templates.js";
 import { TEXT_LIMITS } from "../text-limits.js";
 import { AGENT_VIEW_ID,agentQuestion,answerAgentQuestion,holdOwnAgentView,markAgentSeen,releaseOwnAgentView } from "../agent-board.js";
-import { WorkIndexCursorError,workIndexPage,workOrderOf,type WorkIndexItem,type WorkIndexPage } from "../work-index.js";
-import {
-buildProgressOf,
-parseWorkView
-} from "../workspace-projection.js";
+import { WorkIndexCursorError,workIndexPage,type WorkIndexPage } from "../work-index.js";
+
 import type { HandlerContext } from './handler-context.js';
 import type { ServerRuntime } from './runtime.js';
 import { requestContext } from "./request-context.js";
 import { oneLineOf } from "../plain-words.js";
-import { QUEUE_VIEW,sentenceCase,viewScreen,whenTime,type Screen } from "./screen.js";
-import { buildTasksView } from "./work-view-data.js";
+import { QUEUE_VIEW,sentenceCase,viewScreen,whenTime } from "./screen.js";
 import { refuse } from "./refuse.js";
 import { retiredHandler, retiredRedirect, TASK_VIEW_REDIRECTS } from "./retired-routes.js";
 import { answersInPlace,refusedInPlace,chatReturnWithSaid,jsonBodyOf,matchTaskPath,redirect,respond,reviewHref,safeChatReturn,safeReturn,SAFETY,taskChatHref,taskHref } from "./http.js";
 import { taskLinkOf } from "../task-link.js";
-import { QUEUE_FRONT,TASK_STATES,type PeekAdmission,type TaskComposerPrefill } from "../task-projection.js";
+import { QUEUE_FRONT,type PeekAdmission,type TaskComposerPrefill } from "../task-projection.js";
 import { runEfficiencyOf } from "../run-efficiency.js";
 import { timingFor } from "../latency-timeline.js";
 import { ACCEPT_ANYWAY_NEEDS_REASON,diffFileAnchor,editorFileHref,evidenceWords,parseReviewDiff,phaseWords,proofBundleView,rankReviewQueue,reasonWords,RESULT_REFUSALS,REVIEW_QUEUE_CAP,reviewCockpitDetailData,reviewCockpitViewData,reviewPriorityOf,runAgentWords,runNoun,withRefusal,type CompletedWorkRow,type RankedReviewRow,type ReviewCockpitView,type ReviewDiffFile } from "../result-projection.js";
@@ -159,7 +150,7 @@ import { plural } from "../design/kit.js";
  * conclude) and a margin. */
 const FIRST_TASK_DETECT_WAIT_MS = 8_000;
 export function createTasksHandlers(runtime: ServerRuntime) {
-  const { identities, store, peekSay, peekCache, PEEK_CACHE_TTL_MS, peekInFlight, PEEK_GLOBAL_INFLIGHT, peekBySession, PEEK_SESSION_INFLIGHT, clock, peekName, PEEK_FRAGMENT_BYTES, peekEvict, evidenceRoot, sendScreen, chromeFor, visible, consumeApprovalNonce, authenticateApprover, authenticateCredential, options, taskScreen, unscopedMode, admissionList, planViewOf, revisionViewOf, runIsTaskResult, leadPrincipal, familyOf, armTaskResume, runIsLive, revisionLedgerOf, resultDetailOf, reviewFactsFor, taskRepoOf, runVisible, restricted, codingActorAllowed, codingProjectAllowed, managedRepos, workAccess, revisionDocOf, failureOf, dockedConversation, familiesInView, explainAttempt, taskChatFocus, liveCeiling, projectOf, ceiling, bustBadge, revisionDestination } = runtime;
+  const { identities, store, peekSay, peekCache, PEEK_CACHE_TTL_MS, peekInFlight, PEEK_GLOBAL_INFLIGHT, peekBySession, PEEK_SESSION_INFLIGHT, clock, peekName, PEEK_FRAGMENT_BYTES, peekEvict, evidenceRoot, sendScreen, chromeFor, visible, consumeApprovalNonce, authenticateApprover, authenticateCredential, options, taskScreen, unscopedMode, admissionList, planViewOf, revisionViewOf, runIsTaskResult, leadPrincipal, familyOf, armTaskResume, runIsLive, revisionLedgerOf, resultDetailOf, reviewFactsFor, taskRepoOf, runVisible, restricted, codingActorAllowed, codingProjectAllowed, managedRepos, workAccess, failureOf, dockedConversation, familiesInView, explainAttempt, taskChatFocus, liveCeiling, projectOf, ceiling, bustBadge, revisionDestination } = runtime;
 
   /** A row admitted the address but its path parameter does not parse: the console's unknown page. */
   function noPage(who: Who, response: ServerResponse): void {
@@ -224,102 +215,6 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       return sendScreen(response, 404, viewScreen('Coding session unavailable', { kind: 'code-notice', heading: 'Session unavailable', message, backLabel: 'Open coding workspace', backHref: '/code' }, { chrome: chromeFor(project, 'code') }));
     }
   };
-
-
-  /** The Tasks list for Work ("/", the one-workspace plan S2a), built for the address's own keys and admitted by Work's
-   * collection admission; a refused key is answered here and the list is null. */
-  async function workListOf(ctx: HandlerContext): Promise<WorkList | null> {
-    const { url, who, response, now, project } = ctx;
-    // The Work destination (workspace package 1): every task in view as
-    // one row wearing the shared status projection, with All, Needs you,
-    // Running, and Completed as shortcuts over the same rows — never a
-    // persisted state. With no project open in scoped mode this rolls
-    // up like the inbox: admission binds the query and every row's repo
-    // is re-proved here.
-    const view = parseWorkView(url.searchParams.get("view"));
-    // The stored-state filter the old task list had (`?state=`): an unknown state is refused, as it was there.
-    const wantedState = url.searchParams.get("state");
-    if (wantedState !== null && !TASK_STATES.includes(wantedState as TaskState)) { refuse(response, who, 400, "no such state", "/"); return null; }
-    const state = wantedState as TaskState | null;
-    const rollup = project === null && !unscopedMode;
-    const order = workOrderOf(url, ctx.request.headers.cookie);
-    let work: WorkIndexPage;
-    try {
-      work = workIndexPage(store, now, workAccess(), { view, limit: 40, cursor: url.searchParams.get('cursor'), project, root: evidenceRoot, order, ...(state === null ? {} : { state }) });
-      const facts = requestContext.getStore();
-      // A filtered page never stands in for the counts or the Crew: those read the unfiltered work.
-      if (facts !== undefined && state === null) {
-        // These counts cover the exact admitted project lens, including
-        // unplaced tasks where permitted. Crew excludes unplaced rows.
-        if (project === null) facts.workCounts = work.projects;
-        const admitted = workAccess().repos;
-        const crewLens = project !== null || admitted !== null && JSON.stringify([...admitted].sort()) === JSON.stringify(managedRepos().sort()) && !work.projects.some(one => one.repo === null);
-        if (view === 'all' && !url.searchParams.has('cursor') && crewLens) facts.workCrew = { project, page: work };
-      }
-    } catch (error) {
-      if (error instanceof WorkIndexCursorError) { refuse(response, who, 400, 'This task page has expired. Open the first page.', '/'); return null; }
-      throw error;
-    }
-    // A failed row says what its latest attempt missed, as its task page does (a stop reason already reads so), from
-    // the database alone: a row reads no check log. A live build's row says which step it is on, or the step it is
-    // stuck on, from that live attempt's own progress only, never a stopped attempt's; the step's words come from its
-    // current plan (one saved file, for live rows only), and without it the row names the step by number.
-    // The families of a page's failed rows are read at one reading of the person's admission (fast reads: familyOf
-    // read the account several times per row), the same admission familyOf reads.
-    const enrich = (page: WorkIndexPage): WorkIndexPage => { let admitted: { repos: string[] | null; unplaced: boolean } | undefined; return { ...page, items: page.items.map((item): WorkIndexItem & { progress?: string } => {
-      if (item.liveRunId !== null) {
-        const ref = store.lookupRef(item.activeTaskId);
-        const recorded = ref === null ? null : store.latestCheckpointForRun(item.liveRunId);
-        if (ref === null || recorded === null || recorded.taskRef !== ref.id) return item;
-        const plan = store.currentPlanRevision(ref.id);
-        const parsed = plan === null ? null : (() => { const doc = revisionDocOf(plan); return doc === null ? null : parseExecutionPlanDocument(doc.document); })();
-        const words = new Map(parsed?.ok === true ? milestonesOf(parsed.document).map(one => [one.id, one.description] as const) : []);
-        const steps = buildProgressOf(recorded.snapshot.milestones.map(one => ({ description: words.get(one.id) ?? null, state: one.state, note: one.note ?? null })));
-        return steps === null ? item : { ...item, progress: steps.line };
-      }
-      if (item.state !== "failed") return item;
-      admitted ??= { repos: admissionList(), unplaced: visible(null) };
-      const family = store.taskFamilyOf(item.activeTaskId, admitted.repos, admitted.unplaced);
-      if (family === null || family.problem !== null) return item;
-      const failure = failureOf(family.versions.flatMap(version => store.runsFor(version.refId)), null, false);
-      return failure.kind === "reason" ? item : { ...item, status: { ...item.status, detail: failure.line } };
-    }) }; };
-    work = enrich(work);
-    // The Board view: the same index as four columns (needs you, queued, running, finished), never a second classifier.
-    const board = url.searchParams.get("layout") !== "board" ? null : (() => {
-      const column = (view: "needs-you" | "queued" | "running" | "completed"): WorkIndexPage =>
-        enrich(workIndexPage(store, now, workAccess(), { view, limit: BOARD_COLUMN_LIMIT, project, root: evidenceRoot, order, ...(state === null ? {} : { state }) }));
-      return { needs: column("needs-you"), queued: column("queued"), running: column("running"), finished: column("completed") };
-    })();
-    const chrome = chromeFor(project, "work", undefined, rollup ? "all" : undefined);
-    const page: Screen = {
-      title: "work",
-      chrome,
-      workspace: {
-        view: buildTasksView(chrome, {
-          view,
-          order,
-          lens: project,
-          all: url.searchParams.get("all") === "1",
-          board,
-          ...(url.searchParams.has('project') && project !== null ? { projectFilter: project } : {}),
-          work,
-          previous: url.searchParams.has('cursor'),
-          multiProject: new Set(work.items.map(task => task.repo ?? "")).size > 1,
-          now,
-          state,
-          canPutAway: who.via === "cookie" && who.role === "approver",
-          // v105: subscription windows and monthly budgets, for whoever runs the installation.
-          // Settings → Advanced off: no usage footer (Spend is an advanced page; a budget that holds a task still says so on it).
-          limits: store.isInstanceOperator(who.name) && advancedShownNow()
-            ? limitsView(store.providerLimits(), store.budgets().length === 0 ? [] : store.monthSpendCached(now).budgets, { project: projectName, subagent: id => subagentNamesOf(store.handle).get(id) ?? `Subagent ${id}` }, now)
-            : null,
-        }),
-      },
-    };
-    return { screen: page, work, filtered: state !== null || url.searchParams.has('cursor') };
-  }
-
 
 
   /** A completed (or attempted) row as the review list ranks it: its proof reasons, CI standing, and the assignment
@@ -463,56 +358,22 @@ export function createTasksHandlers(runtime: ServerRuntime) {
   }
 
 
-  /** Work's list keys (the one-workspace plan S2a; Tasks' before it, plain-toolroll.md P1.4): `view=board` is the Board,
-   * `view=done` Finished, `scope=all` every project. The queue's order (`view=order`) is its own page (showOrder). */
-  async function workListFor(ctx: HandlerContext): Promise<WorkList | null> {
-    const { url } = ctx;
-    const view = url.searchParams.get("view");
-    // The list reads its own keys: Board is its layout, every project its roll-up, Finished its completed view.
-    const read = new URL(url.href);
-    if (view === "board") { read.searchParams.delete("view"); read.searchParams.set("layout", "board"); }
-    if (view === "deck") read.searchParams.set("view", "needs-you");
-    if (view === "done") read.searchParams.set("view", "completed");
-    if (read.searchParams.get("scope") === "all") { read.searchParams.delete("scope"); read.searchParams.set("all", "1"); }
-    return workListOf({ ...ctx, url: read });
-  }
-
   /** The queue's order view, under Tasks: dispatch order with drag handles (scheduling, never authority). */
   async function showOrder(ctx: HandlerContext): Promise<void> {
     const { url, who, response, project } = ctx;
     const csrf = who.via === "cookie" ? who.session.csrf : "";
     const revision = who.via === "cookie" ? who.session.projectRevision : 0;
-    const now = clock();
-    const tasks = store.queueScoped(project, now).map(one => ({ ...one, dispatch: diagnoseTaskDispatch(store, one.id, now) }));
-    const owned = new Set(tasks.map(one => one.assignedRunner).filter((one): one is string => one !== null));
-    const building = new Map<string, number>();
-    for (const claim of store.liveClaims(project, now)) building.set(claim.runner, (building.get(claim.runner) ?? 0) + 1);
-    const workers = store.listRunners().filter(one => one.retiredAt === null || owned.has(one.name)).map(one => ({
-      name: one.name,
-      retired: one.retiredAt !== null,
-      note: one.queueNote ?? null,
-      capacity: one.capacity,
-      building: building.get(one.name) ?? 0,
-    }));
-    const view: BrowserQueueOrderView = {
-      kind: "queue-order",
-      projectRevision: revision,
-      queueRevision: store.queueRevision(),
-      workers,
-      tasks: tasks.map(t => ({
-        id: t.id,
-        title: t.title,
-        repo: t.repo,
-        assignedRunner: t.assignedRunner,
-        taken: t.taken,
-        dispatch: t.dispatch === null ? null : { code: t.dispatch.code, headline: t.dispatch.summary, summary: t.dispatch.detail },
-      })),
-      allWorkersBusy: workers.every(w => w.retired || w.building >= w.capacity),
-    };
-    if (url.searchParams.get("fragment") === "1") {
-      return respond(response, 200, "text/html; charset=utf-8", drawView(view, csrf, viewerOf(ctx.request.headers), now.getTime()) ?? html``);
-    }
-    return sendScreen(response, 200, { title: "order", chrome: chromeFor(project, "work"), workspace: { view } });
+    const fragment = url.searchParams.get("fragment") === "1";
+    await workVisit(runtime, ctx, () => ({
+      kind: "order", access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, project,
+      revision, fragment, projects: runtime.sidebarProjects(), asks: null,
+      crew: fragment || who.via !== "cookie" ? null : runtime.managedRepos(),
+    }), result => {
+      if (result.kind !== "order") throw Error("Missing queue");
+      const { view } = result;
+      if (fragment) return respond(response, 200, "text/html; charset=utf-8", drawView(view, csrf, viewerOf(ctx.request.headers), ctx.now.getTime()) ?? html``);
+      sendScreen(response, 200, { title: "order", chrome: chromeFor(project, "work"), workspace: { view } });
+    });
   }
 
   /** /n/<number>: a push's task link, by the task's stored number, never its title. It opens the task's page only
@@ -3720,7 +3581,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     }
   }
 
-  return { registrations, workListFor, showOrder, peekFragment, taskMutation, ciFailingFor, completedRowFor, attemptRowFor, resultRowOf, decisionEvidence, runEvidence, sendArtifact, peekGuards, liveRunIds };
+  return { registrations, showOrder, peekFragment, taskMutation, ciFailingFor, completedRowFor, attemptRowFor, resultRowOf, decisionEvidence, runEvidence, sendArtifact, peekGuards, liveRunIds };
 }
 
 /** Put away and Restore one task, and Put away old tasks (docs/plans/task-tidy.md): the preview reads only (GET-quiet);
@@ -3986,8 +3847,7 @@ function redirectGet(response: ServerResponse, to: string): void {
   response.end();
 }
 
-/** How many cards a Board column shows; the column's count covers them all and its "View all" opens the list. */
-const BOARD_COLUMN_LIMIT = 40;
+
 
 /**
  * Easy-start C1 (N1): the two writes a page load used to make, as keyed POSTs the shell sends (wave 1c wires the
@@ -4274,10 +4134,7 @@ function answerActInPlace(response: ServerResponse, outcome: "done" | "refused",
   respond(response, status, "application/json; charset=utf-8", JSON.stringify(command === null ? { outcome, words } : { outcome, words, command }));
 }
 
-/** Work's list for one address (the one-workspace plan S2a): the Tasks list's screen, the work index page it shows (its
- * view, project, state filter and cursor), and whether that page is filtered or past the first (the asks that aren't
- * tasks ride only the first, unfiltered page). */
-export type WorkList = { screen: Screen; work: WorkIndexPage; filtered: boolean };
+
 
 /** A note to the agent a browser session filed (one-workspace S5): in the same transaction, the words its own person typed
  * (`words`: their field's text only, never what the page filled in or what a reply answers) are recorded as theirs, the

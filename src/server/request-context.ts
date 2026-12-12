@@ -4,7 +4,7 @@ import type { ServerResponse } from "node:http";
 import { provideAdvancedShown } from "../advanced-view.js";
 import { provideFormToken, providePasswordless } from "../html.js";
 import type { BrowserRefusalView } from "../browser/views/extra-types.js";
-import type { workCountsByProject, WorkIndexPage } from "../work-index.js";
+import type { workCountsByProject } from "../work-index.js";
 
 export type RequestFacts = {
   appOrigins?: readonly (string | null)[];
@@ -41,7 +41,8 @@ export type RequestFacts = {
   workspaceIfNoneMatch?: string;
   workspaceRequest?: string | null;
   workCounts?: ReturnType<typeof workCountsByProject>;
-  workCrew?: { project: string | null; page: WorkIndexPage };
+  workCrew?: ReturnType<typeof import("../browser-workspace.js").browserCrewOf>;
+  workSummary?: import("../browser-workspace.js").BrowserProjectState[];
   /** The chrome this request already read (console-chrome.ts keys): one snapshot per request, however often it asks. */
   chromeReads?: Map<string, unknown>;
   lens?: string | null;
