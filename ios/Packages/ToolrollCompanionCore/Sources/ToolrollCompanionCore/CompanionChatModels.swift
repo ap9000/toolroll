@@ -2,16 +2,18 @@ import Foundation
 
 // MARK: - Threads
 
-/// Which conversation with the lead: the central one, or one task's own thread (the Mac keys it by the task family's
+/// Which conversation with the lead: the central one, a project, or one task's own thread (the Mac keys it by the task family's
 /// root, so the key it answers with can name a different id than the one the phone asked about).
 public enum ChatThread: Hashable, Codable, Sendable {
     case lead
+    case project(String)
     case task(String)
 
-    /// The phone's key for drafts and caches: `lead` or `task:<id>`.
+    /// The phone's key for drafts and caches: `lead` `project:<id>`, or `task:<id>`.
     public var key: String {
         switch self {
         case .lead: return "lead"
+        case .project(let id): return "project:\(id)"
         case .task(let id): return "task:\(id)"
         }
     }
@@ -24,16 +26,18 @@ public enum ChatThread: Hashable, Codable, Sendable {
     /// A key as the Mac or this phone wrote it; nil for anything else.
     public init?(key: String) {
         if key == "lead" { self = .lead; return }
+        if key.hasPrefix("project:"), key.count > 8 { self = .project(String(key.dropFirst(8))); return }
         guard key.hasPrefix("task:"), key.count > 5 else { return nil }
         self = .task(String(key.dropFirst(5)))
     }
 
-    private enum CodingKeys: String, CodingKey { case kind, task }
+    private enum CodingKeys: String, CodingKey { case kind, task, project }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(String.self, forKey: .kind) {
         case "lead": self = .lead
+        case "project": self = .project(try c.decode(String.self, forKey: .project))
         case "task": self = .task(try c.decode(String.self, forKey: .task))
         default: throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "unknown thread kind")
         }
@@ -44,6 +48,9 @@ public enum ChatThread: Hashable, Codable, Sendable {
         switch self {
         case .lead:
             try c.encode("lead", forKey: .kind)
+        case .project(let id):
+            try c.encode("project", forKey: .kind)
+            try c.encode(id, forKey: .project)
         case .task(let id):
             try c.encode("task", forKey: .kind)
             try c.encode(id, forKey: .task)
@@ -54,11 +61,13 @@ public enum ChatThread: Hashable, Codable, Sendable {
 /// The thread as `chat.read` describes it (a task thread carries its root id and title).
 public struct PhoneChatThreadInfo: Codable, Equatable, Sendable {
     public let kind: String
+    public let project: String?
     public let task: String?
     public let title: String?
 
-    public init(kind: String, task: String? = nil, title: String? = nil) {
+    public init(kind: String, project: String? = nil, task: String? = nil, title: String? = nil) {
         self.kind = kind
+        self.project = project
         self.task = task
         self.title = title
     }
@@ -66,6 +75,7 @@ public struct PhoneChatThreadInfo: Codable, Equatable, Sendable {
     public var thread: ChatThread? {
         switch kind {
         case "lead": return .lead
+        case "project": return project.map(ChatThread.project)
         case "task": return task.map(ChatThread.task)
         default: return nil
         }
@@ -841,6 +851,8 @@ public extension CompanionHandoff {
     static func chatURL(consoleUrl: String?, thread: ChatThread) -> URL? {
         guard let base = taskURL(consoleUrl: consoleUrl, taskId: "chat"),
               var c = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
+        // The browser expects a Mac path. Never open the central thread for an opaque project id.
+        if case .project = thread { return nil }
         c.path = "/chat"
         if case .task(let id) = thread {
             guard id.range(of: #"^[A-Za-z0-9_-]{1,128}$"#, options: .regularExpression) != nil else { return nil }
