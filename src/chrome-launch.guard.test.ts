@@ -5,8 +5,6 @@ import { BrowserControlManager } from "./browser-control.js";
 import { chromeLaunchArgs, playwrightMcpEnv, PLAYWRIGHT_MCP_CONFIG_PATH } from "./chrome-launch.js";
 import { chromiumLaunchOptions } from "../scripts/chrome-launch.mjs";
 
-const login = vi.hoisted(() => vi.fn());
-vi.mock("node:os", async importOriginal => ({ ...await importOriginal<typeof import("node:os")>(), userInfo: login }));
 vi.mock("node:child_process", () => ({ spawn: vi.fn(() => { throw new Error("recorded launch"); }) }));
 vi.mock("node:fs", async importOriginal => {
   const fs = await importOriginal<typeof import("node:fs")>();
@@ -27,12 +25,12 @@ afterEach(() => {
 
 const flags = ["--use-mock-keychain", "--password-store=basic"];
 test.each([
-  { reason: "different HOME", same: false, vitest: undefined, protect: false },
-  { reason: "Vitest even with matching HOME", same: true, vitest: "true", protect: false },
-  { reason: "login home outside tests", same: true, vitest: undefined, protect: true },
-])("Chrome credential storage for $reason", async ({ same, vitest, protect }) => {
+  { reason: "isolated environment", disposable: "1", vitest: undefined, protect: false },
+  { reason: "Vitest", disposable: undefined, vitest: "true", protect: false },
+  { reason: "persistent outside tests", disposable: undefined, vitest: undefined, protect: true },
+])("Chrome credential storage for $reason", async ({ disposable, vitest, protect }) => {
   vi.stubEnv("VITEST", vitest);
-  login.mockReturnValue({ homedir: same ? homedir() : "/tmp/other-login" });
+  vi.stubEnv("TOOLROLL_DISPOSABLE_BROWSER", disposable);
   const manager = new BrowserControlManager({ browserPath: () => "/stub/browser" });
   await expect(manager.openSession({ profile: "work" })).rejects.toThrow("recorded launch");
   expect(spawn).toHaveBeenCalledTimes(1);
@@ -46,10 +44,11 @@ test.each([
     .toEqual(protect ? {} : { PLAYWRIGHT_MCP_CONFIG: PLAYWRIGHT_MCP_CONFIG_PATH });
 });
 
-test("Playwright's child HOME takes precedence over the parent's login home", () => {
+test("a disposable child environment is explicit, independent of HOME", () => {
   vi.stubEnv("VITEST", undefined);
-  login.mockReturnValue({ homedir: homedir() });
-  const env = { HOME: "/tmp/isolated-browser" };
+  vi.stubEnv("TOOLROLL_DISPOSABLE_BROWSER", undefined);
+  const env = { HOME: "/tmp/isolated-browser", TOOLROLL_DISPOSABLE_BROWSER: "1" };
+  expect(chromiumLaunchOptions({ env: { HOME: env.HOME }, args: [] }, { ephemeral: false }).args).toEqual([]);
   expect(chromiumLaunchOptions({ env }, { ephemeral: false }).args).toEqual(flags);
   expect(playwrightMcpEnv({ command: "playwright-mcp", args: [] }, env)).toEqual({ PLAYWRIGHT_MCP_CONFIG: PLAYWRIGHT_MCP_CONFIG_PATH });
 });

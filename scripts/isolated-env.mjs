@@ -61,7 +61,7 @@ export const PASS_NAMES = Object.freeze(["LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE
 const PROXY = /^(https?|no|all)_proxy$/i;
 /** The names isolatedEnvironment itself sets. */
 export const BUILT_NAMES = Object.freeze(["HOME", "USERPROFILE", "USER", "LOGNAME", "SHELL", "ZDOTDIR", "TMPDIR", "TMP", "TEMP", "PATH",
-  "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "BROWSER", "TOOLROLL_BROWSER_COMMAND", "TOOLROLL_SECRET_STORE",
+  "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "BROWSER", "TOOLROLL_BROWSER_COMMAND", "TOOLROLL_SECRET_STORE", "TOOLROLL_DISPOSABLE_BROWSER",
   "TOOLROLL_STORAGE_SWEEP", "TOOLROLL_NO_UPDATE_CHECK", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT"]);
 /** Names the journeys give their children on purpose (a world's database, commit identity, plan probe, traces, npm
  * prefix for an install path, a stand-in tool server). Exact names; anything else needs to be given per call. */
@@ -244,7 +244,7 @@ export function isolatedEnvironment({ root, owner = root, first = [], set = {}, 
     XDG_CONFIG_HOME: config, XDG_CACHE_HOME: cache, XDG_DATA_HOME: data, XDG_STATE_HOME: state,
     PATH: [...first, bin, toolDir].join(delimiter),
     BROWSER: join(bin, "open-browser"), TOOLROLL_BROWSER_COMMAND: join(bin, "open-browser"),
-    TOOLROLL_SECRET_STORE: "files", TOOLROLL_STORAGE_SWEEP: outer.TOOLROLL_STORAGE_SWEEP ?? "off", TOOLROLL_NO_UPDATE_CHECK: "1",
+    TOOLROLL_SECRET_STORE: "files", TOOLROLL_DISPOSABLE_BROWSER: "1", TOOLROLL_STORAGE_SWEEP: outer.TOOLROLL_STORAGE_SWEEP ?? "off", TOOLROLL_NO_UPDATE_CHECK: "1",
     GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0",
   });
   Object.assign(env, validOverrides(set, { root: owned, tmp: outer.TMPDIR }));

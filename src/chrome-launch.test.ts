@@ -11,12 +11,6 @@ import { scoutBrowserTool } from "./scout-browser.js";
 import { scoutBrowserLaunch } from "./scout.js";
 import { CHROME_NO_KEYCHAIN_ARGS as SCRIPT_NO_KEYCHAIN_ARGS, chromiumLaunchOptions } from "../scripts/chrome-launch.mjs";
 
-// Model the account home without looking at the machine's login folders.
-vi.mock("node:os", async importOriginal => {
-  const os = await importOriginal<typeof import("node:os")>();
-  return { ...os, userInfo: () => ({ ...os.userInfo(), homedir: os.homedir() }) };
-});
-
 const dirs: string[] = [];
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -41,6 +35,7 @@ describe("shared Chromium launch flags", () => {
     ]);
 
     vi.stubEnv("VITEST", undefined);
+    vi.stubEnv("TOOLROLL_DISPOSABLE_BROWSER", undefined);
     const persistent = chromeLaunchArgs(["--headless=new", "--user-data-dir=/tmp/profile", "about:blank"], { ephemeral: false });
     expect(persistent).toEqual(["--headless=new", "--user-data-dir=/tmp/profile", "about:blank"]);
     expect(persistent).not.toContain("--use-mock-keychain");
@@ -64,6 +59,7 @@ describe("shared Chromium launch flags", () => {
     });
 
     vi.stubEnv("VITEST", undefined);
+    vi.stubEnv("TOOLROLL_DISPOSABLE_BROWSER", undefined);
     expect(chromiumLaunchOptions({ headless: true }, { ephemeral: false })).toEqual({ headless: true });
     expect(chromiumLaunchOptions({ headless: true, args: ["--use-mock-keychain", "--password-store=basic", "--disable-gpu"] }, { ephemeral: false })).toEqual({
       headless: true,
@@ -90,7 +86,7 @@ describe("shared Chromium launch flags", () => {
       for (const call of source.matchAll(/\b(?:spawn|execFile)(?:Sync)?\s*\(\s*(?:browser\w*|chrome\w*|chromium\w*|["'`][^"'\n`]*(?:chrome|chromium)["'`])\s*,\s*/gi)) {
         raw.push(file);
         expect(source.slice(call.index + call[0].length), file).toMatch(/^args\s*,/);
-        expect(source.slice(0, call.index), file).toMatch(/const args = chromeLaunchArgs\([\s\S]*?\], \{ ephemeral: (?:true|false, home) \}\);\s*(?:await new Promise[^\n]*\n\s*)?const child = $/);
+        expect(source.slice(0, call.index), file).toMatch(/const args = chromeLaunchArgs\([\s\S]*?\], \{ ephemeral: (?:true|false) \}\);\s*(?:await new Promise[^\n]*\n\s*)?const child = $/);
       }
     }
     expect(raw.sort()).toEqual(["src/browser-control.ts", "src/canvas-browser.ts", "src/canvas-capture.ts"]);
@@ -121,6 +117,7 @@ describe("shared Chromium launch flags", () => {
     expect(playwrightMcpEnv(playwright)).toEqual({ PLAYWRIGHT_MCP_CONFIG: PLAYWRIGHT_MCP_CONFIG_PATH });
 
     vi.stubEnv("VITEST", undefined);
+    vi.stubEnv("TOOLROLL_DISPOSABLE_BROWSER", undefined);
     // Non-isolated or explicit --user-data-dir Playwright MCP launches are persistent: keep normal OS keychain.
     expect(playwrightMcpEnv({ command: "npx", args: ["-y", "@playwright/mcp@0.0.82", "--headless"] })).toEqual({});
     expect(playwrightMcpEnv({ command: "npx", args: ["-y", "@playwright/mcp@0.0.82", "--isolated", "--user-data-dir", "/tmp/persist"] })).toEqual({});
