@@ -222,7 +222,7 @@ struct LiveWatchView: View {
                         switch block {
                         case .timestamp(_, let label):
                             Text(label)
-                                .font(.caption2.monospaced())
+                                .font(.caption2)
                                 .foregroundStyle(ToolrollTheme.terminalMuted)
                                 .padding(.top, 4)
                         case .command(let cmd):
@@ -315,9 +315,8 @@ struct LiveWatchView: View {
                 if let diff = liveDiff.value {
                     HStack(spacing: 8) {
                         HStack(spacing: 5) {
-                            Circle()
-                                .fill(diff.live ? ToolrollTheme.terminalBlue : ToolrollTheme.terminalGreen)
-                                .frame(width: 7, height: 7)
+                            Image(systemName: diff.live ? "circle.dotted" : "lock")
+                                .foregroundStyle(diff.live ? ToolrollTheme.terminalBlue : ToolrollTheme.terminalGreen)
                                 .accessibilityHidden(true)
                             Text(diff.live ? "Live worktree" : "Sealed diff")
                                 .font(.caption.weight(.semibold))
@@ -456,7 +455,7 @@ struct LiveWatchView: View {
             Spacer(minLength: 6)
             if entry.binary {
                 Text("binary")
-                    .font(.caption.monospaced())
+                    .font(.caption)
                     .foregroundStyle(ToolrollTheme.terminalMuted)
             } else {
                 HStack(spacing: 5) {
@@ -711,7 +710,7 @@ struct LiveWatchView: View {
                         .foregroundStyle(ToolrollTheme.terminalInk)
                 }
             }
-            .font(.caption.monospaced())
+            .font(.caption)
             .foregroundStyle(ToolrollTheme.terminalMuted)
             .accessibilityElement(children: .combine)
         }
@@ -1054,14 +1053,14 @@ private struct HelperDisclosureRow: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if helper.blocks.isEmpty {
                         Text("Waiting for helper steps…")
-                            .font(.caption.monospaced())
+                            .font(.caption)
                             .foregroundStyle(ToolrollTheme.terminalMuted)
                     } else {
                         ForEach(helper.blocks) { block in
                             switch block {
                             case .timestamp(_, let label):
                                 Text(label)
-                                    .font(.caption2.monospaced())
+                                    .font(.caption2)
                                     .foregroundStyle(ToolrollTheme.terminalMuted)
                             case .command(let cmd):
                                 TerminalCommandCard(block: cmd)
