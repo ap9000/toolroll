@@ -120,10 +120,14 @@ struct LeadChatView: View {
         .sensoryFeedback(.success, trigger: chat.firstTokenCount)
         .sensoryFeedback(.error, trigger: chat.errorCount)
         .sheet(isPresented: $showThreads) {
-            ThreadSwitcher(current: chat.thread, recents: chat.recents) { thread, title in
-                showThreads = false
-                chat.open(thread, title: title)
+            NavigationStack {
+                AgentsModelsView(appState: appState, chat: chat)
+                    .id(appState.chatScope)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) { Button("Done") { showThreads = false } }
+                    }
             }
+            .presentationDetents([.medium, .large])
         }
         .sheet(item: $openTask) { target in
             NavigationStack {
@@ -191,7 +195,7 @@ struct LeadChatView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Conversation: \(chat.threadTitle)")
             .accessibilityValue(subtitle)
-            .accessibilityHint("Shows your other conversations with the lead")
+            .accessibilityHint("Choose a project, model or task conversation")
             Spacer(minLength: 8)
             if chat.handoffURL != nil {
                 Button { handoffTask = nil; showOpenOnMac = true } label: { Image(systemName: "laptopcomputer") }
@@ -210,6 +214,7 @@ struct LeadChatView: View {
         let mac = appState.hasSeveralMacs ? appState.workspaceLabel : nil
         // The banner under the header says how old the saved copy is; the header says why once.
         if chat.stale || appState.isOffline { return "Can't reach \(mac ?? "your Mac")" }
+        if case .project = chat.thread { return mac.map { "\($0) · Project conversation" } ?? "Project conversation" }
         if case .task = chat.thread { return mac.map { "\($0) · This task's conversation" } ?? "This task's conversation" }
         return mac.map { "\($0) · Your conversation with the lead" } ?? "Your conversation with the lead"
     }
@@ -476,71 +481,6 @@ private struct EmptyChatState<Action: View>: View {
             .padding(.top, 80)
             .frame(maxWidth: .infinity)
         }
-    }
-}
-
-/// The conversations to switch between: the lead's own, then task threads opened recently.
-private struct ThreadSwitcher: View {
-    let current: ChatThread
-    let recents: [ChatRecentThread]
-    let onPick: (ChatThread, String) -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    row(.lead, title: "Lead", detail: "Your conversation across all projects", symbol: "bubble.left.and.bubble.right")
-                }
-                if !recents.isEmpty {
-                    Section("Tasks") {
-                        ForEach(recents) { recent in
-                            row(recent.thread, title: recent.title, detail: RelativeTime.ago(recent.openedAt), symbol: "checklist")
-                        }
-                    }
-                } else {
-                    Section {
-                        Text("Open a task and tap Ask Lead to talk about it here.")
-                            .font(.footnote)
-                            .foregroundStyle(ToolrollTheme.muted)
-                    }
-                }
-            }
-            .scrollContentBackground(.hidden)
-            .background(ToolrollTheme.paper.ignoresSafeArea())
-            .navigationTitle("Conversations")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
-        }
-        .presentationDetents([.medium, .large])
-    }
-
-    private func row(_ thread: ChatThread, title: String, detail: String, symbol: String) -> some View {
-        Button {
-            onPick(thread, title)
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: symbol)
-                    .foregroundStyle(ToolrollTheme.muted)
-                    .frame(width: 24)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.body).foregroundStyle(ToolrollTheme.ink).lineLimit(2)
-                    Text(detail).font(.footnote).foregroundStyle(ToolrollTheme.muted).lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                if thread == current {
-                    Image(systemName: "checkmark").foregroundStyle(ToolrollTheme.ink).accessibilityHidden(true)
-                }
-            }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .listRowBackground(ToolrollTheme.surface)
-        .accessibilityAddTraits(thread == current ? .isSelected : [])
     }
 }
 
