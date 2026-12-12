@@ -90,8 +90,9 @@ function SettingsNavLink({
       <span className="k-slink-body">
         <span className="k-slink-t">
           {title}
-          {needs > 0 && <> <KCount n={needs} ink /><span className="k-sr">{needs === 1 ? " item needs you" : " items need you"}</span></>}
+          {needs > 0 && <KCount n={needs} />}
         </span>
+        {needs > 0 && <span className="k-sr">{needs === 1 ? " item needs you" : " items need you"}</span>}
         <span className="k-slink-s">{status}</span>
       </span>
       <span className="k-chev" aria-hidden="true" />
