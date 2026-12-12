@@ -2,59 +2,118 @@ import Foundation
 import Testing
 @testable import ToolrollCore
 
+private let filingKey = String(repeating: "a", count: 32)
+private let remoteFilingReply = #"{"exitCode":0,"stdout":"{\"envelopeVersion\":1,\"ok\":true,\"command\":\"task add\",\"task\":{\"id\":\"tax\",\"title\":\"Fix remote filing\",\"state\":\"queued\",\"createdAt\":\"now\",\"updatedAt\":\"now\",\"priority\":0},\"repo\":\"/repo\"}\n","stderr":""}"#
+
 @Suite("ToolrollClient task acts")
 struct ClientRequestTests {
+    @Test("Remote steering sends a named note and accepts only a successful CLI exit")
+    func remoteSteering() async throws {
+        let server = StubServer { _, index in
+            switch index {
+            case 0: return .json(200, #"{"exitCode":3,"stderr":"","stdout":"Task finished"}"#)
+            case 1: return .json(200, #"{"ok":true,"exit":0}"#)
+            default: return .json(200, #"{"exitCode":0,"stderr":"","stdout":"Noted."}"#)
+            }
+        }
+        let port = StubRegistry.register(server)
+        let profile = ConnectionProfile(name: "r", origin: "http://127.0.0.1:\(port)", account: "alice", token: "tok", label: "Remote")
+        let client = ToolrollClient(profile: profile, session: StubURLProtocol.session())
+        for _ in 0..<2 {
+            await #expect(throws: ToolrollClientError.self) {
+                _ = try await client.steerTask(taskId: "tax", note: "Keep cents", key: "draft-123")
+            }
+        }
+        let request = try #require(server.requests.first)
+        let payload = try #require(JSONSerialization.jsonObject(with: Data(request.body.utf8)) as? [String: Any])
+        #expect(payload["files"] as? [String: String] == [:])
+        #expect(payload["argv"] as? [String] == ["task", "steer", "tax", "--note", "Keep cents", "--key", "draft-123"])
+        let result = try await client.steerTask(taskId: "tax", note: "Keep cents", key: "draft-123")
+        #expect(result == "Noted.")
+    }
+
     @Test("Remote filing sends the goal and explicit planning choice", arguments: [true, false])
     func remoteFilingPreservesGoalAndPlanning(planFirst: Bool) async throws {
-        let server = StubServer { _, _ in .json(200, #"{"ok":true,"exit":0,"message":"Task filed."}"#) }
+        let server = StubServer { _, _ in .json(200, remoteFilingReply) }
         let port = StubRegistry.register(server)
         let profile = ConnectionProfile(name: "r", origin: "http://127.0.0.1:\(port)", account: "alice", token: "tok", label: "Remote")
         let client = ToolrollClient(profile: profile, session: StubURLProtocol.session())
         let goal = "Preserve the user's goal.\nKeep the planning choice too."
-        let reply = try await client.fileTask(title: "Fix remote filing", project: "/repo", body: goal, planFirst: planFirst)
-        #expect(reply.message == "Task filed.")
+        let reply = try await client.fileTask(title: "Fix remote filing", project: "/repo", body: goal, planFirst: planFirst, key: filingKey)
+        #expect(reply.message == "Task filed." && reply.taskId == "tax")
         #expect(server.requests.count == 1)
         let request = try #require(server.requests.first)
         #expect(request.method == "POST")
         #expect(request.path == "/api/cli")
         let payload = try #require(JSONSerialization.jsonObject(with: Data(request.body.utf8)) as? [String: Any])
-        #expect(payload["argv"] as? [String] == ["task", "add", "Fix remote filing", "--repo", "/repo", "--goal", goal, planFirst ? "--plan" : "--just-code"])
+        #expect(payload["files"] as? [String: String] == [:])
+        #expect(payload["argv"] as? [String] == ["task", "add", "Fix remote filing", "--repo", "/repo", "--goal", goal, planFirst ? "--plan" : "--just-code", "--key", filingKey, "--json"])
     }
 
     @Test("Remote title-only filing still sends the explicit planning choice", arguments: [true, false])
     func remoteTitleOnlyFiling(planFirst: Bool) async throws {
-        let server = StubServer { _, _ in .json(200, #"{"ok":true,"exit":0}"#) }
+        let server = StubServer { _, _ in .json(200, remoteFilingReply) }
         let port = StubRegistry.register(server)
         let profile = ConnectionProfile(name: "r", origin: "http://127.0.0.1:\(port)", account: "alice", token: "tok", label: "Remote")
         let client = ToolrollClient(profile: profile, session: StubURLProtocol.session())
-        _ = try await client.fileTask(title: "Fix remote filing", project: nil, body: "", planFirst: planFirst)
+        _ = try await client.fileTask(title: "Fix remote filing", project: nil, body: "", planFirst: planFirst, key: filingKey)
         let request = try #require(server.requests.first)
         let payload = try #require(JSONSerialization.jsonObject(with: Data(request.body.utf8)) as? [String: Any])
-        #expect(payload["argv"] as? [String] == ["task", "add", "Fix remote filing", planFirst ? "--plan" : "--just-code"])
+        #expect(payload["files"] as? [String: String] == [:])
+        #expect(payload["argv"] as? [String] == ["task", "add", "Fix remote filing", planFirst ? "--plan" : "--just-code", "--key", filingKey, "--json"])
+    }
+
+    @Test("A lost acknowledgement retries the same task or first Lead message", arguments: ["task", "lead"])
+    func retryAfterDisconnect(kind: String) async throws {
+        let server = StubServer { _, index in
+            index == 0 ? .json(502, "{}") : .done("Saved.")
+        }
+        let (client, _) = client(server)
+        var draft = ComposerDraft(text: "Check the receipt")
+        for session in [0, 24] {
+            let attempt = draft.begin(destination: [kind, "/shop"], leadSession: kind == "lead" ? session : nil)
+            let sent = try #require(attempt)
+            do {
+                if kind == "lead" {
+                    _ = try await client.sendLeadMessage(message: sent.text, project: "/shop", session: sent.leadSession, requestId: sent.key)
+                } else {
+                    _ = try await client.fileTask(title: sent.text, project: "/shop", body: "", planFirst: true, key: sent.key)
+                }
+                draft.finish(sent, error: nil)
+            } catch {
+                draft.finish(sent, error: error.localizedDescription)
+            }
+            #expect(draft.delivered == (session == 24))
+        }
+        let first = try #require(server.requests.first?.form)
+        let key = try #require(first[kind == "lead" ? "request" : "filing-key"])
+        #expect(key.count == 32)
+        if kind == "lead" { #expect(first["request-session"] == "0") }
+        #expect(server.requests.count == 2 && server.requests.last?.form == first)
     }
 
     @Test("Local filing files the task and keeps Just code or Plan first", arguments: [true, false])
     func localFilingKeepsPlanningChoice(planFirst: Bool) async throws {
         let server = StubServer { _, _ in .done("Filed.") }
         let (client, _) = client(server)
-        let reply = try await client.fileTask(title: "Fix local filing", project: "/repo", body: "Keep the choice.", planFirst: planFirst)
+        let reply = try await client.fileTask(title: "Fix local filing", project: "/repo", body: "Keep the choice.", planFirst: planFirst, key: filingKey)
         #expect(reply.message == "Filed.")
         #expect(server.requests.count == 1)
         let planning: [(String, String)] = planFirst ? [("plan-first", "1")] : []
         expectFormAct(server.requests[0], path: "/tasks/add", fields:
-            [("title", "Fix local filing"), ("planning-policy", "choice"), ("plain", "1")] + planning
-            + [("repo", "/repo"), ("goal", "Keep the choice.")])
+            [("title", "Fix local filing"), ("planning-policy", "choice"), ("plain", "1"), ("filing-key", filingKey)] + planning
+            + [("repo", "/repo"), ("goal", "Keep the choice."), ("acceptance", "What the description asks for is done. | manual-review")])
     }
 
     @Test("Local title-only filing still sends the planning choice", arguments: [true, false])
     func localTitleOnlyFiling(planFirst: Bool) async throws {
         let server = StubServer { _, _ in .done("Filed.") }
         let (client, _) = client(server)
-        _ = try await client.fileTask(title: "Fix local filing", project: nil, body: "", planFirst: planFirst)
+        _ = try await client.fileTask(title: "Fix local filing", project: nil, body: "", planFirst: planFirst, key: filingKey)
         #expect(server.requests.count == 1)
         let planning: [(String, String)] = planFirst ? [("plan-first", "1")] : []
         expectFormAct(server.requests[0], path: "/tasks/add", fields:
-            [("title", "Fix local filing"), ("planning-policy", "choice"), ("plain", "1")] + planning)
+            [("title", "Fix local filing"), ("planning-policy", "choice"), ("plain", "1"), ("filing-key", filingKey)] + planning)
     }
 
     private func client(_ server: StubServer) -> (ToolrollClient, Int) {
@@ -299,6 +358,29 @@ extension ClientRequestTests {
         await #expect(throws: ToolrollClientError.self) {
             _ = try await client.steerTask(taskId: "tax", note: "Round the final total", liveRun: 4)
         }
+    }
+
+    @Test("The reply names the original server turn and a refusal keeps the draft editable")
+    func queuedPredecessor() async throws {
+        let server = StubServer { _, _ in .json(409, #"{"ok":false,"error":"Another reply arrived."}"#) }
+        let (client, _) = client(server)
+        let turn = DirectChatTurnDTO(id: String(repeating: "a", count: 32), seq: 1, userPrompt: "Check totals",
+                                     status: "running", assistantText: "", createdAt: "now")
+        var draft = ComposerDraft(text: "Keep cents")
+        _ = draft.begin(running: true, turn: AgentChatThread.messagesFromTurns([turn]).last?.turnID)
+        let attempt = draft.turnEnded(running: false, turn: turn.id, status: "completed")
+        let sent = try #require(attempt)
+        do {
+            _ = try await client.sendDirectChatMessage(threadId: "tax", prompt: sent.text, requestId: sent.key,
+                                                       expectedPredecessor: sent.expectedPredecessor)
+            Issue.record("An intervening reply must refuse the send")
+        } catch {
+            draft.finish(sent, error: error.localizedDescription)
+        }
+        #expect(server.requests.first?.form["expectedPredecessor"] == turn.id)
+        #expect(draft.problem == "Another reply arrived." && draft.text == sent.text && !draft.isQueued)
+        draft.text += " after tax"
+        #expect(draft.begin()?.expectedPredecessor == nil)
     }
 
     @Test("A message receipt must name this thread and an actual turn")

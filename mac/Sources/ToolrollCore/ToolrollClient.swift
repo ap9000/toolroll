@@ -659,12 +659,15 @@ public actor ToolrollClient {
     public func sendDirectChatMessage(
         threadId: String,
         prompt: String,
-        requestId: String = DirectChatDateParser.makeHex32RequestId()
+        requestId: String = DirectChatDateParser.makeHex32RequestId(),
+        expectedPredecessor: String? = nil
     ) async throws -> DirectChatStartedResponse {
         let enc = threadId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? threadId
+        var fields = [("prompt", prompt), ("request", requestId)]
+        if let expectedPredecessor { fields.append(("expectedPredecessor", expectedPredecessor)) }
         let reply = try await sendDirectChatForm(
             path: "/engine/direct-chats/\(enc)/messages",
-            fields: [("prompt", prompt), ("request", requestId)],
+            fields: fields,
             as: DirectChatStartedResponse.self
         )
         guard reply.ok, reply.threadId == threadId, reply.turnId?.isEmpty == false else {
@@ -1983,23 +1986,34 @@ public actor ToolrollClient {
         return nil
     }
 
-    /// File a task and say which one it is: the id comes from the page the filing landed on; nil when the console
-    /// didn't say (a remote workspace answers through the CLI, which names no page).
+    /// The task ID comes from the local redirect or the remote CLI’s task add envelope.
     /// A local filing always sends `plain`: without it the console may answer a Just code filing with its in-place
     /// Build-this offer, which the Mac can't show, so nothing would be filed. With it the task is filed and keeps the
     /// person's choice (`plan-first` only for Plan first; its absence means planning is skipped), as the remote CLI does.
-    public func fileTask(title: String, project: String?, body: String, planFirst: Bool) async throws -> (message: String, taskId: String?) {
+    public func fileTask(title: String, project: String?, body: String, planFirst: Bool, key: String = DirectChatDateParser.makeHex32RequestId()) async throws -> (message: String, taskId: String?) {
         if !transport.isLocalSession {
             var argv = ["task", "add", title]
             if let project, !project.isEmpty { argv += ["--repo", project] }
             if !body.isEmpty { argv += ["--goal", body] }
             argv.append(planFirst ? "--plan" : "--just-code")
-            return (try await runRemoteCli(argv: argv, defaultDone: "Task filed."), nil)
+            let output = try await runRemoteCli(argv: argv + ["--key", key, "--json"], defaultDone: "")
+            struct Filing: Decodable {
+                struct FiledTask: Decodable { let id: String }
+                let ok: Bool
+                let command: String
+                let task: FiledTask
+            }
+            guard let reply = try? decoder.decode(Filing.self, from: Data(output.utf8)),
+                  reply.ok, reply.command == "task add", !reply.task.id.isEmpty else {
+                throw ToolrollClientError.refused("Toolroll didn’t confirm the task.")
+            }
+            return ("Task filed.", reply.task.id)
         }
         var fields = [
             ("title", title),
             ("planning-policy", "choice"),
             ("plain", "1"),
+            ("filing-key", key),
         ]
         if planFirst {
             fields.append(("plan-first", "1"))
@@ -2009,6 +2023,7 @@ public actor ToolrollClient {
         }
         if !body.isEmpty {
             fields.append(("goal", body))
+            fields.append(("acceptance", "What the description asks for is done. | manual-review"))
         }
         let reply = try await renewingStaleSession {
             try await sendFormActReply(path: "/tasks/add", fields: fields, defaultDone: planFirst ? "Filed. A plan comes first." : "Filed.")
@@ -2030,22 +2045,21 @@ public actor ToolrollClient {
                 defaultDone: "Steering note delivered."
             )
         }
-        return try await runRemoteCli(argv: ["task", "steer", taskId, note], defaultDone: "Steering note delivered.")
+        return try await runRemoteCli(argv: ["task", "steer", taskId, "--note", note, "--key", key], defaultDone: "Steering note delivered.")
     }
 
     private func runRemoteCli(argv: [String], defaultDone: String) async throws -> String {
-        struct CliReply: Codable { let ok: Bool?; let message: String?; let stdout: String?; let stderr: String?; let error: String?; let exit: Int? }
-        let payload = try JSONSerialization.data(withJSONObject: ["argv": argv, "files": []])
+        struct CliReply: Decodable { let exitCode: Int; let stdout: String; let stderr: String }
+        let payload = try JSONSerialization.data(withJSONObject: ["argv": argv, "files": [String: String]()])
         let res = try await send(try makeRequest(path: "/api/cli", method: "POST", body: payload), as: CliReply.self)
-        if let code = res.exit, code != 0 {
-            throw ToolrollClientError.refused(res.stderr ?? res.error ?? res.message ?? "Command failed.")
+        let output = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard res.exitCode == 0 else {
+            let error = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            let envelope = try? JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any]
+            let reason = envelope?["message"] as? String ?? (error.isEmpty ? output : error)
+            throw ToolrollClientError.refused(reason.isEmpty ? "Command failed." : reason)
         }
-        if argv.starts(with: ["task", "add"]) || argv.starts(with: ["task", "steer"]) {
-            guard res.ok != false, res.ok == true || res.exit == 0 else {
-                throw ToolrollClientError.refused(res.error ?? res.message ?? "Toolroll didn’t confirm delivery.")
-            }
-        }
-        return res.message ?? res.stdout?.trimmingCharacters(in: .whitespacesAndNewlines) ?? defaultDone
+        return output.isEmpty ? defaultDone : output
     }
 
     // MARK: - Multiplayer & Candidate Mutations
