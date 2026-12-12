@@ -128,7 +128,53 @@ public enum LocalConsoleConnector {
         return InstanceRow(secret: secret, pid: pid, port: port, socket: socket, databasePath: databasePath)
     }
 
-    private static func requestOneTimeLink(socketPath: String, secret: String) -> String? {
+    private static func signature(_ text: String, secret: String) -> String {
+        let key = SymmetricKey(data: Data(secret.utf8))
+        return HMAC<SHA256>.authenticationCode(for: Data(text.utf8), using: key).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func validPermissionAnswer(status: String, phone: Bool, proof: String, pid: pid_t, challenge: String, secret: String) -> Bool {
+        signature("permissions-result:\(challenge):\(pid):\(status):\(phone ? 1 : 0)", secret: secret) == proof
+    }
+
+    static func servicePermissions(databasePath: String) -> ServicePermissions? {
+        guard ToolrollClient.installPath(databasePath) == databasePath,
+              let row = readConsoleInstance(databasePath: databasePath),
+              row.secret.wholeMatch(of: /[a-f0-9]{64}/) != nil,
+              let pid = pid_t(exactly: row.pid), pid > 1,
+              row.socket.wholeMatch(of: /[a-f0-9]{16}\.sock/) != nil else { return nil }
+        let directory = URL(fileURLWithPath: databasePath).deletingLastPathComponent()
+        let socket = directory.appendingPathComponent(".toolroll-run").appendingPathComponent(row.socket)
+        guard socket.resolvingSymlinksInPath() == socket else { return nil }
+        return withSocket(socketPath: socket.path) { fd in
+            var peer: pid_t = 0
+            var size = socklen_t(MemoryLayout.size(ofValue: peer))
+            guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &peer, &size) == 0, peer == pid else { return nil }
+            let challenge = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            let query = signature("permissions:\(challenge)", secret: row.secret)
+            let request = #"{"verb":"hello","challenge":"\#(challenge)","permissions":"\#(query)"}"#
+            guard writeLine(fd: fd, line: request), let reply = readLine(fd: fd),
+                  let result = try? JSONSerialization.jsonObject(with: Data(reply.utf8)) as? [String: Any],
+                  let proof = result["proof"] as? String else { return nil }
+            let granted: Bool?
+            let phoneReached: Bool
+            if let status = result["status"] as? String, let phone = result["phone"] as? Bool {
+                guard validPermissionAnswer(status: status, phone: phone, proof: proof, pid: pid,
+                                            challenge: challenge, secret: row.secret) else { return nil }
+                granted = status == "granted" ? true : status == "denied" ? false : nil
+                phoneReached = phone
+            } else {
+                guard proof == signature("socket:\(challenge)", secret: row.secret) else { return nil }
+                granted = nil
+                phoneReached = false
+            }
+            let item = DiskAccessProcess.holder(pid: pid, appPID: getpid(), bundle: Bundle.main.bundleURL,
+                                               lookup: DiskAccessProcess.running)
+            return ServicePermissions(item: item, granted: granted, phoneReached: phoneReached)
+        }
+    }
+
+    private static func withSocket<T>(socketPath: String, body: (Int32) -> T?) -> T? {
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
         defer { Darwin.close(fd) }
@@ -155,7 +201,18 @@ public enum LocalConsoleConnector {
             }
         }
         guard connectResult == 0 else { return nil }
+        var noSignal: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
+        return body(fd)
+    }
 
+    private static func requestOneTimeLink(socketPath: String, secret: String) -> String? {
+        withSocket(socketPath: socketPath) { fd in
+            requestOneTimeLink(fd: fd, secret: secret)
+        }
+    }
+
+    private static func requestOneTimeLink(fd: Int32, secret: String) -> String? {
         guard writeLine(fd: fd, line: #"{"verb":"link"}"#),
               let firstLine = readLine(fd: fd),
               let firstData = firstLine.data(using: .utf8),
@@ -163,9 +220,7 @@ public enum LocalConsoleConnector {
               let challenge = firstObj["challenge"] as? String
         else { return nil }
 
-        let key = SymmetricKey(data: Data(secret.utf8))
-        let mac = HMAC<SHA256>.authenticationCode(for: Data("link:\(challenge)".utf8), using: key)
-        let proofHex = mac.map { String(format: "%02x", $0) }.joined()
+        let proofHex = signature("link:\(challenge)", secret: secret)
 
         guard writeLine(fd: fd, line: #"{"verb":"link-proof","proof":"\#(proofHex)"}"#),
               let secondLine = readLine(fd: fd),

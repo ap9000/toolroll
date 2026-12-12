@@ -289,6 +289,20 @@ public actor ToolrollClient {
         return true
     }
 
+    var permissionDatabase: String? {
+        guard case .localSession(let session) = transport, let pinnedInstall,
+              Self.installPath(session.databasePath) == pinnedInstall else { return nil }
+        return pinnedInstall
+    }
+
+    public func servicePermissions() async -> ServicePermissions? {
+        guard let database = permissionDatabase else { return nil }
+        let status = await Task.detached(priority: .utility) {
+            LocalConsoleConnector.servicePermissions(databasePath: database)
+        }.value
+        return permissionDatabase == database ? status : nil
+    }
+
     static func installPath(_ path: String) -> String {
         URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
     }
