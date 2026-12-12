@@ -1,7 +1,7 @@
 /**
  * Deleting a project: everything Toolroll holds for it goes, and
  * nothing else. Its tasks and their versions, runs and their evidence, the
- * checkouts and branches Toolroll made, its chats and threads, flows
+ * checkouts and branches Toolroll made (except incomplete transfers), its chats and threads, flows
  * and cards, subagents, budgets and settings. Never while any of its work is
  * running. The project's own repository, its working copy and every branch
  * Toolroll didn't make stay exactly as they are. The action ledger
@@ -16,7 +16,9 @@ import { existsSync, lstatSync, rmSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { run as execRun, type ExecResult } from "./exec.js";
 import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForTaskRef } from "./check-recovery-hold.js";
-import type { Runner } from "./worktree.js";
+import { defaultWorktreeRoot, safePoolPath, worktreePath, type Runner } from "./worktree.js";
+import { quarantined } from "./checkout-hold.js";
+import { heldCheckouts } from "./warm-pool.js";
 import { teardownGit, refusal } from "./teardown-git.js";
 import { BUILT_IN, forgetProjectModels, V149_REPO_TABLES, type Database, type Store } from "./store.js";
 import { BRANCH_PREFIXES, isOwnBranch } from "./names.js";
@@ -175,7 +177,7 @@ export function projectRunning(store: Store, repo: string, now: Date): string[] 
   ];
 }
 
-export type GitRunner = (args: readonly string[], cwd: string) => Promise<ExecResult>;
+export type GitRunner = (args: readonly string[], cwd: string, beforeRemove?: () => boolean) => Promise<ExecResult>;
 
 /** Whether `path` is inside `root` (not the root itself). */
 const inside = (root: string, path: string) => { const rel = relative(resolve(root), resolve(path)); return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel); };
@@ -190,69 +192,101 @@ const inside = (root: string, path: string) => { const rel = relative(resolve(ro
 async function removeCheckoutsAndBranches(store: Store, repo: string, d: Doomed, git: GitRunner, poolRoot: string | null): Promise<{ checkouts: number; branches: number; left: string[] }> {
   const db = store.handle;
   const recorded = db.prepare("SELECT path, branch FROM worktree WHERE repo = ?").all(repo).map(row => ({ path: String(row["path"]), branch: String(row["branch"]) }));
+  // A detached checkout can have lost its lease row. Run paths are evidence
+  // for keeping a branch only, never a source of paths to remove.
+  const runs = db.prepare("SELECT DISTINCT worktree, branch FROM run WHERE branch IS NOT NULL AND id IN (SELECT value FROM json_each(?))")
+    .all(json(d.runs)).map(row => ({ path: row["worktree"], branch: String(row["branch"]) }));
   const named = [
     ...d.tasks.flatMap(id => OWN_BRANCHES.map(prefix => `${prefix}${id}`)), ...recorded.map(row => row.branch),
-    ...list(db, "SELECT DISTINCT branch FROM run WHERE branch IS NOT NULL AND id IN (SELECT value FROM json_each(?))", json(d.runs)),
+    ...runs.map(row => row.branch),
     ...list(db, "SELECT DISTINCT head FROM publication WHERE head IS NOT NULL AND task_ref IN (SELECT value FROM json_each(?))", json(d.refs)),
   ].map(String).filter(isOwnBranch);
   const ours = new Set(named);
   const left: string[] = [];
   let checkouts = 0, branches = 0;
-  const probe = existsSync(repo) ? await git(["rev-parse", "--git-dir"], repo) : null;
-  if (probe !== null && refusal(probe) !== null) return { checkouts, branches, left: [refusal(probe)!] };
-  const isRepo = probe?.code === 0;
-  if (!isRepo) {
-    // No repository to ask: only checkouts in Toolroll's own folder go.
-    for (const row of recorded) {
-      if (poolRoot === null || !inside(poolRoot, row.path) || !existsSync(row.path)) continue;
-      assertProjectRecoveryDeletion(store, repo);
-      rmSync(row.path, { recursive: true, force: true });
-      checkouts++;
+  // A transfer can fail before a lease is saved, even with HEAD detached. Keep
+  // every branch associated with a held path by Git, our records or its pool
+  // location. A note may only veto deletion, never supply a deletion target.
+  const held = new Set<string>();
+  const protectedBranches = new Set<string>();
+  const keep = (path: string, branch: string | null): boolean => {
+    if (!held.has(path) && !quarantined(path)) return false;
+    if (!held.has(path)) {
+      held.add(path);
+      left.push(`${existsSync(path) ? "checkout" : "hold for missing checkout"} ${path} because its transfer didn't finish`);
     }
+    if (branch !== null && isOwnBranch(branch) && !protectedBranches.has(branch)) {
+      protectedBranches.add(branch);
+      left.push(`branch ${branch} because its checkout transfer didn't finish`);
+    }
+    return true;
+  };
+  const known = [...recorded];
+  for (const { path, branch } of runs) if (typeof path === "string" && isAbsolute(path)) known.push({ path, branch });
+  for (const row of known) keep(row.path, row.branch);
+  // The console can use the default Storage pool without passing an explicit
+  // root. Consult it for holds only. A fallback never authorizes a removal.
+  const holdRoot = poolRoot ?? defaultWorktreeRoot(store);
+  if (holdRoot !== null) {
+    for (const row of heldCheckouts(holdRoot)) if (row.repo === repo) keep(row.path, row.branch);
+    for (const branch of ours) keep(worktreePath(holdRoot, repo, branch), branch);
+  }
+  const removeUnregistered = (row: typeof recorded[number]) => {
+    if (poolRoot === null || !inside(poolRoot, row.path) || !existsSync(row.path)) return;
+    assertProjectRecoveryDeletion(store, repo);
+    if (keep(row.path, row.branch)) return;
+    if (!safePoolPath(poolRoot, row.path)) {
+      left.push(`checkout ${row.path} because its location couldn't be verified`);
+      return;
+    }
+    rmSync(row.path, { recursive: true, force: true });
+    checkouts++;
+  };
+  const probe = existsSync(repo) ? await git(["rev-parse", "--git-dir"], repo) : null;
+  if (probe !== null && refusal(probe) !== null) return { checkouts, branches, left: [...left, refusal(probe)!] };
+  if (probe?.code !== 0) {
+    for (const row of recorded) removeUnregistered(row);
     return { checkouts, branches, left };
   }
   // Every checkout of one of our branches, and every one we recorded, wherever git has it.
   const listed = await git(["worktree", "list", "--porcelain"], repo);
+  // Only a successful listing can tell us which recorded paths Git forgot.
+  if (listed.code !== 0) return { checkouts, branches, left: [...left, "the remaining checkouts and branches because Git couldn't list them"] };
   const trees: { path: string; branch: string | null }[] = [];
-  if (listed.code === 0) {
-    let current: { path: string; branch: string | null } | null = null;
-    for (const line of listed.stdout.split("\n")) {
-      if (line.startsWith("worktree ")) { current = { path: line.slice(9), branch: null }; trees.push(current); }
-      else if (line.startsWith("branch refs/heads/") && current !== null) current.branch = line.slice(18);
-    }
+  let current: { path: string; branch: string | null } | null = null;
+  for (const line of listed.stdout.split("\n")) {
+    if (line.startsWith("worktree ")) { current = { path: line.slice(9), branch: null }; trees.push(current); }
+    else if (line.startsWith("branch refs/heads/") && current !== null) current.branch = line.slice(18);
   }
   const main = trees[0]?.path ?? null;
-  const targets = new Set<string>();
   // A checkout goes only while it's on one of our branches, or on no branch at all (a detached checkout Toolroll
   // made). One we recorded that someone has since switched to a branch of their own is theirs now: it stays, and is said.
-  for (const tree of trees.slice(1)) {
-    const recordedHere = recorded.some(row => resolve(row.path) === resolve(tree.path));
-    if (tree.branch !== null && ours.has(tree.branch)) targets.add(tree.path);
-    else if (recordedHere && tree.branch === null) targets.add(tree.path);
-    else if (recordedHere) left.push(`checkout ${tree.path}: it's on ${tree.branch}, not a Toolroll branch, so it was left alone`);
-  }
-  for (const path of targets) {
-    if (main !== null && resolve(path) === resolve(main)) continue;
+  for (const { path, branch } of trees.slice(1)) {
+    const recordedHere = recorded.some(row => resolve(row.path) === resolve(path));
+    if (!recordedHere && (branch === null || !ours.has(branch))) continue;
+    if ((main !== null && resolve(path) === resolve(main)) || keep(path, branch)) continue;
+    if (branch !== null && !ours.has(branch)) {
+      left.push(`checkout ${path}: it's on ${branch}, not a Toolroll branch, so it was left alone`);
+      continue;
+    }
     const gone = await git(["worktree", "remove", "--force", path], repo);
     if (gone.code === 0) checkouts++;
-    else left.push(`checkout ${path}: ${gone.stderr.trim().split("\n")[0] ?? "git refused"}`);
+    else if (!keep(path, branch)) left.push(`checkout ${path}: ${gone.stderr.trim().split("\n")[0] ?? "git refused"}`);
   }
-  // A recorded checkout git no longer knows, still on disk in our folder.
   for (const row of recorded) {
-    if (targets.has(row.path) || poolRoot === null || !inside(poolRoot, row.path) || !existsSync(row.path)) continue;
-    // Only one git has forgotten: a checkout git still lists was either removed above or left alone on purpose.
-    if (trees.some(tree => resolve(tree.path) === resolve(row.path))) continue;
-    assertProjectRecoveryDeletion(store, repo);
-    rmSync(row.path, { recursive: true, force: true });
-    checkouts++;
+    if (!trees.some(tree => resolve(tree.path) === resolve(row.path))) removeUnregistered(row);
   }
-  await git(["worktree", "prune"], repo);
+  // A blanket prune could erase the registration of a missing, held checkout.
+  if (held.size === 0) await git(["worktree", "prune"], repo, () => !trees.some(tree => keep(tree.path, tree.branch)));
   const existing = await git(["for-each-ref", "--format=%(refname:short)", ...OWN_BRANCHES.map(prefix => `refs/heads/${prefix}`)], repo);
   for (const branch of existing.code === 0 ? existing.stdout.split("\n").map(one => one.trim()).filter(Boolean) : []) {
-    if (!ours.has(branch)) continue;
-    const gone = await git(["branch", "-D", "--", branch], repo);
+    if (!ours.has(branch) || protectedBranches.has(branch)) continue;
+    const allowed = () => !(holdRoot !== null && keep(worktreePath(holdRoot, repo, branch), branch))
+      && !known.some(row => row.branch === branch && keep(row.path, branch))
+      && !trees.some(tree => tree.branch === branch && keep(tree.path, branch));
+    const gone = await git(["branch", "-D", "--", branch], repo, allowed);
     if (gone.code === 0) branches++;
-    else left.push(`branch ${branch}: ${gone.stderr.trim().split("\n")[0] ?? "git refused"}`);
+    else if (!protectedBranches.has(branch)) left.push(`branch ${branch}: ${gone.stderr.trim().split("\n")[0] ?? "git refused"}`);
   }
   return { checkouts, branches, left };
 }
@@ -452,9 +486,9 @@ export async function deleteProject(store: Store, repo: string, options: {
   const rawRunner: Runner = options.runner ?? (options.git === undefined ? execRun :
     (_file, args, execOptions) => options.git!(args, execOptions!.cwd!));
   const hardened = teardownGit((file, args, execOptions) => { assertProjectRecoveryDeletion(store, repo); return rawRunner(file, args, execOptions); });
-  const git: GitRunner = async (args, cwd) => {
+  const git: GitRunner = async (args, cwd, beforeRemove) => {
     assertProjectRecoveryDeletion(store, repo);
-    const result = await hardened(cwd, args);
+    const result = await hardened(cwd, args, beforeRemove);
     assertProjectRecoveryDeletion(store, repo);
     return result;
   };
@@ -515,7 +549,7 @@ export async function deleteProject(store: Store, repo: string, options: {
         }
       }
       for (const guard of guards) db.exec(guard.sql);
-      const removed = { ...held, checkouts: Math.max(held.checkouts, git_.checkouts), branches: git_.branches };
+      const removed = { ...held, checkouts: git_.checkouts, branches: git_.branches };
       ledgerId = store.recordProjectDeleted(options.actor, repo, holdingsWords(removed) || "nothing", `deleted from the ${options.via}${git_.left.length > 0 ? ` (${plural(git_.left.length, "item")} git kept)` : ""}`, options.now);
     });
   } catch (error) {
@@ -534,7 +568,7 @@ export async function deleteProject(store: Store, repo: string, options: {
       catch { /* never written, or already gone */ }
     }
   }
-  return { ok: true, repo, removed: { ...held, checkouts: Math.max(held.checkouts, git_.checkouts), branches: git_.branches, rows }, left: git_.left, ledgerId };
+  return { ok: true, repo, removed: { ...held, checkouts: git_.checkouts, branches: git_.branches, rows }, left: git_.left, ledgerId };
 }
 
 class RunningError extends Error {
