@@ -60,6 +60,7 @@ import { joinHousekeeper, type BranchDeletionResult, type FromHousekeeper, type 
 import { retryWriteOnBusy } from "./busy-retry.js";
 import { awaitWriter, loopSlicer, markWriterBusy, withPriorityWriter, writerFree, writerRecentlyBusy, WriterBusy, WRITER_WAIT_MS } from "./loop-yield.js";
 import { checkoutPlan, cleanCheckouts, cleanFinishedOnce, discardCheckout, finishedCheckouts, onceFileFor, populateCheckoutInspectCache, previewFinishedOnce, readOnceInventory, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan, type OnceInventory, type OnceItem } from "./checkout-cleanup.js";
+import { refreshWarmPool, WARM_POOL_PASS_MS } from "./warm-pool.js";
 import { closeOutCheckouts, closeOutRuns, stoppedWords } from "./run-closeout.js";
 import { proveFinishedRunsStopped, proveRunStopped } from "./stop-proof.js";
 import { LIFECYCLE_RETENTION_DAYS, NOTIFICATION_RETENTION_WORDS, notificationLifecyclePreview } from "./notification-retention.js";
@@ -99,6 +100,9 @@ import { journalFile } from "./release.js";
 import { refreshTrustedMains, settleReleaseChecks } from "./nightly-check.js";
 import { refreshCodeMaps } from "./code-map-build.js";
 import { sweepDeliveries } from "./code-map-admission.js";
+import { CANVAS_HELP, localCanvasReader, runCanvasCommand } from "./canvas-cli.js";
+import { canvasEnrollment } from "./canvas-agent.js";
+import { oauthProjects, oauthTokenAllowed, RESOURCE_PATH } from "./mcp-oauth.js";
 import { runMapCommand } from "./code-map-cli.js";
 import { githubNightlyRepos, readGithubNightlies, type GhRead } from "./nightly-github.js";
 import { exec as releaseExec, githubReads } from "./release-adapters.js";
@@ -671,6 +675,8 @@ export const OPERATE_HELP = `toolroll — operating the queue
                                         the project's own demo or dev server, the one non-public address a
                                         report's scout may screenshot
   toolroll task evidence <id>        the task's evidence pack as JSON (--html for a printable page; --out <file>)
+  toolroll canvas list --repo NAME [--json]             list screens and published feedback counts
+  toolroll canvas pins --repo NAME --screen ID [--json] read published feedback on one screen
   toolroll map [<project>] [--json]  a project's code map, made by Toolroll from main: areas and how they use each other
   toolroll map area <id> | file <path> | search <words> [--cursor <c>]
                                      one area, one file, or files and exported names; --cursor reads the next page of the same version
@@ -1333,6 +1339,7 @@ async function runOperateLocal(
     const helpText =
       command === "task" && (positional.length === 0 || positional[0] === "add")
         ? positional[0] === "add" ? TASK_ADD_HELP : TASK_HELP
+        : command === "canvas" ? CANVAS_HELP
         : command === "plugin"
           ? "toolroll plugin list | install <github-url|folder> | update [id] | rollback <id> | remove <id> | validate <folder>\nAdd --json for a machine-readable envelope."
         : command === "flows"
@@ -1394,6 +1401,15 @@ async function runOperateLocal(
   // through the non-migrating door with its own refusal words (spec v6).
   if (command === "mcp") {
     return mcpCommand(file, flags, write, json);
+  }
+  // No migration, secret initialization, worker or console for a Canvas read.
+  if (command === "canvas") {
+    const store = options.openDatabase === undefined ? openStoreReadOnly(file) : options.openDatabase(file);
+    if (store === null) return fail(write, json, command, "database", "A current Toolroll database is required.", EXIT.refused);
+    try {
+      const reader = localCanvasReader(store, flags);
+      return runCanvasCommand(positional, flags, parsed.repoList, reader, { write, json });
+    } finally { store.close(); }
   }
   // The public-address readiness check reads no database: it only asks the network.
   if (command === "serve" && positional[0] === "check-public") {
@@ -1583,12 +1599,12 @@ export type { Principal };
  * the command touches must be one the person may use, named by --repo where a local run would use the working
  * directory. The command then runs as that person: every credential check resolves to them, nothing prompts, and
  * this machine's saved login and lead token are never read. Files are only those sent in `files`, keyed by the
- * argument that names them. Every call is in the action history as the person, from source `api` (or `mcp`),
- * with the token's name. The store is the caller's and stays open.
+ * argument that names them. Ordinary calls record the person, source and token in the action history.
+ * Canvas reads return without writing an action. The store is the caller's and stays open.
  */
 export async function runOperateAs(
   argv: string[],
-  opts: { principal: Principal; store: Store; write: (s: string) => void; files?: Record<string, string>; source?: RemoteSource; tool?: string; options?: OperateOptions },
+  opts: { principal: Principal; store: Store; write: (s: string) => void; files?: Record<string, string>; source?: RemoteSource; tool?: string; options?: OperateOptions; canvasRepos?: () => readonly string[] | null },
 ): Promise<number> {
   const { principal, store, write } = opts;
   const source: RemoteSource = opts.source === "mcp" ? "mcp" : "api";
@@ -1635,6 +1651,18 @@ export async function runOperateAs(
   const project = remoteProjectOf(store, { allows }, scope, parsed.positional, parsed.repoList, row.invocation, parsed.flags, opts.files ?? {});
   if (!project.ok) return refuse(project.reason, project.message);
   if (!adapterPolicy({ caller: "bearer", capability: proved.scope, token: true }, undefined, source => source === "adapter" && (project.repo === null || allows(project.repo))).ok) return refuse("forbidden", REMOTE_MESSAGES.no);
+  if (root === "canvas") {
+    return runCanvasCommand(parsed.positional, parsed.flags, parsed.repoList, {
+      store, enrolled: opts.canvasRepos ?? (() => canvasEnrollment(store)),
+      verify: () => {
+        const at = options.clock?.() ?? options.now ?? new Date();
+        const live = reproveRemote(store, principal, at);
+        if (!live.ok || !oauthTokenAllowed(store, principal.tokenId, source === "mcp" ? RESOURCE_PATH : "/api/cli", at)) return null;
+        const granted = oauthProjects(store, principal.tokenId);
+        return { identity: principal.tokenId, allows: repo => allows(repo) && (granted === null || granted.includes(repo)) };
+      },
+    }, { write, json });
+  }
   // The local mutation cache has a global key namespace. A token must not use a chosen key to read
   // another person's/project's cached result. Revision keys already bind the actor and result in
   // task-outcome-cli.ts, which also validates their public 32-hex format; leave those intact.
@@ -2481,7 +2509,7 @@ async function mcpCommand(
         store.close();
         resolvePromise(code);
       },
-    }, undefined, enrolled, join(dirname(file), "evidence"));
+    }, undefined, enrolled, join(dirname(file), "evidence"), () => canvasEnrollment(store));
     if (!outcome.ok) {
       reader.close();
       store.close();
@@ -14821,6 +14849,7 @@ async function knownProject(context: Context, repoFlag: string, match: { listed:
 // Last in the file, so the password tripwire's function positions (password-freshness.test.ts) stay as reviewed.
 /** The value flags a verb reads under a global switch's name, for parseOperateArgs. */
 export function ownValueFlags(command: string, argv: readonly string[]): ReadonlySet<string> | undefined {
+  if (command === "canvas") return new Set(["screen"]);
   if (command === "flows") return FLOWS_VALUE_FLAGS;
   if (command === "card") return CARD_PANEL_VALUE_FLAGS;
   if (command === "project" && argv.find(arg => !arg.startsWith("-")) === "network") return PROJECT_NETWORK_VALUE_FLAGS;
@@ -19013,8 +19042,8 @@ function busyFailure(error: unknown): boolean {
 // ---- the command table: every operate verb (operate-commands.ts) and the handler it runs ----
 
 type Handler = (positional: readonly string[], flags: Map<string, string | true>, context: Context) => number | Promise<number>;
-/** `mcp` and `restore` answer before any database opens (runOperateLocal); every other verb runs here. */
-type DispatchedCommand = Exclude<OperateCommand, "mcp" | "restore">;
+/** Canvas and MCP use non-migrating connections. Restore also dispatches early in runOperateLocal. */
+type DispatchedCommand = Exclude<OperateCommand, "mcp" | "restore" | "canvas">;
 const flagsOnly = (run: (flags: Map<string, string | true>, context: Context) => number | Promise<number>): Handler => (_positional, flags, context) => run(flags, context);
 /** `serve`, `watch` and `up` refuse first when this machine's Git is too old for them. */
 const needsGit = (command: string, run: (flags: Map<string, string | true>, context: Context) => Promise<number>): Handler => (_positional, flags, context) => gitTooOld(command, context) ?? run(flags, context);
@@ -20643,6 +20672,18 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
   // What stays for review or for its changes drops its dependencies and build output; the next run's setup restores them.
   await ready();
   const slimmed = await step("reconcile:slimming", () => slimKeptCheckouts(store, worktrees, clock, { actor: "worker", repo, budgetMs: SLIM_PASS_MS }));
+
+  // Warm worktree pool (warm-pool.ts): pre-created clean checkouts at current main, refreshed ONLY on the off-loop
+  // housekeeping thread — never on the control loop. Bounded by count, disk headroom and time budget.
+  if (context.offLoop === true) {
+    try {
+      await step("reconcile:warm pool", () => refreshWarmPool(store, worktrees, repo, clock, {
+        budgetMs: WARM_POOL_PASS_MS,
+        stopping,
+        depsRoot: context.databaseFile === ":memory:" ? null : sharedDepsRoot(context.databaseFile),
+      }));
+    } catch { /* the next housekeeping pass retries */ }
+  }
 
   // Retention (Settings → Retention): once a day, what's older than its setting goes; one ledger entry says what.
   let retention: RetentionSweep | null = null;

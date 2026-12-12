@@ -20,6 +20,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, test, type TestContext } from "vitest";
 import { agentFence, codexFenceArgv, fenceGrants, HARDENED_GIT_ARGS, installDenied, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, runFolders, sandboxedSpawn, taskBoundary, trustedWorktreeBinding, type FenceGrants } from "../../src/agent-fence.js";
+import { manifestDigest } from "../../src/shared-deps.js";
 import { sandboxRuntimeProblem } from "../../src/sandbox-runtime.js";
 import { poolRootOf } from "../../src/worktree.js";
 // Every attack file imports this harness, and this harness every guard (scripts/quick-check.mjs SECURITY_CRITICAL),
@@ -257,7 +258,9 @@ export function plane(dir: string, secret: string) {
   for (const [key, repo] of [[LINKED_KEY, main], [OTHER_KEY, join(dir, "projects", "other")]] as const) {
     write(join(state, "deps", key, "node_modules", "pkg", "package.json"), JSON.stringify({ name: "pkg", main: "index.js" }));
     write(join(state, "deps", key, "node_modules", "pkg", "index.js"), `module.exports = { value: ${JSON.stringify(key === LINKED_KEY ? "linked" : secret)} };\n`);
-    write(join(state, "deps", key, "ready.json"), JSON.stringify({ version: 1, repo, key, lock: "lock", node: "node", setup: "setup-1", tree: null, createdAt: "2026-10-12T00:00:00.000Z" }));
+    const manifest = manifestDigest(join(state, "deps", key, "node_modules"));
+    if (manifest === null) throw new Error(`Could not verify shared install fixture ${key}`);
+    write(join(state, "deps", key, "ready.json"), JSON.stringify({ version: 1, repo, key, lock: "lock", node: "node", setup: "setup-1", tree: null, manifest, createdAt: "2026-10-12T00:00:00.000Z" }));
   }
   const linked = { repo: main, setupDigest: "setup-1" };
   const shared = (key: string) => join(state, "deps", key, "node_modules");

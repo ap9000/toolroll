@@ -49,6 +49,7 @@ import { activeEngineClient, OwnEngine, registerRunHostLaunch } from "./engine-l
 import { processStart, type ProcessProbe } from "./runner-process.js";
 import { underStopWatch } from "./task-control.js";
 import { childDatabaseEnv, isolatedChildDatabase, removeChildDatabase as removeAgentDatabase } from "./child-database.js";
+import { checkoutResourceEnv, readVerifiedCheckoutResources, trustedCheckoutDbDir } from "./checkout-resources.js";
 import { RunSignInError, noToolsArgs, prepareRunTools, relayToolAddresses, type ToolContainment, type ToolLaunchArgs } from "./project-tools.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -67,7 +68,8 @@ import { noConfinementWords, sandboxRuntimeWords } from "./sandbox-runtime.js";
 import { canonicalJson } from "./canonical-json.js";
 import { deliveredFile } from "./code-map-admission.js";
 import { skillsGrant, type LaunchSkills } from "./skills-manifest.js";
-import { buildCacheEnv, buildCacheFolder, codexSessionsFolder, codexSessionsName, piSessionsFolder, piSessionsName, grantFolder, writeAllowlist, type WorktreeBinding, WRITES_DEFAULT, type WritesMode, CheckoutBindingError, ExactFileChanged, trustedWorktreeBinding, checkoutGitEnv, HARDENED_GIT_ARGS, codexFenceArgv, fenceFor, fencedGitEnv, LEGACY_SANDBOX, launchSandboxOf, type LaunchSandbox, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, sandboxedSpawn, serverGrantsOf, runFolders, taskBoundary, type FenceGrants, type FenceMethod } from "./agent-fence.js";
+import { buildCacheEnv, buildCacheFolder, checkoutBuildCacheFolder, codexSessionsFolder, codexSessionsName, piSessionsFolder, piSessionsName, grantFolder, writeAllowlist, type WorktreeBinding, WRITES_DEFAULT, type WritesMode, CheckoutBindingError, ExactFileChanged, trustedWorktreeBinding, checkoutGitEnv, HARDENED_GIT_ARGS, codexFenceArgv, fenceFor, fencedGitEnv, LEGACY_SANDBOX, launchSandboxOf, type LaunchSandbox, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, sandboxedSpawn, serverGrantsOf, runFolders, taskBoundary, type FenceGrants, type FenceMethod } from "./agent-fence.js";
+import { seedCheckoutCache, sharedDepsRoot, sharedRepoCacheDir } from "./shared-deps.js";
 import type { BrokerOptions } from "./tool-broker.js";
 import { hostedLeaseHeld, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
 import { localServicesRefusal, proxyEnv, providerOnlyNetwork, repositoryEcosystems, resolveNetwork, startEgressProxy, type EgressProxy, type LoopbackMode, type NetworkProfile } from "./egress.js";
@@ -902,7 +904,9 @@ export async function invokeAgent(
   // fenced too; Claude reads its config from there, inside the sandbox.
   const ownTools = tools?.privateDir === undefined ? null : realpathSync(tools.privateDir);
   const readOnlyWorkspace = launchReadOnlyWorkspace === true || invocation.readOnly === true;
-  const extraWritable = (launchExtraWritable ?? []).map(p => realpathSync(p));
+  const checkoutResources = workspace === null || invocation.phase === "review" ? null : readVerifiedCheckoutResources(workspace);
+  const checkoutDbDir = readOnlyWorkspace || checkoutResources === null ? null : trustedCheckoutDbDir(checkoutResources);
+  const extraWritable = [...new Set([...(launchExtraWritable ?? []).map(p => realpathSync(p)), ...(checkoutDbDir === null ? [] : [checkoutDbDir])])];
   const fenceOf = invocation.phase === "review"
     ? (launchReview === undefined
       ? { fence: [], fileTools: [], grants: NO_GRANTS, gitPaths: [], cache: undefined, problem: undefined }
@@ -1135,6 +1139,8 @@ export async function invokeAgent(
     ...(runTemp === null || spec.provider !== "claude" ? {} : { CLAUDE_CODE_TMPDIR: runTemp }),
     // A workspace build's package managers keep their caches in its project's own folder (arc 2).
     ...(fenceOf.cache === undefined || grants.writes === undefined ? {} : buildCacheEnv(fenceOf.cache)),
+    // Per-checkout port range and isolated database env vars so parallel builds never collide on ports or DBs.
+    ...(checkoutResources === null ? {} : checkoutResourceEnv(checkoutResources)),
     // This key is deliberately last: no caller may point an agent back at
     // the live control database through a generic RunOptions override.
     ...childDatabaseEnv(isolatedDb.file),
@@ -2020,23 +2026,32 @@ async function runFence(store: Store, runId: number, provider: AgentSpec["provid
       store,
     });
     const boundary = worktree === null ? null : taskBoundary({ worktree, provider, ...home, binding, policy: sandbox.policy, storage });
-    const folders = runFolders(ownTools);
+    const baseFolders = runFolders(ownTools);
+    const folders = extraWritable.length === 0 ? baseFolders : { ...baseFolders, alsoOwn: [...extraWritable] };
     // The skills this launch was told about, rechecked after the storage check, right before the fence is made: their
     // folder denied wherever it is, and exactly this launch's files read back, or none of them.
     const granted = skillsGrant(provider === "command" ? null : skills);
     if (granted.problem !== null) skillsProblem = { skillsProblem: granted.problem };
     const evidenceDeny = customEvidenceRoot ?? skills?.root ?? null;
     // A build with a checkout writes only its workspace unless its approval said anywhere (arc 2): its checkout and
-    // Git data, its launch folder, its project's caches and the provider state its CLI must write.
+    // Git data, its launch folder, its checkout-specific isolated caches and the provider state its CLI must write.
     // Under readOnlyWorkspace (investigate mode), writes are ALWAYS narrowed to the read-only allowlist (never anywhere).
+    const cacheHome = keyHome ?? homedir();
+    const checkoutCache = worktree === null || row === null || readOnlyWorkspace
+      ? null
+      : checkoutBuildCacheFolder(row.repo, worktree, cacheHome);
+    if (checkoutCache !== null && row !== null && writes === "workspace") {
+      const depsRoot = databaseFile !== "" && databaseFile !== ":memory:" ? sharedDepsRoot(databaseFile) : null;
+      seedCheckoutCache(depsRoot === null ? "" : sharedRepoCacheDir(depsRoot, row.repo), checkoutCache);
+    }
     const allowed = worktree === null || row === null || (!readOnlyWorkspace && writes !== "workspace") ? null
       : writeAllowlist({
           provider,
-          home: keyHome ?? homedir(),
+          home: cacheHome,
           worktree,
           binding,
           launchFolder: ownTools,
-          cache: readOnlyWorkspace ? null : buildCacheFolder(row.repo, keyHome ?? homedir()),
+          cache: checkoutCache,
           readOnlyWorkspace,
           extraWritable,
         });
@@ -2056,7 +2071,7 @@ async function runFence(store: Store, runId: number, provider: AgentSpec["provid
       grants: launch.fenceGrants,
       // The checkout's own Git data (a sign-ins check's network keeps it reachable).
       gitPaths: binding === null ? [] : [binding.gitdir, join(binding.main, ".git")],
-      ...(allowed === null || row === null ? {} : { cache: buildCacheFolder(row.repo, keyHome ?? homedir()) }),
+      ...(allowed === null || checkoutCache === null ? {} : { cache: checkoutCache }),
       ...skillsProblem,
     };
   } catch (error) {
@@ -2079,10 +2094,14 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
   // An injected runner (tests) starts no real command, as an injected agent starts no real agent (invokeAgent).
   if (inner !== runCommand) return inner;
   return async (file, args, options) => {
+    const checkout = store.getRun(runId)?.worktree ?? null;
+    const checkoutResources = checkout === null ? null : readVerifiedCheckoutResources(checkout);
+    const checkoutEnv = checkoutResources === null ? {} : checkoutResourceEnv(checkoutResources);
+    const checkoutDbDir = checkoutResources === null ? null : trustedCheckoutDbDir(checkoutResources);
     // As a build itself: where nothing can confine them, they run only when an instance operator allowed unconfined agents
     // (and the run says so: its checks ran without a sandbox, whatever was sealed).
     if (!available()) {
-      if (store.unfencedAgentsAllowed()) { store.stampRunCheckAccess(runId, "unsandboxed"); stampLaunch(store, [runId], unfencedStamp()); return inner(file, args, options); }
+      if (store.unfencedAgentsAllowed()) { store.stampRunCheckAccess(runId, "unsandboxed"); stampLaunch(store, [runId], unfencedStamp()); return inner(file, args, { ...options, env: { ...checkoutEnv, ...options?.env } }); }
       return { code: 1, stdout: "", stderr: `${noConfinementWords("the build's commands", "they didn't run")}\n`, timedOut: false, notFound: false };
     }
     const localMode = localModeOn(store);
@@ -2095,16 +2114,15 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
       // while local mode is on (easy-start C5): then they run in the fence, sandboxed.
       if (unsandboxed) {
         stampLaunch(store, [runId], unfencedStamp());
-        return await inner(file, args, { ...options, env: { ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp } });
+        return await inner(file, args, { ...options, env: { ...checkoutEnv, ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp } });
       }
-      const fenced = await runFence(store, runId, "command", undefined, own, writes, sandbox, null, customEvidenceRoot);
+      const fenced = await runFence(store, runId, "command", undefined, own, writes, sandbox, null, customEvidenceRoot, false, checkoutDbDir === null ? [] : [checkoutDbDir]);
       if (fenced.problem !== undefined) return { code: 1, stdout: "", stderr: `${fenced.problem}\n`, timedOut: false, notFound: false };
-      if (fenced.fence.length === 0) { stampLaunch(store, [runId], unfencedStamp()); return inner(file, args, options); }
+      if (fenced.fence.length === 0) { stampLaunch(store, [runId], unfencedStamp()); return inner(file, args, { ...options, env: { ...checkoutEnv, ...options?.env } }); }
       // A self-hosted check's own database (child-database.ts) is the command's to write too.
       const database = options?.env?.["TOOLROLL_DB"];
       const checkData = database === undefined || fenced.grants.writes === undefined ? null : grantFolder(dirname(database), false);
       const grants: FenceGrants = checkData === null ? fenced.grants : { ...fenced.grants, writes: { ...fenced.grants.writes!, subpaths: [...fenced.grants.writes!.subpaths, checkData] } };
-      const checkout = store.getRun(runId)?.worktree ?? null;
       const signIns = access !== "sign-ins" ? null : checkout === null ? { problem: "The check's checkout is unknown, so its sign-ins can't be granted." }
         : network === undefined ? { problem: "A check with sign-ins has no network sealed for it, so nothing ran." }
         : await signInsLaunch(temp, checkout, network);
@@ -2131,7 +2149,7 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
           fence: fenced.fence,
           fenceGrants: given,
           confinement: "required",
-          env: withoutLeadTokenEnv({ ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp, ...(fenced.cache === undefined || fenced.grants.writes === undefined ? {} : buildCacheEnv(fenced.cache)), ...signIns?.env, ...fastGh?.env }),
+          env: withoutLeadTokenEnv({ ...checkoutEnv, ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp, ...(fenced.cache === undefined || fenced.grants.writes === undefined ? {} : buildCacheEnv(fenced.cache)), ...signIns?.env, ...fastGh?.env }),
           ...(signIns === null ? {} : { omitEnv: [...(options?.omitEnv ?? []), ...SIGN_INS_OMITTED_ENV] }),
         });
       } finally {
@@ -2166,12 +2184,15 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
     try {
       const temp = join(own, "tmp");
       mkdirSync(temp, { mode: 0o700 });
+      const checkoutResources = readVerifiedCheckoutResources(checkout);
+      const checkoutEnv = checkoutResources === null ? {} : checkoutResourceEnv(checkoutResources);
+      const checkoutDbDir = checkoutResources === null ? null : trustedCheckoutDbDir(checkoutResources);
       // Not sandboxed (check-access.ts): the project's checks are trusted by the whole instance, as before 0.9.66. Never
       // while local mode is on (easy-start C5): then they run in the fence, sandboxed.
       if (unsandboxed) {
         beforeLaunch?.();
         stampLaunch(store, stampRuns, unfencedStamp());
-        return await inner(file, args, { ...options, env: { ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp } });
+        return await inner(file, args, { ...options, env: { ...checkoutEnv, ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp } });
       }
       let binding: WorktreeBinding;
       try { binding = trustedWorktreeBinding(repo, checkout); } catch {
@@ -2189,9 +2210,15 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
         return { code: 1, stdout: "", stderr: `${storageRefusalOf(error)?.message ?? "The check's fence could not be prepared, so nothing ran."}\n`, timedOut: false, notFound: false };
       }
       const boundary = taskBoundary({ worktree: checkout, provider: "command", binding, policy: sandbox.policy, storage });
-      const folders = runFolders(own);
-      const cache = buildCacheFolder(repo);
-      const allowed = store.projectWrites(repo) !== "workspace" ? null : writeAllowlist({ provider: "command", home: homedir(), worktree: checkout, binding, launchFolder: own, cache });
+      const baseFolders = runFolders(own);
+      const folders = checkoutDbDir === null ? baseFolders : { ...baseFolders, alsoOwn: [checkoutDbDir] };
+      const cache = checkoutBuildCacheFolder(repo, checkout, homedir());
+      const workspaceWrites = store.projectWrites(repo) === "workspace";
+      if (workspaceWrites) {
+        const depsRoot = databaseFile !== "" && databaseFile !== ":memory:" ? sharedDepsRoot(databaseFile) : null;
+        seedCheckoutCache(depsRoot === null ? "" : sharedRepoCacheDir(depsRoot, repo), cache);
+      }
+      const allowed = !workspaceWrites ? null : writeAllowlist({ provider: "command", home: homedir(), worktree: checkout, binding, launchFolder: own, cache, extraWritable: checkoutDbDir === null ? [] : [checkoutDbDir] });
       const database = options?.env?.["TOOLROLL_DB"];
       const checkData = allowed === null || database === undefined ? null : grantFolder(dirname(database), false);
       const launch = fenceFor("check", { databaseFile, worktree: checkout, boundary, binding, runFolders: folders, poolRoots, storage, evidenceRoot: customEvidenceRoot, extra: allowed?.deny ?? [], linked: linkedFor(store, checkout),
@@ -2224,7 +2251,7 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
           fence: launch.fence,
           fenceGrants: given,
           confinement: launch.confinement,
-          env: withoutLeadTokenEnv({ ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp, ...(allowed === null ? {} : buildCacheEnv(cache)), ...signIns?.env, ...fastGh?.env }),
+          env: withoutLeadTokenEnv({ ...checkoutEnv, ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp, ...(allowed === null ? {} : buildCacheEnv(cache)), ...signIns?.env, ...fastGh?.env }),
           ...(signIns === null ? {} : { omitEnv: [...(options?.omitEnv ?? []), ...SIGN_INS_OMITTED_ENV] }),
         });
       } finally {

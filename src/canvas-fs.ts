@@ -162,13 +162,14 @@ export class DirScope {
   listUpTo(dir: HeldDir, max: number): { names: string[]; more: boolean } {
     if (!this.holds(dir)) return { names: [], more: false };
     const names: string[] = [];
+    let inspected = 0;
     let more = false;
     let listing: ReturnType<typeof opendirSync>;
     try { listing = opendirSync(dir.path, { bufferSize: 32 }); } catch { return { names: [], more: false }; }
     try {
       for (let entry = listing.readSync(); entry !== null; entry = listing.readSync()) {
         counters.entriesRead += 1;
-        if (names.length >= max) { more = true; break; }
+        if (inspected++ >= max) { more = true; break; }
         if (plainName(entry.name)) names.push(entry.name);
       }
     } catch { return { names: [], more: false }; } finally { try { listing.closeSync(); } catch { /* already closed */ } }

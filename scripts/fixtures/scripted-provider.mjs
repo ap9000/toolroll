@@ -109,7 +109,12 @@ function spools(dir, homes = []) {
   for (const root of [...new Set([buildCacheRoot(), ...homes.map(home => buildCacheRoot(home))])]) {
     let projects = [];
     try { projects = readdirSync(root); } catch { continue; }
-    found.push(...projects.map(one => join(root, one, spoolName(dir))).filter(path => existsSync(path)));
+    for (const project of projects) {
+      // A project's cache folder, or one of its checkouts' own cache folders (agent-fence.ts checkoutBuildCacheFolder).
+      const candidates = [join(root, project, spoolName(dir))];
+      try { for (const checkout of readdirSync(join(root, project, "checkouts"))) candidates.push(join(root, project, "checkouts", checkout, spoolName(dir))); } catch { /* none */ }
+      found.push(...candidates.filter(path => existsSync(path)));
+    }
   }
   return found;
 }

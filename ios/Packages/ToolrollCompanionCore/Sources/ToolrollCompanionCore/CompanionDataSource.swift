@@ -355,6 +355,23 @@ public struct HarnessProblemDismissRequest: Codable, Equatable, Sendable {
         self.id = id
         self.idempotencyKey = idempotencyKey
     }
+
+    /// The inbox and Decide deck only remove a report the Mac confirmed.
+    public func submit(using dismiss: @Sendable (Self) async throws -> HarnessProblemDismissResult) async -> (ok: Bool, message: String) {
+        let fallback = "Couldn't dismiss this report. Try again."
+        do {
+            let reply = try await dismiss(self)
+            guard reply.ok, reply.id == id else { return (false, fallback) }
+            return (true, "Dismissed.")
+        } catch let rpc as CompanionRPCError where rpc.code != CompanionRPCError.invalidResponse {
+            let message = rpc.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (false, message.isEmpty ? fallback : message)
+        } catch let error as CompanionConnectionError {
+            return (false, CompanionCopy.loadFailure(error))
+        } catch {
+            return (false, fallback)
+        }
+    }
 }
 
 public struct HarnessProblemDismissResult: Codable, Equatable, Sendable {

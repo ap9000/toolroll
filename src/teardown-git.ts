@@ -352,7 +352,7 @@ function teardownDoing(args: readonly string[]): string {
 
 /** What a build's git is doing, for an incident's notice. */
 function checkoutDoing(args: readonly string[]): string {
-  if (args.includes("worktree")) return args.includes("remove") ? "removing a checkout" : args.includes("add") ? "making a checkout" : "listing checkouts";
+  if (args.includes("worktree")) return args.includes("remove") ? "removing a checkout" : args.includes("move") ? "moving a checkout" : args.includes("add") ? "making a checkout" : "listing checkouts";
   if (args.some(arg => arg === "commit" || arg === "add" || arg === "merge" || arg === "rebase" || arg === "reset" || arg === "checkout" || arg === "switch")) return "saving a build's work";
   if (args.some(arg => arg === "fetch" || arg === "push")) return "updating a repository";
   return "reading a build's checkout";
@@ -618,7 +618,10 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
   const admin = realpathSync(mkdtempSync(join(root, `${kind}-gitdir-`)));
   const dispose = () => { rmSync(view, { recursive: true, force: true }); rmSync(admin, { recursive: true, force: true }); };
   const initial = new Map<string, string | null>();
-  const priorWorktrees = new Set<string>();
+  // Each checkout's gitdir is snapshotted only for a `worktree move` (the one write that rewrites an existing entry);
+  // other writes keep just the names (undefined), so a git write doesn't open every checkout's gitdir file.
+  const priorWorktrees = new Map<string, string | null | undefined>();
+  const trackMoves = doing === "moving a checkout";
   try {
     let config = regularFileBytes(join(dirs.common, "config"));
     if (config === null) throw new Error("the checkout's git config couldn't be read as a plain file");
@@ -664,7 +667,11 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
     if (kind === "write") {
       const folder = join(dirs.common, "worktrees");
       if (!existsSync(folder)) { try { mkdirSync(folder); } catch { /* git reports it if it needs the folder */ } }
-      try { for (const id of readdirSync(folder)) priorWorktrees.add(id); } catch { /* none yet */ }
+      try {
+        for (const id of readdirSync(folder)) {
+          priorWorktrees.set(id, trackMoves ? regularFile(join(folder, id, "gitdir"))?.trim() ?? null : undefined);
+        }
+      } catch { /* none yet */ }
     }
     // Watchman's synchronization markers aren't Git state. A checkout can have tens of thousands of stale cookies.
     // Leave them in place and out of the temporary view. The repository pin checks still walk the real paths.
@@ -968,11 +975,13 @@ function carryBack(admin: string, gitdir: string, initial: ReadonlyMap<string, s
  * names a view that no longer exists, so the checkout is unusable either way); it refuses. Null when every such
  * checkout is bound, or why one isn't.
  */
-function relinkAdded(view: string, common: string, prior: ReadonlySet<string>): string | null {
+function relinkAdded(view: string, common: string, prior: ReadonlyMap<string, string | null | undefined>): string | null {
   let ids: string[];
-  try { ids = readdirSync(join(common, "worktrees")).filter(id => !prior.has(id)); } catch { return null; }
+  try { ids = readdirSync(join(common, "worktrees")); } catch { return null; }
   for (const id of ids) {
+    if (prior.has(id) && prior.get(id) === undefined) continue;
     const named = regularFile(join(common, "worktrees", id, "gitdir"))?.trim();
+    if (prior.has(id) && prior.get(id) === (named ?? null)) continue;
     if (named === undefined || !named.startsWith("/") || basename(named) !== ".git") continue;
     const stale = `gitdir: ${join(view, "worktrees", id)}`;
     let folder: string;

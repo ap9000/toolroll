@@ -50,14 +50,17 @@ function useMedia(query: string): boolean {
   return on;
 }
 
-/** The words a refusal page said, read from its HTML (the console's refusals are pages, not JSON). */
-async function refusalWords(response: Response): Promise<string> {
+/** The role check can return a refusal page before an in-place action sends its JSON reply. */
+async function refusalWords(response: Response): Promise<string | undefined> {
   try {
-    const text = await response.text();
+    const text = (await response.text()).trim();
+    if (text.startsWith("{")) {
+      const data = JSON.parse(text) as { words?: unknown; message?: unknown };
+      return [data.words, data.message].find((value): value is string => typeof value === "string" && value.trim() !== "")?.trim();
+    }
     const doc = new DOMParser().parseFromString(text, "text/html");
-    const said = doc.querySelector(".problem")?.textContent?.trim();
-    return said ? `Couldn’t answer: ${said}. Nothing changed.` : "Couldn’t answer. Nothing changed.";
-  } catch { return "Couldn’t answer. Nothing changed."; }
+    return doc.querySelector(".k-refusal .k-notice[role=alert], .problem, .k-out-sub")?.textContent?.trim();
+  } catch { return undefined; }
 }
 
 /** Parse the numeric notification id from a `harness-problem:<id>` row id, or null. */
@@ -67,6 +70,9 @@ function harnessProblemIdOf(rowId: string): number | null {
 }
 
 /** One-click Dismiss button for an agent-reported harness problem (rm-157 B3). */
+// Reports being dismissed right now, shared by the row and the open panel so one press can't send twice.
+const dismissing = new Set<number>();
+
 function DismissHarnessProblemButton({
   problemId,
   rowId,
@@ -80,14 +86,15 @@ function DismissHarnessProblemButton({
   variant?: "primary" | "outline" | "ghost";
   sm?: boolean;
   onDone: (id: string, words: string) => void;
-  onError?: (msg: string) => void;
+  onError: (msg: string) => void;
 }) {
   const csrf = useContext(FormToken);
   const [busy, setBusy] = useState(false);
   const dismiss = async () => {
-    if (busy) return;
+    if (busy || dismissing.has(problemId)) return;
+    dismissing.add(problemId);
     setBusy(true);
-    onError?.("");
+    onError("");
     try {
       const response = await fetch(`/harness-problems/${problemId}/dismiss`, {
         method: "POST",
@@ -101,11 +108,11 @@ function DismissHarnessProblemButton({
         onDone(rowId, "Dismissed.");
         return;
       }
-      const data = await response.json().catch(() => null) as { words?: unknown } | null;
-      onError?.(typeof data?.words === "string" ? data.words : "Couldn’t dismiss this report. Nothing changed.");
+      onError(await refusalWords(response) || "Couldn’t dismiss this report. Try again.");
     } catch {
-      onError?.("Couldn’t reach Toolroll. Nothing changed; try again.");
+      onError("Couldn’t reach Toolroll. Try again.");
     } finally {
+      dismissing.delete(problemId);
       setBusy(false);
     }
   };
@@ -150,7 +157,11 @@ function Question({ row }: { row: BrowserHomeRow }) {
     setBusy(true); setError(null);
     try {
       const response = await fetch(`/d/${question.id}/answer`, { method: "POST", credentials: "same-origin", headers: keyed({}), body: new URLSearchParams({ csrf, choice }), signal: AbortSignal.timeout(15_000) });
-      if (!response.ok) { setError(await refusalWords(response)); return; }
+      if (!response.ok) {
+        const said = await refusalWords(response);
+        setError(said ? `${sentence(`Couldn’t answer: ${said}`)} Nothing changed.` : "Couldn’t answer. Nothing changed.");
+        return;
+      }
       setDone(true);
       // The row leaves once the page reads itself again.
       window.setTimeout(nudge, 500);
@@ -259,6 +270,7 @@ export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDe
   const [gone, setGone] = useState<ReadonlySet<string>>(() => new Set());
   const [leaving, setLeaving] = useState<string | null>(null);
   const [said, setSaid] = useState<Said>(null);
+  const [dismissErrors, setDismissErrors] = useState<Record<number, string>>({});
   const [selecting, setSelecting] = useState(false);
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
   const [moveOpen, setMoveOpen] = useState<{ tasks: MoveTaskRef[]; trigger: HTMLElement | null } | null>(null);
@@ -304,6 +316,9 @@ export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDe
   // The task a link named (?task=), as the page's own address says it: the server's render and the browser's agree.
   const named = searchOf(usePagePath()).get("task");
   const [selected, setSelected] = useState<string | null>(named);
+  // The latest choice, for a late answer: it must not move the person off a row they picked meanwhile.
+  const selectedNow = useRef(selected);
+  selectedNow.current = selected;
   // The drawer opens only for a row the person chose (or one a link named); a wide desk always shows the panel.
   const [open, setOpen] = useState<boolean>(named !== null);
   const list = useRef<HTMLDivElement>(null);
@@ -316,8 +331,10 @@ export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDe
     const next = items.filter(one => one.id !== id)[Math.max(0, at)] ?? null;
     setSaid({ title: items[at]?.title ?? id, words });
     setLeaving(id);
-    setSelected(next?.id ?? null);
-    keepSelection(next?.id ?? null);
+    if (selectedNow.current === id || selectedNow.current === null) {
+      setSelected(next?.id ?? null);
+      keepSelection(next?.id ?? null);
+    }
     if (drawer) setOpen(false);
     // Work re-reads only once the row has gone: a read that landed first would clear `gone` and the row would then stay
     // hidden even where the task still waits on the person for something else.
@@ -412,6 +429,9 @@ export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDe
             {section.items.map(item => {
               const canPick = selecting && movableById.has(item.id);
               const checked = canPick && picked.has(item.id);
+              const problemId = harnessProblemIdOf(item.id);
+              const error = problemId === null ? undefined : dismissErrors[problemId];
+              const quote = item.home?.agentQuote;
               return <div key={item.id} data-row={item.id} data-selected={item.id === shownId && !oneColumn ? "" : undefined}
                 className={`so-work-row${item.id === leaving ? " so-ti-leave" : ""}${canPick ? " so-work-row-pick" : ""}`}
                 onClick={event => {
@@ -436,10 +456,14 @@ export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDe
                   meta={[item.meta, presenceSummary(presence?.tasks[item.id])].filter(Boolean).join(" · ")}
                   action={item.task?.tidy?.label === "Restore"
                     ? <RestoreAct tidy={item.task.tidy} />
-                    : harnessProblemIdOf(item.id) !== null
-                      ? <DismissHarnessProblemButton problemId={harnessProblemIdOf(item.id)!} rowId={item.id} onDone={done} />
+                    : problemId !== null
+                      ? <DismissHarnessProblemButton problemId={problemId} rowId={item.id} onDone={done}
+                          onError={message => setDismissErrors(previous => ({ ...previous, [problemId]: message }))} />
                       : <KLinkButton sm label={item.act} href={item.href} tabIndex={-1} />}
-                  message={item.home?.agentQuote != null ? <AgentQuoteBlock quote={item.home.agentQuote} inline /> : undefined} />
+                  message={error || quote ? <>
+                    {error && <KNotice>{error}</KNotice>}
+                    {quote && <AgentQuoteBlock quote={quote} inline />}
+                  </> : undefined} />
               </div>;
             })}
           </section>)}

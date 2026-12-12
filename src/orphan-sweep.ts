@@ -22,6 +22,7 @@ import { processCensus, protectedProcesses, stopProcesses, type ProcessRow, type
 import type { Store } from "./store.js";
 import { tempOwner, testTempFolders, type TempOwner } from "./test-temp.js";
 import type { WorktreePool } from "./worktree.js";
+import { LSOF } from "./lsof.js";
 
 const DAY_MS = 86_400_000;
 /** `ps` ages are whole seconds. */
@@ -46,7 +47,7 @@ export function locateProcesses(pids: readonly number[]): Map<number, Located> {
   for (let at = 0; at < pids.length; at += 400) {
     let text: string;
     try {
-      text = execFileSync("lsof", ["-nP", "-a", "-p", pids.slice(at, at + 400).join(","), "-d", "cwd,txt", "-Fpfn"], { encoding: "utf8", timeout: 30_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"], env: withoutLeadTokenEnv(process.env) });
+      text = execFileSync(LSOF, ["-nP", "-a", "-p", pids.slice(at, at + 400).join(","), "-d", "cwd,txt", "-Fpfn"], { encoding: "utf8", timeout: 30_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"], env: withoutLeadTokenEnv(process.env) });
     } catch (error) {
       // lsof exits 1 when some pid has gone or can't be read; what it printed still stands. No output at all: unreadable.
       const out = (error as { stdout?: unknown }).stdout;

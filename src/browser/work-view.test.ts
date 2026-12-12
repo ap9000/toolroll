@@ -438,12 +438,21 @@ test("B1: WorkView renders harness-problem agent text only in attributed quote b
   expect(paneQuote!.querySelector("blockquote")?.textContent).toBe("Untrusted text with `backticks` and <b>tags</b>");
 });
 
-test("B3: WorkView lets a person dismiss a harness-problem report from its Needs-you row", async () => {
-  const fetchMock = vi.fn(async () => new Response(JSON.stringify({ outcome: "done", words: "Dismissed." }), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  }));
-  vi.stubGlobal("fetch", fetchMock);
+test.each([
+  { status: 403, words: "Only an approver can dismiss a harness problem.", html: false },
+  { status: 403, words: "An approver can dismiss a harness problem.", html: true },
+  { status: 500, words: "Couldn’t save the change. Try again.", html: false },
+  { status: 500, words: "Toolroll couldn't finish that. Open the page again to see what changed before you try again.", html: true },
+])("Dismiss keeps the report and shows the $status refusal in its row until retry (HTML: $html)", async ({ status, words, html }) => {
+  if (status === 500) narrow(390);
+  const page = status === 403
+    ? `<div class="k-refusal"><p class="k-notice" role="alert"><span>${words}</span></p></div>`
+    : `<div class="k-out"><p class="k-out-sub">${words}</p></div>`;
+  vi.mocked(fetch)
+    .mockResolvedValueOnce(html
+      ? new Response(page, { status, headers: { "content-type": "text/html" } })
+      : Response.json({ outcome: "refused", words }, { status }))
+    .mockResolvedValueOnce(Response.json({ outcome: "done", words: "Dismissed." }));
   const hpRow = row("harness-problem:77", {
     title: "An agent reported a problem with a credential",
     href: "/t/t-hp",
@@ -458,15 +467,55 @@ test("B3: WorkView lets a person dismiss a harness-problem report from its Needs
     },
   });
   await mount(view({
-    needs: [{ key: "unblock", label: "Unblock", count: 1, rows: [hpRow] }],
+    needs: [{ key: "unblock", label: "Unblock", count: 2, rows: [hpRow, { ...hpRow, id: "harness-problem:78" }] }],
     list: list({ rows: [] }),
   }));
 
-  const dismissBtn = document.querySelector<HTMLButtonElement>('[data-row="harness-problem:77"] [data-dismiss-harness-problem="77"]');
-  expect(dismissBtn).not.toBeNull();
-  await act(async () => { dismissBtn!.click(); await Promise.resolve(); });
-  expect(fetchMock).toHaveBeenCalledWith(
+  const report = document.querySelector('[data-row="harness-problem:77"]')!;
+  const dismiss = report.querySelector<HTMLButtonElement>('[data-dismiss-harness-problem="77"]')!;
+  await act(async () => dismiss.click());
+  expect(fetch).toHaveBeenCalledWith(
     "/harness-problems/77/dismiss",
     expect.objectContaining({ method: "POST" }),
   );
+  expect(report.isConnected).toBe(true);
+  expect(report.querySelector('[role="alert"]')?.textContent).toBe(words);
+  expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  expect(report.querySelector("blockquote")?.textContent).toBe(hpRow.agentQuote!.text);
+  expect(document.querySelector("[data-work-said]")).toBeNull();
+  await act(async () => dismiss.click());
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(report.querySelector('[role="alert"]')).toBeNull();
+  expect(document.querySelector("[data-work-said]")?.textContent).toContain("Dismissed.");
+});
+
+test("one Dismiss at a time per report, and a late success doesn't move a newer selection", async () => {
+  let finish: (response: Response) => void = () => {};
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+  const hpRow = row("harness-problem:77", {
+    title: "An agent reported a problem with a credential",
+    href: "/t/t-hp",
+    ask: "wrong",
+    group: "unblock",
+    reason: null,
+    line: "Check the credential, then retry.",
+    action: { label: "Open task", href: "/t/t-hp" },
+    agentQuote: { attribution: "Reported by builder in run #42 (task t-hp):", text: "GitHub token expired" },
+  });
+  const other = { ...hpRow, id: "harness-problem:78", title: "Second report" };
+  const third = { ...hpRow, id: "harness-problem:79", title: "Third report" };
+  await mount(view({
+    needs: [{ key: "unblock", label: "Unblock", count: 3, rows: [hpRow, other, third] }],
+    list: list({ rows: [] }),
+  }));
+  // The row's Dismiss and the open panel's Dismiss for the same report send one request between them.
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-dismiss-harness-problem="77"]')];
+  expect(buttons.length).toBeGreaterThanOrEqual(2);
+  await act(async () => { for (const one of buttons) one.click(); });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  // While it's in flight the person opens the third report; the late success must leave them there.
+  const thirdRow = document.querySelector<HTMLElement>('[data-row="harness-problem:79"]')!;
+  await act(async () => thirdRow.click());
+  await act(async () => finish(Response.json({ outcome: "done", words: "Dismissed." })));
+  expect(pane().querySelector(".so-open-t")?.textContent).toBe("Third report");
 });
