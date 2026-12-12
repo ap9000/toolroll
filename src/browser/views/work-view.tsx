@@ -197,6 +197,26 @@ type Section = { key: string; label: string; count: number; items: Item[] };
 const metaOf = (project: string | null, age: string): string => [project, age].filter(Boolean).join(" · ");
 /** A task carries its projected outcome even inside Needs you. Keep an approval refusal or a changed route
  * visible, and drop only the ordinary plan prompt. Non-task asks have their own line and action. */
+/** The row's leading status symbol (SF Symbols' circle family): its shape is scannable, its colour only where it means
+ * something. Decorative: the row's words say the same thing. */
+const GLYPH_PATHS: Record<string, string> = {
+  failed: "M6.5 6.5l5 5m0-5l-5 5",
+  done: "M5.6 9.2l2.3 2.3 4.5-4.9",
+  live: "M9 4.2a4.8 4.8 0 1 1-4.8 4.8",
+  needs: "M9 5.3v4.4m0 2.6v.1",
+  ask: "M9 5.3v4.4m0 2.6v.1",
+  muted: "M6 9h6",
+};
+function StatusGlyph({ tone: given, verified }: { tone: string; verified?: boolean }) {
+  // Verified work is the check; anything unknown is a quiet minus (an empty ring would read as a checkbox to tick).
+  const tone = verified ? "done" : given || "muted";
+  const filled = tone === "failed" || tone === "done" || tone === "needs";
+  return <svg className="so-glyph" data-tone={tone} viewBox="0 0 18 18" width="18" height="18" aria-hidden="true">
+    <circle cx="9" cy="9" r="7.6" className={filled ? "so-glyph-fill" : "so-glyph-ring"} />
+    {GLYPH_PATHS[tone] && <path d={GLYPH_PATHS[tone]} className="so-glyph-mark" />}
+  </svg>;
+}
+
 function homeItem(row: BrowserHomeRow, task?: BrowserTaskRow): Item {
   const ask = row.ask ?? "other";
   const act = row.action?.label ?? ASK_ACT[ask];
@@ -460,7 +480,7 @@ export function WorkView({ view, DecideDeck }: { view: BrowserWorkView; DecideDe
                   <input type="checkbox" className="so-work-check" aria-label={`Select ${item.title}`}
                     checked={checked} data-work-pick={item.id} onChange={() => togglePick(item.id)} />
                 )}
-                <KRow href={link} chip={null} title={item.title}
+                <KRow href={link} chip={<StatusGlyph tone={item.chip.tone} verified={/^Checks passed/.test(item.detail ?? "")} />} title={item.title}
                   desc={<><KChip word={item.chip.word} tone={item.chip.tone} />
                     {item.detail && item.detail !== item.chip.word && <> · {quote ? item.detail : <WithCode text={item.detail} />}</>}</>}
                   meta={[item.meta, presenceSummary(presence?.tasks[item.id])].filter(Boolean).join(" · ")}
