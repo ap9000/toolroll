@@ -85,7 +85,7 @@ import "./work.css";
 // roadmap.css builds as its own lazy CSS chunk (scripts/browser-build.mjs LAZY_STYLES), loaded only on /roadmap and /roadmap/:id.
 
 /** The task page's Result tab: the result view's own component, one per result run (its answers and drafts are that run's). */
-const taskResult: ResultSlot = (selected, csrf, current) => <SelectedResult key={`${selected.taskId}:${selected.build ?? ""}`} selected={selected} csrf={csrf} inTask={{ current }} />;
+const taskResult: ResultSlot = (selected, csrf, current, beforeDecision) => <SelectedResult key={`${selected.taskId}:${selected.build ?? ""}`} selected={selected} csrf={csrf} inTask={{ current }} beforeDecision={beforeDecision} />;
 import "../history.css";
 import { HydrationMark } from "../render-env.js";
 

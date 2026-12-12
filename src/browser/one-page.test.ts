@@ -180,7 +180,7 @@ test("How it ran stays whenever it has a number or a reason: only a run that kep
   expect(shown(none)).toBeNull();
 });
 
-test("the whole task page: the Ready status box holds the one completion, moved there only when nothing more is owed, and follows your check", () => {
+test("the whole task page: one completion follows the evidence and your check", () => {
   const card = { token: "assignment-ready", tone: "attention", label: "Ready", reasons: [], diagnostics: [], notices: null, attempts: [], lead: null,
     status: { headline: "Ready", tone: "attention", sentence: "Check the result, then accept it or send it back.", details: [], primaryAction: null, why: [] },
     action: { label: "Open result", href: "/t/t-1?tab=result", openResult: true } } as unknown as AssignmentCard;
@@ -188,17 +188,17 @@ test("the whole task page: the Ready status box holds the one completion, moved 
   const page = (selected: Selected, key: string) => act(() => root!.render(createElement(TaskView, { key, view: withRows("review", { status: card, result: { selected, current: true, attempts: [], revision: "r1" } }),
     details: false, csrf: "c", result: inTask })));
   const completions = () => host.querySelectorAll('form[action="/t/t-1/complete"]').length;
-  const statusAct = () => host.querySelector<HTMLElement>("[data-task-status] [data-result-status-act]");
+  const decisionBox = () => host.querySelector<HTMLElement>("[data-result-decision]");
   const decision = { label: "Accept", ready: true, why: null, effect: "Finishes the task." } as Selected["decision"];
   const facts = { accept: { ready: true }, runChecks: false, checksRunning: false, blocked: null, canRequest: false, need: null, next: null };
 
-  // Nothing owed: the decision's own exact-receipt completion is the status box's Mark complete, and only there.
+  // Nothing owed: the decision's own exact-receipt completion is Mark complete, and only there.
   page(selectedOf(5, { complete: { action: "/t/t-1/complete", receipt: "r".repeat(64), run: 5, returnTo: "/t/t-1" }, decision, actFacts: facts } as Partial<Selected>), "free");
-  expect(statusAct()?.querySelector("[data-ink-act=accept]")?.textContent).toBe("Mark complete");
+  expect(decisionBox()?.querySelector("[data-ink-act=accept]")?.textContent).toBe("Mark complete");
   expect(completions()).toBe(1);
   expect(host.querySelectorAll("[data-ink-act], [data-review-and-accept]").length).toBe(1);
 
-  // Your own check waits: the status box points to it and posts nothing; Accept waits, outline, below.
+  // Your own check waits: the status offers no completion. Accept waits in outline below the evidence.
   const emptyTabs = [
     { key: "summary" as const, label: "Summary", count: "", href: "#s", active: true },
     { key: "changes" as const, label: "Changes", count: "", href: "#c", active: false },
@@ -208,22 +208,26 @@ test("the whole task page: the Ready status box holds the one completion, moved 
     details: { runId: 6, runner: "b", provider: "claude", agent: null, finishedAt: null, base: null, head: null, headSource: null, evidenceSources: [], publication: { state: "none", words: "", prNumber: null, prUrl: null, ciState: "none", lastCheckAt: null, ciFailing: false }, links: [] } };
   const emptyChanges = { noTerminal: true, scout: false, stat: null, outsideTouches: [], files: [], canAnnotate: false, hasEditorLinks: false, diff: { kind: "none" as const } };
   const emptyChecks = { previousAssessment: [], noChangeNoDirect: false, hasProof: false, verdictLine: null, acceptedLine: null, signedCriteriaCount: 0, matrix: [], semanticCoverage: null, reviewConflict: false, repairChain: null, reviewerFindings: [], proofProblem: null, checkLog: null, agentChecks: null, screenshots: null, caveats: null, followUps: null, agentOwnAccount: [], reviewRetry: null };
-  const panel = { attributes: {}, heading: "", outcome: "", status: null, reviewHistory: null, attention: [], limits: [], tabs: emptyTabs, summary: emptySummary, changes: emptyChanges, checks: emptyChecks, history: null, learning: null,
+  const panel = { attributes: {}, heading: "", outcome: "Updated the copy.", status: null, reviewHistory: null, attention: [], limits: [], tabs: emptyTabs, summary: emptySummary, changes: emptyChanges, checks: emptyChecks, history: null, learning: null,
     request: null, canRequest: false, need: null, requestQuiet: false, requirements: null,
     youCheck: { lines: [], accept: null, items: [{ id: "c1", statement: "The copy reads clearly.", words: "", note: null, excerpts: [], shots: [] }] } } as unknown as BrowserResultPanel;
   page(selectedOf(6, { panel, complete: { action: "/t/t-1/complete", receipt: "r".repeat(64), run: 6, accept: { note: null }, returnTo: "/t/t-1" },
     decision: { ...decision!, base: { label: "Accept", ready: true, why: null } }, actFacts: facts } as Partial<Selected>), "yours");
-  expect(statusAct()?.querySelector("[data-review-and-accept]")?.textContent).toBe("Review and accept");
-  expect(statusAct()?.querySelector("form")).toBeNull();
+  const status = host.querySelector("[data-task-status]")!;
+  expect(status.querySelector("form, .k-chip")).toBeNull();
+  expect(status.textContent).toContain("Updated the copy.");
+  expect(status.textContent).not.toContain(card.status.sentence);
+  const precedes = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  expect(precedes(host.querySelector("[data-result-view=checks]")!, decisionBox()!)).toBe(true);
   expect(completions()).toBe(1);
   expect(host.querySelector('[data-result-decision] [data-accept-result]')?.hasAttribute("data-ink-act")).toBe(false);
-  // Looks right: the acceptance of your check is owed and recorded with it, so the status box's one act is Accept and
+  // Looks right: the acceptance of your check is owed and recorded with it, so the decision's one act is Accept and
   // finish (the same exact-receipt form, with accept=1), and the decision keeps no second Accept.
   act(() => host.querySelector<HTMLButtonElement>("[data-looks-right]")!.click());
-  expect(statusAct()?.querySelector("[data-ink-act=accept]")?.textContent).toBe("Accept and finish");
-  expect(statusAct()?.querySelector('input[name="accept"]')?.getAttribute("value")).toBe("1");
+  expect(decisionBox()?.querySelector("[data-ink-act=accept]")?.textContent).toBe("Accept and finish");
+  expect(decisionBox()?.querySelector('input[name="accept"]')?.getAttribute("value")).toBe("1");
   expect(completions()).toBe(1);
-  expect(host.querySelector('[data-result-decision] [data-accept-result]')).toBeNull();
+  expect(precedes(host.querySelector("[data-looks-right]")!, host.querySelector("[data-accept-result]")!)).toBe(true);
 });
 
 test("Can I merge? sits with a result in the Ready row: never loose under the rows, never on a research task", () => {
@@ -232,10 +236,10 @@ test("Can I merge? sits with a result in the Ready row: never loose under the ro
   // Still building: no result, so no merge answer anywhere on the page.
   render(withRows("building", { mergeReady }));
   expect(host.querySelector("[data-merge-ready]")).toBeNull();
-  // A result to review: the answer is in the Ready row, once, with a plain chip.
-  act(() => root!.render(createElement(TaskView, { key: "review", view: withRows("review", { mergeReady, result }), details: false, csrf: "c", result: shown })));
+  // A result to review: the answer is in the Ready row, once, without a second status.
+  act(() => root!.render(createElement(TaskView, { key: "review", view: withRows("review", { mergeReady, result }), details: false, csrf: "c", result: (one, _token, _current, beforeDecision) => createElement("div", null, shown(one), beforeDecision) })));
   expect([...host.querySelectorAll("[data-merge-ready]")].map(one => one.closest("[data-step-row]")?.getAttribute("data-step-row"))).toEqual(["ready"]);
-  expect(host.querySelector("[data-merge-ready] .k-chip")?.className).not.toMatch(/needs|ink/);
+  expect(host.querySelector("[data-merge-ready] .k-chip")).toBeNull();
   // A research task has nothing to merge.
   act(() => root!.render(createElement(TaskView, { key: "scout", view: withRows("review", { mergeReady, result, scout: true }), details: false, csrf: "c", result: shown })));
   expect(host.querySelector("[data-merge-ready]")).toBeNull();

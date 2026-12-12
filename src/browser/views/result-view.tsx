@@ -10,13 +10,12 @@
 import { Alert, Badge, BeforeAfterProof, Button, cn, PostForm } from "../ui/index.js";
 import { pairBeforeAfterShots } from "../../card-presentation.js";
 import { AlertTriangle, Check, ChevronDown, ChevronRight } from "lucide-react";
-import { useContext, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
 import type { BrowserCheckItem, BrowserResultPanel, BrowserResultView } from "../../browser-workspace.js";
 import { ACCEPT_NEEDS_REASON, acceptWithChecksOf, requirementsWordsOf, resultActsOf, type ResultActKind, type ResultActs } from "../../result-acts.js";
 import { toneOf } from "./tone.js";
 import { RecheckStoppedForm, RebuildForm, StatusDetails, StatusHeadline, statusWhyLines } from "./status-summary.js";
-import { ResultStatusAct, ResultStatusWarnings, RetryForm } from "./task-view.js";
+import { RetryForm } from "./task-view.js";
 import { threadWhen, whenTitle } from "./when.js";
 import { KButton, KInput, KLinkButton } from "../ui/kit/index.js";
 import { AgentReport } from "./agent-report.js";
@@ -227,14 +226,6 @@ function checkItemsOf(panel: BrowserResultPanel | null) {
 }
 const wordsOf = (item: { statement: string; words: string }): string => item.statement === "" ? item.words : item.statement;
 
-/** Bring the decision into view, its first act ready to press. */
-function goToDecision() {
-  const decision = document.getElementById("result-decision");
-  if (decision === null) return;
-  decision.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
-  decision.querySelector<HTMLElement>("[data-result-acts] :is(button, a)")?.focus({ preventScroll: true });
-}
-
 /** Bring an unanswered check into view, its Looks right ready to press. */
 function goToCheck(id: string) {
   const item = document.querySelector<HTMLElement>(`[data-check-item="${CSS.escape(id)}"]`);
@@ -305,42 +296,27 @@ function CheckItems({ panel, chatHref, answers, answer }: { panel: BrowserResult
 /** The decision, after the evidence: exactly one ink act, the one that resolves the result (result-acts.ts),
  * never a link elsewhere, and at most one outline act beside it, in one row with an 8px gap. A result that
  * can't be accepted says why in one line first. Under them, what accepting does. Accept and finish is one
- * request: the acceptance a person owes (their own checks, or a reason) and the completion together. On a
- * phone it docks at the bottom, compact: the ink act and More, which opens the rest. */
-function Decision({ selected, csrf, acts: chosen, decision, firstUnanswered, statusSlot = null }: { selected: Selected; csrf: string; acts: ResultActs; decision: Selected["decision"]; firstUnanswered: string | null;
-  /** On a task page, the Ready status box's act slot (ResultStatusAct): the status's one act goes there. */
-  statusSlot?: HTMLElement | null }) {
+ * request: the acceptance a person owes (their own checks, or a reason) and the completion together. */
+function Decision({ selected, csrf, acts, decision, firstUnanswered, current }: { selected: Selected; csrf: string; acts: ResultActs;
+  decision: Selected["decision"]; firstUnanswered: string | null; current: boolean }) {
   const { next } = selected;
-  const [more, setMore] = useState(false);
   const complete = selected.complete;
   const need = selected.panel?.need ?? null;
   const youCheck = selected.panel?.youCheck ?? null;
   // Nothing here can finish it: the acceptance alone, as the Needs you act (or the person's own checks) has it.
   const accept = complete === null ? need?.accept ?? (youCheck?.accept == null ? null : { ...youCheck.accept, note: null }) : null;
-  const shown = [chosen.primary, chosen.secondary].filter((one): one is ResultActKind => one !== null);
+  const shown = [acts.primary, acts.secondary].filter((one): one is ResultActKind => one !== null);
   const why = shown.includes("accept") ? decision?.why ?? null : null;
   // The words over the reason field an acceptance asks for, when it does.
   const reason = !shown.includes("accept") ? null : complete !== null ? complete.accept?.note ?? null : accept?.note ?? null;
   // "Accepting needs a reason" labels the reason field when that field is here; it isn't said twice.
   const reasonHere = reason !== null || shown.includes("accept-anyway");
-  const line = chosen.line === ACCEPT_NEEDS_REASON && reasonHere ? null : chosen.line ?? why;
-  // The status box's one act (a task page's Ready row). Mark complete is this result's own Accept form, moved up, only
-  // when that path already completes it with nothing owed: every requirement met, checks passed, no acceptance or reason
-  // to record. Otherwise, while Accept waits in outline (a check of yours unanswered, checks not run), Review and accept
-  // takes the person to their check, or to the decision; it never posts. Anything else keeps its ink act down here.
-  const markComplete = statusSlot !== null && chosen.primary === "accept" && reason === null && decision?.ready === true && complete !== null && complete.accept == null;
-  // An acceptance owed (your checks answered, or a reason) with checks passed: the same form moves up as Accept and
-  // finish, one request recording the acceptance (accept=1, and its required reason field when one is owed) and the completion.
-  const acceptAndFinish = statusSlot !== null && chosen.primary === "accept" && decision?.ready === true && complete !== null && complete.accept != null;
-  const reviewFirst = statusSlot !== null && chosen.primary === null && chosen.secondary === "accept";
-  const statusAct: ReactNode = markComplete ? act("accept", true, "Mark complete")
-    : acceptAndFinish ? act("accept", true, "Accept and finish")
-    : reviewFirst ? <KLinkButton variant="primary" label="Review and accept" href={firstUnanswered !== null ? "#you-check-title" : "#result-decision"} data-review-and-accept=""
-        onClick={(event: MouseEvent<HTMLAnchorElement>) => { event.preventDefault(); if (firstUnanswered !== null) goToCheck(firstUnanswered); else goToDecision(); }} />
+  const line = acts.line === ACCEPT_NEEDS_REASON && reasonHere ? null : acts.line ?? why;
+  // The same exact-receipt form stays after the evidence as the person's answers change.
+  const finish = current && acts.primary === "accept" && decision?.ready === true && complete !== null
+    ? complete.accept != null ? "Accept and finish" : reason === null ? "Mark complete" : null
     : null;
-  // Moved up, it isn't here twice.
-  const acts: ResultActs = markComplete || acceptAndFinish ? { ...chosen, primary: null } : chosen;
-  function act(kind: ResultActKind, ink: boolean, label?: string): ReactNode {
+  function act(kind: ResultActKind, ink: boolean): ReactNode {
     const variant = ink ? "attention" as const : "outline" as const;
     const mark = { "data-act": kind, ...(ink ? { "data-ink-act": kind, "data-primary-action": "" } : {}) };
     switch (kind) {
@@ -369,7 +345,7 @@ function Decision({ selected, csrf, acts: chosen, decision, firstUnanswered, sta
             <label htmlFor="accept-reason" className="k-label" data-accept-needs-reason>{ACCEPT_NEEDS_REASON}</label>
             <KInput id="accept-reason" type="text" name="note" maxLength={500} required placeholder={reason} />
           </>}
-          <KButton type="submit" variant={ink ? "primary" : "outline"} label={label ?? decision.label} {...mark} data-accept-result="" />
+          <KButton type="submit" variant={ink ? "primary" : "outline"} label={finish ?? decision.label} {...mark} data-accept-result="" />
         </PostForm>;
       }
       case "accept-anyway": {
@@ -407,31 +383,21 @@ function Decision({ selected, csrf, acts: chosen, decision, firstUnanswered, sta
         return next === null ? null : <ResultNextControl key={kind} control={next.control} className="so-result-next phone:w-full" />;
     }
   }
-  const lifted = statusSlot !== null && statusAct !== null ? createPortal(statusAct, statusSlot) : null;
-  if (acts.primary === null && acts.secondary === null && next === null && selected.failure == null) return lifted;
-  const here = [acts.primary, acts.secondary].filter((one): one is ResultActKind => one !== null);
-  const effect = decision !== null && here.includes("accept") ? decision.effect : null;
-  // On a phone the dock shows one row, the ink act and More; More opens the line, the outline act and what accepting does.
-  const tucked = acts.primary !== null ? acts.secondary : null;
-  const hasMore = tucked !== null || line !== null || next !== null || effect !== null;
-  const rest = more ? "" : "phone:hidden";
-  // The decision is the result's approval box (src/design/KIT.md slots): waiting on you while Accept is its act.
-  return <>{lifted}<section id="result-decision" data-result-decision={acts.primary ?? "none"} aria-label="Decision" data-dock={more ? "open" : "compact"}
-    className={cn("k-slots so-result-decision", acts.primary === "accept" && "wait")}>
-    {line !== null && <p className={cn("flex max-w-[75ch] gap-2 text-body", rest)} data-decision-why {...(acts.line === null ? {} : { "data-cant-accept": "" })}>
+  if (shown.length === 0 && next === null && selected.failure == null) return null;
+  const effect = shown.includes("accept") ? decision?.effect ?? null : null;
+  return <section id="result-decision" data-result-decision={acts.primary ?? "none"} aria-label="Decision" className="so-result-decision k-sec">
+    {line !== null && <p className="flex max-w-[75ch] gap-2 text-body" data-decision-why {...(acts.line === null ? {} : { "data-cant-accept": "" })}>
       <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />{line}</p>}
     {selected.failure != null && selected.failure.retry === null && <p className="max-w-[75ch] text-body" data-failure-suggestion>
       <span className="font-semibold">What to change.</span> <span className="text-muted-foreground">{selected.failure.suggestion}</span></p>}
     {/* What comes next (notes ready, CI failing, no build): one line, whatever the acts. */}
-    {next !== null && <p className={cn("max-w-[75ch] text-body", rest)} data-next-action={next.kind}>
+    {next !== null && <p className="max-w-[75ch] text-body" data-next-action={next.kind}>
       <span className="font-semibold">{next.title}.</span> <span className="text-muted-foreground">{next.detail}</span></p>}
-    {here.length > 0 && <div className={cn("flex flex-wrap items-center gap-2 phone:flex-nowrap phone:items-stretch", reason !== null && "flex-col items-start gap-3 phone:flex-row phone:items-stretch phone:gap-2", more && "phone:flex-wrap")} data-result-acts>
-      <div className="contents phone:flex phone:min-w-0 phone:flex-1 phone:flex-col">{acts.primary !== null ? act(acts.primary, true) : acts.secondary !== null && act(acts.secondary, false)}</div>
-      {tucked !== null && <div className={cn("contents phone:order-last phone:basis-full phone:flex-col", more ? "phone:flex" : "phone:hidden")}>{act(tucked, false)}</div>}
-      {hasMore && <KButton variant="ghost" className="k-phone-only" aria-expanded={more} label={more ? "Less" : "More"} data-dock-more="" onClick={() => setMore(open => !open)} />}
+    {shown.length > 0 && <div className="k-acts" data-result-acts>
+      {shown.map(kind => act(kind, kind === acts.primary))}
     </div>}
-    {effect !== null && <p className={cn("k-slot-terms", rest)} data-decision-effect>{effect}</p>}
-  </section></>;
+    {effect !== null && <p className="k-slot-terms" data-decision-effect>{effect}</p>}
+  </section>;
 }
 
 /** Summary / Changes / Checks. The tab links keep the page script's
@@ -618,7 +584,7 @@ const HEADER_OWNED: ReadonlySet<ResultActKind> = new Set(["retry", "rebuild", "r
  * "You check this one" live here, so the Requirements row and the decision follow each one at once. On a task page's
  * Result tab (`inTask`) the task's header already says the current result's status and holds its Retry, Build again and
  * Check again: those aren't repeated here. */
-export function SelectedResult({ selected, csrf, inTask }: { selected: Selected; csrf: string; inTask?: { current: boolean } }) {
+export function SelectedResult({ selected, csrf, inTask, beforeDecision }: { selected: Selected; csrf: string; inTask?: { current: boolean }; beforeDecision?: ReactNode }) {
   const [answers, setAnswers] = useState<Answers>(new Map());
   const answer = (id: string, to: Answer | null) => setAnswers(previous => { const next = new Map(previous); if (to === null) next.delete(id); else next.set(id, to); return next; });
   const items = checkItemsOf(selected.panel);
@@ -631,20 +597,15 @@ export function SelectedResult({ selected, csrf, inTask }: { selected: Selected;
   const owned = (kind: ResultActKind | null): ResultActKind | null => inTask?.current === true && kind !== null && HEADER_OWNED.has(kind) ? null : kind;
   const acts = inTask?.current === true ? { ...chosen, primary: owned(chosen.primary), secondary: owned(chosen.secondary) } : chosen;
   const checks = selected.panel?.youCheck != null ? <CheckItems panel={selected.panel} chatHref={selected.chatHref} answers={answers} answer={answer} /> : null;
-  // A task page's Ready status box takes the status's one act (task-view.tsx ResultStatusAct); only for the current result.
-  const slot = useContext(ResultStatusAct);
-  const decide = <Decision selected={selected} csrf={csrf} acts={acts} decision={decision} firstUnanswered={unanswered[0]?.id ?? null} statusSlot={inTask?.current === true ? slot : null} />;
-  // Leading a task page, the result's own warnings read in its status box, above the act that completes it.
-  const warnings = useContext(ResultStatusWarnings);
-  // What the agent says about its own work, and what a person said (one-workspace S5): after the outcome and caveats,
-  // before the evidence and the act, so what it left undone and its risks are read before anyone accepts.
-  const card = <><StatusCard selected={selected} acts={acts} answers={answers} bare={inTask?.current === true} />
-    <AgentReport report={selected.agentReport} said={selected.youSaid} selfCheck={selected.selfCheck} /></>;
+  const review = <>
+    <AgentReport report={selected.agentReport} said={selected.youSaid} selfCheck={selected.selfCheck} />
+    {beforeDecision}
+    {checks}
+    <Decision selected={selected} csrf={csrf} acts={acts} decision={decision} firstUnanswered={unanswered[0]?.id ?? null} current={inTask?.current === true} />
+  </>;
   return <>
-    {inTask?.current === true && warnings !== null ? createPortal(card, warnings) : card}
-    {/* The decision comes after the evidence. The phone's dock sticks only within the person's checks and the
-        decision itself, so it can never rise over the status or the Summary facts above them. */}
-    {selected.panel !== null ? <Panel panel={selected.panel} runId={selected.build ?? 0}><div className="flex flex-col gap-4">{checks}{decide}</div></Panel> : <div className="flex flex-col gap-4">{checks}{decide}</div>}
+    <StatusCard selected={selected} acts={acts} answers={answers} bare={inTask?.current === true} />
+    {selected.panel !== null ? <Panel panel={selected.panel} runId={selected.build ?? 0}>{review}</Panel> : review}
     <Details selected={selected} />
   </>;
 }

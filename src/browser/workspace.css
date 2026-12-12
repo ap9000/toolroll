@@ -137,11 +137,8 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .so-workspace--kit [data-task-list] { max-width: 960px; }
 /* Projects: the chip column fits "12 waiting on you" (DESIGN.md "Peek chips"), the same width on every row. */
 @media (min-width: 761px) { [data-project-list] .k-row { grid-template-columns: 136px minmax(160px, 30%) minmax(0, 1fr) auto minmax(124px, max-content); } }
-/* The Ready status box's act slot (task-view.tsx ResultStatusAct): nothing in it, no empty acts row. */
-.k-slot-acts:has(> [data-result-status-act]:empty):not(:has(> :not([data-result-status-act]))) { display: none; }
 /* A link in running text on a task or result page is still a 44px target on a phone, without growing its line. */
 @media (max-width: 760px) {
-  [data-result-status-act] > :is(form, a), [data-result-status-act] > form > .k-btn { flex: 1 1 100%; width: 100%; }
   .so-workspace--kit :is(.result-files-lead, .so-task-fold p.meta) a { display: inline-flex; align-items: center; min-height: 44px; }
 }
 .so-workspace--kit .k-ph { display: none; }
@@ -542,7 +539,7 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .so-approval-step { display: grid; gap: var(--so-space-lg); min-width: 0; }
 /* The Approval card (the terms diet): its Headline and one line, the plan it signs, then the acts after the evidence —
  * sticky at the card's foot on a desk while reading (the [data-sticky] .approval-act pattern), the password note under. */
-.so-approval-step .k-slots .k-slot-status h2 { font: var(--so-typography-headline); color: var(--so-ink); }
+.so-approval-step .k-slots .k-slot-status h2, .so-task-outcome .k-slot-status h2 { font: var(--so-typography-headline); color: var(--so-ink); }
 .so-approval-step .k-slots .k-slot-text { color: var(--so-ink); font-size: var(--so-typography-body-font-size); }
 .so-approval-step .k-slot-body { min-width: 0; padding-top: var(--so-space-lg); border-top: 1px solid var(--so-line); }
 @media (min-width: 901px) {
@@ -613,18 +610,12 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
  * section under the status card; the secondary terms fold stays flat. */
 .so-task-approval details.task-secondary-approval { margin: 0; padding: 0; border: 0; background: none; box-shadow: none; }
 .so-task-approval section.task-plan-review { margin: 0; }
-/* "Can I merge?" (P1.6): one row per fact, its mark, and the blocker's act on the right; it wraps under on a phone. */
 /* The task's status box is not a decision: it keeps no empty room for an action or a note it doesn't have (an approval box keeps its fixed slots). */
-[data-task-status] > .k-slots > :is(.k-slot-acts, .k-slot-terms):empty { display: none; }
-.so-merge-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--so-space-sm); }
-.so-merge-head h3 { margin: 0; }
-.so-merge-say { margin: 0; color: var(--so-muted); font-size: 13px; line-height: 1.5; }
-.so-merge-rows { list-style: none; margin: var(--so-space-sm) 0 0; padding: 0; display: grid; gap: var(--so-space-xs); }
-.so-merge-rows > li { display: grid; grid-template-columns: 1.25em minmax(0, 1fr) auto; gap: var(--so-space-sm); align-items: start; padding: var(--so-space-xs) 0; border-top: 1px solid var(--so-line); }
-.so-merge-rows > li > :nth-child(n+3) { grid-column: 2 / -1; }
-.so-merge-rows > li > form.inline { grid-column: 3; }
-.so-merge-mark { color: var(--so-muted); text-align: center; }
-.so-merge-rows > li[data-mark="yes"] .so-merge-mark { color: var(--so-ink); }
+[data-task-status] > .k-slots > :is(.k-slot-acts, .k-slot-terms, .k-slot-body):empty { display: none; }
+.so-task-outcome [data-task-status] > .k-slots { padding: 0; border: 0; gap: var(--so-space-sm); overflow-wrap: anywhere; }
+.so-merge-rows { display: grid; gap: var(--so-space-sm); overflow-wrap: anywhere; }
+.so-merge-rows > li { display: grid; gap: var(--so-space-xs); }
+.so-merge-ready details .so-merge-rows { color: var(--so-muted); }
 /* A fold holding a single server card shows its content, not a second card. */
 .so-task-fold > div > .card:only-child { border: 0; padding: 0; background: none; box-shadow: none; }
 .so-task-fold > div > .card:only-child::before, .so-task-fold > div > .card:only-child::after { content: none; }
@@ -1046,29 +1037,36 @@ details.result-request-open > summary::marker { content: ""; }
 .so-thread { list-style: none; margin: 0; padding: 0; display: grid; }
 .so-thread-entry { padding: 9px 0; border-bottom: 1px solid var(--so-line); }
 .so-thread-line { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 10px; margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--so-muted); }
-.so-thread-line b { color: var(--so-ink); font-weight: 500; }
+.so-thread-line b, .so-merge-rows strong { color: var(--so-ink); font-weight: 500; }
 .so-thread-text { margin: var(--so-space-xs) 0 0 82px; font-size: 13px; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
 .so-thread-quote { padding: var(--so-space-sm) var(--so-space-md); border-left: 2px solid var(--so-field-line); background: var(--so-raised); border-radius: 0 var(--so-radius-sm) var(--so-radius-sm) 0; }
 .so-inline-form { display: inline; }
 .so-task-evidence { display: block; font-size: 12.5px; }
-.so-task-tools { flex: none; flex-wrap: nowrap; gap: 2px; }
+/* Give the title the whole line. Tools share the metadata row where there is room. */
+.so-task-page .k-dh { flex-wrap: wrap; align-items: center; gap: var(--so-space-xs); overflow-wrap: anywhere; }
+.so-task-page .k-dh > div { display: contents; }
+.so-task-page .k-dh h1 { width: 100%; font: var(--so-typography-display); }
+.so-task-tools { margin-left: auto; gap: 2px; }
 .k-slot-text > .so-task-evidence, .k-slot-text > [data-activity] { margin-top: 2px; }
 @media (max-width: 760px) {
   .so-thread-text { margin-left: 0; }
-  .so-task-tools .k-btn:not(.k-btn-icon) .k-face { font-size: 13px; }
+  .so-task-page .k-dh h1 { font-size: 22px; }
+  .so-task-tools { width: 100%; margin-left: calc(-1 * var(--so-phone-gutter)); }
+  [data-task-status] .k-facts { grid-template-columns: 104px minmax(0, 1fr); align-items: center; gap: var(--so-space-sm); }
+  [data-task-status] .k-facts dd { margin: 0; }
+  [data-task-status] .k-facts dd:has([data-long]) { grid-column: 1 / -1; }
+  .so-result-decision .k-acts > *, .so-result-decision form > .k-btn { width: 100%; }
 }
 
-/* Above-the-fold task vitals strip (views/task-view.tsx, views/work-view.tsx): agent, base, PR, blockers, usage
- * visible without opening the Details drawer or scrolling. Hairlines and quiet tokens only. */
+/* Task exceptions and costs. Routine facts stay in Details. */
 .so-task-vitals { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0; padding: 10px 0; border-top: 1px solid var(--so-line); border-bottom: 1px solid var(--so-line); font-size: 12.5px; line-height: 1.4; }
 .so-task-vital { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; max-width: 100%; }
 .so-task-vital > dt { margin: 0; color: var(--so-muted); flex: none; }
 .so-task-vital > dd { margin: 0; color: var(--so-ink); min-width: 0; overflow-wrap: anywhere; }
-.so-task-vital > dd a { color: var(--so-ink); text-decoration: underline; text-decoration-color: var(--so-field-line); text-underline-offset: 3px; }
+.so-task-vital > dd a { color: inherit; text-decoration: underline var(--so-field-line); text-underline-offset: 3px; }
 .so-task-vital > dd a:hover { text-decoration-color: var(--so-ink); }
 
 /* The result inside a task page (views/result-view.tsx): hairlines, no sheets or shadows (src/design/KIT.md). */
-.so-result-panel { display: grid; gap: 0; }
 @media (min-width: 901px) {
   /* Keep Summary / Changes / Checks reachable while scrolling a long diff. */
   .so-result-panel > .k-tabs { position: sticky; top: 0; z-index: 2; background: var(--so-paper); }
@@ -1076,8 +1074,7 @@ details.result-request-open > summary::marker { content: ""; }
 .so-result-body { padding: 14px 0 var(--so-space-xs); }
 .so-result-request-box { border-top: 1px solid var(--so-line); padding-top: 14px; display: grid; gap: 10px; scroll-margin-top: 16px; }
 .so-result-request-box.is-quiet:not(:has(details[open])) { display: none; }
-.so-result-decision [data-result-acts] { display: flex; flex-wrap: wrap; align-items: center; gap: var(--so-space-sm); }
-.so-result-decision [data-accept-with-reason] { display: grid; gap: 6px; max-width: 360px; }
+.so-result-decision { border-top: 1px solid var(--so-line); padding-top: var(--so-space-lg); }
 /* Server cards a kit page still places (holds, stop details, a scope ledger): one hairline box, never a raised sheet. */
 .so-workspace--kit :is(.k-doc, .k-work) :where(.card) { box-shadow: none; border: 1px solid var(--so-line); border-radius: var(--so-radius-card); background: var(--so-paper); }
 .so-workspace--kit :is(.k-doc, .k-work) :where(.card .card) { border: 0; padding: 0; }
