@@ -413,14 +413,11 @@ struct DecideDeckView: View {
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
-                chipView(word: card.chip, tone: card.chipTone)
+                statusView(word: card.chip, tone: card.chipTone)
                 if card.source == "roadmap" {
                     Text("Roadmap")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(ToolrollTheme.neutralInk)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(ToolrollTheme.neutralSoft, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 if !meta.isEmpty {
                     Text(meta)
@@ -579,19 +576,15 @@ struct DecideDeckView: View {
     }
 
     @ViewBuilder
-    private func chipView(word: String, tone: String) -> some View {
-        if tone == "needs" {
-            InkChip(text: word)
-        } else {
-            let fg: Color = tone == "failed" ? ToolrollTheme.dangerInk : tone == "done" ? ToolrollTheme.successInk : ToolrollTheme.ink
-            let bg: Color = tone == "failed" ? ToolrollTheme.dangerSoft : tone == "done" ? ToolrollTheme.successSoft : ToolrollTheme.neutralSoft
-            Text(word)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(fg)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+    private func statusView(word: String, tone: String) -> some View {
+        let state: WorkTone = switch tone {
+        case "needs", "ask": .needs
+        case "failed": .failed
+        case "done": .done
+        case "live": .live
+        default: .neutral
         }
+        StatusLabel(word: word, tone: state)
     }
 
     private var emptyState: some View {

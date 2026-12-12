@@ -89,11 +89,9 @@ private struct LocalAttachmentThumbnail: View {
 
             if let px = item.pixelSize, !px.isEmpty, nsImage != nil {
                 Text(px)
-                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(Color.black.opacity(0.62), in: Capsule())
+                    .font(.caption)
+                    .padding(3)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 3))
                     .padding(6)
             }
         }
@@ -282,7 +280,7 @@ struct LeadMessageRow: View {
             }
         } else {
             HStack(alignment: .top, spacing: wide ? 10 : 9) {
-                ProviderBrandGlyph(provider: "lead", size: wide ? 22 : 20, tinted: false, inTile: true)
+                ProviderBrandGlyph(provider: "lead", size: wide ? 22 : 20)
                     .padding(.top, 1)
 
                 VStack(alignment: .leading, spacing: wide ? 8 : 6) {
@@ -338,9 +336,9 @@ struct LeadMessageRow: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
-                Circle()
-                    .fill(cardDotColor(state: card.state, isData: card.data, isApprovalPending: isApprovalPending))
-                    .frame(width: 6, height: 6)
+                if !card.data {
+                    StatusGlyph(tone: cardTone(state: card.state, isApprovalPending: isApprovalPending))
+                }
                 Text(card.label.isEmpty ? card.kind.capitalized : card.label)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
@@ -503,13 +501,12 @@ struct LeadMessageRow: View {
         .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(ask.open ? ToolrollPalette.inputLine : ToolrollPalette.line, lineWidth: 1))
     }
 
-    private func cardDotColor(state: String, isData: Bool, isApprovalPending: Bool = true) -> Color {
-        if isData { return ToolrollPalette.muted }
+    private func cardTone(state: String, isApprovalPending: Bool) -> TaskStatusTone {
         switch state {
-        case "pending": return isApprovalPending ? ToolrollPalette.live : ToolrollPalette.muted
-        case "confirmed": return ToolrollPalette.success
-        case "refused": return ToolrollPalette.danger
-        default: return ToolrollPalette.muted
+        case "pending" where isApprovalPending: .needs
+        case "confirmed": .finished
+        case "refused": .failed
+        default: .unknown
         }
     }
 

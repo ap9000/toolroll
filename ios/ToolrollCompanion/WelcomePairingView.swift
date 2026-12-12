@@ -160,7 +160,7 @@ struct WelcomePairingView: View {
     private func pairingStep(number: String, text: LocalizedStringKey) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Text(number)
-                .font(.caption.monospaced().weight(.bold))
+                .font(.caption.weight(.bold))
                 .foregroundStyle(appearance.onSignal)
                 .frame(width: 20, height: 20)
                 .background(appearance.signal, in: Circle())
@@ -386,7 +386,7 @@ private struct PastePairingCodeView: View {
                             .accessibilityLabel("Pairing code")
                         if text.isEmpty {
                             Text("Paste the code from your Mac")
-                                .font(.footnote.monospaced())
+                                .font(.footnote)
                                 .foregroundStyle(ToolrollTheme.subtle)
                                 .padding(.horizontal, 15)
                                 .padding(.vertical, 14)

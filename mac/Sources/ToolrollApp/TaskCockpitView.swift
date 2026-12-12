@@ -76,6 +76,11 @@ public struct TaskCockpitView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollViewReader { proxy in
+                        if (row.check != nil || store.stepCards?.check != nil) &&
+                            store.stepCards?.review == nil && store.taskResult?.handoff == nil {
+                            let checks = row.checkSummary(steps: store.stepCards)
+                            StatusChip(tone: checks.tone, label: checks.label).padding(8)
+                        }
                         if let cards = store.stepCards?.cards, !cards.isEmpty {
                             pipelineStepperBar(cards: cards, proxy: proxy)
                             HairlineDivider()
@@ -166,18 +171,8 @@ public struct TaskCockpitView: View {
                             .frame(maxWidth: 860, alignment: .leading)
                             .frame(maxWidth: .infinity, alignment: .center)
                         }
-                        .safeAreaInset(edge: .bottom, spacing: 0) {
-                            if store.stepCards?.movedToRoadmap == nil && row.movedToRoadmap == nil {
-                                composerBar(taskId: row.id)
-                                    .background(
-                                        LinearGradient(
-                                            colors: [ToolrollPalette.ground.opacity(0), ToolrollPalette.ground.opacity(0.92)],
-                                            startPoint: .top,
-                                            endPoint: .bottom
-                                        )
-                                        .allowsHitTesting(false)
-                                    )
-                            }
+                        if store.stepCards?.movedToRoadmap == nil && row.movedToRoadmap == nil {
+                            composerBar(taskId: row.id)
                         }
                     }
                 }
@@ -297,7 +292,7 @@ public struct TaskCockpitView: View {
 
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
-                taskModeGlassSwitch
+                taskModePicker
                 branchCopyPill(branch: branch, maxWidth: 190)
                 if !siblings.isEmpty { parallelWorktreesMenu(row: row, siblings: siblings) }
                 if store.isTeamWorkspace { teamOwnerMenu(row: row) }
@@ -315,7 +310,7 @@ public struct TaskCockpitView: View {
             .padding(.vertical, 8)
 
             HStack(spacing: 8) {
-                taskModeGlassSwitch
+                taskModePicker
                 if let busy = store.busyLabel { busyPill(busy) }
                 Spacer(minLength: 8)
                 ToolrollGlassGroup(spacing: 6) {
@@ -327,7 +322,7 @@ public struct TaskCockpitView: View {
             .padding(.vertical, 8)
 
             HStack(spacing: 6) {
-                taskModeGlassSwitch
+                taskModePicker
                 Spacer(minLength: 6)
                 ToolrollGlassGroup(spacing: 6) {
                     previewCanvasButton(row: row, compactIconOnly: true)
@@ -340,34 +335,12 @@ public struct TaskCockpitView: View {
         .background(ToolrollPalette.ground)
     }
 
-    private var taskModeGlassSwitch: some View {
-        HStack(spacing: 2) {
-            ForEach(TaskViewMode.allCases) { mode in
-                let selected = store.taskViewMode == mode
-                Button {
-                    withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
-                        store.setTaskViewMode(mode)
-                    }
-                } label: {
-                    Text(mode.rawValue)
-                        .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
-                        .foregroundStyle(selected ? ToolrollPalette.ink : ToolrollPalette.muted)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 10)
-                        .frame(height: 22)
-                        .background(
-                            selected ? Color.white.opacity(0.14) : Color.clear,
-                            in: Capsule()
-                        )
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .contentShape(Capsule())
-            }
+    private var taskModePicker: some View {
+        Picker("Task view", selection: Binding(get: { store.taskViewMode }, set: { store.setTaskViewMode($0) })) {
+            ForEach(TaskViewMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
         }
-        .padding(2)
-        .toolrollGlassCapsule(interactive: true)
+        .labelsHidden()
+        .pickerStyle(.segmented)
         .fixedSize()
         .help("Activity: multi-agent runs, plan & approvals · Shell: interactive worktree shell (⌘T)")
     }
@@ -419,7 +392,7 @@ public struct TaskCockpitView: View {
             }
         } label: {
             HStack(spacing: 5) {
-                Circle().fill(ToolrollPalette.live).frame(width: 5.5, height: 5.5)
+                Image(systemName: "arrow.triangle.branch")
                 Text("\(siblings.count) parallel")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(ToolrollPalette.ink)
@@ -474,7 +447,7 @@ public struct TaskCockpitView: View {
 
     private func busyPill(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 11, design: .monospaced))
+            .font(.system(size: 11))
             .foregroundStyle(ToolrollPalette.muted)
             .lineLimit(1)
     }
@@ -640,9 +613,7 @@ public struct TaskCockpitView: View {
 
     private func inPlaceNoticeBar(_ notice: WorkbenchNotice) -> some View {
         HStack(spacing: 8) {
-            Circle()
-                .fill(notice.kind == .refusal ? ToolrollPalette.danger : ToolrollPalette.live)
-                .frame(width: 6, height: 6)
+            Image(systemName: notice.kind == .refusal ? "xmark.circle.fill" : "info.circle")
             Text(notice.message)
                 .font(.system(size: 12))
                 .foregroundStyle(notice.kind == .refusal ? ToolrollPalette.danger : ToolrollPalette.ink)
@@ -691,7 +662,6 @@ public struct TaskCockpitView: View {
 
     private func livingNowDoingStrip(_ nowDoing: OverviewNowDoing) -> some View {
         let isBlocked = nowDoing.phase == "worktree-blocked"
-        let accentColor = isBlocked ? ToolrollPalette.danger : ToolrollPalette.live
         let pillText = overviewAgentPillText(nowDoing)
         let primaryLabel = nowDoing.label.isEmpty ? (nowDoing.activeStep ?? "Working") : nowDoing.label
         let detailText: String? = {
@@ -703,9 +673,7 @@ public struct TaskCockpitView: View {
         }()
 
         return HStack(spacing: 10) {
-            Circle()
-                .fill(accentColor)
-                .frame(width: 7, height: 7)
+            StatusGlyph(tone: isBlocked ? .failed : .running)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -717,13 +685,9 @@ public struct TaskCockpitView: View {
 
                     if let pillText {
                         Text(pillText)
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(ToolrollPalette.muted)
                             .lineLimit(1)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(ToolrollPalette.raised, in: Capsule())
-                            .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
                     }
                 }
 
@@ -741,16 +705,12 @@ public struct TaskCockpitView: View {
             HStack(spacing: 8) {
                 if nowDoing.filesEdited > 0 {
                     Text("\(nowDoing.filesEdited) \(nowDoing.filesEdited == 1 ? "file" : "files")")
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(ToolrollPalette.ink)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .background(ToolrollPalette.raised, in: Capsule())
-                        .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
                 }
                 if let elapsed = nowDoing.elapsedSec {
                     Text(formatOverviewElapsed(elapsed))
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(ToolrollPalette.muted)
                         .monospacedDigit()
                 }
@@ -802,7 +762,7 @@ public struct TaskCockpitView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.muted)
                 Text("\(checklist.done)/\(checklist.total)")
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
                     .monospacedDigit()
                 Spacer()
@@ -868,20 +828,12 @@ public struct TaskCockpitView: View {
                         Text("−\(summary.deletions)")
                             .foregroundStyle(ToolrollPalette.danger)
                     }
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(ToolrollPalette.raised, in: Capsule())
-                    .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                    .font(.system(size: 11, weight: .medium))
                 }
                 if summary.hiddenBloatCount > 0 {
                     Text("\(summary.hiddenBloatCount) temp \(summary.hiddenBloatCount == 1 ? "file" : "files") hidden")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(ToolrollPalette.muted)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(ToolrollPalette.raised, in: Capsule())
-                        .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
                 }
             }
 
@@ -898,9 +850,7 @@ public struct TaskCockpitView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(Array(bullets.enumerated()), id: \.offset) { _, bullet in
                         HStack(alignment: .firstTextBaseline, spacing: 7) {
-                            Circle()
-                                .fill(ToolrollPalette.success)
-                                .frame(width: 4.5, height: 4.5)
+                            Image(systemName: "checkmark").accessibilityHidden(true)
                             Text(bullet)
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(ToolrollPalette.ink)
@@ -987,9 +937,7 @@ public struct TaskCockpitView: View {
 
     private var approvalStatusLabel: some View {
         HStack(spacing: 6) {
-            Circle()
-                .fill(ToolrollPalette.signal)
-                .frame(width: 6, height: 6)
+            StatusGlyph(tone: .needs)
             Text("Needs approval")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(ToolrollPalette.ink)
@@ -1065,7 +1013,7 @@ public struct TaskCockpitView: View {
         let elevatedLine = digest.elevatedScopeLine
         let linkedPin = store.linkedCanvasPins(forTaskId: row.id, projectName: row.project).first
         let pinnedPreviewImage = resolvePinnedPreviewImage(pin: linkedPin, projectName: row.project)
-        let modelLabel = store.stepCards?.modelLabel(forPhase: "build") ?? taskOrDefaultModel(forRole: "build")
+        let modelLabel = taskOrDefaultModel(forRole: "build")
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
@@ -1182,6 +1130,10 @@ public struct TaskCockpitView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
+            ForEach(digest.extraTerms) { term in
+                approvalDetailRow(term.label, term.words)
+            }
+
             HStack(spacing: 10) {
                 if let elevatedLine {
                     HStack(spacing: 5) {
@@ -1204,8 +1156,7 @@ public struct TaskCockpitView: View {
                     HStack(spacing: 4) {
                         Image(systemName: showApprovalDetails ? "chevron.down" : "chevron.right")
                             .font(.system(size: 9, weight: .semibold))
-                        Text("Details")
-                            .font(.system(size: 11.5, weight: .medium))
+                        Text("Approval details").font(.callout)
                     }
                     .foregroundStyle(ToolrollPalette.muted)
                     .padding(.horizontal, 6)
@@ -1219,6 +1170,7 @@ public struct TaskCockpitView: View {
             if showApprovalDetails {
                 VStack(alignment: .leading, spacing: 6) {
                     HairlineDivider()
+                    if let revision = digest.revision { approvalDetailRow("Revision", revision) }
                     if let agent = digest.agent {
                         approvalDetailRow("Execution", agent)
                     }
@@ -1227,9 +1179,6 @@ public struct TaskCockpitView: View {
                     }
                     if let wontTouch = digest.wontTouch {
                         approvalDetailRow("Won't touch", wontTouch)
-                    }
-                    ForEach(digest.extraTerms) { extra in
-                        approvalDetailRow(extra.label, extra.words)
                     }
                     if let digestValue = card.digest {
                         approvalDetailRow("Plan ref", String(digestValue.prefix(16)))
@@ -1330,9 +1279,7 @@ public struct TaskCockpitView: View {
 
     private func fallbackApprovalCard(taskId: String, summary: String) -> some View {
         HStack(spacing: 10) {
-            Circle()
-                .fill(ToolrollPalette.signal)
-                .frame(width: 6, height: 6)
+            StatusGlyph(tone: .needs)
             Text(ApprovalPlanDigest.cleanFaceText(summary))
                 .font(.system(size: 12.5))
                 .foregroundStyle(ToolrollPalette.ink)
@@ -1422,10 +1369,10 @@ public struct TaskCockpitView: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .center, spacing: 6) {
                 StatusChip(
-                    tone: store.stepCards?.review != nil ? .needs : (row.status == .finished ? .finished : .running),
+                    tone: store.stepCards?.review != nil ? .needs : row.displayTone,
                     label: store.stepCards?.review != nil ? "Ready to review" : "Research report"
                 )
-                cardHeaderMeta(project: row.project, model: store.stepCards?.modelLabel(forPhase: "build"))
+                cardHeaderMeta(project: row.project, model: taskOrDefaultModel(forRole: "build"))
                 Spacer(minLength: 8)
                 if let review = store.stepCards?.review {
                     Button(sendBackOpen ? "Close note" : "Send back") {
@@ -1484,9 +1431,8 @@ public struct TaskCockpitView: View {
 
                 if let summary = report.summary, !summary.isEmpty {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("SUMMARY")
-                            .font(.system(size: 10, weight: .semibold))
-                            .tracking(0.6)
+                        Text("Summary")
+                            .font(.headline)
                             .foregroundStyle(ToolrollPalette.muted)
                         Text(summary)
                             .font(.system(size: 13.5))
@@ -1495,27 +1441,21 @@ public struct TaskCockpitView: View {
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    .padding(13)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(ToolrollPalette.ground.opacity(0.65), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
                 }
 
                 if !report.items.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("KEY FINDINGS")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .tracking(0.6)
+                        Text("Key findings")
+                            .font(.headline)
                             .foregroundStyle(ToolrollPalette.muted)
                         ForEach(Array(report.items.enumerated()), id: \.element.id) { idx, item in
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                                     Text("\(idx + 1)")
-                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                        .font(.system(size: 11, weight: .bold))
                                         .foregroundStyle(ToolrollPalette.muted)
                                         .frame(width: 18, height: 18)
-                                        .background(ToolrollPalette.raised, in: Circle())
-                                        .overlay(Circle().strokeBorder(ToolrollPalette.line, lineWidth: 1))
                                     Text(item.title)
                                         .font(.system(size: 13.5, weight: .semibold))
                                         .foregroundStyle(ToolrollPalette.ink)
@@ -1537,7 +1477,7 @@ public struct TaskCockpitView: View {
                                             Image(systemName: "link")
                                                 .font(.system(size: 10))
                                             Text(item.url)
-                                                .font(.system(size: 11.5, design: .monospaced))
+                                                .font(.system(size: 11.5))
                                                 .lineLimit(1)
                                                 .truncationMode(.middle)
                                         }
@@ -1556,10 +1496,7 @@ public struct TaskCockpitView: View {
                                     .padding(.top, 2)
                                 }
                             }
-                            .padding(12)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(ToolrollPalette.ground.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
                         }
                     }
                 }
@@ -1568,9 +1505,8 @@ public struct TaskCockpitView: View {
                 let looseShots = report.shots.filter { !shownImages.contains($0.file) && $0.artifactUrl != nil }
                 if !looseShots.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("SCREENSHOTS")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .tracking(0.6)
+                        Text("Screenshots")
+                            .font(.headline)
                             .foregroundStyle(ToolrollPalette.muted)
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 10) {
@@ -1597,9 +1533,8 @@ public struct TaskCockpitView: View {
                 if !report.followUps.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         HairlineDivider()
-                        Text("RECOMMENDED NEXT STEPS")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .tracking(0.6)
+                        Text("Recommended next steps")
+                            .font(.headline)
                             .foregroundStyle(ToolrollPalette.muted)
                             .padding(.top, 2)
                         ForEach(report.followUps) { followUp in
@@ -1610,17 +1545,13 @@ public struct TaskCockpitView: View {
             }
         }
         .padding(18)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
-        )
+        .background(.background, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func codeResultSection(row: WorkRow, result: TaskResultResponse) -> some View {
         let review = store.stepCards?.review
         let blockers = review?.accept.blockers ?? []
-        let modelLabel = store.stepCards?.modelLabel(forPhase: "build") ?? taskOrDefaultModel(forRole: "build")
+        let modelLabel = taskOrDefaultModel(forRole: "build")
         let diffFileCount = store.diffResponse?.totals?.files ?? store.diffResponse?.files.count ?? 0
         let diffAdded = store.diffResponse?.totals?.added ?? store.diffResponse?.files.compactMap(\.added).reduce(0, +) ?? 0
         let diffRemoved = store.diffResponse?.totals?.removed ?? store.diffResponse?.files.compactMap(\.removed).reduce(0, +) ?? 0
@@ -1631,8 +1562,8 @@ public struct TaskCockpitView: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
                 StatusChip(
-                    tone: review != nil ? .needs : (row.status == .finished ? .finished : .running),
-                    label: review != nil ? "Ready to review" : "Completed"
+                    tone: review != nil ? .needs : row.status,
+                    label: review != nil ? "Ready to review" : row.word
                 )
                 cardHeaderMeta(project: row.project, model: modelLabel)
                 Spacer()
@@ -1689,14 +1620,9 @@ public struct TaskCockpitView: View {
             }
 
             HStack(spacing: 8) {
-                Circle()
-                    .fill(blockers.isEmpty ? ToolrollPalette.success : ToolrollPalette.danger)
-                    .frame(width: 6, height: 6)
-
-                Text(blockers.isEmpty ? "Checks passed" : (blockers.first ?? "Needs attention"))
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(blockers.isEmpty ? ToolrollPalette.ink : ToolrollPalette.danger)
-                    .lineLimit(1)
+                let checks = row.checkSummary(steps: store.stepCards)
+                StatusChip(tone: checks.tone, label: checks.label)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 if diffFileCount > 0 {
                     Text("·")
@@ -1707,7 +1633,7 @@ public struct TaskCockpitView: View {
                     Text("·")
                         .foregroundStyle(ToolrollPalette.muted)
                     Text("+\(diffAdded) −\(diffRemoved)")
-                        .font(.system(size: 11.5, design: .monospaced))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(ToolrollPalette.muted)
                     DiffStatPips(
                         additions: diffAdded,
@@ -1825,11 +1751,7 @@ public struct TaskCockpitView: View {
             }
         }
         .padding(16)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
-        )
+        .background(.background, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func handoffBulletGroup(title: String, items: [String]) -> some View {
@@ -1854,7 +1776,7 @@ public struct TaskCockpitView: View {
     }
 
     private func resultReviewCard(row: WorkRow, review: TaskReview) -> some View {
-        let modelLabel = store.stepCards?.modelLabel(forPhase: "build") ?? taskOrDefaultModel(forRole: "build")
+        let modelLabel = taskOrDefaultModel(forRole: "build")
         let diffFileCount = store.diffResponse?.totals?.files ?? store.diffResponse?.files.count ?? 0
         let diffAdded = store.diffResponse?.totals?.added ?? store.diffResponse?.files.compactMap(\.added).reduce(0, +) ?? 0
         let diffRemoved = store.diffResponse?.totals?.removed ?? store.diffResponse?.files.compactMap(\.removed).reduce(0, +) ?? 0
@@ -1880,13 +1802,9 @@ public struct TaskCockpitView: View {
             )
 
             HStack(spacing: 8) {
-                Circle()
-                    .fill(review.accept.blockers.isEmpty ? ToolrollPalette.success : ToolrollPalette.danger)
-                    .frame(width: 6, height: 6)
-                Text(review.accept.blockers.isEmpty ? "Checks passed" : (review.accept.blockers.first ?? "Needs attention"))
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(review.accept.blockers.isEmpty ? ToolrollPalette.ink : ToolrollPalette.danger)
-                    .lineLimit(1)
+                let checks = row.checkSummary(steps: store.stepCards)
+                StatusChip(tone: checks.tone, label: checks.label)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 if diffFileCount > 0 {
                     Text("·")
@@ -1897,7 +1815,7 @@ public struct TaskCockpitView: View {
                     Text("·")
                         .foregroundStyle(ToolrollPalette.muted)
                     Text("+\(diffAdded) −\(diffRemoved)")
-                        .font(.system(size: 11.5, design: .monospaced))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(ToolrollPalette.muted)
                     DiffStatPips(
                         additions: diffAdded,
@@ -1975,11 +1893,7 @@ public struct TaskCockpitView: View {
             }
         }
         .padding(16)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
-        )
+        .background(.background, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func submitSendBack() {
@@ -1993,7 +1907,7 @@ public struct TaskCockpitView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 StatusChip(tone: .needs, label: "Question")
-                cardHeaderMeta(project: row.project, model: store.stepCards?.modelLabel(forPhase: "build"))
+                cardHeaderMeta(project: row.project, model: taskOrDefaultModel(forRole: "build"))
                 Spacer()
             }
 
@@ -2021,7 +1935,7 @@ public struct TaskCockpitView: View {
                         HStack(alignment: .top, spacing: 8) {
                             if idx < 4 {
                                 Text("⌘\(idx + 1)")
-                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(ToolrollPalette.muted)
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 2)
@@ -2037,9 +1951,6 @@ public struct TaskCockpitView: View {
                                         Text("Recommended")
                                             .font(.system(size: 10, weight: .semibold))
                                             .foregroundStyle(ToolrollPalette.signal)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 1.5)
-                                            .background(ToolrollPalette.signalSoft, in: Capsule())
                                     }
                                     if !opt.reversible {
                                         Text("Can't be undone")
@@ -2115,7 +2026,7 @@ public struct TaskCockpitView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(said, id: \.self) { line in
                             Text(line)
-                                .font(.system(size: 11, design: .monospaced))
+                                .font(.system(size: 11))
                                 .foregroundStyle(ToolrollPalette.muted)
                                 .textSelection(.enabled)
                         }
@@ -2202,7 +2113,7 @@ public struct TaskCockpitView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(said, id: \.self) { line in
                             Text(line)
-                                .font(.system(size: 11, design: .monospaced))
+                                .font(.system(size: 11))
                                 .foregroundStyle(ToolrollPalette.muted)
                                 .textSelection(.enabled)
                         }
@@ -2284,10 +2195,8 @@ public struct TaskCockpitView: View {
     private func candidatesSection(taskId: String, candidates: [HandoffCandidate]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Submitted Results")
+                Text("Submitted results")
                     .font(.system(size: 11, weight: .semibold))
-                    .textCase(.uppercase)
-                    .tracking(0.6)
                     .foregroundStyle(ToolrollPalette.muted)
                 Spacer()
             }
@@ -2304,7 +2213,7 @@ public struct TaskCockpitView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text(String(candidate.id.prefix(10)))
-                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
 
                 Text("by @\(candidate.author)")
@@ -2394,31 +2303,23 @@ public struct TaskCockpitView: View {
     @ViewBuilder
     private func candidateBadge(_ cand: HandoffCandidate) -> some View {
         if let prNum = cand.publication?.prNumber {
-            pill("PR #\(prNum)", color: ToolrollPalette.success)
+            Text("PR #\(prNum)")
         } else if let state = cand.publication?.state {
-            pill("PR \(state)", color: ToolrollPalette.live)
+            Text("PR \(state)")
         } else if cand.stale {
-            pill("Stale", color: ToolrollPalette.warning)
+            StatusChip(tone: .unknown, label: "Stale")
         } else if let runId = cand.runId {
-            let check = cand.liveCheckState ?? cand.checkStatus ?? "promoted"
-            let c: Color = (check == "passed") ? ToolrollPalette.success : (check == "failed" ? ToolrollPalette.danger : ToolrollPalette.live)
-            pill("Run #\(runId) · \(check)", color: c)
+            let check = cand.liveCheckState ?? cand.checkStatus ?? "Unverified"
+            let tone: TaskStatusTone = switch check {
+            case "passed": .finished
+            case "failed": .failed
+            case "running": .running
+            default: .unknown
+            }
+            StatusChip(tone: tone, label: "Run #\(runId) · \(check)")
         } else {
-            pill("Unverified", color: ToolrollPalette.muted)
+            StatusChip(tone: .unknown, label: "Unverified")
         }
-    }
-
-    private func pill(_ text: String, color: Color) -> some View {
-        HStack(spacing: 4) {
-            Circle().fill(color).frame(width: 5, height: 5)
-            Text(text)
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                .foregroundStyle(ToolrollPalette.ink)
-        }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 2.5)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(ToolrollPalette.line, lineWidth: 1))
     }
 
     private func pipelineStepperBar(cards: [StepCard], proxy: ScrollViewProxy) -> some View {
@@ -2427,39 +2328,28 @@ public struct TaskCockpitView: View {
                 HStack(spacing: 4) {
                     ForEach(Array(cards.enumerated()), id: \.element.id) { idx, card in
                         let isAttention = card.needsYou
-                        let isDone = (card.mark.isEmpty ? card.state : card.mark).lowercased().contains("done")
-                        let isRunning = card.state.lowercased().contains("run") || card.mark.lowercased().contains("run")
+                        let isRunning = stepTone(card) == .running
                         let isSelectedAgentStep = selectedAgentStepKey == card.key
-                        let iconColor: Color = isAttention ? ToolrollPalette.warning : (isRunning ? ToolrollPalette.live : (isDone ? ToolrollPalette.success : ToolrollPalette.muted.opacity(0.6)))
                         Button {
                             handlePipelineStepTap(card, proxy: proxy)
                         } label: {
                             HStack(spacing: 5) {
-                                Image(systemName: stepSymbol(for: card))
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(iconColor)
+                                StatusGlyph(tone: stepTone(card))
                                 Text(card.label)
                                     .font(.system(size: 11.5, weight: isAttention || isRunning || isSelectedAgentStep ? .semibold : .medium))
                                     .foregroundStyle(isAttention || isRunning || isSelectedAgentStep ? ToolrollPalette.ink : ToolrollPalette.muted)
                                     .lineLimit(1)
                                 if let agent = card.agent {
-                                    Text("· \(agent.displayLabel)")
-                                        .font(.system(size: 10, design: .monospaced))
+                                    ProviderBrandGlyph(provider: agent.provider, size: 20)
+                                    Text(stepAgentName(agent))
+                                        .font(.callout)
                                         .foregroundStyle(ToolrollPalette.muted)
                                         .lineLimit(1)
                                 }
                             }
                             .padding(.horizontal, 9)
                             .padding(.vertical, 4.5)
-                            .background(
-                                isAttention || isRunning || isSelectedAgentStep ? Color.white.opacity(0.08) : Color.clear,
-                                in: Capsule()
-                            )
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(isAttention || isRunning || isSelectedAgentStep ? ToolrollPalette.inputLine : Color.clear, lineWidth: 1)
-                            )
-                            .toolrollHoverSurface(cornerRadius: 12, isSelected: false)
+                            .toolrollHoverSurface(cornerRadius: 5, isSelected: isSelectedAgentStep)
                         }
                         .buttonStyle(.plain)
                         .help(stepTooltip(for: card))
@@ -2479,9 +2369,7 @@ public struct TaskCockpitView: View {
                 isModelPickerOpen = true
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 9.5))
-                    Text("Models")
+                    Text("Models…")
                         .font(.system(size: 11, weight: .medium))
                 }
                 .foregroundStyle(ToolrollPalette.muted)
@@ -2492,7 +2380,7 @@ public struct TaskCockpitView: View {
             }
             .buttonStyle(.plain)
             .fixedSize()
-            .help("View or change Plan, Build, and Review models for this task")
+            .help("View or change the planning and build models for this task")
         }
         .padding(.horizontal, 14)
         .background(ToolrollPalette.paper)
@@ -2603,13 +2491,13 @@ public struct TaskCockpitView: View {
                         }
                         if let runId = selectedRunId {
                             Text("Run #\(runId)")
-                                .font(.system(size: 11, design: .monospaced))
+                                .font(.system(size: 11))
                                 .foregroundStyle(ToolrollPalette.muted)
                         }
                         Spacer()
                         if let at = selectedStep?.at {
                             Text(formatStepTimestamp(at))
-                                .font(.system(size: 10.5, design: .monospaced))
+                                .font(.system(size: 10.5))
                                 .foregroundStyle(ToolrollPalette.muted)
                         }
                     }
@@ -2669,9 +2557,7 @@ public struct TaskCockpitView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
-                Circle()
-                    .fill(ToolrollPalette.signal)
-                    .frame(width: 6, height: 6)
+                StatusGlyph(tone: .needs)
                 Text("Install packages before builds start?")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
@@ -2723,8 +2609,7 @@ public struct TaskCockpitView: View {
                     HStack(spacing: 4) {
                         Image(systemName: showSetupDetails ? "chevron.down" : "chevron.right")
                             .font(.system(size: 9, weight: .semibold))
-                        Text("Details")
-                            .font(.system(size: 11.5, weight: .medium))
+                        Text("Approval details").font(.callout)
                     }
                     .foregroundStyle(ToolrollPalette.muted)
                     .padding(.horizontal, 6)
@@ -2797,13 +2682,19 @@ public struct TaskCockpitView: View {
         if let runId = store.selectedLiveRunId, let match = steps.first(where: { $0.runs.contains(runId) }) {
             return match
         }
-        if let running = steps.first(where: { $0.state.lowercased().contains("run") || $0.mark.lowercased().contains("run") }) {
+        if let running = steps.first(where: { $0.displayTone == .running }) {
             return running
         }
         if let withRuns = steps.last(where: { !$0.runs.isEmpty }) {
             return withRuns
         }
         return steps.first
+    }
+
+    private func stepAgentName(_ agent: StepAgent) -> String {
+        let provider = AgentChatProvider(rawValue: agent.provider)
+        guard let model = agent.model, !model.isEmpty else { return store.agentName(for: provider) }
+        return store.directChatModelLabel(provider: provider, modelId: model)
     }
 
     private func assignedModelLabel(forStep label: String) -> String? {
@@ -2822,7 +2713,7 @@ public struct TaskCockpitView: View {
     }
 
     private func emptyStepAgentCard(row: WorkRow, step: StepCard?, runId: Int?) -> some View {
-        let agentName = step?.agent?.displayLabel ?? step.flatMap { assignedModelLabel(forStep: $0.label) } ?? activeBuilderModelLabel
+        let agentName = step?.agent.map(stepAgentName) ?? step.flatMap { assignedModelLabel(forStep: $0.label) } ?? activeBuilderModelLabel
         let stageName = step?.label ?? "Agent"
         let hasRan = (runId != nil) || (step?.agent != nil)
         let summaryText: String = {
@@ -2846,26 +2737,25 @@ public struct TaskCockpitView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Circle()
-                    .fill(hasRan ? ToolrollPalette.muted : ToolrollPalette.muted.opacity(0.45))
-                    .frame(width: 6, height: 6)
+                StatusGlyph(tone: step.map(stepTone) ?? .unknown)
+                if let agent = step?.agent { ProviderBrandGlyph(provider: agent.provider, size: 20) }
                 Text(hasRan ? "\(stageName) · \(agentName)" : "\(stageName) · Assigned to \(agentName)")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
                 if let runId {
                     Text("Run #\(runId)")
-                        .font(.system(size: 10.5, design: .monospaced))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(ToolrollPalette.muted)
                 }
                 Spacer()
                 if let cost = step?.costUsd, cost > 0 {
                     Text(String(format: "$%.2f", cost))
-                        .font(.system(size: 10.5, design: .monospaced))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(ToolrollPalette.muted)
                 }
                 if let at = step?.at {
                     Text(formatStepTimestamp(at))
-                        .font(.system(size: 10.5, design: .monospaced))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(ToolrollPalette.muted)
                 }
             }
@@ -2912,7 +2802,7 @@ public struct TaskCockpitView: View {
 
     private func activeAgentStatusBanner(row: WorkRow) -> some View {
         let cards = store.stepCards?.cards ?? []
-        let activeOrLatestStep = cards.first(where: { $0.state.lowercased().contains("run") || $0.mark.lowercased().contains("run") })
+        let activeOrLatestStep = cards.first(where: { $0.displayTone == .running })
             ?? cards.last(where: { $0.agent != nil })
         let activeAgentName = activeOrLatestStep?.agent?.displayLabel ?? activeBuilderModelLabel
         let activeStage = activeOrLatestStep?.label ?? (row.status == .running ? "Working" : "Agent")
@@ -2924,15 +2814,15 @@ public struct TaskCockpitView: View {
         return VStack(alignment: .leading, spacing: 8) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
-                    activeAgentIdentity(isRunning: isRunning, status: row.status, stage: activeStage, agentName: activeAgentName, at: activeOrLatestStep?.at)
+                    activeAgentIdentity(isRunning: isRunning, status: row.displayTone, stage: activeStage, agentName: activeAgentName, at: activeOrLatestStep?.at)
                     Spacer(minLength: 6)
-                    roleAgentPillsRow(planner: plannerModel, builder: builderModel, reviewer: reviewerModel)
+                    roleAgentMenusRow(planner: plannerModel, builder: builderModel, reviewer: reviewerModel)
                 }
 
                 VStack(alignment: .leading, spacing: 7) {
-                    activeAgentIdentity(isRunning: isRunning, status: row.status, stage: activeStage, agentName: activeAgentName, at: activeOrLatestStep?.at)
+                    activeAgentIdentity(isRunning: isRunning, status: row.displayTone, stage: activeStage, agentName: activeAgentName, at: activeOrLatestStep?.at)
                     ScrollView(.horizontal, showsIndicators: false) {
-                        roleAgentPillsRow(planner: plannerModel, builder: builderModel, reviewer: reviewerModel)
+                        roleAgentMenusRow(planner: plannerModel, builder: builderModel, reviewer: reviewerModel)
                     }
                 }
             }
@@ -2964,57 +2854,53 @@ public struct TaskCockpitView: View {
 
     private func activeAgentIdentity(isRunning: Bool, status: TaskStatusTone, stage: String, agentName: String, at: String?) -> some View {
         HStack(spacing: 7) {
-            Circle()
-                .fill(isRunning ? ToolrollPalette.live : (status == .needs ? ToolrollPalette.warning : ToolrollPalette.success))
-                .frame(width: 7, height: 7)
+            StatusGlyph(tone: isRunning ? .running : status)
             Text(isRunning ? "\(stage) · \(agentName)" : "Last run: \(stage) · \(agentName)")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(ToolrollPalette.ink)
                 .lineLimit(1)
             if let at {
                 Text(formatStepTimestamp(at))
-                    .font(.system(size: 10.5, design: .monospaced))
+                    .font(.system(size: 10.5))
                     .foregroundStyle(ToolrollPalette.muted)
                     .lineLimit(1)
             }
         }
     }
 
-    private func roleAgentPillsRow(planner: String?, builder: String?, reviewer: String?) -> some View {
+    private func roleAgentMenusRow(planner: String?, builder: String?, reviewer: String?) -> some View {
         HStack(spacing: 5) {
             if let p = planner, !p.isEmpty {
-                roleAgentPill(prefix: "Plan", model: p, roleKey: "plan")
+                roleAgentMenu(prefix: "Plan", model: p, roleKey: "plan")
             }
             if let b = builder, !b.isEmpty {
-                roleAgentPill(prefix: "Build", model: b, roleKey: "build")
+                roleAgentMenu(prefix: "Build", model: b, roleKey: "build")
             }
             if let r = reviewer, !r.isEmpty {
-                roleAgentPill(prefix: "Review", model: r, roleKey: "review")
+                roleAgentMenu(prefix: "Review", model: r, roleKey: "review")
             }
         }
     }
 
-    private func roleAgentPill(prefix: String, model: String, roleKey: String) -> some View {
+    private func modelProvider(_ role: String) -> String? {
+        store.stepCards?.models?.first { $0.phase == role }?.provider
+            ?? store.modelsRead.roles.first { $0.key == role }?.providerID
+    }
+
+    private func roleAgentMenu(prefix: String, model: String, roleKey: String) -> some View {
         Button {
             modelPickerInitialRole = roleKey
             isModelPickerOpen = true
         } label: {
             HStack(spacing: 4) {
-                Text(prefix)
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.muted)
-                Text(model)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(ToolrollPalette.ink)
-                    .lineLimit(1)
+                Text(prefix).foregroundStyle(.secondary)
+                if let provider = modelProvider(roleKey) { ProviderBrandGlyph(provider: provider, size: 20) }
+                Text(model).lineLimit(1)
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .toolrollHoverSurface(cornerRadius: 4)
-            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+            .font(.callout)
         }
         .buttonStyle(.plain)
-        .help("Change \(prefix) model (Claude, Gemini, or Codex)")
+        .help("Change \(prefix) model")
     }
 
     @ViewBuilder
@@ -3030,39 +2916,16 @@ public struct TaskCockpitView: View {
                     Text(paused ? "Resume" : "Pause")
                         .font(.system(size: 11, weight: .semibold))
                 }
-                .foregroundStyle(paused ? ToolrollPalette.signal : ToolrollPalette.ink)
-                .padding(.horizontal, 8)
-                .frame(height: 22)
-                .background(
-                    paused ? ToolrollPalette.signalSoft : ToolrollPalette.paper,
-                    in: Capsule()
-                )
-                .overlay(
-                    Capsule().strokeBorder(
-                        paused ? ToolrollPalette.signal.opacity(0.35) : ToolrollPalette.line,
-                        lineWidth: 1
-                    )
-                )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.bordered)
             .help(paused ? "Resume paused build" : "Pause active build without stopping")
 
-            Button {
+            Button(role: .destructive) {
                 Task { await store.stopSelectedTask() }
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 8.5, weight: .semibold))
-                    Text("Stop")
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                .foregroundStyle(ToolrollPalette.danger)
-                .padding(.horizontal, 8)
-                .frame(height: 22)
-                .background(ToolrollPalette.danger.opacity(0.08), in: Capsule())
-                .overlay(Capsule().strokeBorder(ToolrollPalette.danger.opacity(0.28), lineWidth: 1))
+                Label("Stop", systemImage: "stop.fill")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.bordered)
             .help("Stop active run")
         }
     }
@@ -3078,15 +2941,13 @@ public struct TaskCockpitView: View {
             VStack(alignment: .leading, spacing: 8) {
                 if step != nil || runId != nil {
                     HStack(spacing: 7) {
-                        Circle()
-                            .fill(isRunning ? (runId.map { store.isRunPaused(runId: $0) } == true ? ToolrollPalette.signal : ToolrollPalette.live) : ToolrollPalette.muted)
-                            .frame(width: 6, height: 6)
+                        StatusGlyph(tone: isRunning && runId.map { !store.isRunPaused(runId: $0) } == true ? .running : .unknown)
                         Text(step?.label ?? "Agent")
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(ToolrollPalette.ink)
                         if let agentLabel = step?.agent?.displayLabel {
                             Text("· \(agentLabel)")
-                                .font(.system(size: 11, design: .monospaced))
+                                .font(.system(size: 11))
                                 .foregroundStyle(ToolrollPalette.muted)
                                 .lineLimit(1)
                         }
@@ -3110,7 +2971,7 @@ public struct TaskCockpitView: View {
                             } label: {
                                 HStack(spacing: 3) {
                                     Text("Run #\(activeRun)")
-                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .font(.system(size: 10.5))
                                     Image(systemName: "chevron.down")
                                         .font(.system(size: 7.5, weight: .semibold))
                                 }
@@ -3121,16 +2982,13 @@ public struct TaskCockpitView: View {
                             .fixedSize()
                         } else if let runId {
                             Text("Run #\(runId)")
-                                .font(.system(size: 10.5, design: .monospaced))
+                                .font(.system(size: 10.5))
                                 .foregroundStyle(ToolrollPalette.muted)
                         }
                         if !subagents.isEmpty {
                             Text(subagents.count == 1 ? "1 helper" : "\(subagents.count) helpers")
-                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(ToolrollPalette.signal)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(ToolrollPalette.signalSoft, in: Capsule())
                         }
                         Spacer()
                         if isRunning, let activeLiveRunId = store.stepCards?.liveRun {
@@ -3138,12 +2996,12 @@ public struct TaskCockpitView: View {
                         }
                         if let cost = step?.costUsd, cost > 0 {
                             Text(String(format: "$%.2f", cost))
-                                .font(.system(size: 10.5, design: .monospaced))
+                                .font(.system(size: 10.5))
                                 .foregroundStyle(ToolrollPalette.muted)
                         }
                         if let at = step?.at {
                             Text(formatStepTimestamp(at))
-                                .font(.system(size: 10.5, design: .monospaced))
+                                .font(.system(size: 10.5))
                                 .foregroundStyle(ToolrollPalette.muted)
                         }
                     }
@@ -3162,7 +3020,7 @@ public struct TaskCockpitView: View {
                             HStack(spacing: 7) {
                                 liveStepStatusIcon(status)
                                 Text(kind)
-                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                    .font(.system(size: 10.5, weight: .semibold))
                                     .foregroundStyle(ToolrollPalette.muted)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
@@ -3176,7 +3034,7 @@ public struct TaskCockpitView: View {
                             }
                             if !outputPreview.isEmpty {
                                 Text(outputPreview.joined(separator: " · "))
-                                    .font(.system(size: 11, design: .monospaced))
+                                    .font(.system(size: 11))
                                     .foregroundStyle(ToolrollPalette.muted)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
@@ -3197,7 +3055,7 @@ public struct TaskCockpitView: View {
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(ToolrollPalette.muted)
                             Text(label)
-                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(ToolrollPalette.muted)
                             liveStepStatusIcon(status)
                         }
@@ -3213,10 +3071,10 @@ public struct TaskCockpitView: View {
                     case .output(_, let ok, let lines):
                         HStack(spacing: 6) {
                             Text(ok ? "✓" : "✗")
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(ok ? ToolrollPalette.muted : ToolrollPalette.danger)
                             Text(lines.joined(separator: " · "))
-                                .font(.system(size: 11, design: .monospaced))
+                                .font(.system(size: 11))
                                 .foregroundStyle(ToolrollPalette.muted)
                                 .lineLimit(1)
                         }
@@ -3305,25 +3163,15 @@ public struct TaskCockpitView: View {
                                 .lineLimit(1)
                             if let latest = sub.latestLine, !latest.isEmpty {
                                 Text("· \(latest)")
-                                    .font(.system(size: 11, design: .monospaced))
+                                    .font(.system(size: 11))
                                     .foregroundStyle(ToolrollPalette.muted)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
                             }
                             Spacer(minLength: 4)
                             Text(sub.status == .running ? "Live" : (sub.status == .failed ? "Failed" : "Done"))
-                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(
-                                    sub.status == .running
-                                        ? ToolrollPalette.signal
-                                        : (sub.status == .failed ? ToolrollPalette.danger : ToolrollPalette.muted)
-                                )
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(
-                                    sub.status == .running ? ToolrollPalette.signalSoft : ToolrollPalette.ground,
-                                    in: Capsule()
-                                )
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
                         }
                         .contentShape(Rectangle())
                     }
@@ -3342,7 +3190,7 @@ public struct TaskCockpitView: View {
                                     HStack(spacing: 6) {
                                         liveStepStatusIcon(status)
                                         Text(kind)
-                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                            .font(.system(size: 10, weight: .semibold))
                                             .foregroundStyle(ToolrollPalette.muted)
                                         Text(summary)
                                             .font(.system(size: 11, design: .monospaced))
@@ -3351,18 +3199,18 @@ public struct TaskCockpitView: View {
                                             .truncationMode(.middle)
                                         if let out = outputPreview.first, !out.isEmpty {
                                             Text("· \(out)")
-                                                .font(.system(size: 10.5, design: .monospaced))
+                                                .font(.system(size: 10.5))
                                                 .foregroundStyle(ToolrollPalette.muted)
                                                 .lineLimit(1)
                                         }
                                     }
                                 case .hiddenSteps(_, let kind, let count, let failedCount, let runningCount):
                                     Text(LiveActivityItem.hiddenStepLabel(kind: kind, count: count, failedCount: failedCount, runningCount: runningCount))
-                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .font(.system(size: 10.5))
                                         .foregroundStyle(ToolrollPalette.muted)
                                 case .output(_, let ok, let lines):
                                     Text("\(ok ? "✓" : "✗") \(lines.joined(separator: " · "))")
-                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .font(.system(size: 10.5))
                                         .foregroundStyle(ok ? ToolrollPalette.muted : ToolrollPalette.danger)
                                         .lineLimit(1)
                                 }
@@ -3389,22 +3237,10 @@ public struct TaskCockpitView: View {
     @ViewBuilder
     private func liveStepStatusIcon(_ status: LiveStepStatus) -> some View {
         switch status {
-        case .running:
-            Circle()
-                .fill(ToolrollPalette.live)
-                .frame(width: 6, height: 6)
-        case .succeeded:
-            Image(systemName: "checkmark")
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(ToolrollPalette.muted)
-        case .failed:
-            Image(systemName: "xmark")
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(ToolrollPalette.danger)
-        case .completed:
-            Circle()
-                .fill(ToolrollPalette.muted.opacity(0.5))
-                .frame(width: 5, height: 5)
+        case .running: StatusGlyph(tone: .running)
+        case .succeeded: StatusGlyph(tone: .finished)
+        case .failed: StatusGlyph(tone: .failed)
+        case .completed: StatusGlyph(tone: .unknown)
         }
     }
 
@@ -3425,8 +3261,6 @@ public struct TaskCockpitView: View {
                         .foregroundStyle(ToolrollPalette.muted)
                     Text("Steps (\(cards.count))")
                         .font(.system(size: 11, weight: .semibold))
-                        .textCase(.uppercase)
-                        .tracking(0.6)
                         .foregroundStyle(ToolrollPalette.muted)
                     if !isExpanded && !cards.isEmpty {
                         Text("· " + cards.map(\.label).joined(separator: " → "))
@@ -3482,28 +3316,20 @@ public struct TaskCockpitView: View {
                 }
             } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: stepSymbol(for: card))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(stepColor(for: card))
-                        .frame(width: 16, alignment: .center)
+                    StatusGlyph(tone: stepTone(card))
 
                     Text(card.label)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(ToolrollPalette.ink)
 
                     if let badge = stepStateBadge(for: card) {
-                        Text(badge)
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
-                            .foregroundStyle(stepColor(for: card))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 4))
-                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                        Text(badge).font(.callout).foregroundStyle(.secondary)
                     }
 
                     if let agent = card.agent {
-                        Text("\(agent.provider)\(agent.model.map { " · \($0)" } ?? "")")
-                            .font(.system(size: 10.5, design: .monospaced))
+                        ProviderBrandGlyph(provider: agent.provider, size: 20)
+                        Text(stepAgentName(agent))
+                            .font(.callout)
                             .foregroundStyle(ToolrollPalette.muted)
                     }
 
@@ -3511,12 +3337,12 @@ public struct TaskCockpitView: View {
 
                     if let cost = card.costUsd, cost > 0 {
                         Text(String(format: "$%.2f", cost))
-                            .font(.system(size: 10.5, design: .monospaced))
+                            .font(.system(size: 10.5))
                             .foregroundStyle(ToolrollPalette.muted)
                     }
                     if let at = card.at {
                         Text(formatStepTimestamp(at))
-                            .font(.system(size: 10.5, design: .monospaced))
+                            .font(.system(size: 10.5))
                             .foregroundStyle(ToolrollPalette.muted)
                     }
                 }
@@ -3538,46 +3364,28 @@ public struct TaskCockpitView: View {
         .toolrollHoverSurface(cornerRadius: 4)
     }
 
-    private func stepSymbol(for card: StepCard) -> String {
-        let m = (card.mark.isEmpty ? card.state : card.mark).lowercased()
-        if m.contains("done") || m.contains("pass") || m.contains("ok") || m == "✓" {
-            return "checkmark.circle.fill"
+    private func stepTone(_ card: StepCard) -> TaskStatusTone {
+        if card.key == "checks", let row = store.selectedRow {
+            if row.check != nil || store.stepCards?.check != nil || card.state == "done" {
+                return row.checkSummary(steps: store.stepCards).tone
+            }
         }
-        if m.contains("stuck") || m.contains("fail") || m.contains("err") || m.contains("stop") {
-            return "exclamationmark.triangle.fill"
-        }
-        if m.contains("skip") || m.contains("cancel") {
-            return "minus.circle"
-        }
-        if m.contains("run") || m.contains("work") || m.contains("active") || m.contains("live") {
-            return "record.circle"
-        }
-        if card.needsYou || m.contains("need") || m.contains("wait") {
-            return "exclamationmark.circle.fill"
-        }
-        return "circle"
-    }
-
-    private func stepColor(for card: StepCard) -> Color {
-        let m = (card.mark.isEmpty ? card.state : card.mark).lowercased()
-        if m.contains("done") || m.contains("pass") || m.contains("ok") || m == "✓" {
-            return ToolrollPalette.success
-        }
-        if m.contains("stuck") || m.contains("fail") || m.contains("err") {
-            return ToolrollPalette.danger
-        }
-        if m.contains("run") || m.contains("work") || m.contains("active") {
-            return ToolrollPalette.live
-        }
-        if card.needsYou || m.contains("need") || m.contains("wait") {
-            return ToolrollPalette.warning
-        }
-        return ToolrollPalette.muted
+        return card.displayTone
     }
 
     private func stepStateBadge(for card: StepCard) -> String? {
         let raw = card.mark.trimmingCharacters(in: .whitespacesAndNewlines)
         guard raw.count >= 2 else { return nil }
+        switch raw {
+        case "done": return nil
+        case "wait": return "Waiting"
+        case "skipped": return "Skipped"
+        case "todo": return "Queued"
+        case "stuck": return "Blocked"
+        case "live": return "Running"
+        case "needs": return "Needs you"
+        default: break
+        }
         if raw.lowercased() == card.label.lowercased() { return nil }
         return raw.lowercased()
     }
@@ -3596,11 +3404,14 @@ public struct TaskCockpitView: View {
     }
 
     private var activeBuilderModelLabel: String {
-        taskOrDefaultModel(forRole: "build") ?? store.modelsRead.roles.first?.words ?? "Models"
+        taskOrDefaultModel(forRole: "build") ?? store.modelsRead.roles.first?.selectedName ?? "Models"
     }
 
     private func taskOrDefaultModel(forRole role: String) -> String? {
-        store.stepCards?.modelLabel(forPhase: role) ?? store.modelsRead.roles.first(where: { $0.key == role })?.words
+        if let selection = store.stepCards?.models?.first(where: { $0.phase == role }) {
+            return store.directChatModelLabel(provider: AgentChatProvider(rawValue: selection.provider), modelId: selection.model)
+        }
+        return store.modelsRead.roles.first(where: { $0.key == role })?.selectedName
     }
 
     private func steerDraftBinding(for taskId: String) -> Binding<String> {
@@ -3646,6 +3457,7 @@ public struct TaskCockpitView: View {
 
             HStack(spacing: 8) {
                 ComposerAttachMenuButton(
+                    demoMode: store.activeProfile.isDemo,
                     compact: true,
                     onAddAttachments: { incoming in
                         addSteerAttachments(incoming, for: taskId)
@@ -3669,8 +3481,7 @@ public struct TaskCockpitView: View {
                     isModelPickerOpen.toggle()
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "cpu")
-                            .font(.system(size: 10))
+                        if let provider = modelProvider("build") { ProviderBrandGlyph(provider: provider, size: 20) }
                         Text(activeBuilderModelLabel)
                             .font(.system(size: 11, weight: .medium))
                             .lineLimit(1)
@@ -3682,8 +3493,6 @@ public struct TaskCockpitView: View {
                     .padding(.horizontal, 8)
                     .frame(height: 24)
                     .frame(maxWidth: 155)
-                    .background(Color.white.opacity(0.07), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -3720,10 +3529,10 @@ public struct TaskCockpitView: View {
                 )
         )
         .shadow(color: Color.black.opacity(0.28), radius: 14, y: 4)
-        .onComposerPaste(isActive: steerFocused) { incoming in
+        .onComposerPaste(isActive: !store.activeProfile.isDemo && steerFocused) { incoming in
             addSteerAttachments(incoming, for: taskId)
         }
-        .onDrop(of: ComposerDropHelper.acceptedTypes, isTargeted: $isComposerDropTargeted) { providers in
+        .onDrop(of: store.activeProfile.isDemo ? [] : ComposerDropHelper.acceptedTypes, isTargeted: $isComposerDropTargeted) { providers in
             ComposerDropHelper.handleDrop(providers: providers) { incoming in
                 addSteerAttachments(incoming, for: taskId)
             }

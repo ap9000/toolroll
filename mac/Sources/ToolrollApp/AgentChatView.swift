@@ -231,8 +231,6 @@ public struct AgentChatView: View {
                 .foregroundStyle(ToolrollPalette.muted)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background(ToolrollPalette.raised, in: Capsule())
-                .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
                 .help("Isolated local clone — cannot modify your main repo refs, hooks, or config")
             }
 
@@ -249,8 +247,6 @@ public struct AgentChatView: View {
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background(ToolrollPalette.raised, in: Capsule())
-                .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
             }
             .buttonStyle(.plain)
             .popover(isPresented: $isPosturePopoverOpen, arrowEdge: .bottom) {
@@ -282,7 +278,7 @@ public struct AgentChatView: View {
 
             if store.directChatBackgroundOn {
                 HStack(spacing: 4) {
-                    Circle().fill(ToolrollPalette.success).frame(width: 5.5, height: 5.5)
+                    Image(systemName: "checkmark").accessibilityHidden(true)
                     Text("Background on")
                         .font(.system(size: 10.5))
                         .foregroundStyle(ToolrollPalette.muted)
@@ -316,14 +312,12 @@ public struct AgentChatView: View {
                     }
                 }
                 Text(usage.compactContextLabel)
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(ToolrollPalette.muted)
                     .monospacedDigit()
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(ToolrollPalette.raised, in: Capsule())
-            .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
         }
         .buttonStyle(.plain)
         .help("Context window & token usage")
@@ -335,7 +329,7 @@ public struct AgentChatView: View {
                         .foregroundStyle(ToolrollPalette.ink)
                     Spacer()
                     Text(store.directChatModelLabel(provider: thread.pickerChoice, modelId: thread.modelId))
-                        .font(.system(size: 10.5, design: .monospaced))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(ToolrollPalette.muted)
                 }
 
@@ -347,7 +341,7 @@ public struct AgentChatView: View {
                                 .foregroundStyle(ToolrollPalette.muted)
                             Spacer()
                             Text("\(usage.contextTokens.formatted()) / \(window.formatted())")
-                                .font(.system(size: 11, design: .monospaced))
+                                .font(.system(size: 11))
                                 .foregroundStyle(ToolrollPalette.ink)
                         }
                         GeometryReader { geo in
@@ -393,7 +387,7 @@ public struct AgentChatView: View {
                 .foregroundStyle(ToolrollPalette.muted)
             Spacer()
             Text(value)
-                .font(.system(size: 11, design: .monospaced))
+                .font(.system(size: 11))
                 .foregroundStyle(ToolrollPalette.ink)
                 .monospacedDigit()
         }
@@ -481,13 +475,14 @@ public struct AgentChatView: View {
     }
 
     private func shipStatusBanner(_ ship: DirectChatShipSummary) -> some View {
-        let tone: Color = switch ship.state {
-        case "merged", "kept": ToolrollPalette.success
-        case "cancelled", "failed": ToolrollPalette.danger
-        default: ToolrollPalette.live
+        let tone: TaskStatusTone = switch ship.state {
+        case "merged", "kept": .finished
+        case "failed": .failed
+        case "running", "working", "checking", "merging": .running
+        default: .unknown
         }
         return HStack(spacing: 8) {
-            Circle().fill(tone).frame(width: 7, height: 7)
+            StatusGlyph(tone: tone)
             Text("Ship #\(ship.seq) · \(ship.statusLabel)")
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(ToolrollPalette.ink)
@@ -524,7 +519,6 @@ public struct AgentChatView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 7)
-        .background(tone.opacity(0.08))
     }
 
     private var diffPreviewDrawer: some View {
@@ -620,12 +614,12 @@ public struct AgentChatView: View {
                                         .foregroundStyle(ToolrollPalette.ink)
                                     if file.added > 0 {
                                         Text("+\(file.added)")
-                                            .font(.system(size: 10, design: .monospaced))
+                                            .font(.system(size: 10))
                                             .foregroundStyle(ToolrollPalette.success)
                                     }
                                     if file.removed > 0 {
                                         Text("-\(file.removed)")
-                                            .font(.system(size: 10, design: .monospaced))
+                                            .font(.system(size: 10))
                                             .foregroundStyle(ToolrollPalette.danger)
                                     }
                                     Spacer()
@@ -727,17 +721,17 @@ public struct AgentChatView: View {
                 }
 
                 Text(line.oldLine.map(String.init) ?? "")
-                    .font(.system(size: 9.5, design: .monospaced))
+                    .font(.system(size: 9.5))
                     .foregroundStyle(ToolrollPalette.muted.opacity(0.7))
                     .frame(width: 26, alignment: .trailing)
 
                 Text(line.newLine.map(String.init) ?? "")
-                    .font(.system(size: 9.5, design: .monospaced))
+                    .font(.system(size: 9.5))
                     .foregroundStyle(ToolrollPalette.muted.opacity(0.7))
                     .frame(width: 26, alignment: .trailing)
 
                 Text(prefix)
-                    .font(.system(size: 10.5, weight: (line.isAddition || line.isDeletion) ? .bold : .regular, design: .monospaced))
+                    .font(.system(size: 10.5, weight: (line.isAddition || line.isDeletion) ? .bold : .regular))
                     .foregroundStyle(fg)
                     .frame(width: 10, alignment: .center)
 
@@ -755,7 +749,7 @@ public struct AgentChatView: View {
                 let rangeLabel = range.lowerBound == range.upperBound ? "L\(range.lowerBound)" : "L\(range.lowerBound)-\(range.upperBound)"
                 HStack(spacing: 6) {
                     Text(rangeLabel)
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(ToolrollPalette.live)
                     TextField("Comment for follow-up batch…", text: $diffCommentDraft)
                         .textFieldStyle(.plain)
@@ -903,12 +897,10 @@ public struct AgentChatView: View {
     private func diffFilterChip(label: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
-                .font(.system(size: 10.5, weight: isSelected ? .semibold : .regular, design: .monospaced))
+                .font(.system(size: 10.5, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(isSelected ? ToolrollPalette.ink : ToolrollPalette.muted)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
-                .background(isSelected ? Color.white.opacity(0.11) : ToolrollPalette.ground, in: Capsule())
-                .overlay(Capsule().strokeBorder(isSelected ? ToolrollPalette.inputLine : ToolrollPalette.line, lineWidth: 1))
         }
         .buttonStyle(.plain)
     }
@@ -1008,7 +1000,7 @@ public struct AgentChatView: View {
             }
         } else {
             HStack(alignment: .top, spacing: 10) {
-                ProviderBrandGlyph(provider: thread.provider.rawValue, size: 22, tinted: true, inTile: true)
+                ProviderBrandGlyph(provider: thread.provider.rawValue, size: 22)
                     .padding(.top, 1)
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -1023,12 +1015,10 @@ public struct AgentChatView: View {
                                 .foregroundStyle(ToolrollPalette.muted)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1.5)
-                                .background(ToolrollPalette.raised, in: Capsule())
-                                .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
                         }
                         if let u = msg.usage, !msg.isStreaming, u.outputTokens > 0 {
                             Text("\(DirectChatEffortDisplay.formatTokens(u.outputTokens)) out")
-                                .font(.system(size: 10, design: .monospaced))
+                                .font(.system(size: 10))
                                 .foregroundStyle(ToolrollPalette.muted.opacity(0.75))
                         }
                     }
@@ -1181,16 +1171,11 @@ public struct AgentChatView: View {
 
     @ViewBuilder
     private func stepStatusIcon(_ status: String) -> some View {
-        if status == "running" {
-            ToolrollKineticLoader(provider: thread.provider.rawValue, height: 9)
-        } else if status == "error" {
-            Image(systemName: "xmark")
-                .font(.system(size: 8.5, weight: .semibold))
-                .foregroundStyle(ToolrollPalette.danger)
-        } else {
-            Image(systemName: "checkmark")
-                .font(.system(size: 8.5, weight: .semibold))
-                .foregroundStyle(ToolrollPalette.muted.opacity(0.8))
+        switch status {
+        case "running": StatusGlyph(tone: .running)
+        case "error", "failed": StatusGlyph(tone: .failed)
+        case "success", "completed", "done", "ok": StatusGlyph(tone: .finished)
+        default: StatusGlyph(tone: .unknown)
         }
     }
 
@@ -1236,7 +1221,7 @@ public struct AgentChatView: View {
             .padding(.horizontal, 4)
 
             HStack(spacing: 8) {
-                ComposerAttachMenuButton(compact: true) { incoming in
+                ComposerAttachMenuButton(demoMode: store.activeProfile.isDemo, compact: true) { incoming in
                     addChatAttachments(incoming)
                 }
 
@@ -1245,7 +1230,7 @@ public struct AgentChatView: View {
                     isHarnessSwitcherOpen.toggle()
                 } label: {
                     HStack(spacing: 5) {
-                        ProviderBrandGlyph(provider: thread.provider.rawValue, size: 12, tinted: true)
+                        ProviderBrandGlyph(provider: thread.pickerChoice.id, size: 20)
                         Text(store.directChatModelLabel(provider: thread.pickerChoice, modelId: thread.modelId))
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(ToolrollPalette.ink)
@@ -1261,8 +1246,6 @@ public struct AgentChatView: View {
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
-                    .background(ToolrollPalette.ground, in: Capsule())
-                    .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -1272,9 +1255,7 @@ public struct AgentChatView: View {
 
                 if let queued = store.queuedChatSwitchByThread[thread.id], isRunning {
                     HStack(spacing: 4) {
-                        Circle()
-                            .fill(ToolrollPalette.live)
-                            .frame(width: 5, height: 5)
+                        StatusGlyph(tone: .queued)
                         Text("Switching to \(store.agentName(for: queued.provider)) after this turn…")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(ToolrollPalette.muted)
@@ -1319,10 +1300,10 @@ public struct AgentChatView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(isComposerDropTargeted ? ToolrollPalette.live : (replyFocused ? ToolrollPalette.inputLine : ToolrollPalette.line), lineWidth: 1)
         )
-        .onComposerPaste(isActive: replyFocused) { incoming in
+        .onComposerPaste(isActive: !store.activeProfile.isDemo && replyFocused) { incoming in
             addChatAttachments(incoming)
         }
-        .onDrop(of: ComposerDropHelper.acceptedTypes, isTargeted: $isComposerDropTargeted) { providers in
+        .onDrop(of: store.activeProfile.isDemo ? [] : ComposerDropHelper.acceptedTypes, isTargeted: $isComposerDropTargeted) { providers in
             ComposerDropHelper.handleDrop(providers: providers) { incoming in
                 addChatAttachments(incoming)
             }
@@ -1343,37 +1324,12 @@ public struct AgentChatView: View {
         let activeEffort = (thread.pickerChoice == switcherTab) ? (thread.effort ?? store.defaultChatEffort) : store.defaultChatEffort
 
         return VStack(alignment: .leading, spacing: 10) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(store.agentsRead.chatOffers) { offer in
-                        let provider = offer.provider
-                        let isSelected = switcherTab == provider
-                        Button {
-                            switcherTab = provider
-                        } label: {
-                            HStack(spacing: 5) {
-                                ProviderBrandGlyph(provider: provider.rawValue, size: 11, tinted: isSelected)
-                                Text(offer.title)
-                                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                            }
-                            .foregroundStyle(isSelected ? ToolrollPalette.ink : ToolrollPalette.muted)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(isSelected ? ToolrollPalette.raised : Color.clear)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(isSelected ? ToolrollPalette.inputLine : Color.clear, lineWidth: 1)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
+            Picker("Agent", selection: $switcherTab) {
+                ForEach(store.agentsRead.chatOffers) { offer in
+                    ModelMenuLabel(provider: offer.provider.id, title: offer.title).tag(offer.provider)
                 }
             }
-            .padding(3)
-            .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .pickerStyle(.menu)
 
             if let offer = store.agentsRead.chatOffer(for: switcherTab), let reason = offer.reason {
                 Text(offer.fix.map { "\(reason) Run: \($0)" } ?? reason)
@@ -1384,7 +1340,7 @@ public struct AgentChatView: View {
             }
 
             if isRunning {
-                Text("Mid-turn switch: finishes the current turn, then hands off with full context.")
+                Text("The new agent takes over after this turn.")
                     .font(.system(size: 10.5))
                     .foregroundStyle(ToolrollPalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1403,13 +1359,14 @@ public struct AgentChatView: View {
                         isHarnessSwitcherOpen = false
                     } label: {
                         HStack(spacing: 8) {
+                            ProviderBrandGlyph(provider: switcherTab.id, size: 20)
                             Text(option.label)
                                 .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
                                 .foregroundStyle(ToolrollPalette.ink)
                             Spacer(minLength: 8)
                             if let ctx = option.contextWindow, ctx > 0 {
                                 Text(DirectChatEffortDisplay.formatTokens(ctx))
-                                    .font(.system(size: 10, design: .monospaced))
+                                    .font(.system(size: 10))
                                     .foregroundStyle(ToolrollPalette.muted)
                             }
                             if isCurrent {
@@ -1580,7 +1537,7 @@ private struct DirectChatArtifactLightbox: View {
                                 .foregroundStyle(ToolrollPalette.ink)
                             if artifacts.count > 1 {
                                 Text("\(currentIndex + 1) / \(artifacts.count)")
-                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                    .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(ToolrollPalette.muted)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)

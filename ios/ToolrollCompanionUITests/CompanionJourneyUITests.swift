@@ -127,6 +127,7 @@ final class CompanionJourneyUITests: JourneyCase {
 
     func test07SteerAndStop() throws {
         launchLocked()
+        tap("Filter and sort")
         tap("Running")
         openTask("Harden webhook delivery")
         tap("Watch live output")

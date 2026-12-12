@@ -167,9 +167,9 @@ struct UpdateSheet: View {
     private func statusBadge(_ model: UpdateSheetModel) -> some View {
         switch model.emphasis {
         case .needsYou:
-            StatusDotLabel(word: model.status.state == .needsAttention ? "Needs attention" : "Security release", tone: .needs)
+            StatusLabel(word: model.status.state == .needsAttention ? "Needs attention" : "Security release", tone: .needs)
         case .live:
-            LiveDot()
+            StatusGlyph(tone: .live)
         case .done:
             Circle()
                 .fill(ToolrollTheme.success)
@@ -284,7 +284,7 @@ struct RestartingCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                LiveDot()
+                StatusGlyph(tone: .live)
                 Text(appState.restartingBannerLine ?? "Restarting \(appState.workspaceLabel)…")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(ToolrollTheme.ink)

@@ -133,6 +133,7 @@ struct DiffFileView: View {
         .background(ToolrollTheme.surface.ignoresSafeArea())
         .navigationTitle((route.path as NSString).lastPathComponent)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if siblings.count > 1 {
@@ -241,18 +242,7 @@ struct DiffFileView: View {
     private var pinnedFileHeader: some View {
         HStack(spacing: 8) {
             if route.isLiveRun {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(ToolrollTheme.info)
-                        .frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-                    Text("Live")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(ToolrollTheme.info)
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(ToolrollTheme.infoSoft, in: Capsule())
+                StatusLabel(word: "Live", tone: .live)
             }
             Text(route.path)
                 .font(.caption.monospaced())

@@ -118,30 +118,20 @@ public struct InboxSidebarView: View {
                 .padding(.bottom, 6)
             }
 
-            VStack(spacing: 1) {
-                workNavRow
-                roadmapNavRow
-                archiveNavRow
-                if store.decideController.isEnabled {
-                    decideNavRow
-                }
-                fleetNavRow
-                canvasNavRow
-                automationsNavRow
-            }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 8)
-
-            HairlineDivider()
-                .padding(.horizontal, 12)
-                .padding(.bottom, 4)
-
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    if !store.needsRows.isEmpty {
-                        activeSection(title: "Needs you", count: store.needsRows.count, solidBadge: true, rows: store.needsRows, sortable: store.needsRows.count > 1)
+            List {
+                Section { navigationRows }
+                if !store.needsRows.isEmpty {
+                    Section {
+                        ForEach(store.needsRows) { row in activeRow(row) }
+                    } header: {
+                        HStack {
+                            Text("Needs you (\(store.needsRows.count))")
+                            Spacer()
+                            if store.needsRows.count > 1 { NeedsOrderMenu(order: $store.needsOrder) }
+                        }
                     }
-
+                }
+                Group {
                     let activeTasks = store.runningRows + store.queuedRows
                     let activeChats = store.filteredChatThreads
                     if store.sidebarGrouping == .project {
@@ -163,17 +153,20 @@ public struct InboxSidebarView: View {
                         historySection
                     }
                 }
-                .padding(.vertical, 6)
             }
-            .frame(maxHeight: .infinity)
+            .listStyle(.sidebar)
+            .scrollContentBackground(WorkspaceThemeEngine.shared.config.sidebarVibrancy ? .hidden : .visible)
 
             HairlineDivider()
                 .padding(.horizontal, 12)
 
             sidebarUtilityFooter
         }
-        .background(Color.clear)
+        .background {
+            if WorkspaceThemeEngine.shared.config.sidebarVibrancy { SidebarVibrancyBackground() }
+        }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            guard !store.activeProfile.isDemo else { return false }
             for provider in providers {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     guard let url, url.hasDirectoryPath else { return }
@@ -264,396 +257,72 @@ public struct InboxSidebarView: View {
         .help(store.selectedProject.map { "Filtered: \($0)" } ?? "Filter by project or grouping")
     }
 
-    private var workNavRow: some View {
-        let isHomeActive = store.workspaceMode == .workbench && store.isShowingWorkHome
+    @ViewBuilder
+    private var navigationRows: some View {
         let pending = store.leadChat.pendingProposals
-        return Button {
+        let active = max(store.liveFleetTiles.filter(\.isActive).count, store.runningRows.count)
+        let waiting = store.automations?.automations.filter { $0.group == "needs" }.count ?? 0
+        navigationRow("Home", icon: "house", count: pending, selected: store.workspaceMode == .workbench && store.isShowingWorkHome) {
             store.openWorkHome()
             Task { await store.refreshLeadChat() }
-        } label: {
-            HStack(spacing: 8) {
-                if store.leadChat.busy {
-                    ToolrollKineticLoader(provider: "lead", height: 11)
-                        .frame(width: 16, height: 16)
-                } else {
-                    Image(systemName: isHomeActive ? "house.fill" : "house")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(isHomeActive ? ToolrollPalette.ink : ToolrollPalette.muted)
-                        .frame(width: 16)
-                }
-                Text("Home")
-                    .font(.system(size: 12.5, weight: isHomeActive ? .semibold : .medium))
-                    .tracking(-0.15)
-                    .foregroundStyle(isHomeActive ? ToolrollPalette.ink : ToolrollPalette.ink.opacity(0.85))
-                Spacer()
-                if pending > 0 {
-                    Text("\(pending)")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(ToolrollPalette.inverseInk)
-                        .padding(.horizontal, 5.5)
-                        .padding(.vertical, 1)
-                        .background(ToolrollPalette.ink, in: Capsule())
-                } else {
-                    Text("⌘N")
-                        .font(.system(size: 11))
-                        .monospacedDigit()
-                        .foregroundStyle(ToolrollPalette.muted.opacity(0.75))
-                }
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 28)
-            .background(
-                isHomeActive ? Color.white.opacity(0.08) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-            )
-            .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .accessibilityLabel(pending > 0 ? "Home, \(pending) proposals" : "Home")
         .help("Home — Lead canvas and unified Lead, Chat, or Task launcher (⌘N)")
-    }
-
-    private var fleetNavRow: some View {
-        let isFleetActive = store.workspaceMode == .fleet
-        let activeCount = max(
-            store.liveFleetTiles.filter(\.isActive).count,
-            store.runningRows.count
-        )
-        return Button {
-            withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
-                if isFleetActive {
-                    store.workspaceMode = .workbench
-                } else {
-                    store.openLiveFleet()
-                }
-            }
-        } label: {
-            HStack(spacing: 8) {
-                if activeCount > 0 {
-                    ToolrollKineticLoader(provider: "lead", height: 10)
-                        .frame(width: 16, height: 16)
-                } else {
-                    Image(systemName: isFleetActive ? "square.grid.2x2.fill" : "square.grid.2x2")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(isFleetActive ? ToolrollPalette.ink : ToolrollPalette.muted)
-                        .frame(width: 16)
-                }
-                Text("Live Fleet")
-                    .font(.system(size: 12.5, weight: isFleetActive ? .semibold : .medium))
-                    .tracking(-0.15)
-                    .foregroundStyle(isFleetActive ? ToolrollPalette.ink : ToolrollPalette.ink.opacity(0.85))
-                Spacer()
-                if activeCount > 0 {
-                    Text("\(activeCount)")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(ToolrollPalette.signal)
-                        .padding(.horizontal, 5.5)
-                        .padding(.vertical, 1)
-                        .background(ToolrollPalette.signalSoft, in: Capsule())
-                } else {
-                    Text("⌘⇧L")
-                        .font(.system(size: 11))
-                        .monospacedDigit()
-                        .foregroundStyle(ToolrollPalette.muted.opacity(0.75))
-                }
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 28)
-            .background(
-                isFleetActive ? Color.white.opacity(0.08) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-            )
-            .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
-            .contentShape(Rectangle())
+        navigationRow("Roadmap", icon: "rectangle.split.3x1", count: store.roadmapController.board?.totalCount ?? 0, selected: store.workspaceMode == .roadmap) {
+            if store.workspaceMode == .roadmap { store.workspaceMode = .workbench } else { store.openRoadmap() }
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(activeCount > 0 ? "Live Fleet, \(activeCount) active" : "Live Fleet")
+        navigationRow("Archive", icon: "archivebox", count: store.archivedRows.count, selected: store.workspaceMode == .archive) {
+            if store.workspaceMode == .archive { store.workspaceMode = .workbench } else { store.openArchive() }
+        }
+        if store.decideController.isEnabled {
+            navigationRow("Swipe to decide", icon: "rectangle.stack", count: store.decideController.remainingCount, selected: store.workspaceMode == .decide) {
+                if store.workspaceMode == .decide { store.workspaceMode = .workbench } else { store.openDecideDeck() }
+            }
+        }
+        navigationRow("Live Fleet", icon: "square.grid.2x2", count: active, selected: store.workspaceMode == .fleet) {
+            if store.workspaceMode == .fleet { store.workspaceMode = .workbench } else { store.openLiveFleet() }
+        }
+        .accessibilityLabel(active > 0 ? "Live Fleet, \(active) active" : "Live Fleet")
         .help("Live Fleet Grid (⌘⇧L)")
-    }
-
-    private var canvasNavRow: some View {
-        let isCanvasActive = store.workspaceMode == .canvas
-        return Button {
-            withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
-                store.workspaceMode = isCanvasActive ? .workbench : .canvas
-            }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "rectangle.on.rectangle")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(isCanvasActive ? ToolrollPalette.ink : ToolrollPalette.muted)
-                    .frame(width: 16)
-                Text("Canvas")
-                    .font(.system(size: 12.5, weight: isCanvasActive ? .semibold : .medium))
-                    .tracking(-0.15)
-                    .foregroundStyle(isCanvasActive ? ToolrollPalette.ink : ToolrollPalette.ink.opacity(0.85))
-                Spacer()
-                Text("⌘3")
-                    .font(.system(size: 11))
-                    .monospacedDigit()
-                    .foregroundStyle(ToolrollPalette.muted.opacity(0.75))
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 28)
-            .background(
-                isCanvasActive ? Color.white.opacity(0.08) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-            )
-            .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
-            .contentShape(Rectangle())
+        navigationRow("Canvas", icon: "rectangle.on.rectangle", selected: store.workspaceMode == .canvas) {
+            store.workspaceMode = store.workspaceMode == .canvas ? .workbench : .canvas
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Canvas")
         .help("Canvas (⌘3)")
-    }
-
-    private var roadmapNavRow: some View {
-        let isRoadmapActive = store.workspaceMode == .roadmap
-        let count = store.roadmapController.board?.totalCount ?? 0
-        return Button {
-            withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
-                if isRoadmapActive {
-                    store.workspaceMode = .workbench
-                } else {
-                    store.openRoadmap()
-                }
-            }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "rectangle.split.3x1")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(isRoadmapActive ? ToolrollPalette.ink : ToolrollPalette.muted)
-                    .frame(width: 16)
-                Text("Roadmap")
-                    .font(.system(size: 12.5, weight: isRoadmapActive ? .semibold : .medium))
-                    .tracking(-0.15)
-                    .foregroundStyle(isRoadmapActive ? ToolrollPalette.ink : ToolrollPalette.ink.opacity(0.85))
-                Spacer()
-                if count > 0 {
-                    Text("\(count)")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(ToolrollPalette.muted)
-                }
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 28)
-            .background(
-                isRoadmapActive ? Color.white.opacity(0.08) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-            )
-            .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
-            .contentShape(Rectangle())
+        navigationRow("Automations", icon: "clock.arrow.2.circlepath", count: waiting, selected: store.workspaceMode == .automations) {
+            store.workspaceMode = store.workspaceMode == .automations ? .workbench : .automations
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Roadmap")
-    }
-
-    private var archiveNavRow: some View {
-        let isArchiveActive = store.workspaceMode == .archive
-        let count = store.archivedRows.count
-        return Button {
-            withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
-                if isArchiveActive {
-                    store.workspaceMode = .workbench
-                } else {
-                    store.openArchive()
-                }
-            }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "archivebox")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(isArchiveActive ? ToolrollPalette.ink : ToolrollPalette.muted)
-                    .frame(width: 16)
-                Text("Archive")
-                    .font(.system(size: 12.5, weight: isArchiveActive ? .semibold : .medium))
-                    .tracking(-0.15)
-                    .foregroundStyle(isArchiveActive ? ToolrollPalette.ink : ToolrollPalette.ink.opacity(0.85))
-                Spacer()
-                if count > 0 {
-                    Text("\(count)")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(ToolrollPalette.muted)
-                }
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 28)
-            .background(
-                isArchiveActive ? Color.white.opacity(0.08) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-            )
-            .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Archive")
-    }
-
-    private var decideNavRow: some View {
-        let isDecideActive = store.workspaceMode == .decide
-        let waiting = store.decideController.remainingCount
-        return Button {
-            withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
-                if isDecideActive {
-                    store.workspaceMode = .workbench
-                } else {
-                    store.openDecideDeck()
-                }
-            }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "rectangle.stack")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(isDecideActive ? ToolrollPalette.ink : ToolrollPalette.muted)
-                    .frame(width: 16)
-                Text("Swipe to decide")
-                    .font(.system(size: 12.5, weight: isDecideActive ? .semibold : .medium))
-                    .tracking(-0.15)
-                    .foregroundStyle(isDecideActive ? ToolrollPalette.ink : ToolrollPalette.ink.opacity(0.85))
-                Spacer()
-                if waiting > 0 {
-                    Text("\(waiting)")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(ToolrollPalette.inverseInk)
-                        .padding(.horizontal, 5.5)
-                        .padding(.vertical, 1)
-                        .background(ToolrollPalette.ink, in: Capsule())
-                }
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 28)
-            .background(
-                isDecideActive ? Color.white.opacity(0.08) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-            )
-            .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Swipe to decide")
-    }
-
-    private var automationsNavRow: some View {
-        let isAutoActive = store.workspaceMode == .automations
-        let waiting = store.automations?.automations.filter { $0.group == "needs" }.count ?? 0
-        return Button {
-            withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
-                store.workspaceMode = isAutoActive ? .workbench : .automations
-            }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "clock.arrow.2.circlepath")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(isAutoActive ? ToolrollPalette.ink : ToolrollPalette.muted)
-                    .frame(width: 16)
-                Text("Automations")
-                    .font(.system(size: 12.5, weight: isAutoActive ? .semibold : .medium))
-                    .tracking(-0.15)
-                    .foregroundStyle(isAutoActive ? ToolrollPalette.ink : ToolrollPalette.ink.opacity(0.85))
-                Spacer()
-                if waiting > 0 {
-                    Text("\(waiting)")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(ToolrollPalette.inverseInk)
-                        .padding(.horizontal, 5.5)
-                        .padding(.vertical, 1)
-                        .background(ToolrollPalette.ink, in: Capsule())
-                }
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 28)
-            .background(
-                isAutoActive ? Color.white.opacity(0.08) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-            )
-            .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
         .accessibilityLabel(waiting > 0 ? "Automations, \(waiting) waiting" : "Automations")
     }
 
-    private var historySection: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Button {
-                withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
-                    store.isSettledExpanded.toggle()
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: store.isSettledExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .frame(width: 10)
-                    Text("History")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .tracking(-0.1)
-                    Spacer()
-                    Text("\(store.settledRows.count)")
-                        .font(.system(size: 11))
-                        .monospacedDigit()
-                }
-                .foregroundStyle(ToolrollPalette.muted)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .contentShape(Rectangle())
+    private func navigationRow(_ title: String, icon: String, count: Int = 0, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Label(title, systemImage: icon)
+                    .fontWeight(selected ? .semibold : .regular)
+                    .foregroundStyle(.primary)
+                Spacer()
+                if count > 0 { Text("\(count)").foregroundStyle(.secondary) }
             }
-            .buttonStyle(.plain)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(selected ? Color.accentColor.opacity(0.14) : Color.clear)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
 
-            if store.isSettledExpanded {
-                let visibleSettled = Array(store.settledRows.prefix(store.settledDisplayLimit))
-                ForEach(visibleSettled) { row in
-                    settledRow(row)
-                }
-                if store.settledRows.count > store.settledDisplayLimit {
-                    Button {
-                        store.settledDisplayLimit += 15
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9))
-                            Text("Show \(store.settledRows.count - store.settledDisplayLimit) more")
-                                .font(.system(size: 11))
-                        }
-                        .foregroundStyle(ToolrollPalette.muted)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 5)
-                    }
-                    .buttonStyle(.plain)
-                }
+    private var historySection: some View {
+        Section("History (\(store.settledRows.count))", isExpanded: $store.isSettledExpanded) {
+            ForEach(store.settledRows.prefix(store.settledDisplayLimit)) { row in settledRow(row) }
+            if store.settledRows.count > store.settledDisplayLimit {
+                Button("Show \(store.settledRows.count - store.settledDisplayLimit) more") { store.settledDisplayLimit += 15 }
             }
         }
     }
 
     private func unifiedThreadsSection(title: String, tasks: [WorkRow], chats: [AgentChatThread]) -> some View {
-        let total = tasks.count + chats.count
-        return VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                Text(title)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .tracking(-0.1)
-                    .foregroundStyle(ToolrollPalette.muted)
-                Spacer()
-                Text("\(total)")
-                    .font(.system(size: 11))
-                    .monospacedDigit()
-                    .foregroundStyle(ToolrollPalette.muted)
-            }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 2)
-
-            ForEach(tasks) { row in
-                activeRow(row)
-            }
-            ForEach(chats) { thread in
-                chatThreadRow(thread)
-            }
+        Section("\(title) (\(tasks.count + chats.count))") {
+            ForEach(tasks) { row in activeRow(row) }
+            ForEach(chats) { thread in chatThreadRow(thread) }
         }
     }
 
@@ -710,36 +379,8 @@ public struct InboxSidebarView: View {
         .padding(.bottom, 10)
     }
 
-    private func activeSection(title: String, count: Int, solidBadge: Bool, rows: [WorkRow], sortable: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                Text(title)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .tracking(-0.1)
-                    .foregroundStyle(solidBadge ? ToolrollPalette.ink : ToolrollPalette.muted)
-                Spacer()
-                if sortable { NeedsOrderMenu(order: $store.needsOrder) }
-                Text("\(count)")
-                    .font(.system(size: 10.5, weight: solidBadge ? .semibold : .regular))
-                    .monospacedDigit()
-                    .foregroundStyle(solidBadge ? ToolrollPalette.inverseInk : ToolrollPalette.muted)
-                    .padding(.horizontal, solidBadge ? 5.5 : 0)
-                    .padding(.vertical, solidBadge ? 1 : 0)
-                    .background(solidBadge ? ToolrollPalette.ink : Color.clear, in: Capsule())
-            }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 2)
-
-            ForEach(rows) { row in
-                activeRow(row)
-            }
-        }
-    }
-
     private func activeRow(_ row: WorkRow) -> some View {
-        SidebarHoverPeekTaskRow(store: store, row: row) {
-            statusDot(for: row.status)
-        }
+        SidebarHoverPeekTaskRow(store: store, row: row)
     }
 
     private func settledRow(_ row: WorkRow, archived: Bool = false) -> some View {
@@ -749,10 +390,7 @@ public struct InboxSidebarView: View {
             Task { await store.handleRowClick(row) }
         } label: {
             HStack(spacing: 7) {
-                Circle()
-                    .fill(row.status == .failed ? ToolrollPalette.danger : ToolrollPalette.muted.opacity(0.55))
-                    .frame(width: 5, height: 5)
-
+                StatusGlyph(tone: row.displayTone)
                 Text(row.title)
                     .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
                     .tracking(-0.1)
@@ -771,15 +409,14 @@ public struct InboxSidebarView: View {
             .padding(.horizontal, 9)
             .padding(.vertical, WorkspaceThemeEngine.shared.config.isCompact ? 4 : 5)
             .background(
-                isSelected ? Color.white.opacity(0.09) : Color.clear,
+                isSelected ? Color.accentColor.opacity(0.14) : Color.clear,
                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
             )
             .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 8)
-        .accessibilityLabel(archived ? "\(row.title), archived" : "\(row.title), \(row.word)")
+        .accessibilityLabel(archived ? "\(row.title), archived" : "\(row.title), \(row.word)\(row.check == nil ? "" : ", " + row.checkSummary(steps: nil).label)")
         .contextMenu {
             if archived { ArchivedRowMenuItems(store: store, row: row) } else { TaskRowMenuItems(store: store, row: row) }
         }
@@ -796,10 +433,10 @@ public struct InboxSidebarView: View {
             HStack(alignment: .center, spacing: 7) {
                 if isRunning {
                     ToolrollKineticLoader(provider: thread.provider.rawValue, height: 11)
-                        .frame(width: 15, height: 15)
+                        .frame(width: 20, height: 20)
                 } else {
-                    ProviderBrandGlyph(provider: thread.provider.rawValue, size: 13, tinted: true, inTile: false)
-                        .frame(width: 15, height: 15)
+                    ProviderBrandGlyph(provider: thread.provider.rawValue, size: 20)
+                        .frame(width: 20, height: 20)
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -831,14 +468,13 @@ public struct InboxSidebarView: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 5.5)
             .background(
-                isSelected ? Color.white.opacity(0.09) : Color.clear,
+                isSelected ? Color.accentColor.opacity(0.14) : Color.clear,
                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
             )
             .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 8)
         .contextMenu {
             Button("Ship…") {
                 Task { await store.openChatShipSheet(threadId: thread.id) }
@@ -850,21 +486,6 @@ public struct InboxSidebarView: View {
         }
     }
 
-    @ViewBuilder
-    private func statusDot(for tone: TaskStatusTone) -> some View {
-        switch tone {
-        case .needs:
-            Circle().fill(ToolrollPalette.warning).frame(width: 6, height: 6)
-        case .running:
-            Circle().fill(ToolrollPalette.live).frame(width: 6, height: 6)
-        case .finished:
-            Circle().fill(ToolrollPalette.success).frame(width: 6, height: 6)
-        case .failed:
-            Circle().fill(ToolrollPalette.danger).frame(width: 6, height: 6)
-        case .queued, .unknown:
-            Circle().strokeBorder(ToolrollPalette.muted, lineWidth: 1).frame(width: 6, height: 6)
-        }
-    }
 }
 
 struct ToolrollBrandMark: View {
@@ -896,7 +517,7 @@ struct WorkspaceMenu: View {
             Divider()
             Button("Setup & Agents…") { store.isSetupOpen = true }
             Button("Add Project…") { store.isAddProjectSheetOpen = true }
-            Button("Reconnect Local Toolroll") {
+            Button(store.activeProfile.isDemo ? "Leave demo and connect locally" : "Reconnect Local Toolroll") {
                 Task { _ = await store.connectToLocalConsoleIfAvailable(silent: false) }
             }
             Button("Connect Remote Workspace…") { store.isPairSheetOpen = true }
@@ -909,10 +530,11 @@ struct WorkspaceMenu: View {
                     .font(.system(size: 13, weight: .semibold))
                     .tracking(-0.2)
                     .foregroundStyle(ToolrollPalette.ink)
-                Circle()
-                    .fill(store.sseConnected ? ToolrollPalette.success : ToolrollPalette.muted)
-                    .frame(width: 5.5, height: 5.5)
-                    .help(store.sseConnected ? "Connected" : "Not connected")
+                if store.activeProfile.isDemo {
+                    Text("Demo").font(.callout).foregroundStyle(.secondary)
+                } else if !store.sseConnected {
+                    Image(systemName: "wifi.slash").help("Not connected")
+                }
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8.5, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.muted)
@@ -926,7 +548,7 @@ struct WorkspaceMenu: View {
         .menuIndicator(.hidden)
         .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
         .help("Workspace: \(store.activeProfile.displayTitle)")
-        .accessibilityLabel("Toolroll workspace menu, \(store.activeProfile.displayTitle), \(store.sseConnected ? "connected" : "not connected")")
+        .accessibilityLabel("Toolroll workspace menu, \(store.activeProfile.displayTitle), \(store.activeProfile.isDemo ? "offline" : (store.sseConnected ? "connected" : "not connected"))")
     }
 }
 
@@ -952,10 +574,9 @@ struct NeedsOrderMenu: View {
     }
 }
 
-private struct SidebarHoverPeekTaskRow<StatusDot: View>: View {
+private struct SidebarHoverPeekTaskRow: View {
     @Bindable var store: WorkbenchStore
     let row: WorkRow
-    let statusDot: () -> StatusDot
 
     @State private var isPeeking: Bool = false
     @State private var hoverTask: Task<Void, Never>? = nil
@@ -980,10 +601,9 @@ private struct SidebarHoverPeekTaskRow<StatusDot: View>: View {
         } label: {
             VStack(alignment: .leading, spacing: 2.5) {
                 HStack(alignment: .top, spacing: 7) {
-                    statusDot()
-                        .padding(.top, 5)
+                    StatusGlyph(tone: row.displayTone)
                     Text(row.title)
-                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                        .font(.body.weight(isSelected ? .semibold : .regular))
                         .tracking(-0.1)
                         .foregroundStyle(ToolrollPalette.ink)
                         .lineLimit(2)
@@ -1010,22 +630,21 @@ private struct SidebarHoverPeekTaskRow<StatusDot: View>: View {
                         }
                         Spacer()
                     }
-                    .padding(.leading, 13)
+                    .padding(.leading, 23)
                 }
             }
             .padding(.horizontal, 9)
             .padding(.vertical, WorkspaceThemeEngine.shared.config.isCompact ? 5 : 6.5)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                isSelected ? Color.white.opacity(0.09) : Color.clear,
+                isSelected ? Color.accentColor.opacity(0.14) : Color.clear,
                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
             )
             .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 8)
-        .accessibilityLabel("\(row.title), \(row.word)")
+        .accessibilityLabel("\(row.title), \(row.word)\(row.check == nil ? "" : ", " + row.checkSummary(steps: nil).label)")
         .accessibilityHint("Opens the task. More actions in its context menu.")
         .contextMenu { TaskRowMenuItems(store: store, row: row) }
         .onHover { hovering in

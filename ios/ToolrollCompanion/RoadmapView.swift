@@ -468,7 +468,7 @@ struct RoadmapView: View {
 
     private func groupedRow(_ card: RoadmapCard, role: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            RoadmapStatusGlyph(role: role)
+            RoadmapStatusGlyph(role: role, needsYou: card.needsYou)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 4) {
                 Text(card.title)
@@ -478,7 +478,7 @@ struct RoadmapView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 6) {
                     if card.needsYou {
-                        InkChip(text: "Needs you")
+                        Text("Needs you").font(.caption).foregroundStyle(.secondary)
                     }
                     if let proj = card.projectName, !proj.isEmpty {
                         Text(proj)
@@ -870,7 +870,7 @@ struct IPadRoadmapView: View {
 
             if let hint = keyStatusHint {
                 Text(hint)
-                    .font(.caption.monospaced())
+                    .font(.caption)
                     .foregroundStyle(ToolrollTheme.muted)
             }
 
@@ -1076,13 +1076,13 @@ struct IPadRoadmapView: View {
                             showInspector = true
                         } label: {
                             HStack(spacing: 10) {
-                                RoadmapStatusGlyph(role: roleMap[card.columnId] ?? "inbox")
+                                RoadmapStatusGlyph(role: roleMap[card.columnId] ?? "inbox", needsYou: card.needsYou)
                                 Text(card.title)
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(ToolrollTheme.ink)
                                     .lineLimit(1)
                                 Spacer()
-                                if card.needsYou { InkChip(text: "Needs you") }
+                                if card.needsYou { Text("Needs you").font(.caption).foregroundStyle(.secondary) }
                                 if let proj = card.projectName {
                                     Text(proj).font(.caption).foregroundStyle(ToolrollTheme.muted)
                                 }

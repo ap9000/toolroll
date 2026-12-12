@@ -32,9 +32,6 @@ public struct ArchiveView: View {
                         .font(.system(size: 11, weight: .medium))
                         .monospacedDigit()
                         .foregroundStyle(ToolrollPalette.muted)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(ToolrollPalette.raised, in: Capsule())
                 }
                 Spacer()
                 HStack(spacing: 6) {

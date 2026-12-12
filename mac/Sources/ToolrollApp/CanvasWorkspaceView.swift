@@ -79,6 +79,12 @@ public struct CanvasWorkspaceView: View {
                                 }
                         )
 
+                    if store.canvasArtboards.isEmpty && store.canvasAppSections.isEmpty {
+                        ContentUnavailableView("No screens", systemImage: "rectangle.on.rectangle",
+                                               description: Text("Add a screen to start annotating."))
+                        .allowsHitTesting(false)
+                    }
+
                     ZStack(alignment: .topLeading) {
                         if !store.canvasAppSections.isEmpty {
                             sectionHeaderPlaced(id: "web") { webSectionHeader }
@@ -230,7 +236,7 @@ public struct CanvasWorkspaceView: View {
                     Image(systemName: "folder")
                         .font(.system(size: 10.5))
                     Text(store.canvasProjectName.isEmpty ? "Project" : store.canvasProjectName)
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 11.5, weight: .semibold))
                     Image(systemName: "chevron.down")
                         .font(.system(size: 8, weight: .semibold))
                 }
@@ -246,27 +252,20 @@ public struct CanvasWorkspaceView: View {
 
             captureControls
 
-            HStack(spacing: 2) {
+            Picker("Viewport", selection: Binding(
+                get: { store.canvasViewport },
+                set: { store.arrangeCanvasArtboards(viewport: $0) }
+            )) {
                 ForEach(CanvasViewportPreset.allCases) { preset in
-                    let active = store.canvasViewport == preset
-                    Button {
-                        store.arrangeCanvasArtboards(viewport: preset)
-                    } label: {
-                        Image(systemName: preset == .desktop ? "macwindow" : "iphone")
-                            .font(.system(size: 11))
-                            .foregroundStyle(active ? ToolrollPalette.ink : ToolrollPalette.muted)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 4)
-                            .background(active ? ToolrollPalette.paper : Color.clear, in: RoundedRectangle(cornerRadius: 4))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("\(preset.rawValue) (\(Int(preset.logicalWidth))×\(Int(preset.logicalHeight)))")
+                    Image(systemName: preset == .desktop ? "macwindow" : "iphone")
+                        .accessibilityLabel(preset.rawValue)
+                        .help("\(preset.rawValue) (\(Int(preset.logicalWidth))×\(Int(preset.logicalHeight)))")
+                        .tag(preset)
                 }
             }
-            .padding(2)
-            .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 5))
-            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .fixedSize()
 
             Button {
                 isAddingRoute.toggle()
@@ -288,12 +287,12 @@ public struct CanvasWorkspaceView: View {
                 Text(store.canvasAppArtboards.isEmpty
                      ? "\(store.canvasArtboards.count) screen\(store.canvasArtboards.count == 1 ? "" : "s")"
                      : "\(store.canvasArtboards.count) web · \(store.canvasAppSections.reduce(0) { $0 + $1.surface.screens.count }) app screens")
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(size: 11))
                     .foregroundStyle(ToolrollPalette.muted)
                 let published = store.canvasPins.count { !$0.isDraft }
                 if published > 0 {
                     Text("· \(published) pin\(published == 1 ? "" : "s")")
-                        .font(.system(size: 11, design: .monospaced))
+                        .font(.system(size: 11))
                         .foregroundStyle(ToolrollPalette.ink)
                 }
             }
@@ -306,7 +305,7 @@ public struct CanvasWorkspaceView: View {
     @ViewBuilder
     private var captureControls: some View {
         if store.captureRoot == nil {
-            Text("Open a local project to capture")
+            Text(store.activeProfile.isDemo ? "Capture unavailable in demo" : "Open a local project to capture")
                 .font(.caption)
                 .foregroundStyle(ToolrollPalette.muted)
         } else {
@@ -352,8 +351,8 @@ public struct CanvasWorkspaceView: View {
 
             if !store.remainingDiscoveredRoutes.isEmpty {
                 HairlineDivider()
-                Text("DISCOVERED IN REPO")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                Text("Discovered in repository")
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.muted)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 3) {
@@ -445,12 +444,7 @@ public struct CanvasWorkspaceView: View {
 
                 let published = pinsForBoard.count { !$0.isDraft }
                 if published > 0 {
-                    Text("\(published)")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(ToolrollPalette.inverseInk)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(ToolrollPalette.ink, in: Capsule())
+                    Label("\(published)", systemImage: "pin").font(.callout).foregroundStyle(.secondary)
                 }
 
                 Spacer()
@@ -459,11 +453,9 @@ public struct CanvasWorkspaceView: View {
                     store.toggleArtboardLive(id: board.id)
                 } label: {
                     HStack(spacing: 4) {
-                        Circle()
-                            .fill(board.isLiveInteractive ? ToolrollPalette.success : (board.isHydrating ? ToolrollPalette.live : ToolrollPalette.muted.opacity(0.5)))
-                            .frame(width: 5, height: 5)
+                        if board.isHydrating { StatusGlyph(tone: .running) }
                         Text(board.isLiveInteractive ? "Preview" : (board.isHydrating ? "Rendering…" : board.latestImagePath == nil ? "Empty" : "Saved"))
-                            .font(.system(size: 10, design: .monospaced))
+                            .font(.system(size: 10))
                             .foregroundStyle(ToolrollPalette.muted)
                     }
                 }
@@ -664,13 +656,13 @@ public struct CanvasWorkspaceView: View {
                 .offset(x: splitX)
 
             HStack {
-                Text("BEFORE · \(store.canvasBaselineKey.prefix(7))")
+                Text("Before · \(store.canvasBaselineKey.prefix(7))")
                     .font(.system(size: 9, weight: .bold, design: .monospaced))
                     .padding(.horizontal, 5)
                     .padding(.vertical, 2)
                     .background(ToolrollPalette.paper.opacity(0.9), in: RoundedRectangle(cornerRadius: 3))
                 Spacer()
-                Text("AFTER · \(store.canvasStateKey.prefix(7))")
+                Text("After · \(store.canvasStateKey.prefix(7))")
                     .font(.system(size: 9, weight: .bold, design: .monospaced))
                     .padding(.horizontal, 5)
                     .padding(.vertical, 2)
@@ -717,7 +709,7 @@ public struct CanvasWorkspaceView: View {
             selectedPinId = (selectedPinId == pin.id) ? nil : pin.id
         } label: {
             Text(pin.kind == .options ? "O" : "\(index)")
-                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .font(.system(size: 10, weight: .bold))
                 .foregroundStyle(ToolrollPalette.inverseInk)
                 .frame(width: 22, height: 22)
                 .background(fillColor, in: Circle())
@@ -732,7 +724,7 @@ public struct CanvasWorkspaceView: View {
                 HStack(spacing: 6) {
                     StatusChip(tone: statusTone, label: store.canvasPinLabel(pin))
                     Text(pin.elementName ?? pin.artboardRoute)
-                        .font(.system(size: 11, design: .monospaced))
+                        .font(.system(size: 11))
                         .foregroundStyle(ToolrollPalette.muted)
                         .lineLimit(1)
                     Spacer()
@@ -788,7 +780,7 @@ public struct CanvasWorkspaceView: View {
                     .foregroundStyle(ToolrollPalette.ink)
                 Spacer()
                 Text(draft.elementName ?? draft.route)
-                    .font(.system(size: 10.5, design: .monospaced))
+                    .font(.system(size: 10.5))
                     .foregroundStyle(ToolrollPalette.muted)
                     .lineLimit(1)
             }
@@ -910,12 +902,8 @@ public struct CanvasWorkspaceView: View {
                 } label: {
                     Text(store.draftCanvasPins.count == 1 ? "Review draft" : "Review drafts (\(store.draftCanvasPins.count))")
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(ToolrollPalette.inverseInk)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5)
-                        .background(ToolrollPalette.ink, in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderedProminent)
                 .disabled(store.filingCanvasPins)
                 .popover(isPresented: $isSubmitBatchOpen, arrowEdge: .top) {
                     VStack(alignment: .leading, spacing: 10) {
@@ -1124,19 +1112,13 @@ extension CanvasWorkspaceView {
 
     fileprivate func sectionDetail(_ words: String) -> some View {
         Text(words)
-            .font(.system(size: 11.5, design: .monospaced))
+            .font(.system(size: 11.5))
             .foregroundStyle(ToolrollPalette.muted)
             .lineLimit(1)
     }
 
-    fileprivate func staleBadge(_ words: String) -> some View {
-        Text(words)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(ToolrollPalette.ink)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(ToolrollPalette.raised, in: Capsule())
-            .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
+    fileprivate func staleStatus(_ words: String) -> some View {
+        StatusChip(tone: .unknown, label: words)
     }
 
     fileprivate var webSectionHeader: some View {
@@ -1148,7 +1130,7 @@ extension CanvasWorkspaceView {
                            : "\(store.canvasArtboards.count) screens")
                           + (store.canvasHeadCommit.isEmpty ? "" : " · @\(store.canvasHeadCommit.prefix(7))"))
             if staleCount > 0 {
-                staleBadge("\(staleCount) stale · web files changed")
+                staleStatus("\(staleCount) stale · web files changed")
                     .help("These files changed since the last capture.")
             }
             Spacer(minLength: 0)
@@ -1166,7 +1148,7 @@ extension CanvasWorkspaceView {
                               + (index.device.map { " · \($0)" } ?? ""))
                     .help("Captured \(index.capturedAt) at \(index.commit) on \(index.device ?? "the Simulator") \(index.os ?? "")")
                 if section.isStale {
-                    staleBadge("Stale · \(section.surface.paths.joined(separator: ", ")) changed")
+                    staleStatus("Stale · \(section.surface.paths.joined(separator: ", ")) changed")
                         .help("The app's files changed since these screens were captured. Recapture to see the current app.")
                 }
             } else {
@@ -1178,7 +1160,7 @@ extension CanvasWorkspaceView {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
                     Text(progress)
-                        .font(.system(size: 11.5, design: .monospaced))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(ToolrollPalette.ink)
                         .lineLimit(1)
                 }
@@ -1247,16 +1229,11 @@ extension CanvasWorkspaceView {
                     .foregroundStyle(ToolrollPalette.ink)
                     .lineLimit(1)
                 Text((board.appearance ?? "").capitalized)
-                    .font(.system(size: max(9, 10 * zoom), design: .monospaced))
+                    .font(.system(size: max(9, 10 * zoom)))
                     .foregroundStyle(ToolrollPalette.muted)
                 let published = pins.count { !$0.isDraft }
                 if published > 0 {
-                    Text("\(published)")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(ToolrollPalette.inverseInk)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(ToolrollPalette.ink, in: Capsule())
+                    Label("\(published)", systemImage: "pin").font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
             }

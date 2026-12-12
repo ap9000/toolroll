@@ -57,9 +57,7 @@ struct WorkHomeView: View {
                             .font(.system(size: 12))
                             .foregroundStyle(ToolrollPalette.muted)
                     } else {
-                        Circle()
-                            .fill(ToolrollPalette.muted)
-                            .frame(width: 6, height: 6)
+                        StatusGlyph(tone: .unknown)
                         Text("Local Toolroll isn't running.")
                             .font(.system(size: 12))
                             .foregroundStyle(ToolrollPalette.muted)
@@ -197,8 +195,6 @@ struct WorkHomeView: View {
                                             .foregroundStyle(ToolrollPalette.ink)
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 4)
-                                            .background(ToolrollPalette.raised, in: Capsule())
-                                            .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
                                         }
                                         .buttonStyle(.plain)
                                     }
@@ -285,10 +281,8 @@ struct WorkHomeView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 if needsTotal > 0 {
-                    fleetPill(
+                    fleetDisclosure(
                         id: "needs",
-                        dotColor: ToolrollPalette.warning,
-                        isLive: false,
                         title: needsTotal == 1 ? "1 needs you" : "\(needsTotal) needs you"
                     )
                 }
@@ -299,7 +293,7 @@ struct WorkHomeView: View {
                         }
                     } label: {
                         HStack(spacing: 6) {
-                            ToolrollKineticLoader(provider: "lead", height: 9)
+                            StatusGlyph(tone: .running)
                             Text(inFlightTotal == 1 ? "1 in flight" : "\(inFlightTotal) in flight")
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(ToolrollPalette.signal)
@@ -309,8 +303,6 @@ struct WorkHomeView: View {
                         }
                         .padding(.horizontal, 9)
                         .frame(height: 24)
-                        .background(ToolrollPalette.signalSoft, in: Capsule())
-                        .overlay(Capsule().strokeBorder(ToolrollPalette.signal.opacity(0.28), lineWidth: 1))
                         .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -318,23 +310,17 @@ struct WorkHomeView: View {
                 }
                 if store.leadChat.pendingProposals > 0 {
                     HStack(spacing: 5) {
-                        Circle()
-                            .fill(ToolrollPalette.ink)
-                            .frame(width: 5.5, height: 5.5)
+                        StatusGlyph(tone: .needs)
                         Text(store.leadChat.pendingProposals == 1 ? "1 proposal ready" : "\(store.leadChat.pendingProposals) proposals ready")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(ToolrollPalette.ink)
                     }
                     .padding(.horizontal, 9)
                     .frame(height: 24)
-                    .background(ToolrollPalette.raised, in: Capsule())
-                    .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
                 }
                 if !recentContinuityChats.isEmpty || needsTotal > 0 {
-                    fleetPill(
+                    fleetDisclosure(
                         id: "updates",
-                        dotColor: ToolrollPalette.success,
-                        isLive: false,
                         title: "Recent updates"
                     )
                 }
@@ -391,7 +377,7 @@ struct WorkHomeView: View {
         }
     }
 
-    private func fleetPill(id: String, dotColor: Color, isLive: Bool, title: String) -> some View {
+    private func fleetDisclosure(id: String, title: String) -> some View {
         let isOpen = expandedFleetSection == id
         return Button {
             withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
@@ -399,11 +385,7 @@ struct WorkHomeView: View {
             }
         } label: {
             HStack(spacing: 6) {
-                if isLive {
-                    ToolrollKineticLoader(provider: "lead", height: 9)
-                } else {
-                    Circle().fill(dotColor).frame(width: 5.5, height: 5.5)
-                }
+                if id == "needs" { StatusGlyph(tone: .needs) }
                 Text(title)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(ToolrollPalette.ink)
@@ -413,8 +395,6 @@ struct WorkHomeView: View {
             }
             .padding(.horizontal, 9)
             .frame(height: 24)
-            .background(isOpen ? ToolrollPalette.raised : ToolrollPalette.ground, in: Capsule())
-            .overlay(Capsule().strokeBorder(isOpen ? ToolrollPalette.inputLine : ToolrollPalette.line, lineWidth: 1))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -507,7 +487,7 @@ struct WorkHomeView: View {
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "sparkles")
+                        Image(systemName: "text.alignleft")
                             .font(.system(size: 10, weight: .semibold))
                         Text("Catch me up")
                             .font(.system(size: 11, weight: .semibold))
@@ -515,8 +495,6 @@ struct WorkHomeView: View {
                     .foregroundStyle(ToolrollPalette.ink)
                     .padding(.horizontal, 9)
                     .frame(height: 24)
-                    .background(ToolrollPalette.ground, in: Capsule())
-                    .overlay(Capsule().strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
 
@@ -565,10 +543,10 @@ struct WorkHomeView: View {
         } label: {
             HStack(spacing: 10) {
                 if isLive {
-                    ToolrollKineticLoader(provider: thread.provider.rawValue, height: 10)
+                    StatusGlyph(tone: .running)
                         .frame(width: 14, height: 14)
                 } else {
-                    ProviderBrandGlyph(provider: thread.provider.rawValue, size: 13, tinted: true, inTile: false)
+                    ProviderBrandGlyph(provider: thread.provider.rawValue, size: 20)
                         .frame(width: 14, height: 14)
                 }
                 VStack(alignment: .leading, spacing: 2) {
@@ -583,7 +561,7 @@ struct WorkHomeView: View {
                 }
                 Spacer(minLength: 10)
                 Text(isLive ? "Running" : thread.relativeAge)
-                    .font(.system(size: 10.5, design: .monospaced))
+                    .font(.system(size: 10.5))
                     .foregroundStyle(isLive ? ToolrollPalette.live : ToolrollPalette.muted)
             }
             .padding(.horizontal, 12)
@@ -611,8 +589,6 @@ struct WorkHomeView: View {
                             .foregroundStyle(ToolrollPalette.muted)
                             .padding(.horizontal, 11)
                             .frame(height: 28)
-                            .background(ToolrollPalette.raised.opacity(0.65), in: Capsule())
-                            .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
                             .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -624,9 +600,7 @@ struct WorkHomeView: View {
 
     private func noticeBar(_ notice: WorkbenchNotice) -> some View {
         HStack(spacing: 8) {
-            Circle()
-                .fill(notice.kind == .refusal ? ToolrollPalette.danger : ToolrollPalette.live)
-                .frame(width: 6, height: 6)
+            Image(systemName: notice.kind == .refusal ? "xmark.circle.fill" : "info.circle")
             Text(notice.message)
                 .font(.system(size: 12))
                 .foregroundStyle(notice.kind == .refusal ? ToolrollPalette.danger : ToolrollPalette.ink)
@@ -650,7 +624,7 @@ struct WorkHomeView: View {
 
     private var heroHeading: some View {
         HStack(alignment: .center, spacing: 10) {
-            ProviderBrandGlyph(provider: "lead", size: 24, tinted: false, inTile: true)
+            ProviderBrandGlyph(provider: "lead", size: 24)
 
             Text(heroTitle)
                 .font(.system(size: 23, weight: .semibold))
@@ -663,9 +637,7 @@ struct WorkHomeView: View {
 
             if inFlightTotal > 0 {
                 HStack(spacing: 5) {
-                    Circle()
-                        .fill(ToolrollPalette.live)
-                        .frame(width: 6, height: 6)
+                    StatusGlyph(tone: .running)
                     Text(inFlightTotal == 1 ? "1 running" : "\(inFlightTotal) running")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(ToolrollPalette.muted)
@@ -792,7 +764,7 @@ struct WorkHomeView: View {
             .padding(.top, 2)
 
             HStack(spacing: 8) {
-                ComposerAttachMenuButton(compact: true) { incoming in
+                ComposerAttachMenuButton(demoMode: store.activeProfile.isDemo, compact: true) { incoming in
                     appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
                 }
 
@@ -803,7 +775,7 @@ struct WorkHomeView: View {
                 if currentGear == .task {
                     planFirstChip
                 } else if currentGear == .chat {
-                    chatTargetMenu
+                    ChatModelMenu(store: store)
                     chatEffortMenu
                 }
 
@@ -838,13 +810,14 @@ struct WorkHomeView: View {
                     lineWidth: 1
                 )
         )
-        .onComposerPaste(isActive: quickPromptFocused) { incoming in
+        .onComposerPaste(isActive: !store.activeProfile.isDemo && quickPromptFocused) { incoming in
             appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
         }
-        .onDrop(of: ComposerDropHelper.acceptedTypes, isTargeted: $isComposerDropTargeted) { providers in
+        .onDrop(of: store.activeProfile.isDemo ? [] : ComposerDropHelper.acceptedTypes, isTargeted: $isComposerDropTargeted) { providers in
             ComposerDropHelper.handleDrop(
                 providers: providers,
                 onFolderDropped: { folderURL in
+                    guard !store.activeProfile.isDemo else { return }
                     store.pendingDroppedFolderURL = folderURL
                 },
                 onAttachments: { incoming in
@@ -891,8 +864,6 @@ struct WorkHomeView: View {
             }
         }
         .padding(2.5)
-        .background(ToolrollPalette.ground, in: Capsule())
-        .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
         .help("Lead: coordinate across projects · Chat: direct streaming CLI · Task: isolated worktree + checks (⌘.)")
     }
 
@@ -908,58 +879,6 @@ struct WorkHomeView: View {
         }
         .buttonStyle(.plain)
         .contentShape(Capsule())
-    }
-
-    private var chatTargetMenu: some View {
-        Menu {
-            ForEach(store.agentsRead.chatOffers) { offer in
-                let provider = offer.provider
-                Section(offer.title) {
-                    if !offer.ready || store.directChatModels(for: provider).isEmpty {
-                        Button(offer.title) {
-                            store.notice = WorkbenchNotice(kind: .info, message: [offer.reason, offer.fix.map { "Run: \($0)" }].compactMap { $0 }.joined(separator: " "))
-                        }
-                    }
-                    if offer.ready {
-                        ForEach(store.directChatModels(for: provider)) { option in
-                            Button {
-                                store.setDefaultChatModel(provider: provider, modelId: option.modelId)
-                            } label: {
-                                HStack {
-                                    Text(option.menuTitle)
-                                    if store.defaultChatProvider == provider && store.defaultChatModelId == option.modelId {
-                                        Image(systemName: "checkmark")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 6) {
-                ProviderBrandGlyph(
-                    provider: store.defaultChatProvider.rawValue,
-                    size: 12,
-                    tinted: true,
-                    inTile: false
-                )
-                Text(store.directChatModelLabel(provider: store.defaultChatProvider, modelId: store.defaultChatModelId))
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(ToolrollPalette.ink)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.muted)
-            }
-            .padding(.horizontal, 9)
-            .frame(height: 26)
-            .background(ToolrollPalette.ground, in: Capsule())
-            .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
-            .contentShape(Capsule())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
     }
 
     private var chatEffortMenu: some View {
@@ -994,8 +913,6 @@ struct WorkHomeView: View {
             }
             .padding(.horizontal, 8)
             .frame(height: 26)
-            .background(ToolrollPalette.ground, in: Capsule())
-            .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
             .contentShape(Capsule())
         }
         .menuStyle(.borderlessButton)
@@ -1017,8 +934,6 @@ struct WorkHomeView: View {
             .foregroundStyle(store.workDraftPlanFirst ? ToolrollPalette.ink : ToolrollPalette.muted)
             .padding(.horizontal, 9)
             .frame(height: 26)
-            .background(ToolrollPalette.ground, in: Capsule())
-            .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -1072,8 +987,6 @@ struct WorkHomeView: View {
             }
             .padding(.horizontal, 9)
             .frame(height: 26)
-            .background(ToolrollPalette.ground, in: Capsule())
-            .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
             .contentShape(Capsule())
         }
         .menuStyle(.borderlessButton)
@@ -1097,15 +1010,13 @@ struct WorkHomeView: View {
 
                 if let gemini, !perProvider.contains(where: { $0.provider == "gemini" }) {
                     HStack(spacing: 5) {
-                        ProviderBrandGlyph(provider: "gemini", size: 11, tinted: true, inTile: false)
+                        ProviderBrandGlyph(provider: "gemini", size: 20)
                         Text("Gemini")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(ToolrollPalette.muted)
-                        Circle()
-                            .fill(gemini.connected ? ToolrollPalette.success : ToolrollPalette.muted)
-                            .frame(width: 5.5, height: 5.5)
-                        Text(gemini.connected ? (gemini.topModel ?? "Ready") : "Off")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        StatusGlyph(tone: gemini.connected ? .finished : .unknown)
+                        Text(gemini.connected ? (gemini.topModel ?? "Connected") : "Off")
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(gemini.connected ? ToolrollPalette.ink : ToolrollPalette.muted)
                             .lineLimit(1)
                     }
@@ -1160,7 +1071,7 @@ struct WorkHomeView: View {
         let stale: Bool = { if case .passed = state { return true }; return false }()
 
         return HStack(spacing: 6) {
-            ProviderBrandGlyph(provider: limit.provider, size: 11, tinted: true, inTile: false)
+            ProviderBrandGlyph(provider: limit.provider, size: 20)
             Text(limit.providerLabel)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(ToolrollPalette.muted)
@@ -1192,14 +1103,12 @@ struct WorkHomeView: View {
     private var needsAttentionSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Circle()
-                    .fill(ToolrollPalette.warning)
-                    .frame(width: 6, height: 6)
+                StatusGlyph(tone: .needs)
                 Text("Needs you")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
                 Text("\(needsTotal)")
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(size: 11))
                     .foregroundStyle(ToolrollPalette.muted)
             }
             .padding(.horizontal, 4)
@@ -1223,14 +1132,12 @@ struct WorkHomeView: View {
         let active = running + queued
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Circle()
-                    .fill(running.isEmpty ? ToolrollPalette.muted : ToolrollPalette.live)
-                    .frame(width: 6, height: 6)
+                StatusGlyph(tone: running.isEmpty ? .unknown : .running)
                 Text("In flight")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
                 Text("\(active.count)")
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(size: 11))
                     .foregroundStyle(ToolrollPalette.muted)
             }
             .padding(.horizontal, 4)
@@ -1260,13 +1167,13 @@ struct WorkHomeView: View {
                         .foregroundStyle(ToolrollPalette.ink)
                         .lineLimit(1)
                     Text("\(thread.projectName) · \(thread.provider.label(for: thread.modelId))")
-                        .font(.system(size: 11, design: .monospaced))
+                        .font(.system(size: 11))
                         .foregroundStyle(ToolrollPalette.muted)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 10)
                 Text(thread.relativeAge)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(size: 11))
                     .foregroundStyle(ToolrollPalette.muted)
             }
             .padding(.horizontal, 12)
@@ -1283,7 +1190,7 @@ struct WorkHomeView: View {
             Task { await store.selectTask(row.id) }
         } label: {
             HStack(spacing: 10) {
-                statusDot(row.status)
+                StatusGlyph(tone: row.displayTone)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(row.title)
                         .font(.system(size: 13, weight: .medium))
@@ -1291,7 +1198,7 @@ struct WorkHomeView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Text(subtitle(row))
-                        .font(.system(size: 11, design: .monospaced))
+                        .font(.system(size: 11))
                         .foregroundStyle(ToolrollPalette.muted)
                         .lineLimit(1)
                 }
@@ -1302,11 +1209,9 @@ struct WorkHomeView: View {
                         .foregroundStyle(ToolrollPalette.muted)
                         .padding(.horizontal, 7)
                         .frame(height: 20)
-                        .background(ToolrollPalette.ground, in: Capsule())
-                        .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
                 }
                 Text(row.age)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(size: 11))
                     .foregroundStyle(ToolrollPalette.muted)
             }
             .padding(.horizontal, 12)
@@ -1324,7 +1229,7 @@ struct WorkHomeView: View {
             : (need.line ?? need.ask ?? need.reason ?? "Waiting on you")
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
-                Circle().fill(ToolrollPalette.warning).frame(width: 6, height: 6)
+                StatusGlyph(tone: .needs)
                 Text(verbatim: heading)
                     .font(.system(size: 13, weight: need.agentQuote != nil ? .medium : .regular))
                     .foregroundStyle(ToolrollPalette.ink)
@@ -1376,22 +1281,10 @@ struct WorkHomeView: View {
     }
 
     private func subtitle(_ row: WorkRow) -> String {
+        if row.check != nil { return row.checkSummary(steps: nil).label }
         let what = row.detail?.isEmpty == false ? row.detail! : row.word
         guard let project = row.project, !project.isEmpty else { return what }
         return "\(project) · \(what)"
-    }
-
-    private func statusDot(_ tone: TaskStatusTone) -> some View {
-        Group {
-            switch tone {
-            case .needs: Circle().fill(ToolrollPalette.warning)
-            case .running: Circle().fill(ToolrollPalette.live)
-            case .failed: Circle().fill(ToolrollPalette.danger)
-            case .queued: Circle().fill(ToolrollPalette.muted)
-            case .finished, .unknown: Circle().strokeBorder(ToolrollPalette.muted, lineWidth: 1)
-            }
-        }
-        .frame(width: 6.5, height: 6.5)
     }
 
     private func submitQuickPrompt() {

@@ -2,108 +2,6 @@ import LocalAuthentication
 import SwiftUI
 import ToolrollCompanionCore
 
-/// What a Work row is, in the phone's words. One mapping for every screen, so a state keeps its word and colour.
-enum RowKind: Equatable {
-    case decide
-    case review
-    case unblock
-    case running
-    case queued
-    case done
-    case failed
-    case stopped(String)
-
-    init(row: WorkRow) {
-        if row.rank == 0 || row.need != nil {
-            switch row.group {
-            case .decide: self = .decide
-            case .review: self = .review
-            case .unblock: self = .unblock
-            default:
-                switch row.need?.group {
-                case .review: self = .review
-                case .unblock: self = .unblock
-                default: self = .decide
-                }
-            }
-            return
-        }
-        if row.group == .building || row.status.tone == .live {
-            self = .running
-        } else if row.word.tone == .failed || row.status.tone == .problem {
-            self = .failed
-        } else if row.rank == 3 || row.status.tone == .done {
-            self = .done
-        } else if row.rank == 2 {
-            self = .queued
-        } else {
-            self = .stopped(row.status.label)
-        }
-    }
-
-    var isNeedsYou: Bool {
-        switch self {
-        case .decide, .review, .unblock: return true
-        default: return false
-        }
-    }
-
-    var tone: StateTone {
-        switch self {
-        case .decide, .review, .unblock: return .needs
-        case .running: return .live
-        case .done: return .done
-        case .failed: return .failed
-        case .queued, .stopped: return .neutral
-        }
-    }
-
-    /// The ink chip a needs-you row leads with: what the person is asked to do.
-    func chip(for row: WorkRow? = nil) -> String? {
-        switch self {
-        case .decide: return row?.need?.ask == .answer ? "Answer" : "Approve plan"
-        case .review: return "Review result"
-        case .unblock: return "Unblock"
-        default: return nil
-        }
-    }
-
-    func word(for row: WorkRow? = nil) -> String {
-        switch self {
-        case .decide: return row?.need?.ask == .answer ? "Answer" : "Decide"
-        case .review: return "Review"
-        case .unblock: return "Unblock"
-        case .running: return "Running"
-        case .queued: return row?.waiting != nil ? "Retrying" : "Queued"
-        case .done: return "Done"
-        case .failed: return "Failed"
-        case .stopped(let label): return label
-        }
-    }
-}
-
-extension WorkRow {
-    var kind: RowKind { RowKind(row: self) }
-
-    /// The one line that says what the row asks or where it stands.
-    var askLine: String? {
-        need?.line ?? need?.reason ?? problem ?? detail
-    }
-
-    /// The one check result a row shows, with its tone.
-    var checkLine: (text: String, tone: StateTone, symbol: String)? {
-        switch check {
-        case .failed: return ("Checks failed after it was accepted", .failed, "xmark.circle")
-        case .stale: return ("Checks are out of date", .neutral, "clock.arrow.circlepath")
-        case .unreadable: return ("Checks couldn't be read", .neutral, "questionmark.circle")
-        case .other, .none: break
-        }
-        if let landed { return (landed, .done, "checkmark.circle") }
-        if let failure = waiting?.lastFailure { return ("Last try: \(failure)", .neutral, "arrow.clockwise") }
-        return nil
-    }
-}
-
 /// The one next step a task screen offers.
 enum NextStep: Equatable {
     case approvePlan
@@ -163,7 +61,7 @@ enum NextStep: Equatable {
     }
 
     /// The state word when the task's Work row isn't loaded (opened from a link).
-    var chip: (word: String, tone: StateTone)? {
+    var fallbackStatus: (word: String, tone: WorkTone)? {
         switch self {
         case .approvePlan, .answerQuestion, .answerOnMac: return ("Decide", .needs)
         case .reviewChanges: return ("Review", .needs)

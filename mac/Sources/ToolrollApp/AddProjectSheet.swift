@@ -91,9 +91,7 @@ public struct AddProjectSheet: View {
 
                         HStack {
                             Text("Found on \(store.projectsRead == nil ? "this Mac" : store.isLocalSession ? "this Mac" : "this workspace") (\(store.unconnectedGitRepos.count))")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .textCase(.uppercase)
-                                .tracking(0.5)
+                                .font(.headline)
                                 .foregroundStyle(ToolrollPalette.muted)
                             Spacer()
                         }

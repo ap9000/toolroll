@@ -106,9 +106,6 @@ public struct DirectChatShipSheet: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Circle()
-                .fill(ToolrollPalette.signal)
-                .frame(width: 7, height: 7)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Merge Changes")
                     .font(.system(size: 14, weight: .semibold))
