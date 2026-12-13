@@ -54,7 +54,6 @@ struct SettingsView: View {
     @State private var confirmUnpair = false
     @State private var removing = false
     @State private var showScanner = false
-    @State private var showUpdates = false
     @State private var search = ""
     @FocusState private var searching: Bool
     @State private var models: AgentSettings?
@@ -176,6 +175,7 @@ struct SettingsView: View {
             }
             .onDisappear { searching = false }
         }
+        .presentationDetents([.large])
         .onChange(of: appState.chatScope) { _, _ in dismiss() }
         .sensoryFeedback(.selection, trigger: appearance.model.value)
         .task(id: phase) {
@@ -188,20 +188,11 @@ struct SettingsView: View {
             default: alerts = nil
             }
         }
-        .sheet(isPresented: $showScanner) {
-            PairingScannerSheet(deviceName: $appState.deviceName) { payload in
-                showScanner = false
-                appState.startPairing(payload: payload)
-            }
-        }
-        .sheet(isPresented: $showUpdates) {
-            if let mac = appState.activeMacID { UpdateSheet(appState: appState, targetMacID: mac) }
-        }
         .onChange(of: showScanner) { _, shown in appState.presentingSystemUI = shown }
     }
 
     private var closeButton: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
+        ToolbarItem(placement: .cancellationAction) {
             Button("Close Settings", systemImage: Vocabulary.Symbols.close) { dismiss() }
                 .labelStyle(.iconOnly)
                 .foregroundStyle(.primary)
@@ -252,6 +243,12 @@ struct SettingsView: View {
             destination(link)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { closeButton }
+                .navigationDestination(isPresented: $showScanner) {
+                    PairingScannerSheet(deviceName: $appState.deviceName, embedded: true) { payload in
+                        showScanner = false
+                        appState.startPairing(payload: payload)
+                    }
+                }
         } label: {
             Label {
                 ViewThatFits(in: .horizontal) {
@@ -364,8 +361,10 @@ struct SettingsView: View {
         } footer: {
             Text("Review decisions and Roadmap Inbox as a deck on this \(CompanionDeviceName.current).")
         }
-        if updates {
-            Button { showUpdates = true } label: {
+        if updates, let mac = appState.activeMacID {
+            NavigationLink {
+                UpdateSheet(appState: appState, targetMacID: mac, embedded: true)
+            } label: {
                 LabeledContent("Toolroll updates", value: updateRowSummary ?? "")
             }.id("updates")
         }

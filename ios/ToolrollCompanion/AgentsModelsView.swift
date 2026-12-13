@@ -2,7 +2,7 @@ import ToolrollSharedUI
 import SwiftUI
 import ToolrollCompanionCore
 
-/// The Lead sheet and Settings share the same scope and model controls. Only the conversation picker switches threads.
+/// The Lead thread list and Settings share the same scope and model controls. Only the conversation picker switches threads.
 struct AgentsModelsView: View {
     let appState: CompanionAppState
     let chat: LeadChatModel?
@@ -52,7 +52,8 @@ struct AgentsModelsView: View {
         .navigationDestination(isPresented: $showSetup) {
             if let settings { setup(settings) }
         }
-        .sheet(item: $editing, onDismiss: { modelQuery = "" }) { choice in
+        .onChange(of: editing?.id) { _, id in if id == nil { modelQuery = "" } }
+        .popover(item: $editing) { choice in
             if let settings {
                 ModelList(appState: appState, settings: settings, choice: choice, saved: { updated in
                     self.settings = updated
@@ -381,6 +382,7 @@ private struct ModelList: View {
                 Button("OK") { dismiss() }
             } message: { Text(problem ?? "") }
         }
+        .choicePopover()
         .interactiveDismissDisabled(saving)
     }
 

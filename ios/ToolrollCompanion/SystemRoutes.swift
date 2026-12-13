@@ -82,7 +82,10 @@ private struct RootSystemRoutes: ViewModifier {
             default: return false
             }
         }
-        if let last = onMac.last { app.open(last) }
+        if let last = onMac.last {
+            dismissKeyboard()
+            app.open(last)
+        }
 
         // Roadmap routes (including Share Extension handoff & AddToRoadmapIntent pre-filled drafts).
         let roadmapRoutes = router.take {

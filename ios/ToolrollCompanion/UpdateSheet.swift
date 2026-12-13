@@ -15,72 +15,82 @@ struct UpdateSheet: View {
         appState.activeMacID == targetMacID
     }
 
+    var embedded = false
+
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if !isTargetMacActive {
-                        EmptyView()
-                    } else if let status = appState.lastUpdateStatus {
-                        let model = UpdateSheetModel(status: status, macName: appState.workspaceLabel)
-                        statusCard(model)
-                        actionSection(model)
-                    } else if appState.updateLoading || appState.connection == .connecting {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text("Checking Toolroll updates…")
-                                .font(.subheadline)
-                                .foregroundStyle(ToolrollTheme.muted)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 88)
-                        .card()
-                    } else if let error = appState.updateError {
-                        errorCard(error)
-                    } else {
-                        Text(appState.canRunActions && !appState.supportsUpdates
-                             ? "Toolroll updates can only be managed by an instance operator on a current Toolroll build."
-                             : "Open Updates while connected to your Mac to check for Toolroll updates.")
+        if embedded {
+            screen
+        } else {
+            NavigationStack { screen }
+                .presentationDetents([.large])
+        }
+    }
+
+    private var screen: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if !isTargetMacActive {
+                    EmptyView()
+                } else if let status = appState.lastUpdateStatus {
+                    let model = UpdateSheetModel(status: status, macName: appState.workspaceLabel)
+                    statusCard(model)
+                    actionSection(model)
+                } else if appState.updateLoading || appState.connection == .connecting {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Checking Toolroll updates…")
                             .font(.subheadline)
                             .foregroundStyle(ToolrollTheme.muted)
-                            .padding(16)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .card()
                     }
+                    .frame(maxWidth: .infinity, minHeight: 88)
+                    .card()
+                } else if let error = appState.updateError {
+                    errorCard(error)
+                } else {
+                    Text(appState.canRunActions && !appState.supportsUpdates
+                         ? "Toolroll updates can only be managed by an instance operator on a current Toolroll build."
+                         : "Open Updates while connected to your Mac to check for Toolroll updates.")
+                        .font(.subheadline)
+                        .foregroundStyle(ToolrollTheme.muted)
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .card()
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 32)
             }
-            .background(ToolrollTheme.paper.ignoresSafeArea())
-            .overlay(alignment: .top) { SigningBanner(wording: appState.signingWording) }
-            .navigationTitle("Toolroll updates")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button {
-                        Task { await appState.refreshUpdateStatus(quiet: false, forMac: targetMacID) }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .disabled(!isTargetMacActive || appState.updateLoading || appState.actionInFlight || !appState.canRunActions)
-                    .accessibilityLabel("Refresh update status")
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 32)
+        }
+        .background(ToolrollTheme.paper.ignoresSafeArea())
+        .overlay(alignment: .top) { SigningBanner(wording: appState.signingWording) }
+        .navigationTitle("Toolroll updates")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    Task { await appState.refreshUpdateStatus(quiet: false, forMac: targetMacID) }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
                 }
+                .disabled(!isTargetMacActive || appState.updateLoading || appState.actionInFlight || !appState.canRunActions)
+                .accessibilityLabel("Refresh update status")
+            }
+            if !embedded {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
-                        .fontWeight(.semibold)
                 }
             }
-            .onAppear {
-                if !isTargetMacActive { dismiss() }
-            }
-            .onChange(of: appState.activeMacID) { _, active in
-                if active != targetMacID { dismiss() }
-            }
-            .task(id: targetMacID) {
-                guard isTargetMacActive else { dismiss(); return }
-                if appState.lastUpdateStatus == nil || appState.canRunActions {
-                    await appState.refreshUpdateStatus(quiet: appState.lastUpdateStatus != nil, forMac: targetMacID)
-                }
+        }
+        .onAppear {
+            if !isTargetMacActive { dismiss() }
+        }
+        .onChange(of: appState.activeMacID) { _, active in
+            if active != targetMacID { dismiss() }
+        }
+        .task(id: targetMacID) {
+            guard isTargetMacActive else { dismiss(); return }
+            if appState.lastUpdateStatus == nil || appState.canRunActions {
+                await appState.refreshUpdateStatus(quiet: appState.lastUpdateStatus != nil, forMac: targetMacID)
             }
         }
     }

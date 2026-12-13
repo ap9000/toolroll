@@ -138,7 +138,7 @@ struct WelcomePairingView: View {
                     }
                 }
             }
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.large])
         }
         .sheet(item: $scanner) { mode in
             PairingScannerSheet(deviceName: $appState.deviceName, startOnPaste: mode == .paste, debugCameraOff: mode == .cameraOff) { payload in
@@ -189,56 +189,65 @@ struct PairingScannerSheet: View {
         case off
     }
 
-    init(deviceName: Binding<String>, startOnPaste: Bool = false, debugCameraOff: Bool = false, onPayload: @escaping (String) -> Void) {
+    init(deviceName: Binding<String>, startOnPaste: Bool = false, debugCameraOff: Bool = false, embedded: Bool = false, onPayload: @escaping (String) -> Void) {
         _deviceName = deviceName
         self.onPayload = onPayload
         self.startOnPaste = startOnPaste
         self.debugCameraOff = debugCameraOff
+        self.embedded = embedded
     }
 
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                scanner
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    var embedded = false
 
-                VStack(spacing: 12) {
-                    DeviceNameField(name: $deviceName)
-                    if camera == .allowed {
-                        Text("Point your camera at the code on your Mac.")
-                            .font(.callout)
-                            .foregroundStyle(ToolrollTheme.ink)
-                            .multilineTextAlignment(.center)
-                    }
-                    Button("Can't scan? Paste pairing code") { showPaste = true }
-                        .font(.callout.weight(.semibold))
+    var body: some View {
+        if embedded {
+            screen
+        } else {
+            NavigationStack { screen }
+                .presentationDetents([.large])
+        }
+    }
+
+    private var screen: some View {
+        VStack(spacing: 0) {
+            scanner
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            VStack(spacing: 12) {
+                DeviceNameField(name: $deviceName)
+                if camera == .allowed {
+                    Text("Point your camera at the code on your Mac.")
+                        .font(.callout)
                         .foregroundStyle(ToolrollTheme.ink)
-                        .underline()
-                        .frame(minHeight: 44)
+                        .multilineTextAlignment(.center)
                 }
-                .padding(.horizontal, 24)
-                .padding(.vertical, 16)
-                .frame(maxWidth: .infinity)
-                .background(ToolrollTheme.paper)
+                Button("Can't scan? Paste pairing code") { showPaste = true }
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(ToolrollTheme.ink)
+                    .underline()
+                    .frame(minHeight: 44)
             }
-            .background(ToolrollTheme.paper.ignoresSafeArea())
-            .navigationTitle("Scan your Mac's code")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
+            .padding(.horizontal, 24)
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity)
+            .background(ToolrollTheme.paper)
+        }
+        .background(ToolrollTheme.paper.ignoresSafeArea())
+        .navigationTitle("Scan your Mac's code")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !embedded {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
             }
-            .navigationDestination(isPresented: $showPaste) {
-                PastePairingCodeView(deviceName: $deviceName, onSubmit: onPayload)
-            }
-            .task {
-                camera = await Self.cameraAccess(debugOff: debugCameraOff)
-                if startOnPaste {
-                    try? await Task.sleep(for: .milliseconds(300))
-                    showPaste = true
-                }
-            }
+        }
+        .navigationDestination(isPresented: $showPaste) {
+            PastePairingCodeView(deviceName: $deviceName, onSubmit: onPayload)
+        }
+        .task {
+            camera = await Self.cameraAccess(debugOff: debugCameraOff)
+            if startOnPaste { showPaste = true }
         }
     }
 

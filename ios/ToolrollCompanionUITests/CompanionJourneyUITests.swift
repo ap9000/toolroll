@@ -253,7 +253,7 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("models.role.lead")
         tap("model.codex-subscription.default")
         waitGone("Using defaults")
-        tap("Done")
+        app.navigationBars.buttons.firstMatch.tap()
         waitFor("Conversation: app")
 
         launchLocked()

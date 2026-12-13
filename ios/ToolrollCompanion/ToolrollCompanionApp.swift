@@ -187,7 +187,8 @@ private struct PhoneAppearance: ViewModifier {
                 if next == .active { Task { await appearance.synchronize(app) } }
             }
             .sheet(isPresented: Binding(get: { appearance.model.customizing }, set: { _ in })) {
-                CustomizeLook(appearance.model)
+                NavigationStack { CustomizeLook(appearance.model) }
+                    .presentationDetents([.large])
             }
     }
 }

@@ -296,6 +296,6 @@ struct CardApprovalSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
     }
 }

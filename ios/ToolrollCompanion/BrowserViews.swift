@@ -330,13 +330,12 @@ struct BrowserSessionView: View {
         }
         .background(ToolrollTheme.paper.ignoresSafeArea())
         .task { await streamFrames() }
-        .sheet(isPresented: $showCredentials) {
+        .popover(isPresented: $showCredentials) {
             BrowserCredentialsSheet(appState: appState, sessionId: session.id) { filled in
                 notice = "Filled \(filled) on your Mac"
                 Task { await fetchOneFrame() }
             }
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
+            .choicePopover()
         }
     }
 
@@ -475,7 +474,7 @@ struct BrowserSessionView: View {
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
 
                 if onePasswordAvailable {
-                    Button { Task { if await takeOverIfNeeded() { showCredentials = true } } } label: {
+                    Button { Task { if await takeOverIfNeeded() { dismissKeyboard(); showCredentials = true } } } label: {
                         Image(systemName: "key.fill")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(appearance.signalText)

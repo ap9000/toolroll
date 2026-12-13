@@ -50,7 +50,7 @@ struct LeadChatView: View {
     @State private var queueBefore: [Int] = []
     @State private var queueOrder: [Int] = []
     @State private var queueText: [Int: String] = [:]
-    @State private var openTask: OpenTask?
+    @State private var path: [Route] = []
     @State private var diffOptions: [DiffRoute] = []
     @State private var showingFiles = false
     @State private var missingDiff = false
@@ -66,7 +66,7 @@ struct LeadChatView: View {
                     DiffRoute(task: task, run: run, file: $0.file, path: $0.path, additions: $0.additions, deletions: $0.deletions)
                 }
                 if let only = diffOptions.first, diffOptions.count == 1 {
-                    openTask = OpenTask(id: task, diff: only)
+                    path = [.diff(only)]
                 } else if diffOptions.isEmpty { missingDiff = true }
                 else { showingFiles = true }
             }
@@ -91,11 +91,6 @@ struct LeadChatView: View {
     static let handoffActivity = "dev.toolroll.ios.chat"
     private static let bottomID = "bottom"
 
-    struct OpenTask: Identifiable {
-        let id: String
-        var diff: DiffRoute? = nil
-    }
-
     struct ViewerTarget: Identifiable {
         let id: String
         let images: [PhoneChatAttachment]
@@ -105,7 +100,7 @@ struct LeadChatView: View {
     private static let fileTypes: [UTType] = [.pdf, .plainText, .json, .text] + [UTType(filenameExtension: "md"), UTType(filenameExtension: "log")].compactMap { $0 }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             VStack(spacing: 0) {
                 header
                 content.background(ToolrollTheme.content)
@@ -120,6 +115,7 @@ struct LeadChatView: View {
                             queueBefore = waiting
                             queueOrder = waiting
                             queueText = Dictionary(uniqueKeysWithValues: (chat.chat?.messages ?? []).map { ($0.id, $0.text) })
+                            dismissKeyboard()
                             editingQueue = true
                         }
                     }
@@ -135,7 +131,22 @@ struct LeadChatView: View {
                     composerArea
                 }
             }
+            .navigationDestination(isPresented: $showThreads) {
+                AgentsModelsView(appState: appState, chat: chat)
+                    .id(appState.chatScope)
+            }
+            .navigationDestination(for: Route.self) { route in
+                switch route {
+                case .task(let id): TaskDetailView(appState: appState, taskId: id)
+                case .diff(let diff): DiffFileView(appState: appState, route: diff)
+                }
+            }
         }
+        .environment(\.openRoute, { route in
+            if case .diff = path.last { path.removeLast() }
+            path.append(route)
+        })
+        .environment(\.replaceTaskRoute, { id in path = [.task(id)] })
         .discardingLinks()
         .onAppear {
             chat.appear()
@@ -197,41 +208,15 @@ struct LeadChatView: View {
                     }
                 }
             }
-        }
-        .sheet(isPresented: $showThreads) {
-            NavigationStack {
-                AgentsModelsView(appState: appState, chat: chat)
-                    .id(appState.chatScope)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) { Button("Done") { showThreads = false } }
-                    }
-            }
-            .presentationDetents([.medium, .large])
-        }
-        .sheet(item: $openTask) { target in
-            NavigationStack {
-                Group {
-                    if let diff = target.diff { DiffFileView(appState: appState, route: diff) }
-                    else { TaskDetailView(appState: appState, taskId: target.id) }
-                }
-                    .navigationDestination(for: Route.self) { route in
-                        switch route {
-                        case .task(let id): TaskDetailView(appState: appState, taskId: id)
-                        case .diff(let diff): DiffFileView(appState: appState, route: diff)
-                        }
-                    }
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) { Button("Done") { openTask = nil } }
-                    }
-            }
+            .presentationDetents([.large])
         }
         .confirmationDialog("Open diff", isPresented: $showingFiles) {
             ForEach(diffOptions, id: \.file) { file in
-                Button(file.path) { openTask = OpenTask(id: file.task, diff: file) }
+                Button(file.path) { path = [.diff(file)] }
             }
         }
         .alert("No matching file in the current changes.", isPresented: $missingDiff) { Button("OK") {} }
-        .onChange(of: chat.thread) { _, _ in openTask = nil; editingQueue = false; showingFiles = false; diffOptions = [] }
+        .onChange(of: chat.thread) { _, _ in path = []; editingQueue = false; showingFiles = false; diffOptions = [] }
         .userActivity(Self.handoffActivity, isActive: chat.handoffURL != nil && chat.tab == .lead) { activity in
             activity.title = chat.threadTitle
             activity.webpageURL = chat.handoffURL
@@ -365,7 +350,7 @@ struct LeadChatView: View {
                         ChatMessageRow(
                             item: item,
                             leadName: chat.chat?.leadName ?? "Lead",
-                            onOpenTask: { openTask = OpenTask(id: $0) },
+                            onOpenTask: { path = [.task($0)] },
                             onOpenOnMac: { task in handoffTask = task; showOpenOnMac = true },
                             onRetry: { chat.retry($0) },
                             onEdit: { chat.edit($0) },
@@ -377,7 +362,7 @@ struct LeadChatView: View {
                             actingCards: chat.actingCards,
                             onConfirmCard: { chat.confirmCard($0) },
                             onDismissCard: { chat.dismissCard($0) },
-                            onApproveCard: { chat.approve($0) },
+                            onApproveCard: { dismissKeyboard(); chat.approve($0) },
                             cardOutcomes: chat.cardOutcomes,
                             approvalAsksPasskey: chat.approvalAsksPasskey,
                             askedAt: { if case .message(let message) = item { return askedAt[message.id] } else { return nil } }()
@@ -404,7 +389,6 @@ struct LeadChatView: View {
                 if let target { proxy.scrollTo(target, anchor: .top) }
             }
             #endif
-            .sensoryFeedback(.impact(weight: .light), trigger: chat.cardTapTick)
             .sensoryFeedback(.success, trigger: chat.cardDoneTick)
             .sensoryFeedback(.error, trigger: chat.cardRefusedTick)
             .sheet(item: Binding(get: { chat.pendingApproval }, set: { if $0 == nil { chat.cancelPendingApproval() } })) { pending in

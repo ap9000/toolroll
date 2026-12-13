@@ -97,7 +97,7 @@ struct WorkInboxView: View {
                                 } else if appState.localNetworkDenied {
                                     LocalNetworkCard()
                                 } else {
-                                    OfflineCard(appState: appState, hint: hint) { showScanner = true }
+                                    OfflineCard(appState: appState, hint: hint) { promptFocused = false; showScanner = true }
                                 }
                             }
                             if appState.isTerminal {
@@ -131,7 +131,8 @@ struct WorkInboxView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .clipped()
-
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 if !appState.isTerminal { homeComposer }
             }
             .background(ToolrollTheme.paper.ignoresSafeArea())
@@ -159,6 +160,7 @@ struct WorkInboxView: View {
                         Button("Activity", systemImage: "waveform.path.ecg") {
                             activity = nil
                             activityFailure = nil
+                            promptFocused = false
                             showActivity.toggle()
                         }
                             .keyboardShortcut(".", modifiers: .command)
@@ -166,11 +168,11 @@ struct WorkInboxView: View {
                     }
                     if !appState.isTerminal {
                         Menu("Tools", systemImage: "ellipsis") {
-                            Button("Browser", systemImage: "globe") { showBrowser = true }
-                            Button("Canvas", systemImage: "square.grid.2x2") { showCanvas = true }
+                            Button("Browser", systemImage: "globe") { promptFocused = false; showBrowser = true }
+                            Button("Canvas", systemImage: "square.grid.2x2") { promptFocused = false; showCanvas = true }
                         }
                     }
-                    Button("Settings", systemImage: "slider.horizontal.3") { showSettings = true }
+                    Button("Settings", systemImage: "slider.horizontal.3") { promptFocused = false; showSettings = true }
                 }
             }
             .onChange(of: appState.isOffline) { _, offline in if offline { showActivity = false } }
@@ -212,7 +214,7 @@ struct WorkInboxView: View {
             }
             #if DEBUG
             // DEBUG only, for screenshots: `--screen settings` opens Settings once.
-            .task { if appState.debugScreen == "settings" { appState.debugScreen = nil; showSettings = true } }
+            .task { if appState.debugScreen == "settings" { appState.debugScreen = nil; promptFocused = false; showSettings = true } }
             #endif
             .sheet(isPresented: $showSettings) {
                 SettingsView(appState: appState)
@@ -240,10 +242,10 @@ struct WorkInboxView: View {
                     Task { await appState.loadInbox(filter.view, quiet: true) }
                 }
             }
-            .sheet(isPresented: $showCanvas) {
+            .fullScreenCover(isPresented: $showCanvas) {
                 CanvasHomeView(appState: appState, openProject: canvasDebugProject, openScreen: canvasDebugScreen)
             }
-            .sheet(isPresented: $showBrowser) {
+            .fullScreenCover(isPresented: $showBrowser) {
                 BrowserHomeView(appState: appState)
             }
             .sheet(isPresented: $showScanner) {
@@ -252,15 +254,10 @@ struct WorkInboxView: View {
                     appState.startPairing(payload: payload)
                 }
             }
-            .sheet(isPresented: $showAllMacs) {
-                NavigationStack {
-                    AllMacsView(appState: appState) { showAllMacs = false }
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) { Button("Done") { showAllMacs = false } }
-                        }
-                }
+            .navigationDestination(isPresented: $showAllMacs) {
+                AllMacsView(appState: appState) { showAllMacs = false }
             }
-            .sheet(item: $watchTarget) { target in
+            .fullScreenCover(item: $watchTarget) { target in
                 LiveWatchView(
                     appState: appState,
                     taskId: target.taskId,
@@ -335,7 +332,7 @@ struct WorkInboxView: View {
     // MARK: Header
 
     private var workspace: some View {
-        MacSwitcherMenu(appState: appState, showAllMacs: { showAllMacs = true }, pairAnother: { showScanner = true }) {
+        MacSwitcherMenu(appState: appState, showAllMacs: { showAllMacs = true }, pairAnother: { promptFocused = false; showScanner = true }) {
             HStack(spacing: 4) {
                 if appState.isReconnecting { ProgressView().controlSize(.mini) }
                 Text(statusText).font(.subheadline).foregroundStyle(statusTextColor)
@@ -374,7 +371,7 @@ struct WorkInboxView: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .choicePopover()
         .task(id: "\(activityRetry)-\(appState.liveWorkTick)") {
             let scope = appState.chatScope
             activityFailure = nil
@@ -504,7 +501,7 @@ struct WorkInboxView: View {
                 .font(.callout)
                 .foregroundStyle(ToolrollTheme.body)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Pair again") { showScanner = true }
+            Button("Pair again") { promptFocused = false; showScanner = true }
                 .buttonStyle(SignalButtonStyle(compact: true))
             Button("Remove from this \(CompanionDeviceName.current)") { confirmRemove = true }
                 .font(.subheadline.weight(.semibold))
@@ -538,7 +535,7 @@ struct WorkInboxView: View {
                 .accessibilityHint(appState.needsCount.map { "\($0) waiting" } ?? "")
                 .frame(minHeight: 44)
                 if appearance.swipeToDecide {
-                    Button { showDeck = true } label: {
+                    Button { promptFocused = false; showDeck = true } label: {
                         Image(systemName: "rectangle.stack").frame(minWidth: 44, minHeight: 44)
                     }
                     .accessibilityLabel("Deck")
@@ -868,11 +865,11 @@ struct WorkInboxView: View {
         let parts = screen.split(separator: ":").map(String.init)
         switch parts.first {
         case "settings":
-            showSettings = true
+            promptFocused = false; showSettings = true
         case "canvas":
             canvasDebugProject = parts.count >= 2 ? CanvasProject(id: parts[1], name: parts.count >= 3 ? parts[2] : "toolroll", hasCanvas: true) : nil
             canvasDebugScreen = parts.count >= 4 ? parts[3...].joined(separator: ":") : nil
-            showCanvas = true
+            promptFocused = false; showCanvas = true
         case "all":
             filter = .all
         case "newtask":

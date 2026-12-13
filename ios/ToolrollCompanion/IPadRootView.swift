@@ -107,8 +107,8 @@ struct IPadRootView: View {
         NavigationSplitView(columnVisibility: $columns) {
             IPadSidebar(
                 appState: appState, chat: chat, selection: $selection, filter: $filter,
-                newTask: { showNewTask = true }, canvas: { showCanvas = true }, browser: { showBrowser = true }, settings: { showSettings = true },
-                jump: { showJump = true }, pairAnother: { showScanner = true }, pairAgain: { showScanner = true },
+                newTask: { dismissKeyboard(); showNewTask = true }, canvas: { showCanvas = true }, browser: { showBrowser = true }, settings: { dismissKeyboard(); showSettings = true },
+                jump: { showJump = true }, pairAnother: { dismissKeyboard(); showScanner = true }, pairAgain: { dismissKeyboard(); showScanner = true },
                 remove: { confirmRemove = true },
                 watchLive: { taskId, runId, title in
                     watchTarget = WorkInboxView.LiveWatchTarget(taskId: taskId, run: runId, title: title)
@@ -128,9 +128,9 @@ struct IPadRootView: View {
                 Task { await appState.loadInbox(filter.view, quiet: true) }
             }
         }
-        .sheet(isPresented: $showCanvas) { CanvasHomeView(appState: appState, openProject: nil, openScreen: nil) }
-        .sheet(isPresented: $showBrowser) { BrowserHomeView(appState: appState) }
-        .sheet(isPresented: $showJump) {
+        .fullScreenCover(isPresented: $showCanvas) { CanvasHomeView(appState: appState, openProject: nil, openScreen: nil) }
+        .fullScreenCover(isPresented: $showBrowser) { BrowserHomeView(appState: appState) }
+        .popover(isPresented: $showJump) {
             JumpView(appState: appState, chat: chat) { target in
                 showJump = false
                 switch target {
@@ -145,7 +145,7 @@ struct IPadRootView: View {
                 appState.startPairing(payload: payload)
             }
         }
-        .sheet(item: $watchTarget) { target in
+        .fullScreenCover(item: $watchTarget) { target in
             LiveWatchView(
                 appState: appState,
                 taskId: target.taskId,
@@ -229,7 +229,7 @@ struct IPadRootView: View {
                 )
             }
         case nil:
-            IPadEmptyDetail(appState: appState, newTask: { showNewTask = true })
+            IPadEmptyDetail(appState: appState, newTask: { dismissKeyboard(); showNewTask = true })
         }
     }
 
@@ -250,7 +250,7 @@ struct IPadRootView: View {
     private func handle(_ command: AppCommands.Command?) {
         switch command {
         case .newTask?:
-            if appState.canRunActions || appState.isDemoMode { showNewTask = true }
+            if appState.canRunActions || appState.isDemoMode { dismissKeyboard(); showNewTask = true }
         case .jump?: showJump = true
         case .refresh?:
             Task {
@@ -259,7 +259,7 @@ struct IPadRootView: View {
                 refreshed += 1
             }
             appState.refreshOtherMacs(force: true)
-        case .settings?: showSettings = true
+        case .settings?: dismissKeyboard(); showSettings = true
         case .filter(let next)?: filter = next
         case .lead?: select(.thread(chat.thread))
         case .roadmap?: select(.roadmap)
@@ -896,6 +896,7 @@ private struct JumpView: View {
             }
             .onAppear { focused = true }
         }
+        .choicePopover()
     }
 }
 

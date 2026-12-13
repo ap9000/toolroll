@@ -159,6 +159,7 @@ struct NewTaskView: View {
                 }
             }
         }
+        .presentationDetents([.large])
         .interactiveDismissDisabled(model.filing)
         .tint(ToolrollTheme.ink)
         .task {

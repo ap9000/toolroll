@@ -116,8 +116,8 @@ struct ChatMessageRow: View {
                 }
             }
         }
-        .sheet(isPresented: $selecting) {
-            SelectTextSheet(text: plainText)
+        .fullScreenCover(isPresented: $selecting) {
+            SelectTextViewer(text: plainText)
         }
     }
 
@@ -433,7 +433,7 @@ struct StreamingReply: View {
 }
 
 /// Select part of a message (iOS text selection on the whole text).
-private struct SelectTextSheet: View {
+private struct SelectTextViewer: View {
     let text: String
     @Environment(\.dismiss) private var dismiss
 
@@ -454,6 +454,5 @@ private struct SelectTextSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
-        .presentationDetents([.medium, .large])
     }
 }

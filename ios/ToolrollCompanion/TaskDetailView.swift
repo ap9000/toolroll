@@ -200,7 +200,7 @@ struct TaskDetailView: View {
         .onDisappear {
             if notice?.kind == .confirmed { appState.clearNotice(for: taskId) }
         }
-        .sheet(item: $liveSheet) { sheet in
+        .fullScreenCover(item: $liveSheet) { sheet in
             LiveWatchView(appState: appState, taskId: taskId, run: sheet.run, title: title, steer: steps.value?.steer)
         }
         .sheet(item: $sendBackTarget) { target in
