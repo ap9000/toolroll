@@ -1395,10 +1395,10 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       const auth = request.headers.authorization;
       const connection = connections.get(store);
       const result = validPeerRequest(secret, input?.nonce, auth)
-        ? (connection?.app && connection.current()) ?? null
+        ? { status: 200, body: (connection?.app && connection.current()) ?? null }
         : await viewCall(store, auth, secret, input);
       response.setHeader("Cache-Control", "no-store");
-      respond(response, 200, "application/json; charset=utf-8", JSON.stringify(result));
+      respond(response, result.status, "application/json; charset=utf-8", JSON.stringify(result.body));
     },
     "edge.instance": instanceEdge,
     "edge.browser-asset": browserAsset,

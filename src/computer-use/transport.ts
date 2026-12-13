@@ -58,7 +58,14 @@ async function postConsole(record: NonNullable<ReturnType<typeof readInstance>>,
             let reply = "";
             answer.setEncoding("utf8");
             answer.on("data", chunk => { reply += chunk; if (reply.length > 12 * 1024 * 1024) answer.destroy(Error("Oversize reply")); });
-            answer.on("end", () => resolve(answer.statusCode === 200 ? reply : "not connected"));
+            answer.on("end", () => {
+              if (answer.statusCode === 200) return resolve(reply);
+              if (answer.statusCode === 409 || answer.statusCode === 403) {
+                try { if (JSON.parse(reply)?.isError === true) return resolve(reply); }
+                catch { /* An HTTP failure without a tool refusal is a lost connection. */ }
+              }
+              unavailable();
+            });
           });
           post.on("error", unavailable);
           post.end(JSON.stringify(op));

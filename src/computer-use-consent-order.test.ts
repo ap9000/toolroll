@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { selected, viewFixture } from "../test/computer-view.js";
 import { instanceSecret } from "../test/computer-use.js";
 import { reconcileComputerUse } from "./computer-use/service.js";
+import { viewCall } from "./computer-use/view.js";
 import { viewTools } from "./computer-use/wire.js";
 
 test("CU5: the local picker is followed by one bound decision, never an agent window list", async () => {
@@ -41,4 +42,12 @@ test("a stale Mac answer or a web cancellation cannot grant View", async () => {
     expect(await asked).toMatchObject({ content: [{ text: '{"granted":false}' }] });
     expect(f.db.prepare("SELECT * FROM computer_use_grant").get()).toBeUndefined();
   }
+});
+
+test("a missing credential and a stopped launch retain distinct HTTP refusals", async () => {
+  const f = viewFixture(), read = { name: "screenshot", arguments: {} };
+  expect(await viewCall(f.store, undefined, instanceSecret, read)).toMatchObject({ status: 401, body: { isError: true } });
+  f.minted.close();
+  expect(await viewCall(f.store, f.header, instanceSecret, read)).toMatchObject({ status: 403, body: { isError: true } });
+  expect(f.commands).toHaveLength(0);
 });

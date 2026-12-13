@@ -143,10 +143,11 @@ function requestView(store: Store, app: App, launchId: string, args: { app: stri
   });
 }
 
-export function viewCall(store: Store, header: string | undefined, secret: string | null, input: unknown): Promise<unknown> {
-  return new Promise(resolve => store.transact(() => {
+export function viewCall(store: Store, header: string | undefined, secret: string | null, input: unknown): Promise<{ status: number; body: unknown }> {
+  return new Promise(send => store.transact(() => {
     const now = new Date(), auth = computerCall(store, header, now, secret);
-    if (!("launchId" in auth)) return resolve(auth.status === 409 ? pause(auth.error) : refusal(auth.error));
+    if (!("launchId" in auth)) return send({ status: auth.status, body: auth.status === 409 ? pause(auth.error) : refusal(auth.error) });
+    const resolve = (body: unknown) => send({ status: 200, body });
     const { launchId } = auth;
     const op = operation.safeParse(input).data;
     const deny = (reason: string) => {

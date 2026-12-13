@@ -22,7 +22,7 @@ export function viewFixture() {
     },
   };
   connections.set(f.store, { app, current: () => peer, close: () => connections.delete(f.store) });
-  const call = (name: string, args: object = {}) => viewCall(f.store, f.header, instanceSecret, { name, arguments: args });
+  const call = (name: string, args: object = {}) => viewCall(f.store, f.header, instanceSecret, { name, arguments: args }).then(reply => reply.body);
   const pick = () => call("request_view", { app: selected.bundleId, purpose: "Check the checkout layout" });
   const reply = (value: unknown) => replies.at(-1)!(value);
   const signal = (cause: Extract<Signal, { type: "interrupt" }>["cause"]) =>
