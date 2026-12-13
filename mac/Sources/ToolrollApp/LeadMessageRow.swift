@@ -238,27 +238,8 @@ struct LeadMessageRow: View {
     var body: some View {
         if isYours {
             let parsed = ComposerAttachmentStore.parseAttachedContext(from: message.text)
-            HStack(alignment: .top, spacing: wide ? 10 : 9) {
-                UserMonogramBadge(account: account, size: wide ? 22 : 20)
-                VStack(alignment: .leading, spacing: 8) {
-                    if !parsed.body.isEmpty {
-                        Text(parsed.body)
-                            .font(.system(size: wide ? 13.5 : 13))
-                            .lineSpacing(wide ? 3 : 2.5)
-                            .foregroundStyle(ToolrollPalette.chatBubbleInk)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if !parsed.attachments.isEmpty {
-                        MessageAttachmentStrip(
-                            attachments: parsed.attachments,
-                            inkColor: ToolrollPalette.chatBubbleInk
-                        ) { imgs, idx in
-                            previewGallery = LocalImageGallerySelection(images: imgs, initialIndex: idx)
-                        }
-                    }
-                }
-                Spacer(minLength: 0)
+            HStack(alignment: .bottom, spacing: 8) {
+                Spacer(minLength: wide ? 120 : 72)
                 if canTakeBack, let onTakeBack {
                     Button {
                         onTakeBack()
@@ -276,11 +257,29 @@ struct LeadMessageRow: View {
                     .help("Take back this message (\(takeBackSecondsLeft)s left)")
                     .accessibilityLabel("Take back message, \(takeBackSecondsLeft) seconds left")
                 }
+                VStack(alignment: .trailing, spacing: 8) {
+                    if !parsed.body.isEmpty {
+                        Text(parsed.body)
+                            .font(.system(size: wide ? 13.5 : 13))
+                            .lineSpacing(wide ? 3 : 2.5)
+                            .foregroundStyle(ToolrollPalette.chatBubbleInk)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !parsed.attachments.isEmpty {
+                        MessageAttachmentStrip(
+                            attachments: parsed.attachments,
+                            inkColor: ToolrollPalette.chatBubbleInk
+                        ) { imgs, idx in
+                            previewGallery = LocalImageGallerySelection(images: imgs, initialIndex: idx)
+                        }
+                    }
+                }
+                .padding(.horizontal, wide ? 14 : 12)
+                .padding(.vertical, wide ? 9 : 8)
+                .background(ToolrollPalette.chatBubble, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
-            .padding(.horizontal, wide ? 13 : 11)
-            .padding(.vertical, wide ? 10 : 8)
-            .background(ToolrollPalette.chatBubble, in: RoundedRectangle(cornerRadius: wide ? 11 : 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: wide ? 11 : 10, style: .continuous).strokeBorder(ToolrollPalette.chatBubbleBorder, lineWidth: 1))
+            .frame(maxWidth: .infinity, alignment: .trailing)
             .accessibilityElement(children: .combine)
             .accessibilityLabel("You: \(parsed.body.isEmpty ? message.text : parsed.body)")
             .sheet(item: $previewGallery) { gallery in

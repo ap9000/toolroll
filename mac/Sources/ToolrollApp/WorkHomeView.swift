@@ -127,8 +127,8 @@ struct WorkHomeView: View {
                 Button { store.openWorkHome() } label: { Label("Work", systemImage: "chevron.left") }
                     .buttonStyle(.plain)
                 Spacer()
-                Text(store.leadChat.leadName).font(.headline)
             }
+            .overlay { Text(store.leadChat.leadName).font(.headline).accessibilityAddTraits(.isHeader) }
             .padding(.horizontal, 24)
             .padding(.vertical, 10)
 
@@ -314,12 +314,18 @@ struct WorkHomeView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 22) {
                 HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Work").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                        if needsTotal > 0 {
-                            Text(needsTotal == 1 ? "1 needs you" : "\(needsTotal) need you")
-                                .font(.subheadline).foregroundStyle(ToolrollPalette.muted)
+                    if needsTotal > 0 {
+                        HStack(spacing: 6) {
+                            Text("Needs you")
+                            Text("\(needsTotal)")
+                                .monospacedDigit()
+                                .foregroundStyle(.tertiary)
+                                .contentTransition(.numericText(countsDown: true))
+                                .animation(.snappy, value: needsTotal)
                         }
+                        .font(.headline)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(.isHeader)
                     }
                     Spacer()
                     if needsTotal > 1 { NeedsOrderMenu(order: $store.needsOrder) }
@@ -592,9 +598,9 @@ struct WorkHomeView: View {
         .padding(13)
         .homeGlass()
         .overlay {
-            if isComposerDropTargeted || quickPromptFocused {
+            if isComposerDropTargeted {
                 RoundedRectangle(cornerRadius: DesignTokens.radiusSheet)
-                    .strokeBorder(isComposerDropTargeted ? ToolrollPalette.live : ToolrollPalette.muted)
+                    .strokeBorder(ToolrollPalette.live)
             }
         }
         .onComposerPaste(isActive: !store.activeProfile.isDemo && quickPromptFocused) { incoming in

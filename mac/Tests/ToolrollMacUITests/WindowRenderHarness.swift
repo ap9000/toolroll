@@ -9,13 +9,17 @@ import ToolrollCore
 @Test("Main and Settings windows draw offscreen with demo data")
 func renderWindowsForReview() async throws {
     guard let out = ProcessInfo.processInfo.environment["TOOLROLL_WINDOW_OUT"] else { return }
+    let only = ProcessInfo.processInfo.environment["TOOLROLL_WINDOW_ONLY"]
     try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
     let shots: [(String, CGSize, (WorkbenchStore) -> AnyView, (WorkbenchStore) -> Void)] = [
         ("main", CGSize(width: 1280, height: 820), { AnyView(MainWorkbenchView(store: $0)) }, { _ in }),
+        ("home", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
+        ("lead", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { $0.openLeadCanvas() }),
+        ("sidebar", CGSize(width: 300, height: 820), { AnyView(InboxSidebarView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("settings-general", CGSize(width: 820, height: 600), { AnyView(WorkbenchSettings(store: $0)) }, { $0.settingsPane = .general }),
         ("settings-agents", CGSize(width: 820, height: 600), { AnyView(WorkbenchSettings(store: $0)) }, { $0.settingsPane = .agents }),
     ]
-    for (name, size, view, prepare) in shots {
+    for (name, size, view, prepare) in shots where only == nil || only!.split(separator: ",").contains(Substring(name)) {
         for (mode, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             let store = WorkbenchStore(demoMode: true)
             store.isSetupOpen = false
@@ -26,8 +30,13 @@ func renderWindowsForReview() async throws {
             window.appearance = NSAppearance(named: appearance)
             window.titlebarAppearsTransparent = true
             window.contentView = NSHostingView(rootView: view(store))
-            window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
-            window.orderFrontRegardless()
+            // Lazy stacks only draw inside a visible rect, so the window sits on screen,
+            // fully transparent and click-through, behind everything else.
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
+            window.setFrameOrigin(NSScreen.main?.visibleFrame.origin ?? .zero)
+            window.orderBack(nil)
             try await Task.sleep(for: .milliseconds(3000))
             guard let frame = window.contentView?.superview else { continue }
             frame.wantsLayer = true
