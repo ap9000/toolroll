@@ -1199,6 +1199,12 @@ impl App {
         {
             return self.run_action(Action::ThreadStop);
         }
+        if key.code == KeyCode::Char('U') && !self.chat_focused() {
+            if let Some(id) = self.thread_selected() {
+                self.threads.usage_requested = Some(id);
+                return vec![Effect::FetchDirectChats];
+            }
+        }
         // The Diff tab's keys apply only when the Detail panel is focused (never stealing j/k or n from the task list).
         if self.effective_focus() == Focus::Detail && !self.chat_focused() && self.tab == Tab::Diff
         {

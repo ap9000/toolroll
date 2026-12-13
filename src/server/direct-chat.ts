@@ -479,6 +479,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       workspace: {
         view: {
           kind: "direct-chat-detail",
+          usage: thread.usage,
           id: thread.id,
           title: thread.title || "Direct Chat",
           project: thread.project,

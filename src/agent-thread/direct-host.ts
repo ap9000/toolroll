@@ -1,3 +1,4 @@
+import { threadUsage } from "./thread-usage.js";
 /** Direct Chat Host: isolated-clone multi-provider threads, turn custody & log tailing. */
 import { HANDOFF_HOLD, quarantined } from "../checkout-hold.js";
 import { piHomeFiles } from "../pi-build.js";
@@ -1242,31 +1243,25 @@ export class DirectChatHost {
     if (changed) {
       const write = () => {
         this.qRun("UPDATE direct_chat_turn SET byte_offset = ?, assistant_text = ?, status = ?, error_text = ?, finished_at = ?, usage_json = ? WHERE id = ?", nextOffset, assistantText, nextStatus, errorText, finishedAt, turnUsage ? JSON.stringify(turnUsage) : null, turn.id);
-        const threadUsageJson = usageUpdated ? this.recomputeThreadUsageJson(thread) : null, sets: string[] = [], vals: unknown[] = [];
+        // The agent's terminal line carries its final usage: the charge settles in the same write that moves the log
+        // offset past it, so a replay of the log or a restart can't settle it twice.
+        if (terminalNow) settleDirectChatCharge(this.store, turn.id, turnUsage, this.now(), nextSessionId ?? thread.providerSessionId);
+        const threadUsageJson = usageUpdated || terminalNow ? this.recomputeThreadUsageJson(thread) : null, sets: string[] = [], vals: unknown[] = [];
         // A replay agent's session is fresh every turn: its id is never kept (nothing resumes it).
         if (nextSessionId !== null && directChatHistoryOf(thread.provider) === "resume") { sets.push("provider_session_id = ?"); vals.push(nextSessionId); }
         if (threadUsageJson !== null) { sets.push("usage_json = ?"); vals.push(threadUsageJson); }
         this.qRun(`UPDATE direct_chat_thread SET ${[...sets, "updated_at = ?"].join(", ")} WHERE id = ?`, ...vals, stamp, thread.id);
-        // The agent's terminal line carries its final usage: the charge settles in the same write that moves the log
-        // offset past it, so a replay of the log or a restart can't settle it twice.
-        if (terminalNow) settleDirectChatCharge(this.store, turn.id, turnUsage, this.now(), nextSessionId ?? thread.providerSessionId);
       };
       if (terminalNow && hasOpenDirectChatCharge(this.store, turn.id)) this.store.transact(write); else write();
     }
     return changed;
   }
   private recomputeThreadUsageJson(thread: DirectChatThreadRow): string | null {
-    const rows = this.qAll("SELECT usage_json FROM direct_chat_turn WHERE thread_id = ? AND usage_json IS NOT NULL ORDER BY seq ASC", thread.id);
-    if (rows.length === 0) return null;
-    const total = emptyUsage(defaultContextWindowFor(thread.provider, thread.modelId)); let anyCost = false, costSum = 0;
-    for (const r of rows) {
-      const u = parseUsageJson(r["usage_json"]); if (!u) continue;
-      total.inputTokens += u.inputTokens; total.outputTokens += u.outputTokens; total.cacheReadTokens += u.cacheReadTokens; total.cacheCreationTokens += u.cacheCreationTokens; total.thinkingTokens += u.thinkingTokens;
-      if (u.contextTokens > 0) total.contextTokens = u.contextTokens;
-      if (u.contextWindow !== null) total.contextWindow = u.contextWindow;
-      if (u.costUsd !== null) { anyCost = true; costSum += u.costUsd; }
-    }
-    total.costUsd = anyCost ? costSum : null; return JSON.stringify(total);
+    const rows = this.qAll(`SELECT t.usage_json, s.agent, s.tokens_in, s.tokens_out, s.session_id, s.resumed_session,
+      s.session_in, s.state, s.settled_microusd FROM direct_chat_turn t LEFT JOIN direct_chat_spend s ON s.turn_id = t.id
+      WHERE t.thread_id = ? ORDER BY t.seq`, thread.id);
+    const total = threadUsage(rows, defaultContextWindowFor(thread.provider, thread.modelId));
+    return total ? JSON.stringify(total) : null;
   }
   private cleanupTurnState(turnId: string): void {
     this.closeTurnFence(turnId);

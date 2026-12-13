@@ -981,6 +981,7 @@ export type BrowserDirectChatsListView = {
 };
 
 export type BrowserDirectChatDetailView = {
+  usage?: import("../../agent-thread/providers.js").DirectChatUsage | null;
   kind: "direct-chat-detail";
   id: string;
   title: string;

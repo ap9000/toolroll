@@ -644,6 +644,20 @@ impl App {
             }
             Msg::AgentHandedOff(result) => crate::handoff::on_handed_off(self, result),
             Msg::DirectChats(result) => {
+                if let Some(id) = self.threads.usage_requested.take() {
+                    if self.thread_selected().as_ref() == Some(&id) {
+                        let usage = result.as_ref().ok().and_then(|list| {
+                            list.threads.iter().find(|row| row.id == id)?.usage.as_ref()
+                        });
+                        if let Some(u) = usage {
+                            let cost = u.cost_usd.map(|n| format!("  ~${n:.4}")).unwrap_or_default();
+                            self.say(Tone::Said, format!("Input {}  Cached {}  Output {}{cost}",
+                                u.input_tokens, u.cache_read_tokens, u.output_tokens));
+                        } else {
+                            self.say(Tone::Refused, "No token usage available for this thread.");
+                        }
+                    }
+                }
                 match result {
                     Ok(list) => {
                         self.threads.direct_chats_available = list.available;

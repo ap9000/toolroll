@@ -762,6 +762,16 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
     <div data-kit-page="">
       <h1>{view.title || "Direct Chat"}</h1>
       <p className="k-note">{view.project} · {view.providerLabel}{view.modelId ? ` · ${view.modelId}` : ""}{view.running ? " · Working" : ""}</p>
+      {view.usage && <details>
+        <summary>Token usage</summary>
+        <dl className="tabular-nums">
+          <dt>Input</dt><dd>{view.usage.inputTokens.toLocaleString("en-US")}</dd>
+          <dt>Cached</dt><dd>{view.usage.cacheReadTokens.toLocaleString("en-US")}</dd>
+          {view.usage.cacheCreationTokens > 0 && <><dt>Cache writes</dt><dd>{view.usage.cacheCreationTokens.toLocaleString("en-US")}</dd></>}
+          <dt>Output</dt><dd>{view.usage.outputTokens.toLocaleString("en-US")}</dd>
+          {view.usage.costUsd !== null && <><dt>Estimated cost</dt><dd>${view.usage.costUsd.toFixed(4)}</dd></>}
+        </dl>
+      </details>}
       {view.turns.map(t => (
         <div key={t.id}>
           {t.switchedFromProvider !== null && t.switchedFromProvider !== undefined && (

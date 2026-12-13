@@ -359,19 +359,17 @@ public struct AgentChatView: View {
                 HairlineDivider()
 
                 VStack(alignment: .leading, spacing: 4) {
-                    usageMetricRow("Input tokens", value: usage.inputTokens.formatted())
-                    if usage.cacheReadTokens > 0 {
-                        usageMetricRow("Cache read", value: usage.cacheReadTokens.formatted())
-                    }
+                    usageMetricRow("Input", value: usage.inputTokens.formatted())
+                    usageMetricRow("Cached", value: usage.cacheReadTokens.formatted())
                     if usage.cacheCreationTokens > 0 {
                         usageMetricRow("Cache write", value: usage.cacheCreationTokens.formatted())
                     }
-                    usageMetricRow("Output tokens", value: usage.outputTokens.formatted())
+                    usageMetricRow("Output", value: usage.outputTokens.formatted())
                     if usage.thinkingTokens > 0 {
                         usageMetricRow("Thinking tokens", value: usage.thinkingTokens.formatted())
                     }
-                    if let cost = usage.costUsd, cost > 0 {
-                        usageMetricRow("List-price equiv.", value: String(format: "$%.3f", cost))
+                    if let cost = usage.costUsd {
+                        usageMetricRow("Estimated cost", value: String(format: "$%.3f", cost))
                     }
                 }
             }
