@@ -1,6 +1,7 @@
 import PhotosUI
 import QuickLook
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 import ToolrollCompanionCore
 import ToolrollSharedUI
@@ -35,6 +36,48 @@ struct RootTabs: View {
             RoadmapView(appState: appState)
                 .tabItem { Label("Roadmap", systemImage: "rectangle.split.3x1") }
                 .tag(RootTab.roadmap)
+        }
+        .background(QuietTabBadges())
+    }
+}
+
+/// Counts are information, not alarms: the tab bar's badges are a quiet gray instead of the system red. The bar's own
+/// appearance is copied first so its material is untouched.
+private struct QuietTabBadges: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) { controller.apply() }
+
+    final class Controller: UIViewController {
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            apply()
+            DispatchQueue.main.async { [weak self] in self?.apply() }
+        }
+
+        func apply() {
+            guard let bar = tabBarController?.tabBar ?? findTabBar() else { return }
+            bar.items?.forEach { $0.badgeColor = .systemGray2 }
+            for appearance in [bar.standardAppearance, bar.scrollEdgeAppearance ?? bar.standardAppearance] {
+                for layout in [appearance.stackedLayoutAppearance, appearance.inlineLayoutAppearance, appearance.compactInlineLayoutAppearance] {
+                    for state in [layout.normal, layout.selected] {
+                        state.badgeBackgroundColor = .systemGray2
+                        state.badgeTextAttributes = [.foregroundColor: UIColor.white]
+                    }
+                }
+            }
+            let standard = bar.standardAppearance.copy()
+            bar.standardAppearance = standard
+            bar.scrollEdgeAppearance = (bar.scrollEdgeAppearance ?? standard).copy()
+        }
+
+        private func findTabBar() -> UITabBar? {
+            func search(_ controller: UIViewController?) -> UITabBar? {
+                guard let controller else { return nil }
+                if let tabs = controller as? UITabBarController { return tabs.tabBar }
+                for child in controller.children { if let bar = search(child) { return bar } }
+                return search(controller.presentedViewController)
+            }
+            return search(view.window?.rootViewController)
         }
     }
 }
