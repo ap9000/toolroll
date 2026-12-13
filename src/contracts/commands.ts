@@ -224,6 +224,10 @@ export const commandDescriptionSchema = z.strictObject({
 
   if (!Object.hasOwn(COMMAND_TITLES, value.id)) return refuse("id", "Update Toolroll to use this command.");
   const id = value.id as CommandId;
+  if (value.source === "flow" || value.source === "integration") {
+    if (!id.startsWith(value.source + ".")) refuse("id", "Use a command from this source.");
+    if (!value.provenance) refuse("provenance", "Name the source.");
+  }
   if (value.title !== COMMAND_TITLES[id]) refuse("title", "Use the command title from the vocabulary.");
   if (value.protected !== PROTECTED_COMMANDS[id]) refuse("protected", "Keep the command's review requirements.");
 });

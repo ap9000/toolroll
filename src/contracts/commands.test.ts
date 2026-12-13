@@ -14,6 +14,8 @@ test.each(readdirSync(directory).filter(name => name.endsWith(".json")))("%s rou
 });
 
 test.each([
+  { source: "flow", provenance: { label: "Daily report" } },
+  { source: "integration", provenance: { label: "Mail" } },
   { v: 2 }, { id: "task.unknown" }, { owner: "task.act.approve" }, { symbol: "person.badge.key.fill" },
   { title: "Approve" }, { protected: undefined }, { next: "run" }, { background: true },
   { availability: { state: "hidden" } }, { availability: { state: "unavailable" } },
