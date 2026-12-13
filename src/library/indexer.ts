@@ -12,7 +12,7 @@ import { asReadOnlyRequest } from "../read-only-request.js";
 import type { Store } from "../store.js";
 import { libraryIdentity } from "./access.js";
 
-type Projection = {
+export type Projection = {
   kind: "canvas" | "report" | "reference" | "file";
   repo: string | null;
   identity: string | null;
@@ -30,7 +30,15 @@ type Projection = {
   unavailable?: boolean;
 };
 
-function project(store: Store, p: Projection) {
+/** The chat store owns retention. Discard the projection too when it retires the message. */
+export function retireLibraryFiles(store: Store): void {
+  store.handle.exec(`DELETE FROM library_item WHERE id IN (SELECT item_id FROM library_origin o
+    WHERE o.adapter='file' AND NOT EXISTS (SELECT 1 FROM chat_attachment f
+    WHERE f.id=o.native_id AND f.state='attached' AND f.kind!='page'))`);
+}
+
+/** Writes one projection through the console's own connection (small transaction per item). */
+export function project(store: Store, p: Projection) {
   const db = store.handle;
   const scope = p.repo ?? "general";
   const prior = db.prepare(`SELECT o.*,i.project_identity,i.title FROM library_origin o JOIN library_item i ON i.id=o.item_id
@@ -58,9 +66,14 @@ function project(store: Store, p: Projection) {
   });
 }
 
-export function indexLibrary(store: Store, root: string, visible: (repo: string) => boolean, home?: () => string) {
+/**
+ * One pass over the sources. With `collect`, the pass only reads: it hands each projection to the caller (an index
+ * worker posts them to the console, whose own connection writes them), so the console's database keeps one writer.
+ */
+export function indexLibrary(store: Store, root: string, visible: (repo: string) => boolean, home?: () => string, collect?: Projection[]) {
   if (store.isDemo()) return;
   const db = store.handle;
+  const emit = (one: Projection): void => { if (collect) collect.push(one); else project(store, one); };
   const projects = new Map<string, { identity: string; addedAt: string }>();
   for (const {path:repo,name,addedAt} of store.listProjects()) {
     if (!visible(repo)) continue;
@@ -77,7 +90,7 @@ export function indexLibrary(store: Store, root: string, visible: (repo: string)
       const dates = [...captures.map(v=>v.capturedAt), ...notes.pins.map(p=>p.createdAt)];
       const at = dates.filter((t):t is string=>!!t && Number.isFinite(Date.parse(t))).sort().at(-1) ?? addedAt;
       const digest = learningSha(JSON.stringify([screens,notes.pins]));
-      project(store,{kind:"canvas",repo,identity,addedAt,native:"canvas",version:at,digest,
+      emit({kind:"canvas",repo,identity,addedAt,native:"canvas",version:at,digest,
         policy:identity,creator:null,title:name,body:[...screens.map(s=>s.title),...notes.pins.map(p=>p.body)].join("\n"),at});
     } catch { /* An unreadable Canvas cannot contribute new search text. */ }
     const k = db.prepare(`SELECT k.*,c.actor,c.at FROM project_knowledge k JOIN knowledge_change c
@@ -88,7 +101,7 @@ export function indexLibrary(store: Store, root: string, visible: (repo: string)
         if (!asReadOnlyRequest(()=>acceptedIdentities(store,repo)).has(source)) continue;
         const read = readKnowledge(JSON.parse(String(k["payload"])));
         if (read.ok) for (const ref of read.value.references) {
-          project(store,{kind:"reference",repo,identity,addedAt,native:ref.id,version:String(k["revision"]),digest:String(k["sha"]),
+          emit({kind:"reference",repo,identity,addedAt,native:ref.id,version:String(k["revision"]),digest:String(k["sha"]),
             policy:source,creator:String(k["actor"]),title:ref.title,body:ref.content,at:String(k["at"])});
         }
       } catch { /* Unreadable knowledge is never imported. */ }
@@ -104,14 +117,11 @@ export function indexLibrary(store: Store, root: string, visible: (repo: string)
     if (!artifact) continue;
     const result = readVerifiedReport(store,root,ref);
     const report = result?.ok ? result.report : null;
-    project(store,{kind:"report",repo,identity,addedAt,native:task,policy:String(ref),version:String(artifact.id),digest:artifact.sha256,
+    emit({kind:"report",repo,identity,addedAt,native:task,policy:String(ref),version:String(artifact.id),digest:artifact.sha256,
       at:artifact.createdAt,creator:null,agent:true,title:report?.title ?? task,unavailable:!report,
       body:report ? [report.summary,report.report,...report.items.map(i=>i.title+" "+i.why)].join("\n") : ""});
   }
-  // The chat store owns retention. Discard the projection too when it retires the message.
-  db.exec(`DELETE FROM library_item WHERE id IN (SELECT item_id FROM library_origin o
-    WHERE o.adapter='file' AND NOT EXISTS (SELECT 1 FROM chat_attachment f
-    WHERE f.id=o.native_id AND f.state='attached' AND f.kind!='page'))`);
+  if (!collect) retireLibraryFiles(store);
   const path = chatAttachmentsRootFor(store);
   let files: AttachmentFiles | null = null;
   try { if (path) files = new AttachmentFiles(path,undefined,true); } catch { /* missing storage */ }
@@ -129,7 +139,7 @@ export function indexLibrary(store: Store, root: string, visible: (repo: string)
     if (!row || row.state !== "attached" || row.sha256 !== f["sha256"]) continue;
     const text = attachmentTextOf(files,row);
     const unavailable = text === null && !files?.readBlob(row.sha256,row.bytes);
-    project(store,{kind:"file",repo:repo ?? null,identity:source?.identity ?? null,addedAt:source?.addedAt ?? null,native:String(f["id"]),version:String(f["message"]),
+    emit({kind:"file",repo:repo ?? null,identity:source?.identity ?? null,addedAt:source?.addedAt ?? null,native:String(f["id"]),version:String(f["message"]),
       digest:String(f["sha256"]),policy:String(f["thread"]),owner:String(f["account"]),creator:String(f["account"]),
       agent:f["origin"] === "lead",title:row.filename,body:text ?? "",unavailable,at:String(f["created_at"])});
   }
@@ -146,18 +156,26 @@ export function stopLibraryIndexing(): Promise<void> {
   return Promise.all(stopping).then(() => undefined);
 }
 
-export function indexLibraryOffThread(databaseFile: string, root: string, repos: string[], home = homedir()): Promise<void> {
+export function indexLibraryOffThread(store: Store, databaseFile: string, root: string, repos: string[], home = homedir()): Promise<void> {
   const workerData = { databaseFile, root, repos, home };
   const env = { HOME: home };
   const worker = import.meta.url.endsWith(".ts")
     ? new Worker(`import('tsx/esm/api').then(tsx => { tsx.register(); return import(${JSON.stringify(new URL("./index-thread.ts", import.meta.url).href)}); });`, { eval: true, workerData, env })
     : new Worker(new URL("./index-thread.js", import.meta.url), { workerData, env });
   runningIndexers.add(worker);
+  let received: Projection[] | null = null;
+  worker.once("message", (found: Projection[]) => { received = found; });
   return new Promise((resolve, reject) => {
     worker.once("error", reject);
     worker.once("exit", code => {
-      runningIndexers.delete(worker);
-      if (code === 0) resolve(); else reject(new Error(`Library indexing stopped (exit ${code})`));
+      const stopped = !runningIndexers.delete(worker);
+      if (code !== 0 || stopped) { reject(new Error(`Library indexing stopped (exit ${code})`)); return; }
+      try {
+        // The worker only read; the console's own connection writes, one small transaction per item.
+        retireLibraryFiles(store);
+        for (const one of received ?? []) project(store, one);
+        resolve();
+      } catch (error) { reject(error instanceof Error ? error : new Error(String(error))); }
     });
   });
 }

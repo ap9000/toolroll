@@ -54,7 +54,7 @@ test("native origins survive repeated indexing, preserve pins, task IDs and capt
     storeEvidence(store,w.base,run,"report","report.json",Buffer.from(JSON.stringify(report)),"scout report",now);
     const alex = libraryActor(store,"alex",1,()=>true,"chat")!;
     const index = () => indexLibrary(store,w.base,()=>true,()=>w.home);
-    await indexLibraryOffThread(join(w.base,"test.db"),w.base,[w.repo],w.home);
+    await indexLibraryOffThread(store,join(w.base,"test.db"),w.base,[w.repo],w.home);
     const rows = libraryList(alex,{},now).items;
     expect(rows.map(i=>i.kind).sort()).toEqual(["canvas","file","reference","report"]);
     const previous = revision.current();

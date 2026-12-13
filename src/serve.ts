@@ -2503,7 +2503,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       const file = store.databaseFile();
       const shown = visibleNow();
       if (options.backgroundChecks && file && file !== ":memory:") {
-        await indexLibraryOffThread(file, evidenceRoot, store.listProjects().map(p => p.path).filter(shown));
+        await indexLibraryOffThread(store, file, evidenceRoot, store.listProjects().map(p => p.path).filter(shown));
       } else indexLibrary(store, evidenceRoot, shown);
       libraryState = undefined;
     } catch {
