@@ -7,6 +7,7 @@ import { openRouterCreditsNeedManagementKey } from "../subscription-usage.js";
 import { approveNetworkRequest } from "../agent-network-request.js";
 import { declareJustMe, installModeNow, sessionStandsIn, soloNow, TEAM_FACT_WORDS } from "../install-mode.js";
 import { fastOwnerMay, liveInstallOwner, ownerMode, ownerModeSetting, OWNER_MODE_OTHER_ACCESS_WORDS, setOwnerMode } from "../owner-mode.js";
+import { stopView } from "../computer-use/stop.js";
 import { pairComputer } from "../computer-use/pairing.js";
 import { changeComputerPolicy, computerSettings } from "../computer-use/policy.js";
 import { checkPasskeyAction, consumePasskeyAction, type PasskeyAssertionProof } from "../companion/passkey-gate.js";
@@ -3190,6 +3191,13 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     "settings.just-me": justMe,
     "settings.owner-mode": ownerModeAct,
     "settings.release-approval-send": releaseApprovalSave,
+    "settings.computer-stop": async ({ who, response, posted }) => {
+      const status = who.via === "cookie" && who.authority === "full" && posted.getAll("launchId").length === 1
+        ? await stopView(store, posted.get("launchId")!, who.name, () =>
+          sessions.holds(who.session) && sessions.savedNow(who.session) &&
+          store.accountOf(who.name)?.generation === who.session.generation) : null;
+      return respond(response, status ? 200 : 403, "application/json", JSON.stringify({ status }));
+    },
     "settings.computer-pair": async ({ who, request, response, posted }) => {
       const local = request.socket.localAddress === "127.0.0.1" && request.socket.remoteAddress === "127.0.0.1";
       const paired = local && process.platform === "darwin" && who.via === "cookie" &&
