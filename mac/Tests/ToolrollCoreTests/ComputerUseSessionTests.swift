@@ -119,6 +119,10 @@ extension ComputerUseSessionTests {
         var db: OpaquePointer?
         try #require(sqlite3_open(path, &db) == SQLITE_OK)
         defer { sqlite3_close(db) }
+        #expect(ComputerUseConsole.owned(path, S_IFREG, 0o022))
+        let alias = directory.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(atPath: alias.path, withDestinationPath: directory.path)
+        #expect(!ComputerUseConsole.owned(alias.appendingPathComponent("fixture.db").path, S_IFREG, 0o022))
         let id = UUID().uuidString
         let setup = """
             CREATE TABLE computer_use_peer(id,uid,session_id,team_id,bundle_id,code_directory_hash,registered_by,public_key);

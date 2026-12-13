@@ -58,27 +58,33 @@ final class ComputerUseConnection: Sendable {
     }
 
     func run(_ console: ComputerUseConsole, peer: String, login: String, build: String,
-             account: String, key: ComputerUseKey, connected: () -> Void) throws {
+             account: String, key: ComputerUseKey, connected: () -> ComputerUseLeaseMirror?) throws {
         guard !console.demo, ComputerUseCode.build() == build else { throw BridgeError.refused }
         let _: Void? = try LocalConsoleConnector.withSocket(socketPath: console.path) { fd in
             try console.verify(fd)
             var stream = try ComputerUseStream(fd, checkCancellation: check)
             var bridge = try ComputerUseBridge(incarnation: console.incarnation, secret: console.secret,
                 identity: .init(peerId: peer, sessionId: login, build: build, sign: key.sign))
-            while true {
-                let line = try stream.line()
-                try console.verify(fd)
-                guard try ComputerUseCode.login() == login,
-                      let current = try ComputerUseRegistration.read(console, key: key, login: login, build: build, account: account),
-                      current.valid, current.id == peer else { throw BridgeError.changed }
-                try stream.check()
-                let wasConnected = bridge.connected
-                let reply = try bridge.answer(line, now: Int64(Date().timeIntervalSince1970 * 1000),
-                                              acceptNonce: Self.acceptNonce)
-                if !wasConnected { try console.verify(fd) }
-                try stream.write(reply)
-                try stream.authenticated()
-                if !wasConnected && bridge.connected { connected() }
+            var mirror: ComputerUseLeaseMirror?
+            do {
+                while true {
+                    let line = try stream.line()
+                    try console.verify(fd)
+                    guard try ComputerUseCode.login() == login,
+                          let current = try ComputerUseRegistration.read(console, key: key, login: login, build: build, account: account),
+                          current.valid, current.id == peer else { throw BridgeError.changed }
+                    try stream.check()
+                    let wasConnected = bridge.connected
+                    let reply = try bridge.answer(line, now: Int64(Date().timeIntervalSince1970 * 1000),
+                                                  acceptNonce: Self.acceptNonce)
+                    if !wasConnected { try console.verify(fd) }
+                    try stream.write(reply)
+                    try stream.authenticated()
+                    if !wasConnected && bridge.connected { mirror = connected() }
+                }
+            } catch {
+                try mirror?.heartbeatLost()
+                throw error
             }
         }
         throw BridgeError.unavailable
@@ -124,7 +130,7 @@ final class ComputerUseConnection: Sendable {
             publish(.ready(current.id, true), false)
             do {
                 try run(console, peer: current.id, login: login, build: build, account: credentials.account,
-                        key: key) { publish(.connected, false) }
+                        key: key) { publish(.connected, false); return nil }
             } catch {
                 do {
                     let saved = try read()

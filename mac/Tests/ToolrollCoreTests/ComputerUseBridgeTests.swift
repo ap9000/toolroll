@@ -140,3 +140,32 @@ extension ComputerUseBridgeTests {
         #expect(throws: CancellationError.self) { try receiver.line() }
     }
 }
+
+extension ComputerUseBridgeTests {
+    @Test func offlineStopAfterLostHeartbeat() throws {
+        let temporary = try #require(realpath(FileManager.default.temporaryDirectory.path, nil))
+        defer { free(temporary) }
+        let root = URL(fileURLWithPath: String(cString: temporary)).appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let log = root.appendingPathComponent("computer-use.log")
+        let launch = UUID(), grant = UUID()
+        let mirror = ComputerUseLeaseMirror(launchId: launch, grantId: grant, directory: root)
+        try mirror.heartbeatLost()
+        #expect(!mirror.held)
+        try mirror.stop()
+        try mirror.stop()
+        let rows = try Data(contentsOf: log).split(separator: 10).map {
+            try JSONDecoder().decode([String: String].self, from: Data($0))
+        }
+        #expect(rows.map { $0["cause"] } == ["heartbeat_lost", "stopped"])
+        #expect(rows.allSatisfy { $0["launchId"] == launch.uuidString.lowercased() && $0["grantId"] == grant.uuidString.lowercased() })
+        let target = root.appendingPathComponent("other")
+        try FileManager.default.moveItem(at: log, to: target)
+        try FileManager.default.createSymbolicLink(at: log, withDestinationURL: target)
+        let second = ComputerUseLeaseMirror(launchId: launch, grantId: grant, directory: root)
+        #expect(throws: POSIXError(.ELOOP)) { try second.heartbeatLost() }
+        #expect(!second.held)
+        #expect(try Data(contentsOf: target).split(separator: 10).count == 2)
+    }
+}

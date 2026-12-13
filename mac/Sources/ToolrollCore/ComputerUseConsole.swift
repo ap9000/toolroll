@@ -35,14 +35,17 @@ struct ComputerUseConsole: Equatable, Sendable {
         }
     }
 
+    static func owned(_ path: String, _ type: mode_t, _ mask: mode_t) -> Bool {
+        guard let canonical = realpath(path, nil) else { return false }
+        defer { free(canonical) }
+        var info = stat()
+        return String(cString: canonical).utf8.elementsEqual(path.utf8) && lstat(path, &info) == 0 &&
+            info.st_uid == geteuid() && info.st_mode & S_IFMT == type && info.st_mode & mask == 0
+    }
+
     static func read(_ database: String) throws -> Self {
         let directory = URL(fileURLWithPath: database).deletingLastPathComponent()
         let run = directory.appendingPathComponent(".toolroll-run")
-        func owned(_ path: String, _ type: mode_t, _ mask: mode_t) -> Bool {
-            var info = stat()
-            return ToolrollClient.installPath(path) == path && lstat(path, &info) == 0 &&
-                info.st_uid == geteuid() && info.st_mode & S_IFMT == type && info.st_mode & mask == 0
-        }
         guard owned(database, S_IFREG, 0o022), owned(directory.path, S_IFDIR, 0o022),
               owned(run.path, S_IFDIR, 0o077) else { throw BridgeError.refused }
         let row = try query(database, """
