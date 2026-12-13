@@ -64,6 +64,7 @@ import { createSharedGuards } from "./server/guards.js";
 import { createDirectionHandlers } from "./server/directions.js";
 import { createRoadmapHandlers } from "./server/roadmap.js";
 import { createDecideHandlers } from "./server/decide.js";
+import { createChatThreadHandlers, readMarkOf } from "./server/chat-thread.js";
 import { createPanelHandlers } from "./server/panels.js";
 import { createHandoffHandlers } from "./server/handoff.js";
 import { createTaskOverviewHandlers } from "./server/task-overview.js";
@@ -1674,9 +1675,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
    * live update can never show a card the page would not. A task lens
    * keeps only that task's coordinator cards; the lead's own thread is one
    * thread regardless of lens. */
+  /** The messages a chat page carries at first paint (chat-v2.md V2-A2: the last 15–20); earlier ones arrive through GET /engine/chat/thread/<key>. */
+  const CHAT_PAGE_MESSAGES = 20;
   function leadConversationRows(who: Who, principal: VerifiedApprover, focusTask: TaskChatFocus | null, now: Date, chatProject: string | null = null): {
     messages: LeadMessage[]; proposals: LeadProposal[]; decisions: Map<number, Decision>; coordinatorProposals: CoordinatorProposal[]; pending: LeadTurn | null; recent: LeadTurn[]; ask: LeadAsk | null; staleAsk: number | null; asks: Map<number, LeadAsk>; queue: Map<number, LeadQueueRow>;
-    previous: ReplacedThread | null; failure: string | null;
+    previous: ReplacedThread | null; failure: string | null; thread: number | null; readMark: { key: string; at: string } | null;
   } {
     const allCoordinatorRows = store.listCoordinatorProposals({ repos: managedRepos(), states: ["pending", "confirmed", "refused"], limit: 30 });
     const coordinatorProposals = focusTask !== null ? allCoordinatorRows.filter(one => focusTask.family.versions.some(version => version.id === one.payload["task"]))
@@ -1689,7 +1692,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // One reply runs at a time per person; this thread shows it only when
     // the reply is its own.
     const live = store.liveLeadTurnFor(who.name);
-    const messages = thread === null ? [] : store.listLeadMessages(thread.id, 40);
+    const messages = thread === null ? [] : store.listLeadMessages(thread.id, CHAT_PAGE_MESSAGES);
     // The lead's question with buttons, while its reply is the last word in the thread.
     const last = messages.at(-1);
     const asking = last?.role === "assistant" && last.turn !== null && store.getLeadTurn(last.turn)?.approver === who.name ? store.leadAskOpen(last.turn, now) : null;
@@ -1712,7 +1715,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       ? leadFailureText(lastTurn.failureReason, store.leadTurnCostUnconfirmed(lastTurn.id), lastTurn.failureDetail ?? null) : null;
     return {
       failure,
-      previous: replaced === null ? null : { messages: store.listLeadMessages(replaced.id, 40), proposals: previousProposals, decisions: decisionsFor(store, previousProposals) },
+      thread: thread?.id ?? null,
+      readMark: thread === null ? null : readMarkOf(store, `lead:${thread.id}`, who.name),
+      previous: replaced === null ? null : { messages: store.listLeadMessages(replaced.id, CHAT_PAGE_MESSAGES), proposals: previousProposals, decisions: decisionsFor(store, previousProposals) },
       messages,
       ask,
       staleAsk,
@@ -2828,6 +2833,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     ...createDirectionHandlers(handlerRuntime).registrations,
     ...createRoadmapHandlers(handlerRuntime, { bus: liveBus }).registrations,
     ...createDecideHandlers(handlerRuntime).registrations,
+    ...createChatThreadHandlers(handlerRuntime).registrations,
     ...createPanelHandlers(handlerRuntime).registrations,
     ...createHandoffHandlers(handlerRuntime, { bus: liveBus }).registrations,
     ...createTaskOverviewHandlers(handlerRuntime).registrations,

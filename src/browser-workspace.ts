@@ -233,6 +233,10 @@ export type BrowserConversation = {
   previous?: { messages: BrowserMessage[] } | null;
   /** How the last reply failed, from its saved turn (docs/plans/responsive-chat.md §3.4); absent or null otherwise. */
   failure?: string | null;
+  /** Chat v2 (V2-A2): the thread's key for GET /engine/chat/thread/<key>, null before the first message opens one. */
+  threadKey?: string | null;
+  /** Where this person has read to in that thread (the unread hairline sits after it); null when never marked. */
+  readMark?: { key: string; at: string } | null;
 };
 /** A page rebuilt as React components (shadcn/ui). The server still renders
  * its HTML as the no-JavaScript fallback; forms post to the same routes. */

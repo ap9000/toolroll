@@ -53,6 +53,7 @@
     "engine.projects": {"kind":"data","path":"/engine/projects","what":"the projects the person can see, and the repositories on this computer they could add (JSON, the engine API; the Mac app's project list)"},
     "engine.chat": {"kind":"data","path":"/engine/chat","what":"Lead chat history and state (JSON, the engine API)"},
     "engine.chat.tray": {"kind":"data","path":"/engine/chat/tray","what":"the Needs-you tray: the deck's items plus the lead's own questions and proposals, with saved answers (JSON, the engine API)"},
+    "engine.chat.thread": {"kind":"data","path":"/engine/chat/thread/lead%3A1","what":"one page of a chat thread: messages with their blocks and cards, asides, the lead's pin and decisions, with cursors and the read mark (JSON, the engine API)"},
     "direct-chat.page-list": {"kind":"page","path":"/direct-chats"},
     "direct-chat.page": {"kind":"page","path":"/direct-chats/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
     "direct-chat.page-ship-review-again": {"kind":"alias","path":"/direct-chats/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ship-review","to":"/direct-chats/:id"},

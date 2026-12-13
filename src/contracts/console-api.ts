@@ -315,6 +315,7 @@ export const CONSOLE_FORMS = {
   // (a JSON body becomes these fields; approvals are never saved).
   chatAsk: formContract("POST /engine/chat/ask/<id>/answer|dismiss", ["option", "text"]),
   chatTrayDraft: formContract("POST /engine/chat/tray/draft, /engine/chat/tray/draft/remove", ["need", "payload"]),
+  chatThreadRead: formContract("POST /engine/chat/thread/<key>/read", ["key", "at"]),
   chatAttachment: formContract("POST /chat/attachments", ["filename", "mime", "dataBase64"]),
   chatFile: formContract("POST /chat/file/<id>", ["token"]),
   chatAck: formContract("POST /chat/ack/<id>", ["token", "nonce"]),

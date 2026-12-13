@@ -2147,6 +2147,9 @@ function leadScreenData(chrome: Chrome, data: LeadThreadRows & {
         project: chatProject,
         failure: data.pending === null ? data.failure ?? null : null,
         ...(data.previous == null ? {} : { previous: { messages: replacedBrowserMessages(data.previous) } }),
+        // Chat v2: the thread's key for the timeline window, and where this person has read to (the unread hairline).
+        threadKey: data.thread == null ? null : `lead:${data.thread}`,
+        readMark: data.readMark ?? null,
       },
       focus: data.focusTask === null ? null : taskChatFocusData(data.focusTask, data.csrf, requestContext.getStore()?.workspaceRead === true, data.pending !== null),
       result: data.resultPanelData ?? null,

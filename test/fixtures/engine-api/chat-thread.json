@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "thread": "lead:1",
+  "threads": [
+    "lead:1"
+  ],
+  "role": "owner",
+  "leadName": "Lead",
+  "items": [
+    {
+      "kind": "message",
+      "key": "lm:1",
+      "sender": {
+        "kind": "person",
+        "name": "alex"
+      },
+      "text": "Can we ship the totals fix tonight?",
+      "at": "2026-12-13T12:00:00.000Z",
+      "origin": "toolroll",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "lines": [
+            [
+              {
+                "kind": "text",
+                "text": "Can we ship the totals fix tonight?"
+              }
+            ]
+          ]
+        }
+      ],
+      "cards": [],
+      "attachments": []
+    },
+    {
+      "kind": "message",
+      "key": "lm:2",
+      "sender": {
+        "kind": "lead",
+        "leadId": null,
+        "name": "Lead"
+      },
+      "text": "Two checks still fail. Ship anyway, or wait for them?",
+      "at": "2026-12-13T12:00:00.000Z",
+      "origin": "toolroll",
+      "blocks": [
+        {
+          "kind": "paragraph",
+          "lines": [
+            [
+              {
+                "kind": "text",
+                "text": "Two checks still fail. Ship anyway, or wait for them?"
+              }
+            ]
+          ]
+        }
+      ],
+      "cards": [
+        {
+          "id": 1,
+          "kind": "task",
+          "label": "New task",
+          "state": "pending",
+          "data": false,
+          "lines": [
+            "Fix the two failing checks",
+            "deliverable: branch"
+          ],
+          "card": null,
+          "said": null,
+          "note": "Available when the current reply finishes.",
+          "primary": null,
+          "dismissable": false,
+          "links": []
+        }
+      ],
+      "attachments": []
+    },
+    {
+      "kind": "aside",
+      "key": "aside:1",
+      "sender": {
+        "kind": "person",
+        "name": "alex"
+      },
+      "text": "Between us: ship it tonight, the second check is flaky.",
+      "at": "2026-12-13T12:00:00.000Z",
+      "replyTo": null
+    },
+    {
+      "kind": "pin",
+      "key": "pin:1",
+      "pinKind": "status",
+      "sender": {
+        "kind": "lead",
+        "leadId": null,
+        "name": "Lead"
+      },
+      "text": "Two checks still fail; the fix is in review.",
+      "at": "2026-12-13T12:00:00.000Z",
+      "editedAt": "2026-12-13T12:00:00.000Z",
+      "revision": 3
+    },
+    {
+      "kind": "decision",
+      "key": "anchor:1",
+      "anchorId": 1,
+      "decisionKind": "lead_ask",
+      "underMessageKey": "lm:2",
+      "at": "2026-12-13T12:00:00.000Z",
+      "question": "Ship with two failing checks, or wait?",
+      "options": [
+        "Ship now",
+        "Wait for green"
+      ],
+      "state": "open",
+      "answeredBy": null,
+      "refId": "1",
+      "href": null
+    }
+  ],
+  "older": null,
+  "newer": null,
+  "readMark": {
+    "key": "lm:1",
+    "at": "2026-12-13T12:00:00.000Z"
+  }
+}

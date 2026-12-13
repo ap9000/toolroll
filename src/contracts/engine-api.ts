@@ -1543,6 +1543,45 @@ export const chatTraySchema = z.strictObject({
   staleDrafts: z.array(z.string()),
 });
 
+/** One thread's timeline window (chat-v2.md V2-A2): `GET /engine/chat/thread/<key>`. Messages carry the blocks the
+ * console renders (the same shapes as a Roadmap item's body), the lead's cards as `GET /engine/chat` sends them, and
+ * their files. Asides are people's words no model sees; pins are the lead's living status; decisions sit under the
+ * message that asked. */
+const threadSenderSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("person"), name: z.string() }),
+  z.strictObject({ kind: z.literal("lead"), leadId: z.string().nullable(), name: z.string() }),
+  z.strictObject({ kind: z.literal("agent"), provider: z.string(), model: z.string().nullable() }),
+]);
+const threadBlockSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("paragraph"), lines: z.array(z.array(roadmapMarkdownInlineSchema)) }),
+  z.strictObject({ kind: z.literal("list"), ordered: z.boolean(), items: z.array(roadmapMarkdownListItemSchema) }),
+  z.strictObject({ kind: z.literal("code"), lang: z.string(), code: z.string() }),
+  z.strictObject({ kind: z.literal("steer"), path: z.string(), line: z.string(), removed: z.boolean(), run: z.string(), code: z.string(), comment: z.string() }),
+]);
+const threadAttachmentSchema = z.strictObject({ id: z.string(), filename: z.string(), mime: z.string(), bytes: z.number().int().nonnegative() });
+const threadItemSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("message"), key: z.string(), sender: threadSenderSchema, text: z.string(), at: iso, origin: z.string(), pending: z.literal(true).optional(),
+    blocks: z.array(threadBlockSchema), cards: z.array(leadChatCardSchema), attachments: z.array(threadAttachmentSchema) }),
+  z.strictObject({ kind: z.literal("aside"), key: z.string(), sender: threadSenderSchema, text: z.string(), at: iso, replyTo: z.string().nullable() }),
+  z.strictObject({ kind: z.literal("pin"), key: z.string(), pinKind: z.enum(["status", "digest"]), sender: threadSenderSchema, text: z.string(), at: iso, editedAt: iso, revision: z.number().int().positive() }),
+  z.strictObject({ kind: z.literal("decision"), key: z.string(), anchorId: z.number().int(), decisionKind: z.enum(["decision", "proposal", "lead_ask", "acp_request"]), refId: z.string(), underMessageKey: z.string().nullable(),
+    question: z.string(), options: z.array(z.string()), state: z.enum(["open", "answered", "dismissed", "overtaken"]), answeredBy: z.string().nullable(), at: iso, href: z.string().nullable() }),
+]);
+export const chatThreadSchema = z.strictObject({
+  version,
+  thread: z.string(),
+  threads: z.array(z.string()),
+  role: z.enum(["owner", "viewer", "contributor", "manager"]),
+  leadName: z.string(),
+  items: z.array(threadItemSchema),
+  older: z.string().nullable(),
+  newer: z.string().nullable(),
+  /** Where this person has read to, or null when never marked. */
+  readMark: z.strictObject({ key: z.string(), at: iso }).nullable(),
+});
+export type ChatThread = z.infer<typeof chatThreadSchema>;
+export type ChatThreadItem = z.infer<typeof threadItemSchema>;
+
 // Roadmap engine request bodies (wire JSON)
 export const roadmapCreateWireRequestSchema = z.strictObject({
   boardId: z.string().optional(),
@@ -1764,6 +1803,7 @@ export const ENGINE_RESPONSES = {
   roadmapSplit: { route: "POST /engine/roadmap/split", schema: roadmapSplitSchema },
   decideDeck: { route: "GET /engine/decide/deck", schema: decideDeckSchema },
   chatTray: { route: "GET /engine/chat/tray", schema: chatTraySchema },
+  chatThread: { route: "GET /engine/chat/thread/<key>", schema: chatThreadSchema },
 } as const;
 export type EngineResponseName = keyof typeof ENGINE_RESPONSES;
 export type LiveSessionWindow = z.infer<typeof liveSessionWindowSchema>;
