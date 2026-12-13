@@ -216,7 +216,7 @@ import { createPhoneAccess, workspaceLabelOf } from './companion/access.js';
 import { createCompanionReads } from './companion/reads.js';
 import { CanvasCaptureManager } from './canvas-capture.js';
 import { libraryHandlers, libraryProject } from "./server/library.js";
-import { indexLibrary, indexLibraryOffThread } from "./library/indexer.js";
+import { indexLibrary, indexLibraryOffThread, stopLibraryIndexing } from "./library/indexer.js";
 import { canvasHandlers } from './server/canvas.js';
 import { canvasServerFence } from './invoke.js';
 import { withCompanionCanvas } from './companion/canvas.js';
@@ -2492,6 +2492,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // rule run from this pass (or a person's Check now), not from a GET.
   let libraryState: "starting" | "delayed" | undefined =
     options.backgroundChecks && !options.rehearsal && !store.isDemo() ? "starting" : undefined;
+  // The first index waits until the console has settled, so a start (and a short `up --for`) never shares its CPU with
+  // an index worker; maintenance passes before then skip it. Pages show "starting" and read the native source meanwhile.
+  let libraryFirstAt = Number.POSITIVE_INFINITY;
+  let libraryFirst: ReturnType<typeof setTimeout> | null = null;
+  const LIBRARY_FIRST_DELAY_MS = 15_000;
   async function syncLibrary() {
     if (leadClosing || store.isDemo()) return;
     try {
@@ -2509,6 +2514,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   let backgroundChecks: ReturnType<typeof startMaintenance> | null = null;
   let agentsCheckedAt = 0;
   if (options.backgroundChecks === true && options.rehearsal !== true) server.once('listening', () => {
+    libraryFirstAt = Date.now() + LIBRARY_FIRST_DELAY_MS;
+    libraryFirst = setTimeout(() => { libraryFirst = null; void syncLibrary(); }, LIBRARY_FIRST_DELAY_MS);
+    libraryFirst.unref?.();
     // This Toolroll's folder for secrets, checked once now, so a page can read which are set without preparing it.
     try { secretFolder(); } catch { /* a page says secrets can't be read; the next action reports why */ }
     backgroundChecks = startMaintenance({ intervalMs: options.backgroundChecksMs ?? BACKGROUND_CHECKS_MS, shouldStop: () => leadClosing,
@@ -2522,7 +2530,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           for (const provider of PROVIDER_IDS.filter(isKeyedProvider).filter(one => one !== "claude" && one !== "codex")) waits.push(connectionCheck(provider).catch(() => undefined));
         }
         // Project identities, resolved off the thread: what pages asked about, and answers gone stale.
-        waits.push(identities.refresh([...configuredPaths, ...exactRepos(), ...(options.currentRepos?.() ?? []), ...store.listProjects().map(one => one.path), ...store.knownRepos()]).then(syncLibrary));
+        waits.push(identities.refresh([...configuredPaths, ...exactRepos(), ...(options.currentRepos?.() ?? []), ...store.listProjects().map(one => one.path), ...store.knownRepos()]).then(() => Date.now() >= libraryFirstAt ? syncLibrary() : undefined));
         integrations.refreshIfDue();
         const sso = ssoSettings();
         if (sso !== null && (ssoProvider === null || ssoProvider.issuer !== sso.issuer || Date.now() - ssoProvider.at >= 10 * 60_000)) waits.push(providerFor(sso.issuer));
@@ -2642,7 +2650,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     sharedBrowserManagerRef?.closeAll();
     detachReads();
     liveFollower.close();
-    void Promise.all([status.close(), captures.close(), closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadFollowWake?.stop()), bounded(leadMaintenance?.stop()), bounded(backgroundChecks?.stop()), bounded((snapshots?.close(), reads?.close())), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
+    if (libraryFirst !== null) { clearTimeout(libraryFirst); libraryFirst = null; }
+    void Promise.all([stopLibraryIndexing(), status.close(), captures.close(), closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadFollowWake?.stop()), bounded(leadMaintenance?.stop()), bounded(backgroundChecks?.stop()), bounded((snapshots?.close(), reads?.close())), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
       // The server always closes; a terminal whose processes couldn't be proved stopped is the close's error.
       // Every live stream and handler is closed by now, so the sockets left are idle keep-alives (kept 65 s, above) or
       // streams their clients already dropped: close them all, so they never hold the shutdown open.

@@ -136,14 +136,28 @@ export function indexLibrary(store: Store, root: string, visible: (repo: string)
 }
 
 /** Filesystem walks, digest checks and text extraction stay off the console's event loop. */
+/** Index workers still running, so a closing console can stop them instead of waiting (indexing is idempotent). */
+const runningIndexers = new Set<Worker>();
+
+/** Stops every running index worker; the next maintenance pass indexes again. */
+export function stopLibraryIndexing(): Promise<void> {
+  const stopping = [...runningIndexers].map(worker => worker.terminate().then(() => undefined, () => undefined));
+  runningIndexers.clear();
+  return Promise.all(stopping).then(() => undefined);
+}
+
 export function indexLibraryOffThread(databaseFile: string, root: string, repos: string[], home = homedir()): Promise<void> {
   const workerData = { databaseFile, root, repos, home };
   const env = { HOME: home };
   const worker = import.meta.url.endsWith(".ts")
     ? new Worker(`import('tsx/esm/api').then(tsx => { tsx.register(); return import(${JSON.stringify(new URL("./index-thread.ts", import.meta.url).href)}); });`, { eval: true, workerData, env })
     : new Worker(new URL("./index-thread.js", import.meta.url), { workerData, env });
+  runningIndexers.add(worker);
   return new Promise((resolve, reject) => {
     worker.once("error", reject);
-    worker.once("exit", code => code === 0 ? resolve() : reject(new Error(`Library indexing stopped (exit ${code})`)));
+    worker.once("exit", code => {
+      runningIndexers.delete(worker);
+      if (code === 0) resolve(); else reject(new Error(`Library indexing stopped (exit ${code})`));
+    });
   });
 }
