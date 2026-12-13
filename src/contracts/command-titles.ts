@@ -1,6 +1,7 @@
+import { COMMAND_VOCABULARY as commands } from "../design/command-vocabulary.js";
 import { VOCABULARY } from "../design/vocabulary.js";
 
-const { commands, verbs } = VOCABULARY;
+const { verbs } = VOCABULARY;
 export const COMMAND_TITLES = {
   "nav.home": commands.navHome,
   "nav.library": commands.navLibrary,

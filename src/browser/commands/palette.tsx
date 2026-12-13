@@ -164,9 +164,9 @@ export function SearchPanel({ workspace, onClose }: { workspace: BrowserWorkspac
       {rows.map((row, i) => <a className="so-cmdk-i" role="option" key={row.key} id={listId + i}
         aria-selected={selected === i} aria-disabled={row.disabled} href={row.disabled ? undefined : row.href} tabIndex={-1}
         onMouseMove={() => setKey(row.key)} onClick={event => { event.preventDefault(); go(row); }}>
-        <span className="so-cmdk-t"><KIcon name={glyphs[row.symbol] ?? "arrow"} small /><span style={{ overflowWrap: "anywhere", whiteSpace: "normal" }}>{row.title}</span></span>
+        <span className="so-cmdk-t"><KIcon name={glyphs[row.symbol] ?? "arrow"} small /><span>{row.title}</span></span>
         {!row.href && <KIcon name="arrow" small />}
-        {row.sub && <span className="so-cmdk-s" style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>{row.sub}</span>}
+        {row.sub && <span className="so-cmdk-s">{row.sub}</span>}
       </a>)}
     </div>
     {!rows.length && !error && <p className="so-cmdk-none">{!catalog ? "Searching…" : accepted || chip?.kind === "object" && !query ? "No longer available" : "No matches"}</p>}
