@@ -72,6 +72,7 @@ export function followAppearance(csrf: string) {
     void saveAppearance(csrf, { theme: "system", scheme: scheme === "dark" || scheme === "light" ? scheme : "auto",
       interface: "glass", accent: "auto" }, true).then(refresh).catch(() => {});
   }
-  window.addEventListener("focus", refresh);
-  return () => window.removeEventListener("focus", refresh);
+  const onFocus = (): void => { void refresh(); };
+  window.addEventListener("focus", onFocus);
+  return () => window.removeEventListener("focus", onFocus);
 }

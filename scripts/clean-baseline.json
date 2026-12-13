@@ -1,7 +1,7 @@
 {
   "design": {
     "multiple-primary": 14,
-    "raw-color": 236
+    "raw-color": 178
   },
   "oxlint": {
     "eslint(no-unneeded-ternary)": 1,
@@ -39,7 +39,7 @@
     "unicorn(prefer-string-starts-ends-with)": 10
   },
   "knip": {
-    "exports": 155,
+    "exports": 154,
     "types": 41
   },
   "tsc": {

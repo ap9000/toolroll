@@ -27,9 +27,9 @@ test("a new store has the lead, membership, thread and delivery tables", () => {
 });
 
 test("migrations never drop team tables, even if they would recreate them", () => {
-  for (const file of readdirSync(import.meta.dirname, { recursive: true })) {
+  for (const file of readdirSync(import.meta.dirname, { recursive: true, encoding: "utf8" })) {
     if (file.endsWith(".test.ts") || !/\.(?:ts|sql)$/.test(file)) continue;
-    expect(source(file), file).not.toMatch(/\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:main\.)?["'`\[]?team_/i);
+    expect(source(file), file).not.toMatch(/\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:main\.)?["'`[]?team_/i);
   }
 });
 

@@ -30,8 +30,8 @@ function patchLines(pre: HTMLElement, range: Range) {
     const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
     if (line.startsWith("diff --git ")) { path = ""; old = next = 0; }
     else if (header) { old = Number(header[1]); next = Number(header[2]); }
-    else if (!old && !next && /^--- a\//.test(line)) path = line.slice(6);
-    else if (!old && !next && /^\+\+\+ b\//.test(line)) path = line.slice(6);
+    else if (!old && !next && line.startsWith("--- a/")) path = line.slice(6);
+    else if (!old && !next && line.startsWith("+++ b/")) path = line.slice(6);
     else if ((old || next) && /^[+ -]/.test(line)) {
       const row = { path, text: line.slice(1), old: line.startsWith("+") ? 0 : old++, next: line.startsWith("-") ? 0 : next++ };
       if (i >= start) lines.push(row);

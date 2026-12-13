@@ -83,7 +83,7 @@ function send(path: string, headers: Record<string, string>, method = "GET", bod
         try {
           const decoded = response.headers["content-encoding"] === "br" ? brotliDecompressSync(sent) : sent;
           resolve({ status: response.statusCode!, body: decoded.toString("utf8"), sentBytes: sent.length, headers: response.headers, tally, ms, heap });
-        } catch (error) { reject(error); }
+        } catch (error) { reject(error instanceof Error ? error : new Error(String(error))); }
       }));
     });
     request.on("error", reject);
