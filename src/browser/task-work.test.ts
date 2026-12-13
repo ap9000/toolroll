@@ -10,7 +10,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vi
 import type { AssignmentCard } from "../assignment-presentation.js";
 import type { BrowserAgentControls, BrowserTaskView } from "../browser-workspace.js";
 import { installKitBehavior, useConversation } from "./ui/kit/index.js";
-import { TaskView, type ThreadChat } from "./views/task-view.js";
+import { activityOrder, TaskView, type ThreadChat } from "./views/task-view.js";
 import { saveDraft } from "./views/steer-composer.js";
 
 const NOW = Date.parse("2026-11-10T12:00:00.000Z");
@@ -446,4 +446,10 @@ test("a note saved for an earlier attempt shows in the status box while the pane
   expect(panel().hidden).toBe(true);
   expect(host.querySelectorAll('[data-steer-unsent="4"]')).toHaveLength(1);
   expect(panel().querySelector("[data-steer-unsent]")).toBeNull();
+});
+
+test("activity keeps the projected waiting order on either side of a task event", () => {
+  const later = { at: "03", waiting: true }, earlier = { at: "01", waiting: true };
+  const event = { at: "02" }, answered = { at: "00" };
+  expect(activityOrder([event, answered, later, earlier])).toEqual([answered, later, event, earlier]);
 });

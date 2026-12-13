@@ -699,7 +699,8 @@ function useTaskThreadChat(controller: ReturnType<typeof useWorkspace>): ThreadC
   const delivery = offline ? "Offline. Your draft stays in this tab." : sending ? "Sending…" : (busy && stopError) || notice;
   const hint = TASK_MODES.find(one => one.id === mode)!.hint;
   return {
-    entries: chat.messages.map(message => ({ key: `message-${message.id}`, at: message.createdAt, node:
+    entries: chat.messages.map(message => ({ key: `message-${message.id}`, at: message.createdAt,
+      waiting: message.blocks.some(block => block.kind === "queued" && block.status === "queued"), node:
       <li key={`message-${message.id}`} data-message-id={message.id} data-thread-kind="message" className="so-thread-entry relative flex gap-3">
         <span aria-hidden="true" className="relative z-[1] flex size-6 shrink-0 items-center justify-center rounded-full border border-border bg-card text-[10.5px] font-semibold text-muted-foreground">{message.role === "operator" ? "Y" : (workspace.leadName ?? "Toolroll").slice(0, 1).toUpperCase()}</span>
         <div className="min-w-0 flex-1 pb-5 phone:pb-4">
