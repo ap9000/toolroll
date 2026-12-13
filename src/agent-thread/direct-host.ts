@@ -703,7 +703,7 @@ export class DirectChatHost {
       } catch (error) { return { ok: false, status: 409, error: error instanceof Error ? error.message : String(error) }; }
     }
     const launchModel = piPin?.model ?? directChatLaunchModel(thread.provider, thread.modelId);
-    const uncapped = acp !== null && turnCommand !== null ? turnCommand.args : buildProviderCommand({ provider: thread.provider, modelId: launchModel, effort: thread.effort, prompt, sessionId: thread.providerSessionId, ...(tools === null ? {} : { toolArgv: tools.argv }) });
+    const uncapped = acp !== null && turnCommand !== null ? turnCommand.args : buildProviderCommand({ store: this.store, provider: thread.provider, modelId: launchModel, effort: thread.effort, prompt, sessionId: thread.providerSessionId, ...(tools === null ? {} : { toolArgv: tools.argv }) });
     const dropTurnSkills = () => {
       if (acp !== null || cli !== null) { for (const path of [specPath, ownedPath]) { try { rmSync(path, { force: true }); } catch {} } }
       if (prebuiltSkills === null && turnSkills.dir !== null) { try { rmSync(turnSkills.dir, { recursive: true, force: true }); } catch {} }

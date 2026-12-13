@@ -555,7 +555,7 @@ function readAgyCatalogJson(path: string, pick: (doc: unknown) => unknown): AgyC
   } catch { return []; }
 }
 
-function readCapturedAgyCatalog(store: Store): AgyCatalogModel[] {
+export function readCapturedAgyCatalog(store: Store): AgyCatalogModel[] {
   const inMemory = agyCatalogByStore.get(store);
   if (inMemory !== undefined && inMemory.length > 0) return inMemory;
   const dbFile = store.databaseFile();

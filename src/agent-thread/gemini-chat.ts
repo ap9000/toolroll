@@ -18,7 +18,7 @@ import { acpChatModels } from "./acp-chat.js";
 import { defaultModelForProvider, geminiAgyModels, sanitizeLine, type DirectChatModelOption, type DirectChatProvider } from "./providers.js";
 
 type AcpModels = (provider: AcpProviderId) => readonly string[] | null;
-type ChatStore = Pick<Store, "listRunners" | "acpAttestationFor">;
+
 
 /** How a new Gemini chat runs: inside Toolroll's sandbox (`antigravity`) when its check here offered models, else `gemini`. */
 const geminiChatRouteOf = (models: AcpModels, allowed = true): "antigravity" | "gemini" => allowed && (models("antigravity")?.length ?? 0) > 0 ? "antigravity" : "gemini";
@@ -32,9 +32,11 @@ const baseOf = (id: string): string => /^(.+)-(low|medium|high|xhigh|max)$/.exec
 /** A picker's models with one Gemini: Gemini's are the way a new chat runs (its check's, labelled as agy names them, or
  * agy's own list), and none are listed under `antigravity`. */
 export function oneGeminiModels(list: readonly DirectChatModelOption[], models: AcpModels, allowed = true): DirectChatModelOption[] {
+  const cached = list.filter(m => m.provider === "gemini");
+  const gemini = cached.length ? cached : geminiAgyModels();
   const others = list.filter(m => m.provider !== "gemini" && m.provider !== "antigravity");
-  if (geminiChatRouteOf(models, allowed) === "gemini") return [...others, ...geminiAgyModels()];
-  const labels = new Map(geminiAgyModels().map(m => [m.id, m.label]));
+  if (geminiChatRouteOf(models, allowed) === "gemini") return [...others, ...gemini];
+  const labels = new Map(gemini.map(m => [m.id, m.label]));
   return [...others, ...(models("antigravity") ?? []).map(id => ({ provider: "gemini" as const, id, label: labels.get(id) ?? labels.get(baseOf(id)) ?? id, efforts: [], defaultEffort: null, contextWindow: null }))];
 }
 
@@ -60,10 +62,10 @@ function choices(ids: readonly string[]): string {
  *
  * A model from the other way's list is refused in a plain sentence naming the ones that work, never sent to the CLI.
  */
-export function directChatTargetOf(store: ChatStore, provider: DirectChatProvider, modelId: string, current: DirectChatProvider | null = null, allowed = true): DirectChatTarget {
+export function directChatTargetOf(store: Store, provider: DirectChatProvider, modelId: string, current: DirectChatProvider | null = null, allowed = true): DirectChatTarget {
   if (provider !== "gemini" && provider !== "antigravity") return { ok: true, provider, modelId };
   const asked = modelId.trim(), models = acpChatModels(store), offered = models("antigravity") ?? [];
-  const said = sanitizeLine(asked).slice(0, 80), known = geminiAgyModels().map(m => m.id);
+  const said = sanitizeLine(asked).slice(0, 80), known = geminiAgyModels(store).map(m => m.id);
   const agyKnows = (id: string) => known.includes(id) || known.includes(baseOf(id));
   const keepAgy = provider === "gemini" && current === "gemini" && (asked === "" || agyKnows(asked));
   if (!keepAgy && allowed && (provider === "antigravity" || geminiChatRouteOf(models, allowed) === "antigravity")) {
@@ -72,7 +74,8 @@ export function directChatTargetOf(store: ChatStore, provider: DirectChatProvide
     if (chosen === null) return { ok: false, error: `Gemini doesn't offer ${said} in this chat. Choose one of its models: ${choices(offered)}.` };
     return { ok: true, provider: "antigravity", modelId: chosen };
   }
-  const chosen = asked === "" ? defaultModelForProvider("gemini") : asked;
+  const preferred = defaultModelForProvider("gemini");
+  const chosen = asked || (agyKnows(preferred) ? preferred : known[0]!);
   if (!agyKnows(chosen)) return { ok: false, error: `Gemini doesn't offer ${said} in this chat. Choose one of its models: ${choices(known)}.` };
   return { ok: true, provider: "gemini", modelId: chosen };
 }
