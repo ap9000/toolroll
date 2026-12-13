@@ -13,6 +13,11 @@ func renderWindowsForReview() async throws {
     try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
     let shots: [(String, CGSize, (WorkbenchStore) -> AnyView, (WorkbenchStore) -> Void)] = [
         ("main", CGSize(width: 1280, height: 820), { AnyView(MainWorkbenchView(store: $0)) }, { _ in }),
+        ("roadmap", CGSize(width: 1280, height: 820), { AnyView(MainWorkbenchView(store: $0)) }, { $0.workspaceMode = .roadmap }),
+        ("fleet", CGSize(width: 1280, height: 820), { AnyView(MainWorkbenchView(store: $0)) }, { $0.workspaceMode = .fleet }),
+        ("archive", CGSize(width: 1280, height: 820), { AnyView(MainWorkbenchView(store: $0)) }, { $0.workspaceMode = .archive }),
+        ("canvas", CGSize(width: 1280, height: 820), { AnyView(MainWorkbenchView(store: $0)) }, { $0.workspaceMode = .canvas }),
+        ("automations", CGSize(width: 1280, height: 820), { AnyView(MainWorkbenchView(store: $0)) }, { $0.workspaceMode = .automations }),
         ("home", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("lead", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { $0.openLeadCanvas() }),
         ("sidebar", CGSize(width: 300, height: 820), { AnyView(InboxSidebarView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),

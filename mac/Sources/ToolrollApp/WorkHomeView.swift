@@ -596,10 +596,10 @@ struct WorkHomeView: View {
             }
         }
         .padding(13)
-        .homeGlass()
+        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay {
             if isComposerDropTargeted {
-                RoundedRectangle(cornerRadius: DesignTokens.radiusSheet)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .strokeBorder(ToolrollPalette.live)
             }
         }

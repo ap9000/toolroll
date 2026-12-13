@@ -233,7 +233,10 @@ function swift(themes) {
     }
     if (apple === "regularMaterial") return decl + "Material.regular";
     if (typeof apple === "string") return decl + "Color." + apple;
-    const mac = apple.mac === "accentColor" ? "Color.accentColor" : `Color(nsColor: .${apple.mac})`;
+    // A Mac pair stands in where macOS gives one colour to window, control and text (Tahoe: all white or #1e1e1e).
+    const mac = apple.mac === "accentColor" ? "Color.accentColor"
+      : typeof apple.mac === "object" ? `ToolrollColor.dynamic(light: 0x${apple.mac.light.slice(1)}, dark: 0x${apple.mac.dark.slice(1)})`
+      : `Color(nsColor: .${apple.mac})`;
     return ["    #if os(macOS)", decl+mac, "    #else", decl+`Color(uiColor: .${apple.ios})`, "    #endif"].join("\n");
   });
   const dynamic = (a,b) => `ToolrollColor.dynamic(light: 0x${a.slice(1)}, dark: 0x${b.slice(1)})`;

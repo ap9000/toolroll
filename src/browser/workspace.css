@@ -145,8 +145,8 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 /* The composer (direction A, made light): one row in a rounded box (a quiet chip for where it goes, the words growing
    with what is typed, a round send arrow) and, under it while empty and in use, the hint. */
 .so-composer-area { position: relative; }
-.so-composer-area form[data-workspace-composer] { border: 1px solid var(--so-input-line); border-radius: 14px; padding: 7px 7px 7px 14px; margin: 0; background: var(--so-paper); box-shadow: var(--so-pill-shadow); transition: border-color 120ms var(--so-ease-out), box-shadow 120ms var(--so-ease-out); }
-.so-composer-area form[data-workspace-composer]:focus-within { border-color: var(--so-input-line); box-shadow: 0 0 0 3px var(--so-signal-soft); }
+.so-composer-area form[data-workspace-composer] { border: 1px solid transparent; border-radius: 14px; padding: 7px 7px 7px 14px; margin: 0; background: var(--so-composer); box-shadow: none; transition: border-color 120ms var(--so-ease-out), box-shadow 120ms var(--so-ease-out); }
+.so-composer-area form[data-workspace-composer]:focus-within { box-shadow: 0 0 0 3px var(--so-signal-soft); }
 .so-connection { display: flex; gap: var(--so-space-sm); align-items: center; justify-content: space-between; color: var(--so-ink); background: var(--so-neutral-soft); padding: 10px var(--so-space-md); border-radius: var(--so-radius-md); margin-bottom: 10px; font-size: 12px; }
 .so-connection > span { min-width: 0; overflow-wrap: anywhere; }
 .so-catch-up { margin-bottom: 26px; }

@@ -26,9 +26,9 @@ public enum DesignTokens {
     public static let surfaceRaised = Color(uiColor: .tertiarySystemFill)
     #endif
     #if os(macOS)
-    public static let surfaceField = Color(nsColor: .textBackgroundColor)
+    public static let surfaceField = ToolrollColor.dynamic(light: 0xeeeef0, dark: 0x2a2a2c)
     #else
-    public static let surfaceField = Color(uiColor: .tertiarySystemGroupedBackground)
+    public static let surfaceField = Color(uiColor: .tertiarySystemFill)
     #endif
     public static let surfaceFloat = Material.regular
     public static let textPrimary = Color.primary

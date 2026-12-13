@@ -1322,10 +1322,10 @@ public struct AgentChatView: View {
             }
         }
         .padding(12)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(isComposerDropTargeted ? ToolrollPalette.live : (replyFocused ? ToolrollPalette.inputLine : ToolrollPalette.line), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(isComposerDropTargeted ? ToolrollPalette.live : .clear, lineWidth: 1)
         )
         .onComposerPaste(isActive: !store.activeProfile.isDemo && replyFocused) { incoming in
             addChatAttachments(incoming)

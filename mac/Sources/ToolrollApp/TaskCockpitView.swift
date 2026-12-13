@@ -1204,8 +1204,7 @@ public struct TaskCockpitView: View {
                     .foregroundStyle(ToolrollPalette.ink)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                    .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .onSubmit {
                         let trimmed = approvalAddNote.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmed.isEmpty else { return }
@@ -1851,8 +1850,7 @@ public struct TaskCockpitView: View {
                     .font(.system(size: 12.5))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                    .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .onSubmit {
                         guard !sendBackNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
                         submitSendBack()
@@ -3386,7 +3384,7 @@ public struct TaskCockpitView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .toolrollGlassPanel(cornerRadius: taskAttachments.isEmpty ? 20 : 16, interactive: true)
+        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: taskAttachments.isEmpty ? 20 : 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: taskAttachments.isEmpty ? 20 : 16, style: .continuous)
                 .strokeBorder(
@@ -3394,7 +3392,7 @@ public struct TaskCockpitView: View {
                     style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])
                 )
         )
-        .shadow(color: Color.black.opacity(0.28), radius: 14, y: 4)
+        .shadow(color: Color.black.opacity(0.08), radius: 10, y: 2)
         .onComposerPaste(isActive: !store.activeProfile.isDemo && steerFocused) { incoming in
             addSteerAttachments(incoming, for: taskId)
         }
