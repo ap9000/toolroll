@@ -8,6 +8,7 @@
     "ready": {"word": "Ready", "sf": "checkmark.circle", "web": "check-circle", "tui": "✓", "role": "status.done", "filled": false},
     "complete": {"word": "Complete", "sf": "checkmark.circle.fill", "web": "check-circle", "tui": "✔", "role": "status.done", "filled": true},
     "failed": {"word": "Failed", "sf": "xmark.circle.fill", "web": "x-circle", "tui": "✗", "role": "status.failed", "filled": true},
+    "notInstalled": {"word": "Not installed", "sf": "minus.circle", "web": "minus-circle", "tui": "–", "role": "status.neutral", "filled": false},
     "stopped": {"word": "Stopped", "sf": "pause.circle", "web": "pause-circle", "tui": "■", "role": "status.neutral", "filled": false}
   },
   "marks": {

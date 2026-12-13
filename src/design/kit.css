@@ -295,16 +295,15 @@ button.k-steprow-head[aria-expanded="true"]::after { transform: rotate(45deg); }
 .k-i[data-role="status.done"] { color: var(--tr-status-done); }
 .k-i[data-role="status.failed"] { color: var(--tr-status-failed); }
 .k-i[data-role="status.neutral"] { color: var(--tr-text-secondary); }
-.k-i-filled circle { fill: currentColor; }
-.k-i-filled path { stroke: var(--tr-surface-cell); stroke-width: 2.5; }
+#ki { position: absolute; overflow: hidden; }
+.k-i-filled { fill: currentColor; --k-i-cutout: var(--tr-surface-cell); --k-i-weight: 2.5; }
 .k-i[data-icon="loader-circle"] { width: 14px; height: 14px; stroke-dasharray: 5 3; }
 @media (prefers-reduced-motion: no-preference) {
   .k-i[data-icon="loader-circle"] { animation: k-working var(--tr-motion-working) linear infinite; }
 }
 @keyframes k-working { to { transform: rotate(1turn); } }
 @media (forced-colors: active) {
-  .k-i-filled circle { fill: CanvasText; }
-  .k-i-filled path { stroke: Canvas; }
+  .k-i-filled { fill: CanvasText; --k-i-cutout: Canvas; }
 }
 .k-work-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: grid; align-content: start; gap: 16px; padding: 18px; }
 .k-work-foot { flex: none; display: grid; gap: 8px; padding: 8px 14px 14px; max-height: min(50%, 420px); overflow-y: auto; overscroll-behavior: contain; }

@@ -81,7 +81,7 @@ function AgentListRow({ row }: { row: BrowserAgentRow }) {
   const continues = note !== null && note.startsWith(word + " ");
   const line = [continues ? note.slice(word.length + 1) : note, row.agent].filter(Boolean).join(" · ");
   return <div data-agent-row={row.runId} data-agent-group={row.group}>
-    <KRow href={row.href} wait={row.group === "needs-you"} chip={<RowStatusGlyph tone={tone} />} title={row.title}
+    <KRow href={row.href} wait={row.group === "needs-you"} chip={<RowStatusGlyph tone={tone} word={word} />} title={row.title}
       aria-label={row.group === "done" ? `${row.title}, unread` : undefined}
       desc={<><span data-agent-state={row.label}><KChip word={word} tone={tone} /></span>{continues ? " " : " · "}<span data-agent-line title={row.line ?? undefined}>{line}</span></>}
       meta={<>{row.project && <span>{row.project}</span>}{!row.quiet && <Elapsed row={row} />}{row.diff !== null && !finished && <span className="k-num" data-agent-diff>{row.diff}</span>}</>}

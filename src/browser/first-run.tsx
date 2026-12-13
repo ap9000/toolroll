@@ -10,7 +10,8 @@ import { Frame, FrameHeader, FramePanel } from "./ui/frame.js";
 import { StatusGlyph, type GlyphKind } from "./ui/status-glyph.js";
 import { Button } from "./ui/button.js";
 import { FormToken, PostForm } from "./ui/index.js";
-import { KButton } from "./ui/kit/index.js";
+import { VOCABULARY } from "../design/vocabulary.js";
+import { KButton, KIcon } from "./ui/kit/index.js";
 import { keyed } from "./mutation-key.js";
 import { refreshInPlace } from "./navigate.js";
 
@@ -114,14 +115,14 @@ export function FirstRun({ firstRun }: { firstRun: BrowserFirstRun }) {
       <p className="so-first-run-summary" data-readiness-summary>{detected.summary}</p>
       <ul className="so-first-run-pills" aria-label="Detected coding agents" data-detected-agents>
         {detected.agents.map(agent => <li key={agent.id} className="so-first-run-pill" data-agent-pill={agent.id} data-status={agent.status} data-default={agent.recommended ? "true" : "false"}>
-          <span className="so-first-run-pill-dot" aria-hidden="true" />
+          {agent.status === "not-installed" ? <KIcon small mark={VOCABULARY.status.notInstalled} /> : <span className="so-first-run-pill-dot" aria-hidden="true" />}
           <span className="so-first-run-pill-name">{agent.name}</span>
           {agent.recommended
             ? <span className="so-first-run-default-tag" data-default-badge>Default</span>
             : agent.status === "needs-sign-in"
               ? <span className="so-first-run-pill-note">Sign in</span>
               : agent.status === "not-installed"
-                ? <span className="so-first-run-pill-note">Not installed</span>
+                ? <span className="so-first-run-pill-note">{VOCABULARY.status.notInstalled.word}</span>
                 : null}
         </li>)}
       </ul>

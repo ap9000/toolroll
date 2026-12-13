@@ -1,11 +1,12 @@
 import { useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import { VOCABULARY } from "../../design/vocabulary.js";
 import type { ResultSlot } from "./task-view.js";
 import { useBrowserState } from "../render-env.js";
 import { askDraft, keepAskDraft } from "../workspace-client.js";
 import { keyed } from "../mutation-key.js";
 import {
   KActs, KButton, KChip, KComposer, KCount, KDisclose, KDoc, KDocHeader, KDock, KEmpty, KFacts, KField,
-  KGroup, KInfoLine, KInput, KLinkButton, KLinkSeg, KNote, KNotice, KNotFound, KPageHeader,
+  KGroup, KIcon, KInfoLine, KInput, KLinkButton, KLinkSeg, KNote, KNotice, KNotFound, KPageHeader,
   KPhoneHeader, KRadios, KRow, KSelect, KSlots, KTextarea,
 } from "../ui/kit/index.js";
 import { ActionCards } from "../chat-cards.js";
@@ -2474,8 +2475,11 @@ export function SweepView({ view }: { view: BrowserSweepView }) {
 }
 
 export function WelcomeView({ view }: { view: BrowserWelcomeView }) {
-  const AGENT_WORDS: Record<string, string> = { "signed-in": "Signed in", "signed-out": "Not signed in", "not-installed": "Not installed", checking: "Checking…" };
-  const OTHER_WORDS: Record<string, string> = { "signed-in": "Signed in", "signed-out": "Not signed in", unknown: "Installed", "not-installed": "Not installed" };
+  const { notInstalled } = VOCABULARY.status;
+  const agentWords: Record<string, string | ReactElement> = {
+    "signed-in": "Signed in", "signed-out": "Not signed in", unknown: "Installed", checking: "Checking…",
+    "not-installed": <><KIcon small mark={notInstalled} /> {notInstalled.word}</>,
+  };
   const useForm = (agentId: string, label: string, primary: boolean, docked = false) => (
     <PostForm action="/settings/lead/on">
       <input type="hidden" name="agent" value={agentId} />
@@ -2520,9 +2524,9 @@ export function WelcomeView({ view }: { view: BrowserWelcomeView }) {
                   <div className="k-srec-m">
                     <span className="k-srec-t">{a.name}</span>
                     <span className="k-srec-s">
-                      {a.command === null ? AGENT_WORDS[a.state] : (
+                      {a.command === null ? agentWords[a.state] : (
                         <>
-                          {AGENT_WORDS[a.state]}. To sign in, run this on the computer running Toolroll:
+                          {agentWords[a.state]}. To sign in, run this on the computer running Toolroll:
                           <code className="k-codeline">{a.command}</code>
                         </>
                       )}
@@ -2541,12 +2545,12 @@ export function WelcomeView({ view }: { view: BrowserWelcomeView }) {
                     <span className="k-srec-s">
                       {o.state !== "signed-in" && o.signIn !== null ? (
                         <>
-                          {OTHER_WORDS[o.state]}. To sign in, run this on the computer running Toolroll:
+                          {agentWords[o.state]}. To sign in, run this on the computer running Toolroll:
                           <code className="k-codeline">{o.signIn}</code>
                         </>
                       ) : o.next !== null ? (
-                        <>{OTHER_WORDS[o.state]}. {withCode(o.next)}</>
-                      ) : OTHER_WORDS[o.state]}
+                        <>{agentWords[o.state]}. {withCode(o.next)}</>
+                      ) : agentWords[o.state]}
                     </span>
                   </div>
                   {o.inUse && <div className="k-srec-a"><KChip word="In use" dot={false} /></div>}

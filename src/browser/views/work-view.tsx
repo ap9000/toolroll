@@ -459,7 +459,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
       const problemId = harnessProblemIdOf(item.id);
       const error = problemId === null ? undefined : dismissErrors[problemId];
       return <div key={item.id} data-row={item.id} data-selected={item.id === shownId && !oneColumn ? "" : undefined}
-        className={`so-work-row${item.home ? " so-wait-row" : ""}${item.id === leaving ? " so-ti-leave" : ""}${canPick ? " so-work-row-pick" : ""}`}
+        className={`${item.id === leaving ? "so-ti-leave" : ""}${canPick ? " so-work-row-pick" : ""}`.trim() || undefined}
         onClick={event => {
           const target = event.target as HTMLElement;
           if (target.closest("input, form, button")) return;
@@ -599,13 +599,18 @@ const WorkRowBody = memo(function WorkRowBody({ item, section, project, presence
     item.meta, presence,
   ].filter(Boolean).join(" · ");
   const quote = item.home?.agentQuote;
+  const separator = working || showWord ? " · " : "";
+  const description = !detail || item.home?.plan ? null
+    : quote || !detail.includes("`") ? separator + detail : <>{separator}<WithCode text={detail} /></>;
   const action = item.home?.action ?? item.task?.need?.action ?? item.task?.action;
   const link = item.act === verbs.openResult && action ? action.href : item.href;
   const navigate = item.act === verbs.openResult || item.act === "Open";
-  return <KRow href={link} chip={<RowStatusGlyph word={item.task?.blocked ? groups.you : item.chip.word} tone={item.task?.blocked ? "ask" : item.chip.tone || (item.home ? "ask" : "")} verified={item.chip.tone !== "failed" && !!item.task?.reviewCheck} />} title={item.title}
+  return <KRow href={link} title={item.title}
+    glyph={{ word: item.task?.blocked ? groups.you : item.chip.word, tone: item.task?.blocked ? "ask" : item.chip.tone || (item.home ? "ask" : ""),
+      verified: item.chip.tone !== "failed" && !!item.task?.reviewCheck }}
     desc={<>{working ? <span role="status" aria-label={item.chip.word}>Working…</span>
       : showWord && <KChip word={item.chip.word} tone={item.chip.tone} dot={false} />}
-      {detail && !item.home?.plan && <>{(working || showWord) && " · "}{quote ? detail : <WithCode text={detail} />}</>}</>}
+      {description}</>}
     meta={<>
       {diff && <><span className="so-work-diff"><span>+{diff.additions}</span> <span>−{diff.deletions}</span></span>{meta && " · "}</>}
       {meta}

@@ -315,7 +315,7 @@ test("the one Needs-you count moves when work does: the summary snapshot carries
   expect(host.querySelector("[data-needs-count]")?.textContent).toBe("3");
   // New task is a plus beside the brand.
   expect(host.querySelector('.so-rail-top a[aria-label="New task"]')?.getAttribute("href")).toBe("/tasks/new");
-  expect([...host.querySelectorAll('.so-rail-top a[aria-label="New task"] path')].map(one => one.getAttribute("d"))).toEqual(["M12 5v14", "M5 12h14"]);
+  expect(host.querySelector('.so-rail-top a[aria-label="New task"] use')?.getAttribute("href")).toBe("#ki-plus");
   // Work moved: the snapshot's own count (every project's, the badge's scope here), with nothing read again for it.
   await act(async () => { publishNeeds([], 4); });
   expect(asked).toEqual([]);

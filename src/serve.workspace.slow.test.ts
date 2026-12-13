@@ -85,14 +85,14 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
   // Count the rendered task links. A status already named by the section need not repeat in its row.
   const rowsOf = (html: string): { id: string; token: string; label: string }[] => {
     const data = new Map(workListOf(workspaceOf(html)).rows.map(row => [row.id, row]));
-    return [...html.matchAll(/<div data-row="([^"]+)"[^>]*class="so-work-row[^"]*">(?:(?!<div data-row=)[\s\S])*?<a class="k-row-t" href="[^"]+"/g)]
+    return [...html.matchAll(/<div data-row="([^"]+)"[^>]*>(?:(?!<div data-row=)[\s\S])*?<a class="k-row-t" href="[^"]+"/g)]
       .map(match => match[1]!).filter(id => !id.startsWith("setup:"))
       .map(id => ({ id, token: data.get(id)?.status.token ?? "", label: data.get(id)?.status.label ?? "" }));
   };
   // Work's views as drawn (work-view.tsx: Needs you, All, Running, Queued, Done = the Complete view), with Ready (an
   // address, its count the list's own) and, on the Complete view, Archived.
   const countsOf = (html: string): Record<string, number> => {
-    const shown = Object.fromEntries([...(/<nav class="k-seg" aria-label="Show">(.*?)<\/nav>/s.exec(html)?.[1] ?? "").matchAll(/>([A-Za-z ]+)(?:<span class="so-glyph[^"]*"[^>]*><svg.*?<\/svg><\/span>)?<span class="k-count[^"]*">(\d+)<\/span>/g)]
+    const shown = Object.fromEntries([...(/<nav class="k-seg" aria-label="Show">(.*?)<\/nav>/s.exec(html)?.[1] ?? "").matchAll(/>([A-Za-z ]+)(?:<svg class="[^"]*so-glyph[^"]*"[^>]*>.*?<\/svg>)?<span class="k-count[^"]*">(\d+)<\/span>/g)]
       .map(m => [m[1] === "Done" ? "Complete" : m[1] as string, Number(m[2])]));
     if (Object.keys(shown).length === 0) return shown;
     const ready = workListOf(workspaceOf(html)).tabs.find(tab => tab.key === "ready");

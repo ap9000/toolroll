@@ -324,6 +324,7 @@ public enum Vocabulary {
         public static let ready = Mark(word: "Ready", sf: "checkmark.circle", web: "check-circle", tui: "✓", role: "status.done", filled: false)
         public static let complete = Mark(word: "Complete", sf: "checkmark.circle.fill", web: "check-circle", tui: "✔", role: "status.done", filled: true)
         public static let failed = Mark(word: "Failed", sf: "xmark.circle.fill", web: "x-circle", tui: "✗", role: "status.failed", filled: true)
+        public static let notInstalled = Mark(word: "Not installed", sf: "minus.circle", web: "minus-circle", tui: "–", role: "status.neutral", filled: false)
         public static let stopped = Mark(word: "Stopped", sf: "pause.circle", web: "pause-circle", tui: "■", role: "status.neutral", filled: false)
     }
     public enum Marks {

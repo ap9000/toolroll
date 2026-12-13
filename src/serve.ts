@@ -2061,7 +2061,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       const fallbackBody = htmlString(bodyNow) !== '' || extras.view == null ? bodyNow
         : (browserStepUp === undefined && localStepUp === undefined && rawView !== null ? rawView
           : drawView(extras.view, requestFacts.csrf, viewer, clock().getTime(), { passwordless: requestFacts.passwordless === true, ...(fastActs === undefined ? {} : { fastActs }), ...(browserStepUp === undefined ? {} : { stepUp: browserStepUp }), ...(localStepUp === undefined ? {} : { localStepUp }) }) ?? bodyNow);
-      const document = bareDocument({ title: s.title, body: fallbackBody });
+      const document = bareDocument({ title: s.title, body: fallbackBody, workspace: true });
       const drawn = requestFacts.viewer === undefined ? null : drawWorkspace(workspace, requestFacts.viewer);
       // The stylesheets the first paint waits on, named with the answer's headers: the browser asks for them as the
       // headers arrive, a round trip's worth of the document sooner than its head would have it (phone speed).

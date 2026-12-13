@@ -206,7 +206,14 @@ struct AgentsModelsView: View {
                     Text("Open Toolroll on your Mac and choose Settings → Agents to install or sign in. Then tap Check here.")
                 }
                 ForEach(data.agents.filter { $0.state == "not-installed" }) { agent in
-                    HStack { AgentMark(id: agent.logo); Text(agent.name) }.id("install-" + agent.id)
+                    HStack {
+                        AgentMark(id: agent.logo)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(agent.name)
+                            Label(Vocabulary.Status.notInstalled.word, systemImage: Vocabulary.Status.notInstalled.sf)
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }.id("install-" + agent.id)
                 }
             }
             .onAppear { if let focus { scroll.scrollTo(focus, anchor: .center) } }
@@ -347,7 +354,9 @@ private struct ModelList: View {
                             Text(group.label)
                             if let agent = settings.agents.first(where: { $0.id == group.logo }) {
                                 if agent.state == "signed-out" { Text("Sign in on your Mac") }
-                                if choice.role == "lead" && agent.state == "not-installed" { Text("Not installed") }
+                                if choice.role == "lead" && agent.state == "not-installed" {
+                                    Label(Vocabulary.Status.notInstalled.word, systemImage: Vocabulary.Status.notInstalled.sf)
+                                }
                             }
                         }
                         .textCase(nil)

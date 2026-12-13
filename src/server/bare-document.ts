@@ -7,6 +7,7 @@
 import { accentStyle } from "../accent-colors.js";
 import { WORKSPACE_STYLE } from "../browser-shell.js";
 import { attributes, html, joinHtml, scriptElement, styleElement, type Html, type HtmlValue } from "../html.js";
+import { kitSprite } from "./kit.js";
 import { requestContext } from "./request-context.js";
 
 /** The brand, as the workspace sidebar shows it. */
@@ -36,6 +37,8 @@ function accentHead(): Html {
 export type BareDocumentOptions = {
   title: string;
   body: HtmlValue;
+  /** browserWorkspaceDocument supplies the sprite for both renders. */
+  workspace?: boolean;
   refreshSeconds?: number;
   live?: { nonce: string; script: string; fallbackRefresh?: boolean };
 };
@@ -67,7 +70,8 @@ export function bareDocument(options: BareDocumentOptions): Html {
     "\n",
   );
   const tail = options.live === undefined ? html`</body></html>` : html`${scriptElement(options.live.script, { nonce: options.live.nonce })}</body></html>`;
-  return joinHtml([head, html`<main>`, options.body, html`</main>`, tail], "\n");
+  const main = html`<main>${options.body}</main>`;
+  return joinHtml([head, options.workspace ? "" : kitSprite(main), main, tail], "\n");
 }
 
 function outPage(options: { brand: Html; brandHref?: string; title: string; sub?: HtmlValue; note?: HtmlValue; body?: HtmlValue; foot?: HtmlValue }): Html {

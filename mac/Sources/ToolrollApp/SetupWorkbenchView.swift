@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
 
 public struct SetupWorkbenchView: View {
     @Bindable var store: WorkbenchStore
@@ -243,7 +244,12 @@ struct AgentsSection: View {
                 ProviderBrandGlyph(provider: agent.id)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(agent.name).font(.body.weight(.semibold))
-                    Text(detail(agent)).font(.callout).foregroundStyle(.secondary)
+                    if agent.state == "not-installed" && !agent.ready {
+                        Label(detail(agent), systemImage: Vocabulary.Status.notInstalled.sf)
+                            .font(.callout).foregroundStyle(.secondary)
+                    } else {
+                        Text(detail(agent)).font(.callout).foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 switch agent.setupAction {
@@ -278,6 +284,6 @@ struct AgentsSection: View {
             return how.prefix(1).uppercased() + how.dropFirst() + " · signed in"
         }
         if agent.state == "signed-out" { return agent.setup.key ?? agent.setup.note ?? "Signed out" }
-        return agent.setup.note ?? agent.next ?? (agent.state == "not-installed" ? "Not installed" : "Status unknown")
+        return agent.setup.note ?? agent.next ?? (agent.state == "not-installed" ? Vocabulary.Status.notInstalled.word : "Status unknown")
     }
 }

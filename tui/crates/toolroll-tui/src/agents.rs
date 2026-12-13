@@ -18,7 +18,7 @@
 use crate::app::{App, Effect, Mode, Tone};
 use crate::sheet;
 use crate::text::{clean, fit, width, wrap};
-use crate::theme::{dim, ink, line, marks, needs_you, passed, running, selected, Role};
+use crate::theme::{dim, ink, line, marks, needs_you, passed, running, selected, status, Role};
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -100,7 +100,7 @@ pub fn groups(read: &AgentsRead) -> Vec<(&'static str, Vec<&AgentRow>)> {
         ("Ready", vec![]),
         ("Needs sign-in", vec![]),
         ("Needs a check", vec![]),
-        ("Not installed", vec![]),
+        (status::NOT_INSTALLED.word, vec![]),
     ];
     let hide_legacy_gemini = read.agents.iter().any(|a| a.id == "antigravity");
     for a in &read.agents {
@@ -164,7 +164,7 @@ pub fn status_of(a: &AgentRow) -> (String, &'static str, Option<Role>) {
             m.todo,
             None,
         ),
-        _ => ("Not installed".into(), m.todo, None),
+        _ => (status::NOT_INSTALLED.word.into(), m.not_installed, None),
     }
 }
 

@@ -6,6 +6,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
+import { kitSprite } from './server/kit.js';
 import { type BrowserWorkspace } from './browser-workspace.js';
 import { html, jsonScript, replaceMarkup, scriptElement, type Html } from './html.js';
 import { acceptedEncodings, identityAccepted } from './style-asset.js';
@@ -397,6 +398,7 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
   if (drawn === null) out = replaceMarkup(out, /<\/head>/, () => html`${preloads.map(path => html`<link rel="modulepreload" href="${path}" nonce="${nonce}">`)}</head>`);
   // The workspace reads its live stream with fetch (browser/live-supervisor.ts): this server sends the frames it needs
   // (`hello`, named `tick`). Without the mark the page keeps its EventSource.
+  const sprite = kitSprite(document, drawn?.markup ?? html``);
   if (drawn !== null) {
     // The server's render is the page, as React's own first render would draw it; `data-render` is the env it was drawn
     // with, which the hydrating render reads (browser/render-env.ts). The native document stays whole for a browser
@@ -405,10 +407,10 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
     // (a nested one would end the outer early).
     out = replaceMarkup(out, /<noscript>(?<=<body>[\s\S]*<noscript>)/g, () => html`<span class="so-noscript">`);
     out = replaceMarkup(out, /<\/noscript>(?<=<body>[\s\S]*<\/noscript>)/g, () => html`</span>`);
-    out = replaceMarkup(out, /<body>/, () => html`<body><div id="standing-orders-workspace" data-live-reader="stream" data-render="${JSON.stringify(drawn.env)}">${drawn.markup}</div><noscript data-so-native>`);
+    out = replaceMarkup(out, /<body>/, () => html`<body>${sprite}<div id="standing-orders-workspace" data-live-reader="stream" data-render="${JSON.stringify(drawn.env)}">${drawn.markup}</div><noscript data-so-native>`);
     return replaceMarkup(out, /<\/body>/, () => html`</noscript>${scripts}</body>`);
   }
-  out = replaceMarkup(out, /<body>/, () => html`<body><div id="standing-orders-workspace" data-live-reader="stream">`);
+  out = replaceMarkup(out, /<body>/, () => html`<body>${sprite}<div id="standing-orders-workspace" data-live-reader="stream">`);
   return replaceMarkup(out, /<\/body>/, () => html`</div>${scripts}</body>`);
 }
 

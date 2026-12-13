@@ -22,7 +22,8 @@ export type { WaitKey } from "./needs-you.js";
 export const replacedWords = (successor: string): string => `Replaced by ${successor}`;
 const REPLACED = /^Replaced by \S+/;
 /** Waiting: a reason no person can act on, worded as what it waits for (needs-you.ts). */
-export const HEADLINES = Object.freeze(Object.values(VOCABULARY.status).map(status => status.word));
+export const HEADLINES = Object.freeze(Object.values(VOCABULARY.status)
+  .filter(status => status.word !== VOCABULARY.status.notInstalled.word).map(status => status.word));
 export type Headline = (typeof HEADLINES)[number];
 export type HeadlineTone = "neutral" | "live" | "attention" | "ready" | "success" | "danger";
 export const HEADLINE_TONE: Readonly<Record<Headline, HeadlineTone>> = {

@@ -13,7 +13,7 @@
 [data-view] .so-work .so-work-split { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr); border-top: 0; }
 [data-view] .so-work .so-work-split.has-panel { grid-template-columns: minmax(0, 1fr) minmax(360px, 440px); }
 .so-work-grp .k-count { font: var(--tr-type-mono); line-height: 18px; }
-[data-view] .so-inset .so-work-row { padding: 0; cursor: pointer; }
+[data-view] .so-inset .so-work-row, [data-view] .so-work-grp > [data-row] { position: relative; padding: 0; cursor: pointer; }
 [data-view] .so-work .so-work-pages { padding: var(--tr-space-md) var(--tr-space-xl) 0; }
 [data-view] .so-work .so-work-said-t { font-weight: 600; }
 [data-view] .so-work [data-work-said] { padding: 10px var(--tr-space-xl) var(--tr-space-xs); }
@@ -21,10 +21,9 @@
 /* KRow stretches the title link over the row. Only real controls sit above that target. */
 .so-work-list .k-row-msg { grid-column: 1 / -1; }
 /* The kit select chevron, turned towards the destination. Reserve its space even when hidden. */
-.so-work-list .k-row-a:empty { display: flex; width: 14px; justify-content: center; pointer-events: none; }
-.so-work-list .k-row-a:empty::after { content: ""; width: 6px; height: 6px; border: solid var(--tr-text-secondary); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.so-work-list .k-row:not(:has(> .k-row-a))::after { content: ""; grid-area: a; margin-inline: 4px; width: 6px; height: 6px; pointer-events: none; border: solid var(--tr-text-secondary); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
 @media (hover: hover) and (pointer: fine) {
-  .so-work-list .k-row:not(:hover, :focus-within) .k-row-a:empty { opacity: 0; }
+  .so-work-list .k-row:not(:hover, :focus-within)::after { opacity: 0; }
 }
 
 /* The selected task: the state, the outcome, the caveat and the one act, then the plan. */
@@ -75,7 +74,7 @@
   .so-archive-search .k-filter > input { font-size: 16px; }
 }
 .so-work-select-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tr-space-sm); padding: var(--tr-space-sm) var(--tr-space-xl); background: var(--tr-surface-raised); }
-.so-work-row.so-work-row-pick { display: flex; align-items: center; gap: var(--tr-space-sm); }
+.so-work-grp > .so-work-row-pick { display: flex; align-items: center; gap: var(--tr-space-sm); }
 .so-work-row-pick > .k-row { flex: 1; min-width: 0; }
 .so-work-check { width: 18px; height: 18px; margin-left: var(--tr-space-xl); accent-color: var(--tr-tint); cursor: pointer; flex: none; }
 .so-move-dialog { display: flex; flex-direction: column; gap: var(--tr-space-md); }
@@ -91,6 +90,7 @@
 .so-inset:not(.so-work-list) > section > div + div .k-row { background-image: linear-gradient(var(--tr-separator), var(--tr-separator)); background-repeat: no-repeat; background-size: calc(100% - var(--so-sep-x, 50px)) 1px; background-position: right top; }
 .so-inset [data-selected] .k-row { background-color: var(--tr-selection); }
 .so-inset .k-row-c { display: flex; grid-area: c; align-self: start; padding-top: 1px; pointer-events: none; }
+.so-inset svg.k-row-c { padding: 0; margin-top: 1px; }
 .so-inset .k-row-t { grid-area: t; font: var(--tr-type-headline); line-height: 1.4; letter-spacing: -.012em; overflow-wrap: anywhere; }
 .so-inset .k-row-d { grid-area: d; font: var(--tr-type-body); line-height: 1.4; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .so-inset .k-row-m { grid-area: m; }
@@ -130,8 +130,8 @@
 .so-card-index { min-width: 0; }
 .so-card-index .so-work-grp + .so-work-grp { margin-top: var(--tr-space-sm); }
 .so-card-index .k-grp { margin-top: 0; }
-.so-card-index .so-wait-row:first-of-type .k-row { border-start-start-radius: var(--tr-radius-card); border-start-end-radius: var(--tr-radius-card); }
-.so-card-index .so-wait-row:last-of-type .k-row { border-end-start-radius: var(--tr-radius-card); border-end-end-radius: var(--tr-radius-card); }
+.so-card-index [data-row]:first-of-type .k-row { border-start-start-radius: var(--tr-radius-card); border-start-end-radius: var(--tr-radius-card); }
+.so-card-index [data-row]:last-of-type .k-row { border-end-start-radius: var(--tr-radius-card); border-end-end-radius: var(--tr-radius-card); }
 .so-card-index .k-row { padding-block: var(--tr-space-sm); }
 .so-card-index .k-row-d { -webkit-line-clamp: 1; }
 @container (min-width: 840px) {

@@ -25,7 +25,9 @@ test("all generated language files are in sync", () => {
 
 test("each task headline resolves to a mark on every target", async () => {
   const { VOCABULARY } = await import("./design/vocabulary.js");
-  expect(Object.values(VOCABULARY.status).map(status => status.word)).toEqual(HEADLINES);
+  const { notInstalled, ...tasks } = VOCABULARY.status;
+  expect(Object.values(tasks).map(status => status.word)).toEqual(HEADLINES);
+  expect(notInstalled.tui).not.toBe(VOCABULARY.status.waiting.tui);
   expect(VOCABULARY.verbs.openResult).toBe(OPEN_RESULT);
   for (const status of Object.values(VOCABULARY.status)) {
     for (const mark of [status.sf, status.web, status.tui]) expect(mark.length).toBeGreaterThan(0);

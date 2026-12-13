@@ -65,6 +65,14 @@ export const VOCABULARY = {
       "role": "status.failed",
       "filled": true
     },
+    "notInstalled": {
+      "word": "Not installed",
+      "sf": "minus.circle",
+      "web": "minus-circle",
+      "tui": "–",
+      "role": "status.neutral",
+      "filled": false
+    },
     "stopped": {
       "word": "Stopped",
       "sf": "pause.circle",

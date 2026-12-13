@@ -97,6 +97,7 @@ pub mod status {
     pub const READY: super::Mark = super::Mark { word: "Ready", sf: "checkmark.circle", web: "check-circle", tui: "✓", role: super::Role::Passed, filled: false };
     pub const COMPLETE: super::Mark = super::Mark { word: "Complete", sf: "checkmark.circle.fill", web: "check-circle", tui: "✔", role: super::Role::Passed, filled: true };
     pub const FAILED: super::Mark = super::Mark { word: "Failed", sf: "xmark.circle.fill", web: "x-circle", tui: "✗", role: super::Role::Failed, filled: true };
+    pub const NOT_INSTALLED: super::Mark = super::Mark { word: "Not installed", sf: "minus.circle", web: "minus-circle", tui: "–", role: super::Role::Muted, filled: false };
     pub const STOPPED: super::Mark = super::Mark { word: "Stopped", sf: "pause.circle", web: "pause-circle", tui: "■", role: super::Role::Muted, filled: false };
 }
 pub mod marks {

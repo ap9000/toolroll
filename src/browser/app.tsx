@@ -27,7 +27,7 @@ import { knownWork, usePageWork } from "./page-work.js";
 import { createChime } from "./chime.js";
 import { ActivityLine, useLiveTask, WORKSPACE_NUDGE } from "./live-task.js";
 import { closeAll, installKitBehavior } from "./ui/kit/behavior.js";
-import { KButton } from "./ui/kit/index.js";
+import { completeKitSprite, KButton } from "./ui/kit/index.js";
 import { Icon } from "./icons.js";
 import { returnSends } from "./return-sends.js";
 import { LiveState, PhoneHeader, publishNeeds, Rail, useNeeds } from "./shell.js";
@@ -1071,6 +1071,7 @@ export const WORKSPACE_HYDRATED = "standing-orders:workspace-hydrated";
 
 /** Start the workspace in this document: hydrate the server's markup of it, or render it afresh. */
 function start(): void {
+  completeKitSprite();
   window.addEventListener("pageswap", settleFade);
   window.addEventListener("pagereveal", settleFade);
   // The viewer's zone and width, for the next document the server draws (workspace-ssr.ts reads and checks them).
