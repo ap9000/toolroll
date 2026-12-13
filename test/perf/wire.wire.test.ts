@@ -250,6 +250,7 @@ test("wire budgets: what the browser receives today stays within its committed c
       expect(cold.status, `${scenario} in-place read`).toBe(200);
       const ws = JSON.parse(cold.body) as BrowserWorkspace;
       if (options.debug) writeFileSync(`${options.debug}.${who}-${page.name.replace(/[^a-z]+/gi, "-")}.json`, cold.body);
+      gate(`${scenario} · in-place read, cold`, "bytes", "bytes", wireBytes(cold.body));
       const counted = rowsOf(ws);
       gate(`${scenario} · in-place read, cold`, "view rows", "count", counted.view);
       gate(`${scenario} · in-place read, cold`, "chrome rows", "count", counted.chrome);
@@ -260,8 +261,12 @@ test("wire budgets: what the browser receives today stays within its committed c
       expect(warm.status).toBe(200);
       // A write here turned the viewer's warm Roadmap read back into a cold one.
       if (who === "sam" && page.name === "Roadmap") expect(writesSoFar(), "Roadmap reads must leave the cache warm").toBe(writesBeforeRead);
-      // One limit covers both requests, even if the repeat becomes more expensive.
-      gate(`${scenario} · in-place read`, "SQL statements", "count", Math.max(cold.tally.statements, warm.tally.statements));
+      if (who === "sam" && page.name === "Roadmap") {
+        gate(`${scenario} · in-place read, cold`, "SQL statements", "count", cold.tally.statements);
+        gate(`${scenario} · in-place read, warm`, "SQL statements", "count", warm.tally.statements);
+      } else {
+        gate(`${scenario} · in-place read`, "SQL statements", "count", Math.max(cold.tally.statements, warm.tally.statements));
+      }
       gate(`${scenario} · in-place read`, "projection calls", "count", Math.max(projectionTotal(cold.tally), projectionTotal(warm.tally)));
       info(`${scenario} · in-place read, warm`, "server time", "ms", warm.ms);
       opened[`${who} ${page.name}`] = ws;
