@@ -4,6 +4,22 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.177 — 2026-12-13
+
+Find and do anything from one place, and a proper Settings window on the Mac.
+
+### New
+- **Search does things now.** ⌘K finds tasks, projects, flows and settings and lists what you can do with each:
+  open, review, stop, hand off and more. Only actions you're allowed to take are shown, and approvals still open
+  their usual review — nothing is approved from the list.
+- **Settings on the Mac.** ⌘, opens a Settings window with General, Appearance, Agents & Lead, Keyboard,
+  Notifications and Connection & Account, and reopens on the pane you used last.
+
+### Improved
+- Mac command palette actions are named in plain words ("Open terminal", "Apply result", "Ask on iPhone for
+  approval") and grouped by the view you're in.
+- An agent's last words never show a folder name that runs straight into a drive or a home folder.
+
 ## 0.9.176 — 2026-12-13
 
 Faster to drive from the keyboard, easier to get around on a phone, and calmer pages.
