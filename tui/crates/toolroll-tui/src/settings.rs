@@ -1693,8 +1693,10 @@ impl Prefs {
         for (i, item) in crate::theme::THEMES.iter().enumerate() {
             let c = item.colors(self.theme.dark);
             let sample = |rgb| {
-                let mut style = Style::default();
-                style.fg = c.color(rgb, self.depth);
+                let mut style = Style {
+                    fg: c.color(rgb, self.depth),
+                    ..Style::default()
+                };
                 if matches!(self.depth, Depth::TrueColor | Depth::Ansi256) {
                     style.bg = c.color(c.terminal_background, self.depth);
                 }
