@@ -748,6 +748,14 @@ func approvalPolicyWords() throws {
     #expect(old.policy == nil)
 }
 
+@Test("Fast survives a lock update and binds both the direction and the preview")
+func fastApprovalPreview() throws {
+    let status = try JSONDecoder().decode(PasskeyStatus.self, from: Data(#"{"registered":true,"count":1,"enrollmentOpen":false,"rpId":"toolroll.dev","fast":{"on":false,"digest":"d","projects":["Shop"],"phones":1}}"#.utf8))
+    #expect(status.with(freshUntil: nil).fast?.projects == ["Shop"])
+    let binding = try JSONDecoder().decode(ChallengeBinding.self, from: Data(#"{"verb":"policy","action":"fast","on":true,"digest":"d"}"#.utf8))
+    #expect(binding.on == true && binding.action == "fast" && binding.digest == status.fast?.digest)
+}
+
 @Test("passkey.policy's answer decodes as the Mac sends it (no choices list); a workspace window made renewable asks less often, even at the same minutes")
 func approvalPolicyAnswerAndFixedToRenewable() throws {
     // The Mac answers `{ ok, policy: { minutes, source, words }, freshUntil }` (actions.ts passkeyPolicy): found by the

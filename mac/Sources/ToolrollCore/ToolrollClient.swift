@@ -150,6 +150,24 @@ public actor ToolrollClient {
         return req
     }
 
+    public struct FastReply: Decodable, Sendable {
+        public let fast: FastApprovals?
+        public let problem: String?
+    }
+
+    public func fastApprovals() async throws -> FastReply {
+        try await send(try makeRequest(path: "/settings/approval?fast=1"), as: FastReply.self)
+    }
+
+    public func changeFast(_ preview: FastApprovals, password: String) async throws -> FastReply {
+        guard case .localSession(let session) = transport else { throw ToolrollClientError.fullSignInNeeded("Sign in locally to change Fast.") }
+        let fields = [("csrf", session.csrf), ("on", preview.on ? "0" : "1"), ("digest", preview.digest),
+                      ("password", password), ("quiet", "1")]
+        let request = try makeRequest(path: "/settings/fast-approvals", method: "POST",
+                                      body: Data(Self.formEncoded(fields).utf8), contentType: "application/x-www-form-urlencoded")
+        return try await send(request, as: FastReply.self)
+    }
+
     public func appearance(_ value: AppearancePreference?, migrate: Bool) async throws -> AppearancePreference {
         guard let value else {
             return try await send(try makeRequest(path: "/settings/general?appearance=1"), as: AppearancePreference.self)

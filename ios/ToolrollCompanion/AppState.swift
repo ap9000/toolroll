@@ -4063,6 +4063,32 @@ extension CompanionAppState {
         }
     }
 
+    func changeFast(on: Bool, digest: String) async -> String? {
+        guard !isDemoMode, !isDebugFrozen, canRunActions, let ticket = sessions.ticket(), let session = sessions.current(ticket) else {
+            return "Reconnect to your Mac to change Fast."
+        }
+        do {
+            let challenge = try await session.source.fastChallenge(on: on, digest: digest)
+            guard isCurrent(ticket, session) else { return nil }
+            guard challenge.verb == "policy", challenge.binding?.action == "fast", challenge.binding?.on == on,
+                  challenge.binding?.digest == digest, challenge.freshApproved != true else {
+                return "Settings changed. Review Fast again."
+            }
+            let assertion = try await confirmWithPasskey(challenge, demo: false)
+            guard isCurrent(ticket, session) else { return nil }
+            let result = try await session.source.changeFast(on: on, digest: digest, challenge: challenge.challenge, assertion: assertion)
+            guard isCurrent(ticket, session) else { return nil }
+            await refreshPasskeyStatus()
+            return result.ok && passkeyStatus?.fast?.on == on ? nil : "Check the current Fast setting on your Mac."
+        } catch is CancellationError {
+            return nil
+        } catch {
+            guard isCurrent(ticket, session) else { return nil }
+            await refreshPasskeyStatus()
+            return ApprovalCopy.failure(error, verb: .approve)?.message ?? "Couldn’t change Fast. Try again."
+        }
+    }
+
     /// The pairing flow's choice: keep the default, ask more often, or (with the passkey) less often — for the Mac just
     /// paired (the one on screen).
     func finishApprovalsSetup(minutes: Int) async {

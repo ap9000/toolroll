@@ -7,6 +7,23 @@ private let remoteFilingReply = #"{"exitCode":0,"stdout":"{\"envelopeVersion\":1
 
 @Suite("ToolrollClient task acts")
 struct ClientRequestTests {
+    @Test("Fast uses the signed-in local session and exact preview")
+    func fastApprovals() async throws {
+        let server = StubServer { _, _ in
+            .json(200, #"{"fast":{"on":false,"projects":["Shop"],"phones":1,"digest":"preview"}}"#)
+        }
+        let (local, _) = client(server)
+        let reply = try await local.fastApprovals()
+        let preview = try #require(reply.fast)
+        _ = try await local.changeFast(preview, password: "test-only")
+        let requests = server.requests
+        try #require(requests.count == 2)
+        #expect(requests[0].path == "/settings/approval" && requests[0].query == "fast=1")
+        expectFormAct(requests[1], path: "/settings/fast-approvals", fields: [
+            ("on", "1"), ("digest", "preview"), ("password", "test-only"), ("quiet", "1")
+        ])
+    }
+
     @Test("Remote appearance reads and saves through the bound console")
     func remoteAppearance() async throws {
         let server = StubServer { _, _ in
