@@ -80,6 +80,7 @@ import { levelOfProfile } from "../policy.js";
 import {
   authorizedProject, projectName,
 } from "../project.js";
+import { projectChoices } from "../project-choices.js";
 import { fileTaskProposal } from "../proposal.js";
 import { isProviderId,PROVIDER_IDS,validateSpec,type ProviderId } from "../provider.js";
 import { completeAndOpenPullRequest,mergeAsPerson } from '../pull-request-flow.js';
@@ -4544,13 +4545,7 @@ function newTaskViewData(
   planDefault = !solo,
 ): BrowserNewTaskView {
   const all = project !== null && !projects.some(one => one.path === project) ? [{ path: project, name: projectName(project) }, ...projects] : [...projects];
-  const counts = new Map<string, number>();
-  for (const one of all) counts.set(one.name, (counts.get(one.name) ?? 0) + 1);
-  const items = all.map(one => {
-    if ((counts.get(one.name) ?? 0) < 2) return { value: one.path, label: one.name };
-    const parent = one.path.split(/[\\/]/).filter(Boolean).slice(-2, -1)[0] ?? one.path;
-    return { value: one.path, label: `${one.name} (${parent})` };
-  });
+  const items = projectChoices(all);
   const values = prefill?.values;
   const typedProject = items.length === 0;
   const chosenProject = values?.get("repo") ?? project ?? items[0]?.value ?? "";

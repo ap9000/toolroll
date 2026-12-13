@@ -1,4 +1,5 @@
 import { DESTINATIONS, LEGACY } from "../commands/destinations.js";
+import { projectChoices } from "../project-choices.js";
 import { LIBRARY_LABEL } from "../contracts/library-types.js";
 import type { BrowserWorkspace } from "../browser-workspace.js";
 import type { ChipTone } from "../design/kit.js";
@@ -11,7 +12,8 @@ const TONE: Record<string, ChipTone> = { attention: "needs", ready: "needs", liv
 
 /** Everything this page knows that Search can find. */
 export function searchIndex(workspace: BrowserWorkspace): SearchEntry[] {
-  const project = (path: string | null) => path === null ? "" : workspace.projects.find(one => one.path === path)?.name ?? path.split(/[\\/]/).filter(Boolean).pop() ?? "";
+  const choices = projectChoices(workspace.projects);
+  const project = (path: string | null) => path === null ? "" : choices.find(one => one.value === path)?.label ?? path.split(/[\\/]/).filter(Boolean).pop() ?? "";
   const roadmapItems: SearchEntry[] = workspace.view?.kind === "roadmap"
     ? workspace.view.board.columns.flatMap(col => col.items.map((item): SearchEntry => ({
         kind: "roadmap",
@@ -40,7 +42,7 @@ export function searchIndex(workspace: BrowserWorkspace): SearchEntry[] {
         chip: { word: item.label, tone: needs ? "ask" : TONE[item.tone] ?? "" }, also: item.id, needs };
     }),
     ...roadmapItems,
-    ...workspace.projects.map((one): SearchEntry => ({ kind: "project", title: one.name, sub: "Project", href: one.href })),
+    ...workspace.projects.map((one, i): SearchEntry => ({ kind: "project", title: choices[i]!.label, sub: "Project", href: one.href })),
     ...(workspace.chats ?? []).map((one): SearchEntry => ({ kind: "chat", title: one.title, sub: one.kind === "task" ? "Task chat" : "Project chat", href: one.href })),
     ...workspace.navigation.map((one): SearchEntry => ({ kind: "page", title: one.label, sub: "", href: one.href, also: one.href === "/agents" ? "computers builders live" : one.href === "/library" ? "canvas references files reports" : one.href === "/" ? "work tasks" : "" })),
     { kind: "page", title: "Chat with the lead", sub: "Chat", href: "/chat", also: "lead ask" },

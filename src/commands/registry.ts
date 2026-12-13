@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { CommandCatalog, CommandNoun, CommandTarget } from "../contracts/command-catalog.js";
 import { canPressTrigger, triggerConfigOf } from "../flow-triggers.js";
 import { libraryList } from "../library/search.js";
+import { projectChoices } from "../project-choices.js";
 import { projectName } from "../project.js";
 import type { HandlerContext } from "../server/handler-context.js";
 import { respond } from "../server/http.js";
@@ -71,7 +72,7 @@ function catalog(runtime: ServerRuntime, ctx: HandlerContext, partition: string)
   }
   const projects = runtime.sidebarProjects().filter(one => runtime.visible(one.path) && store.accountCanAccess(who.name, one.path));
   const managed = new Set(runtime.managedRepos());
-  for (const { path, name } of projects) {
+  for (const { value: path, label: name } of projectChoices(projects)) {
     const encoded = encodeURIComponent(path);
     const actions: CommandTarget[] = [];
     if (commands.has("task.new")) actions.push({ id: "task.new", href: "/tasks/new?project=" + encoded });

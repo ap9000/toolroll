@@ -297,6 +297,11 @@ test("search finds a setting by any of its words and an old name says where it l
     commands: [{ ...ask.description, transports: ["web-local"], minimum: ask.minimum, availability: { state: "available" } }] },
     [], null, "why is it slow", null);
   expect(rows.find(one => one.command?.id === "chat.ask")!.href).toBe("/chat?draft=why%20is%20it%20slow");
+  const projects = ["/north/billing", "/south/billing", "/one/team/billing", "/two/team/billing"]
+    .map(path => ({ path, name: "billing", href: "/?project=" + encodeURIComponent(path) }));
+  const matches = searchResults({ projects, crew: [], navigation: [] } as never, "billing").filter(one => one.kind === "project");
+  expect(new Set(matches.map(one => one.title)).size).toBe(projects.length);
+  expect(matches.find(one => one.title.includes("north"))?.href).toBe(projects[0]!.href);
   const entries = [
     { key: "a", title: "Révision en cours", sub: "Billed", aliases: "/revise|/back" },
     { key: "b", title: "Revision", sub: "", aliases: "" },
