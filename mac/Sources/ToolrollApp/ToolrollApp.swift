@@ -6,15 +6,15 @@ import ToolrollCore
 final class ToolrollWindowCoordinator {
     static let shared = ToolrollWindowCoordinator()
     var openMainWindow: (() -> Void)?
+    var openSettingsWindow: (() -> Void)?
 
     func showMainWindow() {
         NSApp.setActivationPolicy(.regular)
-        let mainWindows = NSApp.windows.filter { window in
+        let isWorkbench: (NSWindow) -> Bool = { window in
             window.identifier?.rawValue == ToolrollMacApp.mainWindowId
                 || window.title == "Toolroll"
-                || (window.canBecomeMain && !(window is NSPanel))
         }
-        if let existing = mainWindows.first {
+        if let existing = NSApp.windows.first(where: isWorkbench) {
             if existing.isMiniaturized {
                 existing.deminiaturize(nil)
             }
@@ -24,7 +24,7 @@ final class ToolrollWindowCoordinator {
         }
         openMainWindow?()
         DispatchQueue.main.async {
-            if let created = NSApp.windows.first(where: { $0.canBecomeMain && !($0 is NSPanel) }) {
+            if let created = NSApp.windows.first(where: isWorkbench) {
                 created.makeKeyAndOrderFront(nil)
             }
             NSApp.activate(ignoringOtherApps: true)
@@ -94,10 +94,12 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
 }
 
 private struct WindowOpenerRegistrar: ViewModifier {
+    @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
 
     func body(content: Content) -> some View {
         content.onAppear {
+            ToolrollWindowCoordinator.shared.openSettingsWindow = { [openSettings] in openSettings() }
             ToolrollWindowCoordinator.shared.openMainWindow = { [openWindow] in
                 openWindow(id: ToolrollMacApp.mainWindowId)
             }
@@ -198,9 +200,9 @@ struct ToolrollMacApp: App {
                     .keyboardShortcut(store.shortcut(.chat))
                 Button("Agents") { store.isSetupOpen = false; store.openLiveFleet() }
                     .keyboardShortcut(store.shortcut(.agents))
-                Button("Settings") { store.isSetupOpen = true }
+                SettingsLink { Text("Settings…") }
                     .keyboardShortcut(store.shortcut(.settings))
-                Button("Keyboard Shortcuts…") { store.isKeyboardSettingsOpen = true }
+                Button("Keyboard Shortcuts…") { store.showSettings(.keyboard) }
                     .keyboardShortcut(store.shortcut(.help))
 
                 Divider()
@@ -334,17 +336,17 @@ struct ToolrollMacApp: App {
                 .keyboardShortcut("r", modifiers: [.command])
 
                 Button("Connect / Pair Remote Workspace…") {
-                    store.isPairSheetOpen = true
+                    store.showWorkspacePairing()
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
 
                 Button("Pair Phone for Push Alerts…") {
-                    store.isPhonePairSheetOpen = true
+                    store.showPhonePairing()
                 }
                 .keyboardShortcut("m", modifiers: [.command, .shift])
 
                 Button("Appearance…") {
-                    store.isAppearanceSheetOpen = true
+                    store.showSettings(.appearance)
                 }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
 
@@ -352,11 +354,12 @@ struct ToolrollMacApp: App {
                     PermissionPanel.shared.show(store: store)
                 }
 
-                Button("Setup & Agents…") {
-                    store.isSetupOpen.toggle()
-                }
-                .keyboardShortcut(",", modifiers: [.command])
+                Button("Setup & Agents…") { store.showSettings(.agents) }
             }
+        }
+
+        Settings {
+            WorkbenchSettings(store: store)
         }
 
         MenuBarExtra {

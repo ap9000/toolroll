@@ -1132,68 +1132,32 @@ struct CardOverlaySettingsSection: View {
     @State private var keyMonitor: Any? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("Floating card and Lead overlay", isOn: Binding(
+                get: { controller.settings.enabled },
+                set: { controller.setEnabled($0) }
+            ))
+            Text("Answer cards or message Lead from any app.")
+                .font(.callout).foregroundStyle(.secondary)
             HStack {
-                Toggle("Floating card and Lead overlay", isOn: Binding(
-                    get: { controller.settings.enabled },
-                    set: { controller.setEnabled($0) }
-                ))
-                .toggleStyle(.switch)
-                .controlSize(.small)
-            }
-
-            Text("Press your global shortcut from any app or full-screen Space to answer waiting cards or message Lead without switching windows.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(ToolrollPalette.muted)
-
-            HStack(spacing: 8) {
-                Button {
+                Button(isRecording ? "Press shortcut… (Esc to cancel)" : controller.settings.shortcut.displayLabel) {
                     toggleRecording()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: isRecording ? "record.circle" : "keyboard")
-                            .font(.system(size: 11))
-                            .foregroundStyle(isRecording ? ToolrollPalette.signal : ToolrollPalette.muted)
-                        Text(isRecording ? "Press shortcut (Esc to cancel)…" : controller.settings.shortcut.displayLabel)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(ToolrollPalette.ink)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(isRecording ? ToolrollPalette.signal : ToolrollPalette.line, lineWidth: 1)
-                    )
                 }
-                .buttonStyle(.plain)
-
-                if controller.settings.shortcut != .defaultShortcut {
-                    Button("Reset to ⌃⇧O") {
-                        stopRecording()
-                        _ = controller.resetShortcutToDefault()
-                    }
-                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                .accessibilityLabel(isRecording ? "Press shortcut, Escape to cancel" : "Change shortcut, \(controller.settings.shortcut.displayLabel)")
+                if !isRecording && controller.settings.shortcut != .defaultShortcut {
+                    Button("Reset to ⌃⇧O") { _ = controller.resetShortcutToDefault() }
                 }
-
                 Spacer()
-
-                Button("Preview Now") {
+                Button("Preview") {
                     stopRecording()
                     controller.show()
                 }
-                .buttonStyle(KitButtonStyle(.ghost, compact: true))
             }
-
             if let error = controller.registrationError {
-                Text(error)
-                    .font(.system(size: 11))
-                    .foregroundStyle(ToolrollPalette.danger)
+                Label(error, systemImage: "exclamationmark.circle")
+                    .foregroundStyle(.secondary)
             }
         }
-        .padding(12)
-        .background(ToolrollPalette.raised.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
         .onDisappear {
             stopRecording()
         }
