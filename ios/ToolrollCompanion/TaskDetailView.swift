@@ -639,18 +639,50 @@ struct TaskDetailView: View {
         }
 
         if !isDemoDone {
-            TextField("Anything to add?", text: $decisionNote, axis: .vertical)
-                .lineLimit(1...4)
-                .font(.subheadline)
-                .foregroundStyle(ToolrollTheme.ink)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 11)
-                .frame(minHeight: 44)
-                .composerFill()
-                .disabled(appState.actionInFlight || !appState.canRunActions)
-                .accessibilityIdentifier("decision.note")
-                .accessibilityLabel("Anything to add?")
-                .accessibilityHint("Optional note sent with the button you press")
+            let more = Menu {
+                Button("Decline", systemImage: "xmark", role: .destructive) {
+                    let note = decisionNote
+                    Task {
+                        if await appState.declineDecision(
+                            taskId: taskId,
+                            cards: cards,
+                            note: note,
+                            onOpenOnMac: { showOpenOnMac = true }
+                        ) {
+                            decisionNote = ""
+                            actionSuccessCount += 1
+                            await advanceAfterAnswer()
+                        }
+                    }
+                }
+                .accessibilityHint("Declines or stops this task")
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.title3)
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(appState.actionInFlight || !appState.canRunActions)
+            .accessibilityLabel("More choices")
+            HStack(alignment: .bottom, spacing: 6) {
+                TextField("Anything to add?", text: $decisionNote, axis: .vertical)
+                    .lineLimit(1...4)
+                    .font(.subheadline)
+                    .foregroundStyle(ToolrollTheme.ink)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 11)
+                    .frame(minHeight: 44)
+                    .composerFill()
+                    .disabled(appState.actionInFlight || !appState.canRunActions)
+                    .accessibilityIdentifier("decision.note")
+                    .accessibilityLabel("Anything to add?")
+                    .accessibilityHint("Optional note sent with the button you press")
+                if !appState.isOffline && !needsPasskeySetup {
+                    more
+                }
+            }
 
             if appState.isOffline {
                 pausedBar
@@ -661,72 +693,49 @@ struct TaskDetailView: View {
                     UnlockedLine(until: until, appState: appState)
                 }
 
-                VStack(spacing: 8) {
-                    Button {
-                        let note = decisionNote
-                        Task {
-                            if await appState.approveAndBuild(taskId: taskId, terms: terms, note: note) {
-                                decisionNote = ""
-                                actionSuccessCount += 1
-                                await advanceAfterAnswer()
-                            }
+                let approve = Button {
+                    let note = decisionNote
+                    Task {
+                        if await appState.approveAndBuild(taskId: taskId, terms: terms, note: note) {
+                            decisionNote = ""
+                            actionSuccessCount += 1
+                            await advanceAfterAnswer()
                         }
-                    } label: {
-                        approveAndBuildLabel(
-                            recommended: decision.recommended == .approve,
-                            glyph: until == nil
-                        )
                     }
-                    .modifier(PrimaryStyle(deliberate: alwaysAsks != nil))
-                    .disabled(appState.actionInFlight || !appState.canRunActions)
-                    .accessibilityLabel(decision.recommended == .approve ? "Approve and build, Recommended" : "Approve and build")
-                    .accessibilityHint(approveCaption(alwaysAsks: alwaysAsks, unlocked: until != nil))
+                } label: {
+                    approveAndBuildLabel(recommended: decision.recommended == .approve, glyph: until == nil)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .disabled(appState.actionInFlight || !appState.canRunActions)
+                .accessibilityLabel(decision.recommended == .approve ? "Approve and build, Recommended" : "Approve and build")
+                .accessibilityHint(approveCaption(alwaysAsks: alwaysAsks, unlocked: until != nil))
 
-                    let layout = dynamicTypeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
-                    layout {
-                        Button {
-                            let note = decisionNote
-                            Task {
-                                if await appState.planDifferently(taskId: taskId, cards: cards, note: note) {
-                                    decisionNote = ""
-                                    actionSuccessCount += 1
-                                    await advanceAfterAnswer()
-                                }
-                            }
-                        } label: {
-                            Text("Plan it differently").multilineTextAlignment(.center)
+                let replan = Button("Change plan") {
+                    let note = decisionNote
+                    Task {
+                        if await appState.planDifferently(taskId: taskId, cards: cards, note: note) {
+                            decisionNote = ""
+                            actionSuccessCount += 1
+                            await advanceAfterAnswer()
                         }
-                        .buttonStyle(OutlineButtonStyle(compact: true))
-                        .disabled(appState.actionInFlight || !appState.canRunActions)
-                        .accessibilityLabel("Plan it differently")
-                        .accessibilityHint("Sends the plan back to the planner with your note")
-
-                        Button {
-                            let note = decisionNote
-                            Task {
-                                if await appState.declineDecision(
-                                    taskId: taskId,
-                                    cards: cards,
-                                    note: note,
-                                    onOpenOnMac: { showOpenOnMac = true }
-                                ) {
-                                    decisionNote = ""
-                                    actionSuccessCount += 1
-                                    await advanceAfterAnswer()
-                                }
-                            }
-                        } label: {
-                            Text("Decline")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(ToolrollTheme.muted)
-                                .frame(minWidth: 80, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(appState.actionInFlight || !appState.canRunActions)
-                        .accessibilityLabel("Decline")
-                        .accessibilityHint("Declines or stops this task")
                     }
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .lineLimit(1)
+                .fixedSize()
+                .disabled(appState.actionInFlight || !appState.canRunActions)
+                .accessibilityHint("Sends the plan back to the planner with your note")
+
+
+                if dynamicTypeSize >= .xxLarge {
+                    VStack(spacing: 8) { approve; replan }
+                } else {
+                    HStack(spacing: 10) { replan; approve }
                 }
             }
         }
@@ -737,17 +746,11 @@ struct TaskDetailView: View {
         if appState.actionInFlight {
             ProgressView().tint(ToolrollTheme.muted)
         } else {
-            ViewThatFits(in: .horizontal) {
-                if recommended {
-                    HStack {
-                        if glyph { Image(systemName: "faceid") }
-                        Text("Approve and build")
-                        Text("Recommended").font(.caption)
-                    }
-                    .fixedSize()
-                }
-                actionLabel("Approve and build", glyph: glyph)
+            HStack(spacing: 6) {
+                if glyph { Image(systemName: "faceid") }
+                Text("Approve and build").lineLimit(1)
             }
+            .font(.body.weight(.semibold))
         }
     }
 

@@ -131,7 +131,7 @@ struct WorkInboxView: View {
                 if !appState.isTerminal { homeComposer }
             }
             .background(ToolrollTheme.paper.ignoresSafeArea())
-            .toolbar(promptFocused ? .hidden : .visible, for: .tabBar)
+            .toolbar(promptFocused ? .hidden : .automatic, for: .tabBar)
             .onDisappear { promptFocused = false }
             .onChange(of: appState.chatScope, initial: true) { _, _ in
                 showActivity = false
