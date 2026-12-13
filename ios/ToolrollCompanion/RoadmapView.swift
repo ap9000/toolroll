@@ -78,6 +78,29 @@ struct RoadmapView: View {
                 contentBody
             }
             .background(ToolrollTheme.paper.ignoresSafeArea())
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if showQuickAdd {
+                    RoadmapQuickAddComposer(
+                        appState: appState,
+                        cancel: { showQuickAdd = false },
+                        initialDraft: activeDraft,
+                        columns: state.value?.columns ?? [],
+                        projects: state.value?.projects ?? [],
+                        defaultColumnId: layout == .board ? selectedBoardColumn : nil,
+                        reloadRequest: boardRequest
+                    ) { _ in
+                        showQuickAdd = false
+                        hapticCount += 1
+                    }
+                }
+            }
+            .onChange(of: showQuickAdd) { _, open in
+                if !open {
+                    activeDraft = nil
+                    syncPendingFromAppState()
+                }
+            }
+            .onChange(of: appState.chatScope) { _, _ in showQuickAdd = false }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: RoadmapRoute.self) { route in
                 switch route {
@@ -95,7 +118,12 @@ struct RoadmapView: View {
                 }
             }
         }
+        .environment(\.replaceTaskRoute, { id in
+            if case .task = path.last { path.removeLast() }
+            path.append(.task(id))
+        })
         .environment(\.openRoute, { route in
+            if case .diff = path.last { path.removeLast() }
             switch route {
             case .task(let id): path.append(.task(id))
             case .diff(let diff): path.append(.diff(diff))
@@ -125,18 +153,6 @@ struct RoadmapView: View {
                 selectedPriority: $selectedPriority,
                 projects: state.value?.projects ?? []
             )
-        }
-        .sheet(isPresented: $showQuickAdd, onDismiss: { activeDraft = nil }) {
-            RoadmapQuickAddSheet(
-                appState: appState,
-                initialDraft: activeDraft,
-                columns: state.value?.columns ?? [],
-                projects: state.value?.projects ?? [],
-                defaultColumnId: layout == .board ? selectedBoardColumn : nil,
-                reloadRequest: boardRequest
-            ) { _ in
-                hapticCount += 1
-            }
         }
         .sheet(item: $promoteTargetCard) { card in
             RoadmapPromoteSheet(
@@ -173,8 +189,9 @@ struct RoadmapView: View {
     }
 
     private func syncPendingFromAppState() {
-        if let draft = appState.pendingRoadmapDraft {
+        if !showQuickAdd, let draft = appState.pendingRoadmapDraft {
             appState.pendingRoadmapDraft = nil
+            path = []
             activeDraft = draft
             showQuickAdd = true
         }
@@ -203,6 +220,7 @@ struct RoadmapView: View {
                 .accessibilityIdentifier("roadmap.layout.picker")
 
                 Button {
+                    dismissKeyboard()
                     showDisplaySheet = true
                 } label: {
                     Image(systemName: hasActiveFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
@@ -396,7 +414,7 @@ struct RoadmapView: View {
                                         }
 
                                         Button {
-                                            promoteTargetCard = card
+                                            dismissKeyboard(); promoteTargetCard = card
                                         } label: {
                                             Label("Task", systemImage: "arrow.up.right.square")
                                         }
@@ -622,7 +640,7 @@ struct RoadmapView: View {
                 }
             }
             Button {
-                promoteTargetCard = card
+                dismissKeyboard(); promoteTargetCard = card
             } label: {
                 Label("Turn into task", systemImage: "arrow.right.circle")
             }
@@ -730,12 +748,39 @@ struct IPadRoadmapView: View {
                         onOpenTask: onOpenTask,
                         onDismissInspector: { showInspector = false }
                     )
+                    .id(selectedItemId)
                     .frame(width: 360)
                     .background(ToolrollTheme.paper)
                 }
             }
         }
         .background(ToolrollTheme.paper.ignoresSafeArea())
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if showQuickAdd {
+                RoadmapQuickAddComposer(
+                    appState: appState,
+                    cancel: { showQuickAdd = false },
+                    initialDraft: activeDraft,
+                    columns: state.value?.columns ?? [],
+                    projects: state.value?.projects ?? [],
+                    reloadRequest: boardRequest
+                ) { newId in
+                    if let newId {
+                        selectedItemId = newId
+                        showInspector = true
+                    }
+                    showQuickAdd = false
+                    hapticCount += 1
+                }
+            }
+        }
+        .onChange(of: showQuickAdd) { _, open in
+            if !open {
+                activeDraft = nil
+                syncPendingFromAppState()
+            }
+        }
+        .onChange(of: appState.chatScope) { _, _ in showQuickAdd = false }
         .focusable()
         .focused($boardFocused)
         .onKeyPress { press in
@@ -747,7 +792,7 @@ struct IPadRoadmapView: View {
             if selectedItemId == nil {
                 selectedItemId = orderedCards.first?.id
             }
-            boardFocused = true
+            if !showQuickAdd { boardFocused = true }
         }
         .onChange(of: boardRequest) { _, req in
             Task { await appState.loadRoadmap(req, quiet: true) }
@@ -770,23 +815,8 @@ struct IPadRoadmapView: View {
                 projects: state.value?.projects ?? []
             )
         }
-        .sheet(isPresented: $showQuickAdd, onDismiss: { activeDraft = nil }) {
-            RoadmapQuickAddSheet(
-                appState: appState,
-                initialDraft: activeDraft,
-                columns: state.value?.columns ?? [],
-                projects: state.value?.projects ?? [],
-                reloadRequest: boardRequest
-            ) { newId in
-                if let newId {
-                    selectedItemId = newId
-                    showInspector = true
-                }
-                hapticCount += 1
-            }
-        }
-        .sheet(isPresented: $showShortcuts) {
-            RoadmapShortcutsSheet()
+        .popover(isPresented: $showShortcuts) {
+            RoadmapShortcutsSheet().choicePopover()
         }
         .sheet(item: $promoteTargetCard) { card in
             RoadmapPromoteSheet(
@@ -839,7 +869,7 @@ struct IPadRoadmapView: View {
     }
 
     private func syncPendingFromAppState() {
-        if let draft = appState.pendingRoadmapDraft {
+        if !showQuickAdd, let draft = appState.pendingRoadmapDraft {
             appState.pendingRoadmapDraft = nil
             activeDraft = draft
             showQuickAdd = true
@@ -905,6 +935,7 @@ struct IPadRoadmapView: View {
             .accessibilityIdentifier("ipad.roadmap.layout")
 
             Button {
+                dismissKeyboard()
                 showDisplaySheet = true
             } label: {
                 Image(systemName: "line.3.horizontal.decrease.circle")
@@ -1010,7 +1041,7 @@ struct IPadRoadmapView: View {
                                     .contextMenu {
                                         Button("Move to…") { moveTargetCard = card }
                                         Button("Priority…") { priorityTargetCard = card }
-                                        Button("Turn into task") { promoteTargetCard = card }
+                                        Button("Turn into task") { dismissKeyboard(); promoteTargetCard = card }
                                     }
                                 }
                                 if col.hasMore {
@@ -1108,7 +1139,7 @@ struct IPadRoadmapView: View {
     }
 
     private func handleKeyPress(_ press: KeyPress) -> KeyPress.Result {
-        if searchFocused { return .ignored }
+        if searchFocused || showQuickAdd { return .ignored }
         let keyStr: String = {
             switch press.key {
             case .downArrow: return "ArrowDown"
@@ -1191,10 +1222,11 @@ struct IPadRoadmapView: View {
         case .priority:
             if let card = selectedCard { priorityTargetCard = card }
         case .promote:
-            if let card = selectedCard { promoteTargetCard = card }
+            if let card = selectedCard { dismissKeyboard(); promoteTargetCard = card }
         case .labelAdd, .comment:
             if selectedItemId != nil { showInspector = true }
         case .filter:
+            dismissKeyboard()
             showDisplaySheet = true
         case .copyId:
             if let id = selectedItemId {

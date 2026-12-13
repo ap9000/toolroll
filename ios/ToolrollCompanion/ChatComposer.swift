@@ -166,6 +166,7 @@ struct InlineComposer: View {
     let action: String
     var label: String?
     var identifier: String?
+    var fieldIdentifier: String?
     var busy = false
     var enabled = true
     var cancel: (() -> Void)?
@@ -189,7 +190,7 @@ struct InlineComposer: View {
                 .padding(.vertical, 11)
                 .padding(.leading, cancel == nil ? 16 : 0)
                 .accessibilityLabel(label ?? prompt)
-                .accessibilityIdentifier(identifier.map { "\($0).input" } ?? (label ?? prompt))
+                .accessibilityIdentifier(fieldIdentifier ?? identifier.map { "\($0).input" } ?? (label ?? prompt))
             Button(action: submit) {
                 Group {
                     if busy {

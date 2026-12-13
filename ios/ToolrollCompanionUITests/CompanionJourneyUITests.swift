@@ -572,6 +572,11 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Show elapsed timer in Deck undo bar", timeout: 30)
         shot("54-iphone-roadmap-list")
 
+        app.buttons["roadmap.filter.button"].tap()
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 10))
+        shot("54b-display")
+        app.buttons["Done"].tap()
+
         // Switch to horizontal Board pager.
         let boardButton = app.buttons["Board"].firstMatch
         if boardButton.waitForExistence(timeout: 5) {
@@ -586,11 +591,13 @@ final class CompanionJourneyUITests: JourneyCase {
         let addButton = app.buttons["roadmap.add.button"]
         XCTAssertTrue(addButton.waitForExistence(timeout: 10))
         addButton.tap()
-        let titleField = app.textFields["roadmap.quickadd.title"]
+        let titleField = app.descendants(matching: .any)["roadmap.quickadd.title"]
         XCTAssertTrue(titleField.waitForExistence(timeout: 10))
         titleField.tap()
         titleField.typeText("Verify iPhone Roadmap quick add")
+        shot("55b-quick-add-keyboard")
         app.buttons["roadmap.quickadd.submit"].tap()
+        XCTAssertTrue(titleField.waitForNonExistence(timeout: 15))
         waitFor("Verify iPhone Roadmap quick add", timeout: 20)
 
         // Open item detail and promote -> opens TaskDetailView directly for Gate 2 passkey approval.
@@ -601,7 +608,10 @@ final class CompanionJourneyUITests: JourneyCase {
         promoteBtn.tap()
         let confirmBtn = app.buttons["roadmap.promote.confirm"]
         XCTAssertTrue(confirmBtn.waitForExistence(timeout: 15))
+        XCTAssertTrue(confirmBtn.wait(for: \.isEnabled, toEqual: true, timeout: 15))
+        shot("56b-promote")
         confirmBtn.tap()
+        XCTAssertTrue(confirmBtn.waitForNonExistence(timeout: 15))
         waitFor("Verify iPhone Roadmap quick add", timeout: 25)
         shot("57-iphone-roadmap-promoted-task")
 
@@ -612,7 +622,7 @@ final class CompanionJourneyUITests: JourneyCase {
         let onScreen = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "(on screen)")).firstMatch
         XCTAssertTrue(onScreen.waitForExistence(timeout: 10))
         onScreen.tap()
-        let prefilled = app.textFields["roadmap.quickadd.title"]
+        let prefilled = app.descendants(matching: .any)["roadmap.quickadd.title"]
         XCTAssertTrue(prefilled.waitForExistence(timeout: 15))
         XCTAssertEqual(prefilled.value as? String, "Shared roadmap draft from Safari")
         shot("59-iphone-roadmap-draft-prefilled")
