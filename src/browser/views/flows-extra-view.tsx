@@ -117,7 +117,7 @@ export function FlowsListView({ view }: { view: BrowserFlowsListView }) {
             />
           </form>
         ) : <span className="k-grow" />}
-        <KButton variant="outline" iconOnly="more" label="More" onClick={e => setMenuTrigger(e.currentTarget)} />
+        <KButton iconOnly="more" label="More" onClick={e => setMenuTrigger(e.currentTarget)} />
       </div>
       {view.problem !== null && <div className="fl-say"><KNotice>{view.problem}</KNotice></div>}
 
@@ -208,7 +208,7 @@ export function FlowsListView({ view }: { view: BrowserFlowsListView }) {
             <div className="k-field">
               <span className="k-label">File</span>
               <div className="fl-file">
-                <label className="k-btn k-btn-outline k-btn-sm">
+                <label className="k-btn k-btn-tinted k-btn-sm">
                   <input
                     type="file"
                     accept=".json,application/json"
@@ -313,9 +313,9 @@ export function FlowImportView({ view }: { view: BrowserFlowImportView }) {
             </fieldset>
           )}
           <KActs>
-            {view.plan !== null && <KButton variant="primary" type="submit" docked name="confirm" value="yes" label="Import flow" />}
+            {view.plan !== null && <KButton variant="primary" type="submit" className="k-desk-only" name="confirm" value="yes" label="Import flow" />}
             {view.parameters.length > 0 && (
-              <KButton variant={view.plan === null ? "primary" : "outline"} type="submit" name="confirm" value="" label={view.plan === null ? "Preview" : "Update preview"} />
+              <KButton variant={view.plan === null ? "primary" : "tinted"} type="submit" name="confirm" value="" label={view.plan === null ? "Preview" : "Update preview"} />
             )}
             <KLinkButton variant="ghost" href="/flows" label="Cancel" />
           </KActs>
@@ -633,8 +633,8 @@ export function GalleryUseView({ view }: { view: BrowserGalleryUseView }) {
             </ReauthProof>
           )}
           <KActs>
-            {creates && <KButton variant={missing.length > 0 ? "outline" : "primary"} type="submit" docked name="intent" value="create" label="Create flow" {...(missing.length > 0 ? { "data-without-tools": "" } : {})} />}
-            <KButton variant={creates ? "outline" : "primary"} type="submit" name="intent" value="preview" label={creates ? "Update preview" : "Preview"} />
+            {creates && <KButton variant={missing.length > 0 ? "tinted" : "primary"} type="submit" docked name="intent" value="create" label="Create flow" {...(missing.length > 0 ? { "data-without-tools": "" } : {})} />}
+            <KButton variant={creates ? "tinted" : "primary"} type="submit" docked={!creates} name="intent" value="preview" label={creates ? "Update preview" : "Preview"} />
           </KActs>
           {creates && <KNote>{view.preview!.anyone ? "Creating it asks for your password: it brings in items from anyone." : "Creating it needs no password."}</KNote>}
         </PostForm>
@@ -767,7 +767,7 @@ export function SubagentDetailView({ view }: { view: BrowserSubagentDetailView }
         <div className="subagent-actions">
           <PostForm action={`/settings/lead/subagents/${mate.id}/state`}>
             <input type="hidden" name="state" value={mate.state === "active" ? "paused" : "active"} />
-            <KButton variant={mate.state === "active" ? "outline" : "primary"} type="submit" label={mate.state === "active" ? `Pause ${mate.name}` : `Resume ${mate.name}`} />
+            <KButton variant={mate.state === "active" ? "tinted" : "primary"} type="submit" label={mate.state === "active" ? `Pause ${mate.name}` : `Resume ${mate.name}`} />
           </PostForm>
           <PostForm action={`/settings/lead/subagents/${mate.id}/summary`}>
             <KButton type="submit" label="Send today's summary" />
@@ -927,7 +927,7 @@ export function SubagentDetailView({ view }: { view: BrowserSubagentDetailView }
                   </ReauthProof>
                   <div className="tool-buttons">
                     <KButton type="submit" name="op" value="rules" label="Save rules" />
-                    <KButton type="submit" name="op" value="revoke" variant="outline" label={`Stop using ${grant.tool}`} />
+                    <KButton type="submit" name="op" value="revoke" label={`Stop using ${grant.tool}`} />
                   </div>
                 </PostForm>
               )}

@@ -48,7 +48,7 @@ export function KApprove({ kind, facts, label, terms, text, primary = true, dock
     void run(typeof value === "string" ? value : "");
   };
   return <>
-    <KButton variant={primary ? "primary" : "outline"} label={label} docked={docked === true} busy={busy && trigger === null ? busyLabel : false}
+    <KButton variant={primary ? "primary" : "tinted"} label={label} docked={docked === true} busy={busy && trigger === null ? busyLabel : false}
       aria-haspopup={ask === "password" ? "dialog" : undefined}
       data-approval-mode={ask}
       {...(primary ? { "data-ink-approve": "" } : {})}

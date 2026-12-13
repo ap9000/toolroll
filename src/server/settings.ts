@@ -772,7 +772,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     items.push({ type: "form", form: {
       id: "app-folders-form", action: "/settings/storage/deep-check", proof: "app-folders", fields: [],
       note: "Run once to block paths linked from private app folders until the next complete check. macOS may show privacy prompts.",
-      save: { label: "Deep check app folders", variant: "outline" },
+      save: { label: "Deep check app folders", variant: "tinted" },
     } });
     return [section];
   }
@@ -4599,7 +4599,7 @@ export function buildIntegrationsSections(list: readonly Integration[], checking
               ? { action: "/settings/integrations/youiyoux", hidden: { repo: a.repo, on: a.on ? "1" : "0" }, save: { label: a.label, sm: true }, fields: [] as SettingsFieldSpec[] }
               : undefined;
           const links = a.kind !== "test" && a.kind !== "switch" && a.href !== null
-            ? [{ label: a.label, href: a.href, variant: a.kind === "setup" ? "ghost" as const : "outline" as const }]
+            ? [{ label: a.label, href: a.href, variant: a.kind === "setup" ? "ghost" as const : "tinted" as const }]
             : undefined;
           return { title: one.name, sub, badge, badgeTone, ...(form ? { form } : {}), ...(links ? { links } : {}) };
         }),
@@ -4762,7 +4762,7 @@ export function buildStorageSections(
     lead: `Measured at ${measuredTime}.`,
     items: [
       { type: "note", text: facts },
-      { type: "form", form: { action: "/settings/storage/check", save: { label: "Check now", sm: true, variant: "outline" }, fields: [] } },
+      { type: "form", form: { action: "/settings/storage/check", save: { label: "Check now", sm: true, variant: "tinted" }, fields: [] } },
       { type: "note", text: frees },
       { type: "note", text: idleCleanupWords(plan) },
       ...lastSweepItems,
@@ -4875,7 +4875,7 @@ function buildPullRequestsSections(
     ];
   }
   if (check === null) return [headSection, { id: "pull-requests", title: "Pull requests", state: " · Off", items: [{ type: "note", text: "An approver can turn on pull requests." }] }];
-  const checkForm = (label: string, variant: "primary" | "outline"): SettingsBlockItem => ({
+  const checkForm = (label: string, variant: "primary" | "tinted"): SettingsBlockItem => ({
     type: "form",
     form: { action: "/settings/pull-requests/check", hidden: { repo }, save: { label, variant, sm: true }, fields: [] },
   });
@@ -4883,7 +4883,7 @@ function buildPullRequestsSections(
     return [headSection, { id: "pull-requests", title: "Pull requests", state: " · Off", lead: "Check this project's GitHub setup to see what turning on would do.", items: [checkForm("Check setup", "primary")] }];
   }
   if (!check.ok) {
-    return [headSection, { id: "pull-requests", title: "Pull requests", state: " · Can’t turn on yet", items: [{ type: "notice", text: check.message }, checkForm("Check again", "outline")] }];
+    return [headSection, { id: "pull-requests", title: "Pull requests", state: " · Can’t turn on yet", items: [{ type: "notice", text: check.message }, checkForm("Check again", "tinted")] }];
   }
   const plan = check.plan;
   return [headSection, {
@@ -4962,7 +4962,7 @@ export function buildChecksSections(
       proof: "checks",
       action: "/settings/checks",
       hidden: { repo, act: "quick" },
-      save: { label: submit, variant: "outline" },
+      save: { label: submit, variant: "tinted" },
       note: "Runs unattended right after every Quick build, in that build's checkout. Plain environment: no credentials.",
       fields: [
         { kind: "textarea", id: `${id}-command`, name: "command", label: "Command", value, rows: 2, required: true, mono: true, layout: "wide" },
@@ -4977,7 +4977,7 @@ export function buildChecksSections(
       title: "Small tasks start right away",
       state: ` · ${fast ? "On" : "Off"}`,
       lead: "New task shows the exact terms and Build approves them, with no plan step. It takes a person, and only small, ordinary changes.",
-      items: canChange ? [{ type: "disclose", label: fast ? "Turn off" : "Turn on", items: [{ type: "form", form: { id: "small-tasks-form", proof: "checks", action: "/settings/checks", hidden: { repo, act: "small-tasks", on: fast ? "0" : "1" }, save: { label: fast ? "Turn off" : "Turn on", variant: "outline" }, fields: [] } }] }] : [],
+      items: canChange ? [{ type: "disclose", label: fast ? "Turn off" : "Turn on", items: [{ type: "form", form: { id: "small-tasks-form", proof: "checks", action: "/settings/checks", hidden: { repo, act: "small-tasks", on: fast ? "0" : "1" }, save: { label: fast ? "Turn off" : "Turn on", variant: "tinted" }, fields: [] } }] }] : [],
     },
     {
       id: "batch-checks",
@@ -4991,7 +4991,7 @@ export function buildChecksSections(
           label: batch ? "Turn off" : "Turn on",
           items: [
             { type: "note", text: batch ? "Each result runs its own full check again. Results already waiting are checked now." : "Results finishing within 10 minutes are merged in a temporary checkout and checked together once." },
-            { type: "form", form: { id: "batch-form", proof: "checks", action: "/settings/checks", hidden: { repo, act: "batch", on: batch ? "0" : "1" }, save: { label: batch ? "Turn off" : "Turn on", variant: "outline" }, fields: [] } },
+            { type: "form", form: { id: "batch-form", proof: "checks", action: "/settings/checks", hidden: { repo, act: "batch", on: batch ? "0" : "1" }, save: { label: batch ? "Turn off" : "Turn on", variant: "tinted" }, fields: [] } },
           ],
         } satisfies SettingsBlockItem] : []),
       ],
@@ -5001,7 +5001,7 @@ export function buildChecksSections(
       title: "Automatic review",
       state: ` · ${reviewOn ? "On" : "Off"}`,
       lead: "One read-only review after each build passes its checks. Only high findings send it back, once.",
-      items: canChange ? [{ type: "disclose", label: reviewOn ? "Turn off" : "Turn on", items: [{ type: "form", form: { id: "review-form", proof: "checks", action: "/settings/checks", hidden: { repo, act: "review", on: reviewOn ? "0" : "1" }, save: { label: reviewOn ? "Turn off" : "Turn on", variant: "outline" }, fields: [] } }] }] : [],
+      items: canChange ? [{ type: "disclose", label: reviewOn ? "Turn off" : "Turn on", items: [{ type: "form", form: { id: "review-form", proof: "checks", action: "/settings/checks", hidden: { repo, act: "review", on: reviewOn ? "0" : "1" }, save: { label: reviewOn ? "Turn off" : "Turn on", variant: "tinted" }, fields: [] } }] }] : [],
     },
     {
       id: "quick-check",
@@ -5070,7 +5070,7 @@ export function buildChecksSections(
               proof: "checks",
               action: "/settings/checks",
               hidden: { repo, act: "review-check-approve", kind: "shell" },
-              save: { label: "Approve review check", variant: "outline" as const },
+              save: { label: "Approve review check", variant: "tinted" as const },
               note: "Runs strictly offline on a read-only review checkout with zero credentials.",
               fields: [
                 { kind: "input" as const, id: "rc-id", name: "command_id", label: "Suite ID", value: "quick", required: true, layout: "inline" as const },
@@ -5225,7 +5225,7 @@ function buildSsoSections(settings: OidcSettings | null, redirectUrl: string | n
           ],
         },
       },
-      ...(settings === null ? [] : [{ type: "form", form: { action: "/settings/sign-in", hidden: { action: "test" }, save: { label: "Check the provider", sm: true, variant: "outline" }, fields: [] } } satisfies SettingsBlockItem]),
+      ...(settings === null ? [] : [{ type: "form", form: { action: "/settings/sign-in", hidden: { action: "test" }, save: { label: "Check the provider", sm: true, variant: "tinted" }, fields: [] } } satisfies SettingsBlockItem]),
     ],
   }];
   if (settings !== null) {
@@ -5442,7 +5442,7 @@ function buildChatAppViewData(
       id: "alerts-form",
       proof: `${app}-alerts`,
       action: `/settings/${app}/alerts`,
-      save: { label: "Send task updates here", variant: "outline" },
+      save: { label: "Send task updates here", variant: "tinted" },
       note: `Task updates aren't sent to ${title} now.`,
       fields: [],
     },

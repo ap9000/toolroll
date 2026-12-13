@@ -42,16 +42,16 @@ export function SteerControls({ controls, back }: { controls: BrowserAgentContro
       ? <PostForm action={pause.action} data-agent-resume>
           <input type="hidden" name="run" value={String(pause.run)} /><input type="hidden" name="request" value={pause.requests[2]} />
           <input type="hidden" name="mode" value="resume" /><input type="hidden" name="return" value={back} />
-          <Button type="submit" variant="outline" size="sm" className="h-9 phone:h-11">Resume</Button>
+          <Button type="submit" variant="secondary" size="sm" className="h-9 phone:h-11">Resume</Button>
         </PostForm>
       : <PostForm action={pause.action} data-agent-pause>
           <input type="hidden" name="run" value={String(pause.run)} /><input type="hidden" name="request" value={pause.requests[0]} />
           <input type="hidden" name="return" value={back} />
-          <Button type="submit" variant="outline" size="sm" className="h-9 phone:h-11" disabled={pause.state === "pausing"}>{pause.state === "pausing" ? "Pausing…" : "Pause"}</Button>
+          <Button type="submit" variant="secondary" size="sm" className="h-9 phone:h-11" disabled={pause.state === "pausing"}>{pause.state === "pausing" ? "Pausing…" : "Pause"}</Button>
         </PostForm>)}
     {controls.stop !== null && <PostForm action={controls.stop.action} data-agent-stop={controls.stop.run}>
       <input type="hidden" name="run" value={String(controls.stop.run)} /><input type="hidden" name="return" value={back} />
-      <Button type="submit" variant="outline" size="sm" className="h-9 phone:h-11">{controls.stop.label}</Button>
+      <Button type="submit" variant="secondary" size="sm" className="h-9 phone:h-11">{controls.stop.label}</Button>
     </PostForm>}
   </div>;
 }

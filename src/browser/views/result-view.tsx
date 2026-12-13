@@ -51,7 +51,7 @@ function ResultsMenu({ view }: { view: BrowserResultView }) {
   const [open, setOpen] = useState(false);
   if (view.results.length === 0) return null;
   return <div className="relative">
-    <Button type="button" variant="outline" size="sm" aria-expanded={open} aria-haspopup="menu" onClick={() => setOpen(v => !v)}>
+    <Button type="button" variant="secondary" size="sm" aria-expanded={open} aria-haspopup="menu" onClick={() => setOpen(v => !v)}>
       Results <span className="rounded-full bg-muted px-1.5 text-xs tabular-nums text-muted-foreground">{view.results.length}</span>
       {view.attention > 0 && <span className="rounded-full bg-attention px-1.5 text-xs tabular-nums text-on-attention" title={`${view.attention} need your attention`}>{view.attention}</span>}
       <ChevronDown />
@@ -280,7 +280,7 @@ function CheckItems({ panel, chatHref, answers, answer }: { panel: BrowserResult
             </>;
           })()}
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" aria-pressed={said === "right"} className="min-h-11 aria-pressed:bg-success-soft aria-pressed:text-success phone:flex-1" data-looks-right
+            <Button variant="secondary" aria-pressed={said === "right"} className="min-h-11 aria-pressed:bg-success-soft aria-pressed:text-success phone:flex-1" data-looks-right
               onClick={() => answer(item.id, said === "right" ? null : "right")}><Check />Looks right</Button>
             {panel.canRequest
               ? <Button variant="ghost" aria-pressed={said === "not-right"} className="min-h-11 aria-pressed:bg-attention-soft aria-pressed:text-foreground phone:flex-1" data-not-right
@@ -294,7 +294,7 @@ function CheckItems({ panel, chatHref, answers, answer }: { panel: BrowserResult
 }
 
 /** The decision, after the evidence: exactly one ink act, the one that resolves the result (result-acts.ts),
- * never a link elsewhere, and at most one outline act beside it, in one row with an 8px gap. A result that
+ * never a link elsewhere, and at most one secondary act beside it, in one row with an 8px gap. A result that
  * can't be accepted says why in one line first. Under them, what accepting does. Accept result is one
  * request: the acceptance a person owes (their own checks, or a reason) and the completion together. */
 function Decision({ selected, csrf, acts, decision, firstUnanswered, current }: { selected: Selected; csrf: string; acts: ResultActs;
@@ -317,7 +317,7 @@ function Decision({ selected, csrf, acts, decision, firstUnanswered, current }: 
     ? complete.accept != null ? "Accept result" : reason === null ? "Finish task" : null
     : null;
   function act(kind: ResultActKind, ink: boolean): ReactNode {
-    const variant = ink ? "attention" as const : "outline" as const;
+    const variant = ink ? "attention" as const : "tinted" as const;
     const mark = { "data-act": kind, ...(ink ? { "data-ink-act": kind, "data-primary-action": "" } : {}) };
     switch (kind) {
       case "retry":
@@ -327,7 +327,7 @@ function Decision({ selected, csrf, acts, decision, firstUnanswered, current }: 
         return <PostForm key={kind} action={selected.retryReview.action} className="phone:w-full">
           <input type="hidden" name="run" value={String(selected.retryReview.run)} />
           {selected.retryReview.returnTo !== undefined && <input type="hidden" name="return" value={selected.retryReview.returnTo} />}
-          <KButton type="submit" variant={ink ? "primary" : "outline"} label={selected.retryReview.label} {...mark} />
+          <KButton type="submit" variant={ink ? "primary" : "tinted"} label={selected.retryReview.label} {...mark} />
         </PostForm>;
       case "accept": {
         if (decision === null) return null;
@@ -345,7 +345,7 @@ function Decision({ selected, csrf, acts, decision, firstUnanswered, current }: 
             <label htmlFor="accept-reason" className="k-label" data-accept-needs-reason>{ACCEPT_NEEDS_REASON}</label>
             <KInput id="accept-reason" type="text" name="note" maxLength={500} required placeholder={reason} />
           </>}
-          <KButton type="submit" variant={ink ? "primary" : "outline"} label={finish ?? decision.label} {...mark} data-accept-result="" />
+          <KButton type="submit" variant={ink ? "primary" : "tinted"} label={finish ?? decision.label} {...mark} data-accept-result="" />
         </PostForm>;
       }
       case "accept-anyway": {
@@ -357,23 +357,23 @@ function Decision({ selected, csrf, acts, decision, firstUnanswered, current }: 
           <input type="hidden" name="return" value={anyway.returnTo} />
           <label htmlFor="accept-reason" className="k-label" data-accept-needs-reason>{ACCEPT_NEEDS_REASON}</label>
           <KInput id="accept-reason" type="text" name="note" maxLength={500} required placeholder="Why is this safe to accept?" />
-          <KButton type="submit" variant="outline" label="Accept anyway" {...mark} data-accept-result="" />
+          <KButton type="submit" label="Accept anyway" {...mark} data-accept-result="" />
         </PostForm>;
       }
       case "next-check":
         return firstUnanswered === null ? null
-          : <KButton key={kind} variant={ink ? "primary" : "outline"} label="Go to your check" {...mark} onClick={() => goToCheck(firstUnanswered)} />;
+          : <KButton key={kind} variant={ink ? "primary" : "tinted"} label="Go to your check" {...mark} onClick={() => goToCheck(firstUnanswered)} />;
       case "checks-running":
-        return <KButton key={kind} variant="outline" label="Checks running" disabled aria-disabled="true" {...mark} />;
+        return <KButton key={kind} label="Checks running" disabled aria-disabled="true" {...mark} />;
       case "run-checks":
         if (selected.runChecks === null) return null;
         return <PostForm key={kind} action={selected.runChecks.action} className="phone:w-full">
           <input type="hidden" name="level" value={selected.runChecks.level} />
           <input type="hidden" name="return" value={selected.runChecks.returnTo} />
-          <KButton type="submit" variant={ink ? "primary" : "outline"} label="Run checks" {...mark} />
+          <KButton type="submit" variant={ink ? "primary" : "tinted"} label="Run checks" {...mark} />
         </PostForm>;
       case "request-changes":
-        return <KLinkButton key={kind} variant={ink ? "primary" : "outline"} label="Send back" href="#request-changes" {...mark} />;
+        return <KLinkButton key={kind} variant={ink ? "primary" : "tinted"} label="Send back" href="#request-changes" {...mark} />;
       case "rebuild":
         return need?.rebuild == null ? null : <RebuildForm key={kind} action={need.rebuild.action} label={need.label} className="min-h-11" />;
       case "recheck-stopped":
@@ -633,7 +633,7 @@ export function ResultView({ view, csrf }: { view: BrowserResultView; csrf: stri
 
     {selected === null
       ? view.results.length === 0
-        ? <Card className="items-start py-10"><p className="text-base text-muted-foreground">Nothing to review yet.</p><Button asChild variant="outline"><a href="/">Open Work</a></Button></Card>
+        ? <Card className="items-start py-10"><p className="text-base text-muted-foreground">Nothing to review yet.</p><Button asChild variant="secondary"><a href="/">Open Work</a></Button></Card>
         : <Card aria-label="Results" className="gap-0 overflow-hidden p-0 phone:p-0">
             <ul className="divide-y divide-border">{view.results.map(row => <li key={row.href} className="flex items-start gap-3 px-5 py-3 phone:px-4">
               <span aria-hidden="true" className={cn("mt-2 size-2 shrink-0 rounded-full", row.status === null ? "bg-muted-foreground" : DOT[toneOf(row.status.tone)])} />

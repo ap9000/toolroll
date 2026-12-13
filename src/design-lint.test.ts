@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import { designIssues } from "../scripts/design-lint.mjs";
 
 test.each([
+  ['const x = <KButton variant={busy ? "ghost" : "outline"}/>', "tsx", ["outline-button"]],
   ['const x = <a href="/settings#add"/>', "tsx", []],
   ['const flow = {zone:{color: "blue"}}', "ts", []],
   ['.x { color: rebeccapurple; background: white; }', "css", ["raw-color", "raw-color"]],

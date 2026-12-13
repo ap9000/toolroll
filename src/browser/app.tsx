@@ -719,7 +719,7 @@ function useTaskThreadChat(controller: ReturnType<typeof useWorkspace>): ThreadC
       {(busy || live !== null) && <LiveReplyBubble live={live} leadName={workspace.leadName ?? "Toolroll"} />}
       {!busy && live === null && chat.failure && <p className="so-live-failed" role="alert" data-lead-failed>{chat.failure}</p>}
       {delivery && <div className="so-connection" role={stale ? "alert" : "status"}><span>{delivery}</span>
-        {stale ? <ViewButton variant="outline" size="sm" onClick={controller.reconnect}>Reconnect</ViewButton> : !sending && !offline && <ViewButton variant="ghost" size="sm" onClick={() => { void controller.check(); }}>Check again</ViewButton>}
+        {stale ? <ViewButton variant="secondary" size="sm" onClick={controller.reconnect}>Reconnect</ViewButton> : !sending && !offline && <ViewButton variant="ghost" size="sm" onClick={() => { void controller.check(); }}>Check again</ViewButton>}
       </div>}
       <PostForm onSubmit={event => { void controller.send(event, mode); }} action="/chat" data-workspace-composer data-task-composer aria-busy={sending}
         className="so-task-composer-box rounded-[28px] border border-transparent bg-composer px-4 pb-2.5 pt-3 transition-[border-color] duration-100 phone:px-3">
@@ -963,9 +963,9 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
     <aside className="so-sidebar">{desk && <Rail workspace={workspace} states={states} current={current} />}</aside>
     <div ref={mainColumn} className={`so-main-column${isChat ? " so-main-column--chat" : ""}`}>
       <PhoneHeader workspace={workspace} title={phoneTitle} back={back} states={states} current={current} trailing={<>
-        {isChat && hasWork && <ViewButton variant="outline" size="sm" className="so-phone-work-button h-11 min-h-11" onClick={() => setPhoneView("work")}>Open work</ViewButton>}
-        {docked && <ViewButton variant="outline" size="sm" className="so-phone-work-button h-11 min-h-11" onClick={() => { setPanelTab("chat"); setPhoneView("work"); }}><Icon name="chat" />Ask</ViewButton>}
-        {taskView !== null && !kitPage && <ViewButton variant="outline" size="sm" className="so-phone-work-button h-11 min-h-11" data-open-details onClick={() => setPhoneView("work")}>Task details</ViewButton>}
+        {isChat && hasWork && <ViewButton variant="secondary" size="sm" className="so-phone-work-button h-11 min-h-11" onClick={() => setPhoneView("work")}>Open work</ViewButton>}
+        {docked && <ViewButton variant="secondary" size="sm" className="so-phone-work-button h-11 min-h-11" onClick={() => { setPanelTab("chat"); setPhoneView("work"); }}><Icon name="chat" />Ask</ViewButton>}
+        {taskView !== null && !kitPage && <ViewButton variant="secondary" size="sm" className="so-phone-work-button h-11 min-h-11" data-open-details onClick={() => setPhoneView("work")}>Task details</ViewButton>}
       </>} />
       {!kitPage && <header className="so-workspace-header">{crumbs.length > 0
         ? <nav className="kit-crumbs so-header-title" aria-label="Breadcrumb"><ol>{crumbs.map((one, at) => one.href === null

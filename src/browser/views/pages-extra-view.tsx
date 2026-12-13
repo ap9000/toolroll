@@ -188,7 +188,7 @@ export function RefusalView({ view }: { view: BrowserRefusalView }) {
     ? <KNotFound path={view.notFound.path} title={view.notFound.title} text={view.notFound.text} />
     : <div className="k-doc"><a className="k-backlink" href={view.backHref}>Back</a><header className="k-dh"><div><h1>Request refused</h1></div></header>
       <KNotice>{view.message}</KNotice>
-      <KActs>{view.act === null ? <KLinkButton variant="outline" href={view.backHref} label="Go back" /> : <KLinkButton variant="primary" href={view.act.href} label={view.act.label} />}</KActs></div>}</div>;
+      <KActs>{view.act === null ? <KLinkButton href={view.backHref} label="Go back" /> : <KLinkButton variant="primary" href={view.act.href} label={view.act.label} />}</KActs></div>}</div>;
 }
 
 export function NoticePageView({ view }: { view: BrowserNoticePageView }) {
@@ -356,7 +356,7 @@ export function ProjectBrowseView({ view }: { view: BrowserProjectBrowseView }) 
 export function ProjectGithubView({ view }: { view: BrowserProjectGithubView }) {
   const listBtn = (label: string, primary: boolean) => (
     <PostForm action="/projects/github">
-      <KButton sm variant={primary ? "primary" : "outline"} type="submit" label={label} />
+      <KButton sm variant={primary ? "primary" : "tinted"} type="submit" label={label} />
     </PostForm>
   );
   const instead = <KLinkButton sm variant="ghost" href="/projects/browse" label="Choose a folder instead" />;
@@ -1070,7 +1070,7 @@ export function NewTaskView({ view }: { view: BrowserNewTaskView }) {
             <p className="k-note">Ideas for {chosenName}</p>
             <div className="k-ideas">
               {view.suggestions.map(s => (
-                <a key={s.label} className="k-btn k-btn-outline k-idea" href={s.href} onClick={e => { e.preventDefault(); if (!pending.current) editTitle(s.draft); }}>{s.label}</a>
+                <a key={s.label} className="k-btn k-btn-tinted k-idea" href={s.href} onClick={e => { e.preventDefault(); if (!pending.current) editTitle(s.draft); }}>{s.label}</a>
               ))}
             </div>
           </section>
@@ -1704,12 +1704,12 @@ export function ReleaseSheetView({ view }: { view: BrowserReleaseSheetView }) {
     wait = false;
     statusEl = <><KChip word="Approved" tone="done" /><h2>Release approved</h2></>;
     textEl = `Approved by ${view.approved.by}. ${view.ciWords}`;
-    actsEl = <KLinkButton variant="outline" href={taskHref} label="Open the task" />;
+    actsEl = <KLinkButton href={taskHref} label="Open the task" />;
   } else if (view.refusal !== null) {
     wait = false;
     statusEl = <><KChip word="Can't approve" tone="failed" /><h2>Can't approve this release now</h2></>;
     textEl = view.refusal;
-    actsEl = <KLinkButton variant="outline" href={taskHref} label="Open the task" />;
+    actsEl = <KLinkButton href={taskHref} label="Open the task" />;
   } else if (view.local !== null) {
     textEl = `${view.ciWords} Releases need a full sign-in on this computer.`;
     actsEl = <KLinkButton variant="primary" href={view.local.href} label={view.local.action} />;
@@ -1735,7 +1735,7 @@ export function ReleaseSheetView({ view }: { view: BrowserReleaseSheetView }) {
           {/* Your passkeys belong to Toolroll's own domain (the iPhone app's), so a browser elsewhere can't use them:
               the phone is the approval there, and this browser's passkey shows only where it can work. */}
           <KButton
-            variant={browserPasskeyWorks() ? "outline" : "primary"}
+            variant={browserPasskeyWorks() ? "tinted" : "primary"}
             type="button"
             label="Approve on your iPhone"
             busy={phoneBusy ? "Sending…" : false}
@@ -1773,7 +1773,7 @@ export function ReleaseSheetView({ view }: { view: BrowserReleaseSheetView }) {
               {view.repo !== undefined && <input type="hidden" name="repo" value={view.repo} />}
               <input type="hidden" name="branch" value={view.branch} />
               <KActs>
-                <KButton sm variant="outline" type="submit" label="Start release" />
+                <KButton sm type="submit" label="Start release" />
               </KActs>
             </PostForm>
           </section>
@@ -2010,7 +2010,7 @@ export function TaskLandView({ view }: { view: BrowserTaskLandView }) {
             <input type="hidden" name="intent-old" value={view.unresolved.old} />
             <KActs>
               <KButton variant="primary" type="submit" name="resolve" value="complete" label="Finish landing" />
-              <KButton variant="outline" type="submit" name="resolve" value="rollback" label="Restore branch" />
+              <KButton type="submit" name="resolve" value="rollback" label="Restore branch" />
               <KButton variant="ghost" type="submit" name="resolve" value="dismiss" label="Clear notice" />
               <KLinkButton variant="ghost" href={view.cancelHref} label="Cancel" />
             </KActs>
@@ -2024,7 +2024,7 @@ export function TaskLandView({ view }: { view: BrowserTaskLandView }) {
           {view.whenClean && <input type="hidden" name="when-clean" value="1" />}
           <KActs>
             <KButton variant="primary" type="submit" label={view.submitLabel} />
-            {view.openPrHref && <KLinkButton variant="outline" href={view.openPrHref} label="Open PR" />}
+            {view.openPrHref && <KLinkButton href={view.openPrHref} label="Open PR" />}
             <KLinkButton variant="ghost" href={view.cancelHref} label="Cancel" />
           </KActs>
         </PostForm>
@@ -2341,7 +2341,7 @@ export function ChatFallbackView({ view }: { view: BrowserChatFallbackView }) {
               <PostForm action="/chat" className="card">
                 <label>Message<textarea name="message" rows={3} maxLength={2000} /></label>
                 <StepUpField proof="mode-sign" value={askToken} onChange={setAskToken} label="Your password" hint="every message — chat spends" />
-                <KButton variant="primary" type="submit" label="Ask" />
+                <KButton variant={view.mint ? "tinted" : "primary"} type="submit" label="Ask" />
               </PostForm>
             </>
           )}
@@ -2484,7 +2484,7 @@ export function WelcomeView({ view }: { view: BrowserWelcomeView }) {
     <PostForm action="/settings/lead/on">
       <input type="hidden" name="agent" value={agentId} />
       <input type="hidden" name="return" value="/welcome" />
-      <KButton sm={!primary} variant={primary ? "primary" : "outline"} docked={docked} type="submit" label={label} />
+      <KButton sm={!primary} variant={primary ? "primary" : "tinted"} docked={docked} type="submit" label={label} />
     </PostForm>
   );
   const withCode = (text: string) => text.split("`").map((part, i) => i % 2 === 1 ? <code key={i} className="k-mono">{part}</code> : part);
@@ -2592,8 +2592,8 @@ export function WelcomeView({ view }: { view: BrowserWelcomeView }) {
           {view.project.moreCount > 0 && <KNote>And {plural(view.project.moreCount, "more project")} in <a className="k-link" href="/projects">Projects</a>.</KNote>}
           {view.project.problemWords !== null && <KNotice>{view.project.problemWords}</KNotice>}
           <div className="k-acts welcome-acts">
-            {view.project.notTakingWork && <KLinkButton sm href={view.startBuilderHref} variant={working ? "primary" : "outline"} {...(working ? { className: "k-docked" } : {})} label="Start taking work" />}
-            <KLinkButton sm href={addFolderHref} variant={folderLeads ? "primary" : "outline"} {...(folderLeads ? { className: "k-docked" } : {})} label={folderLabel} />
+            {view.project.notTakingWork && <KLinkButton sm href={view.startBuilderHref} variant={working ? "primary" : "tinted"} {...(working ? { className: "k-docked" } : {})} label="Start taking work" />}
+            <KLinkButton sm href={addFolderHref} variant={folderLeads ? "primary" : "tinted"} {...(folderLeads ? { className: "k-docked" } : {})} label={folderLabel} />
             {view.canAdd && <KLinkButton sm href="/projects/github" label="From GitHub" />}
             {view.canAdd && view.project.samplePath !== null && (
               <PostForm action="/welcome/sample" className="welcome-form">
@@ -2623,10 +2623,10 @@ export function WelcomeView({ view }: { view: BrowserWelcomeView }) {
               <KNote>Describe a change in a sentence or two. Nothing starts until you approve its plan.</KNote>
               {view.task.starters.length > 0 && (
                 <div className="k-ideas" aria-label="Ideas to start from" data-starters="">
-                  {view.task.starters.map(s => <a key={s.href} className="k-btn k-btn-outline k-idea" href={s.href}>{s.label}</a>)}
+                  {view.task.starters.map(s => <a key={s.href} className="k-btn k-btn-tinted k-idea" href={s.href}>{s.label}</a>)}
                 </div>
               )}
-              <KActs><KLinkButton sm href="/tasks/new" variant={taskLeads ? "primary" : "outline"} {...(taskLeads ? { className: "k-docked" } : {})} label="Write a task" /></KActs>
+              <KActs><KLinkButton sm href="/tasks/new" variant={taskLeads ? "primary" : "tinted"} {...(taskLeads ? { className: "k-docked" } : {})} label="Write a task" /></KActs>
             </>
           )}
         </section>

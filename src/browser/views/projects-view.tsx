@@ -123,7 +123,7 @@ export function ProjectsView({ view }: { view: BrowserProjectsView; csrf: string
   const pending = checking.filter(one => one.unavailable !== true);
   const unavailable = checking.filter(one => one.unavailable === true);
   const empty = view.recent.length === 0 && view.available.length === 0 && blocked.length === 0 && checking.length === 0;
-  // A clone review waiting is the screen's one primary; Add project steps back to outline (and, on a phone, to the
+  // A clone review waiting is the screen's one primary; Add project steps back to tinted (and, on a phone, to the
   // header's trailing button, since the dock is the review's).
   const primary = view.add.review === null;
   const open = (event: { currentTarget: HTMLElement }) => { setTrigger(event.currentTarget); setAdding(true); };
@@ -135,7 +135,7 @@ export function ProjectsView({ view }: { view: BrowserProjectsView; csrf: string
   }, [view.add.openOnLoad]);
   return <div className="w-full" data-kit-page>
     <KPageHeader title={view.choosing ? "New task" : "Projects"} {...(view.choosing ? { ctx: "Choose the project it belongs to" } : {})}
-      right={<span ref={header}><KButton variant={primary ? "primary" : "outline"} sm lead="plus" label="Add project" docked={primary} aria-haspopup="dialog" onClick={open} /></span>}
+      right={<span ref={header}><KButton variant={primary ? "primary" : "tinted"} sm lead="plus" label="Add project" docked={primary} aria-haspopup="dialog" onClick={open} /></span>}
       {...(primary ? {} : { trailing: <KButton variant="ghost" iconOnly="plus" label="Add project" aria-haspopup="dialog" onClick={open} /> })} />
     {(view.problem !== null || view.said !== null) && <div className="px-6 pt-4 phone:px-4">
       {view.problem !== null && <KNotice>{view.problem}</KNotice>}
@@ -151,7 +151,7 @@ export function ProjectsView({ view }: { view: BrowserProjectsView; csrf: string
             <PostForm action="/projects/retry-access">
               <input type="hidden" name="repo" value={one.path} />
               <input type="hidden" name="action" value="retry" />
-              <KButton sm variant="outline" type="submit" label={one.checking ? "Checking…" : "Try again"} />
+              <KButton sm type="submit" label={one.checking ? "Checking…" : "Try again"} />
             </PostForm>
             <PostForm action="/projects/retry-access">
               <input type="hidden" name="repo" value={one.path} />

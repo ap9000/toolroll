@@ -403,7 +403,7 @@ export function ItemDetailBody({
                   </KNotice>
                   <div className="rm-form-actions">
                     <KButton variant="ghost" sm label="Load latest" onClick={loadLatestDraft} />
-                    <KButton variant="outline" sm label="Save my draft" busy={editBusy ? "Saving…" : false} disabled={editBusy} onClick={() => { void saveEdit(true); }} />
+                    <KButton sm label="Save my draft" busy={editBusy ? "Saving…" : false} disabled={editBusy} onClick={() => { void saveEdit(true); }} />
                   </div>
                 </div>
               )}
@@ -415,7 +415,7 @@ export function ItemDetailBody({
               </KField>
               <div className="rm-form-actions">
                 <KButton variant="ghost" sm label="Cancel" onClick={() => { setEditing(false); setRemoteChanged(false); }} />
-                <KButton variant="outline" sm type="submit" label="Save" busy={editBusy ? "Saving…" : false} disabled={editBusy} />
+                <KButton sm type="submit" label="Save" busy={editBusy ? "Saving…" : false} disabled={editBusy} />
               </div>
             </form>
           ) : (
@@ -491,7 +491,7 @@ export function ItemDetailBody({
                     onChange={e => setNewSubTitle(e.target.value)}
                     maxLength={200}
                   />
-                  <KButton variant="outline" sm type="submit" label="Add" />
+                  <KButton sm type="submit" label="Add" />
                 </form>
               )}
             </section>
@@ -539,7 +539,7 @@ export function ItemDetailBody({
                   value={newDepTarget}
                   onChange={e => setNewDepTarget(e.target.value)}
                 />
-                <KButton variant="outline" sm type="submit" label="Link" />
+                <KButton sm type="submit" label="Link" />
               </form>
             )}
           </section>
@@ -586,7 +586,7 @@ export function ItemDetailBody({
                   onChange={e => setCommentBody(e.target.value)}
                 />
                 <div className="rm-form-actions">
-                  <KButton variant="outline" sm type="submit" label="Comment" busy={commentBusy ? "Posting…" : false} disabled={commentBusy || commentBody.trim() === ""} />
+                  <KButton sm type="submit" label="Comment" busy={commentBusy ? "Posting…" : false} disabled={commentBusy || commentBody.trim() === ""} />
                 </div>
               </form>
             )}
@@ -722,7 +722,7 @@ export function ItemDetailBody({
                     value={newLabel}
                     onChange={e => setNewLabel(e.target.value)}
                   />
-                  <KButton variant="outline" sm type="submit" label="Add" />
+                  <KButton sm type="submit" label="Add" />
                 </form>
               )}
             </div>
@@ -738,7 +738,7 @@ export function ItemDetailBody({
             {detail.canEdit && (
               <div className="rm-prop-row">
                 <KButton
-                  variant="outline"
+                  variant="tinted"
                   sm
                   label={item.archivedAt ? "Restore item" : "Archive item"}
                   onClick={() => { void patchItem({ archived: !item.archivedAt }); }}

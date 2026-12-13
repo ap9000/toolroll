@@ -324,7 +324,7 @@ export function DecisionCard({
       </span>
       <span className="so-decide-act" data-decide-act="replan" data-recommended={replanRec ? "true" : undefined}>
         <KButton
-          variant="outline"
+          variant="tinted"
           label="Plan it differently"
           busy={busyAct === "replan" ? "Sending…" : false}
           disabled={disabled}

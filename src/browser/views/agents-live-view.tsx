@@ -291,9 +291,9 @@ function nowLineOf(tile: Tile, stream: Stream, now: number): string {
   return stepNow(stream.main) ?? tile.now ?? "";
 }
 
-const ACT_BTN = "inline-flex h-7 items-center justify-center rounded-md border border-[var(--so-input-line)] bg-[var(--so-raised)] px-2.5 text-[12px] font-medium text-foreground transition-colors hover:border-[var(--so-field-line)] hover:bg-[var(--so-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-signal)] disabled:opacity-50 phone:min-h-9 phone:px-3";
-const ACT_BTN_DANGER = "inline-flex h-7 items-center justify-center rounded-md border border-[var(--so-danger)]/35 bg-[var(--so-danger-soft)] px-2.5 text-[12px] font-medium text-[var(--so-danger)] transition-colors hover:border-[var(--so-danger)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-danger)] disabled:opacity-50 phone:min-h-9 phone:px-3";
-const ACT_BTN_PRIMARY = "inline-flex h-7 items-center justify-center rounded-md border border-[var(--so-signal)] bg-[var(--so-signal)] px-2.5 text-[12px] font-medium text-[var(--so-on-signal)] transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-signal)] disabled:opacity-50 phone:min-h-9 phone:px-3";
+const ACT_BTN = "inline-flex h-7 items-center justify-center rounded-md bg-[var(--tr-surface-raised)] px-2.5 text-[12px] font-medium text-foreground transition-colors hover:bg-[var(--so-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-signal)] disabled:opacity-50 phone:min-h-11 phone:px-3";
+const ACT_BTN_DANGER = "inline-flex h-7 items-center justify-center rounded-md bg-[var(--so-danger-soft)] px-2.5 text-[12px] font-medium text-[var(--so-danger)] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-danger)] disabled:opacity-50 phone:min-h-11 phone:px-3";
+const ACT_BTN_PRIMARY = "inline-flex h-7 items-center justify-center rounded-md bg-[var(--so-signal)] px-2.5 text-[12px] font-medium text-[var(--so-on-signal)] transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-signal)] disabled:opacity-50 phone:min-h-11 phone:px-3";
 
 function RunPills({ tile, stream, childrenCount }: { tile: Tile; stream: Stream; childrenCount: number }) {
   const helpers = Math.max(tile.subagentCount ?? 0, childrenCount);
@@ -817,7 +817,7 @@ function SaveBranch({ id }: { id: string }) {
       .finally(() => setBusy(false));
   };
   return <div className="flex flex-col gap-1" data-live-thread-save>
-    <span><KButton variant="outline" sm label={busy ? "Saving…" : "Save as branch"} disabled={busy} onClick={save} /></span>
+    <span><KButton sm label={busy ? "Saving…" : "Save as branch"} disabled={busy} onClick={save} /></span>
     {said !== null && <p className={`text-caption ${said.ok ? "text-foreground" : "text-destructive"}`} role="status">{said.words}</p>}
   </div>;
 }

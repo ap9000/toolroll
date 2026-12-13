@@ -717,7 +717,7 @@ function AlertsGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record
                 proof: "push-subscribe",
                 action: "/push/subscribe",
                 hidden: { endpoint: "", p256dh: "", auth: "" },
-                save: { label: "Get alerts on this device", variant: "outline" },
+                save: { label: "Get alerts on this device", variant: "tinted" },
                 native: true,
                 confirm: "Get alerts on this device",
                 fields: [],

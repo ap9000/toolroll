@@ -919,7 +919,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
       )}
       {!view.running && view.diff.changedFiles.length > 0 ? (
         <PostForm action={`/direct-chats/${encodeURIComponent(view.id)}/ship-review`}>
-          <KButton variant="primary" type="submit" label="Review Ship" />
+          <KButton type="submit" label="Review Ship" />
         </PostForm>
       ) : view.ships.length === 0 && (
         <KNote>{view.running ? "Ship opens when it finishes." : "Nothing to ship yet."}</KNote>

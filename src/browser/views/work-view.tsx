@@ -76,14 +76,14 @@ const dismissing = new Set<number>();
 function DismissHarnessProblemButton({
   problemId,
   rowId,
-  variant = "outline",
+  variant = "tinted",
   sm = true,
   onDone,
   onError,
 }: {
   problemId: number;
   rowId: string;
-  variant?: "primary" | "outline" | "ghost";
+  variant?: "primary" | "tinted" | "ghost";
   sm?: boolean;
   onDone: (id: string, words: string) => void;
   onError: (msg: string) => void;
@@ -442,7 +442,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
         label: one.label, current: one.key === activeFilter, act: () => { if (one.key !== activeFilter) window.location.assign(one.href); },
       })))} />}
     {!oneColumn && sortable && <span data-needs-order={order}><NeedsOrderSelect order={order} onChange={sort} /></span>}
-    {!oneColumn && selectable && <KButton sm variant={selecting ? "outline" : "ghost"} label={select.label}
+    {!oneColumn && selectable && <KButton sm variant={selecting ? "tinted" : "ghost"} label={select.label}
       aria-pressed={selecting} data-work-select-toggle="" onClick={select.act} />}
     <ToolsMenu view={view.list} more={[
       ...(oneColumn && selectable ? [select] : []),
@@ -498,7 +498,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
         <KEmpty
           title="Swipe to decide is off on this device."
           text="Turn it on in Settings → Appearance to review decisions as a deck."
-          action={<KLinkButton sm variant="outline" label="Open Appearance settings" href="/settings/general" />}
+          action={<KLinkButton sm label="Open Appearance settings" href="/settings/general" />}
         />
       )
     ) : <>
@@ -506,7 +506,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
       <div className="so-work-team-filter" role="group" aria-label="Team filter" data-team-filter={teamFilter}
         style={{ display: "flex", gap: "6px", alignItems: "center", padding: "0 0 8px", flexWrap: "wrap" }}>
         {([["everyone", "Everyone"], ["mine", "Assigned to me"], ["team", "Waiting on team"], ["unassigned", "Unassigned"]] as const).map(([key, label]) => (
-          <KButton key={key} sm variant={teamFilter === key ? "outline" : "ghost"} label={label}
+          <KButton key={key} sm variant={teamFilter === key ? "tinted" : "ghost"} label={label}
             aria-pressed={teamFilter === key} onClick={() => setTeamFilter(key)} />
         ))}
       </div>
@@ -528,7 +528,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
             <div className="so-work-select-bar" role="region" aria-label="Bulk actions" data-work-select-bar="">
               <span className="k-note">{picked.size} selected</span>
               <span className="k-grow" />
-              <KButton sm variant="outline" label="Move to Roadmap" disabled={picked.size === 0} data-work-bulk-move=""
+              <KButton sm label="Move to Roadmap" disabled={picked.size === 0} data-work-bulk-move=""
                 onClick={event => openMoveDialog(event.currentTarget)} />
               <KButton sm variant="ghost" label="Clear" onClick={() => { setPicked(new Set()); setSelecting(false); }} />
             </div>
@@ -670,7 +670,7 @@ function HarnessProblemPanel({
           onError={setError}
         />
       )}
-      {row.action && <KLinkButton variant="outline" label={row.action.label} href={row.action.href} />}
+      {row.action && <KLinkButton label={row.action.label} href={row.action.href} />}
     </div>
     {error !== "" && <KNotice>{error}</KNotice>}
   </>;
@@ -1068,7 +1068,7 @@ function ResultDecision({ item, href, workspace, again, onDone, onSettled }: { i
     {snapshot.sendBack !== null && <form className="so-work-send" onSubmit={event => { event.preventDefault(); void press("send"); }} data-work-send-back="">
       <KField label="What should change?">{({ id }) => <KTextarea id={id} rows={1} value={note} disabled={busy !== null}
         onChange={event => { setNote(event.target.value); drafts?.set(draftKey, event.target.value); }} />}</KField>
-      <KButton type="submit" variant={snapshot.accept || checks ? "outline" : "primary"} busy={busy === "sending" ? "Sending…" : false}
+      <KButton type="submit" variant={snapshot.accept || checks ? "tinted" : "primary"} busy={busy === "sending" ? "Sending…" : false}
         label={snapshot.sendBack.buildNow ? "Send back and build" : verbs.sendBack}
         aria-disabled={!armed || busy !== null ? true : undefined} disabled={!note.trim() || busy !== null} />
     </form>}

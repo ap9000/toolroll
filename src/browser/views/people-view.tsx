@@ -67,7 +67,7 @@ function PeopleListView({ view }: { view: PeopleDataView }): React.ReactElement 
                   proof: "flexible-sign-in-clear",
                   action: "/settings/flexible-sign-in-clear",
                   hidden: { person: person.name },
-                  save: { label: "Remove their Claude sign-in for threads", variant: "outline" },
+                  save: { label: "Remove their Claude sign-in for threads", variant: "tinted" },
                   confirm: `Remove ${person.name}’s Claude sign-in for threads`,
                   note: "Their threads can't reach Claude until they add one again. Toolroll never shows or sets anyone's sign-in.",
                   fields: [],
@@ -120,7 +120,7 @@ function PeopleListView({ view }: { view: PeopleDataView }): React.ReactElement 
                         proof: "people-close",
                         action: "/people/invite-revoke",
                         hidden: { id: String(inv.id) },
-                        save: { label: "Cancel invite", variant: "outline", sm: true },
+                        save: { label: "Cancel invite", variant: "tinted", sm: true },
                         confirm: "Cancel this invite",
                         fields: [],
                       }}
@@ -268,7 +268,7 @@ function PersonAuditView({ audit }: { audit: PeopleAuditData }): React.ReactElem
           <KActs>
             <KLinkButton
               href={`/people?person=${encodeURIComponent(audit.name)}${audit.tokenFilter ? `&token-name=${encodeURIComponent(audit.tokenFilter)}` : ""}&before=${encodeURIComponent(audit.nextCursor)}`}
-              variant="outline"
+              variant="tinted"
               sm
               label="Older activity"
             />
@@ -292,7 +292,7 @@ export function PeopleView({ view }: { view: Extract<SettingsBrowserView, { kind
 
 export function SessionsView({ data, said, problem }: { data: SessionsViewData; said: string | null; problem: string | null }): React.ReactElement {
   // An act on this page (sign out, revoke): one button, nothing to prove (the proof row covers only making a token).
-  const act = (fields: Record<string, string>, label: string, variant: "outline" | "danger" = "outline") => (
+  const act = (fields: Record<string, string>, label: string, variant: "tinted" | "danger" = "tinted") => (
     <SettingsSectionForm form={{ action: "/settings/sessions", hidden: { ...fields, ...(data.everyone ? { everyone: "1" } : {}) }, save: { label, variant, sm: true }, fields: [] }} />
   );
   return (
@@ -418,7 +418,7 @@ export function SessionsView({ data, said, problem }: { data: SessionsViewData; 
               proof: "request-limits",
               action: "/settings/request-limits",
               hidden: { target: "*", action: "clear" },
-              save: { label: "Use defaults for everyone", variant: "outline" },
+              save: { label: "Use defaults for everyone", variant: "tinted" },
               confirm: "Put everyone's tokens back on the default limits",
               fields: [],
             }}

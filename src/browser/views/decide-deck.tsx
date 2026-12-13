@@ -1153,7 +1153,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
       <section className="dd-shell" aria-label="Swipe to decide" data-decide-deck="error">
         <KNotice>{loadError}</KNotice>
         <div>
-          <KButton variant="outline" sm label="Try again" onClick={() => { void loadDeck(false); }} />
+          <KButton sm label="Try again" onClick={() => { void loadDeck(false); }} />
         </div>
       </section>
     );
@@ -1259,7 +1259,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
                     <span className="dd-undo-meta">Sending in {secs}s</span>
                   </p>
                   <KButton
-                    variant="outline"
+                    variant="tinted"
                     sm
                     label={revIndex === 0 ? "Undo (z)" : "Undo"}
                     data-deck-undo-btn=""
@@ -1286,7 +1286,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
           <KEmpty
             title="Nothing waiting to decide."
             text={pendingQueue.length > 0 ? "Waiting to finish your recent swipes." : "Needs-you tasks and Roadmap Inbox items appear here."}
-            action={<KLinkButton sm variant="outline" label="Back to Work" href={listHref} />}
+            action={<KLinkButton sm label="Back to Work" href={listHref} />}
           />
         )
       ) : (
@@ -1399,7 +1399,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
             <div className="dd-actions" data-deck-actions="">
               {leftLabel !== null && (
                 <KButton
-                  variant="outline"
+                  variant="tinted"
                   label={leftLabel}
                   data-deck-act="left"
                   onClick={event => { if (pressedByPerson(event)) triggerDirection("left", event.currentTarget); }}
@@ -1408,7 +1408,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
 
               {currentCard.upChoice !== null && (
                 <KButton
-                  variant="outline"
+                  variant="tinted"
                   label={currentCard.upChoice.label}
                   data-deck-act="up"
                   onClick={event => { if (pressedByPerson(event)) triggerDirection("up", event.currentTarget); }}
@@ -1425,7 +1425,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
                   />
                 ) : (
                   <KLinkButton
-                    variant="outline"
+                    variant="tinted"
                     label="Open card"
                     href={currentCard.href}
                     data-deck-act="open-card"
@@ -1480,7 +1480,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
             <div className="dd-sheet-acts">
               <KButton variant="ghost" label="Cancel" disabled={noteBusy} onClick={() => setNotePrompt(null)} />
               <KButton
-                variant="outline"
+                variant="tinted"
                 type="submit"
                 label={notePrompt.choice.label}
                 busy={noteBusy ? "Sending…" : false}
@@ -1513,7 +1513,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
                   </div>
                   {allowed ? (
                     <KButton
-                      variant="outline"
+                      variant="tinted"
                       sm
                       label={choice.label}
                       onClick={event => {

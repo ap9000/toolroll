@@ -1,11 +1,11 @@
-/** Buttons: one primary per screen; outline and ghost for everything else; danger for an irreversible act. Rules: DESIGN.md; same markup as src/server/kit.ts. */
+/** Buttons: one primary per screen; tinted and ghost for everything else; danger for an irreversible act. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import type { ComponentProps } from "react";
 import { type KitIcon } from "../../../design/kit.js";
 import { cn } from "./utils.js";
 import { KIcon } from "./k-icon.js";
 
 export type KButtonProps = Omit<ComponentProps<"button">, "children"> & {
-  variant?: "primary" | "outline" | "ghost" | "danger";
+  variant?: "primary" | "tinted" | "ghost" | "danger";
   sm?: boolean;
   iconOnly?: KitIcon;
   lead?: KitIcon;
@@ -16,7 +16,7 @@ export type KButtonProps = Omit<ComponentProps<"button">, "children"> & {
   busy?: string | false;
 };
 
-export function KButton({ variant = "outline", sm, iconOnly, lead, label, docked, busy, className, type = "button", ...props }: KButtonProps) {
+export function KButton({ variant = "tinted", sm, iconOnly, lead, label, docked, busy, className, type = "button", ...props }: KButtonProps) {
   return <button type={type} className={cn("k-btn", `k-btn-${variant}`, sm && "k-btn-sm", iconOnly && "k-btn-icon", docked && "k-docked", busy && "busy", className)}
     aria-label={iconOnly ? label : undefined} title={iconOnly ? label : undefined} aria-busy={busy ? true : undefined} {...props}>
     {iconOnly ? <KIcon name={iconOnly} /> : <span className="k-face">{busy ? <><span className="k-spin" aria-hidden="true" />{busy}</> : <>{lead && <KIcon name={lead} small />}{label}</>}</span>}
@@ -24,6 +24,6 @@ export function KButton({ variant = "outline", sm, iconOnly, lead, label, docked
 }
 
 /** A link that looks like a button (navigation is never the screen's primary act). */
-export function KLinkButton({ variant = "outline", sm, label, lead, className, ...props }: Omit<ComponentProps<"a">, "children"> & { variant?: "outline" | "ghost" | "primary"; sm?: boolean; label: string; lead?: KitIcon }) {
+export function KLinkButton({ variant = "tinted", sm, label, lead, className, ...props }: Omit<ComponentProps<"a">, "children"> & { variant?: "tinted" | "ghost" | "primary"; sm?: boolean; label: string; lead?: KitIcon }) {
   return <a className={cn("k-btn", `k-btn-${variant}`, sm && "k-btn-sm", className)} {...props}><span className="k-face">{lead && <KIcon name={lead} small />}{label}</span></a>;
 }

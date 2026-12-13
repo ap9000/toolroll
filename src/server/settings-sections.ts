@@ -775,7 +775,7 @@ function flexibleSignInSection(deps: GeneralDeps): SectionImpl<SignInSummary> {
         : status.state === "refused"
           ? "Claude didn't accept it. Run claude setup-token again and replace it."
           : `Saved ${status.savedAt.slice(0, 10)}. ${signInCheckWords(statusCheck(status))} It powers only threads you start; a password reset ends it.`;
-      const actions: Array<{ label: string; href: string; variant?: "primary" | "outline" | "ghost"; sm?: boolean }> = [];
+      const actions: Array<{ label: string; href: string; variant?: "primary" | "tinted" | "ghost"; sm?: boolean }> = [];
       if (summary.canSave) actions.push({ label: status.state === "none" ? "Add" : "Replace", href: "/settings/change/flexible-sign-in", sm: true });
       if (status.state !== "none" && summary.canCheck) actions.push({ label: "Check again", href: "/settings/change/flexible-sign-in-check", variant: "ghost", sm: true });
       if (status.state !== "none" && summary.canRemove) actions.push({ label: "Remove", href: "/settings/change/flexible-sign-in-clear", variant: "ghost", sm: true });

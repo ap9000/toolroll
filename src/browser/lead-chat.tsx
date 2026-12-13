@@ -234,7 +234,7 @@ function ChatControls({ controls }: { controls: BrowserChatControls }) {
 /** ↓ "Jump to the latest message": shown while the reader is above it; at the bottom the thread follows new words. */
 function JumpToLatest() {
   const { isAtBottom, scrollToBottom } = useStickToBottomContext();
-  return isAtBottom ? null : <KButton variant="outline" iconOnly="chevron" label="Jump to the latest message" className="lc-jump"
+  return isAtBottom ? null : <KButton iconOnly="chevron" label="Jump to the latest message" className="lc-jump"
     onClick={() => { void scrollToBottom({ animation: "instant" }); }} />;
 }
 
@@ -403,7 +403,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const warning = !storageAvailable ? "Draft stays on this page only." : draft.text.length > chat.maxChars - 200 ? `${draft.text.length} / ${chat.maxChars}` : null;
   const suggest = (text: string) => { edit(withSuggestion(draft.text, text)); focusBox(); };
   const starters = (words: readonly string[]) => <div className="lc-sugs">{words.map(one =>
-    <KButton key={one} variant="outline" label={dock ? pillWords(one) : one.replace(/: $/, "")} onClick={() => suggest(one)} />)}</div>;
+    <KButton key={one} label={dock ? pillWords(one) : one.replace(/: $/, "")} onClick={() => suggest(one)} />)}</div>;
   return <div className={dock ? "so-lead-chat lc lc-docked" : "so-lead-chat lc"} data-workspace-chat>
     {!dock && <KPageHeader title="Chat" right={<>
       {newChat && <PostForm action="/chat/mate/end" className="lc-tb-form"><input type="hidden" name="return" value="/chat" />
@@ -454,7 +454,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
     </ConversationContent><JumpToLatest /></Conversation>
     <div className="so-composer-area lc-dock">
       {delivery && <div className="lc-connection" role={stale ? "alert" : "status"}><span>{delivery}</span>
-        {stale ? <KButton variant="outline" sm onClick={controller.reconnect} label="Reconnect" /> : !sending && !offline && <KButton variant="ghost" sm onClick={() => { void controller.check(); }} label="Check again" />}
+        {stale ? <KButton sm onClick={controller.reconnect} label="Reconnect" /> : !sending && !offline && <KButton variant="ghost" sm onClick={() => { void controller.check(); }} label="Check again" />}
       </div>}
       {stopping !== "idle" && stopping !== "busy" && <p className="lc-said k-err" role="alert">{stopping}</p>}
       <PostForm ref={form} onSubmit={event => { void submit(event); }} action="/chat" data-workspace-composer data-chat-task={chat.taskId ?? ""} data-chat-user={chat.user} data-chat-version={chat.version} aria-busy={sending} className="lc-form">

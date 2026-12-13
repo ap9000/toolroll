@@ -205,7 +205,7 @@ describe("the page", () => {
     expect(page.body).toContain("If macOS asks whether Toolroll may accept incoming connections, click Allow. Phones can't reach this Mac while it's asleep.");
     expect(page.body).toContain("Pair an iPhone");
     expect(page.body).toContain('action="/settings/phone/pair"');
-    // The relay switch is an outline; Pair an iPhone is the page's one primary.
+    // The relay switch is secondary; Pair an iPhone is the page's one primary.
     expect(primaries(page.body)).toBe(1);
     expect(page.body).toMatch(/k-btn-primary[^>]*><span class="k-face">Pair an iPhone/);
     expect(page.body).not.toContain("this computer");

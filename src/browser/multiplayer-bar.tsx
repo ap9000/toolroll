@@ -330,7 +330,7 @@ export function TaskMultiplayerBar({
           {!cand.promotedAt && !cand.stale && (
             <KButton
               sm
-              variant="primary"
+              variant="tinted"
               label="Promote to central Run"
               busy={busy === cand.id ? "Promoting…" : false}
               onClick={() => {
@@ -341,7 +341,7 @@ export function TaskMultiplayerBar({
           {cand.promotedAt && cand.canOpenPr && !cand.publication && (
             <KButton
               sm
-              variant="primary"
+              variant="tinted"
               label="Open PR"
               busy={busy === `pr:${cand.id}` ? "Opening PR…" : false}
               onClick={() => {

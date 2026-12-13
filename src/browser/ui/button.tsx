@@ -13,7 +13,6 @@ export const buttonVariants = cva(
         default: "bg-primary text-primary-foreground hover:bg-primary/90",
         attention: "bg-attention text-on-attention hover:bg-[var(--so-signal-hover)]",
         destructive: "bg-destructive-soft text-destructive hover:bg-destructive/15",
-        outline: "bg-card text-foreground shadow-[var(--so-pill-shadow)] hover:bg-accent",
         secondary: "bg-secondary text-secondary-foreground hover:bg-accent",
         ghost: "bg-transparent text-muted-foreground hover:bg-accent hover:text-foreground",
         link: "bg-transparent text-foreground underline underline-offset-4 decoration-border hover:decoration-muted-foreground",

@@ -370,7 +370,7 @@ export function ControlPageView({ view }: { view: Extract<SettingsBrowserView, {
             ? "Repository instructions are installed."
             : (setup.instructionsNote ?? "Add Toolroll workflow instructions to this repository.")}
         </KNote>
-        <PostButton action="/control/instructions-preview" fields={{ repo: setup.repo }} variant="outline" label="Preview instructions" acts />
+        <PostButton action="/control/instructions-preview" fields={{ repo: setup.repo }} variant="tinted" label="Preview instructions" acts />
       </KSettingsSection>
     </KSettingsShell>
   );
@@ -606,7 +606,7 @@ export function ModelsPageView({
               />
               <KActs>
                 <KButton
-                  variant={previewing || selectedPreset === "" ? "outline" : "primary"}
+                  variant={previewing || selectedPreset === "" ? "tinted" : "primary"}
                   docked={!previewing && selectedPreset !== ""}
                   type="submit"
                   label="Review changes"
@@ -752,7 +752,7 @@ export function ModelsPageView({
                       <KNote>Every task is still approved, and keeps the model it was approved with.</KNote>
                       <StepUpField proof="models-rules" id="models-accept-pw" value={acceptPw} onChange={setAcceptPw} />
                       <KActs>
-                        <KButton variant="primary" type="submit" label={s.review.save} />
+                        <KButton type="submit" label={s.review.save} />
                         <KLinkButton variant="ghost" href={`${scopedHref(s.review.repo)}#models-suggested`} label="Cancel" />
                       </KActs>
                     </HiddenPostForm>
@@ -1297,7 +1297,7 @@ export function ToolsPageView({
                               action: "/settings/tools/connect",
                               native: true,
                               hidden: { ...base, service: tool.name, access: "read" },
-                              save: { label: "Reconnect read-only", variant: "outline" },
+                              save: { label: "Reconnect read-only", variant: "tinted" },
                               confirm: `Reconnect ${tool.name} read-only for ${view.project}`,
                               fields: [],
                             }}
@@ -1398,7 +1398,7 @@ export function ToolsPageView({
                         action: "/settings/tools/connect",
                         native: true,
                         hidden: { ...base, ...(view.kit === null ? {} : { kit: view.kit }), service: conn.id },
-                        save: { label, variant: conn.id === view.wanted ? "primary" : "outline" },
+                        save: { label, variant: conn.id === view.wanted ? "primary" : "tinted" },
                         confirm,
                         fields: [],
                       }}
@@ -1432,7 +1432,7 @@ export function ToolsPageView({
                 action: "/settings/tools/connect",
                 native: true,
                 hidden: { ...base, ...(view.kit === null ? {} : { kit: view.kit }), also: `${conn.id}:${other.repo}` },
-                save: { label: `Also connect ${conn.label} to ${other.project}`, variant: "outline" },
+                save: { label: `Also connect ${conn.label} to ${other.project}`, variant: "tinted" },
                 confirm: `Connect ${conn.label} to ${other.project}`,
                 fields: [],
               }}
@@ -1450,7 +1450,7 @@ export function ToolsPageView({
                 proof: "tools-change",
                 action: "/settings/tools/change",
                 hidden: { ...base, action: "add-catalog" },
-                save: { label: `Add${to}`, variant: "outline" },
+                save: { label: `Add${to}`, variant: "tinted" },
                 confirm: `Add a tool${to}`,
                 fields: [
                   {
@@ -1473,7 +1473,7 @@ export function ToolsPageView({
                 proof: "tools-change",
                 action: "/settings/tools/change",
                 hidden: { ...base, action: "add-custom" },
-                save: { label: `Add${to}`, variant: "outline" },
+                save: { label: `Add${to}`, variant: "tinted" },
                 confirm: `Add your own tool${to}`,
                 fields: [
                   {
@@ -1530,7 +1530,7 @@ export function ToolsPageView({
               proof: "tools-change",
               action: "/settings/tools/change",
               hidden: { ...base, action: "import" },
-              save: { label: `Add selected${to}`, variant: "outline" },
+              save: { label: `Add selected${to}`, variant: "tinted" },
               confirm: `Add tools found on this computer${to}`,
               fields: [],
             }}
@@ -2405,7 +2405,7 @@ export function ProjectSettingsPageView({
                 proof: "project-live-view",
                 action: "/settings/project/live-view",
                 hidden: { repo: view.repo, act: "on", nonce: view.liveView.nonce ?? "" },
-                save: { label: "Show commands", variant: "outline" },
+                save: { label: "Show commands", variant: "tinted" },
                 confirm: "Show this project's commands in the live view",
                 fields: [],
               }}
@@ -2541,7 +2541,7 @@ function ReleaseApprovalSection({ release: view }: { release: ReleaseApprovalVie
       ] }} />
       <HiddenPostForm action="/release/start" hiddenFields={{ repo: view.repo }} className="k-form" data-release-start-form="">
         <KActs>
-          <KButton sm variant="outline" type="submit" label="Start release" />
+          <KButton sm type="submit" label="Start release" />
         </KActs>
       </HiddenPostForm>
     </KSettingsSection>
@@ -2862,7 +2862,7 @@ export function UpdatesPageView({
           </div>
           {journal.cancellable ? (
             <KActs>
-              <PostButton action="/settings/updates/cancel" label="Cancel update" variant="outline" />
+              <PostButton action="/settings/updates/cancel" label="Cancel update" variant="tinted" />
             </KActs>
           ) : null}
         </KSettingsSection>
@@ -2907,7 +2907,7 @@ export function UpdatesPageView({
                 proof: "updates",
                 action: "/settings/updates",
                 hidden: { version: view.rollbackTo },
-                save: { label: `Roll back to ${view.rollbackTo}`, variant: "outline", sm: true },
+                save: { label: `Roll back to ${view.rollbackTo}`, variant: "tinted", sm: true },
                 confirm: `Roll back to ${view.rollbackTo}`,
                 fields: [],
               }}
@@ -2978,7 +2978,7 @@ export function KnowledgePageView({ state }: { state: Extract<SettingsBrowserVie
                         identity: "",
                         revision: String(v.revision),
                         restore: String(v.revision),
-                      }} variant="outline" label="Restore" />
+                      }} variant="tinted" label="Restore" />
                   }
                 />
               ))}
@@ -3091,7 +3091,7 @@ export function KnowledgePageView({ state }: { state: Extract<SettingsBrowserVie
           </div>
         ) : null}
         {v.indexDetail ? <KNote>{v.indexDetail}</KNote> : null}
-        <PostButton action="/settings/knowledge/refresh" fields={{ repo: v.repo }} variant="outline" label="Refresh code index" acts />
+        <PostButton action="/settings/knowledge/refresh" fields={{ repo: v.repo }} variant="tinted" label="Refresh code index" acts />
       </KSettingsSection>
 
       <KSettingsSection id="knowledge-decisions" title={`Decisions (${v.decisions.length})`}>
@@ -3185,7 +3185,7 @@ export function LearningPageView({ state }: { state: Extract<SettingsBrowserView
                         lesson: String(lesson.id),
                         version: String(lesson.version),
                         sha: lesson.sha,
-                      }} variant="outline" label={lesson.state === "active" ? "Disable" : "Adopt"} />
+                      }} variant="tinted" label={lesson.state === "active" ? "Disable" : "Adopt"} />
                   )
                 }
               />
@@ -3474,7 +3474,7 @@ export function ChatAppPageView({ data, said, problem }: { data: ChatAppViewData
         ) : null}
         {data.manifestHref ? (
           <KActs>
-            <KLinkButton href={data.manifestHref} variant="outline" sm label="Download Slack app manifest" />
+            <KLinkButton href={data.manifestHref} sm label="Download Slack app manifest" />
           </KActs>
         ) : null}
         {data.webhookUrl ? <KFacts rows={[["Webhook URL", <KCode>{data.webhookUrl}</KCode>]]} /> : null}
@@ -3507,7 +3507,7 @@ export function ChatAppPageView({ data, said, problem }: { data: ChatAppViewData
               A reply hasn't reached your phone
               {data.retryForm.details && data.retryForm.details.length > 0 ? `: ${data.retryForm.details.join(" · ")}` : "."}
             </KNotice>
-            <PostButton action={data.retryForm.action} variant="outline" label={`Retry ${data.retryForm.pendingCount} unsent replies`} acts />
+            <PostButton action={data.retryForm.action} variant="tinted" label={`Retry ${data.retryForm.pendingCount} unsent replies`} acts />
           </div>
         ) : null}
         {data.notes.map((n, idx) => (
@@ -3637,16 +3637,16 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
                 {b.ignoredParts.length ? <KNote>{b.ignoredParts.map(part => ({ hooks: "Hooks", agents: "Subagents", commands: "Commands", mcp: "Tool servers" })[part]).join(", ")} in this plug-in don't run in Toolroll.</KNote> : null}
                 {b.heldUpdate ? <KNotice>Update held · <KCode>{b.heldUpdate.commit.slice(0, 12)}</KCode>. {b.heldUpdate.reasons.join("; ")}</KNotice> : null}
                   {b.heldUpdate && state.canManageLibrary ? <KActs>
-                    <PostButton action="/settings/skills/library" fields={{ repo: state.repo ?? "", revision: String(lib.revision), pin: b.pinnedCommit, action: "apply-held", bundle: b.id, held: b.heldUpdate.commit }} variant="outline" label="Apply held update" />
+                    <PostButton action="/settings/skills/library" fields={{ repo: state.repo ?? "", revision: String(lib.revision), pin: b.pinnedCommit, action: "apply-held", bundle: b.id, held: b.heldUpdate.commit }} variant="tinted" label="Apply held update" />
                     <PostButton action="/settings/skills/library" fields={{ repo: state.repo ?? "", revision: String(lib.revision), pin: b.pinnedCommit, action: "dismiss-held", bundle: b.id }} variant="ghost" label="Dismiss update" />
                   </KActs> : null}
                 <KDisclose summary="Source and actions">
                   <KFacts rows={[["Source", b.sourceKind === "github" ? <a href={b.url} rel="noreferrer">{b.url}</a> : b.url], [b.sourceKind === "github" ? "Commit" : "Content", <KCode>{b.pinnedCommit.slice(0, 12)}</KCode>]]} />
                   {state.canManageLibrary ? <KActs>
-                    <PostButton action="/settings/skills/library" fields={{ repo: state.repo ?? "", revision: String(lib.revision), pin: b.pinnedCommit, action: "sweep-bundle", bundle: b.id }} variant="outline" label={b.sourceKind === "local" ? "Reload" : "Update"} />
-                    {b.previousCommit ? <PostButton action="/settings/skills/library" fields={{ repo: state.repo ?? "", revision: String(lib.revision), pin: b.pinnedCommit, action: "rollback-bundle", bundle: b.id }} variant="outline" label="Roll back" /> : null}
-                    <PostButton action="/settings/skills/library" fields={{ repo: state.repo ?? "", revision: String(lib.revision), pin: b.pinnedCommit, action: "bundle-auto-update", bundle: b.id, autoUpdate: b.autoUpdate ? "0" : "1" }} variant="outline" label={b.autoUpdate ? "Pause auto-update" : "Enable auto-update"} />
-                    <PostButton action="/settings/skills/library" fields={{ repo: state.repo ?? "", revision: String(lib.revision), pin: b.pinnedCommit, action: "remove-bundle", bundle: b.id }} variant="outline" label="Remove" />
+                    <PostButton action="/settings/skills/library" fields={{ repo: state.repo ?? "", revision: String(lib.revision), pin: b.pinnedCommit, action: "sweep-bundle", bundle: b.id }} variant="tinted" label={b.sourceKind === "local" ? "Reload" : "Update"} />
+                    {b.previousCommit ? <PostButton action="/settings/skills/library" fields={{ repo: state.repo ?? "", revision: String(lib.revision), pin: b.pinnedCommit, action: "rollback-bundle", bundle: b.id }} variant="tinted" label="Roll back" /> : null}
+                    <PostButton action="/settings/skills/library" fields={{ repo: state.repo ?? "", revision: String(lib.revision), pin: b.pinnedCommit, action: "bundle-auto-update", bundle: b.id, autoUpdate: b.autoUpdate ? "0" : "1" }} variant="tinted" label={b.autoUpdate ? "Pause auto-update" : "Enable auto-update"} />
+                    <PostButton action="/settings/skills/library" fields={{ repo: state.repo ?? "", revision: String(lib.revision), pin: b.pinnedCommit, action: "remove-bundle", bundle: b.id }} variant="tinted" label="Remove" />
                   </KActs> : null}
                 </KDisclose>
               </KSettingsRecord>
@@ -3675,7 +3675,7 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
                       action: sk.enabled ? "disable-skill" : "enable-skill",
                       sha: sk.sha,
                       ...(state.repo ? { repo: state.repo } : {}),
-                    }} variant="outline" label={sk.enabled ? "Disable" : "Enable"} /> : null
+                    }} variant="tinted" label={sk.enabled ? "Disable" : "Enable"} /> : null
                 }
               />
             ))}
@@ -3714,7 +3714,7 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
                       tool: ls.tool,
                       enabled: ls.enabled ? "0" : "1",
                       ...(state.repo ? { repo: state.repo } : {}),
-                    }} variant="outline" label={ls.enabled ? "Turn off" : "Turn on"} /> : null
+                    }} variant="tinted" label={ls.enabled ? "Turn off" : "Turn on"} /> : null
                 }
               />
             ))}
@@ -3899,7 +3899,7 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
                       hidden: { act: data.hostedEnabled ? "hosted-off" : "hosted-on" },
                       save: {
                         label: data.hostedEnabled ? "Stop connecting from anywhere" : `Connect from anywhere through ${data.hostedHost}`,
-                        variant: "outline",
+                        variant: "tinted",
                       },
                       confirm: data.hostedEnabled ? "Stop connecting from anywhere" : "Connect from anywhere",
                       fields: [],
@@ -3991,7 +3991,7 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
                     </p>
                     <KNote>The QR code is shown only once. If you closed it before scanning, cancel and pair again.</KNote>
                     <KActs>
-                      <PostButton action="/settings/phone/cancel" fields={{ pairing: livePairing.pairSessionId }} variant="outline" label="Cancel" />
+                      <PostButton action="/settings/phone/cancel" fields={{ pairing: livePairing.pairSessionId }} variant="tinted" label="Cancel" />
                     </KActs>
                   </div>
                   <div data-view="code" hidden={activeView !== "code"}>
@@ -4014,7 +4014,7 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
                           pairing: livePairing.pairSessionId,
                           ...(livePairing.setsUpApprovals ? { setup: "1" } : {}),
                         }} variant="primary" label="Codes match — pair" />
-                      <PostButton action="/settings/phone/cancel" fields={{ pairing: livePairing.pairSessionId }} variant="outline" label="Cancel" />
+                      <PostButton action="/settings/phone/cancel" fields={{ pairing: livePairing.pairSessionId }} variant="tinted" label="Cancel" />
                     </KActs>
                     {livePairing.setsUpApprovals ? (
                       <KNote>Confirming also lets this iPhone set up its passkey for approvals in the next 5 minutes.</KNote>
@@ -4083,7 +4083,7 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
                         <KInput name="name" defaultValue={phone.name} maxLength={48} required autoComplete="off" spellCheck={false} />
                       </KFormRow>
                       <KActs>
-                        <KButton type="submit" variant="outline" sm label="Save name" />
+                        <KButton type="submit" sm label="Save name" />
                       </KActs>
                     </HiddenPostForm>
                   </KDisclose>
@@ -4094,7 +4094,7 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
                       action: "/settings/phone/approvals",
                       hidden: { device: phone.deviceId },
                       native: true,
-                      save: { label: "Save", variant: "outline" },
+                      save: { label: "Save", variant: "tinted" },
                       confirm: `Change approvals on ${phone.name}`,
                       fields: [
                         {
@@ -4167,7 +4167,7 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
                 proof: "phone-passkey-enable",
                 action: "/settings/phone/passkey/enable",
                 native: true,
-                save: { label: data.passkeys.enableLabel, variant: "outline" },
+                save: { label: data.passkeys.enableLabel, variant: "tinted" },
                 confirm: "Set up a passkey on iPhone",
                 note: "Gives your paired iPhone 5 minutes to register a passkey for this workspace.",
                 fields: [],
@@ -4205,7 +4205,7 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
                   proof: "phone-passkey-window",
                   action: "/settings/phone/passkey/window",
                   native: true,
-                  save: { label: "Save", variant: "outline" },
+                  save: { label: "Save", variant: "tinted" },
                   confirm: "Change the passkey prompt",
                   note: "Shipping, landing, protected work and exceptions always ask. Opening the app and confirming with your passkey unlocks approvals for this window.",
                   fields: [
