@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import enum ToolrollShared.ChatImageLimits
 import UniformTypeIdentifiers
 #if canImport(PDFKit)
 import PDFKit
@@ -32,6 +33,7 @@ public struct PreparedAttachment: Equatable, Sendable {
 }
 
 public enum ChatPrepError: Error, Equatable, Sendable {
+    case dimensions
     case unreadable
     case tooLarge(limitMB: Int)
     case unsupported
@@ -40,6 +42,7 @@ public enum ChatPrepError: Error, Equatable, Sendable {
     /// The words the composer shows.
     public var message: String {
         switch self {
+        case .dimensions: return ChatImageLimits.dimensionMessage
         case .unreadable: return "That file couldn't be read."
         case .tooLarge(let mb): return "That file is over \(mb) MB."
         case .unsupported: return "Attach a photo, a PDF, or a text, Markdown, JSON or log file."
@@ -50,7 +53,7 @@ public enum ChatPrepError: Error, Equatable, Sendable {
 
 // MARK: - Photos
 
-/// Photos as the Mac takes them: decoded with ImageIO (HEIC included), turned upright, at most 2,048 px on the long
+/// Photos as the Mac takes them: decoded with ImageIO (HEIC included), turned upright, by default 2,048 px on the long
 /// edge, re-encoded as JPEG at quality 0.8 and at most 4 MiB, and stripped of every metadata segment (Exif, GPS, XMP,
 /// IPTC, comments) — only the frame, its tables and a colour profile remain.
 public enum ChatImagePrep {
@@ -65,7 +68,8 @@ public enum ChatImagePrep {
             guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
                   let width = properties[kCGImagePropertyPixelWidth] as? Int,
                   let height = properties[kCGImagePropertyPixelHeight] as? Int,
-                  width > 0, height > 0, width <= 64_000_000 / height else { throw ChatPrepError.tooLarge(limitMB: 4) }
+                  width > 0, height > 0 else { throw ChatPrepError.unreadable }
+            guard ChatImageLimits.accepts(width: width, height: height) else { throw ChatPrepError.dimensions }
             edge = max(width, height)
         }
         var quality = quality

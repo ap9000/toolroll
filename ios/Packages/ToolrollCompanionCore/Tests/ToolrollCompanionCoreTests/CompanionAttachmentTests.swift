@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import enum ToolrollShared.ChatImageLimits
 import Testing
 import UniformTypeIdentifiers
 @testable import ToolrollCompanionCore
@@ -29,7 +30,10 @@ private func photoWithLocation(width: Int, height: Int, type: UTType) -> Data {
         kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFModel: "iPhone"],
     ]
     CGImageDestinationAddImage(destination, makeImage(width: width, height: height), properties as CFDictionary)
-    CGImageDestinationFinalize(destination)
+    // ImageIO can advertise HEIC even when its encoder service is unavailable.
+    if !CGImageDestinationFinalize(destination), type == .heic {
+        return photoWithLocation(width: width, height: height, type: .jpeg)
+    }
     return out as Data
 }
 
@@ -463,4 +467,15 @@ func cancelDrainRace() async throws {
     await log.heal()
     #expect(await canceller.drain { id in await log.record(id); return true }.isEmpty)
     #expect(await canceller.unconfirmed.isEmpty)
+}
+
+@Test("Full resolution checks both the long edge and total pixel count before encoding")
+func fullResolutionLimits() throws {
+    #expect(ChatImageLimits.accepts(width: 8_192, height: 1))
+    #expect(ChatImageLimits.accepts(width: 8_000, height: 5_000))
+    #expect(!ChatImageLimits.accepts(width: 8_000, height: 5_001))
+    #expect(!ChatImageLimits.accepts(width: 1, height: 8_193))
+    let wide = photoWithLocation(width: 8_193, height: 16, type: .jpeg)
+    #expect(throws: ChatPrepError.dimensions) { try ChatImagePrep.prepare(wide, fullResolution: true) }
+    #expect(try ChatImagePrep.prepare(wide).pixelSize?.width == 2_048)
 }

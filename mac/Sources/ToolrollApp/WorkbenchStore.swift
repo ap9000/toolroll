@@ -5,6 +5,7 @@ import Observation
 import SwiftUI
 import ToolrollCore
 import enum ToolrollShared.CanvasNote
+import enum ToolrollShared.ChatImageLimits
 import struct ToolrollShared.WorkActivity
 import UniformTypeIdentifiers
 
@@ -5057,7 +5058,7 @@ public final class WorkbenchStore {
         return await sendLeadMessage(message)
     }
 
-    private func encodeLeadImages(from attachments: [ComposerAttachment]) -> [ToolrollClient.LeadImageUpload] {
+    private func encodeLeadImages(from attachments: [ComposerAttachment]) throws -> [ToolrollClient.LeadImageUpload] {
         let imageItems = attachments.filter { $0.kind == .image }.prefix(4)
         var uploads: [ToolrollClient.LeadImageUpload] = []
         for item in imageItems {
@@ -5069,7 +5070,9 @@ public final class WorkbenchStore {
             }
             let maxSide: CGFloat = 1600
             let full = UserDefaults.standard.bool(forKey: "toolroll.fullResolution")
-            if full && pixelSize.width * pixelSize.height > 64_000_000 { continue }
+            if full && !ChatImageLimits.accepts(width: Int(pixelSize.width), height: Int(pixelSize.height)) {
+                throw ToolrollClientError.refused(ChatImageLimits.dimensionMessage)
+            }
             let scale = full ? 1.0 : min(1.0, maxSide / max(pixelSize.width, pixelSize.height, 1))
             let targetW = max(1, Int((pixelSize.width * scale).rounded()))
             let targetH = max(1, Int((pixelSize.height * scale).rounded()))
@@ -5119,7 +5122,9 @@ public final class WorkbenchStore {
             } else {
                 continue
             }
-            guard chosenData.count <= 3_500_000 else { continue }
+            guard chosenData.count <= 4 * 1_024 * 1_024 else {
+                throw ToolrollClientError.refused("The encoded image exceeds 4 MB. Choose a smaller image or turn off full resolution.")
+            }
             uploads.append(ToolrollClient.LeadImageUpload(
                 filename: item.displayName,
                 mediaType: mediaType,
@@ -5169,7 +5174,10 @@ public final class WorkbenchStore {
             let url = URL(fileURLWithPath: item.path)
             let uploadData: Data?
             let mime: String
-            if item.kind == .image, let encoded = encodeLeadImages(from: [item]).first, let decoded = Data(base64Encoded: encoded.dataBase64) {
+            if item.kind == .image {
+                guard let encoded = try encodeLeadImages(from: [item]).first, let decoded = Data(base64Encoded: encoded.dataBase64) else {
+                    throw ToolrollClientError.refused("Couldn’t read this image. Choose another image and try again.")
+                }
                 uploadData = decoded
                 mime = encoded.mediaType
             } else if let raw = try? Data(contentsOf: url), raw.count <= 12_000_000 {
@@ -5271,10 +5279,15 @@ public final class WorkbenchStore {
             }
         }
 
-        let imageUploads = encodeLeadImages(from: fallbackAttachments)
+        let imageUploads: [ToolrollClient.LeadImageUpload]
+        do {
+            imageUploads = try encodeLeadImages(from: fallbackAttachments)
+        } catch {
+            return error.localizedDescription
+        }
         if UserDefaults.standard.bool(forKey: "toolroll.fullResolution"),
            imageUploads.count < fallbackAttachments.filter({ $0.kind == .image }).count {
-            return "An image is too large. Choose a smaller image or turn off full resolution."
+            return "Couldn’t attach every image. Choose up to four readable images."
         }
         var finalMessage = baseMessage
         if !fallbackAttachments.isEmpty && !finalMessage.contains("Attached context:") {
