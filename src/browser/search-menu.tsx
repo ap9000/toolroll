@@ -5,10 +5,12 @@ import { OPEN_SEARCH_EVENT, ShellOverlay } from "./shell.js";
 
 type PanelProps = { trigger: HTMLElement | null; onClose: () => void };
 
+const closeButton = <button type="button" className="k-btn k-btn-ghost" data-k-close="">Close</button>;
+
 function unavailable(title: string, href: string) {
   return function Fallback() {
     return <div className="k-sheet-h"><a className="k-link" href={href}>Open {title}</a>
-        <button type="button" className="k-btn k-btn-ghost" data-k-close="">Close</button></div>;
+        {closeButton}</div>;
   };
 }
 
@@ -40,11 +42,12 @@ export function SearchMenu({ workspace }: { workspace: BrowserWorkspace }) {
       if (window.location.pathname === "/search") { document.getElementById("search-page-q")?.focus(); return; }
       setTrigger((event as CustomEvent<HTMLElement | null>).detail ?? null);
     };
-    const terminals = () => setDrawer(document.activeElement as HTMLElement);
-    window.addEventListener("so:terminals", terminals);
-    window.addEventListener("keydown", keys);
-    window.addEventListener(OPEN_SEARCH_EVENT, opened);
-    return () => { window.removeEventListener("so:terminals", terminals); window.removeEventListener("keydown", keys); window.removeEventListener(OPEN_SEARCH_EVENT, opened); };
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    window.addEventListener("so:terminals", () => setDrawer(document.activeElement as HTMLElement), options);
+    window.addEventListener("keydown", keys, options);
+    window.addEventListener(OPEN_SEARCH_EVENT, opened, options);
+    return () => controller.abort();
   }, [workspace.sensitive]);
   if (workspace.sensitive) return null;
   if (drawer) return <Suspense fallback={null}><Terminals trigger={drawer} onClose={() => setDrawer(null)} /></Suspense>;
@@ -53,7 +56,7 @@ export function SearchMenu({ workspace }: { workspace: BrowserWorkspace }) {
   return <ShellOverlay className="so-cmdk" label="Search" trigger={trigger} onClose={close}>
     <Suspense fallback={<div className="so-cmdk-h">
       <span role="status">Loading search…</span>
-      <button type="button" className="k-btn k-btn-ghost" data-k-close="">Close</button>
+      {closeButton}
     </div>}>
       <SearchPanel workspace={workspace} onClose={close} />
     </Suspense>

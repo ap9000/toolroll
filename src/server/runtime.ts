@@ -59,6 +59,8 @@ export interface ServerRuntime {
   workSnapshots: import("../work-snapshots.js").WorkSnapshots | null;
   workReader: import("../read-executor.js").ReadExecutor | null;
   workRevision: Required<import("../workspace-revision.js").WorkspaceRevision>;
+  localRouteAllowed: (who: Extract<Who, { via: "cookie" }>, route: import("./route-table.js").RouteDeclaration) => boolean;
+  terminalAvailable: boolean;
   sidebarProjects: () => { path: string; name: string }[];
   codingActorAllowed: (actor: { name: string; generation: number; }) => boolean;
   coding: CodingWorkspace | null;

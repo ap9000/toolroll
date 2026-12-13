@@ -3,8 +3,8 @@ enum CommandKey: String, CaseIterable {
 
     var definition: (key: String, title: String) {
         switch self {
-        case .newTask: ("n", "new task")
-        case .home: ("1", "go Home")
+        case .newTask: ("n", "New task")
+        case .home: ("1", "Go Home")
         case .library: ("2", "Library")
         case .chat: ("3", "Chat")
         case .agents: ("4", "Agents")

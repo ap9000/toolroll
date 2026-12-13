@@ -9,6 +9,7 @@ import { projectOutcomes } from '../project-outcomes.js';
 import { steerControlsFor } from "../steer-controls.js";
 import { canReveal, cdCommandOf, localCheckoutOf } from "../checkout-proof.js";
 import { instanceHttpAnswer } from "../console-instance.js";
+import { commandsHandler } from "../commands/registry.js";
 import { handlersOf } from './handler-registry.js';
 import { requestContext } from "./request-context.js";
 import { termsOf } from "../design/kit.js";
@@ -1344,6 +1345,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     "projects.map-refresh": codeMapRefreshHandler,
     "projects.flaky": projectFlakyHandler,
     "home": homeRedirect,
+    "engine.commands": commandsHandler(runtime),
     "search": searchPage,
     "morning": morningAlias,
     "workbench": async ctx => retiredRedirect("workbench", ctx.url, ctx.response),

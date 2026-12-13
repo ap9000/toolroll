@@ -414,7 +414,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
 
   /** The task view's facts, shared by the full screen and the workbench
    * pane (attended A1): one assembly, one authorization story. */
-  type ApprovalFields = Pick<TaskViewInput, "approvalDigest" | "approvalFresh" | "approvalLocal">;
+  type ApprovalFields = Pick<TaskViewInput, "approvalDigest" | "approvalFresh" | "approvalLocal"> & { reviewable: boolean };
   function taskViewData(taskId: string, who: Who, problem: null, render: { mintNonce: false; approvalOnly: true }): ApprovalFields | null;
   function taskViewData(taskId: string, who: Who, problem: string | null, render?: { mintNonce?: boolean }): TaskViewInput | null;
   function taskViewData(taskId: string, who: Who, problem: string | null, render: { mintNonce?: boolean; approvalOnly?: boolean } = {}): TaskViewInput | ApprovalFields | null {
@@ -442,12 +442,14 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       scope === null ? null : approvalFormDigest(scope.digest, planView?.sha256 ?? null, approvalSummary?.key ?? null);
     // The deck asks only for the session's approval terms. A task page additionally reads the
     // family, attempts and result, and may mint a nonce. Keep one approval rule for both.
-    const page = render.approvalOnly ? { approvalDigest } : ((): TaskViewInput => {
+    const reviewable = scope !== null && approvalDigest !== null && !approvalOf(scope).approved
+      && !revisionBroken && ref?.plan !== "requested" && consentDoorOf(scope, routeView).open;
+    const page = render.approvalOnly ? { approvalDigest, reviewable } : ((): TaskViewInput => {
       // A read-only refresh (package 2) reads the same facts WITHOUT minting:
       // a five-second poll must never churn the bounded nonce store, and a
       // fragment carries no password form to bind a nonce to.
       const nonce =
-        who.via === "cookie" && scope !== null && approvalDigest !== null && !approvalOf(scope).approved && !revisionBroken && ref?.plan !== "requested" && consentDoorOf(scope, routeView).open
+        who.via === "cookie" && reviewable
           ? render.mintNonce === false ? "unminted" : runtime.mintApprovalNonce(who.name, taskId, approvalDigest)
           : "";
       const runs = ref === null ? [] : runtime.store.runsFor(ref.id);

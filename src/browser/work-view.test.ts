@@ -11,7 +11,10 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { browserNavigationOf, type BrowserHomeRow, type BrowserTaskRow, type BrowserTasksView, type BrowserWorkView } from "../browser-workspace.js";
 import { WorkView } from "./views/work-view.js";
 import { FormToken } from "./ui/index.js";
-import { DESTINATIONS, LEGACY, searchResults } from "./search.js";
+import { rank } from "./commands/rank.js";
+import { paletteRows } from "./commands/rows.js";
+import { CORE_COMMANDS } from "../commands/core.js";
+import { DESTINATIONS, LEGACY, searchIndex } from "./search.js";
 
 const row = (id: string, extra: Partial<BrowserHomeRow> = {}): BrowserHomeRow => ({
   id, title: `Task ${id}`, href: `/t/${id}`, project: "shop", age: "4h ago", state: "needs", ask: "approve", group: "decide", reason: null, line: "Review the plan and approve it to start.",
@@ -277,8 +280,11 @@ test("a refused answer stays in place and says nothing changed", async () => {
   window.history.replaceState(null, "", "/");
 });
 
+
 test("search finds a setting by any of its words and an old name says where it lives now", () => {
   const workspace = { crew: [], projects: [], chats: [], navigation: [{ label: "Work", href: "/", active: true }] } as never;
+  const searchResults = (source: typeof workspace, q: string) =>
+    rank(searchIndex(source).map(one => ({ ...one, key: one.title, aliases: one.also ?? "" })), q);
   expect(searchResults(workspace, "backup").filter(one => one.kind !== "action").map(one => one.title)).toEqual(["Backups"]);
   expect(searchResults(workspace, "opus").map(one => one.title)).toContain("Models");
   const recipes = searchResults(workspace, "recipes").find(one => one.title === "Recipes")!;
@@ -286,7 +292,23 @@ test("search finds a setting by any of its words and an old name says where it l
   // Every destination is an address inside the console.
   for (const [, href] of [...DESTINATIONS, ...LEGACY]) expect(href.startsWith("/") && !href.startsWith("//")).toBe(true);
   // Ask in Chat never sends from a link: it only starts a draft.
-  expect(searchResults(workspace, "why is it slow").find(one => one.title === "Ask in Chat")!.href).toBe("/chat?draft=why%20is%20it%20slow");
+  const ask = CORE_COMMANDS.find(one => one.id === "chat.ask")!;
+  const rows = paletteRows(workspace, { v: 1, partition: "test", recentKey: "test", nouns: [], destinations: [],
+    commands: [{ ...ask.description, transports: ["web-local"], minimum: ask.minimum, availability: { state: "available" } }] },
+    [], null, "why is it slow", null);
+  expect(rows.find(one => one.command?.id === "chat.ask")!.href).toBe("/chat?draft=why%20is%20it%20slow");
+  const projects = ["/north/billing", "/south/billing", "/one/team/billing", "/two/team/billing"]
+    .map(path => ({ path, name: "billing", href: "/?project=" + encodeURIComponent(path) }));
+  const matches = searchResults({ projects, crew: [], navigation: [] } as never, "billing").filter(one => one.kind === "project");
+  expect(new Set(matches.map(one => one.title)).size).toBe(projects.length);
+  expect(matches.find(one => one.title.includes("north"))?.href).toBe(projects[0]!.href);
+  const entries = [
+    { key: "a", title: "Révision en cours", sub: "Billed", aliases: "/revise|/back" },
+    { key: "b", title: "Revision", sub: "", aliases: "" },
+  ];
+  expect(rank(entries, "revision").map(entry => entry.key)).toEqual(["b", "a"]);
+  expect(rank(entries, "/back")).toEqual([entries[0]]);
+  expect(rank(entries, "no such task")).toEqual([]);
 });
 
 test("search with nothing found in a truncated read says so and offers every task", async () => {

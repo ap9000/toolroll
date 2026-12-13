@@ -347,19 +347,19 @@ public struct InboxSidebarView: View {
                     store.openProjectSettings()
                 }
                 Button("Setup & Agents…") {
-                    store.isSetupOpen = true
+                    store.showSettings(.agents)
                 }
                 Button("Permissions…") {
                     PermissionPanel.shared.show(store: store)
                 }
                 Button("Appearance…") {
-                    store.isAppearanceSheetOpen = true
+                    store.showSettings(.appearance)
                 }
                 Button("Add Local Project…") {
                     store.isAddProjectSheetOpen = true
                 }
                 Button("Pair Phone for Push Alerts…") {
-                    store.isPhonePairSheetOpen = true
+                    store.showPhonePairing()
                 }
                 Divider()
                 Button("Refresh Workspace") {
@@ -528,14 +528,14 @@ struct WorkspaceMenu: View {
                 }
             }
             Divider()
-            Button("Setup & Agents…") { store.isSetupOpen = true }
+            Button("Setup & Agents…") { store.showSettings(.agents) }
             Button("Add Project…") { store.isAddProjectSheetOpen = true }
             Button(store.activeProfile.isDemo ? "Leave demo and connect locally" : "Reconnect Local Toolroll") {
                 Task { _ = await store.connectToLocalConsoleIfAvailable(silent: false) }
             }
-            Button("Connect Remote Workspace…") { store.isPairSheetOpen = true }
-            Button("Pair Phone (Telegram / Slack / Discord)…") { store.isPhonePairSheetOpen = true }
-            Button("Appearance…") { store.isAppearanceSheetOpen = true }
+            Button("Connect Remote Workspace…") { store.showWorkspacePairing() }
+            Button("Pair Phone (Telegram / Slack / Discord)…") { store.showPhonePairing() }
+            Button("Appearance…") { store.showSettings(.appearance) }
         } label: {
             HStack(spacing: 7) {
                 ToolrollBrandMark(height: 16)

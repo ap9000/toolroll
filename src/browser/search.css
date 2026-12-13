@@ -11,13 +11,11 @@
 .so-cmdk-in:focus-visible { outline: 2px solid var(--so-ring); outline-offset: 2px; box-shadow: 0 0 0 3px var(--so-signal-soft); }
 .so-cmdk-x.so-cmdk-x { min-width: 0; }
 .so-cmdk-list { flex: 1; min-height: 0; overflow: auto; padding: var(--so-space-xs) 6px var(--so-space-sm); overscroll-behavior: contain; }
-.so-cmdk-g { margin: 0; padding: var(--so-space-md) 10px 6px; font: 500 12px/1 var(--so-font-sans); color: var(--so-muted); }
 .so-cmdk-i { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px var(--so-space-md); align-items: center; padding: var(--so-space-sm) 10px; border-radius: 7px; color: var(--so-ink); text-decoration: none; scroll-margin: 8px; }
 .so-cmdk-i[aria-selected="true"] { background: var(--so-nav-hover); }
 .so-cmdk-t { display: inline-flex; align-items: center; gap: var(--so-space-sm); min-width: 0; font: 500 13px/1.35 var(--so-font-sans); }
-.so-cmdk-t > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.so-cmdk-s { grid-column: 1; font-size: 12px; color: var(--so-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.so-cmdk-i > .k-chip { grid-column: 2; grid-row: 1; justify-self: end; }
+.so-cmdk-t > span, .so-cmdk-s { white-space: normal; overflow-wrap: anywhere; }
+.so-cmdk-s { grid-column: 1; font-size: 12px; color: var(--so-muted); }
 .so-cmdk-none { margin: 0; padding: 14px 10px var(--so-space-xs); font-size: 13px; color: var(--so-muted); }
 .so-cmdk-f { display: flex; align-items: center; gap: var(--so-space-md); padding: var(--so-space-sm) 14px; border-top: 1px solid var(--so-line); font-size: 12px; color: var(--so-muted); }
 .so-cmdk-f .so-kbd + .so-kbd { margin-left: 3px; }
@@ -34,8 +32,6 @@
   .so-cmdk-in.so-cmdk-in { font-size: 16px; height: 44px; border: 1px solid var(--so-field-line); border-radius: var(--so-radius-md); padding: 0 10px; }
   .so-cmdk-x.so-cmdk-x { width: 44px; height: 44px; padding: 0; }
   .so-cmdk-i { min-height: 44px; padding: 10px; }
-  .so-cmdk-t { white-space: normal; }
-  .so-cmdk-t > span { white-space: normal; }
   .so-cmdk-f { padding: 10px var(--so-phone-gutter) calc(10px + env(safe-area-inset-bottom)); }
   .so-cmdk-f .k-link { display: inline-flex; align-items: center; min-height: 44px; }
   [data-view] .so-search .so-search-box { height: 44px; min-width: 0; max-width: none; flex-basis: 100%; }

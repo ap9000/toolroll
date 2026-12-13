@@ -671,6 +671,7 @@ post("settings", "engine.update.start", "/engine/update", { ...UPDATE_ROUTE, jso
 post("settings", "engine.update.cancel", "/engine/update/cancel", { ...UPDATE_ROUTE, jsonBody: true });
 post("settings", "engine.update.rollback", "/engine/update/rollback", { ...UPDATE_ROUTE, jsonBody: true });
 post("settings", "engine.update.check", "/engine/update/check", { ...UPDATE_ROUTE, jsonBody: true });
+get("pages", "engine.commands", "/engine/commands", { limited: "collection", ...free });
 get("pages", "search", "/search", { limited: "collection", ...free });
 // Retired pages (docs/plans/plain-toolroll.md P1.4): permanent redirects to Home and Tasks, admitted as their target is.
 const RETIRED = { limited: "collection", ...free, retired: true } as const;

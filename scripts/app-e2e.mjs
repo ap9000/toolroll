@@ -1435,6 +1435,8 @@ await journey("pages", SCRIPTED, "Settings: the color scheme, theme and accent p
 });
 
 await journey("pages", SCRIPTED, "Search finds the project and a task", [], async () => {
+  // Give the pages-only group a task whose project matches but whose title does not.
+  cli(["task", "add", "Review receipt totals", "--id", "receipt-totals", "--repo", repo, ...auth]);
   // Search is left off pages that show a password field; Flows has none.
   await page.goto(`${base}/flows`);
   // The rail's Search (⌘K) opens the panel in place.
@@ -1442,7 +1444,10 @@ await journey("pages", SCRIPTED, "Search finds the project and a task", [], asyn
   const box = page.locator('.so-cmdk input[type="search"]');
   await box.waitFor({ timeout: 5000 });
   await box.fill("shop");
-  await until("a project among the results", async () => (await page.locator(".so-cmdk-g", { hasText: "Projects" }).count()) > 0 && (await page.locator(".so-cmdk-i").count()) > 0, { timeoutMs: 5000, everyMs: 300 });
+  // The ranked list mixes kinds. Check the two actual matches instead of a group heading.
+  const results = page.getByRole("listbox", { name: "Results" });
+  await results.getByRole("option", { name: /^shop\s*Project$/i }).waitFor({ timeout: 5000 });
+  await results.getByRole("option", { name: /Review receipt totals.*receipt-totals/i }).waitFor({ timeout: 5000 });
   await page.keyboard.press("Escape");
   await page.locator(".so-cmdk").waitFor({ state: "detached", timeout: 5000 });
 });

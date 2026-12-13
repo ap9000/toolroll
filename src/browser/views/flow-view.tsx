@@ -1966,9 +1966,14 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
     setOutcome({ ok: result.ok, said: result.said });
     if (result.view !== undefined) setView(result.view);
   }, []);
-  const [overlay, setOverlayState] = useState<{ open: Overlay; from: HTMLElement | null } | null>(() =>
-    initial.selectedCard !== null ? { open: { card: initial.selectedCard }, from: null }
-      : initial.startTrigger !== null && initial.triggers.some(one => one.id === initial.startTrigger && one.button !== null) ? { open: { press: initial.startTrigger }, from: null } : null);
+  const [overlay, setOverlayState] = useState<{ open: Overlay; from: HTMLElement | null } | null>(() => {
+    if (initial.selectedCard !== null) return { open: { card: initial.selectedCard }, from: null };
+    if (initial.startTrigger !== null && initial.triggers.some(one => one.id === initial.startTrigger && one.button !== null)) {
+      return { open: { press: initial.startTrigger }, from: null };
+    }
+    const id = Number(new URLSearchParams(typeof window === "undefined" ? "" : window.location.search).get("trigger"));
+    return initial.canEdit && initial.triggers.some(one => one.id === id) ? { open: { triggers: id }, from: null } : null;
+  });
   const open = useCallback((next: Overlay, from: HTMLElement | null) => { setOutcome(null); setOverlayState({ open: next, from }); }, []);
   const close = useCallback(() => setOverlayState(null), []);
   const [tab, setTab] = useState<"steps" | "runs">("steps");

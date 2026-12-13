@@ -177,26 +177,76 @@ struct ToolrollCoreTests {
         #expect(session.statusNote?.contains("maya") == true)
     }
 
-    @Test("CommandPaletteEngine surfaces contextual Candidate Open PR and fuzzy-ranks queries")
+    @Test("Palette search keeps the action and target when results are grouped by view")
     func commandPaletteFiltering() {
+        let task = "t-handoff-rebase"
         let items = CommandPaletteEngine.buildItems(
             rows: DemoFixtures.workRows.rows,
-            selectedTaskId: "t-handoff-rebase",
+            selectedTaskId: task,
             presence: DemoFixtures.presence,
-            candidates: DemoFixtures.candidates(for: "t-handoff-rebase").candidates,
+            candidates: DemoFixtures.candidates(for: task).candidates,
             profiles: [ProfileStore.demoProfile()],
             activeProfileName: "demo",
-            terminalControlling: false
+            terminalControlling: true,
+            roadmapCards: DemoFixtures.roadmapCards,
+            selectedRoadmapItemId: "rm-1",
+            decideDeckEnabled: true
         )
+        for group in PaletteGroup.allCases {
+            let ordered = CommandPaletteEngine.filter(items: items, query: "", preferredGroups: [group])
+            #expect(ordered.first?.group == group)
+            #expect(ordered.map(\.id).sorted() == items.map(\.id).sorted())
+            let transitions = zip(ordered, ordered.dropFirst()).filter { $0.group != $1.group }
+            #expect(transitions.count == PaletteGroup.allCases.count - 1)
+        }
+        func first(_ query: String) -> PaletteAction? {
+            CommandPaletteEngine.filter(items: items, query: query, preferredGroups: [.roadmap]).first?.action
+        }
+        #expect(first("open pr") == .openCandidatePr(taskId: task, candidateId: "cand-8a2f4b10"))
+        #expect(first("apply result") == .promoteCandidate(taskId: task, candidateId: "cand-3d9c1104"))
+        #expect(first("promote") == .promoteCandidate(taskId: task, candidateId: "cand-3d9c1104"))
+        #expect(first("hand off sam") == .handOff(taskId: task, person: "sam"))
+        #expect(first("open terminal") == .openTerminal(taskId: task, program: "shell"))
+        #expect(first("webhook retry") == .selectRoadmapItem(itemId: "rm-1"))
+        #expect(first("no matching command in this workspace") == nil)
+    }
 
-        let prMatches = CommandPaletteEngine.filter(items: items, query: "open pr")
-        #expect(prMatches.first?.title.contains("Open PR") == true)
-
-        let promoteMatches = CommandPaletteEngine.filter(items: items, query: "promote")
-        #expect(promoteMatches.first?.title.contains("Promote Candidate") == true)
-
-        let handoffMatches = CommandPaletteEngine.filter(items: items, query: "hand off sam")
-        #expect(handoffMatches.contains(where: { $0.action == .handOff(taskId: "t-handoff-rebase", person: "sam") }))
+    @Test("Every palette title follows the shared plain words table")
+    func palettePlainWords() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("src/plain-words.ts"), encoding: .utf8)
+        let start = try #require(source.range(of: "export const PLAIN_WORDS: readonly PlainWord[] = ["))
+        let end = try #require(source[start.upperBound...].range(of: "];"))
+        var patterns: [String] = []
+        for line in source[start.upperBound..<end.lowerBound].split(separator: "\n") {
+            let row = line.trimmingCharacters(in: .whitespaces)
+            if row.isEmpty || row.hasPrefix("//") { continue }
+            try #require(row.hasPrefix("row(") && row.hasSuffix("),"))
+            let json = "[\(row.dropFirst(4).dropLast(2))]"
+            let fields = try JSONDecoder().decode([String].self, from: Data(json.utf8))
+            try #require(fields.count == 3)
+            patterns.append(fields[1])
+        }
+        try #require(!patterns.isEmpty)
+        patterns.append(#"candidates?|promot(?:e|es|ed|ing)|live|[0-9a-f]{7,}"#)
+        let banned = try NSRegularExpression(
+            pattern: #"(?<![\w-])(?:\#(patterns.joined(separator: "|")))(?![\w-])|[()]"#, options: .caseInsensitive
+        )
+        let task = "t-handoff-rebase"
+        let items = CommandPaletteEngine.buildItems(
+            rows: DemoFixtures.workRows.rows, selectedTaskId: task,
+            presence: PresenceSnapshot(accounts: ["worker (claude)"]),
+            candidates: DemoFixtures.candidates(for: task).candidates,
+            profiles: [ConnectionProfile(name: "operator", origin: "https://example.test", account: "runner", token: "")],
+            activeProfileName: nil, terminalControlling: true,
+            roadmapCards: DemoFixtures.roadmapCards, selectedRoadmapItemId: "9afc373",
+            decideDeckEnabled: true
+        )
+        for item in items {
+            let title = item.title
+            #expect(banned.firstMatch(in: title, range: NSRange(title.startIndex..., in: title)) == nil, "\(title)")
+        }
     }
 
     @Test("Live end-to-end check against running Toolroll central server (when TOOLROLL_LIVE_ORIGIN is set)")

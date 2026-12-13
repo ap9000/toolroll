@@ -1,0 +1,28 @@
+{
+  "v": 1,
+  "id": "model.set",
+  "title": "Use model…",
+  "aliases": ["/model"],
+  "symbol": "agents",
+  "group": "Agents",
+  "args": [
+    {"name": "model", "type": "model", "required": true},
+    {"name": "project", "type": "project", "default": "current-project"},
+    {"name": "role", "type": "role", "enum": ["plans", "builds", "reviews"]}
+  ],
+  "context": ["global", "settings"],
+  "result": "sheet",
+  "minimum": {
+    "kind": "route", "scope": "step-up", "role": "operator", "roleBrowser": true,
+    "callers": ["cookie"], "viewer": false, "freshness": "never",
+    "project": "session", "limited": "deny", "needsProject": false,
+    "local": "allow", "localAct": "change-models", "proof": "console"
+  },
+  "availability": {"state": "open-in-browser"},
+  "transports": ["mac-remote", "tui-remote"],
+  "next": "open",
+  "protected": "access",
+  "background": false,
+  "suggest": 0,
+  "source": "core"
+}

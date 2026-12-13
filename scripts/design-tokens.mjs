@@ -355,6 +355,7 @@ ${values(t.dark)}
 export function designFiles() {
   checkContrast(tokens);
   const themes = loadThemes();
+  const { commands, ...shared } = vocabulary;
   const gallery = themes.map(({id,name}) => ({id,name}));
   for (const mark of [...Object.values(vocabulary.status), ...Object.values(vocabulary.marks)]) {
     if (!tokens.colors[mark.role]) throw new Error("Unknown role " + mark.role);
@@ -362,9 +363,13 @@ export function designFiles() {
   return {
     ...web(themes), ...swift(themes),
     "tui/crates/toolroll-tui/src/theme_defaults.rs":rust(themes),
+    "src/design/command-vocabulary.ts":[
+      "// "+header,
+      "export const COMMAND_VOCABULARY = "+JSON.stringify(commands,null,2)+" as const;", "",
+    ].join("\n"),
     "src/design/vocabulary.ts":[
       "// "+header,
-      "export const VOCABULARY = "+JSON.stringify(vocabulary,null,2)+" as const;",
+      "export const VOCABULARY = "+JSON.stringify(shared,null,2)+" as const;",
       "export const THEMES = "+JSON.stringify(gallery,null,2)+" as const;", "",
     ].join("\n"),
   };

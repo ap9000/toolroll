@@ -1,13 +1,11 @@
-/**
- * Pages are named as the app names them now: Work at /, never the retired Home and Tasks pages. The not-found page
- * leads to Work, and no copy a person reads sends them to a page that is gone.
- */
+/** DESIGN.md and the shipping navigation name / Home. Keep the old page instructions out of the app. */
+import { browserNavigationOf } from "./browser-workspace.js";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 
 /** Phrases that name the retired pages as places to go. */
-const RETIRED = [/Go to Home/, /Home has what needs you/, /Tasks has every task/, /\bin Tasks[.\s]/, /Open in Tasks/, /more in Tasks/, /back in Tasks/];
+const RETIRED = [/Home has what needs you/, /Tasks has every task/, /\bin Tasks[.\s]/, /Open in Tasks/, /more in Tasks/, /back in Tasks/];
 
 function sources(dir: string): string[] {
   return readdirSync(dir).flatMap(name => {
@@ -18,7 +16,8 @@ function sources(dir: string): string[] {
 }
 
 describe("page names", () => {
-  test("no string in the app sends a person to the retired Home or Tasks page", () => {
+  test("Home opens the root and no copy sends a person to a retired page", () => {
+    expect(browserNavigationOf("/").find(page => page.active)).toMatchObject({ label: "Home", href: "/" });
     const root = new URL(".", import.meta.url).pathname;
     const found: string[] = [];
     for (const file of sources(root)) {

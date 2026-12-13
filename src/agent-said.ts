@@ -26,7 +26,6 @@ const CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2
  */
 /** Where a path may start: the start of a line, or after one of these. */
 const STARTS = String.raw`\s"'` + "`" + String.raw`(<[=:,`;
-const START = `(^|[${STARTS}])`;
 const ENDS = String.raw`\s"'` + "`" + String.raw`)>\]:,;`;
 /** A home named by its variable, then a slash. */
 const HOME_VARIABLE = String.raw`(?:\$HOME|\$\{HOME\}|%USERPROFILE%|%HOMEPATH%|\$env:USERPROFILE)[\\/]`;
@@ -35,10 +34,11 @@ const HOME_VARIABLE = String.raw`(?:\$HOME|\$\{HOME\}|%USERPROFILE%|%HOMEPATH%|\
  * character a path may start after (inside "customer$HOME.txt" it is only letters). Each is exactly a ROOTED form below,
  * so a path never stops where nothing takes over.
  */
-const NEW_ROOT = String.raw`(?![A-Za-z]:[\\/]|~[A-Za-z0-9._-]*\/|\\\\(?![\\${ENDS}])|(?<=[${STARTS}])${HOME_VARIABLE})`;
+const ROOT_STARTS = String.raw`[A-Za-z]:[\\/]|~[A-Za-z0-9._-]*\/|\\\\(?![\\${ENDS}])|(?<=[${STARTS}])${HOME_VARIABLE}`;
+const NEW_ROOT = `(?!${ROOT_STARTS})`;
 const PART = `(?:${NEW_ROOT}[^${ENDS}/])`;
 const TAIL = `(?:${NEW_ROOT}[^${ENDS}])`;
-const ROOTED = [
+const SIMPLE_ROOTS = [
   `(?:\\/${PART}+){2,}\\/?`,
   `\\/${PART}*\\.${PART}+`,
   `~[A-Za-z0-9._-]*\\/${TAIL}*`,
@@ -47,8 +47,46 @@ const ROOTED = [
   `${HOME_VARIABLE}${TAIL}*`,
   `(?:\\\\\\/(?:${NEW_ROOT}[^${ENDS}/\\\\])+){2,}`,
 ].join("|");
-const PATHS = new RegExp(`${START}((?:${ROOTED})+)`, "g");
-const ROOTED_ANYWHERE = new RegExp(`(?:^|[^A-Za-z0-9])(?:${ROOTED})`);
+// A slash-led run ending at another root ("/x.A:/y", "/x~sam/y") is one path.
+// On a miss, no later slash in that run can reach a root either. Remember its end so
+// both plain lines and decoded words scan it once, even in a long run of slashes.
+const SLASH_RUN = new RegExp(`/${TAIL}*`, "y");
+const NEXT_ROOT = new RegExp(ROOT_STARTS, "y");
+const SIMPLE = new RegExp(SIMPLE_ROOTS, "y");
+const LINE_START = new RegExp(`(?<![^${STARTS}])`, "g");
+const WORD_START = /(?<![A-Za-z0-9])/g;
+function* pathSpans(text: string, starts: RegExp) {
+  let end = 0, failedUntil = 0;
+  for (const { index } of text.matchAll(starts)) {
+    if (index < end) continue;
+    end = index;
+    while (end < text.length) {
+      if (text[end] === "/" && end >= failedUntil) {
+        SLASH_RUN.lastIndex = end;
+        SLASH_RUN.test(text);
+        NEXT_ROOT.lastIndex = SLASH_RUN.lastIndex;
+        if (NEXT_ROOT.test(text)) {
+          end = SLASH_RUN.lastIndex;
+          continue;
+        }
+        failedUntil = SLASH_RUN.lastIndex;
+      }
+      SIMPLE.lastIndex = end;
+      if (!SIMPLE.test(text)) break;
+      end = SIMPLE.lastIndex;
+    }
+    if (end > index) yield { index, end };
+  }
+}
+
+function hidePaths(text: string): string {
+  let kept = "", from = 0;
+  for (const { index, end } of pathSpans(text, LINE_START)) {
+    kept += text.slice(from, index) + "[path]";
+    from = end;
+  }
+  return kept + text.slice(from);
+}
 
 /** The web addresses kept whole (their userinfo, query and fragment hidden): the network's own schemes. */
 const NETWORK = /(\b(?:https?|wss?|ftp|ssh|git):\/\/[^\s"'`<>]*)/i;
@@ -69,7 +107,7 @@ function encodedWords(text: string): string {
     if (at % 2 === 1 || !ESCAPED.test(word)) return word;
     if (word.length > DECODE_AT_MOST) return "[path]";
     const decoded = word.replace(/%([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
-    return ROOTED_ANYWHERE.test(` ${decoded}`) ? "[path]" : word;
+    return pathSpans(decoded, WORD_START).next().done ? word : "[path]";
   }).join("");
 }
 
@@ -118,7 +156,7 @@ export function agentSaidTail(text: string | null | undefined): string[] {
     // as [path]. It ends where its query does (a space, a quote or an angle bracket), so a path written right after it
     // is still a path. Any other scheme's address is path-checked.
     .map(line => line.replace(OTHER_ADDRESS, otherAddress).split(NETWORK)
-      .map((part, at) => at % 2 === 1 ? part : encodedWords(part).replace(PATHS, "$1[path]")).join(""))
+      .map((part, at) => at % 2 === 1 ? part : hidePaths(encodedWords(part))).join(""))
     .map(line => line.replace(/\s+/g, " ").trim()).filter(line => line !== "");
   return lines
     .map(shortened)

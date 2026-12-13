@@ -6,6 +6,9 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { BrowserWorkspace } from "../browser-workspace.js";
 import { CrewRows, useWorkspace } from "./app.js";
+import { ROADMAP_KEY_EVENT } from "../keymap-global.js";
+import { CORE_COMMANDS } from "../commands/core.js";
+import { recentCommands, remember } from "./commands/rank.js";
 import { SearchMenu } from "./search-menu.js";
 import {
   awaitReceipt, carryDraft, DRAFT_TTL, editDraft, emptyDraft, isWorkspace, readWorkspace, receiveDraft,
@@ -370,12 +373,15 @@ test("a stream the browser gave up on reads once, so a lost sign-in says so", as
 });
 
 test("command shortcut opens outside editors and stays absent on sensitive pages", async () => {
+  const read = vi.fn<typeof fetch>().mockResolvedValue(json({ v: 1, partition: "test", recentKey: "test", commands: [], destinations: [], nouns: [] }));
+  vi.stubGlobal("fetch", read);
   const node = document.createElement("div"); document.body.append(node); root = createRoot(node);
   const workspace = fixture(); workspace.sensitive = false;
   await act(async () => root!.render(createElement(SearchMenu, { workspace })));
   const editor = document.createElement("textarea"); document.body.append(editor); editor.focus();
   await act(async () => { editor.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true })); });
   expect(document.querySelector(".so-cmdk")).toBeNull();
+  expect(read).not.toHaveBeenCalled();
   editor.blur();
   const browserSearch = new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true });
   act(() => { document.body.dispatchEvent(browserSearch); });
@@ -389,7 +395,118 @@ test("command shortcut opens outside editors and stays absent on sensitive pages
   expect(document.activeElement).toBe(panel?.querySelector("input"));
   await act(async () => root!.render(createElement(SearchMenu, { workspace: { ...workspace, sensitive: true } })));
   expect(document.querySelector(".so-cmdk")).toBeNull();
+  act(() => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true })); });
+  expect(read).toHaveBeenCalledTimes(1);
   expect(node.textContent).toBe("");
+});
+
+test.each([390, 1280])("Search keeps approval on the exact task's existing review at %i", async width => {
+  const workspace = { ...fixture(), sensitive: false };
+  const approve = CORE_COMMANDS.find(one => one.id === "task.approve")!;
+  const href = "/t/task-a?decide=1";
+  const catalog = { v: 1, partition: "test", recentKey: "sample", destinations: [],
+    commands: [{ ...approve.description, minimum: approve.minimum, availability: { state: "available" }, transports: ["web-local"] }],
+    nouns: [{ id: "task-a", kind: "task", title: "Invoice totals " + "for all paid orders ".repeat(12), detail: "Payments",
+      href: "/t/task-a", needs: true, actions: [{ id: "task.approve", href }] }] };
+  const read = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(null, { status: 503 })).mockImplementation(async () => json(catalog));
+  vi.stubGlobal("fetch", read);
+  const assign = vi.spyOn(window.location, "assign").mockImplementation(() => {});
+  const node = document.createElement("div"); document.body.append(node); root = createRoot(node);
+  const viewport = (window as unknown as { happyDOM: { setInnerWidth(n: number): void } }).happyDOM;
+  const previous = window.innerWidth;
+  viewport.setInnerWidth(width);
+  try {
+    const { SearchPanel } = await import("./views/search-view.js");
+    await act(async () => root!.render(createElement(SearchPanel, { workspace, onClose: vi.fn() })));
+    expect(assign).not.toHaveBeenCalled();
+    await act(async () => { document.querySelector<HTMLButtonElement>('[role="alert"] button')!.click(); });
+    const input = document.querySelector("input")!;
+    const key = (key: string, shiftKey = false) => act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true }));
+    });
+    expect(document.querySelector('a[href="' + href + '"]')).toBeNull();
+    await key("Tab");
+    await key("ArrowDown");
+    await key("Tab");
+    await key("Tab", true);
+    await key("Backspace");
+    await key("Enter");
+    await key("ArrowDown");
+    await key("Tab");
+    expect(assign).not.toHaveBeenCalled();
+    await key("Enter");
+    expect(assign).toHaveBeenCalledWith(href);
+    expect(read.mock.calls.every(([path, init]) => String(path).startsWith("/engine/commands?") && !init?.method)).toBe(true);
+    expect(localStorage.getItem("toolroll.commands.v1:sample")).toBeNull();
+  } finally { viewport.setInnerWidth(previous); }
+});
+
+test.each([
+  ["roadmap.new", "/roadmap?new=1", true, null],
+  ["roadmap.layout", "/roadmap", true, null],
+  ["roadmap.filter", "/roadmap", true, null],
+  ["roadmap.promote", "/roadmap", false, null],
+  ["roadmap.promote", "/roadmap", true, "promote"],
+] as const)("Search routes %s (%s) from an item with canPromote=%s", async (id, href, canPromote, action) => {
+  const view = { kind: "roadmap-item", detail: { canPromote, item: { id: "one", title: "Review invoices" } } } as BrowserWorkspace["view"];
+  const workspace = { ...fixture(), sensitive: false, view } as BrowserWorkspace;
+  const command = CORE_COMMANDS.find(one => one.id === id)!;
+  const catalog = { v: 1, partition: "test", recentKey: "board", nouns: [], destinations: [{ id, href }],
+    commands: [{ ...command.description, suggest: 100, protected: false, availability: { state: "available" }, transports: ["web-local"] }] };
+  vi.stubGlobal("fetch", async () => json(catalog));
+  const assign = vi.spyOn(window.location, "assign").mockImplementation(() => {});
+  const listener = vi.fn();
+  window.addEventListener(ROADMAP_KEY_EVENT, listener);
+  const node = document.createElement("div"); document.body.append(node); root = createRoot(node);
+  try {
+    const { SearchPanel } = await import("./views/search-view.js");
+    await act(async () => root!.render(createElement(SearchPanel, { workspace, onClose: vi.fn() })));
+    await act(async () => document.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    if (action) {
+      expect(listener).toHaveBeenCalledWith(expect.objectContaining({ detail: { action } }));
+      expect(assign).not.toHaveBeenCalled();
+    } else {
+      expect(assign).toHaveBeenCalledWith(href);
+      expect(listener).not.toHaveBeenCalled();
+    }
+  } finally {
+    window.removeEventListener(ROADMAP_KEY_EVENT, listener);
+    localStorage.removeItem("toolroll.commands.v1:board");
+  }
+});
+
+test("a late list preserves the selected object and a withdrawn choice never opens its replacement", async () => {
+  const node = document.createElement("div"); document.body.append(node); root = createRoot(node);
+  const page = (id: string) => ({ id, title: id, kind: "page", detail: "Library", href: "/library?item=" + id, actions: [], needs: true });
+  const listing = (...ids: string[]) => json({ v: 1, partition: "test", recentKey: "sample", commands: [], destinations: [], nouns: ids.map(page) });
+  const read = vi.fn<typeof fetch>().mockResolvedValueOnce(listing("alpha", "beta"))
+    .mockResolvedValueOnce(listing("earlier", "alpha", "beta")).mockResolvedValueOnce(listing("earlier", "alpha"));
+  vi.stubGlobal("fetch", read);
+  const assign = vi.spyOn(window.location, "assign").mockImplementation(() => {});
+  const { SearchPanel } = await import("./views/search-view.js");
+  await act(async () => root!.render(createElement(SearchPanel, { workspace: { ...fixture(), sensitive: false }, onClose: vi.fn() })));
+  const input = document.querySelector("input")!;
+  const key = (key: string) => act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })); });
+  const refresh = () => act(async () => { window.dispatchEvent(new CustomEvent("so:live", { detail: { event: "change" } })); });
+  await key("ArrowDown");
+  await refresh();
+  expect(document.getElementById(input.getAttribute("aria-activedescendant")!)?.getAttribute("href")).toBe("/library?item=beta");
+  await refresh();
+  await key("Enter");
+  expect(assign).not.toHaveBeenCalled();
+  await key("ArrowDown");
+  await key("Enter");
+  expect(assign).toHaveBeenCalledWith("/library?item=earlier");
+});
+
+test("recents persist command ids and counters only, never a draft or target", () => {
+  const key = "sample-account";
+  localStorage.setItem(key, JSON.stringify([{ id: "chat.ask", count: 1, lastAt: 1, text: "Private draft" }]));
+  remember(key, "chat.ask");
+  remember(key, "/t/task-a");
+  expect(JSON.parse(localStorage.getItem(key)!)).toEqual([{ id: "chat.ask", count: 2, lastAt: expect.any(Number) }]);
+  expect(recentCommands("other-account")).toEqual([]);
+  localStorage.removeItem(key);
 });
 
 describe("a comment's delivery is only confirmed by its receipt", () => {

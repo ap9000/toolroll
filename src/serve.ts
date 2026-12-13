@@ -1424,7 +1424,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       !(route.id === "board" && url.searchParams.get("scope") === "all") && !(route.id === "tasks" && url.searchParams.get("scope") === "all");
     if (needsProject) return redirect(response, `/projects?return=${encodeURIComponent(safeReturn(url.pathname + url.search))}`);
     const context = { url, who, request, response, route, now, project, chosenProject, posted: new URLSearchParams() };
-    if (route.id !== "home" && route.id !== "work.rows" && route.id !== "engine.decide.deck") return dispatchConsole(route, context);
+    if (route.id !== "home" && route.id !== "work.rows" && route.id !== "engine.decide.deck" && route.id !== "engine.commands") return dispatchConsole(route, context);
     const session = who.via === "cookie" ? { project: who.session.project, revision: who.session.projectRevision } : null;
     const address = url.href, generation = identities.generation();
     const proveWork = (): boolean => {
@@ -2675,6 +2675,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
 
   const handlerRuntime: ServerRuntime = {
     workSnapshots: snapshots, workReader: reads, workRevision: workspaceRevision, sidebarProjects,
+    localRouteAllowed: (who, route) => route.local === "allow" && localPrincipalOf(who, route) !== null,
+    terminalAvailable: terminals.host !== null,
     codingActorAllowed, codingProjectAllowed, store, sendScreen, chromeFor, visible, managedRepos, unscopedMode, admissionList, routeViewOf,
     workAccess, evidenceRoot, firstRunStepsNow, restricted, revisionDocOf, familyOf, failureOf, dockedConversation, planViewOf, mintApprovalNonce,
     planContractViewOf, familiesInView, runIsTaskResult, explainAttempt, taskChatFocus, familyTasksInView, clock, taskRooms, identify, liveCeiling,

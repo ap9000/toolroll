@@ -11,6 +11,7 @@ test("all generated language files are in sync", () => {
     .filter(path => path.endsWith(".json")).map(path => assets + "/" + path.replaceAll("\\", "/"));
   expect(Object.keys(files).sort()).toEqual([
     ...catalog,
+    "src/design/command-vocabulary.ts",
     "src/design/themes.css",
     "src/design/palettes.ts",
     "src/design/theme.css",

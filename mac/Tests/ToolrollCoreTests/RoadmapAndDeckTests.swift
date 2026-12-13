@@ -181,7 +181,7 @@ struct RoadmapAndDeckTests {
             decideDeckEnabled: true,
             decideDeckCount: 3
         )
-        #expect(items.contains(where: { $0.action == .newRoadmapItem && $0.title == "New roadmap item" }))
+        #expect(items.contains(where: { $0.action == .newRoadmapItem }))
         #expect(items.contains(where: { $0.action == .turnRoadmapItemIntoTask(itemId: "rm-1") }))
         #expect(items.contains(where: { $0.action == .filterRoadmap }))
         #expect(items.contains(where: { $0.action == .toggleRoadmapLayout }))

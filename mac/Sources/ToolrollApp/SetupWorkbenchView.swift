@@ -5,8 +5,6 @@ import ToolrollSharedUI
 
 public struct SetupWorkbenchView: View {
     @Bindable var store: WorkbenchStore
-    @State private var showAllDiscoveredRepos = false
-    @State private var connectingRepoPath: String?
 
     public init(store: WorkbenchStore) {
         self.store = store
@@ -24,57 +22,13 @@ public struct SetupWorkbenchView: View {
             .padding(.top, 24)
 
             Form {
-                Button("Keyboard Shortcuts…") { store.isKeyboardSettingsOpen = true }
-                AgentsSection(store: store)
-                Section("Projects") {
-                    ForEach(store.allProjects, id: \.self) { project in
-                        Label(project, systemImage: "folder")
-                    }
-                    if !store.activeProfile.isDemo {
-                        Button { store.pickAndAddLocalFolder() } label: {
-                            Label("Add folder…", systemImage: "folder.badge.plus")
-                        }
-                        .buttonStyle(.link)
-                    }
-                }
-                let repos = store.unconnectedGitRepos
-                if !repos.isEmpty {
-                    Section("Other repositories") {
-                        ForEach(repos.prefix(showAllDiscoveredRepos ? repos.count : 6)) { repo in
-                            discoveredRepoRow(repo)
-                        }
-                        if repos.count > 6 {
-                            Button(showAllDiscoveredRepos ? "Show fewer" : "Show all \(repos.count)") {
-                                showAllDiscoveredRepos.toggle()
-                            }
-                            .buttonStyle(.link)
-                        }
-                    }
-                }
-                if !store.activeProfile.isDemo, !store.isLocalSession, let command = store.missingRuntimeInstallCommand {
-                    Section("Install Toolroll to run agents on this Mac") {
-                        LabeledContent {
-                            Button("Copy") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(command, forType: .string)
-                            }
-                        } label: {
-                            Text(command).monospaced().textSelection(.enabled)
-                        }
-                    }
-                }
+                Button("Keyboard Shortcuts…") { store.showSettings(.keyboard) }
+                SetupSections(store: store)
             }
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
 
-            if let notice = store.notice, notice.kind == .refusal, notice.message != store.modelChangeError {
-                Label(notice.message, systemImage: "xmark.circle.fill")
-                    .foregroundStyle(.red)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
-            }
+            SetupRefusal(store: store, inset: true)
             Divider()
             HStack {
                 Menu("More options") {
@@ -83,8 +37,8 @@ public struct SetupWorkbenchView: View {
                             Task { await store.startLocalEngine() }
                         }
                     }
-                    Button("Connect remote server…") { store.isPairSheetOpen = true }
-                    Button("Pair phone…") { store.isPhonePairSheetOpen = true }
+                    Button("Connect remote server…") { store.showWorkspacePairing() }
+                    Button("Pair phone…") { store.showPhonePairing() }
                     if !store.activeProfile.isDemo {
                         Button("Rescan") { Task { await store.refreshSetupState() } }
                     }
@@ -105,6 +59,76 @@ public struct SetupWorkbenchView: View {
         .frame(maxWidth: 700)
         .frame(maxWidth: .infinity)
         .task { await store.refreshSetupState() }
+    }
+}
+
+struct SetupRefusal: View {
+    let store: WorkbenchStore
+    var inset = false
+
+    var body: some View {
+        if let notice = store.notice, notice.kind == .refusal, notice.message != store.modelChangeError {
+            Label(notice.message, systemImage: "xmark.circle.fill")
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+                .padding(.horizontal, inset ? 20 : 0)
+                .padding(.vertical, inset ? 10 : 0)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+struct SetupSections: View {
+    let store: WorkbenchStore
+    @State private var showAllDiscoveredRepos = false
+    @State private var connectingRepoPath: String?
+
+    var body: some View {
+        if store.client == nil && !store.activeProfile.isDemo && !store.isAutoConnectingLocal {
+            Section("Agents") {
+                Button("Connect a workspace…") { store.showSettings(.connection) }
+            }
+        } else {
+            AgentsSection(store: store)
+        }
+        Section("Projects") {
+            ForEach(store.allProjects, id: \.self) { project in
+                Label(project, systemImage: "folder")
+            }
+            if !store.activeProfile.isDemo {
+                Button { store.pickAndAddLocalFolder() } label: {
+                    Label("Add folder…", systemImage: "folder.badge.plus")
+                }
+                .buttonStyle(.link)
+                .disabled(store.client == nil)
+            }
+        }
+        let repos = store.unconnectedGitRepos
+        if !repos.isEmpty {
+            Section("Other repositories") {
+                ForEach(repos.prefix(showAllDiscoveredRepos ? repos.count : 6)) { repo in
+                    discoveredRepoRow(repo)
+                }
+                if repos.count > 6 {
+                    Button(showAllDiscoveredRepos ? "Show fewer" : "Show all \(repos.count)") {
+                        showAllDiscoveredRepos.toggle()
+                    }
+                    .buttonStyle(.link)
+                }
+            }
+        }
+        if !store.activeProfile.isDemo, !store.isLocalSession, let command = store.missingRuntimeInstallCommand {
+            Section("Install Toolroll to run agents on this Mac") {
+                LabeledContent {
+                    Button("Copy") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(command, forType: .string)
+                    }
+                } label: {
+                    Text(command).monospaced().textSelection(.enabled)
+                }
+            }
+        }
     }
 
     private func discoveredRepoRow(_ repo: DiscoveredGitRepo) -> some View {
@@ -130,7 +154,7 @@ public struct SetupWorkbenchView: View {
                 }
             }
             .fixedSize()
-            .disabled(connectingRepoPath != nil)
+            .disabled(connectingRepoPath != nil || store.client == nil)
         }
     }
 }

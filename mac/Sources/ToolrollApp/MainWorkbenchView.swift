@@ -40,10 +40,6 @@ public struct MainWorkbenchView: View {
             }
         }
 
-        .sheet(isPresented: $store.isPairSheetOpen) {
-            PairWorkspaceSheet(store: store)
-                .dismissSheetOnOutsideClick()
-        }
         .sheet(isPresented: $store.isNewTaskSheetOpen) {
             NewTaskSheet(store: store)
                 .dismissSheetOnOutsideClick()
@@ -62,17 +58,6 @@ public struct MainWorkbenchView: View {
         }
         .sheet(isPresented: $store.isForkSheetOpen) {
             ForkTaskSheet(store: store)
-                .dismissSheetOnOutsideClick()
-        }
-        .sheet(isPresented: $store.isPhonePairSheetOpen) {
-            PhonePairSheet(store: store)
-                .dismissSheetOnOutsideClick()
-        }
-        .sheet(isPresented: $store.isKeyboardSettingsOpen) {
-            KeyboardSettings(store: store)
-        }
-        .sheet(isPresented: $store.isAppearanceSheetOpen) {
-            AppearanceSheet(store: store)
                 .dismissSheetOnOutsideClick()
         }
         .sheet(isPresented: $store.isProjectSettingsOpen) {
