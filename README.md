@@ -142,6 +142,7 @@ See [docs/agents.md](docs/agents.md) and [llms.txt](llms.txt).
 
 ## Docs
 
+- [Page speed and how we measure it](docs/speed.md)
 - [Getting started](docs/guide/getting-started.md)
 - [Tasks, results, and revisions](docs/guide/tasks.md)
 - [Native macOS app architecture](mac/README.md)

@@ -25,6 +25,10 @@ Pick your theme, find and quote what you need faster, and shared threads are bac
 - **Reorder queued messages** before they run.
 - **Shared threads and leads are back** in Chat and Agents.
 
+### Changed
+- On the slow phone profile over HTTP/1.1, Work was ready for input in 677 ms, down from 806 ms in 0.9.173.
+  General first painted in 316 ms, up from 276 ms. [See all timings and the method](docs/speed.md).
+
 ### Fixed
 - Opening the direct chats page no longer starts an agent's command-line tool in the background.
 

@@ -5,6 +5,8 @@ dependencies, one SQLite file, and a design document that says no more often
 than yes.
 Contributions that fit that shape are very welcome.
 
+For web changes, check the [page timings and transfer limits](docs/speed.md).
+
 ## Getting set up
 
 ```sh
