@@ -1,3 +1,4 @@
+import { AppearancePicker } from "./appearance-picker.js";
 import React, { useContext, useEffect, useRef, useState } from "react";
 import { searchOf, usePagePath } from "../render-env.js";
 import { PROOF_INVENTORY, type ProofRow } from "../../settings-proofs.js";
@@ -900,6 +901,7 @@ export function SettingsSectionBlockView({ section, asked = false }: { section: 
   return (
     <KSettingsSection id={section.id} title={section.title} state={section.state} lead={section.lead} tabIndex={asked ? -1 : undefined}
       right={section.right === undefined ? undefined : <span id={section.right.id}><SettingsBlockItemsView items={section.right.items} /></span>}>
+      {section.gallery && <AppearancePicker gallery={section.gallery} />}
       <SettingsBlockItemsView items={section.items} />
     </KSettingsSection>
   );

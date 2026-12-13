@@ -79,7 +79,7 @@ struct SettingsView: View {
         case .macs: paired ? appState.workspaceLabel : "Not paired"
         case .approvals: registered ? DeviceUnlockName.current : appState.passkeyStatus == nil ? nil : "Set up"
         case .notifications: alerts
-        case .appearance: appearance.scheme == .system ? "Auto" : appearance.scheme.title
+        case .appearance: appearance.model.value.palette.name
         case .about: version
         case .demo, .security: nil
         }
@@ -103,7 +103,9 @@ struct SettingsView: View {
             SettingsLink(.approvals, "Always ask", "always", DeviceUnlockName.current),
             SettingsLink(.approvals, "Passkeys", "keys", "iCloud keychain"),
             SettingsLink(.appearance, "Color scheme", "theme", "theme auto system light dark"),
-            SettingsLink(.appearance, "Accent", "accent", "custom color colour " + SignalAccent.presets.map(\.name).joined(separator: " ")),
+            SettingsLink(.appearance, "Interface style", "interface", "glass classic"),
+            SettingsLink(.appearance, "Theme", "palette", Theme.allCases.map(\.name).joined(separator: " ")),
+            SettingsLink(.appearance, "Accent", "accent", "system theme ink"),
             SettingsLink(.security, "How it’s secured", "secured", "encryption relay keys noise"),
             SettingsLink(.about, "Version", "version", "build")
         ]
@@ -175,8 +177,7 @@ struct SettingsView: View {
             .onDisappear { searching = false }
         }
         .onChange(of: appState.chatScope) { _, _ in dismiss() }
-        .sensoryFeedback(.selection, trigger: appearance.scheme)
-        .sensoryFeedback(.selection, trigger: appearance.accentHex)
+        .sensoryFeedback(.selection, trigger: appearance.model.value)
         .task(id: phase) {
             guard phase == .active, paired else { return }
             let settings = await UNUserNotificationCenter.current().notificationSettings()
@@ -234,12 +235,13 @@ struct SettingsView: View {
     }
 
     private struct SearchMaterial: ViewModifier {
+        @Environment(\.toolrollInterface) private var style
         @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
         @ViewBuilder func body(content: Content) -> some View {
             let shape = RoundedRectangle(cornerRadius: DesignTokens.radiusGroup)
-            if #available(iOS 26, *), !reduceTransparency { content.glassEffect(.regular, in: shape) }
-            else { content.background(InterfaceStyle.glass.floating(reduceTransparency: reduceTransparency), in: shape) }
+            if #available(iOS 26, *), !reduceTransparency, style == .glass { content.glassEffect(.regular, in: shape) }
+            else { content.background(style.floating(reduceTransparency: reduceTransparency), in: shape) }
         }
     }
 
@@ -387,32 +389,8 @@ struct SettingsView: View {
     }
 
     private var appearanceSettings: some View {
-        Group {
-            Picker("Color scheme", selection: Bindable(appearance).scheme) {
-                ForEach(AppearanceScheme.allCases) { item in Text(item.title).tag(item) }
-            }.id("theme")
-            Section("Accent") {
-                ForEach(SignalAccent.presets) { preset in
-                    Button {
-                        appearance.accentHex = preset.hex
-                    } label: {
-                        HStack {
-                            RoundedRectangle(cornerRadius: DesignTokens.radiusSm).fill(ToolrollColor.signal(for: preset.hex, fallback: DesignTokens.tint))
-                                .frame(width: 22, height: 22)
-                            Text(SignalAccent.isDefaultInk(preset.hex) ? "System" : preset.name)
-                            Spacer()
-                            if appearance.accentHex == preset.hex { Image(systemName: Vocabulary.Symbols.selected) }
-                        }.contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(appearance.accentHex == preset.hex ? .isSelected : [])
-                }
-                ColorPicker("Custom accent", selection: Binding(
-                    get: { appearance.swatchColor },
-                    set: { if let hex = ToolrollAppearance.hexString(from: $0) { appearance.accentHex = hex } }
-                ), supportsOpacity: false)
-            }.id("accent")
-        }
+        AppearancePicker(appearance.model)
+            .task { await appearance.synchronize(appState) }
     }
 
     @ViewBuilder private var macs: some View {

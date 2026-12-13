@@ -336,7 +336,7 @@ struct ToolrollMacApp: App {
                 }
                 .keyboardShortcut("m", modifiers: [.command, .shift])
 
-                Button("Appearance & Lead Themes…") {
+                Button("Appearance…") {
                     store.isAppearanceSheetOpen = true
                 }
                 .keyboardShortcut("t", modifiers: [.command, .shift])

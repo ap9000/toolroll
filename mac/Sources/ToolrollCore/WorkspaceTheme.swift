@@ -85,7 +85,7 @@ public struct WorkspaceAppearanceConfig: Sendable, Equatable {
         notifyAsks: Bool = true,
         notifyFinished: Bool = true,
         notifyFailed: Bool = true,
-        glassChrome: Bool = false,
+        glassChrome: Bool = true,
         sidebarVibrancy: Bool = false,
         savedThemes: [String: CustomThemePalette] = [:],
         colorOverrides: CustomThemePalette? = nil

@@ -108,7 +108,7 @@ struct LeadChatView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 header
-                content
+                content.background(ToolrollTheme.content)
             }
             .background(ToolrollTheme.paper.ignoresSafeArea())
             .environment(\.showsStaleData, chat.stale)

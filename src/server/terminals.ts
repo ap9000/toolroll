@@ -1,3 +1,4 @@
+import { themeAttribute, themeHead } from "./bare-document.js";
 /**
  * Live terminals over the console (docs/plans/live-terminal.md): the Live page, its state, start/close/remove, and the
  * WebSocket a page attaches with.
@@ -185,7 +186,7 @@ export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDep
     const id = TERMINAL_ID.exec(url.pathname)?.[1] ?? "";
     const nonce = randomBytes(16).toString("base64");
     const host = request.headers.host ?? "";
-    const document = html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><meta name="theme-color" content="#0C0E12"><meta name="apple-mobile-web-app-capable" content="yes"><title>Terminals — Toolroll</title><link rel="icon" href="/icon.svg"><link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="${browserAssetPath("terminal.css")}"></head><body><div id="so-term"></div><div id="so-term-boot" hidden data-csrf="${(who as Operator).session.csrf}" data-session="${id}" data-passwordless="${sessionStandsIn(store) || (who as Operator).authority === "local-owner" ? "1" : ""}"></div><script type="module" src="${browserAssetPath("terminal.js")}" nonce="${nonce}"></script></body></html>`;
+    const document = html`<!doctype html><html lang="en"${themeAttribute()}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><meta name="theme-color" content="#0C0E12"><meta name="apple-mobile-web-app-capable" content="yes"><title>Terminals — Toolroll</title><link rel="icon" href="/icon.svg"><link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="${browserAssetPath("terminal.css")}">${themeHead()}</head><body><div id="so-term"></div><div id="so-term-boot" hidden data-csrf="${(who as Operator).session.csrf}" data-session="${id}" data-passwordless="${sessionStandsIn(store) || (who as Operator).authority === "local-owner" ? "1" : ""}"></div><script type="module" src="${browserAssetPath("terminal.js")}" nonce="${nonce}"></script></body></html>`;
     response.writeHead(200, {
       "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
       // The socket is this page's own host: named outright, since older WebKit doesn't read 'self' as ws:/wss:.

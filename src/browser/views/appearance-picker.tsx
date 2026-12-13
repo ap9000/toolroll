@@ -1,0 +1,78 @@
+import { useContext, useEffect, useRef, useState } from "react";
+import type { Appearance, Gallery } from "../../appearance.js";
+import { previewAppearance, saveAppearance } from "../appearance.js";
+import { FormToken } from "../ui/post-form.js";
+import { KActs, KButton, KSeg } from "../ui/kit/index.js";
+
+export function AppearancePicker({ gallery, firstRun = false }: { gallery: Gallery; firstRun?: boolean }) {
+  const csrf = useContext(FormToken);
+  const [value, setValue] = useState(gallery.value);
+  const [failed, setFailed] = useState<"save" | "preview" | null>(null);
+  const [busy, setBusy] = useState(false);
+  const latest = useRef(0);
+  useEffect(() => {
+    const update = (event: Event) => setValue((event as CustomEvent<Appearance>).detail);
+    if (!firstRun && !failed) window.addEventListener("toolroll-appearance", update);
+    else document.documentElement.setAttribute("data-look-draft", "");
+    return () => {
+      window.removeEventListener("toolroll-appearance", update);
+      document.documentElement.removeAttribute("data-look-draft");
+    };
+  }, [firstRun, failed]);
+
+  async function choose(next: Appearance, finish = false) {
+    const current = ++latest.current;
+    setValue(next);
+    setFailed(null);
+    setBusy(finish);
+    try {
+      if (finish) {
+        await saveAppearance(csrf, next);
+        location.assign("/welcome");
+      } else {
+        await Promise.all([previewAppearance(next), !firstRun && saveAppearance(csrf, next)]);
+      }
+    } catch {
+      if (latest.current === current) { setFailed(finish || !firstRun ? "save" : "preview"); setBusy(false); }
+    }
+  }
+  const segment = (label: string, key: "scheme" | "interface" | "accent", items: string[]) =>
+    <div><h4>{label}</h4><KSeg label={label} items={items.map(label => ({ label, key: label.toLowerCase() }))}
+      current={key === "accent" && value.accent === "auto" ? value.theme === "system" ? "system" : "theme" : value[key]}
+      onChange={option => void choose({ ...value, [key]: option })} /></div>;
+
+  return <div className="look" inert={busy}>
+    <div className="look-options">
+      {segment("Color scheme", "scheme", ["Auto", "Light", "Dark"])}
+      {segment("Interface style", "interface", ["Glass", "Classic"])}
+      {segment("Accent", "accent", ["System", value.theme === "system" ? "Ink" : "Theme"])}
+    </div>
+    <h4>Theme</h4>
+    <div className="look-grid" role="radiogroup" aria-label="Theme" onKeyDown={event => {
+      const step = ({ ArrowRight: 1, ArrowLeft: -1, ArrowDown: 1, ArrowUp: -1 } as Record<string, number>)[event.key];
+      if (!step) return;
+      event.preventDefault();
+      const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
+      const index = buttons.indexOf(event.target as HTMLButtonElement);
+      buttons[(index + step + buttons.length) % buttons.length]?.focus();
+    }}>
+      {gallery.choices.map(({ id, name, light, dark }) => {
+        const selected = id === value.theme;
+        const color = (i: number) => "light-dark(" + light[i] + "," + dark[i] + ")";
+        return <button key={id} type="button" role="radio" aria-checked={selected} tabIndex={selected ? 0 : -1}
+          onClick={() => void choose({ ...value, theme: id, accent: selected || value.accent === "system" ? value.accent : "auto" })}>
+          <span aria-hidden="true" className="look-sample" style={{ background: color(1), color: color(2) }}>
+            <b style={{ color: color(0) }}>Aa</b><code style={{ background: color(3) }}>~/</code><i style={{ background: color(4) }} />
+            <span>{light.slice(5).map((_, i) => <i key={i} style={{ background: color(i + 5) }} />)}</span>
+          </span>
+          {selected && <span aria-hidden="true">✓ </span>}{name}
+        </button>;
+      })}
+    </div>
+    {failed && <div role="alert">Couldn’t apply your changes. <KButton label="Try again" onClick={() => void choose(value, firstRun && failed === "save")} /></div>}
+    {firstRun && <KActs>
+      <KButton label="Later" onClick={() => void choose(gallery.value, true)} />
+      <KButton variant="primary" label="Continue" onClick={() => void choose(value, true)} />
+    </KActs>}
+  </div>;
+}

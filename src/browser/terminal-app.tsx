@@ -1,3 +1,4 @@
+import { followAppearance } from "./appearance.js";
 /**
  * Terminals (docs/plans/live-terminal.md; on the kit since UI revamp wave B): this operator's terminals, one real
  * terminal at a time, streamed over a WebSocket. Its own small page and bundle, so the workspace never carries xterm;
@@ -46,6 +47,7 @@ const LINK_WORDS: Record<Link, string> = {
 const boot = document.getElementById("so-term-boot");
 const CSRF = boot?.dataset["csrf"] ?? "";
 // The page names a terminal to open (/term/<id>), or nothing (an empty attribute).
+followAppearance(CSRF);
 const INITIAL = boot?.dataset["session"] || null;
 /** Passwordless (docs/plans/passwordless.md): starting a terminal takes no password; the server proves the session. */
 const PASSWORDLESS = boot?.dataset["passwordless"] === "1";

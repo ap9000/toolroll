@@ -318,6 +318,7 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "settings.knowledge-note": "memory-review",
   "settings.knowledge-tidy": "memory-review",
   // Settings → Advanced: the person's own view switch (advanced.ts re-checks this exact act at the write).
+  "settings.appearance-send": "view-preference",
   "settings.advanced": "view-preference",
   // Task sizing by a quick model call: an installation setting the laptop's owner may turn on or off (its handler proves
   // the step-up and this exact act inside its write).
@@ -860,6 +861,7 @@ post("settings", "session.forget-password", "/session/forget-password", { ...fre
 // Settings → Advanced: "Show advanced features" is the caller's own view (it hides or shows entry points, never grants),
 // so a viewer, a project-limited person and the local owner may each set their own. Browser sign-in only; the account
 // comes from the session, and advanced.ts proves that session (or the local owner's act) again inside the write.
+post("settings", "settings.appearance-send", "/settings/appearance", { ...free, limited: "self", viewer: true, callers: ["cookie"] });
 post("settings", "settings.advanced", "/settings/advanced", { ...free, limited: "self", viewer: true, callers: ["cookie"] });
 const CODING_ACT = { scope: "step-up", project: "coding", limited: "self" } as const;
 post("tasks", "code.start", "/code/start", CODING_ACT);
@@ -1015,7 +1017,7 @@ const SETTINGS_ACT_ROLES: Record<string, RoleOptions> = {
   "tools/connect": approver("Sign in as an approver to connect tools.", "/settings/tools"),
   "tools/change": approver("Sign in as an approver to manage tools.", "/settings/tools"),
 };
-for (const one of ["policy", "approval", "request-limits", "sessions", "sign-in", "updates", "updates/seen", "updates/cancel", "updates/check", "retention", "storage", "storage/clean", "storage/discard", "storage/check", "pull-requests", "pull-requests/check", "checks", "backups/now", "backups", "data", "integrations/test", "monitoring", "tools/connect", "tools/change", "appearance"]) {
+for (const one of ["policy", "approval", "request-limits", "sessions", "sign-in", "updates", "updates/seen", "updates/cancel", "updates/check", "retention", "storage", "storage/clean", "storage/discard", "storage/check", "pull-requests", "pull-requests/check", "checks", "backups/now", "backups", "data", "integrations/test", "monitoring", "tools/connect", "tools/change"]) {
   post(one === "sessions" ? "people" : "settings", `settings.${one.replaceAll("/", "-")}-send`, `/settings/${one}`, { ...(["policy", "approval", "request-limits", "sessions", "sign-in", "updates", "updates/seen", "updates/cancel", "retention", "storage", "storage/clean", "storage/discard", "pull-requests", "checks", "backups", "data", "monitoring", "tools/connect", "tools/change"].includes(one) ? { scope: "step-up" as const } : {}), ...SETTINGS_ACT_ROLES[one] });
 }
 post("settings", "settings.flows-on", "/settings/flows/on", { limited: "collection", ...approver("An approver switches starter flows on.", "/settings/flows") });

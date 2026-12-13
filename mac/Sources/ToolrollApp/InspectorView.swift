@@ -338,7 +338,7 @@ struct LiveTerminalPaneView: View {
 
     private var terminalCanvas: some View {
         ZStack(alignment: .topLeading) {
-            ToolrollPalette.codeBg
+            ToolrollPalette.terminal.terminalBackground
 
             ScrollViewReader { proxy in
                 ScrollView([.vertical, .horizontal]) {
@@ -350,7 +350,7 @@ struct LiveTerminalPaneView: View {
                                     .foregroundStyle(ToolrollPalette.muted)
                                 Text("▋")
                                     .font(.system(size: 12, design: .monospaced))
-                                    .foregroundStyle(ToolrollPalette.live)
+                                    .foregroundStyle(ToolrollPalette.terminal.terminalCursor)
                             }
                         } else {
                             let lastId = session.renderLines.last?.id
@@ -362,7 +362,7 @@ struct LiveTerminalPaneView: View {
                                     if session.connectionState == .connected && line.id == lastId {
                                         Text("▋")
                                             .font(.system(size: 12.5, design: .monospaced))
-                                            .foregroundStyle(session.isControlling ? ToolrollPalette.ink.opacity(0.85) : ToolrollPalette.muted.opacity(0.5))
+                                            .foregroundStyle(session.isControlling ? ToolrollPalette.terminal.terminalCursor : ToolrollPalette.muted.opacity(0.5))
                                     }
                                 }
                                 .id(line.id)

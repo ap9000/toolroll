@@ -561,6 +561,20 @@ fn cell_text(s: &str) -> Option<String> {
 
 /// Draw the terminal's visible screen (or the scrolled-back view) into `area` of `buf`, cell by cell, over `base`.
 pub fn draw(buf: &mut Buffer, area: Rect, screen: &vt100::Screen, base: Style) {
+    use crate::theme::Depth;
+    let (palette, depth) = crate::theme::terminal_colors();
+    let mut base = base;
+    if let Some(c) = palette {
+        if matches!(depth, Depth::TrueColor | Depth::Ansi256) {
+            base.fg = c.color(c.terminal_foreground, depth);
+            base.bg = c.color(c.terminal_background, depth);
+        }
+    }
+    let resolve = |value| match (palette, value) {
+        _ if depth == Depth::Off => None,
+        (Some(c), vt100::Color::Idx(i)) if i < 16 => c.color(c.terminal_ansi[i as usize], depth),
+        _ => color(value),
+    };
     let (rows, cols) = screen.size();
     for y in 0..area.height {
         for x in 0..area.width {
@@ -586,8 +600,11 @@ pub fn draw(buf: &mut Buffer, area: Rect, screen: &vt100::Screen, base: Style) {
                     Some(text) => target.set_symbol(&text),
                 };
             }
-            let (mut fg, mut bg) = (color(cell.fgcolor()), color(cell.bgcolor()));
-            if cell.inverse() {
+            let (mut fg, mut bg) = (resolve(cell.fgcolor()), resolve(cell.bgcolor()));
+            let mut m = Modifier::empty();
+            if cell.inverse() && depth == Depth::Off {
+                m |= Modifier::REVERSED;
+            } else if cell.inverse() {
                 std::mem::swap(&mut fg, &mut bg);
                 fg = fg.or(base.bg).or(Some(Color::Black));
                 bg = bg.or(base.fg).or(Some(Color::White));
@@ -599,7 +616,6 @@ pub fn draw(buf: &mut Buffer, area: Rect, screen: &vt100::Screen, base: Style) {
             if let Some(bg) = bg {
                 style = style.bg(bg);
             }
-            let mut m = Modifier::empty();
             if cell.bold() {
                 m |= Modifier::BOLD;
             }

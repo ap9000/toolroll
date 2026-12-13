@@ -53,6 +53,9 @@ describe("the lead restyles the person's own workbench", () => {
   test("read then set: the change goes to the workbench's own writer, and the ledger keeps what changed", () => {
     const read = executeLeadTool(ctx({ view: fake }), "toolroll_view_read", {});
     expect(read.ok && (read.body as Record<string, unknown>)["guide"]).toBe("Keys can't be changed here.");
+    expect(read.ok && (read.body as Record<string, unknown>)["appearance"]).toMatchObject({
+      theme: "system", scheme: "auto", interface: "glass",
+    });
     const set = executeLeadTool(ctx({ view: fake }), "toolroll_view_set", { save_theme: { name: "sumi", base: "dark", colors: { ink: "#ece6d8" }, use: true } });
     expect(set.ok).toBe(true);
     expect(calls.map(one => one.verb)).toEqual(["read", "set"]);

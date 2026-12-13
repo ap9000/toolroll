@@ -25,6 +25,7 @@ export const CHAT_CONTROLS = {
   lead: { label: "Name your lead", href: "/settings/lead" },
   integrations: { label: "Set up integrations", href: "/settings/integrations" },
   settings: { label: "Open settings", href: "/settings" },
+  appearance: { label: "Open Appearance", href: "/settings/general?section=appearance" },
   appFolders: { label: "Review app folder protection", href: "/settings/storage#app-folders" },
   permissions: { label: "Review permissions", href: "/settings" },
   providers: { label: "Connect an agent", href: "/settings/agents#providers" },

@@ -19,7 +19,7 @@ import type {
 } from "../browser/views/settings-types.js";
 import type { SettingsGroup } from "../settings-data.js";
 import { ADVANCED_PAGES } from "../advanced-view.js";
-import { accentNote, ACCENT_PRESETS } from "../accent-colors.js";
+import { gallery, type Appearance } from "../appearance.js";
 import type { Authority } from "../local-owner.js";
 import { installModeLine, justMeAllowed, TEAM_FACT_WORDS, type InstallModeRead, type TeamFact } from "../install-mode.js";
 import { OWNER_MODE_OTHER_ACCESS_WORDS, OWNER_MODE_WARNING, type OwnerModeRead } from "../owner-mode.js";
@@ -146,7 +146,7 @@ export function sessionProjectCheck(posted: readonly string[], session: string |
 // ---- what a section is given ----------------------------------------------------------------------------------------
 
 /** A person's own view preferences, as their request carries them (presentation only). */
-type SectionPrefs = { readonly theme: "system" | "light" | "dark"; readonly accent: string; readonly advanced: boolean; readonly swipeDecide?: boolean };
+type SectionPrefs = { readonly look?: Appearance; readonly theme: "system" | "light" | "dark"; readonly accent: string; readonly advanced: boolean; readonly swipeDecide?: boolean };
 
 type SectionContext = {
   readonly person: SectionPerson;
@@ -289,106 +289,17 @@ export type GeneralDeps = {
   readonly passwordFree: () => boolean;
 };
 
-const ACCENT_CHOICES = ACCENT_PRESETS.slice(0, 6);
 const back = "/settings/general";
 
 function appearanceSection(): SectionImpl<SectionPrefs> {
   return {
     loadSummary: ctx => ctx.prefs,
-    renderBlock: ({ summary: prefs }) => {
-      const custom = ACCENT_CHOICES.some(one => one.hex === prefs.accent) ? null : prefs.accent;
-      const accentNoteWords = accentNote(prefs.accent);
+    renderBlock: ({ summary: prefs, ctx }) => {
       return {
         id: "appearance",
         title: "Appearance",
-        state: " · saved for this browser",
+        ...(ctx.person.via === "cookie" ? { gallery: gallery(prefs.look) } : {}),
         items: [
-          {
-            type: "form",
-            form: {
-              action: "/settings/appearance",
-              hidden: { return: back },
-              fields: [
-                {
-                  kind: "segment",
-                  name: "theme",
-                  label: "Theme",
-                  hint: "Light, dark, or whatever this device uses.",
-                  current: prefs.theme,
-                  items: [["system", "Match device"], ["light", "Light"], ["dark", "Dark"]],
-                },
-              ],
-              save: null,
-            },
-          },
-          {
-            type: "form",
-            form: {
-              id: "accent",
-              proof: "appearance",
-              action: "/settings/appearance",
-              gate: true,
-              hidden: { return: back },
-              fields: [
-                {
-                  kind: "select",
-                  name: "accent",
-                  label: "Accent",
-                  hint: "Buttons, focus and what needs you.",
-                  current: prefs.accent,
-                  items: [
-                    ...ACCENT_CHOICES.map(one => [one.hex, one.id === "ink" ? "Ink (default)" : one.name] as const),
-                    ...(custom === null ? [] : [[custom, `Your own colour (${custom})`] as const]),
-                  ],
-                },
-                ...(accentNoteWords === null ? [] : [{ kind: "note" as const, text: accentNoteWords }]),
-              ],
-            },
-          },
-          {
-            type: "disclose",
-            label: "Use your own colour",
-            open: custom !== null,
-            items: [
-              {
-                type: "form",
-                form: {
-                  id: "accent-picker",
-                  proof: "appearance",
-                  action: "/settings/appearance",
-                  gate: true,
-                  hidden: { return: back },
-                  fields: [{ kind: "color", name: "accent", label: "Colour picker", hint: "Pick any swatch for buttons, focus and what needs you.", value: prefs.accent, ariaLabel: "Pick a colour" }],
-                },
-              },
-              {
-                type: "form",
-                form: {
-                  id: "accent-own",
-                  proof: "appearance",
-                  action: "/settings/appearance",
-                  gate: true,
-                  hidden: { return: back },
-                  fields: [
-                    {
-                      kind: "input",
-                      id: "accent-hex",
-                      name: "accent",
-                      label: "Hex code",
-                      hint: "Six hex digits, like #3b82f6.",
-                      value: custom ?? "",
-                      placeholder: "#3b82f6",
-                      required: true,
-                      pattern: "#?[0-9a-fA-F]{6}",
-                      spellCheck: false,
-                      autoComplete: "off",
-                      ariaLabel: "Your own colour",
-                    },
-                  ],
-                },
-              },
-            ],
-          },
           {
             type: "form",
             form: {

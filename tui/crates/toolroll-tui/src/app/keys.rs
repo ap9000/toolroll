@@ -151,6 +151,28 @@ impl App {
                 vec![]
             }
             Mode::Settings => {
+                let choices = crate::theme::THEMES;
+                if let Some(i) = self.theme_cursor {
+                    let n = choices.len();
+                    match key.code {
+                        KeyCode::Down | KeyCode::Right | KeyCode::Char('j') => {
+                            self.theme_cursor = Some((i + 1) % n);
+                        }
+                        KeyCode::Up | KeyCode::Left | KeyCode::Char('k') => {
+                            self.theme_cursor = Some((i + n - 1) % n);
+                        }
+                        KeyCode::Enter | KeyCode::Char(' ') => {
+                            self.theme_cursor = None;
+                            match self.prefs.select_theme(&choices[i]) {
+                                Ok(words) => self.say(Tone::Said, words),
+                                Err(words) => self.say(Tone::Refused, words),
+                            }
+                            self.line_cache = None;
+                        }
+                        _ => self.theme_cursor = None,
+                    }
+                    return vec![];
+                }
                 let rows = crate::settings::Choice::ALL.len();
                 match key.code {
                     KeyCode::Char('t') => {
@@ -165,6 +187,11 @@ impl App {
                     }
                     KeyCode::Enter | KeyCode::Char(' ') => {
                         let choice = crate::settings::Choice::ALL[self.settings_row.min(rows - 1)];
+                        if choice == crate::settings::Choice::Theme {
+                            let id = self.prefs.theme.name.palette_id();
+                            self.theme_cursor = choices.iter().position(|t| t.id == id);
+                            return vec![];
+                        }
                         let said = self.prefs.change(choice);
                         if choice == crate::settings::Choice::ListSide {
                             self.side = self.prefs.settings.list_side;

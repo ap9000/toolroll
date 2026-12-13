@@ -141,6 +141,7 @@ import { createServer,type IncomingMessage,type Server,type ServerResponse } fro
 import { homedir,hostname } from "node:os";
 import { sameMachineHost } from "./machine-identity.js";
 import { dirname,join } from "node:path";
+import { defaults, savedAppearance } from "./appearance.js";
 import { pinnedAccent } from "./accent-colors.js";
 import {
 CHAT_KEY_ENV,
@@ -1096,10 +1097,15 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const workRoute = matchedRoute?.stage === "console" && (matchedRoute.id === "work.rows" || matchedRoute.id === "engine.decide.deck"
       || matchedRoute.id === "home");
     const advanced = advancedShownFor(store, who.name);
+    const savedLook = savedAppearance(store, who.name);
+    const legacyScheme = who.via === "cookie" ? pinnedTheme(request.headers.cookie) : null;
+    const appearance = savedLook ?? { ...defaults, scheme: legacyScheme ?? "auto" };
     const requestFacts = {
       settingsNav: () => settingsNavFor(who.via === "cookie" && store.isInstanceOperator(who.name), who.role === "approver", advanced),
-      theme: pinnedTheme(request.headers.cookie),
-      accent: pinnedAccent(request.headers.cookie),
+      appearance,
+      migrateAppearance: !savedLook && who.via === "cookie" && (legacyScheme !== null || pinnedAccent(request.headers.cookie) !== null),
+      theme: appearance.scheme === "auto" ? null : appearance.scheme,
+      accent: appearance.accent,
       ...(pinnedSwipeDecide(request.headers.cookie) ? { swipeDecide: true } : {}),
       updateSeen: /(?:^|;\s*)so-update-seen=([0-9A-Za-z.-]{1,60})(?:;|$)/.exec(request.headers.cookie ?? "")?.[1] ?? null,
       actor: who.name,
@@ -1219,7 +1225,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
             // reads stood for.
             const key = createHash('sha256').update(JSON.stringify([workspaceIncarnation, 'early', who.name,
               who.session.generation, who.session.csrf, who.session.project, who.session.projectRevision,
-              admissionList(), url.pathname + url.search, localSignIn?.signedIn ?? null, facts.theme ?? null, facts.accent ?? null,
+              admissionList(), url.pathname + url.search, localSignIn?.signedIn ?? null, facts.appearance ?? null,
               facts.updateSeen ?? null, facts.readPurpose ?? null, facts.appWork === true, facts.advanced ?? null, facts.passwordless ?? null, facts.fastActs ?? null])).digest('hex');
             const revision = workspaceRevision.current(), now = clock();
             const prior = workspaceValidators.get(key);

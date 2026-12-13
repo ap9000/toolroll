@@ -207,7 +207,7 @@ pub(crate) fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
             "Reading the file…"
         };
         lines.push(Line::from(Span::styled(msg, dim())));
-        f.render_widget(Paragraph::new(lines), area);
+        f.render_widget(Paragraph::new(lines).style(crate::theme::content()), area);
         return;
     }
     // Keep the cursor in sight.
@@ -338,7 +338,7 @@ pub(crate) fn draw_diff(f: &mut Frame, app: &mut App, area: Rect) {
             dim(),
         )));
     }
-    f.render_widget(Paragraph::new(lines), area);
+    f.render_widget(Paragraph::new(lines).style(crate::theme::content()), area);
 }
 
 /// The changed files as a column: each file's name, then its folder and counts, the one on screen lit (a window of

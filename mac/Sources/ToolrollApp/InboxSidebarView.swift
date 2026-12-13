@@ -336,7 +336,7 @@ public struct InboxSidebarView: View {
                 Button("Permissions…") {
                     PermissionPanel.shared.show(store: store)
                 }
-                Button("Appearance & Themes…") {
+                Button("Appearance…") {
                     store.isAppearanceSheetOpen = true
                 }
                 Button("Add Local Project…") {
@@ -519,7 +519,7 @@ struct WorkspaceMenu: View {
             }
             Button("Connect Remote Workspace…") { store.isPairSheetOpen = true }
             Button("Pair Phone (Telegram / Slack / Discord)…") { store.isPhonePairSheetOpen = true }
-            Button("Appearance & Themes…") { store.isAppearanceSheetOpen = true }
+            Button("Appearance…") { store.isAppearanceSheetOpen = true }
         } label: {
             HStack(spacing: 7) {
                 ToolrollBrandMark(height: 16)

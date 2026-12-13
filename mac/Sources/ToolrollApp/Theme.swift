@@ -4,11 +4,28 @@ import Observation
 import SwiftUI
 import ToolrollCore
 import ToolrollSharedUI
+import struct ToolrollShared.AppearancePreference
 
 @MainActor
 @Observable
 public final class WorkspaceThemeEngine {
     public static let shared = WorkspaceThemeEngine()
+
+    public let appearance = AppearanceModel()
+    public var glass: Bool {
+        appearance.value.style(reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency) == .glass
+    }
+
+    public func synchronize(_ client: ToolrollClient?, firstRun: Bool) async {
+        guard !preview, let client else { return }
+        let transport = await client.transport
+        let legacy = AppearancePreference.legacy(theme: config.activeTheme, glass: config.glassChrome)
+        let key = transport.origin + "/" + transport.account
+        await appearance.connect(session: key, legacy: legacy == AppearancePreference() ? nil : legacy,
+                                 firstRun: firstRun) { value, migrate in
+            try await client.appearance(value, migrate: migrate)
+        }
+    }
 
     public private(set) var config: WorkspaceAppearanceConfig
     private var dirFD: Int32 = -1
@@ -78,13 +95,11 @@ public final class WorkspaceThemeEngine {
     }
 
     public func resetToSignal() {
+        appearance.change(AppearancePreference())
         apply(
-            theme: "signal",
-            accent: SignalAccent.defaultHex,
             density: "comfortable",
             listSide: "left",
             showCosts: true,
-            glassChrome: false,
             sidebarVibrancy: false
         )
     }
@@ -94,6 +109,7 @@ public final class WorkspaceThemeEngine {
     }
 
     public var preferredColorScheme: ColorScheme? {
+        if !preview { return appearance.value.colorScheme }
         switch config.activeTheme.lowercased() {
         case "light": return .light
         case "dark", "high-contrast": return .dark
@@ -128,7 +144,7 @@ public final class WorkspaceThemeEngine {
 @MainActor
 public enum ToolrollPalette {
     private static var theme: ToolrollSharedUI.Theme {
-        ToolrollSharedUI.Theme(rawValue: WorkspaceThemeEngine.shared.config.activeTheme) ?? .system
+        WorkspaceThemeEngine.shared.appearance.value.palette
     }
 
     public static var ground: Color { DesignTokens.surfaceWindow }
@@ -144,17 +160,17 @@ public enum ToolrollPalette {
     public static var danger: Color { DesignTokens.statusFailed }
     public static var warning: Color { DesignTokens.statusNeeds }
     public static var signal: Color {
-        ToolrollColor.signal(for: WorkspaceThemeEngine.shared.config.accent, fallback: DesignTokens.tintAction)
+        WorkspaceThemeEngine.shared.appearance.value.action
     }
     public static var onSignal: Color {
-        ToolrollColor.onSignal(for: WorkspaceThemeEngine.shared.config.accent, fallback: DesignTokens.tintOnAction)
+        DesignTokens.tintOnAction
     }
     public static var signalSoft: Color {
-        ToolrollColor.signalSoft(for: WorkspaceThemeEngine.shared.config.accent, fallback: DesignTokens.selection)
+        signal.opacity(0.16)
     }
     public static var codeBg: Color { theme.colors.surfaceContent }
     public static var composer: Color { DesignTokens.surfaceRaised }
-    public static var selection: Color { DesignTokens.selection }
+    public static var selection: Color { WorkspaceThemeEngine.shared.appearance.value.accentChoice == .system ? DesignTokens.selection : signalSoft }
     public static var chatBubble: Color { theme == .system ? raised : theme.colors.surfaceContent }
     public static var chatBubbleInk: Color { ink }
     public static var chatBubbleBorder: Color { .clear }
@@ -369,7 +385,7 @@ public struct ToolrollGlassGroup<Content: View>: View {
     }
 
     public var body: some View {
-        if #available(macOS 26.0, *), WorkspaceThemeEngine.shared.config.glassChrome {
+        if #available(macOS 26.0, *), WorkspaceThemeEngine.shared.glass {
             GlassEffectContainer(spacing: spacing) {
                 HStack(spacing: spacing) {
                     content()
@@ -445,7 +461,7 @@ public extension View {
     @ViewBuilder
     @MainActor
     func toolrollGlassCapsule(interactive: Bool = true) -> some View {
-        if WorkspaceThemeEngine.shared.config.glassChrome {
+        if WorkspaceThemeEngine.shared.glass {
             if #available(macOS 26.0, *) {
                 self.glassEffect(interactive ? .regular.interactive() : .regular, in: Capsule())
             } else {
@@ -461,7 +477,7 @@ public extension View {
     @ViewBuilder
     @MainActor
     func toolrollGlassPanel(cornerRadius: CGFloat = 10, interactive: Bool = false) -> some View {
-        if WorkspaceThemeEngine.shared.config.glassChrome {
+        if WorkspaceThemeEngine.shared.glass {
             if #available(macOS 26.0, *) {
                 self.glassEffect(interactive ? .regular.interactive() : .regular, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             } else {

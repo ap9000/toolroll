@@ -265,6 +265,7 @@ pub enum ThemeName {
     Light,
     Dark,
     HighContrast,
+    Named(&'static str),
 }
 
 impl ThemeName {
@@ -280,15 +281,40 @@ impl ThemeName {
             ThemeName::Light => "light",
             ThemeName::Dark => "dark",
             ThemeName::HighContrast => "high-contrast",
+            ThemeName::Named(id) => id,
         }
     }
     pub fn from_key(key: &str) -> Option<ThemeName> {
-        ThemeName::ALL.into_iter().find(|t| t.key() == key)
+        match key {
+            "system" | "signal" => Some(Self::Terminal),
+            _ => Self::ALL.into_iter().find(|t| t.key() == key).or_else(|| {
+                THEMES.iter().find(|t| t.id == key).map(|t| Self::Named(t.id))
+            }),
+        }
+    }
+
+    pub fn palette_id(self) -> &'static str {
+        match self {
+            Self::Named(id) => id,
+            _ => "system",
+        }
+    }
+
+    pub fn named(self) -> Option<&'static BuiltInTheme> {
+        match self {
+            Self::Named(id) => THEMES.iter().find(|t| t.id == id),
+            _ => None,
+        }
     }
     /// The next one `t` switches to.
     pub fn next(self) -> ThemeName {
-        let i = ThemeName::ALL.iter().position(|t| *t == self).unwrap_or(0);
-        ThemeName::ALL[(i + 1) % ThemeName::ALL.len()]
+        if let Some(i) = Self::ALL.iter().position(|t| *t == self) {
+            if let Some(next) = Self::ALL.get(i + 1) {
+                return *next;
+            }
+        }
+        let i = THEMES.iter().position(|t| t.id == self.palette_id()).unwrap_or(0);
+        Self::from_key(THEMES[(i + 1) % THEMES.len()].id).unwrap_or(Self::Terminal)
     }
 }
 
@@ -457,20 +483,20 @@ impl Theme {
         let is_dark = match name {
             ThemeName::Light => false,
             ThemeName::Dark | ThemeName::HighContrast => true,
-            ThemeName::Terminal => background.is_none_or(|b| b.luminance() < 0.25),
+            ThemeName::Terminal | ThemeName::Named(_) => background.is_none_or(|b| b.luminance() < 0.25),
         };
         let mut palette = match name {
             ThemeName::Light => light(),
             ThemeName::Dark => dark(),
             ThemeName::HighContrast => high_contrast(),
-            ThemeName::Terminal if is_dark => dark(),
-            ThemeName::Terminal => light(),
+            _ if is_dark => dark(),
+            _ => light(),
         };
         let mut reference = match palette.get(Role::Paper) {
             Paint::Rgb(c) => c,
             Paint::Terminal => Rgb(0, 0, 0),
         };
-        if name == ThemeName::Terminal {
+        if matches!(name, ThemeName::Terminal | ThemeName::Named(_)) {
             // The terminal's own paper and ink, and needs you in that ink: readable even when its background was
             // guessed wrong.
             palette.set(Role::Paper, Paint::Terminal);
@@ -790,6 +816,20 @@ impl Theme {
     /// terminal's magenta at 16 colours); with colour off only weight and slant remain.
     pub fn code(&self, token: crate::syntax::Token) -> Style {
         use crate::syntax::Token;
+        if let Some(theme) = self.name.named() {
+            let colors = theme.colors(self.dark);
+            let rgb = match token {
+                Token::Keyword => colors.syntax_keyword,
+                Token::Text => colors.syntax_string,
+                Token::Number => colors.syntax_number,
+                Token::Type => colors.syntax_function,
+                Token::Comment => colors.syntax_comment,
+                Token::Plain => colors.terminal_foreground,
+            };
+            if let Some(fg) = colors.color(rgb, self.depth) {
+                return Style::default().fg(fg);
+            }
+        }
         let accent = || -> Style {
             match self.depth {
                 Depth::Off => Style::default(),
@@ -1085,6 +1125,27 @@ fn theme() -> Theme {
 
 pub fn marks() -> &'static Marks {
     LOOK.with(|l| l.get().1.marks())
+}
+
+pub(crate) fn terminal_colors() -> (Option<&'static ContentColors>, Depth) {
+    let look = theme();
+    (look.name.named().map(|palette| palette.colors(look.dark)), look.depth)
+}
+
+pub fn content() -> Style {
+    let look = theme();
+    let Some(theme) = look.name.named() else {
+        return Style::default();
+    };
+    let c = theme.colors(look.dark);
+    let mut style = Style::default();
+    if let Some(ink) = c.color(c.terminal_foreground, look.depth) {
+        style = style.fg(ink);
+    }
+    if look.painted() {
+        style.bg = c.color(c.surface_content, look.depth);
+    }
+    style
 }
 
 pub fn base() -> Style {

@@ -224,6 +224,7 @@ pub struct App {
     pub key_since_said: bool,
     /// The Settings screen's chosen row (settings.rs Choice::ALL).
     pub settings_row: usize,
+    pub theme_cursor: Option<usize>,
     /// Build's Usual row shown whole (f), else its summary line only.
     pub build_unfold: bool,
     pub work_again: bool,
@@ -364,6 +365,7 @@ impl App {
             following: None,
             key_since_said: true,
             settings_row: 0,
+            theme_cursor: None,
             build_unfold: false,
             work_again: false,
             areas: Areas::default(),

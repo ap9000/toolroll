@@ -875,7 +875,7 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
             line
         })
         .collect();
-    f.render_widget(Paragraph::new(visible), stream_area);
+    f.render_widget(Paragraph::new(visible).style(crate::theme::content()), stream_area);
 
     // ---- Real Rounded Bordered Chatbox ----
     draw_chatbox(f, app, composer_area, &lead_name, typing, &wrapped_draft);

@@ -35,6 +35,7 @@ import { returnSends } from "./return-sends.js";
 import { LiveState, PhoneHeader, publishNeeds, Rail, useNeeds } from "./shell.js";
 import { SearchMenu } from "./search.js";
 import "./workspace.css";
+import { followAppearance } from "./appearance.js";
 // Styles of modules a split chunk may share land in the one stylesheet only when the entry imports them itself.
 import "./shell.css";
 import "./search.css";
@@ -836,6 +837,7 @@ function useRenderEnvReleased(): void {
 const QuoteSelection = lazy(() => import("./quote-selection.js").then(module => ({ default: module.QuoteSelection })));
 
 export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
+  useEffect(() => followAppearance(initial.csrf), [initial.csrf]);
   useRenderEnvReleased();
   const controller = useWorkspace(initial);
   const epoch = controller.epoch;

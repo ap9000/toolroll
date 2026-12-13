@@ -13,6 +13,8 @@ import { VOCABULARY } from "../design/vocabulary.js";
 import { htmlString, reactMarkup } from "../html.js";
 import { kitSprite } from "../server/kit.js";
 import { completeKitSprite, KIcon } from "./ui/kit/k-icon.js";
+import { gallery } from "../appearance.js";
+import { AppearancePicker } from "./views/appearance-picker.js";
 import { SteerNote, UnsentNote } from "./views/steer-composer.js";
 
 const env = { now: Date.parse("2026-11-29T12:00:00Z"), zone: "UTC", locale: "en-US", width: 390 };
@@ -77,4 +79,11 @@ test("the document shares symbols across both renders and later navigation witho
   expect(document.querySelectorAll("symbol")).toHaveLength(Object.keys(KIT_ICONS).length);
   for (const name of Object.keys(KIT_ICONS)) expect(document.getElementById("ki-" + name)).not.toBeNull();
   expect(document.querySelector(host.querySelector("use")!.getAttribute("href")!)).toBe(first);
+});
+
+test("a paired theme hydrates with the server choice before the browser resolves its scheme", async () => {
+  const settings = gallery({ theme: "night-ferry", scheme: "auto", interface: "classic", accent: "theme" });
+  const { mismatches } = await hydrate(createElement(AppearancePicker, { gallery: settings }), {});
+  expect(mismatches).toEqual([]);
+  expect(errors.filter(one => /hydrat|didn't match/i.test(one))).toEqual([]);
 });

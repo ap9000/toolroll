@@ -1,6 +1,7 @@
 /** Settings → Advanced: who may change "Show advanced features", proved on the write itself (the eight plan, W4 v2/v3). */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { policyInForce, setAdvancedPreference, advancedShownFor, type AdvancedDoor } from "./advanced.js";
+import { defaults, savedAppearance, writeAppearance } from "./appearance.js";
 import { asLocalOwner, type LocalOwnerAct, type LocalPrincipal } from "./local-owner.js";
 import { advancedPreferenceOf, initLocalMode, openStore, type Store } from "./store.js";
 
@@ -41,9 +42,11 @@ describe("a person, from their own browser session", () => {
   });
   test("attack: a revoked account is refused, and its row went with it", () => {
     expect(setAdvancedPreference(store, person("sam"), true, NOW).ok).toBe(true);
+    writeAppearance(store, "sam", defaults, false);
     const door = person("sam");
     expect(store.revokeAccount("sam", "alex", NOW)).toMatchObject({ ok: true });
     expect(advancedPreferenceOf(store, "sam")).toBeNull();
+    expect(savedAppearance(store, "sam")).toBeNull();
     expect(setAdvancedPreference(store, door, true, NOW).ok).toBe(false);
     expect(setAdvancedPreference(store, person("sam"), true, NOW).ok).toBe(false);
     expect(advancedPreferenceOf(store, "sam")).toBeNull();

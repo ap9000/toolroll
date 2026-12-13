@@ -44,23 +44,30 @@ export function setAdvancedPreference(store: Store, door: AdvancedDoor, on: bool
   // The store's own write-time check refuses a local owner whose standing lapsed by throwing: nothing was written.
   try { return proveAndWrite(store, door, on, now); } catch (error) { return { ok: false, problem: error instanceof Error ? error.message : LAPSED }; }
 }
-function proveAndWrite(store: Store, door: AdvancedDoor, on: boolean, now: Date): AdvancedWrite {
-  return store.transact((): AdvancedWrite => {
+export function changeOwnView(store: Store, door: AdvancedDoor, change: () => boolean): boolean {
+  return store.transact(() => {
     // An agent's own process (the lead, a remote run) never changes a person's view.
-    if (machineActing() || process.env["TOOLROLL_LEAD_TOKEN"] !== undefined) return { ok: false, problem: LAPSED };
+    if (machineActing() || process.env["TOOLROLL_LEAD_TOKEN"] !== undefined) return false;
     const local = currentLocalOwner();
     if (door.kind === "local-owner") {
-      if (local === null || !localOwnerInFlight(local) || local.act !== "view-preference" || local.account !== door.actor || !localOwnerStandsNow(store, local)) return { ok: false, problem: LAPSED };
+      if (local === null || !localOwnerInFlight(local) || local.act !== "view-preference" || local.account !== door.actor || !localOwnerStandsNow(store, local)) return false;
     } else {
       // A local owner's chain only ever takes its own door.
-      if (local !== null) return { ok: false, problem: LAPSED };
+      if (local !== null) return false;
       const account = store.accountOf(door.actor);
-      if (account === null || account.revokedAt !== null || account.generation !== door.generation || !door.live()) return { ok: false, problem: LAPSED };
+      if (account === null || account.revokedAt !== null || account.generation !== door.generation || !door.live()) return false;
     }
-    if (!writeAdvancedPreference(store, door.actor, on, now)) return { ok: false, problem: LAPSED };
-    store.recordAction({ at: now.toISOString(), actor: door.actor, repo: null, taskId: null, runId: null, action: "advanced features", outcome: on ? "shown" : "hidden", source: "request", detail: door.kind === "local-owner" ? "local owner" : "browser" });
-    return { ok: true, on };
+    return change();
   });
+}
+
+function proveAndWrite(store: Store, door: AdvancedDoor, on: boolean, now: Date): AdvancedWrite {
+  const saved = changeOwnView(store, door, () => {
+    if (!writeAdvancedPreference(store, door.actor, on, now)) return false;
+    store.recordAction({ at: now.toISOString(), actor: door.actor, repo: null, taskId: null, runId: null, action: "advanced features", outcome: on ? "shown" : "hidden", source: "request", detail: door.kind === "local-owner" ? "local owner" : "browser" });
+    return true;
+  });
+  return saved ? { ok: true, on } : { ok: false, problem: LAPSED };
 }
 
 /**

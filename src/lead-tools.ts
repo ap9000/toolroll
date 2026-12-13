@@ -1,3 +1,4 @@
+import { defaults as defaultAppearance, savedAppearance } from "./appearance.js";
 import { canvasEnrollment, readAgentCanvas } from "./canvas-agent.js";
 import { isCanvasTool, type CanvasTool } from "./contracts/canvas.js";
 import { reproveApprover } from "./principal.js";
@@ -2350,7 +2351,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   toolroll_view_read: {
-    description: "Read Toolroll's current appearance (desktop app and terminal workbench) before restyling it: settings, what may be changed, theme roles (including chat-bubble and chat-bubble-ink for user chat message bubbles), built-in and saved themes, and a short styling guide. Only in the person's own conversation on this computer.",
+    description: "Read the synced appearance and the separate terminal workbench settings: settings, what may be changed, theme roles (including chat-bubble and chat-bubble-ink for user chat message bubbles), built-in and saved themes, and a short styling guide. Only in the person's own conversation on this computer.",
     handle: ctx => {
       const refused = viewRefusal(ctx);
       if (refused !== null) return refused;
@@ -2358,11 +2359,11 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       if (!read.ok) return { ok: false, message: read.why };
       settleViewChanges(ctx);
       const body = read.body;
-      return { ok: true, body: { settings: body["settings"], colors: body["colors"], allowed: body["allowed"], roles: body["roles"], themes: body["themes"], guide: body["guide"] } };
+      return { ok: true, body: { appearance: savedAppearance(ctx.store, ctx.who.name) ?? defaultAppearance, settings: body["settings"], colors: body["colors"], allowed: body["allowed"], roles: body["roles"], themes: body["themes"], guide: body["guide"] } };
     },
   },
   toolroll_view_set: {
-    description: "Restyle Toolroll's UI immediately (desktop app and terminal workbench, saved to tui.toml) when the person asks: a theme (built-in or saved), a saved theme (save_theme: name, base, role colours; use: true switches to it), role colours (colors — use chat-bubble and optional chat-bubble-ink for user chat message bubbles; never a status role), density, glyphs, list columns (add only), list side, reduced motion, key bar, costs, notifications (on only). Read toolroll_view_read first. Contrast is enforced on every colour pair drawn. Keys are never changed here. The running Toolroll app and workbench repaint within a second; `toolroll view reset` undoes it.",
+    description: "Restyle the terminal workbench (saved to tui.toml) when the person asks: a theme (built-in or saved), a saved theme (save_theme: name, base, role colours; use: true switches to it), role colours (colors — use chat-bubble and optional chat-bubble-ink for user chat message bubbles; never a status role), density, glyphs, list columns (add only), list side, reduced motion, key bar, costs, notifications (on only). Read toolroll_view_read first. Contrast is enforced on every colour pair drawn. Keys are never changed here. For the shared appearance open show_control with control appearance. For terminal settings, `toolroll view reset` undoes it.",
     handle: (ctx, args) => {
       const refused = viewRefusal(ctx);
       if (refused !== null) return refused;

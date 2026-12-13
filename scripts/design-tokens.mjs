@@ -176,6 +176,7 @@ function web(themes) {
   ];
   // Named palettes load with the gallery. System inherits the base without any overrides.
   const palettes = [comment];
+  const tables = {system: ""};
   for (const {id, light:day, dark:night} of themes.slice(1)) {
     const vars = {};
     for (const key of themeable) {
@@ -189,10 +190,19 @@ function web(themes) {
       "--tr-selection":"color-mix(in srgb, var(--tr-tint) 18%, transparent)",
       "--tr-focus":"color-mix(in srgb, var(--tr-tint) 35%, transparent)",
     }));
+    tables[id] = palettes.slice(-2).join("\n");
   }
   const css = blocks => blocks.join("\n") + "\n";
   return {
     "src/design/tokens.css": css(base),
+    "src/design/palettes.ts": [
+      "// " + header,
+      "export const paletteCSS: Readonly<Record<string, string>> = " + JSON.stringify(tables, null, 2) + ";",
+      "export const previews = " + JSON.stringify(themes.map(({id,name,light,dark}) => {
+        const colors = p => [p.tint,p["terminal.background"],p["terminal.foreground"],p["terminal.selection"],p["terminal.cursor"],...p["terminal.ansi"]];
+        return {id,name,light:colors(light),dark:colors(dark)};
+      }), null, 2) + ";", "",
+    ].join("\n"),
     "src/design/themes.css": css(palettes),
     "src/design/theme.css": css([comment, block("@theme inline", tailwind)]),
   };

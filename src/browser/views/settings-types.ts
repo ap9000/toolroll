@@ -241,6 +241,7 @@ export type SettingsBlockItem =
 
 /** Declarative section block used for General, Computers, and simple subpages. */
 export type SettingsSectionBlock = {
+  gallery?: import("../../appearance.js").Gallery;
   id: string;
   title: string;
   state?: string;

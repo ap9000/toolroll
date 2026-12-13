@@ -10,6 +10,8 @@ export type RequestFacts = {
   appOrigins?: readonly (string | null)[];
   sso?: { label: string; fresh: boolean } | undefined;
   refusal?: (response: ServerResponse, status: number, view: BrowserRefusalView) => void;
+  appearance?: import("../appearance.js").Appearance;
+  migrateAppearance?: boolean;
   theme?: "light" | "dark" | null;
   accent?: string | null;
   /** Per-browser opt-in for "Swipe to decide" deck mode (so-swipe-decide cookie). */

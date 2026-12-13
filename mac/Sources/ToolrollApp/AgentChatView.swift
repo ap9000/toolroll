@@ -185,6 +185,7 @@ public struct AgentChatView: View {
                     .frame(maxWidth: 820, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
+                .background(ToolrollPalette.codeBg)
                 .onChange(of: thread.messages.count) { _, _ in
                     withAnimation(.easeOut(duration: 0.15)) {
                         proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)

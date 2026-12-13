@@ -223,7 +223,7 @@ describe("over HTTP", () => {
     const answer = await post(cookie, "/settings/appearance", new URLSearchParams([["csrf", csrf], ["theme", "dark"], ["theme", "light"], ["return", "/tasks"], ["return", "/elsewhere"], ["later", ""]]));
     expect(answer.status).toBe(303);
     expect(answer.headers.get("location")).toBe("/tasks");
-    expect(answer.headers.get("set-cookie")).toContain("dark");
+    expect(await (await get(cookie, "/settings/general?appearance=1")).json()).toMatchObject({ scheme: "dark" });
     const blank = await post(cookie, "/settings/appearance", new URLSearchParams([["csrf", csrf], ["theme", ""]]));
     expect(blank.status).toBe(400);
     expect(disagreements()).toEqual([]);

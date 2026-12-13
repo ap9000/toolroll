@@ -1,8 +1,10 @@
 import Foundation
+import struct ToolrollShared.AppearancePreference
 
 /// Where the app's Work, task, diff and live data come from. Demo and live share the Engine API shapes,
 /// so every screen has one decode path and one rendering path.
 public protocol CompanionDataSource: Sendable {
+    func appearance(_ value: AppearancePreference?, migrate: Bool) async throws -> AppearancePreference
     func workRows(view: WorkView, cursor: String?) async throws -> WorkRows
     /// The same rows with what waits on the person in `order` (the Mac sorts and pages it; a cursor keeps its order).
     func workRows(view: WorkView, cursor: String?, order: NeedsOrder) async throws -> WorkRows
@@ -1549,5 +1551,18 @@ public struct DemoCompanionSource: CompanionDataSource {
     public func taskResultImage(task: String, run: Int, artifact: Int) async throws -> Data {
         try await Task.sleep(for: latency)
         return try CompanionDemoResult.image(artifact: artifact)
+    }
+}
+
+public extension LiveCompanionSource {
+    func appearance(_ value: AppearancePreference?, migrate: Bool) async throws -> AppearancePreference {
+        try await client.call(value == nil ? "appearance.read" : "appearance.save",
+                              params: value?.fields(migrate: migrate) ?? [:])
+    }
+}
+
+public extension CompanionDataSource {
+    func appearance(_ value: AppearancePreference?, migrate: Bool) async throws -> AppearancePreference {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Connect to sync appearance.")
     }
 }

@@ -3,6 +3,7 @@ import LocalAuthentication
 import Network
 import Observation
 import ToolrollCompanionCore
+import struct ToolrollShared.AppearancePreference
 import UIKit
 
 /// Where one screen's data stands. `value` survives a failed refresh, so cached data stays visible (dimmed).
@@ -398,6 +399,11 @@ final class CompanionAppState {
 
     var supportsModels: Bool {
         !isDemoMode && !isDebugFrozen && macFeatures?.contains("models.v1") == true
+    }
+
+    func appearance(_ value: AppearancePreference?, migrate: Bool, pairing: String) async throws -> AppearancePreference {
+        guard canvasSession == pairing, !usesDemoData else { throw CompanionMacRoutingError.notActive }
+        return try await fetch { try await $0.appearance(value, migrate: migrate) }
     }
 
     func agentSettings(project: String, check: Bool) async throws -> AgentSettings {

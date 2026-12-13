@@ -4,7 +4,7 @@
  * `src/server/chrome.ts`, backed by `WORKSPACE_STYLE` (`src/browser-shell.ts`) without
  * `console.css` or `shell()`.
  */
-import { accentStyle } from "../accent-colors.js";
+import { paletteCSS } from "../design/palettes.js";
 import { WORKSPACE_STYLE } from "../browser-shell.js";
 import { attributes, html, joinHtml, scriptElement, styleElement, type Html, type HtmlValue } from "../html.js";
 import { kitSprite } from "./kit.js";
@@ -24,14 +24,19 @@ export function pinnedSwipeDecide(cookieHeader: string | undefined): boolean {
   return /(?:^|;\s*)so-swipe-decide=1(?:;|$)/.test(cookieHeader ?? "");
 }
 
-function themeAttribute(): Html {
-  return attributes({ "data-theme": requestContext.getStore()?.theme ?? null });
+export function themeAttribute(): Html {
+  const facts = requestContext.getStore();
+  const look = facts?.appearance;
+  return attributes({
+    "data-theme": look?.theme ?? "system", "data-scheme": look?.scheme ?? facts?.theme ?? "auto",
+    "data-interface": look?.interface ?? "glass", "data-accent": look?.accent ?? "auto",
+    "data-import-look": facts?.migrateAppearance ? "1" : null,
+  });
 }
 
-/** A chosen accent (Settings → Appearance) re-pigments the signal tokens only, after the shared stylesheet. */
-function accentHead(): Html {
-  const accent = requestContext.getStore()?.accent ?? null;
-  return accent === null ? html`` : styleElement(accentStyle(accent), { "data-accent": accent });
+export function themeHead(): Html {
+  const id = requestContext.getStore()?.appearance?.theme ?? "system";
+  return id === "system" ? html`` : styleElement(paletteCSS[id]!, { id: "so-palette" });
 }
 
 export type BareDocumentOptions = {
@@ -65,7 +70,7 @@ export function bareDocument(options: BareDocumentOptions): Html {
       html`<link rel="icon" href="/icon.svg" type="image/svg+xml">`,
       ...(options.refreshSeconds === undefined ? [] : [html`<meta http-equiv="refresh" content="${Math.max(5, Math.floor(options.refreshSeconds))}">`]),
       ...(options.live?.fallbackRefresh !== true ? [] : [html`<noscript><meta http-equiv="refresh" content="30"><style>@view-transition { navigation: none; }</style></noscript>`]),
-      html`<title>${options.title}</title><link rel="stylesheet" href="${WORKSPACE_STYLE.path}">${accentHead()}</head><body>`,
+      html`<title>${options.title}</title><link rel="stylesheet" href="${WORKSPACE_STYLE.path}">${themeHead()}</head><body>`,
     ],
     "\n",
   );
