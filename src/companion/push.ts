@@ -11,7 +11,7 @@
  */
 
 import type { Notification, Store } from "../store.js";
-import { isLifecycleNotification, readNotification } from "../notification-rows.js";
+import { checkProgressState, isLifecycleNotification, readNotification } from "../notification-rows.js";
 import { releasePushOf, releaseReadyObsolete } from "../release-approval.js";
 import { alertLineOf } from "../push-line.js";
 import {
@@ -34,7 +34,7 @@ import type { PairedDevicePrincipal } from "./daemon.js";
 
 // These updates carry no stored attention class. An explicit decision or alert always wins.
 const routineUpdates = new Map([
-  ["check-progress", "Checks in progress"],
+  ["check-progress", "Checks updated"],
   ["run-started", "Work started"],
   ["run-phase", "Work in progress"],
   ["run-finished", "Work finished"],
@@ -44,7 +44,8 @@ function routineLine(row: Notification) {
   if (row.pushClass !== null && row.pushClass !== "progress") return undefined;
   // A saved task result is Ready for inspection, unlike a conversational reply.
   if (row.kind === "run-finished" && isLifecycleNotification(row)) return undefined;
-  const body = routineUpdates.get(row.kind);
+  const checks = checkProgressState(row);
+  const body = checks === "finished" ? "Checks finished" : checks === "running" ? "Checks in progress" : routineUpdates.get(row.kind);
   return body ? { body, url: row.taskRef === null ? "/" : `/n/${row.taskRef}` } : undefined;
 }
 

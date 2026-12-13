@@ -59,7 +59,7 @@ export { refArchived, taskArchived } from "./task-archive.js";
 import { CHAT_PROVIDERS, CHAT_TABLES } from "./contracts/chat-tables.js";
 import { type ChatBinding, type ChatRoom } from "./chat-core.js";
 import { ChatMessages, TELEGRAM_HOLD_REASONS, TELEGRAM_SKIPPED_ELSEWHERE, TELEGRAM_SKIPPED_OTHER_CHAT, TELEGRAM_SKIPPED_QUIET, TELEGRAM_UNSETTLED } from "./chat-messages.js";
-import { isLifecycleNotification, isTelegramProgressNotification, LIFECYCLE_KEY_PREFIX, LIFECYCLE_KINDS, proposalTaskOf, readNotification, type LifecycleKind } from "./notification-rows.js";
+import { checkProgressIdentity, isLifecycleNotification, isTelegramProgressNotification, LIFECYCLE_KEY_PREFIX, LIFECYCLE_KINDS, proposalTaskOf, readNotification, type LifecycleKind } from "./notification-rows.js";
 import { ServerTelemetry } from "./server-telemetry.js";
 import { instrumentDatabase, measureWriteWait, throughRequestReads } from "./sqlite-telemetry.js";
 import { tuneConnection } from "./db-tuning.js";
@@ -8645,7 +8645,7 @@ export class Store {
                     excluded.final, updated_at = excluded.updated_at, notified_at = excluded.notified_at`, run, JSON.stringify(validated), validated.line, validated.final ? 1 : 0, now.toISOString(), priorNotified);
 
       const notified = due && this.noteLifecycle({
-                                                   taskRef: source.taskRef, run, kind: "check-progress", identity: `r${run}`,
+                                                   taskRef: source.taskRef, run, kind: "check-progress", identity: checkProgressIdentity(run, validated.final),
                                                    subject: validated.final ? `Attempt #${run}: checks finished` : `Attempt #${run}: checks in progress`, body: validated.line,
                                                    link: `/r/${run}`,
                                                  }, now);

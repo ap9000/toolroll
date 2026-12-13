@@ -6,6 +6,7 @@ import { CheckProgressTracker, coalescedProgressWriter, isCheckProgressLine, par
 import { isTelegramProgressNotification, openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
 import { register } from "./runner.js";
+import { checkProgressState } from "./notification-rows.js";
 import { buildPushPayload } from "./push.js";
 import { runOperate } from "./operate.js";
 import { telegramProgressCard } from "./telegram-progress.js";
@@ -155,6 +156,8 @@ describe("saved and delivered progress", () => {
     const notices = store.listNotifications("all").filter(row => row.kind === "check-progress");
     expect(notices.map(row => row.body)).toEqual([unit.line, "unit ✓ 191 · flows ✓ 2 · app 1", final.line]);
     expect(notices.every(row => isTelegramProgressNotification(row))).toBe(true);
+    expect(notices.map(checkProgressState)).toEqual(["running", "running", "finished"]);
+    expect(checkProgressState({ ...notices.at(-1)!, dedupeKey: `life:check-progress:r${run}:3` })).toBeNull();
     expect(telegramProgressCard(store, store.getRun(run)!, "progress-1", REPO, later(60_001)).text).toContain(final.line);
     // Checks in progress need nothing from a person (docs/plans/plain-toolroll.md P1.2): the activity keeps every line
     // and the chat card repaints in place, but no phone is pinged.

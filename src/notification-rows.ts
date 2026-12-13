@@ -50,6 +50,20 @@ export const LIFECYCLE_KINDS = [
   "acceptance-ready",
 ] as const;
 export type LifecycleKind = (typeof LIFECYCLE_KINDS)[number];
+/** Keep the validated completion flag on the individual update, even if a phone receives it later. */
+export function checkProgressIdentity(run: number, final: boolean): string {
+  return `r${run}-${final ? "final" : "running"}`;
+}
+
+/** Older check updates have no per-update completion flag. Their subject and the latest run state are not proof. */
+export function checkProgressState(row: Pick<Notification, "kind" | "run" | "dedupeKey">): "finished" | "running" | null {
+  if (row.kind !== "check-progress" || row.run === null) return null;
+  const prefix = `${LIFECYCLE_KEY_PREFIX}check-progress:`;
+  if (row.dedupeKey.startsWith(prefix + checkProgressIdentity(row.run, true) + ":")) return "finished";
+  if (row.dedupeKey.startsWith(prefix + checkProgressIdentity(row.run, false) + ":")) return "running";
+  return null;
+}
+
 /** A progress fact, told apart by its durable key — never by display text. */
 export function isLifecycleNotification(row: Pick<Notification, "dedupeKey">): boolean {
   return row.dedupeKey.startsWith(LIFECYCLE_KEY_PREFIX);
