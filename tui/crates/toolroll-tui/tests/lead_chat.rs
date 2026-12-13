@@ -184,8 +184,8 @@ fn live_turn_streams_status_collapsible_tools_and_partial_text() {
         "tools start collapsed:\n{collapsed}"
     );
 
-    // Press Esc to exit chatbox typing into browse mode, then `e` to expand tool steps
-    app.key(code(KeyCode::Esc));
+    // Tab moves from typing to browsing the conversation (Esc now stops the running turn), then `e` expands tool steps
+    app.key(code(KeyCode::Tab));
     app.key(key('e'));
     let expanded = render(&mut app, 120, 36);
     assert!(expanded.contains("read tasks · 5 tasks"), "{expanded}");
