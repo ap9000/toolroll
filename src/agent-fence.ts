@@ -37,7 +37,7 @@ import { ensureGitViewsRoot, gitViewsRoot } from "./git-views.js";
 import { ensurePrivateStateFolder, ensureRunnerProcessFolder, RUNNER_PROCESS_DIR } from "./runner-process.js";
 
 import { DEPS_FOLDER, linkedKey, readyCopy, sharedCopies } from "./shared-deps.js";
-import type { LoopbackMode } from "./egress.js";
+import type { LoopbackMode, NetworkProfile } from "./egress.js";
 import type { ExecutionProfile } from "./scope.js";
 import { SEATBELT_PROBE, sandboxRuntimeProblem, srtSpawn, type SrtTerms } from "./sandbox-runtime.js";
 import { seccompHelperPath } from "./sandbox-tools.js";
@@ -846,6 +846,12 @@ export function buildCacheEnv(folder: string): Record<string, string> {
 export type NetworkFence =
   | { mode: "open" }
   | { mode: "allowlist"; proxyPort: number; brokerPorts: number[]; loopback: LoopbackMode; socketRoots: string[]; token?: string; listenPort?: number };
+
+/** A computer-use launch always occupies the single broker slot behind the proxy. */
+export function computerNetwork(policy: Pick<NetworkProfile, "mode">, proxy: { port: number; secret: string }, broker: number, socketRoots: string[]): NetworkFence {
+  if (policy.mode !== "allowlist" || ![proxy.port, broker].every(port => Number.isInteger(port) && port > 0 && port <= 65535) || proxy.port === broker || !proxy.secret) throw Error("Computer use requires a private network proxy.");
+  return { mode: "allowlist", proxyPort: proxy.port, brokerPorts: [broker], loopback: "proxy-only", socketRoots, token: proxy.secret };
+}
 
 export const NO_GRANTS: FenceGrants = { readOnly: [], readable: [], lookup: [] };
 

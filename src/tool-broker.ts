@@ -29,7 +29,10 @@ import { playwrightMcpEnv } from "./chrome-launch.js";
 import { withoutLeadTokenEnv } from "./names.js";
 
 /** One tool a launch may use: its values (never leaving this process) and, for research, the only actions it offers. */
-export type BrokeredTool = { spec: ToolSpec; values: Record<string, string>; actions?: readonly string[] };
+export type BuiltinTool = { kind: "builtin"; spec: { name: "computer-use" }; call: () => Promise<string> };
+type ExternalTool = { kind?: "external"; spec: ToolSpec; values: Record<string, string>; actions?: readonly string[] };
+
+export type BrokeredTool = ExternalTool | BuiltinTool;
 
 export type BrokerOptions = {
   /** Where a local server's environment comes from (the launch's): only SERVER_ENV's names are taken from it. */
@@ -144,7 +147,7 @@ class LocalServer {
   private readonly pending = new Map<number, { id: unknown; done: (message: Message) => void }>();
   private refusal: string | null = null;
 
-  constructor(private readonly tool: BrokeredTool, private readonly options: BrokerOptions) {}
+  constructor(private readonly tool: ExternalTool, private readonly options: BrokerOptions) {}
 
   pid(): number | null { return this.child?.pid ?? null; }
 
@@ -230,7 +233,7 @@ class LocalServer {
 }
 
 /** A web server, relayed with its sign-in headers added here and nowhere else. */
-async function relayWeb(tool: BrokeredTool, request: IncomingMessage, body: string): Promise<Answer> {
+async function relayWeb(tool: ExternalTool, request: IncomingMessage, body: string): Promise<Answer> {
   const spec = tool.spec;
   const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json, text/event-stream" };
   for (const name of ["mcp-session-id", "mcp-protocol-version", "last-event-id"]) {
@@ -302,7 +305,7 @@ export async function startToolBroker(tools: readonly BrokeredTool[], options: B
   const expected = Buffer.from(`Bearer ${token}`);
   let revoked = false;
   const byName = new Map(tools.map(tool => [tool.spec.name, tool]));
-  const local = new Map(tools.filter(tool => tool.spec.transport !== "http").map(tool => [tool.spec.name, new LocalServer(tool, options)]));
+  const local = new Map(tools.filter((tool): tool is ExternalTool => tool.kind !== "builtin" && tool.spec.transport !== "http").map(tool => [tool.spec.name, new LocalServer(tool, options)]));
   const authorized = (request: IncomingMessage) => {
     const given = Buffer.from(String(request.headers["authorization"] ?? ""));
     return !revoked && given.length === expected.length && timingSafeEqual(given, expected);
@@ -320,7 +323,7 @@ export async function startToolBroker(tools: readonly BrokeredTool[], options: B
     if (tool === undefined) return reply(response, json(404, { error: "No such tool in this launch." }));
     if (request.method === "GET") return reply(response, { status: 405, type: "text/plain", body: "" });
     const server = local.get(tool.spec.name);
-    if (request.method === "DELETE") {
+    if (request.method === "DELETE" && tool.kind !== "builtin") {
       if (server !== undefined) { server.stop(); return reply(response, { status: 200, type: "text/plain", body: "" }); }
       return reply(response, await relayWeb(tool, request, ""));
     }
@@ -331,6 +334,17 @@ export async function startToolBroker(tools: readonly BrokeredTool[], options: B
     try { parsed = JSON.parse(body) as Message | Message[]; } catch { return reply(response, json(400, rpcError(null, "Parse error", -32700))); }
     const messages = Array.isArray(parsed) ? parsed : [parsed];
     if (messages.length === 0 || messages.some(one => one === null || typeof one !== "object" || Array.isArray(one) || typeof one.method !== "string")) return reply(response, json(400, rpcError(null, "Invalid request", -32600)));
+    if (tool.kind === "builtin") {
+      // No method or arguments cross the boundary in CU-0. No operations advertised.
+      const answers = [];
+      for (const message of messages.filter(isRequest)) {
+        const id = message.id;
+        if (message.method === "initialize") answers.push({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "computer-use", version: "1" } } });
+        else if (message.method === "tools/list") answers.push({ jsonrpc: "2.0", id, result: { tools: [] } });
+        else answers.push(rpcError(id, message.method === "tools/call" ? await tool.call() : "not connected"));
+      }
+      return reply(response, answers.length ? json(200, Array.isArray(parsed) ? answers : answers[0]) : json(202, null));
+    }
     // A refused action is answered here and never reaches the tool.
     const refusals = messages.map(one => refused(one, tool.actions));
     const deniedAnswers = refusals.filter((one, index): one is Message => one !== null && isRequest(messages[index]!));

@@ -16,7 +16,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import type { FenceGrants } from "../agent-fence.js";
+import { computerNetwork, type FenceGrants } from "../agent-fence.js";
 import { proxyEnv, startEgressProxy, type EgressProxy, type LoopbackMode } from "../egress.js";
 import { ACP_PIPES_AFTER_EXIT_MS, confined } from "../exec.js";
 import { withoutLeadTokenEnv } from "../names.js";
@@ -190,6 +190,9 @@ export async function runChatTurn(specPath: string, out: (line: Line) => void = 
   const prepared = await turnToolsOf(turn, turn.provider as DirectChatProvider, turn.fence !== null);
   if (prepared !== null && "refused" in prepared) return end({ kind: "failed", message: prepared.refused }, 1);
   tools = prepared;
+  if (tools?.computerUse && (!turn.fence || !proxy || !turn.network || turn.network.open)) {
+    return end({ kind: "failed", message: "Computer use needs a sandbox and a list of allowed network hosts." }, 1);
+  }
   // Noted beside what the host already knows it owns, so a turn killed from here on leaves nothing behind it.
   if (tools?.privateDir !== undefined) { try { writeFileSync(ownedPath, JSON.stringify({ ...turn.owned, tools: tools.privateDir }), { mode: 0o600 }); } catch {} }
   if (stopping) return end(null, 0);
@@ -200,8 +203,11 @@ export async function runChatTurn(specPath: string, out: (line: Line) => void = 
   try {
     if (turn.fence === null || proxy === null || turn.network === null) launch = { file: turn.binary, args: argv, env: {} };
     else {
-      const loopback = turn.network.loopback;
-      const fenceGrants = withChatTools({ ...turn.fence.fenceGrants, network: { mode: "allowlist" as const, proxyPort: proxy.port, brokerPorts: [], loopback, socketRoots: turn.socketRoots, token: proxy.secret } }, tools);
+      const loopback = tools?.computerUse ? "proxy-only" : turn.network.loopback;
+      const network = tools?.computerUse
+        ? computerNetwork({ mode: turn.network.open ? "open" : "allowlist" }, proxy, tools.brokerPort!, turn.socketRoots)
+        : { mode: "allowlist" as const, proxyPort: proxy.port, brokerPorts: [], loopback, socketRoots: turn.socketRoots, token: proxy.secret };
+      const fenceGrants = withChatTools({ ...turn.fence.fenceGrants, network }, tools);
       Object.assign(env, proxyEnv(proxy, loopback), turn.temp === null ? {} : { TMPDIR: turn.temp, TMP: turn.temp, TEMP: turn.temp, CLAUDE_CODE_TMPDIR: turn.temp });
       launch = confined(turn.binary, argv, { fence: turn.fence.fence, fenceGrants, confinement: "required", cwd: turn.cwd, ...(turn.temp === null ? {} : { temp: turn.temp }) });
     }

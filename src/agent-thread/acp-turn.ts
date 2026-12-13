@@ -125,6 +125,7 @@ export async function turnToolsOf(turn: Pick<AcpTurnSpec, "tools" | "databaseFil
   const opened = openStoreNoMigrate(turn.databaseFile);
   if (!opened.ok) return null;
   const store = opened.store;
+  let retained = false;
   try {
     // Whose and which project, pinned to the chat's own record at the moment of use: a spec that names another person or
     // project than its thread does gets nothing.
@@ -135,8 +136,10 @@ export async function turnToolsOf(turn: Pick<AcpTurnSpec, "tools" | "databaseFil
     const prepared = await chatTurnTools(store, { ...turn.tools, agent }, { untrusted: turn.untrusted, containment: chatContainment(fenced), now: new Date() });
     if (prepared === null || "refused" in prepared) return prepared;
     if (prepared.brokerPort === undefined) { prepared.cleanup(); return null; }
-    return prepared;
-  } finally { store.close(); }
+    if (!prepared.computerUse) return prepared;
+    retained = true;
+    return { ...prepared, cleanup: () => { try { prepared.cleanup(); } finally { store.close(); } } };
+  } finally { if (!retained) store.close(); }
 }
 
 /** The turn itself: from the spec to the log's last line. Returns the process's exit code. */

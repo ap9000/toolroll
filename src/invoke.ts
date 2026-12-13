@@ -58,7 +58,7 @@ import type { Runner } from "./worktree.js";
 import { basename, dirname, join } from "node:path";
 import { poolRootOf } from "./worktree.js";
 import { prepareProtectedStorage, storageRefusalOf, type ProtectedStorage } from "./protected-storage.js";
-import { checkLaunchRoot, githubSignInGrants, signInGrants, signInIsItself, type NetworkFence, type SignInGrants } from "./agent-fence.js";
+import { computerNetwork, checkLaunchRoot, githubSignInGrants, signInGrants, signInIsItself, type NetworkFence, type SignInGrants } from "./agent-fence.js";
 import { localModeOn } from "./local-owner.js";
 import { ownerMode } from "./owner-mode.js";
 import { CHECK_STAMP_VERSION, EVERYWHERE, unfencedStamp, type CheckStamp } from "./check-stamp.js";
@@ -824,7 +824,7 @@ export async function invokeAgent(
   const serverUntrusted = workspace === null ? [] : toolUntrusted(store, workspace, keyHome);
   const launchTools = invocation.phase === "review"
     ? (launchReview?.brokerTools ?? null)
-    : await runTools(store, runId, spec, options.keyHome, clock, invocation.readOnlyTools, invocation.researchWithheld, containment, {
+    : await runTools(store, runId, spec, invocation.phase, options.keyHome, clock, invocation.readOnlyTools, invocation.researchWithheld, containment, {
     env: { ...process.env, ...runOptions.env },
     omitEnv: [...(runOptions.omitEnv ?? []), ...ALL_CREDENTIAL_ENV, ...leadTokenEnvNames(process.env)],
     pass: childDatabaseEnv(isolatedDb.file),
@@ -928,7 +928,8 @@ export async function invokeAgent(
   // The run's network (egress.ts): reviews are ALWAYS provider-only (+ review broker loopback port); builds use their sealed policy.
   const network: LaunchNetwork = invocation.phase === "review"
     ? { policy: providerOnlyNetwork(spec.provider, spec.model) }
-    : (launchNetwork ?? { policy: providerOnlyNetwork(spec.provider, spec.model) });
+    : { ...(launchNetwork ?? { policy: providerOnlyNetwork(spec.provider, spec.model) }) };
+  if (tools?.computerUse && "policy" in network) network.policy = { ...network.policy, loopback: "proxy-only" };
   // Codex's command sandbox has no proxy (its argv is fixed just below): its commands are online only for a sealed
   // open network, and offline otherwise.
   if (fence.length > 0 && codexProfile) {
@@ -996,7 +997,9 @@ export async function invokeAgent(
   }
   // The tools were chosen for the fence decided above: a launch that got any other starts nothing.
   // Only a prepared project-tool broker depends on the earlier decision. Empty Claude configs also have a privateDir.
-  if (tools?.serverPids !== undefined && fenced.method !== containment.fence) {
+  if ((tools?.computerUse && (tools.brokerPort === undefined || fenced.method !== "macos-sandbox" || !fence.length ||
+      !("policy" in network) || network.policy.mode !== "allowlist")) ||
+      (tools?.serverPids !== undefined && fenced.method !== containment.fence)) {
     tools.cleanup();
     codexHome?.cleanup();
     piHome?.cleanup();
@@ -1056,7 +1059,7 @@ export async function invokeAgent(
       mkdirSync(runTemp, { recursive: true, mode: 0o700 });
     }
     const sshSocketRoot = (() => {
-      if (!fastMode || invocation.phase === "review") return null;
+      if (tools?.computerUse || !fastMode || invocation.phase === "review") return null;
       const sock = process.env["SSH_AUTH_SOCK"];
       if (!sock) return null;
       try { return dirname(realpathSync(sock)); } catch { return null; }
@@ -1074,7 +1077,9 @@ export async function invokeAgent(
         grants.network = { mode: "allowlist", proxyPort: 0, brokerPorts, loopback: network.policy.loopback, socketRoots };
       } else {
         egress = await startEgressProxy({ hosts: network.policy.hosts });
-        grants.network = { mode: "allowlist", proxyPort: egress.port, brokerPorts, loopback: network.policy.loopback, socketRoots, token: egress.secret };
+        grants.network = tools?.computerUse
+          ? computerNetwork(network.policy, egress, tools.brokerPort!, socketRoots)
+          : { mode: "allowlist", proxyPort: egress.port, brokerPorts, loopback: network.policy.loopback, socketRoots, token: egress.secret };
       }
       // On Linux the build has a network of its own, and the sandbox runtime relays only two ports into it: the
       // proxy's (3128) and a second (1080), which carries this run's tool broker. Claude's tool list names it there.
@@ -2486,9 +2491,9 @@ function fenceMethod(provider: AgentSpec["provider"], fenced: boolean, options: 
 }
 
 /** One launch's tools, or — when they cannot be prepared — the same isolation with none, never the operator's global servers. */
-async function runTools(store: Store, runId: number, spec: AgentSpec, keyHome: string | undefined, clock: () => Date, readOnly: Readonly<Record<string, readonly string[]>> | undefined, withheld: Readonly<Record<string, string>> | undefined, containment: ToolContainment, broker: BrokerOptions): Promise<ToolLaunchArgs | { refused: string }> {
+async function runTools(store: Store, runId: number, spec: AgentSpec, phase: string, keyHome: string | undefined, clock: () => Date, readOnly: Readonly<Record<string, readonly string[]>> | undefined, withheld: Readonly<Record<string, string>> | undefined, containment: ToolContainment, broker: BrokerOptions): Promise<ToolLaunchArgs | { refused: string }> {
   try {
-    return await prepareRunTools(store, runId, spec.provider, { ...(keyHome === undefined ? {} : { home: keyHome }), now: clock(), containment, ...(readOnly === undefined ? {} : { readOnly }), ...(withheld === undefined ? {} : { withheld }), broker });
+    return await prepareRunTools(store, runId, spec.provider, { phase, ...(keyHome === undefined ? {} : { home: keyHome }), now: clock(), containment, ...(readOnly === undefined ? {} : { readOnly }), ...(withheld === undefined ? {} : { withheld }), broker });
   } catch (error) {
     // Sign-ins made for this run couldn't all be kept (and were revoked): it doesn't start.
     if (error instanceof RunSignInError) return { refused: error.message };

@@ -358,6 +358,7 @@ const LOCAL_GET_DENY: ReadonlySet<string> = new Set<string>([]);
  * cookie is ever read there). A new edge row fails the table's load until it is listed here. */
 export const EDGE_LOCAL: Readonly<Record<string, { local: "allow" | "deny"; why: string }>> = Object.freeze({
   "edge.healthz": { local: "allow", why: "public read" },
+  "edge.computer-use": { local: "deny", why: "only the launch broker credential, never a browser session" },
   "edge.instance": { local: "allow", why: "public read (the CLI proves the console)" },
   "edge.telegram-hook": { local: "deny", why: "signed webhook; never a cookie" },
   "edge.flow-form": { local: "deny", why: "a flow's public form; never a cookie" },
@@ -452,6 +453,7 @@ const LARGE_FORM = 1024 * 1024;
 edge("pages", "edge.healthz", "GET,HEAD", "/healthz", { host: "before" });
 // Cockpit B1: the running console proves itself to this installation's CLI (a fresh challenge, answered with the
 // instance secret and the address this connection was received on). It reveals nothing and changes nothing.
+edge("pages", "edge.computer-use", "POST", "/engine/computer-use/call", { callers: ["service"], proof: "adapter" });
 edge("pages", "edge.instance", "GET", "/__instance");
 edge("remote", "edge.telegram-hook", "POST", "/hooks/telegram", { callers: ["service"], host: "before", proof: "adapter" });
 edge("remote", "edge.flow-form", "GET,HEAD", "^\\/hooks\\/form\\/[^/]+$", { project: "flow", sample: "/hooks/form/abc", host: "before", proof: "adapter" });

@@ -8,6 +8,7 @@ import { askInputs, workVisit } from "./work-visit.js";
 import { projectOutcomes } from '../project-outcomes.js';
 import { steerControlsFor } from "../steer-controls.js";
 import { canReveal, cdCommandOf, localCheckoutOf } from "../checkout-proof.js";
+import { computerCall } from "../computer-use/service.js";
 import { instanceHttpAnswer } from "../console-instance.js";
 import { commandsHandler } from "../commands/registry.js";
 import { handlersOf } from './handler-registry.js';
@@ -1379,6 +1380,14 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     "engine.projects": engineProjects,
   }, {
     "edge.healthz": healthzEdge,
+    "edge.computer-use": async (ctx: EdgeContext) => {
+      const { request, response } = ctx;
+      const secret = options.instanceSecret?.();
+      const local = request.socket.remoteAddress === "127.0.0.1" && request.socket.localAddress === "127.0.0.1";
+      const result = computerCall(store, local ? request.headers.authorization : undefined, new Date(), secret ?? null);
+      response.setHeader("Cache-Control", "no-store");
+      respond(response, result.status, "application/json; charset=utf-8", JSON.stringify({ error: result.error }));
+    },
     "edge.instance": instanceEdge,
     "edge.browser-asset": browserAsset,
     "edge.workspace-style": workspaceStyle,
