@@ -6,7 +6,7 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { BrowserWorkspace } from "../browser-workspace.js";
 import { CrewRows, useWorkspace } from "./app.js";
-import { SearchMenu } from "./search.js";
+import { SearchMenu } from "./search-menu.js";
 import {
   awaitReceipt, carryDraft, DRAFT_TTL, editDraft, emptyDraft, isWorkspace, readWorkspace, receiveDraft,
   restoreDraft, sameConversation, saveDraft, sendMessage, submitDraft, WorkspaceAuthError,
@@ -378,7 +378,7 @@ test("command shortcut opens outside editors and stays absent on sensitive pages
   expect(document.querySelector(".so-cmdk")).toBeNull();
   editor.blur();
   await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true })); });
-  expect(document.querySelector('.so-cmdk[role="dialog"]')).not.toBeNull();
+  await vi.waitFor(() => expect(document.querySelector('.so-cmdk[role="dialog"]')).not.toBeNull());
   await act(async () => root!.render(createElement(SearchMenu, { workspace: { ...workspace, sensitive: true } })));
   expect(document.querySelector(".so-cmdk")).toBeNull();
   expect(node.textContent).toBe("");

@@ -68,6 +68,9 @@ public struct MainWorkbenchView: View {
             PhonePairSheet(store: store)
                 .dismissSheetOnOutsideClick()
         }
+        .sheet(isPresented: $store.isKeyboardSettingsOpen) {
+            KeyboardSettings(store: store)
+        }
         .sheet(isPresented: $store.isAppearanceSheetOpen) {
             AppearanceSheet(store: store)
                 .dismissSheetOnOutsideClick()

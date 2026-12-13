@@ -1037,15 +1037,21 @@ details.result-request-open > summary::marker { content: ""; }
 }
 
 /* The shortcuts list (browser/shortcuts.ts): display-only, opened with ?. */
-.kbd-help { position: fixed; top: 18vh; left: 50%; transform: translateX(-50%); width: min(26rem, 92vw); background: var(--so-paper); border: 1px solid var(--so-line); border-radius: 10px; box-shadow: var(--so-shadow-overlay); padding: 1rem 1.25rem; z-index: 50; }
+.kbd-help { max-height: 76dvh; overflow: auto; position: fixed; top: 10vh; left: 50%; transform: translateX(-50%); width: min(26rem, 92vw); background: var(--tr-surface-float); border-radius: 10px; box-shadow: var(--tr-shadow-float); padding: 1rem 1.25rem; z-index: 50; }
 .kbd-help h2 { margin: 0 0 .5rem; font-size: .8125rem; }
 .kbd-help table { width: 100%; border-collapse: collapse; font-size: .8125rem; }
 .kbd-help td { padding: .25rem 0; vertical-align: top; }
 .kbd-help td:first-child { width: 7.5rem; color: var(--so-muted); white-space: nowrap; }
-.kbd-help kbd { font-family: var(--so-font-mono); font-size: .75rem; background: var(--so-raised); border: 1px solid var(--so-line); border-radius: .3rem; padding: .05rem .35rem; }
+.kbd-help kbd { font-family: var(--so-font-mono); font-size: .75rem; background: var(--tr-surface-raised); border-radius: .3rem; padding: .05rem .35rem; }
 @media (max-width: 760px) { .kbd-help { top: auto; bottom: 0; left: 0; right: 0; transform: none; width: auto; border-radius: 10px 10px 0 0; padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0rem)); } }
 
 /* Opaque work surfaces only. The window and its controls keep their system colors. */
 :root:not([data-theme="system"])[data-theme] :is(.so-conversation,.so-thread,.approval-editor textarea,textarea[name="plan-document"],.recipe-editor textarea,.fl-canvas .fl-vp,.so-ba-lightbox-canvas,.so-workspace pre) {
   background-color: var(--tr-surface-content);
+}
+@media (min-width: 761px) {
+  .so-workspace[data-hide-sidebar] .so-sidebar, .so-workspace[data-hide-inspector] .so-supporting-panel { display: none; }
+  .so-workspace[data-hide-sidebar]:not([data-hide-inspector]):has(.so-supporting-panel) { grid-template-columns: minmax(0, 1fr) minmax(300px, 36%); }
+  .so-workspace[data-hide-inspector]:not([data-hide-sidebar]) { grid-template-columns: 208px minmax(0, 1fr); }
+  .so-workspace[data-hide-sidebar]:is([data-hide-inspector],:not(:has(.so-supporting-panel))) { grid-template-columns: minmax(0, 1fr); }
 }

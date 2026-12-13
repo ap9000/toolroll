@@ -46,10 +46,10 @@ const LINEAR_ROADMAP_PARITY: Readonly<Record<string, string>> = Object.freeze({
 
 describe("one table", () => {
   test("global keys include c (alias of n) and g r (/roadmap), with no legacy c accept line", () => {
-    expect(GLOBAL_SHORTCUTS.map(one => one.keys)).toEqual(["n", "c", "a", "b", "r", "p", "/", "g h", "g t", "g r", "?"]);
+    expect(GLOBAL_SHORTCUTS.map(one => one.keys)).toEqual(["n", "c", "a", "b", "r", "p", "/", "g h", "g t", "g r", "g l", "g c", "g a", "g s", "g b", "g i", "t", "g j", "[", "]", "?"]);
     for (const one of SHORTCUTS) {
       expect(["global", "roadmap"]).toContain(one.scope);
-      expect(one.web.kind, `${one.scope}:${one.keys}`).toMatch(/^(go|press|search|help|roadmap)$/);
+      expect(one.web.kind, `${one.scope}:${one.keys}`).toMatch(/^(go|press|search|help|panel|roadmap)$/);
       if (typeof one.tui !== "string") expect(one.tui.none, `${one.scope}:${one.keys}`).not.toBe("");
     }
     expect(HELP_LINES.join("\n")).not.toContain("accept the result");

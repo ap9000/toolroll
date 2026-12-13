@@ -10,7 +10,7 @@
  *  - `←` / `→` (and `↑` for Roadmap Turn into task), `z` undo, `[` / `]` or arrows/count menu to move without answering.
  *  - `prefers-reduced-motion: reduce` disables drag transforms and presents explicit action buttons.
  */
-import { useQuestionKeys } from "./question-keys.js";
+import { useQuestionKeys } from "../shortcuts.js";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import {
   DECIDE_UNDO_WINDOW_MS,

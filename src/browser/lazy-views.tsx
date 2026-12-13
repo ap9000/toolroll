@@ -15,6 +15,7 @@ import { TOAST_EVENT, type ToastAsk } from "./toast.js";
 import { whenHydrated } from "./render-env.js";
 
 const loaders = {
+  search: () => import("./views/search-view.js"),
   views: () => import("./views/bundle.js"),
   "more-views": () => import("./views/more-views.js"),
   task: () => import("./views/task-view.js"),
@@ -99,7 +100,7 @@ export const ProjectsView = lazily("more-views", "ProjectsView");
 export const FlowView = lazily("flow", "FlowView");
 export const AgentsView = lazily("more-views", "AgentsView");
 export const LiveGrid = lazily("agents-live", "LiveGrid");
-export const SearchView = lazily("more-views", "SearchView");
+export const SearchView = lazily("search", "SearchView");
 export const GeneralView = lazily("general", "GeneralView");
 export const AppearanceView = lazily("appearance", "AppearanceView");
 export const SettingsView = lazily("settings", "SettingsView");

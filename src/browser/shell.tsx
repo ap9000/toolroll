@@ -108,7 +108,8 @@ function Activity({ states, phone = false }: { states: BrowserProjectState[]; ph
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.key !== "." || !(event.metaKey || event.ctrlKey) || event.shiftKey ||
-        event.altKey || event.repeat || event.isComposing || isPhone() !== phone) return;
+        event.altKey || event.repeat || event.isComposing || event.keyCode === 229 || isPhone() !== phone ||
+        (event.target instanceof Element && event.target.closest("input,textarea,select,[contenteditable],[role=textbox]"))) return;
       if (!trigger && document.querySelector('[aria-modal="true"]')) return;
       event.preventDefault();
       setTrigger(trigger ? null : anchor.current?.querySelector("button") ?? null);

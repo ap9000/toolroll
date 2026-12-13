@@ -2,7 +2,7 @@
  * (browser-shell.ts), and the app waits for them before it draws it (browser/lazy-views.tsx). One list for both. */
 import type { BrowserWorkspace } from "./browser-workspace.js";
 
-export const LAZY_PARTS = ["views", "more-views", "task", "settings", "general", "appearance", "flows", "pages", "flow", "result", "agents-live", "team-chat", "chat", "roadmap", "roadmap-item", "decide-deck", "archive", "kit-gallery", "library", "library-item"] as const;
+export const LAZY_PARTS = ["views", "more-views", "search", "task", "settings", "general", "appearance", "flows", "pages", "flow", "result", "agents-live", "team-chat", "chat", "roadmap", "roadmap-item", "decide-deck", "archive", "kit-gallery", "library", "library-item"] as const;
 export type LazyPart = (typeof LAZY_PARTS)[number];
 
 /** The views each split part draws (views/bundle.ts, more-views.ts, task-view.tsx, settings-view.tsx, flows-extra-view.tsx, pages-bundle.ts); the Flows
@@ -14,7 +14,8 @@ const PART_OF = new Map<string, LazyPart>([
   ["library", "library"], ["library-item", "library-item"],
   ["archive", "archive"],
   ["kit-gallery", "kit-gallery"],
-  ...["projects", "agents", "search"].map(kind => [kind, "more-views"] as const),
+  ["search", "search"],
+  ...["projects", "agents"].map(kind => [kind, "more-views"] as const),
   ["task", "task"],
   // SettingsBrowserView (22)
   ...["settings-home", "settings-area", "settings-spend", "settings-mode", "settings-mode-confirm",

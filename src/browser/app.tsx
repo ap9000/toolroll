@@ -33,7 +33,7 @@ import { closeAll, installKitBehavior } from "./ui/kit/behavior.js";
 import { completeKitSprite, KButton, KIcon, KLinkButton } from "./ui/kit/index.js";
 import { returnSends } from "./return-sends.js";
 import { LiveState, PhoneHeader, publishNeeds, Rail, useNeeds } from "./shell.js";
-import { SearchMenu } from "./search.js";
+import { SearchMenu } from "./search-menu.js";
 import "./workspace.css";
 import { followAppearance } from "./appearance.js";
 // Styles of modules a split chunk may share land in the one stylesheet only when the entry imports them itself.
@@ -843,6 +843,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   const controller = useWorkspace(initial);
   const epoch = controller.epoch;
   // Set before the parts' rooms settle (a layout effect runs before their passive ones); kept in step on a re-read.
+  useEffect(() => installShortcuts(controller.workspace.user), [controller.workspace.user]);
   useLayoutEffect(() => { setLiveQuiet(controller.workspace.sensitive); }, [controller.workspace.sensitive]);
   const resultHost = useRef<HTMLDivElement>(null);
   const [teamSnapshot, setTeamSnapshot] = useState<TeamSnapshot | undefined>(initial.team);
@@ -1092,7 +1093,6 @@ export function documentRenderEnv(mount: HTMLElement): RenderEnv | null {
 function installPageBehavior(): void {
   installKitBehavior();
   installLazyDiffs();
-  installShortcuts();
 }
 
 /** This build's bundle has run, so its scripts are cached: the next page's head asks for them only after its stylesheets

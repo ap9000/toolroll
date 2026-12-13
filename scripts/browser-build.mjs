@@ -95,6 +95,7 @@ for (const built of [result, terminalBuild]) {
 // an entry point). The workspace entry keeps its plain name here and is hashed with the other bundles below.
 const LAZY_VIEWS = {
   "src/browser/views/general-view.tsx": "general",
+  "src/browser/views/search-view.tsx": "search",
   "src/browser/views/appearance-view.tsx": "appearance",
   "src/browser/views/kit-gallery.tsx": "kit-gallery",
   "src/browser/views/library-view.tsx": "library", "src/browser/views/library-item.tsx": "library-item",

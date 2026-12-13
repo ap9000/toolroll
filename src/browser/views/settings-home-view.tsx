@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from "react";
+import { shortcutsHref } from "../bindings.js";
+import { searchOf, useBrowserState, usePagePath } from "../render-env.js";
 import type { BrowserUpdates } from "../../browser-workspace.js";
 import { SETTINGS_GROUP_ICONS, plural, type ChipTone, type KitIcon } from "../../design/kit.js";
 import { digestTimes } from "../../digest-times.js";
@@ -9,6 +11,10 @@ import type { EmailFacts, ProviderFacts, SettingsFacts, SettingsGroup } from "..
 import { KActs, KButton, KChip, KCount, KDisclose, KFormRow, KIcon, KLinkButton, KNeedsPanel, KNote, KSettingsShell, SettingsNavContext, RowStatusGlyph, useSettingsGroups } from "../ui/kit/index.js";
 import { HiddenPostForm, PostButton, KCode, KSettingsRecord, KSettingsSection, SettingsAnswer, SettingsSectionForm } from "./settings-form.js";
 import { StandingDirectionsSection } from "./standing-directions-section.js";
+
+const KeyboardSettings = React.lazy(() => import("./keyboard-settings.js").catch(() => ({
+  default: () => <KNote>Couldn’t load shortcuts. <a href={shortcutsHref}>Try again</a></KNote>,
+})));
 
 const CHAT_APPS = [["telegram", "Telegram"], ["slack", "Slack"], ["discord", "Discord"], ["teams", "Teams"]] as const;
 
@@ -159,6 +165,7 @@ function HubView({ facts, flags }: { facts: SettingsFacts; flags: Record<string,
         </KSettingsSection>
       ) : null}
       <SettingsNavList label="Settings groups">
+        <SettingsNavLink href={shortcutsHref} icon="monitor" title="Keyboard Shortcuts" status="Find or change a shortcut" />
         <SettingsNavLink href="/settings/general?section=appearance" icon="monitor" title="Appearance" status={themeWords(facts.theme)} />
         {groups.map(([label, slug, href]) => (
           <SettingsNavLink
@@ -978,7 +985,12 @@ function SystemGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record
 
 export function SettingsHomeView({ group, facts }: { group: SettingsGroup; facts: SettingsFacts }): React.ReactElement {
   const nav = settingsNavFor(facts.operator, facts.approver, advancedOn(facts));
-  return <SettingsNavContext.Provider value={nav}>{groupPage(group, facts)}</SettingsNavContext.Provider>;
+  const [interactive] = useBrowserState(() => false, () => true);
+  const shortcuts = searchOf(usePagePath()).get("section") === "shortcuts" && group === "hub";
+  return <SettingsNavContext.Provider value={nav}>{shortcuts
+    ? <KSettingsShell group="general" title="Keyboard Shortcuts" back="/settings">
+      <React.Suspense fallback={<KNote>Loading shortcuts…</KNote>}>{interactive ? <KeyboardSettings key={facts.name} user={facts.name} /> : <KNote>Loading shortcuts…</KNote>}</React.Suspense>
+    </KSettingsShell> : groupPage(group, facts)}</SettingsNavContext.Provider>;
 }
 
 function groupPage(group: SettingsGroup, facts: SettingsFacts) {

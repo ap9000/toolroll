@@ -163,7 +163,7 @@ struct ToolrollMacApp: App {
                     store.isSetupOpen = false
                     store.openNewWorkCanvas()
                 }
-                .keyboardShortcut("n", modifiers: [.command])
+                .keyboardShortcut(store.shortcut(.newTask))
 
                 Button("Activity") { store.isActivityOpen.toggle() }
                     .keyboardShortcut(".", modifiers: [.command])
@@ -190,15 +190,28 @@ struct ToolrollMacApp: App {
 
                 Divider()
 
+                Button("Home") { store.isSetupOpen = false; store.openWorkHome() }
+                    .keyboardShortcut(store.shortcut(.home))
+                Button("Library") { store.openInBrowser(path: "/library") }
+                    .keyboardShortcut(store.shortcut(.library))
+                Button("Chat") { store.isSetupOpen = false; store.openLeadCanvas() }
+                    .keyboardShortcut(store.shortcut(.chat))
+                Button("Agents") { store.isSetupOpen = false; store.openLiveFleet() }
+                    .keyboardShortcut(store.shortcut(.agents))
+                Button("Settings") { store.isSetupOpen = true }
+                    .keyboardShortcut(store.shortcut(.settings))
+                Button("Keyboard Shortcuts…") { store.isKeyboardSettingsOpen = true }
+                    .keyboardShortcut(store.shortcut(.help))
+
+                Divider()
                 Button("Canvas") {
                     store.workspaceMode = (store.workspaceMode == .canvas) ? .workbench : .canvas
                 }
-                .keyboardShortcut("3", modifiers: [.command])
 
                 Button("Toggle Task Terminal") {
                     store.toggleTaskTerminalMode()
                 }
-                .keyboardShortcut("t", modifiers: [.command])
+                .keyboardShortcut(store.shortcut(.terminal))
 
                 Button("Fork Approach…") {
                     if store.selectedRow != nil {
@@ -227,7 +240,6 @@ struct ToolrollMacApp: App {
                         store.openRoadmap()
                     }
                 }
-                .keyboardShortcut("5", modifiers: [.command])
 
                 Button("Toggle Sidebar / Roadmap Layout") {
                     if store.workspaceMode == .roadmap {
@@ -236,34 +248,32 @@ struct ToolrollMacApp: App {
                         store.isSidebarVisible.toggle()
                     }
                 }
-                .keyboardShortcut("b", modifiers: [.command])
+                .keyboardShortcut(store.shortcut(.sidebar))
 
-                Button("Toggle Roadmap Inspector") {
-                    if store.workspaceMode == .roadmap {
-                        store.isInspectorVisible.toggle()
-                    }
+                Button("Toggle Inspector") {
+                    store.isInspectorVisible.toggle()
                 }
-                .keyboardShortcut("i", modifiers: [.command])
+                .keyboardShortcut(store.shortcut(.inspector))
 
                 Button("Shared Browser") {
                     store.isSharedBrowserSheetOpen.toggle()
                 }
                 .keyboardShortcut("b", modifiers: [.command, .shift])
 
-                Button("Toggle Drawer") {
-                    store.isInspectorVisible.toggle()
+                Button("Terminal Drawer") {
+                    store.toggleInspector(tab: .terminal)
                 }
-                .keyboardShortcut("j", modifiers: [.command])
+                .keyboardShortcut(store.shortcut(.drawer))
 
                 Button("Back") {
                     Task { await store.goBack() }
                 }
-                .keyboardShortcut("[", modifiers: [.command])
+                .keyboardShortcut(store.shortcut(.back))
 
                 Button("Forward") {
                     Task { await store.goForward() }
                 }
-                .keyboardShortcut("]", modifiers: [.command])
+                .keyboardShortcut(store.shortcut(.forward))
 
                 Button("Previous Task") {
                     Task { await store.selectAdjacentTask(delta: -1) }
@@ -280,17 +290,14 @@ struct ToolrollMacApp: App {
                 Button("Toggle Live Terminal") {
                     store.toggleInspector(tab: .terminal)
                 }
-                .keyboardShortcut("1", modifiers: [.command])
 
                 Button("Toggle Diff Inspector") {
                     store.toggleInspector(tab: .diff)
                 }
-                .keyboardShortcut("2", modifiers: [.command])
 
                 Button("Toggle Artifact Window") {
                     store.toggleInspector(tab: .artifact)
                 }
-                .keyboardShortcut("4", modifiers: [.command])
 
                 Button("Live Fleet Grid") {
                     if store.workspaceMode == .fleet {

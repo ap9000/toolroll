@@ -197,6 +197,8 @@ public final class WorkbenchStore {
     private var returnToLeadAfterProjectAdd: Bool = false
     public var isForkSheetOpen: Bool = false
     public var isPhonePairSheetOpen: Bool = false
+    var shortcutRevision = 0
+    var isKeyboardSettingsOpen = false
     public var isAppearanceSheetOpen: Bool = false
     public var isSignInSheetOpen: Bool = false
     public var signInProblem: String? = nil

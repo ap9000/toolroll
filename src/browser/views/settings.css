@@ -66,3 +66,11 @@
 .k-sjump { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 8px; font-size: 12.5px; }
 .k-sjump > .k-sjump-item { color: var(--so-muted); text-decoration: none; }
 .k-sjump > .k-sjump-item.is-active { color: var(--so-ink); }
+
+.key-settings { display: grid; gap: var(--tr-space-sm); }
+.key-row { display: flex; align-items: center; gap: var(--tr-space-sm); flex-wrap: wrap; background: var(--tr-surface-cell); padding: var(--tr-space-xs) var(--tr-space-md); }
+.key-row > span { flex: 1 1 9rem; overflow-wrap: anywhere; }
+.key-row kbd { color: var(--tr-text-secondary); }
+.key-settings input.k-input { border: 0; min-height: 44px; }
+.key-row input.k-input { width: 8rem; }
+.key-row .k-btn { min-width: 44px; min-height: 44px; }
