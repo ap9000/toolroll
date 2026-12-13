@@ -86,7 +86,7 @@ describe("toolroll up — handoff and capacity", () => {
   });
 
   test("without a terminal it prints the handoff, points at onboard, and opens no browser", async ({ onTestFinished }) => {
-    const [p14, p15, p18, p19, p17, p20] = await freePorts(6);
+    const [p14, p15, p18, p17] = await freePorts(4);
     // A credential never goes to TOOLROLL_BROWSER_COMMAND: only the platform's own opener, handed a page (eight k1).
     vi.stubEnv("TOOLROLL_BROWSER_COMMAND", join(fx.base, "logs-every-argument"));
     onTestFinished(() => { vi.unstubAllEnvs(); });
@@ -137,6 +137,20 @@ describe("toolroll up — handoff and capacity", () => {
     expect(fx.lines.join("\n")).not.toContain(secret);
     // l1: the containment sentence is said once per installation, not on every start (where it applies: Linux).
     expect(fx.lines.filter(line => line.startsWith("Agents run without Linux process containment"))).toEqual([]);
+    fx.lines = [];
+    expect(await runOperate("up", ["--repo", fx.repo, "--port", String(p17), "--for", "1200", "--verbose"], line => fx.lines.push(line), {
+      databaseFile: fx.db,
+      upSeams: { terminal: true, env: {}, signInOpener: signInOpener([]) },
+    })).toBe(0);
+    expect(fx.lines.join("\n")).toContain("watch: containment: ");
+  });
+
+  // Its own test: two fresh databases (every migration runs) kept the handoff test near its limit on loaded runners.
+  test("a relative --db that starts with a dash or a tilde prints one absolute, quoted path", async () => {
+    const [p19, p20] = await freePorts(2);
+    const showsPassword = (said: string, file: string): void => {
+      expect(said).toContain(`Your password: run \`cat -- '${file}'\``);
+    };
     // A relative --db that starts with a dash or a tilde still prints one absolute, quoted path, never an option or
     // another user's home.
     const cwd = process.cwd();
@@ -155,12 +169,6 @@ describe("toolroll up — handoff and capacity", () => {
         expect(fx.lines.join("\n")).not.toContain(own);
       }
     } finally { process.chdir(cwd); }
-    fx.lines = [];
-    expect(await runOperate("up", ["--repo", fx.repo, "--port", String(p17), "--for", "1200", "--verbose"], line => fx.lines.push(line), {
-      databaseFile: fx.db,
-      upSeams: { terminal: true, env: {}, signInOpener: signInOpener([]) },
-    })).toBe(0);
-    expect(fx.lines.join("\n")).toContain("watch: containment: ");
   });
 
   test("a coding agent is known by its variables; a person's own CODEX_HOME is not one", () => {
