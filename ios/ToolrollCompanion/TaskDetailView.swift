@@ -18,7 +18,9 @@ struct TaskDetailView: View {
     @State private var answerNote = ""
     @State private var decisionNote = ""
     @State private var confirmIrreversibleOption: StepQuestion.Option?
-    @State private var showRetryNoteSheet = false
+    @State private var writingRetry = false
+    @State private var retryNote = ""
+    @State private var retryTarget: StepRetry?
     @State private var showReleaseChanges = false
     /// The result a Send back was opened for (its run and revision source, pinned at the tap).
     @State private var sendBackTarget: SendBackTarget?
@@ -105,7 +107,7 @@ struct TaskDetailView: View {
                     }
 
                     bodyContent
-                    if !pinTaskActions { dock(proxy: proxy) }
+                    if !pinTaskActions && sendBackTarget == nil && !writingRetry { dock(proxy: proxy) }
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
@@ -121,7 +123,23 @@ struct TaskDetailView: View {
             .sensoryFeedback(.success, trigger: actionSuccessCount)
             .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if pinTaskActions { dock(proxy: proxy) }
+                if let target = sendBackTarget {
+                    SendBackComposer(review: DiffReviews.shared.review(task: taskId, run: target.run, app: appState),
+                                     cancel: { sendBackTarget = nil }) { await sendBack(target) }
+                } else if writingRetry {
+                    retryComposer
+                } else {
+                    if next == .answerQuestion, activeQuestion != nil, !isDemoDone {
+                        TextField("Add context for the agent…", text: $answerNote, axis: .vertical)
+                            .lineLimit(1...4)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
+                            .composerFill()
+                            .composerDock()
+                            .disabled(appState.actionInFlight || !appState.canRunActions)
+                    }
+                    if pinTaskActions { dock(proxy: proxy) }
+                }
             }
         }
         .overlay(alignment: .top) { SigningBanner(wording: appState.signingWording) }
@@ -202,24 +220,6 @@ struct TaskDetailView: View {
         }
         .fullScreenCover(item: $liveSheet) { sheet in
             LiveWatchView(appState: appState, taskId: taskId, run: sheet.run, title: title, steer: steps.value?.steer)
-        }
-        .sheet(item: $sendBackTarget) { target in
-            SendBackSheet(review: DiffReviews.shared.review(task: taskId, run: target.run, app: appState)) { await sendBack(target) }
-        }
-        .sheet(isPresented: $showRetryNoteSheet) {
-            RetryWithNoteSheet(
-                title: title,
-                suggestion: steps.value?.failure?.suggestion,
-                inFlight: appState.actionInFlight
-            ) { note in
-                showRetryNoteSheet = false
-                Task {
-                    let retry = steps.value?.retry
-                    if await appState.requeueTask(taskId: taskId, run: retry?.run, digest: retry?.digest, note: note) {
-                        actionSuccessCount += 1
-                    }
-                }
-            }
         }
         .confirmationDialog(
             confirmIrreversibleOption.map { "“\($0.label)” can't be undone" } ?? "Confirm answer",
@@ -640,11 +640,7 @@ struct TaskDetailView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 11)
                 .frame(minHeight: 44)
-                .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(ToolrollTheme.controlLine, lineWidth: 1)
-                )
+                .composerFill()
                 .disabled(appState.actionInFlight || !appState.canRunActions)
                 .accessibilityIdentifier("decision.note")
                 .accessibilityLabel("Anything to add?")
@@ -1629,10 +1625,10 @@ struct TaskDetailView: View {
 
             QuestionAnswers(question.options.map {
                 .init($0.id, $0.label, $0.consequence, recommended: $0.recommended, irreversible: !$0.reversible)
-            }, note: $answerNote) { id in
+            }) { id in
                 guard let option = question.options.first(where: { $0.id == id }) else { return }
                 if option.reversible { sendAnswer(question, option: option, confirm: false) }
-                else { confirmIrreversibleOption = option }
+                else { dismissKeyboard(); confirmIrreversibleOption = option }
             }
             .id(question.id)
             .disabled(isDemoDone || appState.isOffline || appState.actionInFlight || !appState.canRunActions)
@@ -1714,7 +1710,10 @@ struct TaskDetailView: View {
             caption("Clears the planner stop and tries planning again.")
         } else if cards.retry != nil || cards.failure != nil {
             HStack(spacing: 10) {
-                Button("With note") { showRetryNoteSheet = true }
+                Button("With note") {
+                    retryTarget = cards.retry
+                    writingRetry = true
+                }
                     .buttonStyle(OutlineButtonStyle())
                     .frame(maxWidth: 132)
                     .disabled(appState.actionInFlight || !appState.canRunActions)
@@ -1966,8 +1965,36 @@ struct TaskDetailView: View {
         !isDemoDone && !appState.isOffline && (appState.isDemoMode || appState.macFeatures?.contains(WorkFeature.flag) == true)
     }
 
-    /// Sends the review's comments and note back for the result pinned at the tap (the same `task.revise` the diff
-    /// screen sends), then opens the revision.
+    private var retryComposer: some View {
+        let note = retryNote.trimmingCharacters(in: .whitespacesAndNewlines)
+        let current = steps.value?.retry == retryTarget && (retryTarget != nil || steps.value?.failure != nil)
+        return VStack(alignment: .leading, spacing: 6) {
+            if !current {
+                Text("This attempt changed. Close the note and review the task.")
+                    .font(.footnote).foregroundStyle(ToolrollTheme.danger)
+            } else if let notice {
+                NoticeView(notice: notice, verb: .approve)
+            } else if let suggestion = steps.value?.failure?.suggestion, !suggestion.isEmpty {
+                ScrollView { Text(verbatim: suggestion).frame(maxWidth: .infinity, alignment: .leading) }
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .frame(maxHeight: 72).scrollBounceBehavior(.basedOnSize)
+            }
+            InlineComposer(text: $retryNote, prompt: "Note for the next attempt", action: "Retry",
+                           busy: appState.actionInFlight, enabled: current && !note.isEmpty && appState.canRunActions,
+                           cancel: { writingRetry = false }) {
+                let target = retryTarget
+                Task {
+                    if await appState.requeueTask(taskId: taskId, run: target?.run, digest: target?.digest, note: note) {
+                        writingRetry = false
+                        retryNote = ""
+                        actionSuccessCount += 1
+                    }
+                }
+            }
+        }
+        .composerDock()
+    }
+
     private func sendBack(_ target: SendBackTarget) async {
         let review = DiffReviews.shared.review(task: taskId, run: target.run, app: appState)
         guard let result = await review.sendBack(source: target.source, app: appState) else { return }
@@ -2349,69 +2376,6 @@ private struct ExceptionAcceptSheet: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-    }
-}
-
-private struct RetryWithNoteSheet: View {
-    let title: String
-    let suggestion: String?
-    let inFlight: Bool
-    let onSubmit: (String) -> Void
-    @State private var note = ""
-    @Environment(\.dismiss) private var dismiss
-
-    private var trimmed: String { note.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let suggestion, !suggestion.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            SectionLabel("Suggestion")
-                            Text(verbatim: suggestion)
-                                .font(.footnote)
-                                .foregroundStyle(ToolrollTheme.body)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .card()
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Note for the next attempt")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(ToolrollTheme.ink)
-                        TextField("For example: run npm ci first, or skip the flaky webkit check.", text: $note, axis: .vertical)
-                            .lineLimit(4...8)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
-                            .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ToolrollTheme.controlLine, lineWidth: 1))
-                        Text("Queued with the retry as steering guidance for the builder.")
-                            .font(.caption)
-                            .foregroundStyle(ToolrollTheme.muted)
-                    }
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
-            }
-            .background(ToolrollTheme.paper.ignoresSafeArea())
-            .safeAreaInset(edge: .bottom) {
-                Button("Retry with note") { onSubmit(trimmed) }
-                    .buttonStyle(SignalButtonStyle())
-                    .disabled(trimmed.isEmpty || inFlight)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
-                    .background(ToolrollTheme.paper)
-            }
-            .navigationTitle("Retry build")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            }
-        }
-        .presentationDetents([.medium, .large])
     }
 }
 

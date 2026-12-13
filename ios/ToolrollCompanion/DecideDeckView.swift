@@ -7,9 +7,6 @@ import ToolrollSharedUI
 /// Native iPhone/iPad "Swipe to decide" deck over Needs-you items and Roadmap Inbox triage.
 ///
 /// Mirrors the web deck and fail-closed `DecideDeckPolicy` rules:
-/// - Native drag with horizontal lean + bookmark sliding out from behind the card (outlined while dragging,
-///   solid when release decides; resisted with danger outline when blocked).
-/// - Haptics on commit-threshold crossing, blocked bounce, undo, and completion.
 /// - Top reason banner whenever a swipe can't decide.
 /// - 4-second local Undo hold before sending; gated cards open the real passkey prompt instead.
 /// - Arrows + count menu move between cards without answering.
@@ -25,7 +22,6 @@ struct DecideDeckView: View {
     @State private var holdState = DecideUndoHoldState()
     @State private var activeCardId: String?
     @State private var dragOffset: CGSize = .zero
-    @State private var crossedSolid = false
     @State private var blockedFlash: (reason: String, danger: Bool)?
     @State private var remainingMs: Int = 0
     @State private var undoTask: Task<Void, Never>?
@@ -82,7 +78,7 @@ struct DecideDeckView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                topBar
+                if notePrompt == nil { topBar }
 
                 if let banner = reasonBanner {
                     reasonBannerView(text: banner.text, danger: banner.danger)
@@ -137,6 +133,8 @@ struct DecideDeckView: View {
                     .padding(16)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                } else if let prompt = notePrompt {
+                    Text(verbatim: prompt.card.title).font(.headline)
                 } else if let card = currentCard {
                     cardStage(card: card)
                 } else {
@@ -153,7 +151,7 @@ struct DecideDeckView: View {
         .navigationTitle("Swipe to decide")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let onDismiss {
+            if let onDismiss, notePrompt == nil {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { onDismiss() }
                 }
@@ -178,12 +176,21 @@ struct DecideDeckView: View {
             undoTask?.cancel()
             flashTask?.cancel()
         }
-        .sheet(isPresented: Binding(
-            get: { notePrompt != nil },
-            set: { if !$0, !noteBusy { notePrompt = nil } }
-        )) {
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if let prompt = notePrompt {
-                sendBackSheet(card: prompt.card, choice: prompt.choice)
+                VStack(alignment: .leading, spacing: 6) {
+                    if let noteError {
+                        Text(noteError).font(.footnote).foregroundStyle(ToolrollTheme.danger)
+                    }
+                    InlineComposer(text: $noteText, prompt: "What should change?", action: prompt.choice.label,
+                                   identifier: "deck.note", busy: noteBusy,
+                                   enabled: !noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                   cancel: { notePrompt = nil }) {
+                        Task { await submitNote(card: prompt.card, choice: prompt.choice) }
+                    }
+                }
+                .composerDock()
             }
         }
         .sheet(isPresented: Binding(
@@ -233,7 +240,7 @@ struct DecideDeckView: View {
                     .foregroundStyle(ToolrollTheme.ink)
                     .padding(.horizontal, 12)
                     .frame(minHeight: 36)
-                    .background(ToolrollTheme.raised, in: Capsule())
+                    .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 10))
             }
             .disabled(visibleCards.isEmpty)
             .accessibilityLabel(visibleCards.isEmpty ? "0 of 0 cards" : "Card \(currentIndex + 1) of \(visibleCards.count)")
@@ -286,10 +293,6 @@ struct DecideDeckView: View {
             danger ? ToolrollTheme.dangerSoft : ToolrollTheme.raised,
             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
         )
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(danger ? ToolrollTheme.danger : ToolrollTheme.border, lineWidth: 1)
-        }
         .accessibilityIdentifier("deck.reason")
     }
 
@@ -320,10 +323,6 @@ struct DecideDeckView: View {
                 .padding(.horizontal, 12)
                 .frame(minHeight: 36)
                 .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(ToolrollTheme.controlLine, lineWidth: 1)
-                }
                 .accessibilityIdentifier("deck.undo")
             }
 
@@ -339,10 +338,6 @@ struct DecideDeckView: View {
         }
         .padding(12)
         .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(ToolrollTheme.ink, lineWidth: 1)
-        }
         .accessibilityIdentifier("deck.undoBar")
     }
 
@@ -353,17 +348,13 @@ struct DecideDeckView: View {
             if visibleCards.count > 1 && !reduceMotion {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(ToolrollTheme.raised)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(ToolrollTheme.border, lineWidth: 1)
-                    }
                     .padding(.horizontal, 10)
                     .offset(y: 10)
                     .accessibilityHidden(true)
             }
 
             if !reduceMotion, let bookmark = activeBookmark {
-                bookmarkPill(bookmark)
+                bookmarkLabel(bookmark)
                     .frame(
                         maxWidth: .infinity,
                         maxHeight: .infinity,
@@ -385,14 +376,13 @@ struct DecideDeckView: View {
         .padding(.vertical, reduceMotion ? 4 : 18)
     }
 
-    private func bookmarkPill(_ bookmark: DecideDragBookmark) -> some View {
+    private func bookmarkLabel(_ bookmark: DecideDragBookmark) -> some View {
         let fg: Color = bookmark.blocked
             ? ToolrollTheme.danger
             : (bookmark.solid ? appearance.onSignal : ToolrollTheme.ink)
         let bg: Color = bookmark.blocked
             ? ToolrollTheme.dangerSoft
             : (bookmark.solid ? appearance.signal : ToolrollTheme.surface)
-        let stroke: Color = bookmark.blocked ? ToolrollTheme.danger : appearance.signal
 
         return Text(bookmark.label)
             .font(.subheadline.weight(.semibold))
@@ -400,10 +390,6 @@ struct DecideDeckView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .background(bg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(stroke, lineWidth: 1.5)
-            }
             .opacity(0.35 + bookmark.progress * 0.65)
             .animation(.easeOut(duration: 0.12), value: bookmark.solid)
     }
@@ -503,10 +489,6 @@ struct DecideDeckView: View {
                         .padding(.horizontal, 14)
                         .frame(minHeight: 44)
                         .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(ToolrollTheme.controlLine, lineWidth: 1)
-                        }
                         .accessibilityIdentifier("deck.act.left")
                     }
 
@@ -519,10 +501,6 @@ struct DecideDeckView: View {
                         .padding(.horizontal, 14)
                         .frame(minHeight: 44)
                         .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(ToolrollTheme.controlLine, lineWidth: 1)
-                        }
                         .accessibilityIdentifier("deck.act.up")
                     }
 
@@ -550,10 +528,6 @@ struct DecideDeckView: View {
                             .padding(.horizontal, 14)
                             .frame(minHeight: 44)
                             .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(ToolrollTheme.controlLine, lineWidth: 1)
-                            }
                             .accessibilityIdentifier("deck.act.open")
                         }
                     }
@@ -577,10 +551,6 @@ struct DecideDeckView: View {
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(ToolrollTheme.border, lineWidth: 1)
-        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("deck.card.\(card.id)")
     }
@@ -610,115 +580,47 @@ struct DecideDeckView: View {
         .padding(28)
         .frame(maxWidth: .infinity)
         .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(ToolrollTheme.border, lineWidth: 1)
-        }
         .accessibilityIdentifier("deck.empty")
     }
 
-    // MARK: - Sheets
-
-    private func sendBackSheet(card: DecideCard, choice: DecideChoice) -> some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 14) {
-                Text(card.title)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(ToolrollTheme.muted)
-
-                Text("What should change?")
-                    .font(.headline)
-                    .foregroundStyle(ToolrollTheme.ink)
-
-                TextEditor(text: $noteText)
-                    .font(.body)
-                    .frame(minHeight: 120)
-                    .padding(8)
-                    .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(ToolrollTheme.controlLine, lineWidth: 1)
-                    }
-                    .accessibilityLabel("What should change?")
-                    .accessibilityIdentifier("deck.note.input")
-
-                if let noteError {
-                    Text(noteError)
-                        .font(.footnote)
-                        .foregroundStyle(ToolrollTheme.danger)
-                }
-
-                Spacer()
-            }
-            .padding(20)
-            .background(ToolrollTheme.paper.ignoresSafeArea())
-            .navigationTitle(choice.label)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { notePrompt = nil }
-                        .disabled(noteBusy)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(noteBusy ? "Sending…" : choice.label) {
-                        Task { await submitNote(card: card, choice: choice) }
-                    }
-                    .disabled(noteBusy || noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityIdentifier("deck.note.submit")
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
-    }
-
     private func otherChoicesSheet(card: DecideCard, choices: [DecideChoice]) -> some View {
-        NavigationStack {
-            List {
-                ForEach(choices, id: \.id) { choice in
-                    let allowed = choice.swipeAllowed && !choice.destructive
-                    VStack(alignment: .leading, spacing: 6) {
+        FittedSheet {
+            HStack {
+                Text("Other choices").font(.headline)
+                Spacer()
+                Button("Close") { choicesPrompt = nil }.frame(minHeight: 44)
+            }
+            ForEach(choices, id: \.id) { choice in
+                let allowed = choice.swipeAllowed && !choice.destructive
+                VStack(alignment: .leading, spacing: 4) {
+                    if allowed {
+                        Button(choice.label) {
+                            choicesPrompt = nil
+                            applyIntent(card: card, intent: DecideDeckPolicy.evaluateChoice(card: card, choice: choice))
+                        }
+                        .frame(minHeight: 44)
+                    } else {
                         HStack {
-                            Text(choice.label)
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(ToolrollTheme.ink)
+                            Text(choice.label).fontWeight(.medium)
                             Spacer()
-                            if allowed {
-                                Button(choice.label) {
-                                    choicesPrompt = nil
-                                    applyIntent(card: card, intent: DecideDeckPolicy.evaluateChoice(card: card, choice: choice))
-                                }
-                                .buttonStyle(.bordered)
-                            } else if let taskId = card.taskId {
+                            if let taskId = card.taskId {
                                 Button("Open card") {
                                     choicesPrompt = nil
                                     onOpenTask(taskId)
                                 }
-                                .buttonStyle(.bordered)
+                                .frame(minHeight: 44)
                             }
                         }
-                        if let consequence = choice.consequence, !consequence.isEmpty {
-                            Text(consequence)
-                                .font(.footnote)
-                                .foregroundStyle(ToolrollTheme.muted)
-                        }
-                        if !allowed, let reason = choice.reason {
-                            Text(reason)
-                                .font(.footnote)
-                                .foregroundStyle(ToolrollTheme.danger)
-                        }
                     }
-                    .padding(.vertical, 4)
-                }
-            }
-            .navigationTitle("Other choices")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { choicesPrompt = nil }
+                    if let consequence = choice.consequence, !consequence.isEmpty {
+                        Text(consequence).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if !allowed, let reason = choice.reason {
+                        Text(reason).font(.footnote).foregroundStyle(ToolrollTheme.danger)
+                    }
                 }
             }
         }
-        .presentationDetents([.medium, .large])
     }
 
     // MARK: - Drag Gesture & Actions
@@ -734,17 +636,9 @@ struct DecideDeckView: View {
                     if abs(dy) > 40 { dy = (dy >= 0 ? 1 : -1) * (40 + (abs(dy) - 40) * 0.35) }
                 }
                 dragOffset = CGSize(width: dx, height: dy)
-                let nowSolid = probe?.solid == true && probe?.blocked == false
-                if nowSolid && !crossedSolid {
-                    crossedSolid = true
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                } else if !nowSolid {
-                    crossedSolid = false
-                }
             }
             .onEnded { _ in
                 let final = dragOffset
-                crossedSolid = false
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
                     dragOffset = .zero
                 }
@@ -770,7 +664,6 @@ struct DecideDeckView: View {
         case .none:
             return
         case .blocked(let reason, let danger):
-            UINotificationFeedbackGenerator().notificationOccurred(.warning)
             flashBlocked(reason: reason, danger: danger)
         case .openCard(_, let reason):
             flashBlocked(reason: reason, danger: false)
@@ -866,6 +759,7 @@ struct DecideDeckView: View {
 
     private func submitNote(card: DecideCard, choice: DecideChoice) async {
         let clean = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !noteBusy else { return }
         guard !clean.isEmpty else { noteError = "Write a short note explaining what should change."; return }
         noteBusy = true
         noteError = nil
@@ -886,7 +780,6 @@ struct DecideDeckView: View {
         let next = (currentIndex + delta + visibleCards.count) % visibleCards.count
         blockedFlash = nil
         activeCardId = visibleCards[next].id
-        UISelectionFeedbackGenerator().selectionChanged()
     }
 
     private func nextCardId(afterRemoving cardId: String) -> String? {

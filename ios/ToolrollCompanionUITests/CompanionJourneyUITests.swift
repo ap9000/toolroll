@@ -109,7 +109,12 @@ final class CompanionJourneyUITests: JourneyCase {
         openTask("Fix the flaky refund test")
         waitFor("Retry build")
         shot("12-retry")
-        tap("Retry build")
+        tap("With note")
+        let note = app.descendants(matching: .any)["Note for the next attempt"]
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        note.typeText("Run the refund test with the timezone set to UTC.")
+        shot("12b-retry-note")
+        app.buttons["Retry"].tap()
         // The Mac refuses a retry without the build and plan it was pressed on (invalid_params): this one carries them.
         waitFor("Retrying build", timeout: 30)
         shot("13-retried")
@@ -135,8 +140,9 @@ final class CompanionJourneyUITests: JourneyCase {
         if !field.waitForExistence(timeout: 20) { dump("07-no-steer-field") }
         field.tap()
         field.typeText("Keep backward compatibility with v1 consumers.")
+        shot("15b-steer-keyboard")
         tap("Send steering note")
-        waitFor("Note sent to run", timeout: 30)
+        waitFor("Delivered to run", timeout: 30)
         shot("16-steer-sent")
         tap("Stop")
         waitFor("Stop run #")
@@ -247,10 +253,14 @@ final class CompanionJourneyUITests: JourneyCase {
         launchLocked()
         openLeadTab()
         tap("Conversation:")
+        waitFor("All projects")
+        shot("29b-threads")
         tap("models.scope")
         tap("app")
         waitFor("Using defaults")
         tap("models.role.lead")
+        XCTAssertTrue(app.buttons["model.codex-subscription.default"].waitForExistence(timeout: 10))
+        shot("29c-model-search")
         tap("model.codex-subscription.default")
         waitGone("Using defaults")
         app.navigationBars.buttons.firstMatch.tap()
@@ -442,6 +452,7 @@ final class CompanionJourneyUITests: JourneyCase {
         let field = app.textFields["Comment"].exists ? app.textFields["Comment"] : app.textViews["Comment"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.typeText("Round each payout to cents before adding, as the test expects.")
+        shot("44b-line-comment")
         tap("Save")
         waitFor("Your comment, not sent yet: Round each payout to cents")
         shot("45-draft-comment")
@@ -525,8 +536,7 @@ final class CompanionJourneyUITests: JourneyCase {
         let leftAct = app.buttons["deck.act.left"]
         XCTAssertTrue(leftAct.waitForExistence(timeout: 10))
         leftAct.tap()
-        waitFor("What should change?", timeout: 10)
-        let noteInput = app.textViews["deck.note.input"]
+        let noteInput = app.descendants(matching: .any)["deck.note.input"]
         XCTAssertTrue(noteInput.waitForExistence(timeout: 10))
         noteInput.tap()
         noteInput.typeText("Keep the filter chips compact on narrow iPhones.")

@@ -270,3 +270,26 @@ extension View {
             .presentationCompactAdaptation(.popover)
     }
 }
+
+// Measure the unconstrained content, never the keyboard-constrained viewport.
+struct FittedSheet<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @State private var height: CGFloat = 280
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12, content: content)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.top, 24)
+                .padding(.bottom, 12)
+                .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: {
+                    if $0 > 0 { height = $0 }
+                }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollDismissesKeyboard(.interactively)
+        .presentationDetents([.height(height)])
+        .presentationDragIndicator(.visible)
+    }
+}
