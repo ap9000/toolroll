@@ -148,10 +148,9 @@ struct WorkInboxView: View {
             }
             .sensoryFeedback(.success, trigger: refreshed)
             .modifier(CountDownFeedback(count: appState.needsCount ?? 0))
-            .navigationTitle("Work")
-            .navigationBarTitleDisplayMode(.large)
-            .modifier(WorkTitleSubtitle(subtitle: titleSubtitle, legacy: AnyView(workspace)))
-            .toolbarTitleMenu { if appState.hasSeveralMacs { macMenuItems } }
+            .navigationTitle(placeTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .modifier(MacTitleMenu(enabled: appState.hasSeveralMacs) { macMenuItems })
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if !appState.isTerminal && !appState.isOffline {
@@ -474,13 +473,13 @@ struct WorkInboxView: View {
         }
     }
 
-    private var titleSubtitle: String {
-        let place = appState.connection == .demo ? "Demo" : (appState.isPaired ? macName : "Not paired")
-        guard !appState.isTerminal, !appState.isOffline, let count = appState.needsCount, count > 0 else {
-            return appState.isOffline || appState.isReconnecting ? statusText : place
-        }
-        return "\(place) · \(count == 1 ? "1 needs you" : "\(count) need you")"
+    private var placeTitle: String {
+        if appState.connection == .demo { return "Demo" }
+        if !appState.isPaired { return "Not paired" }
+        if appState.isOffline || appState.isReconnecting { return statusText }
+        return macName
     }
+
 
     @ViewBuilder private var macMenuItems: some View {
         Section("Macs") {
@@ -1523,19 +1522,6 @@ struct PeekSummaryPreviewCard: View {
     }
 }
 
-/// iOS 26 puts the workspace and count under the large title; earlier systems keep the leading workspace control.
-private struct WorkTitleSubtitle: ViewModifier {
-    let subtitle: String
-    let legacy: AnyView
-
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.navigationSubtitle(subtitle)
-        } else {
-            content.toolbar { ToolbarItem(placement: .topBarLeading) { legacy } }
-        }
-    }
-}
 
 /// The check that draws itself in when the last thing waiting on you is done.
 private struct CaughtUpMark: View {
@@ -1567,5 +1553,19 @@ private struct CountDownFeedback: ViewModifier {
 
     func body(content: Content) -> some View {
         content.sensoryFeedback(trigger: count) { old, new in new < old ? .success : nil }
+    }
+}
+
+/// The title switches Macs only when there is another one to switch to; otherwise it is just the Mac's name.
+private struct MacTitleMenu<Items: View>: ViewModifier {
+    let enabled: Bool
+    @ViewBuilder let items: () -> Items
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.toolbarTitleMenu { items() }
+        } else {
+            content
+        }
     }
 }
