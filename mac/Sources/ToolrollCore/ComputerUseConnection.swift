@@ -85,7 +85,6 @@ final class ComputerUseConnection: Sendable {
                         if let packet = channel.take() {
                             try verify()
                             let data = try bridge.send(packet.bytes, replyingTo: packet.id, now: now())
-                            // A partial line cannot be retracted. Close without its newline.
                             try stream.write(data) {
                                 guard channel.lifetime.valid, packet.ticket?.valid != false else { throw BridgeError.changed }
                             }

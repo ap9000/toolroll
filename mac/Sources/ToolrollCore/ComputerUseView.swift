@@ -129,7 +129,6 @@ package final class ComputerUseView {
                 return
             }
             if type == "restore" {
-                // A cold start has no trusted PID, start time or code hash to compare.
                 guard bound == target, end == expires, let chosen, chosen.target == bound.selection else {
                     source.post(["type": "interrupt", "cause": "owner_changed"])
                     clear(.ended(ComputerUseCause.owner.message))
@@ -232,7 +231,7 @@ package final class ComputerUseView {
     }
 
     package func sleep() { event(.sleep) }
-    package func stop() { interrupt(.stopped) }
+    package func stop() { if launch != nil { interrupt(.stopped) } }
     package func takeOver() { if target != nil { interrupt(.takeover) } }
 
     package func resume() {

@@ -31,7 +31,6 @@ final class ComputerUsePanel {
             floating = false
         default: size = NSSize(width: 396, height: 144)
         }
-        // Keep the approved application in front while choosing or handing back.
         let window = panel ?? NSPanel(contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
         window.title = "Computer use"

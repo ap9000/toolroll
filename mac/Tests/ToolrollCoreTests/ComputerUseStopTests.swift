@@ -39,3 +39,17 @@ struct ComputerUseStopTests {
         #expect(f.channel.take() == nil && f.mac.event == nil)
     }
 }
+
+extension ComputerUseStopTests {
+    @Test func keyboardAndMousePauseUntilCommandEscape() async throws {
+        let f = ViewFixture()
+        try await f.start()
+        #expect(ComputerUseInput.cause(type: .mouseMoved, key: 0, flags: []) == .input)
+        #expect(ComputerUseInput.cause(type: .keyDown, key: 53, flags: []) == .input)
+        f.mac.event?(ComputerUseInput.cause(type: .keyDown, key: 8, flags: .maskCommand))
+        try f.interrupted(.input)
+        f.mac.event?(ComputerUseInput.cause(type: .keyDown, key: 53, flags: .maskCommand))
+        f.view.stop()
+        try f.interrupted(.stopped)
+    }
+}
