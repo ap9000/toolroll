@@ -3,7 +3,9 @@ import test from "node:test";
 import { check, crates, npmPackages, permits, swiftPackages } from "./licence-check.mjs";
 
 await test("an available licence must satisfy every obligation", () => {
-  for (const value of ["MIT", "(GPL-2.0 OR Apache-2.0)", "ISC AND (BSD-3-Clause OR GPL-3.0)"]) assert.ok(permits(value));
+  for (const value of ["MIT", "(GPL-2.0 OR Apache-2.0)", "ISC AND (BSD-3-Clause OR GPL-3.0)",
+    "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"]) assert.ok(permits(value));
+  for (const value of ["Apache-2.0 WITH LLVM-exception", "MIT WITH", "MIT WITH (ISC)"]) assert.equal(permits(value), false);
   for (const value of [undefined, "", "MIT OR", "MIT AND GPL-3.0", "(MIT OR ISC) AND Zlib", "MIT WITH unknown",
     "MIT OR (ISC", "BSD-like", "MIT OR OR"]) assert.equal(permits(value), false);
 });

@@ -13,6 +13,9 @@ const exceptions = new Map([
   // The installed notices grant use and redistribution without attribution.
   ["npm:nodemailer@10.3.1", "MIT-0"],
   ["npm:tslib@2.8.1", "0BSD"],
+  // Permissive, no attribution in binaries required beyond the notice; common across the Rust ecosystem.
+  ["cargo:foldhash@0.2.0", "Zlib"],
+  ["cargo:unicode-ident@1.0.27", "(MIT OR Apache-2.0) AND Unicode-3.0"],
 ]);
 
 // SwiftPM records no licence. Match the reviewed source AND commit, including transitive pins.
@@ -31,6 +34,12 @@ export function permits(expression) {
       return value;
     }
     if (!/^[A-Za-z0-9][.A-Za-z0-9+-]*$/.test(token ?? "") || ["AND", "OR", "WITH"].includes(token)) throw Error();
+    // A licence WITH an exception is its own term; none is reviewed yet, so it never counts as permitted.
+    if (tokens[i] === "WITH") {
+      i++;
+      if (!/^[A-Za-z0-9][.A-Za-z0-9+-]*$/.test(tokens[i++] ?? "")) throw Error();
+      return false;
+    }
     return allowed.has(token);
   }
   function group() {
