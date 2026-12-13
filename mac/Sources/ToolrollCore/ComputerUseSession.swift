@@ -32,6 +32,7 @@ public final class ComputerUseSession {
     public private(set) var busy = false
     public private(set) var demoAvailable = false
     public private(set) var inactive = false
+    package let view = ComputerUseView(mac: ComputerUseCapture())
     public let development: Bool
     public static let warning = "Development build: computer use is not protected"
 
@@ -45,6 +46,7 @@ public final class ComputerUseSession {
     init(development: Bool) { self.development = development }
 
     public func reset() {
+        view.reset()
         stop()
         registration = nil
         demoAvailable = false
@@ -53,6 +55,7 @@ public final class ComputerUseSession {
     }
 
     private func stop() {
+        view.disconnected()
         connection?.cancel()
         connection = nil
         busy = false
@@ -66,6 +69,7 @@ public final class ComputerUseSession {
     }
 
     public func resigned() {
+        view.event(.switchUser)
         inactive = true
         demoAvailable = false
         stop()
@@ -121,7 +125,13 @@ public final class ComputerUseSession {
         busy = true
         if !inspect || status != .paused { detail = nil }
         demoAvailable = false
-        let attempt = ComputerUseConnection()
+        let attempt = ComputerUseConnection { [weak self] channel, id, bytes in
+            guard let self, self.status == .connected, !self.inactive, !self.development else {
+                channel.lifetime.discard()
+                return
+            }
+            self.view.receive(channel, id: id, data: bytes)
+        }
         connection = attempt
         let previous = registration
         let allow = !inspect && status != .paused

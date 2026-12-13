@@ -140,6 +140,7 @@ final class PermissionGuide {
     private let probes: PermissionProbes
     private let bundle: URL
     let permissions: [MacPermission]
+    let computerUse: Bool
     private(set) var selected: MacPermission?
     private(set) var granted = Set<MacPermission>()
     private(set) var service: ServicePermissions?
@@ -149,14 +150,15 @@ final class PermissionGuide {
     private(set) var notificationError = false
     private(set) var checking = true
 
-    init(probes: PermissionProbes, bundle: URL, permissions: [MacPermission]) {
+    init(probes: PermissionProbes, bundle: URL, permissions: [MacPermission], computerUse: Bool = false) {
+        self.computerUse = computerUse
         self.probes = probes
         self.bundle = bundle
         self.permissions = permissions
     }
 
     var dragItem: URL? {
-        if selected == .screen { return nil }
+        if selected == .screen && !computerUse { return nil }
         if selected == .disk { return serviceChanged ? nil : service?.item }
         if selected == nil && permissions.contains(.disk) && service?.item != bundle { return nil }
         return bundle.pathExtension == "app" ? bundle : nil
@@ -178,6 +180,10 @@ final class PermissionGuide {
         guard let selected, !serviceChanged else { return [] }
         if selected == .disk, let service, service.item == nil {
             return ["Toolroll can’t identify which app needs access.", "Restart the local service from Toolroll and try again."]
+        }
+        if computerUse && selected == .screen {
+            return ["Turn on Toolroll in Screen & System Audio Recording.",
+                    "Reopen Toolroll if macOS asks, then request the window again."]
         }
         return selected.steps(item: selected == .network ? service?.item : dragItem)
     }

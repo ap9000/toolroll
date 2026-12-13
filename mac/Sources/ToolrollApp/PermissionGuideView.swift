@@ -73,6 +73,15 @@ struct PermissionGuideView: View {
         }
     }
 
+    private func reason(_ permission: MacPermission) -> String {
+        if guide.computerUse {
+            return permission == .screen ? "Shows local previews and shares the window you allow." :
+                "Reads window text and pauses when you use the Mac."
+        }
+        if permission == .network && guide.granted.contains(.network) { return "Last connected over your local network." }
+        return permission.reason
+    }
+
     private func row(_ permission: MacPermission) -> some View {
         HStack(spacing: 12) {
             Image(systemName: permission.symbol)
@@ -91,7 +100,7 @@ struct PermissionGuideView: View {
                             .frame(width: 245, alignment: .leading).padding()
                     }
                 }
-                Text(permission == .network && guide.granted.contains(.network) ? "Last connected over your local network." : permission.reason).foregroundStyle(DesignTokens.textSecondary)
+                Text(reason(permission)).foregroundStyle(DesignTokens.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)

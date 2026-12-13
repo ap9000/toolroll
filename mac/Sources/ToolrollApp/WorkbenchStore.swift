@@ -408,6 +408,7 @@ public final class WorkbenchStore {
 
     public let terminalSession = LiveTerminalSession()
     let computerUse = ComputerUseSession()
+    @ObservationIgnored private let viewPanel = ComputerUsePanel()
     @ObservationIgnored private var computerEvents = Set<AnyCancellable>()
     public let roadmapController = RoadmapController()
     public let decideController = DecideDeckController()
@@ -448,6 +449,10 @@ public final class WorkbenchStore {
             self.activeProfile = local
             self.client = nil
         }
+        computerUse.view.present = { [weak self] in
+            guard let self else { return }
+            viewPanel.update(self.computerUse.view, store: self)
+        }
         let events = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willPowerOffNotification,
                      NSWorkspace.sessionDidBecomeActiveNotification, NSWorkspace.willSleepNotification,
@@ -455,7 +460,7 @@ public final class WorkbenchStore {
             events.publisher(for: name).receive(on: DispatchQueue.main).sink { [weak computerUse] _ in
                 switch name {
                 case NSWorkspace.sessionDidBecomeActiveNotification: computerUse?.becameActive()
-                case NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification: computerUse?.pause()
+                case NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification: computerUse?.view.sleep()
                 default: computerUse?.resigned()
                 }
             }.store(in: &computerEvents)
