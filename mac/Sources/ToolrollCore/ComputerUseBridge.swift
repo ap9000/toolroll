@@ -79,7 +79,7 @@ struct ComputerUseBridge {
         let frame = try JSONDecoder().decode(Frame.self, from: line)
         let type = next == 1 ? "challenge" : next == 2 ? "connected, no operations" : "ping"
         guard line.count <= 2048, !line.contains(92),
-              line.ranges(of: Data(#"":"#.utf8)).count == 7,
+              String(decoding: line, as: UTF8.self).matches(of: /" *:/).count == 7,
               frame.type == type, frame.incarnation == incarnation,
               frame.id == next, frame.replyId == next - 1, frame.timestamp > 0,
               frame.timestamp > now - 3000, frame.timestamp < now + 3000,

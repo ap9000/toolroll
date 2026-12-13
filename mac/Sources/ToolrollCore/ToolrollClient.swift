@@ -235,6 +235,12 @@ public actor ToolrollClient {
         let passwordSet: Bool?
     }
 
+    private final class LocalLogin: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest) async -> URLRequest? { nil }
+    }
+
     public func signInWithPassword(account: String, password: String) async throws -> LocalSessionCredentials {
         guard case .localSession(let current) = transport else {
             throw ToolrollClientError.refused("Sign in with your password on a local workspace.")
@@ -253,7 +259,7 @@ public actor ToolrollClient {
         }
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await session.data(for: req)
+            (data, response) = try await session.data(for: req, delegate: LocalLogin())
         } catch {
             throw ToolrollClientError.unreachable(error.localizedDescription)
         }

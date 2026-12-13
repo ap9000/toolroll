@@ -19,8 +19,8 @@ struct ComputerUsePairing {
     let previous: String
 
     func body() throws -> Data {
-        guard session.fullSignIn, !console.demo, session.databasePath == console.database,
-              session.origin == "http://127.0.0.1:\(console.port)",
+        try console.verify(session)
+        guard session.fullSignIn, !console.demo,
               session.cookieHeader.wholeMatch(of: /standing-orders_session=[0-9a-f]{64}/) != nil,
               session.key.wholeMatch(of: /[0-9a-f]{64}/) != nil,
               session.csrf.wholeMatch(of: /[0-9a-f]{64}/) != nil else { throw BridgeError.signIn }
@@ -34,7 +34,7 @@ struct ComputerUsePairing {
         ]).utf8)
     }
 
-    func submit() throws {
+    func submit(connection: ComputerUseConnection) throws {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw BridgeError.unavailable }
         defer { close(fd) }
@@ -48,7 +48,7 @@ struct ComputerUsePairing {
             }
         }
         guard result == 0 else { throw BridgeError.unavailable }
-        var stream = try ComputerUseStream(fd)
+        var stream = try ComputerUseStream(fd, checkCancellation: connection.check)
         let host = "127.0.0.1:\(console.port)"
         let challenge = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let query = "GET /__instance?c=\(challenge) HTTP/1.1\r\nHost: \(host)\r\n\r\n"

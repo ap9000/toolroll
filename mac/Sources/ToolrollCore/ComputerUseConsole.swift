@@ -10,6 +10,7 @@ struct ComputerUseConsole: Equatable, Sendable {
     let secret: String
     let incarnation: String
     let demo: Bool
+    let epoch: String
 
     static func query(_ database: String, _ sql: String, _ parameter: String? = nil) throws -> [String] {
         var db: OpaquePointer?
@@ -45,10 +46,11 @@ struct ComputerUseConsole: Equatable, Sendable {
         guard owned(database, S_IFREG, 0o022), owned(directory.path, S_IFDIR, 0o022),
               owned(run.path, S_IFDIR, 0o077) else { throw BridgeError.refused }
         let row = try query(database, """
-            SELECT secret,pid,port,socket,cu_socket,started_at,EXISTS(SELECT 1 FROM installation_fact WHERE key='demo')
+            SELECT secret,pid,port,socket,cu_socket,started_at,EXISTS(SELECT 1 FROM installation_fact WHERE key='demo'),key_epoch
             FROM console_instance WHERE id=1
             """)
-        guard row.count == 7, row[0].wholeMatch(of: /[0-9a-f]{64}/) != nil,
+        guard row.count == 8, row[7].wholeMatch(of: /[0-9a-f]{32}/) != nil,
+              row[0].wholeMatch(of: /[0-9a-f]{64}/) != nil,
               let pid = pid_t(row[1]), pid > 1, let port = Int(row[2]), (1...65535).contains(port),
               row[3] != row[4], row[3].wholeMatch(of: /[0-9a-f]{16}\.sock/) != nil,
               row[4].wholeMatch(of: /[0-9a-f]{16}\.sock/) != nil,
@@ -57,7 +59,12 @@ struct ComputerUseConsole: Equatable, Sendable {
         let path = run.appendingPathComponent(row[4]).path
         guard path.utf8.count <= 103, owned(path, S_IFSOCK, 0) else { throw BridgeError.refused }
         return Self(database: database, path: path, pid: pid, port: port, secret: row[0],
-                    incarnation: row[5], demo: row[6] == "1")
+                    incarnation: row[5], demo: row[6] == "1", epoch: row[7])
+    }
+
+    func verify(_ session: LocalSessionCredentials) throws {
+        guard session.databasePath == database, session.epoch == epoch,
+              session.origin == "http://127.0.0.1:\(port)" else { throw BridgeError.changed }
     }
 
     func verify(peer: pid_t, current: Self) throws {

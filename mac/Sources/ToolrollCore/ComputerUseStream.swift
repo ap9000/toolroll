@@ -7,7 +7,10 @@ struct ComputerUseStream {
     private var buffer = Data()
     private var lines = ComputerUseLines()
 
-    init(_ fd: Int32) throws {
+    private let checkCancellation: () throws -> Void
+
+    init(_ fd: Int32, checkCancellation: @escaping () throws -> Void = {}) throws {
+        self.checkCancellation = checkCancellation
         self.fd = fd
         var enabled: Int32 = 1
         guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout.size(ofValue: enabled))) == 0,
@@ -20,7 +23,7 @@ struct ComputerUseStream {
     }
 
     func check() throws {
-        try Task.checkCancellation()
+        try checkCancellation()
         guard ContinuousClock.now < deadline else { throw BridgeError.unavailable }
     }
 

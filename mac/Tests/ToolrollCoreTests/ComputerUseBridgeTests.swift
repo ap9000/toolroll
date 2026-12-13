@@ -102,11 +102,41 @@ extension ComputerUseBridgeTests {
 
     @Test func wrongPIDOrInstance() throws {
         func console(_ name: String) -> ComputerUseConsole {
-            .init(database: "/db", path: "/socket", pid: 42, port: 1234, secret: "key", incarnation: name, demo: false)
+            .init(database: "/db", path: "/socket", pid: 42, port: 1234, secret: "key", incarnation: name, demo: false, epoch: "e1")
         }
         let original = console("start")
         try original.verify(peer: 42, current: original)
         #expect(throws: BridgeError.self) { try original.verify(peer: 43, current: original) }
         #expect(throws: BridgeError.self) { try original.verify(peer: 42, current: console("other")) }
+    }
+}
+
+extension ComputerUseBridgeTests {
+    @Test func repeatedNonceAcrossConnections() throws {
+        let v = try Vector()
+        var first = try v.bridge()
+        var second = try v.bridge()
+        _ = try first.answer(v.line("challenge"), now: v.time("challenge"), acceptNonce: ComputerUseConnection.acceptNonce)
+        #expect(throws: BridgeError.self) {
+            try second.answer(v.line("challenge"), now: v.time("challenge"), acceptNonce: ComputerUseConnection.acceptNonce)
+        }
+    }
+
+    @Test func fragmentedHeartbeatOnAnonymousStream() throws {
+        var fds: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0)
+        defer { close(fds[0]); close(fds[1]) }
+        let connection = ComputerUseConnection()
+        var receiver = try ComputerUseStream(fds[0], checkCancellation: connection.check)
+        let sender = try ComputerUseStream(fds[1])
+        let v = try Vector()
+        let challenge = try v.line("challenge")
+        let connected = try v.line("connected")
+        try sender.write(challenge.prefix(20))
+        try sender.write(challenge.dropFirst(20) + Data([10]) + connected + Data([10]))
+        #expect(try receiver.line() == challenge)
+        #expect(try receiver.line() == connected)
+        connection.cancel()
+        #expect(throws: CancellationError.self) { try receiver.line() }
     }
 }
