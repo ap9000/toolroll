@@ -30,7 +30,7 @@ const paths: Partial<Record<CommandId, string>> = {
   "notify.set": "/settings/alerts", "integration.status": "/settings/integrations",
   "people.invite": "/people", "people.revoke": "/people", "spend.show": "/spend", "spend.budget": "/spend",
   "update.check": "/settings/updates", "update.apply": "/settings/updates", "help.whats-new": "/settings/updates",
-  "password.forget": "/settings/general?section=this-browser", "help.keys": "/settings?section=shortcuts",
+  "help.keys": "/settings?section=shortcuts",
 };
 
 function catalog(runtime: ServerRuntime, ctx: HandlerContext, partition: string): CommandCatalog {
@@ -111,8 +111,13 @@ function catalog(runtime: ServerRuntime, ctx: HandlerContext, partition: string)
       passwordSet: store.accountOf(who.name)?.passwordSet === true, principal: routePrincipalOf(who),
       unscopedConsole: runtime.unscopedMode, demo: store.isDemo() };
     for (const section of SETTINGS_SECTIONS) {
-      if (!admitSection(section, person, project).ok) continue;
+      const access = admitSection(section, person, project);
+      if (!access.ok) continue;
       const href = sectionHref(section);
+      // Settings owns the Forget form, even when there is nothing left to forget.
+      if (section.id === "this-browser" && access.can["forget"] && commands.has("password.forget") && canOpen(href)) {
+        destinations.push({ id: "password.forget", href });
+      }
       nouns.push({ id: href, title: section.title, href, kind: "setting", detail: "Settings", actions: [] });
     }
     for (const [title, href, detail, aliases] of [...DESTINATIONS, ...LEGACY]) {
@@ -137,7 +142,6 @@ function catalog(runtime: ServerRuntime, ctx: HandlerContext, partition: string)
     if ((id === "term.open" || id === "agent.sign-in") && !runtime.terminalAvailable) continue;
     if (id === "update.check" && !updates || id === "update.apply" && !updates?.latest?.newer ||
         id === "help.whats-new" && !updates?.latest?.notes) continue;
-    if (id === "password.forget" && (!web || !who.session.passwordAt)) continue;
     if (id === "chat.ask" && (!web || !runtime.leadPrincipal(who))) continue;
     if ((id === "roadmap.layout" || id === "roadmap.promote") && !url.searchParams.get("context")?.startsWith("roadmap")) continue;
     destinations.push({ id, href });
