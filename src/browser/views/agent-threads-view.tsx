@@ -10,17 +10,16 @@ import type {
   BrowserDirectChatAgent, BrowserDirectChatDetailView, BrowserDirectChatModelItem, BrowserDirectChatShipView, BrowserDirectChatsListView,
 } from "./extra-types.js";
 
-function formatReply(text: string) { return <LinkedText text={text} />; }
-
-function LinkedText({ text }: { text: string }) {
+function LinkedText({ text, paths }: { text: string; paths?: Map<string, number> }) {
   const pattern = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|`([^`\n]+)`|\*\*([^*\n]+)\*\*|(https?:\/\/[^\s<>]+)/g;
   const parts: Array<string | ReactElement> = [];
   let end = 0;
   let key = 0;
+  const content = (value: string) => paths?.size ? <ReplyDiff key={key++} text={value} paths={paths} direct={false} /> : value;
   for (const match of text.matchAll(pattern)) {
-    if (match.index > end) parts.push(text.slice(end, match.index));
-    if (match[3] !== undefined) parts.push(<code key={key++}>{match[3]}</code>);
-    else if (match[4] !== undefined) parts.push(<strong key={key++}>{match[4]}</strong>);
+    if (match.index > end) parts.push(content(text.slice(end, match.index)));
+    if (match[3] !== undefined) parts.push(<code key={key++}>{content(match[3])}</code>);
+    else if (match[4] !== undefined) parts.push(<strong key={key++}>{content(match[4])}</strong>);
     else {
       const raw = match[2] ?? match[5]!;
       const url = raw.replace(/[.,;!?]+$/, "");
@@ -29,7 +28,7 @@ function LinkedText({ text }: { text: string }) {
     }
     end = match.index + match[0].length;
   }
-  if (end < text.length) parts.push(text.slice(end));
+  if (end < text.length) parts.push(content(text.slice(end)));
   return <>{parts}</>;
 }
 
@@ -296,7 +295,7 @@ export function CodeThreadView({ view }: { view: BrowserCodeThreadView }) {
                     return (
                       <article key={item.id} className={`coding-message${role === "You" ? " coding-user" : ""}`} data-coding-item={item.id}>
                         <strong>{role}</strong>
-                        <div className="coding-text">{role === "You" ? <LinkedText text={item.text} /> : <ReplyDiff text={item.text} paths={paths} format={formatReply} />}</div>
+                        <div className="coding-text">{role === "You" ? <LinkedText text={item.text} /> : <LinkedText text={item.text} paths={paths} />}</div>
                       </article>
                     );
                   }

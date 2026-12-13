@@ -45,8 +45,8 @@ function FileLink({ path, offset, direct }: { path: string; offset: number; dire
   </>;
 }
 
-export const ReplyDiff = memo(function ReplyDiff({ text, paths, format }: {
-  text: string; paths: Map<string, number>; format?: (text: string) => ReactNode;
+export const ReplyDiff = memo(function ReplyDiff({ text, paths, direct = true }: {
+  text: string; paths: Map<string, number>; direct?: boolean;
 }) {
   const parts: ReactNode[] = [];
   let end = 0;
@@ -55,10 +55,9 @@ export const ReplyDiff = memo(function ReplyDiff({ text, paths, format }: {
     const offset = paths.get(path);
     if (offset === undefined) continue;
     const start = match.index + (match[1] ? 1 : 0);
-    parts.push(text.slice(end, start), <FileLink key={start} path={path} offset={offset} direct={!format} />);
+    parts.push(text.slice(end, start), <FileLink key={start} path={path} offset={offset} direct={direct} />);
     end = start + path.length;
   }
-  if (end === 0 && format) return format(text);
   parts.push(text.slice(end));
   return <>{parts}</>;
 });
