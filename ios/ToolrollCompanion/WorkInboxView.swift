@@ -68,6 +68,7 @@ struct WorkInboxView: View {
     @State private var showAllMacs = false
     @State private var watchTarget: LiveWatchTarget?
     @Environment(\.toolrollAppearance) private var appearance
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     struct LiveWatchTarget: Identifiable {
         let taskId: String
@@ -115,6 +116,7 @@ struct WorkInboxView: View {
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)
                 .listSectionSpacing(.compact)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.4), value: appState.needsCount)
                 .contentMargins(.top, 12, for: .scrollContent)
                 .environment(\.showsStaleData, appState.isOffline)
                 .refreshable {
@@ -145,6 +147,7 @@ struct WorkInboxView: View {
                 }
             }
             .sensoryFeedback(.success, trigger: refreshed)
+            .modifier(CountDownFeedback(count: appState.needsCount ?? 0))
             .navigationTitle("Work")
             .navigationBarTitleDisplayMode(.large)
             .modifier(WorkTitleSubtitle(subtitle: titleSubtitle, legacy: AnyView(workspace)))
@@ -507,8 +510,13 @@ struct WorkInboxView: View {
                 }
             }
         } header: {
-            HStack {
+            HStack(spacing: 6) {
                 Text("Needs you")
+                Text("\(entries.count)")
+                    .monospacedDigit()
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .contentTransition(.numericText(countsDown: true))
+                    .animation(.snappy(duration: 0.35), value: entries.count)
                 Spacer()
                 if appearance.swipeToDecide && entries.count > 1 {
                     Button("Review all") { promptFocused = false; showDeck = true }
@@ -811,14 +819,21 @@ struct WorkInboxView: View {
 
     private var emptyState: some View {
         VStack(spacing: 8) {
-            Image(systemName: filter == .needsYou ? "checkmark.circle.fill" : "tray")
-                .font(.title)
-                .foregroundStyle(filter == .needsYou ? ToolrollTheme.success : ToolrollTheme.muted)
-                .accessibilityHidden(true)
+            if filter == .needsYou {
+                CaughtUpMark()
+            } else {
+                Image(systemName: "tray")
+                    .font(.title)
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .accessibilityHidden(true)
+            }
             Text(emptyTitle)
                 .font(.headline)
                 .foregroundStyle(ToolrollTheme.ink)
             if filter == .needsYou {
+                Text("Nothing is waiting on you.")
+                    .font(.subheadline)
+                    .foregroundStyle(ToolrollTheme.muted)
                 Button("Show all work") { filter = .all }
                     .buttonStyle(.borderless)
                     .frame(minHeight: 44)
@@ -830,7 +845,7 @@ struct WorkInboxView: View {
 
     private var emptyTitle: String {
         switch filter {
-        case .needsYou: return "Nothing waiting on you"
+        case .needsYou: return "All caught up"
         case .all: return "No tasks yet"
         case .running: return "Nothing running"
         case .done: return "Nothing finished yet"
@@ -1519,5 +1534,38 @@ private struct WorkTitleSubtitle: ViewModifier {
         } else {
             content.toolbar { ToolbarItem(placement: .topBarLeading) { legacy } }
         }
+    }
+}
+
+/// The check that draws itself in when the last thing waiting on you is done.
+private struct CaughtUpMark: View {
+    @State private var shown = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+            if #available(iOS 26.0, *), !reduceMotion {
+                Image(systemName: "checkmark.circle.fill")
+                    .symbolEffect(.drawOn, isActive: !shown)
+            } else {
+                Image(systemName: "checkmark.circle.fill")
+                    .symbolEffect(.bounce, value: shown)
+            }
+        }
+        .font(.system(size: 44))
+        .foregroundStyle(ToolrollTheme.success)
+        .accessibilityHidden(true)
+        .onAppear {
+            withAnimation(.smooth(duration: 0.6)) { shown = true }
+        }
+    }
+}
+
+/// A success tap only when the number of things waiting on you goes down.
+private struct CountDownFeedback: ViewModifier {
+    let count: Int
+
+    func body(content: Content) -> some View {
+        content.sensoryFeedback(trigger: count) { old, new in new < old ? .success : nil }
     }
 }

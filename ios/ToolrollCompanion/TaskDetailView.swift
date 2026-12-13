@@ -17,6 +17,7 @@ struct TaskDetailView: View {
     @State private var finishItem: FinishSheetItem?
     @State private var answerNote = ""
     @State private var decisionNote = ""
+    @State private var approvedFlash = false
     @State private var confirmIrreversibleOption: StepQuestion.Option?
     @State private var writingRetry = false
     @State private var retryNote = ""
@@ -121,6 +122,14 @@ struct TaskDetailView: View {
                 if steps.phase == .loaded { refreshed += 1 }
             }
             .sensoryFeedback(.success, trigger: refreshed)
+            .overlay(alignment: .bottom) {
+                if approvedFlash {
+                    DoneToast(text: "Approved")
+                        .padding(.bottom, 28)
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                }
+            }
+            .animation(.spring(response: 0.3, dampingFraction: 0.8), value: approvedFlash)
             .sensoryFeedback(.success, trigger: actionSuccessCount)
             .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -699,7 +708,10 @@ struct TaskDetailView: View {
                         if await appState.approveAndBuild(taskId: taskId, terms: terms, note: note) {
                             decisionNote = ""
                             actionSuccessCount += 1
+                            withAnimation(.snappy(duration: 0.3)) { approvedFlash = true }
+                            try? await Task.sleep(for: .milliseconds(reduceMotion ? 250 : 650))
                             await advanceAfterAnswer()
+                            approvedFlash = false
                         }
                     }
                 } label: {
@@ -2763,5 +2775,43 @@ struct ResultCheckDisclosure: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
         .accessibilityHint("Shows the check's output")
+    }
+}
+
+/// A short confirmation that something you decided went through: a check that draws in, on glass.
+struct DoneToast: View {
+    let text: String
+    @State private var drawn = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Group {
+                if #available(iOS 26.0, *), !reduceMotion {
+                    Image(systemName: "checkmark.circle.fill").symbolEffect(.drawOn, isActive: !drawn)
+                } else {
+                    Image(systemName: "checkmark.circle.fill")
+                }
+            }
+            .font(.title3)
+            .foregroundStyle(ToolrollTheme.success)
+            Text(text).font(.subheadline.weight(.semibold)).foregroundStyle(ToolrollTheme.ink)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .modifier(DoneToastGlass())
+        .onAppear { withAnimation(.smooth(duration: 0.45)) { drawn = true } }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isStaticText)
+    }
+}
+
+private struct DoneToastGlass: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: Capsule())
+        } else {
+            content.background(.regularMaterial, in: Capsule()).shadow(color: .black.opacity(0.12), radius: 10, y: 3)
+        }
     }
 }
