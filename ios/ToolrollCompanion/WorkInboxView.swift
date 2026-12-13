@@ -84,10 +84,6 @@ struct WorkInboxView: View {
                 List {
                     Section {
                         VStack(alignment: .leading, spacing: 10) {
-                            if !appState.isTerminal, !appState.isOffline, let count = appState.needsCount, count > 0 {
-                                Text(count == 1 ? "1 needs you" : "\(count) need you")
-                                    .font(.subheadline).foregroundStyle(ToolrollTheme.muted)
-                            }
                             if let notice = appState.notice, appState.isPaired {
                                 MacNoticeCard(text: notice) { appState.notice = nil }
                             }
@@ -130,7 +126,6 @@ struct WorkInboxView: View {
                     if page.phase == .loaded { refreshed += 1 }
                 }
                 .scrollDismissesKeyboard(.interactively)
-                .clipped()
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if !appState.isTerminal { homeComposer }
@@ -152,8 +147,9 @@ struct WorkInboxView: View {
             .sensoryFeedback(.success, trigger: refreshed)
             .navigationTitle("Work")
             .navigationBarTitleDisplayMode(.large)
+            .modifier(WorkTitleSubtitle(subtitle: titleSubtitle, legacy: AnyView(workspace)))
+            .toolbarTitleMenu { if appState.hasSeveralMacs { macMenuItems } }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { workspace }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if !appState.isTerminal && !appState.isOffline {
                         Button("Activity", systemImage: "waveform.path.ecg") {
@@ -475,6 +471,56 @@ struct WorkInboxView: View {
         }
     }
 
+    private var titleSubtitle: String {
+        let place = appState.connection == .demo ? "Demo" : (appState.isPaired ? macName : "Not paired")
+        guard !appState.isTerminal, !appState.isOffline, let count = appState.needsCount, count > 0 else {
+            return appState.isOffline || appState.isReconnecting ? statusText : place
+        }
+        return "\(place) · \(count == 1 ? "1 needs you" : "\(count) need you")"
+    }
+
+    @ViewBuilder private var macMenuItems: some View {
+        Section("Macs") {
+            ForEach(appState.macSummaries) { summary in
+                Button {
+                    appState.switchMac(to: summary.id)
+                } label: {
+                    if summary.id == appState.activeMacID {
+                        Label(summary.label, systemImage: "checkmark")
+                    } else {
+                        Text(summary.label)
+                    }
+                    Text(MacWords.line(summary))
+                }
+            }
+        }
+        Button { showAllMacs = true } label: { Label("All Macs", systemImage: "square.stack") }
+        Button { promptFocused = false; showScanner = true } label: { Label("Pair another Mac", systemImage: "plus") }
+    }
+
+    private func needsSection(_ entries: [NeedsEntry]) -> some View {
+        Section {
+            ForEach(entries) { entry in
+                switch entry {
+                case .task(let row): rowLink(row)
+                case .ask(let need): NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:))
+                }
+            }
+        } header: {
+            HStack {
+                Text("Needs you")
+                Spacer()
+                if appearance.swipeToDecide && entries.count > 1 {
+                    Button("Review all") { promptFocused = false; showDeck = true }
+                        .font(.subheadline)
+                        .textCase(nil)
+                        .accessibilityIdentifier("work.openDeck")
+                }
+            }
+        }
+        .textCase(nil)
+    }
+
     private var statusTextColor: Color {
         switch appState.connection {
         case .unreachable, .refused, .damaged: return ToolrollTheme.danger
@@ -531,13 +577,6 @@ struct WorkInboxView: View {
                 .pickerStyle(.segmented)
                 .accessibilityHint(appState.needsCount.map { "\($0) waiting" } ?? "")
                 .frame(minHeight: 44)
-                if appearance.swipeToDecide {
-                    Button { promptFocused = false; showDeck = true } label: {
-                        Image(systemName: "rectangle.stack").frame(minWidth: 44, minHeight: 44)
-                    }
-                    .accessibilityLabel("Deck")
-                    .accessibilityIdentifier("work.openDeck")
-                }
                 Menu {
                     if appState.workProjectChoices.count >= 2 || appState.workProject != nil {
                         Picker("Project", selection: $appState.workProject) {
@@ -601,7 +640,7 @@ struct WorkInboxView: View {
                         .foregroundStyle(.secondary)
                 }
                 if let waiting = sections.first, waiting.id == .decide {
-                    decisionDeck(waiting.entries)
+                    needsSection(waiting.entries)
                 }
                 ForEach(sections.filter { $0.id != .decide }) { section in
                     Section(section.id.rawValue) {
@@ -1469,3 +1508,16 @@ struct PeekSummaryPreviewCard: View {
     }
 }
 
+/// iOS 26 puts the workspace and count under the large title; earlier systems keep the leading workspace control.
+private struct WorkTitleSubtitle: ViewModifier {
+    let subtitle: String
+    let legacy: AnyView
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.navigationSubtitle(subtitle)
+        } else {
+            content.toolbar { ToolbarItem(placement: .topBarLeading) { legacy } }
+        }
+    }
+}

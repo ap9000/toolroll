@@ -29,7 +29,7 @@ public struct WorkMetadata: View {
                 Text(verbatim: context).lineLimit(1).truncationMode(.middle).layoutPriority(-1)
             }
         }
-        .font(.footnote.monospaced())
+        .font(.footnote.monospacedDigit())
         .lineLimit(1)
         .accessibilityElement(children: .combine)
     }
