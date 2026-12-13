@@ -628,7 +628,7 @@
   justify-content: space-between;
   gap: var(--so-space-sm);
   padding: var(--so-space-sm) var(--so-space-md);
-  border: 1px solid var(--so-input-line);
+  border: 1px solid transparent;
   border-radius: var(--so-radius-card);
   background: var(--so-raised);
 }

@@ -21,7 +21,7 @@
 .so-cmdk-f .so-kbd + .so-kbd { margin-left: 3px; }
 
 /* The search page's box and its rows (views/search-view.tsx). */
-[data-view] .so-search .so-search-box { display: inline-flex; align-items: center; gap: var(--so-space-sm); box-sizing: border-box; height: 32px; flex: 1; min-width: 240px; max-width: 520px; padding: 0 10px; border: 1px solid var(--so-field-line); border-radius: var(--so-radius-md); color: var(--so-muted); background: var(--so-paper); }
+[data-view] .so-search .so-search-box { display: inline-flex; align-items: center; gap: var(--so-space-sm); box-sizing: border-box; height: 32px; flex: 1; min-width: 240px; max-width: 520px; padding: 0 10px; border: 1px solid transparent; border-radius: var(--so-radius-md); color: var(--so-muted); background: var(--so-field); }
 [data-view] .so-search .so-search-box:focus-within { border-color: var(--so-ink); outline: 2px solid var(--so-ring); outline-offset: 2px; box-shadow: 0 0 0 3px var(--so-signal-soft); }
 [data-view] .so-search .so-search-box input.so-search-in { flex: 1; min-width: 0; height: 30px; min-height: 0; margin: 0; padding: 0; border: 0; background: transparent; color: var(--so-ink); font: 400 13px/1 var(--so-font-sans); outline: none; box-shadow: none; }
 [data-view] .so-search .so-search-box input::-webkit-search-cancel-button { appearance: none; -webkit-appearance: none; }
@@ -29,7 +29,7 @@
 @media (max-width: 760px) {
   .so-cmdk { left: 0; top: 0; width: 100%; max-width: none; height: var(--viewport-height, 100dvh); max-height: none; transform: none; border: 0; border-radius: 0; padding-top: env(safe-area-inset-top); }
   .so-cmdk.k-grow-in { animation: k-fade var(--m-base) var(--m-ease) both; }
-  .so-cmdk-in.so-cmdk-in { font-size: 16px; height: 44px; border: 1px solid var(--so-field-line); border-radius: var(--so-radius-md); padding: 0 10px; }
+  .so-cmdk-in.so-cmdk-in { font-size: 16px; height: 44px; border: 1px solid transparent; background: var(--so-field); border-radius: var(--so-radius-md); padding: 0 10px; }
   .so-cmdk-x.so-cmdk-x { width: 44px; height: 44px; padding: 0; }
   .so-cmdk-i { min-height: 44px; padding: 10px; }
   .so-cmdk-f { padding: 10px var(--so-phone-gutter) calc(10px + env(safe-area-inset-bottom)); }

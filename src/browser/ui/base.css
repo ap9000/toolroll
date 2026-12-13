@@ -34,7 +34,7 @@ button { font: 500 0.8125rem/1.4 var(--font-sans); cursor: pointer; border-radiu
 }
 button:active { background: var(--so-nav-hover); }
 label { display: block; font-size: 0.8125rem; font-weight: 500; margin: .75rem 0 0; color: var(--so-ink); }
-:where(input[type=text], input[type=password], input[type=number], input[type=url], input[type=email], input[type=search], input[type=time], input:not([type]), textarea, select) { width: 100%; margin: .35rem 0 0; padding: .5rem .75rem; color: var(--so-ink); background-color: var(--so-field); min-height: 2.25rem; border: 1px solid var(--so-field-line); border-radius: var(--so-radius-sheet); box-shadow: none; transition: background-color .12s; }
+:where(input[type=text], input[type=password], input[type=number], input[type=url], input[type=email], input[type=search], input[type=time], input:not([type]), textarea, select) { width: 100%; margin: .35rem 0 0; padding: .5rem .75rem; color: var(--so-ink); background-color: var(--so-field); min-height: 2.25rem; border: 1px solid transparent; border-radius: var(--so-radius-sheet); box-shadow: none; transition: background-color .12s; }
 :where(textarea) { resize: none; field-sizing: content; min-height: 4.75rem; max-height: 22rem; overflow-y: auto; line-height: 1.5; }
 :where(select:not([multiple])) { appearance: none; -webkit-appearance: none; padding-right: 2.1rem; cursor: pointer; background-image: linear-gradient(45deg, transparent 50%, var(--so-muted) 50%), linear-gradient(135deg, var(--so-muted) 50%, transparent 50%); background-position: calc(100% - 17px) 52%, calc(100% - 12px) 52%; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; }
 :where(input, textarea, select)::placeholder { color: var(--so-muted); opacity: 1; }

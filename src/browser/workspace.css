@@ -339,7 +339,7 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .so-team-audience li > span:nth-child(2) { color: var(--so-muted); font-size: 12px; }
 .so-team-form { display: grid; gap: 14px; margin: var(--so-space-lg) 0 var(--so-space-2xl); }
 .so-team-form > label { display: grid; gap: 6px; font-size: 13px; font-weight: 550; }
-.so-team-form select { min-width: 0; width: 100%; min-height: 44px; border: 1px solid var(--so-field-line); border-radius: var(--so-radius-sheet); background-color: var(--so-field); color: var(--so-ink); padding: var(--so-space-sm) 2.1rem var(--so-space-sm) var(--so-space-md); }
+.so-team-form select { min-width: 0; width: 100%; min-height: 44px; border: 1px solid transparent; border-radius: var(--so-radius-sheet); background-color: var(--so-field); color: var(--so-ink); padding: var(--so-space-sm) 2.1rem var(--so-space-sm) var(--so-space-md); }
 .so-team-projects { border: 0; padding: 0; margin: 0; min-width: 0; }
 .so-team-projects legend { font-weight: 550; font-size: 13px; margin-bottom: 6px; }
 .so-team-projects label { display: flex; align-items: center; gap: 9px; min-height: 44px; overflow-wrap: anywhere; }
@@ -370,7 +370,7 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
   .so-team-chat textarea, .so-team-chat input, .so-team-chat select { font-size: 16px; }
 }
 .so-team-lead-select { max-width: 40%; min-width: 0; }
-.so-team-lead-select select { max-width: 100%; min-height: 44px; border: 1px solid var(--so-field-line); border-radius: var(--so-radius-sheet); background-color: var(--so-field); color: var(--so-ink); padding: var(--so-space-sm) 2.1rem var(--so-space-sm) var(--so-space-md); }
+.so-team-lead-select select { max-width: 100%; min-height: 44px; border: 1px solid transparent; border-radius: var(--so-radius-sheet); background-color: var(--so-field); color: var(--so-ink); padding: var(--so-space-sm) 2.1rem var(--so-space-sm) var(--so-space-md); }
 .so-team-consent { margin-bottom: 14px; font-size: 12px; }
 .so-team-consent p { margin: 0 0 var(--so-space-sm); }
 .so-team-proposals { margin-bottom: var(--so-space-xl); overflow-wrap: anywhere; }
