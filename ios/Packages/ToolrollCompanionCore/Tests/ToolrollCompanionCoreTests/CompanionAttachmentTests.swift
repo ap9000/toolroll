@@ -4,6 +4,9 @@ import ImageIO
 import enum ToolrollShared.ChatImageLimits
 import Testing
 import UniformTypeIdentifiers
+#if canImport(UIKit)
+import UIKit
+#endif
 @testable import ToolrollCompanionCore
 
 // MARK: - Fixtures
@@ -479,3 +482,13 @@ func fullResolutionLimits() throws {
     #expect(throws: ChatPrepError.dimensions) { try ChatImagePrep.prepare(wide, fullResolution: true) }
     #expect(try ChatImagePrep.prepare(wide).pixelSize?.width == 2_048)
 }
+
+#if canImport(UIKit)
+@Test("Camera and pasted photos use oriented pixels, including the image scale")
+func cameraAndClipboardLimits() throws {
+    let image = UIImage(cgImage: makeImage(width: 8_193, height: 16), scale: 3, orientation: .right)
+    #expect(throws: ChatPrepError.dimensions) { try ChatImagePrep.prepare(image, filename: "photo.jpg", fullResolution: true) }
+    let reduced = try ChatImagePrep.prepare(image, filename: "pasted.png", fullResolution: false)
+    #expect(reduced.pixelSize == CGSize(width: 4, height: 2_048))
+}
+#endif

@@ -483,6 +483,15 @@ final class LeadChatModel {
 
     /// Photos (from the library, the camera or the clipboard): prepared off the main thread, then uploaded.
     func addPhotos(_ photos: [(data: Data, name: String)]) {
+        addPhotos(photos, prepare: ChatImagePrep.prepare)
+    }
+
+    func addImages(_ images: [UIImage], name: String) {
+        addPhotos(images.map { ($0, name) }, prepare: ChatImagePrep.prepare)
+    }
+
+    private func addPhotos<Source: Sendable>(_ photos: [(data: Source, name: String)],
+                                              prepare: @escaping @Sendable (Source, String, Bool) throws -> PreparedAttachment) {
         let room = photosLeft
         let full = UserDefaults.standard.bool(forKey: "toolroll.fullResolution")
         for photo in photos.prefix(room) {
@@ -492,17 +501,12 @@ final class LeadChatModel {
             let data = photo.data, name = photo.name
             Task { [weak self] in
                 let prepared = await Task.detached(priority: .userInitiated) { () -> Result<PreparedAttachment, ChatPrepError> in
-                    do { return .success(try ChatImagePrep.prepare(data, filename: name, fullResolution: full)) } catch let error as ChatPrepError { return .failure(error) } catch { return .failure(.unreadable) }
+                    do { return .success(try prepare(data, name, full)) } catch let error as ChatPrepError { return .failure(error) } catch { return .failure(.unreadable) }
                 }.value
                 self?.prepared(item.id, prepared)
             }
         }
         if photos.count > room { notice = "A message takes up to \(ChatLimits.maxImages) photos." }
-    }
-
-    /// Images pasted from the clipboard.
-    func addPastedImages(_ images: [UIImage]) {
-        addPhotos(images.compactMap { image in image.pngData().map { ($0, "pasted.png") } })
     }
 
     /// Files from Files (PDFs, text, Markdown, JSON, logs): read off the main actor with a bound (a huge file is refused by

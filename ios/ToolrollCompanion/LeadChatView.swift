@@ -160,7 +160,7 @@ struct LeadChatView: View {
             }
         }
         .fullScreenCover(isPresented: $showCamera) {
-            CameraPicker { data in if chat.owns(attachOwner) { chat.addPhotos([(data, "photo.jpg")]) } }
+            CameraPicker { image in if chat.owns(attachOwner) { chat.addImages([image], name: "photo.jpg") } }
                 .ignoresSafeArea()
         }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: Self.fileTypes, allowsMultipleSelection: true) { result in
@@ -460,7 +460,7 @@ struct LeadChatView: View {
         case .library: showPhotos = true
         case .camera: showCamera = true
         case .files: showFiles = true
-        case .paste: chat.addPastedImages(UIPasteboard.general.images ?? [])
+        case .paste: chat.addImages(UIPasteboard.general.images ?? [], name: "pasted.png")
         }
     }
 

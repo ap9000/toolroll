@@ -3,6 +3,9 @@ import Foundation
 import ImageIO
 import enum ToolrollShared.ChatImageLimits
 import UniformTypeIdentifiers
+#if canImport(UIKit)
+import UIKit
+#endif
 #if canImport(PDFKit)
 import PDFKit
 #endif
@@ -72,8 +75,7 @@ public enum ChatImagePrep {
             guard ChatImageLimits.accepts(width: width, height: height) else { throw ChatPrepError.dimensions }
             edge = max(width, height)
         }
-        var quality = quality
-        for _ in 0..<6 {
+        return try prepare(filename: filename, edge: edge, fullResolution: fullResolution) { edge in
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
@@ -81,6 +83,37 @@ public enum ChatImagePrep {
                 kCGImageSourceShouldCacheImmediately: true,
             ]
             guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { throw ChatPrepError.unreadable }
+            return image
+        }
+    }
+
+    #if canImport(UIKit)
+    /// Camera and clipboard images already have pixels. Draw upright at the target size before the first encode.
+    public static func prepare(_ image: UIImage, filename: String, fullResolution: Bool) throws -> PreparedAttachment {
+        let width = (image.size.width * image.scale).rounded()
+        let height = (image.size.height * image.scale).rounded()
+        guard let w = Int(exactly: width), let h = Int(exactly: height), w > 0, h > 0 else { throw ChatPrepError.unreadable }
+        if fullResolution && !ChatImageLimits.accepts(width: w, height: h) { throw ChatPrepError.dimensions }
+        return try prepare(filename: filename, edge: fullResolution ? max(w, h) : maxPixels, fullResolution: fullResolution) { edge in
+            let ratio = min(1, CGFloat(edge) / max(width, height))
+            let size = CGSize(width: max(1, (width * ratio).rounded()), height: max(1, (height * ratio).rounded()))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let rendered = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                image.draw(in: CGRect(origin: .zero, size: size))
+            }
+            guard let frame = rendered.cgImage else { throw ChatPrepError.unreadable }
+            return frame
+        }
+    }
+    #endif
+
+    private static func prepare(filename: String, edge: Int, fullResolution: Bool, render: (Int) throws -> CGImage) throws -> PreparedAttachment {
+        var edge = edge
+        var quality = quality
+        for _ in 0..<6 {
+            let image = try render(edge)
+            guard ChatImageLimits.accepts(width: image.width, height: image.height) else { throw ChatPrepError.dimensions }
             let jpeg = try encodeJPEG(image, quality: quality)
             if jpeg.count <= ChatAttachmentLimits.imageBytes {
                 return PreparedAttachment(kind: "image", mime: "image/jpeg", filename: jpegName(filename), data: jpeg,

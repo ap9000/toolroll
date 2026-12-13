@@ -397,7 +397,7 @@ private struct ComposerAttachmentTile: View {
 /// The camera, for a photo to send (shown only where there is one). The photo is prepared like any other: re-encoded,
 /// downscaled and stripped.
 struct CameraPicker: UIViewControllerRepresentable {
-    let onImage: (Data) -> Void
+    let onImage: (UIImage) -> Void
     @Environment(\.dismiss) private var dismiss
 
     static var available: Bool { UIImagePickerController.isSourceTypeAvailable(.camera) }
@@ -418,7 +418,7 @@ struct CameraPicker: UIViewControllerRepresentable {
         init(_ parent: CameraPicker) { self.parent = parent }
 
         func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-            if let image = info[.originalImage] as? UIImage, let data = image.jpegData(compressionQuality: 0.9) { parent.onImage(data) }
+            if let image = info[.originalImage] as? UIImage { parent.onImage(image) }
             parent.dismiss()
         }
 
