@@ -784,8 +784,7 @@ public struct RoadmapWorkspaceView: View {
         }
         .padding(14)
         .frame(width: 320)
-        .background(RoadmapSignal.paper, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(RoadmapSignal.line, lineWidth: 1))
+        .background(RoadmapSignal.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .shadow(color: Color.black.opacity(0.12), radius: 10, y: 2)
     }
 

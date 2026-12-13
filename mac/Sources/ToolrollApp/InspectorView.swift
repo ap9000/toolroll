@@ -657,8 +657,7 @@ private struct DiffInspectorView: View {
                             .fixedSize()
                         }
                         .padding(2)
-                        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6))
                     } else if let run = diff.run {
                         Text("Run #\(run)")
                             .font(.system(size: 11, design: .monospaced))

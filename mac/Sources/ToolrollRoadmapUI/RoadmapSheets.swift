@@ -44,8 +44,7 @@ public struct RoadmapCreateSheet: View {
                 .font(.system(size: 12.5))
                 .frame(height: 96)
                 .padding(6)
-                .background(RoadmapSignal.ground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(RoadmapSignal.inputLine, lineWidth: 1))
+                .background(RoadmapSignal.field, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
 
             HStack(spacing: 10) {
                 Picker("Column", selection: $columnId) {
@@ -205,8 +204,7 @@ public struct RoadmapPromoteSheet: View {
                         .font(.system(size: 12))
                         .frame(height: 76)
                         .padding(5)
-                        .background(RoadmapSignal.ground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(RoadmapSignal.inputLine, lineWidth: 1))
+                        .background(RoadmapSignal.field, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -217,8 +215,7 @@ public struct RoadmapPromoteSheet: View {
                         .font(.system(size: 12))
                         .frame(height: 60)
                         .padding(5)
-                        .background(RoadmapSignal.ground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(RoadmapSignal.inputLine, lineWidth: 1))
+                        .background(RoadmapSignal.field, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
 
                 HStack(spacing: 10) {

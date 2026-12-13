@@ -135,7 +135,6 @@ public struct SharedBrowserSheet: View {
                     .foregroundStyle(ToolrollPalette.muted)
                     .frame(width: 26, height: 26)
                     .background(ToolrollPalette.raised, in: Circle())
-                    .overlay(Circle().strokeBorder(ToolrollPalette.line, lineWidth: 1))
             }
             .buttonStyle(.plain)
             .keyboardShortcut(.cancelAction)
@@ -169,7 +168,6 @@ public struct SharedBrowserSheet: View {
                 .padding(.horizontal, 8)
                 .frame(height: 22)
                 .background(ToolrollPalette.raised, in: Capsule())
-                .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
         }
     }
 
@@ -238,10 +236,6 @@ public struct SharedBrowserSheet: View {
             .padding(.horizontal, 10)
             .frame(height: 28)
             .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(ToolrollPalette.inputLine, lineWidth: 1)
-            )
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
@@ -279,11 +273,7 @@ public struct SharedBrowserSheet: View {
                 .foregroundStyle(ToolrollPalette.ink)
                 .padding(.horizontal, 10)
                 .frame(height: 28)
-                .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(ToolrollPalette.inputLine, lineWidth: 1)
-                )
+                .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .onSubmit {
                     Task { await store.openSharedBrowser(profile: selectedProfile, url: urlDraft) }
                 }
@@ -314,10 +304,6 @@ public struct SharedBrowserSheet: View {
                 .foregroundStyle(disabled ? ToolrollPalette.muted.opacity(0.45) : ToolrollPalette.ink)
                 .frame(width: 26, height: 28)
                 .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(ToolrollPalette.line, lineWidth: 1)
-                )
         }
         .buttonStyle(.plain)
         .disabled(disabled || store.sharedBrowserBusy)
@@ -431,11 +417,7 @@ public struct SharedBrowserSheet: View {
             .foregroundStyle(ToolrollPalette.ink)
             .padding(.horizontal, 10)
             .frame(height: 28)
-            .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(ToolrollPalette.inputLine, lineWidth: 1)
-            )
+            .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             .onSubmit { sendTypedText() }
 
             Toggle("Mask", isOn: $secureDraft)

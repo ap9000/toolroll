@@ -492,8 +492,7 @@ struct CardOverlayView: View {
                     .foregroundStyle(ToolrollPalette.ink)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
-                    .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                    .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
 
             if showRequestDetails {
@@ -906,7 +905,6 @@ struct CardOverlayView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .background(ToolrollPalette.raised, in: Capsule())
-            .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
@@ -957,7 +955,6 @@ struct CardOverlayView: View {
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 3)
                                     .background(ToolrollPalette.raised, in: Capsule())
-                                    .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
                                 }
                                 .buttonStyle(.plain)
                             }

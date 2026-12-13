@@ -550,8 +550,7 @@ public struct AgentChatView: View {
                     }
                 }
                 .padding(2)
-                .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6))
 
                 Spacer()
 
@@ -649,8 +648,7 @@ public struct AgentChatView: View {
                     .padding(6)
                 }
                 .frame(maxHeight: 280)
-                .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             } else if !shownDiff.diffText.isEmpty {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 1) {
@@ -668,8 +666,7 @@ public struct AgentChatView: View {
                     .padding(.vertical, 6)
                 }
                 .frame(maxHeight: 240)
-                .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             } else if store.chatDiffScope == .turn {
                 Text("The last turn made no file changes. Switch to Branch to see earlier changes.")
                     .font(.system(size: 11))
@@ -860,8 +857,7 @@ public struct AgentChatView: View {
                     }
                 }
                 .padding(8)
-                .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6))
             }
 
             HStack(spacing: 8) {

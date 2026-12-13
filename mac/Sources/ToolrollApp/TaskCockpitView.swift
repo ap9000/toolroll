@@ -1390,8 +1390,7 @@ public struct TaskCockpitView: View {
                         .font(.system(size: 12.5))
                         .padding(.horizontal, 9)
                         .padding(.vertical, 7)
-                        .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 6))
                         .onSubmit { submitSendBack() }
                     Button("Send Back") { submitSendBack() }
                         .buttonStyle(KitButtonStyle(.danger, compact: true))
@@ -1698,8 +1697,7 @@ public struct TaskCockpitView: View {
                             .foregroundStyle(ToolrollPalette.ink)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                            .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                             .onSubmit {
                                 guard !sendBackNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
                                 submitSendBack()
@@ -1970,8 +1968,7 @@ public struct TaskCockpitView: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                    .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
             }
 
@@ -2057,8 +2054,7 @@ public struct TaskCockpitView: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                    .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
             }
 
@@ -2180,8 +2176,7 @@ public struct TaskCockpitView: View {
                             .foregroundStyle(ToolrollPalette.warning)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
-                            .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 4))
-                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                            .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 4))
 
                         Button("Copy rebase command") {
                             NSPasteboard.general.clearContents()
@@ -2507,8 +2502,7 @@ public struct TaskCockpitView: View {
                 .foregroundStyle(ToolrollPalette.ink)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
-                .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .textSelection(.enabled)
 
             if showSetupDetails {
@@ -2525,8 +2519,7 @@ public struct TaskCockpitView: View {
                     .font(.system(size: 11.5, design: .monospaced))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 6)
-                    .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                    .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     Text("Runs automatically before future builds in this project.")
                         .font(.system(size: 11))
                         .foregroundStyle(ToolrollPalette.muted)

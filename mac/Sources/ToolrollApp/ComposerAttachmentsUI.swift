@@ -417,10 +417,6 @@ public struct ComposerAttachmentStrip: View {
         .padding(.horizontal, 9)
         .padding(.vertical, 6)
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(ToolrollPalette.inputLine, lineWidth: 1)
-        )
         .help("Folder context: \(item.path)")
     }
 
@@ -458,10 +454,6 @@ public struct ComposerAttachmentStrip: View {
         .padding(.horizontal, 9)
         .padding(.vertical, 6)
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(ToolrollPalette.inputLine, lineWidth: 1)
-        )
         .help(item.subtitle.map { "\(item.displayName) · \($0)" } ?? item.path)
     }
 }

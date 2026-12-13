@@ -128,7 +128,6 @@ public struct UserMonogramBadge: View {
             .foregroundStyle(ToolrollPalette.ink)
             .frame(width: size, height: size)
             .background(ToolrollPalette.raised, in: Circle())
-            .overlay(Circle().strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
     }
 }
 

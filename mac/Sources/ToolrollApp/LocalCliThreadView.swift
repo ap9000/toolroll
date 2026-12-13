@@ -25,7 +25,6 @@ public struct LocalCliThreadView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3.5)
                     .background(ToolrollPalette.raised, in: Capsule())
-                    .overlay(Capsule().strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
 
                 Text(thread.projectName)
                     .font(.system(size: 12, weight: .medium))
@@ -44,7 +43,6 @@ public struct LocalCliThreadView: View {
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .background(ToolrollPalette.raised, in: Capsule())
-                    .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
                 }
 
                 Spacer(minLength: 8)
@@ -146,8 +144,7 @@ public struct LocalCliThreadView: View {
                         }
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     } else {
                         LazyVStack(alignment: .leading, spacing: 10) {
                             ForEach(store.selectedCliThreadMessages) { msg in
