@@ -2693,7 +2693,7 @@ export function ApprovalPageView({
       )}
 
       {computer && (
-        <KSettingsSection id="computer-use" title="Computer use" lead="Not connected. Each window still needs your permission.">
+        <KSettingsSection id="computer-use" title="Computer use" lead="Pair this Mac in the Toolroll app under Settings → Connection & Account → Computer use. Each window needs your permission.">
           <SettingsAnswer said={null} problem={computer.problem} />
           <h3>Apps for all enabled projects</h3>
           {computer.apps.map(({ id, name, allowed }) => (

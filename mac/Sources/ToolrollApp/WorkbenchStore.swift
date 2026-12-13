@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CryptoKit
 import Foundation
 import Observation
@@ -406,6 +407,8 @@ public final class WorkbenchStore {
     public var activeArtifactId: String? = nil
 
     public let terminalSession = LiveTerminalSession()
+    let computerUse = ComputerUseSession()
+    @ObservationIgnored private var computerEvents = Set<AnyCancellable>()
     public let roadmapController = RoadmapController()
     public let decideController = DecideDeckController()
 
@@ -413,7 +416,10 @@ public final class WorkbenchStore {
     private let preferences: UserDefaults
     private(set) var client: ToolrollClient? {
         didSet {
-            if oldValue !== client { cancelQueuedReplies() }
+            if oldValue !== client {
+                computerUse.reset()
+                cancelQueuedReplies()
+            }
         }
     }
     private var sseTask: Task<Void, Never>?
@@ -441,6 +447,18 @@ public final class WorkbenchStore {
             self.profiles = [local]
             self.activeProfile = local
             self.client = nil
+        }
+        let events = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willPowerOffNotification,
+                     NSWorkspace.sessionDidBecomeActiveNotification, NSWorkspace.willSleepNotification,
+                     NSWorkspace.screensDidSleepNotification] {
+            events.publisher(for: name).receive(on: DispatchQueue.main).sink { [weak computerUse] _ in
+                switch name {
+                case NSWorkspace.sessionDidBecomeActiveNotification: computerUse?.becameActive()
+                case NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification: computerUse?.pause()
+                default: computerUse?.resigned()
+                }
+            }.store(in: &computerEvents)
         }
         if demoMode {
             useSampleWorkspace()

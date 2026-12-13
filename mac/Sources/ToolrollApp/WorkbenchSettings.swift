@@ -177,6 +177,7 @@ struct WorkbenchSettings: View {
                     }
                 }
             }
+            ComputerUseSettings(store: store)
             Section {
                 if !store.isLocalSession {
                     Button(profile.isDemo ? "Leave demo and start Toolroll on this Mac" : "Start Toolroll on this Mac") {
