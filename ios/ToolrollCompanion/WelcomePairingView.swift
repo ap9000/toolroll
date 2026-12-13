@@ -109,13 +109,23 @@ struct WelcomePairingView: View {
                     scanner = .scan
                 } label: {
                     Label("Pair with your Mac", systemImage: "qrcode.viewfinder")
+                        .font(.body.weight(.semibold))
+                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(InkButtonStyle())
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
 
-                Button("Try the demo") {
+                Button {
                     appState.enterDemoMode()
+                } label: {
+                    Text("Try the demo")
+                        .font(.body.weight(.semibold))
+                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(OutlineButtonStyle())
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
             }
             .padding(.horizontal, 24)
             .padding(.top, 12)
