@@ -994,6 +994,7 @@ post("settings", "settings.owner-mode", "/settings/owner-mode", { callers: ["coo
 post("settings", "settings.release-approval-send", "/settings/release-approval", { callers: ["cookie"], ...approver("An approver sets how releases are approved.", "/settings/approval") });
 // Finish green results automatically (auto-finish.ts): an approver of the project, from a browser. On takes a typed
 // password (the handler proves it as a credential act); off is one click.
+post("settings", "settings.computer-pair", "/settings/computer-use/pair", { callers: ["cookie"], project: "none", bodyCap: 2048, ...approver("Sign in as an approver to pair this Mac.") });
 post("settings", "settings.computer-use", "/settings/computer-use/apps", { callers: ["cookie"], scope: "step-up", ...operator("Only an operator can change computer use.", "/settings/approval") });
 post("settings", "settings.auto-finish-send", "/settings/auto-finish", { callers: ["cookie"], ...approver("An approver sets whether green results finish automatically.", "/settings/approval") });
 post("pages", "ledger.checkpoint", "/ledger/checkpoint", operator("An instance operator makes ledger checkpoints.", "/ledger"));

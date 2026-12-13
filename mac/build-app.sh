@@ -8,6 +8,7 @@ cd "$SCRIPT_DIR"
 UNIVERSAL=0
 TARGET_ARCH=""
 REQUIRE_SIGNING=0
+PAIRING_PROFILE=""
 APP_VERSION="${TOOLROLL_APP_VERSION:-}"
 BUILD_NUMBER="${TOOLROLL_BUILD_NUMBER:-}"
 APP_OUT="$SCRIPT_DIR/build/Toolroll.app"
@@ -20,6 +21,11 @@ while [[ $# -gt 0 ]]; do
       ;;
     --arch)
       TARGET_ARCH="${2:-}"
+      shift 2
+      ;;
+    --provisioning-profile)
+      PAIRING_PROFILE="${2:?Specify the Developer ID provisioning profile for com.toolroll.mac}"
+      REQUIRE_SIGNING=1
       shift 2
       ;;
     --require-signing|--release)
@@ -178,6 +184,17 @@ if command -v codesign >/dev/null 2>&1; then
       exit 1
     fi
     ENTITLEMENTS="$SCRIPT_DIR/entitlements.plist"
+    if [[ -n "$PAIRING_PROFILE" ]]; then
+      [[ -f "$PAIRING_PROFILE" && ! -L "$PAIRING_PROFILE" ]] || { echo "Invalid provisioning profile" >&2; exit 1; }
+      cp "$PAIRING_PROFILE" "$CONTENTS_DIR/embedded.provisionprofile"
+      ENTITLEMENTS="$(mktemp)"
+      trap 'rm -f "$ENTITLEMENTS"' EXIT
+      cp "$SCRIPT_DIR/entitlements.plist" "$ENTITLEMENTS"
+      /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string R2LSGQ532L.com.toolroll.mac" \
+        -c "Add :com.apple.developer.team-identifier string R2LSGQ532L" \
+        -c "Add :keychain-access-groups array" \
+        -c "Add :keychain-access-groups:0 string R2LSGQ532L.com.toolroll.mac" "$ENTITLEMENTS"
+    fi
     echo "==> Signing release bundle with hardened runtime: $SIGN_ID"
     codesign --force --deep --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$SIGN_ID" "$APP_DIR"
     codesign --verify --deep --strict --verbose=2 "$APP_DIR"

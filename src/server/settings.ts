@@ -7,6 +7,7 @@ import { openRouterCreditsNeedManagementKey } from "../subscription-usage.js";
 import { approveNetworkRequest } from "../agent-network-request.js";
 import { declareJustMe, installModeNow, sessionStandsIn, soloNow, TEAM_FACT_WORDS } from "../install-mode.js";
 import { fastOwnerMay, liveInstallOwner, ownerMode, ownerModeSetting, OWNER_MODE_OTHER_ACCESS_WORDS, setOwnerMode } from "../owner-mode.js";
+import { pairComputer } from "../computer-use/pairing.js";
 import { changeComputerPolicy, computerSettings } from "../computer-use/policy.js";
 import { checkPasskeyAction, consumePasskeyAction, type PasskeyAssertionProof } from "../companion/passkey-gate.js";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, isKeyedProvider, ownSignInOf } from "../acp-agents.js";
@@ -3189,6 +3190,13 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     "settings.just-me": justMe,
     "settings.owner-mode": ownerModeAct,
     "settings.release-approval-send": releaseApprovalSave,
+    "settings.computer-pair": async ({ who, request, response, posted }) => {
+      const local = request.socket.localAddress === "127.0.0.1" && request.socket.remoteAddress === "127.0.0.1";
+      const paired = local && process.platform === "darwin" && who.via === "cookie" &&
+        pairComputer(store, who, posted, clock(), options.instanceSecret?.() ?? null, () =>
+          sessions.holds(who.session) && sessions.savedNow(who.session) && runtime.browserKeys.terminalKeyed(who, request));
+      return respond(response, paired ? 204 : 403, "application/json", "");
+    },
     "settings.computer-use": computerUseSave,
     "settings.auto-finish-send": autoFinishSave,
     "settings.project-flexible": projectFlexible,

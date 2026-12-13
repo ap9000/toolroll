@@ -1234,6 +1234,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     // Bound to what THIS console saw as the receiving end of this very connection — never the Host header.
     const answer = instanceHttpAnswer(secret, url.searchParams.getAll("c").length === 1 ? url.searchParams.get("c") : null, { address: request.socket.localAddress, port: request.socket.localPort });
     response.setHeader("Cache-Control", "no-store");
+    response.setHeader("Content-Length", Buffer.byteLength(answer.body));
     return respond(response, answer.status, "application/json; charset=utf-8", answer.body);
   }
 

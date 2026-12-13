@@ -248,7 +248,9 @@ public actor ToolrollClient {
             accept: "application/json"
         )
         req.setValue("terminal", forHTTPHeaderField: "X-Toolroll-Client")
-        req.setValue(nil, forHTTPHeaderField: "Cookie")
+        for header in ["Origin", "Cookie", "x-toolroll-key", "x-csrf-token", "x-toolroll-act"] {
+            req.setValue(nil, forHTTPHeaderField: header)
+        }
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await session.data(for: req)
@@ -271,7 +273,9 @@ public actor ToolrollClient {
         } catch {
             throw ToolrollClientError.decoding(error.localizedDescription)
         }
-        let upgraded = LocalSessionCredentials(
+        guard parsed.account == account, case .localSession(let latest) = transport, latest == current
+        else { throw ToolrollClientError.unauthenticated }
+        var upgraded = LocalSessionCredentials(
             origin: current.origin,
             account: parsed.account,
             cookieHeader: "\(parsed.cookie.name)=\(parsed.cookie.value)",
@@ -281,6 +285,7 @@ public actor ToolrollClient {
             databasePath: current.databasePath,
             passwordSet: parsed.passwordSet ?? true
         )
+        upgraded.fullSignIn = true
         transport = .localSession(upgraded)
         sessionRenewed?(upgraded)
         return upgraded
