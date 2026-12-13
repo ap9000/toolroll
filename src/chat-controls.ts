@@ -34,7 +34,8 @@ export const CHAT_CONTROLS = {
   knowledge: { label: "Edit project knowledge", href: "/settings/knowledge" },
   learning: { label: "Review learning history", href: "/settings/learning" },
   mode: { label: "Review automatic approvals", href: "/mode" },
-  // Settings → Approvals and safety: Finish green results automatically (auto-finish.ts), changed there by an approver.
+  // Settings → Approvals and safety. Chat links to these controls without changing them.
+  fastApprovals: { label: "Review Fast approvals", href: "/settings/approval#fast-approvals" },
   autoFinish: { label: "Review automatic finishing", href: "/settings/approval#auto-finish" },
   // Sprint 8: allowed providers, models and tools, and the permission ceiling. Changed there, with a password.
   policy: { label: "Review organisation policy", href: "/settings/policy" },

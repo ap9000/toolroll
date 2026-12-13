@@ -150,10 +150,7 @@ describe("React StepUpField enforces each proof row's contract", () => {
   test("Finding 9: in Fast mode, allowed FAST_OWNER_ACTS forms render no password field; excluded acts still prompt; Secure mode prompts for all", () => {
     const allFastActs = new Set<string>(FAST_OWNER_ACTS);
     const allowedIds = [
-      "mode-sign", "mode-sign-chat-approve", "mode-sign-repair",
-      "project-network", "project-sandbox", "project-check-access", "project-check-access-widen", "project-lead-plans",
-      "phone-access-off", "phone-approvals", "phone-remove", "phone-pair", "phone-passkey-enable", "phone-passkey-revoke", "phone-passkey-window",
-      "chat-approval-save", "push-subscribe", "lead-config",
+      "mode-sign",
       "models-agent", "models-rules", "models-apply",
     ];
     for (const id of allowedIds) {
@@ -167,14 +164,19 @@ describe("React StepUpField enforces each proof row's contract", () => {
     }
 
     // Excluded proof-gated acts ALWAYS render a password input even in Fast mode!
-    const excludedIds = ["owner-mode-fast", "people-invite", "people-projects", "sessions-token", "phone-access", "release-approval"];
+    const excludedIds = [
+      "push-subscribe", "lead-config",
+      "mode-sign-chat-approve", "mode-sign-repair",
+      "project-network", "project-sandbox", "project-check-access", "project-check-access-widen", "project-lead-plans",
+      "phone-access-off", "phone-approvals", "phone-remove", "phone-pair", "phone-passkey-enable", "phone-passkey-revoke", "phone-passkey-window",
+      "chat-approval-save", "people-close", "project-delete", "fast-approvals", "owner-mode-fast", "people-invite", "people-projects", "sessions-token", "phone-access", "release-approval"];
     for (const id of excludedIds) {
       const fastHtml = renderProofField(id, { passwordless: true, fastActs: allFastActs });
       expect(fastHtml, `${id} stays password-gated in Fast mode`).toContain('type="password"');
       expect(stepUpReady(id, "", { passwordless: true, fastActs: allFastActs }), `${id} needs password in Fast mode`).toBe(false);
     }
 
-    // Direct ReauthProof with fastAct (used by PR merge and chat-approval confirm): omitted in Fast, shown in Secure.
+    // PR merge is routine in Fast. Granting permission to approve from chat always requires proof.
     for (const act of ["pr-merge", "chat-approval"] as const) {
       const fastWrap = renderToStaticMarkup(
         createElement(FastOwnerActsContext.Provider, { value: allFastActs },
@@ -186,7 +188,8 @@ describe("React StepUpField enforces each proof row's contract", () => {
           }),
         ),
       );
-      expect(fastWrap, `ReauthProof(${act}) in Fast`).toBe("");
+      if (act === "pr-merge") expect(fastWrap).toBe("");
+      else expect(fastWrap).toContain('type="password"');
       const secureWrap = renderToStaticMarkup(
         createElement(FastOwnerActsContext.Provider, { value: new Set<string>() },
           createElement(ReauthProof, {
@@ -224,7 +227,8 @@ describe("React StepUpField enforces each proof row's contract", () => {
       const cookie = login.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
       const fastPhone = (await serverRequest(server, "/settings/phone", { cookie })).body;
       expect(fastPhone).toContain('"fastActs":[');
-      expect(fastPhone).toContain('"phone-settings"');
+      expect(fastPhone).toContain('"models"');
+      expect(fastPhone).not.toContain('"phone-settings"');
       // Over public HTTPS, fastActs is empty so browser forms prompt for passwords!
       const publicPhone = (await serverRequest(server, "/settings/phone", { cookie, host: "console.example.com", "x-forwarded-proto": "https", "x-forwarded-for": "203.0.113.10" })).body;
       expect(publicPhone).not.toContain('"fastActs":[');
@@ -267,8 +271,8 @@ describe("over HTTP: Passwordless stands in for a step-up only", () => {
     const csrf = /name="csrf" value="([^"]+)"/.exec(await (await fetch(`${base}/settings/passwordless`, { headers: { cookie } })).text())?.[1] ?? "";
     expect((await post(cookie, "/settings/passwordless", { csrf, action: "on", password })).location).toMatch(/Passwordless is on/);
     expect(passwordlessOn(store)).toBe(true);
-    expect(proofRow("retention").proof).toBe("step-up");
-    expect((await post(cookie, "/settings/retention", { csrf })).location).toMatch(/said=Nothing changed/);
+    expect(proofRow("retention").proof).toBe("credential");
+    expect((await post(cookie, "/settings/retention", { csrf })).location).toMatch(/problem=.*password/);
     expect(proofRow("people-invite").proof).toBe("credential");
     expect((await post(cookie, "/people/invite", { csrf, role: "viewer", token: "" })).status).toBe(403);
     expect(store.openInvites(new Date())).toEqual([]);

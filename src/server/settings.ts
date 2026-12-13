@@ -118,6 +118,7 @@ import { paletteCSS } from "../design/palettes.js";
 import { buildsOnly } from "../acp-agents.js";
 import { resolvePhaseAgent } from "../agentconfig.js";
 import { parseProtectedPaths } from "../approval-policy.js";
+import { changeFastApprovals, fastApprovalView } from "../fast-approvals.js";
 import { releaseApprovalSetting, setReleaseApproval } from "../release-auto.js";
 import { leadPlanApprovalSetting, setLeadPlanApproval } from "../lead-plan-approval.js";
 import { autoFinishSetting, setAutoFinish } from "../auto-finish.js";
@@ -576,6 +577,11 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
   // who may change it (an approver for the defaults and releases, an instance operator for the rules).
   async function approvalPage(ctx: HandlerContext): Promise<void> {
     const { url, who, response, project, now } = ctx;
+    const fast = who.via === "cookie" ? fastApprovalView(store, { by: who.name, now, projects: consoleProjects, visible }) : null;
+    if (url.searchParams.get("fast") === "1") {
+      response.setHeader("Cache-Control", "no-store");
+      return respond(response, 200, "application/json", JSON.stringify({ fast }));
+    }
     const projects = consoleProjects();
     const chosen = url.searchParams.get("repo") ?? project ?? projects[0] ?? "";
     if (chosen && !projects.includes(chosen)) return refuse(response, who, 403, "That project is outside your access.", "/settings/approval");
@@ -594,9 +600,10 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const releaseView = !releases || release === null ? null : { repo: chosen, auto: release.auto, setBy: release.setBy, at: release.at, canChange: who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, chosen) };
     return sendScreen(response, 200, settingsViewScreen("Approvals and safety", {
       kind: "settings-approval",
+      fast,
       facts: {
-        said: null,
-        problem: null,
+        said: url.searchParams.get("fastResult"),
+        problem: url.searchParams.get("fastProblem"),
         permission: limited ? null : { mode: permission.mode, canManage: who.role === "approver" && csrf !== "", changed: changed(permission.updatedAt, permission.updatedBy) },
         quality: limited ? null : { mode: quality.mode, canManage: who.role === "approver" && csrf !== "", changed: changed(quality.updatedAt, quality.updatedBy) },
       },
@@ -1343,7 +1350,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (act !== "on") return back("problem", "That change isn't available.");
     // Single use, for this person and exactly this change: a replayed or copied form changes nothing.
     if (!consumeApprovalNonce(body.get("nonce") ?? "", who.name, LIVE_VIEW_CONSENT, liveViewConsentDigest(repo))) return back("problem", "That form was already used or is out of date. Try again from this page.");
-    if (!authenticateApprover(who, body.get("password") ?? "", repo).ok) return back("problem", "Enter your Toolroll password to show commands.");
+    if (!authenticateCredential(who, body.get("password") ?? "", repo).ok) return back("problem", "Enter your Toolroll password to show commands.");
     return back("said", setLiveCommands(store, { repo, commands: true, by: who.name, via: "the console" }, now).said);
   }
   // Settings → Project → Network (egress.ts): what the project's builds may reach. An approver for the project changes it
@@ -1361,10 +1368,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const hosts = request !== "" ? [] : (body.get("hosts") ?? "").split(/[\s,]+/).filter(Boolean).map(normalizeHost);
     if (hosts.some(one => one === null)) return back("problem", "A host is a name like api.stripe.com or *.stripe.com: no address, port or path. Nothing changed.");
     if (hosts.length > MAX_NETWORK_HOSTS) return back("problem", `A project lists at most ${MAX_NETWORK_HOSTS} hosts. Nothing changed.`);
-    const fastOk = fastOwnerMay("project-network", runtime.fastPrincipalOf(who, ctx.request), now);
-    if (!fastOk) {
-      if (!authenticateCredential(who, body.get("password") ?? "").ok) return back("problem", "Enter your Toolroll password to change what builds may reach.");
-    }
+    if (!authenticateCredential(who, body.get("password") ?? "").ok) return back("problem", "Enter your Toolroll password to change what builds may reach.");
     if (request !== "") {
       const approved = approveNetworkRequest(store, { id: request, repo, digest: body.get("digest") ?? "", by: who.name, now });
       return back(approved.ok ? "said" : "problem", approved.ok ? `Approved the agent's request.${waitingWords(approved.waiting)}` : approved.problem);
@@ -1404,7 +1408,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (view.running.includes(PROJECT_RECOVERY_DELETE_MESSAGE)) return back("problem", PROJECT_RECOVERY_DELETE_MESSAGE);
     if (view.running.length > 0) return back("problem", `Nothing was deleted: ${view.running.join(", ")}. Stop it, then try again.`);
     if (body.get("step") !== "delete") return confirm(null);
-    if (!authenticateApprover(who, body.get("password") ?? "").ok) return confirm("That password didn't match. Nothing was deleted.");
+    if (!authenticateCredential(who, body.get("password") ?? "").ok) return confirm("That password didn't match. Nothing was deleted.");
     const done = await deleteProject(store, repo, { actor: who.name, via: "console", now, evidenceRoot, poolRoot: options.poolRoot ?? null });
     if (!done.ok) return back("problem", done.said);
     if (options.registryPath !== undefined) await updateRepos(options.registryPath, repos => removeRepos(repos, [repo])).catch(() => undefined);
@@ -1417,7 +1421,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const { who, response, now, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.policy);
     const back = sayTo(response, "/settings/policy");
-    if (!authenticateApprover(who, body.get("password") ?? "").ok) return back("problem", "That password didn't match. Nothing changed.");
+    if (!authenticateCredential(who, body.get("password") ?? "").ok) return back("problem", "That password didn't match. Nothing changed.");
     const chosen = body.getAll("provider");
     const checked = checkPolicy({ providers: chosenProviders(chosen), models: parseList(body.get("models")), tools: parseList(body.get("tools")), ceiling: body.get("ceiling") ?? "" });
     if (!checked.ok) return back("problem", `${checked.problem} Nothing changed.`);
@@ -1434,7 +1438,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const known = consoleProjects();
     if (!known.includes(repo)) return refuse(response, who, 403, "That project is outside your access.", "/settings/approval");
     const back = sayTo(response, `/settings/approval?repo=${encodeURIComponent(repo)}`);
-    if (!authenticateApprover(who, body.get("password") ?? "").ok) return back("problem", "That password didn't match. Nothing changed.");
+    if (!authenticateCredential(who, body.get("password") ?? "").ok) return back("problem", "That password didn't match. Nothing changed.");
     const protect = body.get("protect") ?? "none";
     const paths = parseProtectedPaths(body.get("paths") ?? "");
     if (!paths.ok) return back("problem", paths.problem);
@@ -1452,7 +1456,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const target = body.get("target") ?? "";
     const token = target === "*" ? null : store.apiTokens(null).find(one => one.id === target && one.revokedAt === null) ?? null;
     if (target !== "*" && token === null) return back("problem", "That token is no longer live. Nothing changed.");
-    if (!authenticateApprover(who, body.get("password") ?? "").ok) return back("problem", "Enter your Toolroll password to change request limits.");
+    if (!authenticateCredential(who, body.get("password") ?? "").ok) return back("problem", "Enter your Toolroll password to change request limits.");
     const read = (name: "read-per-minute" | "act-per-minute" | "per-minute" | "per-day") => parseLimit(body.get(name) ?? "", name === "per-day" ? REQUEST_BUDGET_PER_DAY_MAX : REQUEST_BUDGET_PER_MINUTE_MAX);
     const clear = body.get("action") === "clear";
     const fields = clear ? { readPerMinute: null, actPerMinute: null, perDay: null }
@@ -1525,7 +1529,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const { who, response, now, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.retention);
     const back = sayTo(response, "/settings/retention");
-    if (!authenticateApprover(who, body.get("password") ?? "").ok) return back("problem", "Enter your Toolroll password to change retention.");
+    if (!authenticateCredential(who, body.get("password") ?? "").ok) return back("problem", "Enter your Toolroll password to change retention.");
     const before = store.retentionPeriods();
     // Only what the page offers (or the period already set): a hand-made value doesn't save.
     const offered = (kind: RetentionKind, days: number | null | undefined) => days !== undefined && periodChoices(kind, before[kind]).includes(days) ? days : undefined;
@@ -1546,7 +1550,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const said = sayTo(response, "/settings/storage");
     const back = async (kind: Parameters<typeof said>[0], words: string) => { await measureStorage(databaseFile).catch(() => undefined); return said(kind, words); };
     const what = op === "clean" ? "clean up" : op === "discard" ? "discard a task folder" : "change automatic cleanup";
-    if (!authenticateApprover(who, body.get("password") ?? "").ok) return back("problem", `Enter your Toolroll password to ${what}.`);
+    if (!authenticateCredential(who, body.get("password") ?? "").ok) return back("problem", `Enter your Toolroll password to ${what}.`);
     if (op === "cleanup") {
       const cleanup = parseCleanup(body.get("cleanup") ?? "");
       if (cleanup === undefined) return back("problem", "Choose when a finished task's folder is removed.");
@@ -2288,7 +2292,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       savePrimary(dir,"slack");return redirect(response,"/settings/slack");
     }
     // Connecting or pairing opens a way to act from Slack: a credential act. Unpairing or disconnecting only closes one.
-    if(!(action==="connect"||action==="pair" ? authenticateCredential(who, body.get("password")??"") : authenticateApprover(who, body.get("password")??"")).ok) return show("Enter your Toolroll password to change Slack access.",403);
+    if(!authenticateCredential(who, body.get("password")??"").ok) return show("Enter your Toolroll password to change Slack access.",403);
     const generation=store.accountOf(who.name)!.generation;
     if(action==="connect") {
       try {
@@ -2366,11 +2370,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       }, { chrome: chromeFor(projectOf(who, request) ?? null, "settings"), sensitive: true }));
     }
     if (!consumeApprovalNonce(body.get("nonce") ?? "", who.name, "chat-approval", body.get("digest") ?? "") || body.get("digest") !== digest) return refuse(response, who, 409, "That form is stale. Read the terms again.", "/settings");
-    const fastOk = fastOwnerMay("chat-approval", runtime.fastPrincipalOf(who, ctx.request), now);
-    if (!fastOk) {
-      const proved = authenticateAccount(store, who.name, body.get("token") ?? "");
-      if (!proved.ok || proved.role !== "approver" || proved.generation !== who.session.generation) return refuse(response, who, 403, "Turning on approving from chat takes your password, typed again.", "/settings");
-    }
+    const proved = authenticateAccount(store, who.name, body.get("token") ?? "");
+    if (!proved.ok || proved.role !== "approver" || proved.generation !== who.session.generation) return refuse(response, who, 403, "Turning on approving from chat takes your password, typed again.", "/settings");
     const saved = setChatApproval(store, { approver: who.name, scope, enabled: true, limits, via: "the console" }, now);
     return saved.ok ? redirect(response, `/settings?said=${encodeURIComponent(saved.said)}`) : refuse(response, who, 400, saved.message, "/settings");
   };
@@ -2382,12 +2383,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const show = (problem: string, status = 400) => sendScreen(response, status, settingsViewScreen("Telegram", { kind: "settings-chat-app", data: buildTelegramViewData(store, botId, who.name, now), said: null, problem }, { chrome: chromeFor(projectOf(who, request) ?? null, "settings"), sensitive: true }));
     if (body.getAll("password").length > 1) return show("Submit one value for each field.");
     if (botId === null) return show("Connect the Telegram bot first.", 409);
-    if (op === "unpair" && authenticateApprover(who, body.get("password") ?? "").ok) { store.unpairTelegram(botId, who.name, now); return redirect(response, "/settings/telegram"); }
-    const fastPhoneOk = fastOwnerMay("phone-settings", runtime.fastPrincipalOf(who, ctx.request), now);
-    if (!fastPhoneOk) {
-      const pairingIdentity = authenticateAccount(store, who.name, body.get("password") ?? "");
-      if (!pairingIdentity.ok || pairingIdentity.role !== "approver" || pairingIdentity.generation !== who.session.generation) return show("Enter your Toolroll password to change your phone pairing.", 403);
-    }
+    const pairingIdentity = authenticateAccount(store, who.name, body.get("password") ?? "");
+    if (!pairingIdentity.ok || pairingIdentity.role !== "approver" || pairingIdentity.generation !== who.session.generation) return show("Enter your Toolroll password to change your phone pairing.", 403);
     if (op === "unpair") {
       store.unpairTelegram(botId, who.name, now);
       return redirect(response, "/settings/telegram");
@@ -2418,7 +2415,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       if (!credentials || !state.bindings(credentials.installation).some(one => state.live(one))) return show("Pair your Teams account first.", 409);
       savePrimary(dir, "teams"); return redirect(response, "/settings/teams");
     }
-    if (!(action === "connect" || action === "pair" ? authenticateCredential(who, body.get("password") ?? "") : authenticateApprover(who, body.get("password") ?? "")).ok) return show("Enter your Toolroll password to change Teams access.", 403);
+    if (!authenticateCredential(who, body.get("password") ?? "").ok) return show("Enter your Toolroll password to change Teams access.", 403);
     const generation = store.accountOf(who.name)!.generation;
     if (action === "connect") {
       try {
@@ -2465,7 +2462,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       if(!credentials || !state.bindings(credentials.installation).some(one=>state.live(one))) return show("Pair your Discord account first.",409);
       savePrimary(dir,"discord");return redirect(response,"/settings/discord");
     }
-    if(!(action==="connect"||action==="pair" ? authenticateCredential(who, body.get("password")??"") : authenticateApprover(who, body.get("password")??"")).ok) return show("Enter your Toolroll password to change Discord access.",403);
+    if(!authenticateCredential(who, body.get("password")??"").ok) return show("Enter your Toolroll password to change Discord access.",403);
     const generation=store.accountOf(who.name)!.generation;
     if(action==="connect") {
       try {
@@ -2785,7 +2782,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     }
     const token = body.get("token") ?? "";
     // A mode that lets a chat app approve, or repairs start by themselves, opens a way to act: a credential act. Any other mode is an ordinary one.
-    const fastModeOk = fastOwnerMay("mode-sign", runtime.fastPrincipalOf(who, ctx.request), now);
+    const fastModeOk = body.get("chat-approve") !== "1" && body.get("repair-auto") !== "1"
+      && fastOwnerMay("mode-sign", runtime.fastPrincipalOf(who, ctx.request), now);
     if (!fastModeOk) {
       if (!(body.get("chat-approve") === "1" || body.get("repair-auto") === "1" ? authenticateCredential(who, token) : authenticateApprover(who, token)).ok) {
         return refuse(response, who, 403, "signing a mode takes your password, typed again", "/mode");
@@ -3187,6 +3185,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     "settings.just-me": justMe,
     "settings.owner-mode": ownerModeAct,
     "settings.release-approval-send": releaseApprovalSave,
+    "settings.fast-approvals": fastApprovalsSave,
     "settings.auto-finish-send": autoFinishSave,
     "settings.project-flexible": projectFlexible,
     "settings.lead": leadPage,
@@ -3372,13 +3371,10 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (wanted === "sign-ins" && widening && store.projectNetwork(repo).mode === "open" && body.get("confirm-open") !== "yes") {
       return back("problem", "This project's network is open: confirm that its checks could send your sign-ins to any host. Nothing changed.");
     }
-    const fastAccessOk = fastOwnerMay("check-access", runtime.fastPrincipalOf(who, ctx.request), now);
-    if (!fastAccessOk) {
-      const proved = authenticateCredential(who, body.get("password") ?? "");
-      if (!proved.ok) return back("problem", "Enter your Toolroll password to change how far checks reach.");
-      if (widening && (proved.method !== "password-now" || !store.isInstanceOperator(who.name))) {
-        return back("problem", "Only an instance operator widens how far checks reach, with their password typed now. Nothing changed.");
-      }
+    const proved = authenticateCredential(who, body.get("password") ?? "");
+    if (!proved.ok) return back("problem", "Enter your Toolroll password to change how far checks reach.");
+    if (widening && (proved.method !== "password-now" || !store.isInstanceOperator(who.name))) {
+      return back("problem", "Only an instance operator widens how far checks reach, with their password typed now. Nothing changed.");
     }
     const changed = store.setProjectCheckAccess(repo, wanted, who.name, now, { may: widening ? "widen" : "narrow" });
     if (changed === null) return back("problem", "Check access changed meanwhile, and this would now widen it. Nothing changed.");
@@ -3398,10 +3394,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const lines = (name: "read-deny" | "mach") => (body.get(name) ?? "").split(/\r?\n/);
     const parsed = { readDeny: parseReadDeny(lines("read-deny")), machLookup: parseMachLookup(lines("mach")) };
     for (const one of Object.values(parsed)) if (!one.ok) return back("problem", `${one.problem.charAt(0).toUpperCase()}${one.problem.slice(1)}. Nothing changed.`);
-    const fastSandboxOk = fastOwnerMay("sandbox", runtime.fastPrincipalOf(who, ctx.request), now);
-    if (!fastSandboxOk) {
-      if (!authenticateCredential(who, body.get("password") ?? "").ok) return back("problem", "Enter your Toolroll password to change the project's sandbox.");
-    }
+    if (!authenticateCredential(who, body.get("password") ?? "").ok) return back("problem", "Enter your Toolroll password to change the project's sandbox.");
     const wanted = { readDeny: parsed.readDeny.ok ? parsed.readDeny.list : [], machLookup: parsed.machLookup.ok ? parsed.machLookup.list : [] };
     const changed = store.setProjectSandbox(repo, wanted, who.name, now);
     if (changed === null) return back("problem", "An approver for this project changes its sandbox. Nothing changed.");
@@ -4367,7 +4360,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const back = (key: "said" | "problem", words: string) => redirect(response, `/settings/lead?${key}=${encodeURIComponent(words)}`);
     const keep = body.get("keep");
     if (keep !== "stored" && keep !== "lead") return back("problem", "Choose which key to keep. Nothing changed.");
-    if (!authenticateApprover(who, body.get("password") ?? "").ok) return back("problem", "That password didn't match. Nothing changed.");
+    if (!authenticateCredential(who, body.get("password") ?? "").ok) return back("problem", "That password didn't match. Nothing changed.");
     const kept = keepOpenRouterKey(store, keep, { ...(options.configDir === undefined ? {} : { configDir: options.configDir }), home: providerHome });
     if (!kept.ok) return back("problem", kept.problem);
     runtime.catalogCache = null;
@@ -4423,7 +4416,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
   }
 
   // Settings → Project → Build plans (lead-plan-approval.ts): off takes one click and withdraws unstarted
-  // lead-for-owner seals; on takes fastOwnerMay("lead-config") or a typed credential proof. Kept last so existing
+  // lead-for-owner seals; on takes a live credential proof. Kept last so existing
   // handler positions stay pinned.
   async function projectLeadPlans(ctx: HandlerContext): Promise<void> {
     const { response, now, posted } = ctx;
@@ -4446,8 +4439,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       );
     }
     if (action !== "on") return back("problem", "Choose on or off. Nothing changed.");
-    const fastOk = fastOwnerMay("lead-config", runtime.fastPrincipalOf(who, ctx.request), now);
-    if (!fastOk && !authenticateCredential(who, body.get("password") ?? "", repo).ok) {
+    if (!authenticateCredential(who, body.get("password") ?? "", repo).ok) {
       return back("problem", "Enter your Toolroll password to let the lead approve build plans.");
     }
     const changed = setLeadPlanApproval(store, repo, true, who.name, now);
@@ -4481,6 +4473,29 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     }
     response.setHeader("cache-control", "no-store");
     return respond(response, 200, "application/json", JSON.stringify({ scope: view.scope, agents: { all: view.allAgents, hidden: view.hiddenAgents }, providers, roles }));
+  }
+
+  async function fastApprovalsSave(ctx: HandlerContext): Promise<void> {
+    const { who, posted, response, now } = ctx;
+    if (who.via !== "cookie" || who.authority !== "full") return refuse(response, who, 403, "Sign in with your password to change Fast.", "/settings/approval");
+    const body = readForm(posted, CONSOLE_FORMS.fastApprovals);
+    if (["on", "password", "digest"].some(key => body.sent.getAll(key).length > 1)) {
+      return refuse(response, who, 400, "Choose Fast once and try again.", "/settings/approval");
+    }
+    const context = { by: who.name, now, projects: consoleProjects, visible };
+    const on = body.get("on");
+    const proof = () => {
+      const checked = authenticateCredential(who, body.get("password") ?? "");
+      return checked.ok && (checked.method === "password-now" || checked.method === "sso-now") ? checked.method : null;
+    };
+    const problem = on !== null && on !== "0" && on !== "1" ? "Choose on or off."
+      : changeFastApprovals(store, context, on === "1", body.get("digest") ?? "", proof);
+    if (body.get("quiet") === "1") {
+      response.setHeader("Cache-Control", "no-store");
+      return respond(response, 200, "application/json", JSON.stringify({ fast: fastApprovalView(store, context), problem }));
+    }
+    const message = problem ?? (on === "1" ? "Fast is on." : "Previous approval settings restored.");
+    return redirect(response, `/settings/approval?${problem ? "fastProblem" : "fastResult"}=${encodeURIComponent(message)}#fast-approvals`);
   }
 
   // Finish green results automatically (auto-finish.ts): an approver of the project. Turning it on is a credential act

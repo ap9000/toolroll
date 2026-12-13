@@ -33,7 +33,7 @@ function work() {
   });
 }
 function actions(): CompanionActionHandlers {
-  const runtime = { store, clock, evidenceRoot, visible: (r: string | null) => r !== null, familyOf: (id: string) => store.taskFamilyOf(id, null, true), runVisible: () => true,
+  const runtime = { store, clock, evidenceRoot, managedRepos: () => [repo], visible: (r: string | null) => r !== null, familyOf: (id: string) => store.taskFamilyOf(id, null, true), runVisible: () => true,
     taskRepoOf: () => repo, workAccess: () => ({ ok: true }) as never, options: {} as never, liveCeiling: () => ({ repos: new Set([repo]), roots: new Set([repo]) }) } as unknown as CompanionReadRuntime;
   return createCompanionActions({ runtime, workspaceLabel: () => "Shop" });
 }
@@ -260,3 +260,27 @@ describe("the window's bounds (Codex final #2, #3, #4)", () => {
   });
 });
 
+
+test("Fast signs its own exact preview, ends the window and restores the phone's saved 8 hours", async () => {
+  const { setOwnerMode } = await import("../owner-mode.js");
+  setOwnerMode(store, "fast", "alex", clock());
+  const phone = pairPhone("dev-fast"), handlers = actions(), key = simulatedPasskey();
+  store.transact(() => setPhoneApprovalPolicy(store, { deviceId: phone.deviceId, minutes: 480, by: "alex", via: "mac", now: clock() }));
+  await enrollAndUnlock(handlers, phone, key, handle());
+  const status = async () => (await handlers.passkeyStatus(phone) as { fast: { on: boolean; digest: string } }).fast;
+  const first = await status();
+  const params = { action: "fast", on: true, digest: first.digest };
+  const ordinary = await handlers.approvalChallenge(phone, { verb: "policy", minutes: 60 }) as { challenge: string };
+  expect(await codeOf(() => handlers.passkeyPolicy(phone, { ...params, challenge: ordinary.challenge, assertion: assertionPayload(key, ordinary.challenge, handle()) }))).toBe("passkey_failed");
+  expect((await status()).on).toBe(false);
+  for (const on of [true, false]) {
+    const terms = { ...params, on, digest: (await status()).digest };
+    const asked = await handlers.approvalChallenge(phone, { verb: "policy", ...terms }) as { challenge: string; freshApproved: boolean };
+    expect(asked.freshApproved).toBe(false);
+    const signed = { ...terms, challenge: asked.challenge, assertion: assertionPayload(key, asked.challenge, handle()) };
+    expect(await handlers.passkeyPolicy(phone, signed)).toMatchObject({ ok: true, policy: { minutes: on ? 60 : 480 } });
+    expect((await status()).on).toBe(on);
+    expect(activePasskeyLease(store, phone.deviceId, "alex", clock())).toBeNull();
+    expect(await codeOf(() => handlers.passkeyPolicy(phone, signed))).toBe("changed");
+  }
+});

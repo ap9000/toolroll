@@ -166,7 +166,7 @@ export function withdrawLeadPlanApprovals(
 
 /**
  * Change a project's "The lead approves build plans" setting.
- * The caller proves authorization before turning it on (`fastOwnerMay("lead-config")` or password); turning it off
+ * The caller proves authorization before turning it on (a fresh credential); turning it off
  * takes one click and withdraws unstarted `lead-for-owner` seals for the project in the same transaction.
  */
 export function setLeadPlanApproval(

@@ -106,6 +106,8 @@ export type VerbChallengeBinding =
   | { verb: "unlock"; minutes: number }
   /** Lift exactly one stop (task-control.ts resumeBindingOf): the task, its stopped attempt, and that stop as it stands. */
   | { verb: "resume"; taskId: string; runId: number; stopRequestedAt: string; stopSettledAt: string }
+  /** Change the exact Fast settings shown to this owner. */
+  | { verb: "policy"; action: "fast"; on: boolean; digest: string }
   /** Loosen this phone's approvals setting to exactly `minutes` (the device and account are bound by the challenge row). */
   | { verb: "policy"; minutes: number }
   /** Switch the installation's owner mode from secure to fast (plan-v2 §Slice B #2). */
@@ -208,6 +210,7 @@ function wordingForBinding(binding: VerbChallengeBinding): string {
       return `Resume task ${binding.taskId} from attempt #${binding.runId}`;
     case "policy":
       if ("action" in binding) {
+        if (binding.action === "fast") return binding.on ? "Turn on Fast approvals" : "Restore previous approval settings";
         const choice = binding.provider === null
           ? `${binding.title}: reset ${binding.role} to defaults`
           : `${binding.title}: use ${binding.provider} · ${binding.model} for ${binding.role}`;

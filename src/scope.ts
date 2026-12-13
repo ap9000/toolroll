@@ -1,5 +1,6 @@
 // The rubric's vocabulary loads before anything that reaches the plan contract (see contracts/acceptance-terms.ts).
 export { ACCEPTANCE_LIMITS, EVIDENCE_KINDS, type EvidenceKind } from "./contracts/acceptance-terms.js";
+import { leadPlanWithinSavedSettings } from "./lead-plan-approval.js";
 import { directChatShipSealAllowed, flexibleCandidateChangeRefusal, laptopShipSealAllowed } from "./agent-thread/guards.js";
 import { cardShowsScope, cardTermsDigest } from "./chat-terms.js";
 import { mintSecret } from "./secret-mint.js";
@@ -1413,6 +1414,7 @@ export function proveAccountNow(store: Store, by: string, token: string, options
       refunds.getStore()?.push(refund);
       return { ok: true, method: "sso-now", at };
     }
+    if (options.credential === true) return { ok: false, reason: "not-an-approver" };
     const fresh = freshnessFor(by, now);
     return fresh === null ? { ok: false, reason: "not-an-approver" } : { ok: true, method: fresh.method, at: fresh.at };
   }
@@ -1808,8 +1810,9 @@ export function approvalWindowCovers(store: Store, taskId: string, by: string): 
 export function freshlyApprovable(store: Store, taskId: string, scope: Scope, singleApprover: boolean): boolean {
   if (!singleApprover || releaseCheckScope(scope)) return false;
   if (scope.profile == null || levelOfProfile(scope.profile) === "escalated") return false;
-  const ref = store.handle.prepare("SELECT coordinator_cid FROM task_ref WHERE backend = 'built-in' AND external_id = ?").get(taskId);
-  if (ref === undefined || ref["coordinator_cid"] != null) return false;
+  const ref = store.handle.prepare("SELECT repo, coordinator_cid FROM task_ref WHERE backend = 'built-in' AND external_id = ?").get(taskId);
+  if (ref === undefined || ref["coordinator_cid"] != null || typeof ref["repo"] !== "string") return false;
+  if (!leadPlanWithinSavedSettings(store, ref["repo"], scope.profileJson)) return false;
   const via = store.handle.prepare("SELECT proposed_via FROM task_scope WHERE task_id = ?").get(taskId)?.["proposed_via"];
   return !quarantinedAuthor(typeof via === "string" ? via : null);
 }

@@ -66,7 +66,7 @@ test("an API token is shown once, reads or acts as its person (never more), is n
   const page = await (await fetch(`${base}/settings/sessions`, { headers: { cookie } })).text();
   const id = store.apiTokens("alex").find(one => one.name === "dashboard")!.id;
   expect(page).toContain(`data-token="${id}"`);
-  await fetch(`${base}/settings/sessions`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf: csrfOf(page), action: "revoke-token", token: id }), redirect: "manual" });
+  await fetch(`${base}/settings/sessions`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf: csrfOf(page), action: "revoke-token", token: id, password }), redirect: "manual" });
   expect((await fetch(`${base}/ledger?format=json`, { headers: { authorization: `Bearer ${reader}` }, redirect: "manual" })).status).toBe(303);
   // A guessed token names no one either; expiry ends a live one.
   expect((await fetch(`${base}/ledger?format=json`, { headers: { authorization: `Bearer so_${"a".repeat(12)}_${"b".repeat(43)}` }, redirect: "manual" })).status).toBe(303);
