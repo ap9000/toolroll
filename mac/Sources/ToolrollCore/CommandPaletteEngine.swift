@@ -158,7 +158,7 @@ public enum CommandPaletteEngine {
             items.append(PaletteItem(
                 id: "ping-\(taskId)",
                 title: "Ask on iPhone for approval",
-                subtitle: "Send through your paired channels",
+                subtitle: "Notify your iPhone and browser",
                 group: .task,
                 action: .pingApproval(taskId: taskId),
                 priority: 68
