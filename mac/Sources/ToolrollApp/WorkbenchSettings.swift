@@ -96,7 +96,7 @@ struct WorkbenchSettings: View {
                             ToolrollWindowCoordinator.shared.showMainWindow()
                         }
                     }
-                    if let first = store.allProjects.first {
+                    if store.isSetupOpen, let first = store.allProjects.first {
                         Button("Start chat in \(first)") {
                             store.startFirstChatFromSetup(in: first)
                             ToolrollWindowCoordinator.shared.showMainWindow()
