@@ -4,26 +4,26 @@ import Foundation
 import Testing
 
 struct ComputerUseBridgeTests {
-    @Test("CU1 · Refuse an ad-hoc app with the instance secret and reject a replayed signed hello",
-          .disabled("CU-0d needs a signed app, an ad-hoc fixture and the real relay on the Mac lane."))
-    func requireSignedPeerAndFreshHello() {
-        Issue.record("Also verify the app refuses a different console PID or an invalid instance record.")
+    @Test("CU1 · The relay accepts the signed app and refuses its ad-hoc copy before any reads",
+          .enabled(if: SignedComputerUse.enabled, "Requires the signed Mac lane and real relay."))
+    func requireSignedPeer() throws {
+        try SignedComputerUse.run("CU1")
     }
 
-    @Test("CU7 · Reject a replacement signed by another team with the same bundle ID",
-          .disabled("CU-0d needs distinct signing identities on the Mac lane."))
-    func rejectReplacement() {
-        Issue.record("Verify the designated requirement fails before the app can connect.")
+    @Test("CU7 · Reject a re-signed replacement with the same bundle ID",
+          .enabled(if: SignedComputerUse.enabled, "Requires the signed app and re-signed copy on the Mac lane."))
+    func rejectReplacement() throws {
+        try SignedComputerUse.checkReplacement()
     }
 
     @Test("CU12 · Console death drops the lease within three seconds and preserves local Stop",
-          .disabled("CU-0d needs the signed app heartbeat, offline log and a disposable console."))
-    func loseConsole() {
-        Issue.record("Verify the app stops locally and replays its outstanding log after reconnection.")
+          .enabled(if: SignedComputerUse.enabled, "Requires the signed Mac lane and disposable console."))
+    func loseConsole() throws {
+        try SignedComputerUse.run("CU12")
     }
 
     @Test("CU13 · Revoking macOS access revokes the grant on the next check",
-          .disabled("CU-0d needs the signed Mac permissions fixture."))
+          .disabled("Manual on a signed Mac. See docs/guide/mac-computer-use.md."))
     func revokePermission() {
         Issue.record("Verify the app reports Permissions changed and cannot continue.")
     }

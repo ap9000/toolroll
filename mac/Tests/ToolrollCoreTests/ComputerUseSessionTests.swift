@@ -5,10 +5,10 @@ import Testing
 @testable import ToolrollCore
 
 struct ComputerUseSessionTests {
-    @Test("CU26 · Fast user switching revokes every lease and grant on this Mac",
-          .disabled("CU-0d needs two graphical login sessions and a signed app on the Mac lane."))
-    func switchUsers() {
-        Issue.record("Verify the new login inherits no access and switching back cannot resume the old grants.")
+    @Test("CU26 · A simulated second login is refused and revokes the existing grant and lease",
+          .enabled(if: SignedComputerUse.enabled, "Requires the signed Mac lane. A hosted runner has only one graphical login."))
+    func switchUsers() throws {
+        try SignedComputerUse.run("CU26")
     }
 }
 

@@ -1,0 +1,104 @@
+name: Mac computer use
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  signed:
+    name: Signed Mac bridge
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "24.22"
+          check-latest: true
+      - name: Assemble the verification app before importing credentials
+        run: bash mac/build-app.sh --universal --prepare-computer-use-verification
+      - name: Sign with the release identity and hardened runtime
+        env:
+          APPLE_DEVELOPER_ID_P12: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
+          APPLE_DEVELOPER_ID_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_PASSWORD }}
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "$APPLE_DEVELOPER_ID_P12" || -z "$APPLE_DEVELOPER_ID_PASSWORD" || -z "$APPLE_SIGN_IDENTITY" || "$APPLE_SIGN_IDENTITY" == "-" ]]; then
+            echo "::error::Developer ID signing is required for this lane."
+            exit 1
+          fi
+          app=mac/build/verification/Toolroll.app
+          dir="$(mktemp -d "$RUNNER_TEMP/cu.XXXXXXXX")"
+          keychain="$dir/temporary.keychain-db"
+          cleanup() {
+            rm -f "$dir/import"
+            if [[ -f "$keychain" ]]; then
+              security delete-keychain "$keychain" >/dev/null 2>&1
+            fi
+          }
+          trap cleanup EXIT
+          # Same temporary keychain, import and signing options as mac-release.yml
+          # and build-app.sh. No build scripts run with signing credentials.
+          {
+            pass="$(openssl rand -hex 24)"
+            printf '%s' "$APPLE_DEVELOPER_ID_P12" | base64 --decode > "$dir/import"
+            security create-keychain -p "$pass" "$keychain"
+            security set-keychain-settings -lut 21600 "$keychain"
+            security unlock-keychain -p "$pass" "$keychain"
+            security import "$dir/import" -P "$APPLE_DEVELOPER_ID_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$keychain"
+            security list-keychains -d user -s "$keychain" login.keychain-db
+            codesign --force --deep --options runtime --timestamp --entitlements mac/entitlements.plist --sign "$APPLE_SIGN_IDENTITY" "$app"
+            codesign --verify --deep --strict "$app"
+          } >/dev/null 2>&1
+      - name: Build the engine and console
+        run: |
+          set -euo pipefail
+          (cd tui && cargo build --locked -p toolroll-engine && cargo test --locked -p toolroll-engine peer_verify)
+          npm ci --ignore-scripts
+          npm run build:dist
+      - name: Confirm the relay team and prepare a same-identifier replacement
+        run: |
+          set -euo pipefail
+          app=mac/build/verification/Toolroll.app
+          replacement=mac/build/verification/Replacement.app
+          node --input-type=module <<'JS'
+          import { spawnSync } from "node:child_process";
+          import { toolrollApp } from "./dist/computer-use/events.js";
+          const result = spawnSync("/usr/bin/codesign", ["-dv", "--verbose=4", "mac/build/verification/Toolroll.app"], { encoding: "utf8" });
+          const teams = [...(result.stderr ?? "").matchAll(/^TeamIdentifier=(.*)$/gm)];
+          if (result.status !== 0 || teams.length !== 1 || teams[0][1] !== toolrollApp.teamId) {
+            throw Error("The signed app does not match the relay team.");
+          }
+          JS
+          ditto "$app" "$replacement"
+          codesign --force --deep --options runtime --sign - "$replacement" >/dev/null 2>&1
+          codesign --verify --deep --strict "$replacement" >/dev/null 2>&1
+      - name: Verify CU1, CU7 identity, CU12 and CU26 (simulated second login)
+        working-directory: mac
+        env:
+          TOOLROLL_SIGNED_MAC_TESTS: "1"
+        run: |
+          set -euo pipefail
+          TOOLROLL_TEST_NODE="$(command -v node)"
+          export TOOLROLL_TEST_NODE
+          swift test --xunit-output "$RUNNER_TEMP/cu-tests.xml" --filter 'ComputerUseBridgeTests|ComputerUseSessionTests'
+          python3 - "$RUNNER_TEMP" <<'PY'
+          from pathlib import Path
+          import sys
+          import xml.etree.ElementTree as ET
+          required = {"requireSignedPeer()", "rejectReplacement()", "loseConsole()", "switchUsers()"}
+          for report in Path(sys.argv[1]).glob("cu-tests*.xml"):
+              for case in ET.parse(report).iter("testcase"):
+                  if all(case.find(tag) is None for tag in ("skipped", "failure", "error")):
+                      required.discard(case.get("name"))
+          if required:
+              sys.exit("Missing signed checks: " + ", ".join(sorted(required)))
+          PY

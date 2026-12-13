@@ -7,18 +7,23 @@ enum ComputerUseCode {
     static let bundle = "com.toolroll.mac"
     static let group = "\(team).\(bundle)"
 
-    static func build() -> String? {
-        var code: SecCode?
+    static func requirement() -> SecRequirement? {
         var requirement: SecRequirement?
-        var signed: SecStaticCode?
-        var info: CFDictionary?
         let flags = SecCSFlags(rawValue: 0)
         let rule = """
             identifier "\(bundle)" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists \
             and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "\(team)"
             """
-        guard SecCodeCopySelf(flags, &code) == errSecSuccess, let code,
-              SecRequirementCreateWithString(rule as CFString, flags, &requirement) == errSecSuccess, let requirement,
+        guard SecRequirementCreateWithString(rule as CFString, flags, &requirement) == errSecSuccess else { return nil }
+        return requirement
+    }
+
+    static func build() -> String? {
+        var code: SecCode?
+        var signed: SecStaticCode?
+        var info: CFDictionary?
+        let flags = SecCSFlags(rawValue: 0)
+        guard SecCodeCopySelf(flags, &code) == errSecSuccess, let code, let requirement = requirement(),
               SecCodeCheckValidity(code, flags, requirement) == errSecSuccess,
               SecCodeCopyStaticCode(code, flags, &signed) == errSecSuccess, let signed,
               SecCodeCopySigningInformation(signed, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,

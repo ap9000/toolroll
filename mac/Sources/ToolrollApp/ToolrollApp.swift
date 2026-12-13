@@ -109,6 +109,13 @@ private struct WindowOpenerRegistrar: ViewModifier {
 
 @main
 struct ToolrollMacApp: App {
+    #if CU_SIGNED_VERIFICATION
+    static func main() {
+        do { try verifyComputerUseFixture() }
+        catch { exit(1) }
+    }
+    #endif
+
     static let mainWindowId = "main"
     @NSApplicationDelegateAdaptor(ToolrollAppDelegate.self) private var appDelegate
     @State private var store = WorkbenchStore()

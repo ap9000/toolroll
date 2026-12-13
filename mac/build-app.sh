@@ -8,6 +8,7 @@ cd "$SCRIPT_DIR"
 UNIVERSAL=0
 TARGET_ARCH=""
 REQUIRE_SIGNING=0
+PREPARE_VERIFICATION=0
 PAIRING_PROFILE=""
 APP_VERSION="${TOOLROLL_APP_VERSION:-}"
 BUILD_NUMBER="${TOOLROLL_BUILD_NUMBER:-}"
@@ -15,6 +16,10 @@ APP_OUT="$SCRIPT_DIR/build/Toolroll.app"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --prepare-computer-use-verification)
+      PREPARE_VERIFICATION=1
+      shift
+      ;;
     --universal)
       UNIVERSAL=1
       shift
@@ -70,6 +75,14 @@ echo "==> Checking the Canvas capture script built into the app..."
 "$SCRIPT_DIR/scripts/embed-canvas-capture.sh" --check
 
 SWIFT_BUILD_ARGS=(-c release)
+if [[ "$PREPARE_VERIFICATION" -eq 1 ]]; then
+  if [[ "$REQUIRE_SIGNING" -eq 1 || -n "$PAIRING_PROFILE" ]]; then
+    echo "The verification build is signed separately in CI." >&2
+    exit 2
+  fi
+  APP_OUT="$SCRIPT_DIR/build/verification/Toolroll.app"
+  SWIFT_BUILD_ARGS+=(--force-resolved-versions --scratch-path "$SCRIPT_DIR/.build/verification" -Xswiftc -DCU_SIGNED_VERIFICATION)
+fi
 if [[ "$UNIVERSAL" -eq 1 ]]; then
   echo "==> Building ToolrollApp (release, universal arm64 + x86_64)..."
   SWIFT_BUILD_ARGS+=(--arch arm64 --arch x86_64)
@@ -158,6 +171,11 @@ PLIST
 # Extended attributes (Finder info, provenance) make codesign refuse with "detritus not allowed": strip them first.
 find "$APP_DIR" -exec xattr -d com.apple.FinderInfo {} \; 2>/dev/null || true # guard: allow — FileProvider FinderInfo cleanup before codesign
 xattr -cr "$APP_DIR" 2>/dev/null || true # guard: allow — a missing xattr tool only skips the cleanup
+
+if [[ "$PREPARE_VERIFICATION" -eq 1 ]]; then
+  echo "Verification fixture assembled. Signing and identity checks still required."
+  exit 0
+fi
 
 if command -v codesign >/dev/null 2>&1; then
   SIGN_ID="${TOOLROLL_SIGN_IDENTITY:-}"
