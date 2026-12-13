@@ -113,9 +113,11 @@ export function SearchPanel({ workspace, onClose }: { workspace: BrowserWorkspac
     if (!row.href || !/^\/(?![\\/])/.test(row.href)) return;
     const recentId = id ?? (chip?.kind === "verb" ? chip.key : null);
     if (recentId && !row.command?.protected && catalog) remember(storage, recentId);
-    if (id && roadmap[id] && (view?.kind === "roadmap" || view?.kind === "roadmap-item")) {
+    const action = id && roadmap[id];
+    if (action && (view?.kind === "roadmap" ||
+        (view?.kind === "roadmap-item" && action === "promote" && view.detail.canPromote))) {
       onClose();
-      window.dispatchEvent(new CustomEvent(ROADMAP_KEY_EVENT, { detail: { action: roadmap[id] } }));
+      window.dispatchEvent(new CustomEvent(ROADMAP_KEY_EVENT, { detail: { action } }));
     } else if (id === "nav.back" || id === "nav.forward") {
       onClose();
       if (id === "nav.back") window.history.back(); else window.history.forward();

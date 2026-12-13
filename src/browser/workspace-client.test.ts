@@ -6,6 +6,7 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { BrowserWorkspace } from "../browser-workspace.js";
 import { CrewRows, useWorkspace } from "./app.js";
+import { ROADMAP_KEY_EVENT } from "../keymap-global.js";
 import { CORE_COMMANDS } from "../commands/core.js";
 import { recentCommands, remember } from "./commands/rank.js";
 import { SearchMenu } from "./search-menu.js";
@@ -438,6 +439,40 @@ test.each([390, 1280])("Search keeps approval on the exact task's existing revie
     expect(read.mock.calls.every(([path, init]) => String(path).startsWith("/engine/commands?") && !init?.method)).toBe(true);
     expect(localStorage.getItem("toolroll.commands.v1:sample")).toBeNull();
   } finally { viewport.setInnerWidth(previous); }
+});
+
+test.each([
+  ["roadmap.new", "/roadmap?new=1", true, null],
+  ["roadmap.layout", "/roadmap", true, null],
+  ["roadmap.filter", "/roadmap", true, null],
+  ["roadmap.promote", "/roadmap", false, null],
+  ["roadmap.promote", "/roadmap", true, "promote"],
+] as const)("Search routes %s (%s) from an item with canPromote=%s", async (id, href, canPromote, action) => {
+  const view = { kind: "roadmap-item", detail: { canPromote, item: { id: "one", title: "Review invoices" } } } as BrowserWorkspace["view"];
+  const workspace = { ...fixture(), sensitive: false, view } as BrowserWorkspace;
+  const command = CORE_COMMANDS.find(one => one.id === id)!;
+  const catalog = { v: 1, partition: "test", recentKey: "board", nouns: [], destinations: [{ id, href }],
+    commands: [{ ...command.description, suggest: 100, protected: false, availability: { state: "available" }, transports: ["web-local"] }] };
+  vi.stubGlobal("fetch", async () => json(catalog));
+  const assign = vi.spyOn(window.location, "assign").mockImplementation(() => {});
+  const listener = vi.fn();
+  window.addEventListener(ROADMAP_KEY_EVENT, listener);
+  const node = document.createElement("div"); document.body.append(node); root = createRoot(node);
+  try {
+    const { SearchPanel } = await import("./views/search-view.js");
+    await act(async () => root!.render(createElement(SearchPanel, { workspace, onClose: vi.fn() })));
+    await act(async () => document.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    if (action) {
+      expect(listener).toHaveBeenCalledWith(expect.objectContaining({ detail: { action } }));
+      expect(assign).not.toHaveBeenCalled();
+    } else {
+      expect(assign).toHaveBeenCalledWith(href);
+      expect(listener).not.toHaveBeenCalled();
+    }
+  } finally {
+    window.removeEventListener(ROADMAP_KEY_EVENT, listener);
+    localStorage.removeItem("toolroll.commands.v1:board");
+  }
 });
 
 test("a late list preserves the selected object and a withdrawn choice never opens its replacement", async () => {
