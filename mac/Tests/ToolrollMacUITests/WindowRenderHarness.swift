@@ -3,6 +3,7 @@ import SwiftUI
 import Testing
 import ToolrollCore
 @testable import ToolrollApp
+import ToolrollRoadmapUI
 
 /// Draws real windows offscreen with demo data when TOOLROLL_WINDOW_OUT names a folder, for design review.
 @MainActor
@@ -13,11 +14,11 @@ func renderWindowsForReview() async throws {
     try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
     let shots: [(String, CGSize, (WorkbenchStore) -> AnyView, (WorkbenchStore) -> Void)] = [
         ("main", CGSize(width: 1280, height: 820), { AnyView(MainWorkbenchView(store: $0)) }, { _ in }),
-        ("roadmap", CGSize(width: 1280, height: 820), { AnyView(MainWorkbenchView(store: $0)) }, { $0.workspaceMode = .roadmap }),
-        ("fleet", CGSize(width: 1280, height: 820), { AnyView(MainWorkbenchView(store: $0)) }, { $0.workspaceMode = .fleet }),
-        ("archive", CGSize(width: 1280, height: 820), { AnyView(MainWorkbenchView(store: $0)) }, { $0.workspaceMode = .archive }),
-        ("canvas", CGSize(width: 1280, height: 820), { AnyView(MainWorkbenchView(store: $0)) }, { $0.workspaceMode = .canvas }),
-        ("automations", CGSize(width: 1280, height: 820), { AnyView(MainWorkbenchView(store: $0)) }, { $0.workspaceMode = .automations }),
+        ("roadmap", CGSize(width: 1100, height: 820), { s in AnyView(RoadmapWorkspaceView(controller: s.roadmapController, onSelectItem: { _ in }, onToggleInspector: {}, onOpenCommandPalette: {}, onOpenTask: { _ in }).background(ToolrollPalette.ground)) }, { _ in }),
+        ("fleet", CGSize(width: 1100, height: 820), { AnyView(LiveFleetView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
+        ("archive", CGSize(width: 1100, height: 820), { AnyView(ArchiveView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
+        ("canvas", CGSize(width: 1100, height: 820), { AnyView(CanvasWorkspaceView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
+        ("automations", CGSize(width: 1100, height: 820), { AnyView(AutomationsView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("home", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("lead", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { $0.openLeadCanvas() }),
         ("sidebar", CGSize(width: 300, height: 820), { AnyView(InboxSidebarView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
