@@ -4,6 +4,17 @@ import ToolrollCore
 import ToolrollSharedUI
 import struct ToolrollShared.HomeDecision
 
+// Native menus and popovers own the cancel shortcut while presented.
+@MainActor
+func canStopFromKeyboard() -> Bool {
+    guard let event = NSApp.currentEvent, event.type == .keyDown else { return true }
+    guard !event.isARepeat, NSApp.keyWindow?.attachedSheet == nil else { return false }
+    let responder = NSApp.keyWindow?.firstResponder
+    return !(responder is TerminalInputResponder) && (responder as? NSTextInputClient)?.hasMarkedText() != true
+}
+
+protocol TerminalInputResponder {}
+
 struct WorkHomeView: View {
     @Bindable var store: WorkbenchStore
     @State private var isComposerDropTargeted = false
@@ -188,6 +199,7 @@ struct WorkHomeView: View {
                                     Spacer(minLength: 6)
                                     if store.liveLeadTurn?.turnId != nil {
                                         Button {
+                                            guard canStopFromKeyboard() else { return }
                                             Task { await store.stopLeadTurn() }
                                         } label: {
                                             HStack(spacing: 4) {
@@ -201,6 +213,7 @@ struct WorkHomeView: View {
                                             .padding(.vertical, 4)
                                         }
                                         .buttonStyle(.plain)
+                                        .keyboardShortcut(.cancelAction)
                                     }
                                 }
 

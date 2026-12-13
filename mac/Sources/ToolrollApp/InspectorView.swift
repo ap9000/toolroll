@@ -403,7 +403,7 @@ private struct TerminalKeyCaptureView: NSViewRepresentable {
         nsView.onResize = onResize
     }
 
-    final class KeyCaptureNSView: NSView {
+    final class KeyCaptureNSView: NSView, TerminalInputResponder {
         var onInput: ((String) -> Void)?
         var onResize: ((Int, Int) -> Void)?
         private var lastCols: Int = 0

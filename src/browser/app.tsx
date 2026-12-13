@@ -1,4 +1,5 @@
 import { Fragment, startTransition, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { stopLeadTurn, useTurnEscape } from "./turn-escape.js";
 import { flushSync } from "react-dom";
 import { StatusGlyph, type GlyphKind } from "./ui/status-glyph.js";
 import type { FormEvent } from "react";
@@ -671,12 +672,20 @@ function useTaskThreadChat(controller: ReturnType<typeof useWorkspace>): ThreadC
   // Only a task page's thread watches here; every other conversation has its own LeadChat.
   const active = chat !== null && !!chat.taskId && !workspace.team && workspace.view?.kind === "task";
   const busy = chat !== null && chat.pendingTurnId !== null;
+  const [stopError, setStopError] = useState("");
+  useTurnEscape(active && busy, () => {
+    if (chat?.pendingTurnId == null) return;
+    void stopLeadTurn(workspace.csrf, chat.pendingTurnId).then(result => {
+      setStopError(result === "idle" ? "" : result);
+      void controller.check();
+    });
+  });
   const live = useLiveReply(chat, active && (busy || (draft.pending !== null && !sending)), () => { void controller.check(); });
   useLayoutEffect(() => { const el = box.current; if (el) { const phone = matchMedia("(max-width: 760px)").matches; el.style.height = phone ? "0px" : "auto"; el.style.height = `${Math.min(180, Math.max(phone ? 44 : 48, el.scrollHeight))}px`; } }, [draft.text]);
   if (!active || chat === null) return null;
   // A reply in progress doesn't disable sending: the next message waits in the lead queue.
   const disabled = sending || stale || offline || draft.pending !== null || !draft.text.trim();
-  const delivery = offline ? "Offline. Your draft stays in this tab." : sending ? "Sending…" : notice;
+  const delivery = offline ? "Offline. Your draft stays in this tab." : sending ? "Sending…" : (busy && stopError) || notice;
   const hint = TASK_MODES.find(one => one.id === mode)!.hint;
   return {
     entries: chat.messages.map(message => ({ key: `message-${message.id}`, at: message.createdAt, node:

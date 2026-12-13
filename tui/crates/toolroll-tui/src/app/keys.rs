@@ -23,6 +23,13 @@ impl App {
                 return vec![];
             }
         }
+        if key.code == KeyCode::Esc && key.modifiers.is_empty() && self.agents_screen.is_none()
+            && matches!(self.mode, Mode::Normal | Mode::ChatCompose(_)) && self.chat_focused()
+        {
+            if let Some(id) = self.chat.live_turn.as_ref().filter(|t| !t.done && !t.is_idle()).and_then(|t| t.turn) {
+                return vec![Effect::StopLead(id)];
+            }
+        }
         let switch_lead_key = key.code == KeyCode::F(2)
             || (key.code == KeyCode::Char('m') && key.modifiers.contains(KeyModifiers::CONTROL));
         if switch_lead_key && self.agents_screen.is_none() {
@@ -1182,6 +1189,15 @@ impl App {
                 }
                 _ => {}
             }
+        }
+        if key.code == KeyCode::Esc && key.modifiers.is_empty()
+            && self.tab != Tab::Diff && !self.chat_focused()
+            && !crate::thread::shipping(self)
+            && self.thread_selected().is_some_and(|id| self.threads.rows.iter().any(|row| {
+                row.id == id && matches!(row.turn.as_deref(), Some("admitted" | "running"))
+            }))
+        {
+            return self.run_action(Action::ThreadStop);
         }
         // The Diff tab's keys apply only when the Detail panel is focused (never stealing j/k or n from the task list).
         if self.effective_focus() == Focus::Detail && !self.chat_focused() && self.tab == Tab::Diff

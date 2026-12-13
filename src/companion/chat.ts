@@ -56,6 +56,7 @@ export type CompanionChatError = EngineError;
 
 export interface CompanionChatHandlers {
   chatRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
+  chatStop: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => boolean;
   chatSend: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   chatCardConfirm: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   chatCardDismiss: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
@@ -931,6 +932,20 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
 
   return {
     chatRead: (principal, params) => { admit(principal); const read = readThread(principal, threadParam(params)); admit(principal); return read; },
+    chatStop: (principal, params) => {
+      const stopped = store.transact(() => {
+        admit(principal);
+        const who = approverOf(principal);
+        const { scope } = resolveThread(principal, threadParam(params));
+        const thread = store.liveLeadThreadFor(who.name, scope);
+        const live = store.liveLeadTurnFor(who.name);
+        if (!thread || thread.ceilingDigest !== who.ceilingDigest || !live || live.thread !== thread.id ||
+          live.id !== params["turn"] || sendProblem(scope) !== null) return false;
+        return store.failLiveLeadTurnsFor(who.name, "stopped", runtime.clock(), true, live.id) === 1;
+      });
+      if (stopped) deps.onMutated?.();
+      return stopped;
+    },
     chatSend: (principal, params) => { admit(principal); return sendMessage(principal, params); },
     chatCardConfirm: (principal, params) => cardConfirm(principal, params),
     chatCardDismiss: (principal, params) => cardDismiss(principal, params),

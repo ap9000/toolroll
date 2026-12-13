@@ -786,6 +786,11 @@ impl Loop {
                 let res = client.chat_take_back(project.as_deref(), message_id).await;
                 let _ = tx.send(Msg::ChatTakenBack(res));
             })),
+            Effect::StopLead(turn) => drop(tokio::spawn(async move {
+                let id = turn.to_string();
+                let result = client.act("/chat/mate/stop", &[("turn", id.as_str()), ("return", "/chat")], "Stop requested.").await;
+                let _ = tx.send(Msg::Acted(result));
+            })),
             Effect::FetchDirections => drop(tokio::spawn(async move {
                 let _ = tx.send(Msg::Directions(client.list_directions().await));
             })),

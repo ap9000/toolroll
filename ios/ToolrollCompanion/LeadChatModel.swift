@@ -1033,6 +1033,19 @@ final class LeadChatModel {
     // MARK: Sending
 
     /// The tap on Send: one new key, the bubble at once, then delivery.
+    func stopTurn() async {
+        guard let app, let live, !live.done else { return }
+        let scope = bookIdentity, target = thread, turn = live.turn
+        do {
+            let stopped = try await app.chatFetch(scope: scope) { try await $0.chatStop(thread: target, turn: turn) }
+            guard bookIdentity == scope, target == thread else { return }
+            if !stopped { notice = "This turn is no longer available to stop." }
+            await refresh()
+        } catch {
+            if bookIdentity == scope && target == thread { notice = "Couldn’t stop this turn. Check your Mac and try again." }
+        }
+    }
+
     func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let files = attachments

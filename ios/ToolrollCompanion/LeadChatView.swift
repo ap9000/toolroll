@@ -5,6 +5,13 @@ import UniformTypeIdentifiers
 import ToolrollCompanionCore
 import ToolrollSharedUI
 
+private extension UIView {
+    var composingText: Bool {
+        if isFirstResponder, let input = self as? UITextInput { return input.markedTextRange != nil }
+        return subviews.contains { $0.composingText }
+    }
+}
+
 /// Work and Lead, side by side.
 struct RootTabs: View {
     let appState: CompanionAppState
@@ -79,7 +86,20 @@ struct LeadChatView: View {
             .background(ToolrollTheme.paper.ignoresSafeArea())
             .environment(\.showsStaleData, chat.stale)
             .toolbar(.hidden, for: .navigationBar)
-            .safeAreaInset(edge: .bottom) { composerArea }
+            .safeAreaInset(edge: .bottom) {
+                VStack {
+                    if chat.live?.done == false {
+                        Button("Stop") {
+                            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                            guard !scenes.contains(where: { $0.keyWindow?.composingText == true }) else { return }
+                            Task { await chat.stopTurn() }
+                        }
+                            .keyboardShortcut(.cancelAction)
+                            .frame(minHeight: 44)
+                    }
+                    composerArea
+                }
+            }
         }
         .discardingLinks()
         .onAppear {

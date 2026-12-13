@@ -41,10 +41,11 @@ Mac and iPad use a split view. Desktop web follows the Mac. On iPhone and narrow
 | Destinations in order | ⌘1…⌘5 | ⌘1…⌘5 | `g h`, `g l`, `g c`, `g a`, `g s` | Tabs and Settings sheet |
 | Back and forward | ⌘[ and ⌘] | ⌘[ and ⌘] | JumpBack | Back |
 | Settings | ⌘, | ⌘, | `,` | Sheet |
+| Stop the running turn | Esc | Esc | Esc | Stop or Esc |
 | Stop all agent work on this computer | ⌘⎋ | ⌘⎋ | Ctrl-C twice | Stop in Live Activity |
 | Help | ⌘/ | ⌘/ | `?` | — |
 
-While the terminal has input focus, pass keys through except for Stop all and Activity. Keep a visible control for shortcuts reserved by the browser or OS. A shortcut or gesture starts the same confirmation as the button.
+Escape dismisses an open menu or popover first. Leave text composition to the input method. While the terminal has input focus, pass keys through except for Stop all and Activity. Keep a visible control for shortcuts reserved by the browser or OS. A shortcut or gesture starts the same confirmation as the button.
 
 ## Materials and tokens
 

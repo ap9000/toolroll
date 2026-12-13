@@ -1,3 +1,4 @@
+import { useTurnEscape } from "../turn-escape.js";
 import { useContext, useEffect, useRef, useState, type ReactElement } from "react";
 import { keyed } from "../mutation-key.js";
 import { KActs, KButton, KLinkButton, KNotice, KNote, KTextarea } from "../ui/kit/index.js";
@@ -49,6 +50,8 @@ export function CodeThreadView({ view }: { view: BrowserCodeThreadView }) {
   const [changes, setChanges] = useState<{ loaded: boolean; status: string; diff: string; truncated: boolean; error: string } | null>(null);
   const [changesBusy, setChangesBusy] = useState(false);
   const convRef = useRef<HTMLDivElement>(null);
+  useTurnEscape(Boolean(selected && selected.turnId && CODE_ACTIVE_STATUSES.has(selected.status)), () =>
+    document.querySelector<HTMLButtonElement>('#coding-controls [data-coding-form="stop"] button')?.click());
 
   useEffect(() => {
     setSelected(view.selected);
@@ -684,6 +687,22 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
 
   const selectedUnready = agents.find(a => a.id === selectedProvider)?.ready === false;
 
+  const [stopping, setStopping] = useState(false);
+  async function stopTurn() {
+    if (stopping) return;
+    setStopping(true);
+    try {
+      const response = await fetch(`/engine/direct-chats/${encodeURIComponent(view.id)}/stop`, {
+        method: "POST", headers: keyed({ accept: "application/json" }), body: new URLSearchParams({ csrf }),
+      });
+      if (!response.ok || !(await response.json()).ok) throw new Error();
+      window.location.reload();
+    } catch {
+      setSwitchError("Couldn’t stop this turn. Refresh and try again.");
+      setStopping(false);
+    }
+  }
+  useTurnEscape(view.running && !stopping, () => { void stopTurn(); });
   async function applyHarnessSwitch(next: { provider: string; modelId: string; effort: string }) {
     setSelectedProvider(next.provider);
     setSelectedModel(next.modelId);
@@ -786,7 +805,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
           {switchError !== null && <KNotice>{switchError}</KNotice>}
           {view.running ? (
             <>
-              <KNote>It's working on your last message. You can pick the next harness above while it finishes.</KNote>
+              <KButton type="button" label={stopping ? "Stopping…" : "Stop"} onClick={() => { void stopTurn(); }} disabled={stopping} />
               {view.queuedFollowUp !== null && view.queuedFollowUp !== undefined && <QueuedFollowUpNote queued={view.queuedFollowUp} />}
             </>
           ) : (

@@ -12924,9 +12924,9 @@ export class Store {
   /** Revocation's companion for a loop in flight (finding 5): every live
    * turn of the approver fails NOW, charged its whole reservation, its
    * generation moved so the returning loop's terminal CAS loses. */
-  failLiveLeadTurnsFor(approver: string, reason: string, now: Date, privateOnly = false): number {
+  failLiveLeadTurnsFor(approver: string, reason: string, now: Date, privateOnly = false, onlyTurn?: number): number {
     return this.transact(() => {
-      const rows = this.getAll("SELECT id, session, reserved_microusd AS reserved FROM mate_turn WHERE approver = ? AND state IN ('queued','running') AND (?=0 OR NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=mate_turn.thread))", approver, privateOnly ? 1 : 0);
+      const rows = this.getAll("SELECT id, session, reserved_microusd AS reserved FROM mate_turn WHERE approver = ? AND state IN ('queued','running') AND (?=0 OR NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=mate_turn.thread)) AND (? IS NULL OR id=?)", approver, privateOnly ? 1 : 0, onlyTurn ?? null, onlyTurn ?? null);
       for (const row of rows) {
         const id = Number(row["id"]);
         this.runSql("UPDATE mate_turn SET state = 'failed', failure_reason = ?, generation = generation + 1, settled_microusd = ?, finished_at = ? WHERE id = ?", reason, Number(row["reserved"]), now.toISOString(), id);

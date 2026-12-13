@@ -1266,6 +1266,7 @@ public struct AgentChatView: View {
                 Spacer()
                 if isRunning {
                     Button {
+                        guard canStopFromKeyboard(), !isHarnessSwitcherOpen, !isUsagePopoverOpen, !isPosturePopoverOpen else { return }
                         store.stopChatThread(threadId: thread.id)
                     } label: {
                         HStack(spacing: 4) {
@@ -1276,6 +1277,7 @@ public struct AgentChatView: View {
                         .font(.system(size: 12, weight: .medium))
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                    .keyboardShortcut(.cancelAction)
                 }
                 if !draft.isQueued {
                     Button {

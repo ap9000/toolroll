@@ -90,6 +90,7 @@ fn lead_chat_renders_pinned_rail_cards_and_passes_drawn_pairs_contrast() {
     let fx = app.update(Msg::Signal(LiveSignal::Turn {
         room: "chat".into(),
         turn: LiveTurn {
+            turn: None,
             state: Some("idle".into()),
             steps: vec![],
             phase: String::new(),
@@ -120,12 +121,23 @@ fn lead_chat_renders_pinned_rail_cards_and_passes_drawn_pairs_contrast() {
 }
 
 #[test]
+fn escape_stops_only_the_identified_turn_and_keeps_the_draft() {
+    let mut app = loaded_app();
+    app.key(key('C'));
+    app.key(key('a'));
+    app.chat.live_turn = Some(serde_json::from_value(json!({"turn": 72, "phase": "writing"})).unwrap());
+    assert!(matches!(app.key(code(KeyCode::Esc)).as_slice(), [Effect::StopLead(72)]));
+    assert!(matches!(app.mode, Mode::ChatCompose(ref draft) if draft == "a"));
+}
+
+#[test]
 fn live_turn_streams_status_collapsible_tools_and_partial_text() {
     let mut app = loaded_app();
     let fx = app.key(key('C'));
     answer(&mut app, fx);
 
     let turn = LiveTurn {
+        turn: Some(72),
         state: None,
         steps: vec![LiveTurnStep {
             tools: vec!["read tasks".into(), "inspect diff".into()],
@@ -179,6 +191,7 @@ fn live_turn_streams_status_collapsible_tools_and_partial_text() {
     let fx = app.update(Msg::Signal(LiveSignal::Turn {
         room: "chat".into(),
         turn: LiveTurn {
+            turn: None,
             state: None,
             steps: vec![],
             phase: "done".into(),

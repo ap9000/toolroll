@@ -2,6 +2,7 @@
  * chat look (DESIGN.md "Composer"; prototype pages/setup.js chatView). Yours: a soft bubble on the right, its
  * time and Edit below it. The lead's: plain text under its mark and name, code blocks with Copy, what it proposed as
  * slim rows, then Copy and Retry. Sending, the receipt and the queue are useWorkspace's (app.tsx), unchanged. */
+import { stopLeadTurn, useTurnEscape } from "./turn-escape.js";
 import { Fragment, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
@@ -14,7 +15,6 @@ import { ChatMark, LiveReplyBubble, useLiveReply } from "./live-reply.js";
 import { KButton, KComposer, KLinkButton, KOverlay, KPageHeader, type KComposerAttachment } from "./ui/kit/index.js";
 import { fullWhen, shortWhen } from "../when.js";
 import type { useWorkspace } from "./app.js";
-import { keyed } from "./mutation-key.js";
 import { renderNow, renderZone } from "./render-env.js";
 import { ATTACHMENT_ACCEPT, formatAttachmentBytes, uploadChatAttachment, validateAttachmentFile } from "./chat-attachments.js";
 import { makePastedSnippetFile, newestOperatorMessageId, takeBackRemainingMs } from "./smart-composer.js";
@@ -381,15 +381,10 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const stop = async () => {
     if (chat.pendingTurnId === null || stopping === "busy") return;
     setStopping("busy");
-    try {
-      const response = await fetch("/chat/mate/stop", { method: "POST", credentials: "same-origin", redirect: "manual", headers: keyed({}),
-        body: new URLSearchParams({ csrf: workspace.csrf, turn: String(chat.pendingTurnId), return: window.location.pathname + window.location.search }) });
-      setStopping(response.type === "opaqueredirect" || response.ok ? "idle" : "It didn't stop. Try again.");
-    } catch {
-      setStopping("It didn't stop. Check your connection and try again.");
-    }
+    setStopping(await stopLeadTurn(workspace.csrf, chat.pendingTurnId));
     void controller.check();
   };
+  useTurnEscape(busy && commandMatches.length === 0, () => { void stop(); });
   const previous = !dock ? chat.previous?.messages ?? [] : [];
   // The messages the page opened with: only ones arriving later fade in.
   const opened = useRef<ReadonlySet<number>>(new Set(chat.messages.map(message => message.id)));

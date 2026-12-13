@@ -335,6 +335,16 @@ describe("the watch (F7)", () => {
     if (watch.ok) watch.unsubscribe();
   });
 
+  test("a stale stop never cancels a queued message and a revoked phone cannot stop", () => {
+    const { chat } = harness(), phone = pairPhone("dev-a");
+    send(chat, phone, "Keep this message", KEY(1));
+    const stop = () => chat.chatStop(phone, { thread: LEAD, turn: 41 });
+    expect(stop()).toBe(false);
+    expect(counts().queued).toBe(1);
+    revokePairedDeviceRecord(store.handle, "dev-a", clock(), "removed");
+    expect(stop).toThrow();
+  });
+
   test("a running reply in the thread streams as bounded turn records, then a `changed` when it ends", async () => {
     const { chat } = harness();
     const phone = pairPhone("dev-a");

@@ -178,6 +178,7 @@ describe("streams and links (L3–L6)", () => {
 describe("lead chat routes (ADR 0006)", () => {
   const chat = (over: Partial<CompanionChatHandlers> = {}): CompanionChatHandlers => ({
     chatRead: () => ({ v: 1, key: "lead", messages: [] }),
+    chatStop: () => false,
     chatSend: () => { throw new CompanionChatError("rate_limited", "You're sending quickly."); },
     chatCardConfirm: () => ({ card: 1, ok: true, state: "confirmed", said: "Done.", task: null, replayed: false }),
     chatCardDismiss: () => ({ card: 1, dismissed: true, replayed: false }),

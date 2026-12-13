@@ -882,6 +882,7 @@ pub const JUMPS_KEPT: usize = 20;
 /// What the loop does for an update.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
+    StopLead(i64),
     FetchWork,
     /// The agents on this computer (GET /engine/agents), read while there are no tasks: the first run's lines.
     FetchAgents,

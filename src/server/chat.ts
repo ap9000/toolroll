@@ -873,7 +873,7 @@ export function createChatHandlers(
     // A stopped direct-API turn is conservatively charged its reserved
     // worst case: dispatch may already have happened. Membership turns
     // reserve zero. The conversation itself stays live.
-    store.failLiveLeadTurnsFor(who.name, "stopped", now);
+    store.failLiveLeadTurnsFor(who.name, "stopped", now, true, live.id);
     noteLead(who.session.csrf, live.id, "stopped — the conversation is still open");
     return redirect(response, chatReturnWithLatest(back));
   }
