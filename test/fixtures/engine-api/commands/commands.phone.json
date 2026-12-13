@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "id": "release.approve",
+  "title": "Approve release",
+  "aliases": ["/release approve"],
+  "symbol": "approvals",
+  "group": "Tasks",
+  "args": [{"name": "task", "type": "task", "required": true, "default": "focused"}],
+  "context": ["card"],
+  "result": "sheet",
+  "minimum": {"kind": "paired", "scope": "act", "passkey": "live"},
+  "availability": {"state": "available"},
+  "transports": ["ios"],
+  "next": "review",
+  "protected": "release",
+  "background": false,
+  "suggest": 0,
+  "source": "core"
+}

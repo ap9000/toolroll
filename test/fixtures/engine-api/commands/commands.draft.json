@@ -1,0 +1,23 @@
+{
+  "v": 1,
+  "id": "proj:progress",
+  "title": "Draft a progress update",
+  "aliases": ["/progress"],
+  "symbol": "chat",
+  "group": "Project",
+  "args": [
+    {"name": "period", "type": "duration", "min": 1, "max": 7, "unit": "days"},
+    {"name": "format", "type": "enum", "required": true, "enum": ["brief", "detailed"]}
+  ],
+  "context": ["thread.project"],
+  "result": "insert",
+  "minimum": {"kind": "client", "scope": "read"},
+  "availability": {"state": "available"},
+  "transports": ["web-local"],
+  "next": "pick-argument",
+  "consequence": "You can edit the draft before sending it.",
+  "background": false,
+  "suggest": 0,
+  "source": "user:project",
+  "provenance": {"label": "From the project", "path": ".toolroll/commands/progress.md"}
+}

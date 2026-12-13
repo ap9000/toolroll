@@ -1,0 +1,24 @@
+{
+  "v": 1,
+  "id": "task.approve",
+  "title": "Review plan",
+  "aliases": ["/approve"],
+  "symbol": "approvals",
+  "group": "Tasks",
+  "args": [{"name": "task", "type": "task", "required": true, "default": "focused"}],
+  "context": ["global", "thread.task", "card"],
+  "result": "sheet",
+  "minimum": {
+    "kind": "route", "scope": "step-up", "role": "any", "roleBrowser": false,
+    "callers": ["cookie"], "viewer": false, "freshness": "allowlist",
+    "project": "task", "limited": "resource", "needsProject": false,
+    "local": "allow", "localAct": "approve-plan", "proof": "console"
+  },
+  "availability": {"state": "available"},
+  "transports": ["web-local", "mac-local", "tui-local"],
+  "next": "review",
+  "protected": "approval",
+  "background": false,
+  "suggest": 10,
+  "source": "core"
+}

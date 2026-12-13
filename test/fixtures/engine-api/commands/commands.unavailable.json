@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "id": "nav.back",
+  "title": "Back",
+  "aliases": [],
+  "symbol": "back",
+  "group": "Navigation",
+  "args": [],
+  "context": ["global"],
+  "result": "client",
+  "minimum": {"kind": "client", "scope": "none"},
+  "availability": {"state": "unavailable", "reason": "You’re at the first page."},
+  "transports": ["web-local"],
+  "next": "open",
+  "background": false,
+  "suggest": 0,
+  "source": "core"
+}
