@@ -12,7 +12,7 @@ import type { ServerRuntime } from "./runtime.js";
 import { viewScreen } from "./screen.js";
 import type { Who } from "./session.js";
 
-function reader(runtime: ServerRuntime, who: Who, request: IncomingMessage) {
+export function libraryReader(runtime: ServerRuntime, who: Who, request: IncomingMessage) {
   if (who.via !== "cookie") return null;
   return libraryActor(runtime.store, who.name, who.session.generation, runtime.visible,
     runtime.leadPrincipal(who)?.ceilingDigest, () => rereadBrowser(runtime, request, who) !== null);
@@ -20,13 +20,13 @@ function reader(runtime: ServerRuntime, who: Who, request: IncomingMessage) {
 
 /** Only an admitted General item resolves to null. Hidden and missing resolve to undefined. */
 export function libraryProject(runtime: ServerRuntime, who: Who, request: IncomingMessage, id: string) {
-  const actor = reader(runtime, who, request);
+  const actor = libraryReader(runtime, who, request);
   return actor ? admitted(actor, id).items[0]?.repo : undefined;
 }
 
 /** Project Settings links to the same stable item as Library, only for its current reader. */
 export function projectCanvas(runtime: ServerRuntime, ctx: HandlerContext, repo: string): string | null {
-  const actor = reader(runtime, ctx.who, ctx.request);
+  const actor = libraryReader(runtime, ctx.who, ctx.request);
   if (!actor) return null;
   const origin = runtime.store.handle.prepare("SELECT item_id FROM library_origin WHERE adapter='canvas' AND scope_key=? AND native_id='canvas'").get(repo);
   if (!origin) return null;
@@ -43,7 +43,7 @@ function filters(params: URLSearchParams): LibraryQuery | null {
 
 export function libraryHandlers(runtime: ServerRuntime, indexState: () => LibraryView["indexState"]) {
   async function read({ url, who, request, response, now, route }: HandlerContext) {
-    const actor = reader(runtime, who, request);
+    const actor = libraryReader(runtime, who, request);
     const json = (status: number, answer: unknown) => respond(response, status, "application/json", JSON.stringify(answer));
     const missing = () => json(404, { error: "Item unavailable." });
     if (!actor) return missing();

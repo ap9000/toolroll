@@ -26,7 +26,7 @@ const LIMITED_ACCESS = {
   'engine.library.download': 'unscoped',
   'engine.canvas.capture': 'unscoped', 'engine.canvas.status': 'unscoped',
   'code.page': 'self', 'projects.page': 'unscoped', 'projects.project': 'unscoped', 'projects.map': 'unscoped', 'projects.flaky': 'unscoped',
-  'home': 'collection', 'search': 'collection', 'morning': 'collection', 'activity': 'collection', 'inbox': 'collection', 'work': 'collection', 'next': 'collection',
+  'home': 'collection', 'engine.commands': 'collection', 'search': 'collection', 'morning': 'collection', 'activity': 'collection', 'inbox': 'collection', 'work': 'collection', 'next': 'collection',
   'archive.page': 'collection', 'work.put-away': 'collection', 'work.put-away.apply': 'collection', 'work.move-to-roadmap.preview': 'collection', 'work.move-to-roadmap': 'collection', 'task.act.archive': 'resource', 'task.act.restore': 'resource', 'task.act.move-to-roadmap': 'resource',
   'board': 'collection', 'review': 'collection', 'ledger': 'unscoped', 'done': 'collection',
   // Retired pages (P1.4) admit exactly as their target, Tasks, does; a push's /n/<n> resolves under the viewer's own access.

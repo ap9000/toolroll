@@ -12,6 +12,7 @@
     "canvas.alias": {"kind":"alias","path":"/canvas","to":"/library"},
     "canvas.item": {"kind":"alias","path":"/canvas/one","to":"/library"},
     "engine.library.items": {"kind":"data","path":"/engine/library/items","what":"Library list"},
+    "engine.commands": {"kind":"data","path":"/engine/commands","what":"Available commands and visible items"},
     "engine.library.search": {"kind":"data","path":"/engine/library/search","what":"Library search results"},
     "engine.library.item": {"kind":"data","path":"/engine/library/items/one","what":"Saved item"},
     "engine.library.image": {"kind":"data","path":"/engine/library/items/one/image","what":"Canvas or chat image"},

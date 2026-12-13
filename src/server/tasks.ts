@@ -400,7 +400,11 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       : null;
     // An idea's link (or any ?text=) puts words in the box: bounded to what the box takes, nothing filed.
     const text = ctx.url.searchParams.get("text");
-    return newTaskScreen(ctx, 200, null, prefill, text === null ? null : text.slice(0, 200));
+    const project = ctx.url.searchParams.get("project");
+    if (project !== null && (!visible(project) || !runtime.sidebarProjects().some(one => one.path === project))) {
+      return refuse(ctx.response, ctx.who, 404, "That project is unavailable.", "/tasks/new");
+    }
+    return newTaskScreen(project === null ? ctx : { ...ctx, project }, 200, null, prefill, text === null ? null : text.slice(0, 200));
   }
 
   async function showTask(ctx: HandlerContext): Promise<void> {
