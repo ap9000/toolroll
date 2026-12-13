@@ -47,7 +47,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { dirname, join } from "node:path";
-import { here, flag, loadPlaywright, option, stopOwned } from "./e2e-kit.mjs";
+import { checkedEnv, here, flag, loadPlaywright, option, stopOwned } from "./e2e-kit.mjs";
 import { chromiumLaunchOptions } from "./chrome-launch.mjs";
 import { calibrate, openPhone, phoneShape, speedPages, startWorld } from "./speed-measure.mjs";
 import { calibrationDrift } from "./speed-stats.mjs";
@@ -106,7 +106,7 @@ try {
   front = world.front;
   const { base, facts, lines } = world;
   const { chromium } = await loadPlaywright();
-  const browser = await chromium.launch(chromiumLaunchOptions({ headless: true }, { ephemeral: true })), mainBrowser = browser;
+  const browser = await chromium.launch(chromiumLaunchOptions({ headless: true, env: checkedEnv(world.env) }, { ephemeral: true })), mainBrowser = browser;
   try {
     const before = await calibrate(browser);
     if (flag("--write-reference")) console.log(`reference for this computer: ${JSON.stringify({ browserBenchMs: Math.round(before.browserBenchMs * 10) / 10, nodeBenchMs: Math.round(before.nodeBenchMs * 10) / 10 })}`);
@@ -124,7 +124,7 @@ try {
       // The slow phone's first way in reads the server and the resources; a second profile only times the visits.
       const primary = profile === "slow" && protocol === PROTOCOLS[0];
       // The h2 pass has a browser of its own that trusts the front's certificate.
-      const browser = protocol === "h2" ? await chromium.launch(chromiumLaunchOptions({ headless: true, args: [`--ignore-certificate-errors-spki-list=${front.spki}`] }, { ephemeral: true })) : mainBrowser;
+      const browser = protocol === "h2" ? await chromium.launch(chromiumLaunchOptions({ headless: true, env: checkedEnv(world.env), args: [`--ignore-certificate-errors-spki-list=${front.spki}`] }, { ephemeral: true })) : mainBrowser;
       const { cookie, visit, newContext } = await openPhone(browser, world, protocol, shape, TRACE);
 
       for (const [label, path] of pages) {
