@@ -255,3 +255,30 @@ a.lc-card-row:focus-visible { outline: 2px solid var(--so-ring); outline-offset:
 @media (max-width:760px) {
   .lead-brief-detail { margin-top: -.375rem; padding-bottom: 0; line-height: 1.35; pointer-events: none; }
 }
+
+/* Chat v2 (thread-view.tsx): one list for every thread. Rows stay out of layout while off screen; nothing here draws a
+   border or a pill: fill, spacing and weight group the rows (DESIGN.md principle 2). */
+.tv { display: flex; flex-direction: column; gap: 22px; outline: none; }
+.tv:focus-visible { box-shadow: 0 0 0 2px var(--so-focus, var(--so-ink)) inset; border-radius: 8px; }
+.tv-row { content-visibility: auto; contain-intrinsic-size: auto 72px; min-width: 0; }
+.tv-row:focus { outline: none; }
+.tv-row:focus-visible > :first-child { box-shadow: 0 0 0 2px var(--so-focus, var(--so-ink)); border-radius: 8px; }
+.tv-earlier { display: flex; justify-content: center; }
+.tv-tile { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; background: var(--so-raised); color: var(--so-ink); font: 600 11px/1 var(--so-font); }
+.tv-pending, .tv-pin-kind, .tv-by, .tv-aside-tag { font-size: 11.5px; color: var(--so-muted); }
+.tv-aside-tag { font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase; font-size: 10.5px; }
+.tv-aside { display: grid; gap: 4px; padding: 8px 12px; border-radius: 10px; background: var(--so-raised); color: var(--so-muted); }
+.tv-aside-text, .tv-pin-text, .tv-question { margin: 0; font: var(--so-typography-body-reading); line-height: 1.5; color: var(--so-ink); white-space: pre-wrap; }
+.tv-aside-text { color: var(--so-muted); }
+.tv-pin { display: grid; gap: 6px; padding: 10px 14px; border-radius: 12px; background: var(--so-raised); }
+.tv-decision { display: grid; gap: 4px; padding: 10px 14px; border-radius: 12px; background: var(--so-raised); }
+.tv-decision-open { background: var(--so-cell, var(--so-raised)); }
+.tv-needs { color: var(--so-ink); }
+.tv-options, .tv-card-state { margin: 0; font-size: 12.5px; color: var(--so-muted); }
+.tv-open { font-size: 13px; font-weight: 600; justify-self: start; }
+.tv-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.tv-card { display: flex; gap: var(--so-space-sm); align-items: baseline; font-size: 13px; }
+.tv-new { display: flex; align-items: center; gap: var(--so-space-sm); margin: 0 0 14px; font-size: 11.5px; font-weight: 600; color: var(--so-ink); }
+.tv-new::before, .tv-new::after { content: ""; flex: 1; height: 1px; background: var(--so-line); }
+.tv-history { display: grid; gap: var(--so-space-sm); }
+@media (prefers-reduced-motion: reduce) { .lc .lc-msg.lc-new { animation: none; } }
