@@ -147,15 +147,17 @@ struct BrowserHomeView: View {
                                     .keyboardType(.URL)
                                     .submitLabel(.go)
                                     .onSubmit { openProfile("work", url: quickUrl) }
-                                    .padding(.horizontal, 12)
-                                    .frame(minHeight: 42)
-                                    .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
+                                    .padding(.horizontal, 14)
+                                    .frame(minHeight: 44)
+                                    .background(ToolrollTheme.surface, in: Capsule())
                                 Button("Go") { openProfile("work", url: quickUrl) }
-                                    .buttonStyle(PillButtonStyle(filled: true))
+                                    .buttonStyle(.borderedProminent)
+                                    .buttonBorderShape(.capsule)
+                                    .controlSize(.large)
+                                    .fontWeight(.semibold)
                                     .disabled(quickUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || openingProfile != nil)
                             }
-                            Text("Persistent isolated Chrome profiles on your Mac — cookies stay logged in without touching your daily browser.")
+                            Text("Opens in its own Chrome profile on your Mac, so sign-ins stay and your everyday browser isn't touched.")
                                 .font(.footnote)
                                 .foregroundStyle(ToolrollTheme.muted)
                         }
@@ -200,13 +202,9 @@ struct BrowserHomeView: View {
                                                             .foregroundStyle(ToolrollTheme.ink)
                                                         if profile.activeSession?.takeover == true {
                                                             StatusLabel(word: "Takeover", tone: .needs)
-                                                        } else if profile.activeSession != nil {
-                                                            Text("Live")
-                                                                .font(.caption.weight(.semibold))
-                                                                .foregroundStyle(ToolrollTheme.info)
                                                         }
                                                     }
-                                                    Text(profile.activeSession.map { $0.origin.isEmpty ? $0.url : $0.origin } ?? "Asleep (0 MB RAM) · tap to open")
+                                                    Text(profile.activeSession.map { "Open · " + ($0.origin.isEmpty ? $0.url : $0.origin) } ?? "Asleep · tap to open")
                                                         .font(.footnote)
                                                         .foregroundStyle(ToolrollTheme.muted)
                                                         .lineLimit(1)

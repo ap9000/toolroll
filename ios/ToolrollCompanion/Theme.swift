@@ -94,9 +94,8 @@ struct SectionLabel: View {
     init(_ text: String) { self.text = text }
 
     var body: some View {
-        Text(text.uppercased())
-            .font(.caption.weight(.semibold))
-            .tracking(0.4)
+        Text(text)
+            .font(.footnote.weight(.semibold))
             .foregroundStyle(ToolrollTheme.muted)
             .accessibilityAddTraits(.isHeader)
     }
