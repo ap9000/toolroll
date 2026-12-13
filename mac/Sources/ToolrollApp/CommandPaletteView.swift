@@ -12,10 +12,11 @@ public struct CommandPaletteView: View {
     }
 
     private var results: [PaletteItem] {
-        CommandPaletteEngine.filter(items: store.paletteItems(), query: query)
+        CommandPaletteEngine.filter(items: store.paletteItems(), query: query, preferredGroups: store.paletteGroups)
     }
 
     public var body: some View {
+        let results = results
         ZStack {
             Color.black.opacity(0.22)
                 .ignoresSafeArea()
@@ -29,7 +30,7 @@ public struct CommandPaletteView: View {
                         .font(.system(size: 13))
                         .foregroundStyle(ToolrollPalette.muted)
 
-                    TextField("Jump to a task, chat, project, or action…", text: $query)
+                    TextField("Search actions, tasks and roadmap items…", text: $query)
                         .textFieldStyle(.plain)
                         .font(.system(size: 14))
                         .foregroundStyle(ToolrollPalette.ink)
@@ -50,12 +51,21 @@ public struct CommandPaletteView: View {
                     ScrollView {
                         LazyVStack(spacing: 2) {
                             if results.isEmpty {
-                                Text("No matching commands or tasks.")
+                                Text("No matches")
                                     .font(.system(size: 12.5))
                                     .foregroundStyle(ToolrollPalette.muted)
                                     .padding(20)
                             } else {
                                 ForEach(Array(results.enumerated()), id: \.element.id) { idx, item in
+                                    if idx == 0 || item.group != results[idx - 1].group {
+                                        Text(item.group.rawValue)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(.horizontal, 10)
+                                            .padding(.top, 6)
+                                            .accessibilityAddTraits(.isHeader)
+                                    }
                                     paletteRow(item, isSelected: idx == selectedIndex)
                                         .id(idx)
                                         .onTapGesture {
@@ -102,25 +112,23 @@ public struct CommandPaletteView: View {
 
     private func paletteRow(_ item: PaletteItem, isSelected: Bool) -> some View {
         HStack(spacing: 10) {
-            Text(item.category)
-                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundStyle(ToolrollPalette.muted)
-                .frame(width: 82, alignment: .leading)
-
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title)
                     .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(ToolrollPalette.ink)
                     .lineLimit(1)
-                Text(item.subtitle)
-                    .font(.system(size: 11))
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .lineLimit(1)
+                if !item.subtitle.isEmpty {
+                    Text(item.subtitle)
+                        .font(.callout)
+                        .foregroundStyle(.primary)
+                        .lineLimit(isSelected ? 2 : 1)
+                        .help(item.subtitle)
+                }
             }
 
             Spacer()
 
-            if let hint = item.shortcutHint {
+            if let hint = shortcutHint(for: item) {
                 Text(hint)
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(ToolrollPalette.muted)
@@ -138,7 +146,21 @@ public struct CommandPaletteView: View {
         .contentShape(Rectangle())
     }
 
+    private func shortcutHint(for item: PaletteItem) -> String? {
+        let command: CommandKey
+        switch item.action {
+        case .toggleInspector: command = .inspector
+        case .toggleRoadmapLayout: command = .sidebar
+        case .newRoadmapItem, .filterRoadmap, .turnRoadmapItemIntoTask:
+            return store.workspaceMode == .roadmap ? item.shortcutHint : nil
+        default: return item.shortcutHint
+        }
+        let key = store.alternative(command)
+        return key.isEmpty ? "⌘\(command.definition.key.uppercased())" : "⌃⌘\(key)"
+    }
+
     private func executeSelected() {
+        let results = results
         guard results.indices.contains(selectedIndex) else { return }
         let action = results[selectedIndex].action
         Task { await store.executePaletteAction(action) }

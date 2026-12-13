@@ -3296,6 +3296,25 @@ public final class WorkbenchStore {
         return terminalsResponse?.sessions.filter { $0.endedAt == nil }.count ?? 0
     }
 
+    var paletteGroups: [PaletteGroup] {
+        if isSetupOpen { return [.workspace] }
+        switch workspaceMode {
+        case .roadmap: return [.roadmap, .view]
+        case .decide: return [.decisions, .tasks]
+        case .archive: return [.tasks, .workspace]
+        case .fleet: return [.workspace, .people, .tasks]
+        case .canvas, .automations: return [.view, .workspace]
+        case .workbench:
+            if selectedCliThreadId != nil || (isInspectorVisible && inspectorTab == .terminal)
+                || (selectedTaskId != nil && taskViewMode == .terminal) {
+                return [.terminal, .view, .task]
+            }
+            if selectedChatThreadId != nil || showLeadConversation { return [.view, .workspace] }
+            if selectedTaskId != nil { return [.task, .results, .terminal, .people] }
+            return [.tasks, .decisions, .workspace]
+        }
+    }
+
     public func paletteItems() -> [PaletteItem] {
         CommandPaletteEngine.buildItems(
             rows: workRowsResponse.rows,
@@ -6126,6 +6145,8 @@ public final class WorkbenchStore {
             isInspectorVisible.toggle()
         case .switchProfile(let name):
             await switchProfile(name: name)
+        case .openSettings:
+            showSettings(settingsPane)
         case .openPairWorkspace:
             showWorkspacePairing()
         case .refreshAll:
