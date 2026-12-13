@@ -279,7 +279,8 @@ test("wire budgets: what the browser receives today stays within its committed c
   expect(work?.kind === "work" && work.list.rows.length).toBe(40);
   expect(work?.kind === "work" && work.needs.length).toBeGreaterThan(0);
   expect(result?.kind === "task" && result.result?.selected.taskId).toBe(`${world.resultTask}-r2`);
-  expect(opened["alex Chat"]!.conversation?.messages.length).toBeGreaterThanOrEqual(40);
+  // Chat v2 (V2-A2): the page carries its last 20 messages; earlier ones come through GET /engine/chat/thread/<key>.
+  expect(opened["alex Chat"]!.conversation?.messages.length).toBe(20);
   const samWork = opened["sam Work"]!.view;
   expect(samWork?.kind === "work" && samWork.list.rows.length > 0 && samWork.list.rows.every(row => row.project === null || row.project === world.samProject.split("/").pop())).toBe(true);
   const alexRoadmap = opened["alex Roadmap"]!.view;
