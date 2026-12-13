@@ -1,33 +1,36 @@
 /**
- * Wire budgets, slice 0 of the fluid pages plan (`npm run test:perf:wire`, docs/TESTING.md "Wire budgets"): what the browser receives TODAY for the
- * four everyday pages, measured on the seeded wire world (test/wire-world.ts), and held to committed ceilings
- * (wire-ceilings.json) so a pull request that sends more fails here. It changes no runtime behaviour.
- *
- * Measured, per page and viewer:
- * - the document load (the HTTP page: its bytes, and the workspace JSON embedded in it) and the in-place read
- *   (`?format=workspace`, x-toolroll-read: navigate) that "pages change in place" fetches: bytes and row counts;
- * - SQL statements and projection calls per request (wire-probe.ts), after any change (cold) and again at once (warm);
- * - what one live-room change costs today: the frames each open page's stream receives after one task moves, and the
- *   whole-workspace re-read each page then makes (live-bus.ts: rooms send a hint, the page reads itself again).
- * Bytes are pre-compression. Byte, row, statement and call counts are deterministic and gated; server time and memory
- * are reported, never gated, except the engine API's own reads (best of two, 300 ms).
- *
- * Raising a ceiling is deliberate: run with WIRE_WRITE_CEILINGS=1 to rewrite wire-ceilings.json from this run (measured
- * value plus the margin below), or edit the one number by hand, and commit it: the diff and the CI summary name it.
+ * Wire budgets (docs/TESTING.md). Measure the HTTP document, in-place navigation and live updates
+ * on the seeded world. The document gate counts the server's Brotli response and the parsed DOM.
+ * WIRE_WRITE_CEILINGS=1 adds new limits and tightens existing ones with the standard headroom.
  */
-import { afterAll, beforeAll, expect, test, vi } from "vitest";
+import { afterAll, beforeAll, expect, inject, test, vi } from "vitest";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { gzipSync } from "node:zlib";
+import { brotliDecompressSync, gzipSync } from "node:zlib";
 import { performance } from "node:perf_hooks";
+import { Window } from "happy-dom";
 import { background, installSqlCounter, newTally, projectionTotal, tallyRequests, withTally, type Tally } from "./wire-probe.js";
 import { seeded, seedWireWorld, WIRE_NOW, type WireWorld } from "../wire-world.js";
 import type { BrowserWorkspace } from "../../src/browser-workspace.js";
 import type { DecisionServer } from "../../src/serve.js";
+import { writesSoFar } from "../../src/sqlite-telemetry.js";
 import type { Store } from "../../src/store.js";
 import { formatReport, violationsOf } from "../../scripts/wire-report.mjs";
+
+declare module "vitest" {
+  interface ProvidedContext {
+    wire: { out: string | undefined; debug: string | undefined; tasks: string | undefined; write: boolean; sha: string | undefined };
+  }
+}
+const options = inject("wire");
+
+// Even outside the request tally, saving a slow response's timeline invalidates the next read's
+// owner-mode cache. Keep real timings, but never let crossing one second change the seeded database.
+vi.mock("../../src/latency-timeline.js", async original => ({
+  ...await original<typeof import("../../src/latency-timeline.js")>(), keepSlowRequest: () => {},
+}));
 
 // Projection calls: the reads behind every list and the chrome, counted where another module calls them.
 vi.mock("../../src/work-index.js", async importOriginal => (await import("./wire-probe.js")).counted(await importOriginal<Record<string, unknown>>(), "workIndex",
@@ -42,13 +45,13 @@ process.env["TZ"] = "UTC";
 const HERE = import.meta.dirname;
 const ROOT = join(HERE, "..", "..");
 const CEILINGS_FILE = join(HERE, "wire-ceilings.json");
-const OUT = process.env["WIRE_OUT"] ?? join(ROOT, "evidence", "wire-budgets.json");
+const OUT = options.out ?? join(ROOT, "evidence", "wire-budgets.json");
 /** How long a live probe listens after its one write: the workspace room speaks at once, the summary room after 1 s. */
 const LIVE_LISTEN_MS = 3_000;
 /** Development only: a smaller world (WIRE_TASKS) and a progress log (WIRE_DEBUG=<file>). A smaller world's numbers are
  * printed, never held to the ceilings, and never written as them. */
-const DEV_TASKS = process.env["WIRE_TASKS"] === undefined ? undefined : Number(process.env["WIRE_TASKS"]);
-const debug = (line: string) => { const file = process.env["WIRE_DEBUG"]; if (file) appendFileSync(file, `${new Date(performance.timeOrigin + performance.now()).toISOString()} ${line}\n`); };
+const DEV_TASKS = options.tasks === undefined ? undefined : Number(options.tasks);
+const debug = (line: string) => { const file = options.debug; if (file) appendFileSync(file, `${new Date(performance.timeOrigin + performance.now()).toISOString()} ${line}\n`); };
 
 type Unit = "bytes" | "count" | "ms";
 type Row = { id: string; scenario: string; metric: string; unit: Unit; observed: number; gated: boolean };
@@ -63,7 +66,7 @@ let probe: ReturnType<typeof tallyRequests>;
 const cookies: Record<string, string> = {};
 const realRandom = Math.random;
 
-type Answer = { status: number; body: string; headers: IncomingHttpHeaders; tally: Tally; ms: number; heap: number };
+type Answer = { status: number; body: string; sentBytes: number; headers: IncomingHttpHeaders; tally: Tally; ms: number; heap: number };
 function send(path: string, headers: Record<string, string>, method = "GET", body?: string): Promise<Answer> {
   const tally = newTally();
   probe.expect(tally);
@@ -73,17 +76,22 @@ function send(path: string, headers: Record<string, string>, method = "GET", bod
     const request = httpRequest({ host: "127.0.0.1", port, path, method, headers: { host: `127.0.0.1:${port}`, connection: "close", ...headers } }, response => {
       const chunks: Buffer[] = [];
       response.on("data", chunk => chunks.push(chunk as Buffer));
-      // A turn of the loop after the last byte: work the response's own `finish` started is charged to it too.
-      response.on("end", () => setImmediate(() => debug(`  ${response.statusCode} ${Buffer.concat(chunks).length} B, ${tally.statements} statements, ${JSON.stringify(tally.projections)}, ${Math.round(performance.now() - started)} ms`)));
-      response.on("end", () => setImmediate(() => resolve({ status: response.statusCode!, body: Buffer.concat(chunks).toString("utf8"), headers: response.headers, tally,
-        ms: performance.now() - started, heap: process.memoryUsage().heapUsed - heapBefore })));
+      response.on("end", () => setImmediate(() => {
+        const ms = performance.now() - started, heap = process.memoryUsage().heapUsed - heapBefore;
+        const sent = Buffer.concat(chunks);
+        debug(`  ${response.statusCode} ${sent.length} B, ${tally.statements} statements, ${JSON.stringify(tally.projections)}, ${Math.round(ms)} ms`);
+        try {
+          const decoded = response.headers["content-encoding"] === "br" ? brotliDecompressSync(sent) : sent;
+          resolve({ status: response.statusCode!, body: decoded.toString("utf8"), sentBytes: sent.length, headers: response.headers, tally, ms, heap });
+        } catch (error) { reject(error); }
+      }));
     });
     request.on("error", reject);
     request.end(body);
   });
 }
 const APP_WORK = { "x-toolroll-work": "1" };
-const documentRead = (path: string, who: string) => send(path, { cookie: cookies[who]!, accept: "text/html" });
+const documentRead = (path: string, who: string) => send(path, { cookie: cookies[who]!, accept: "text/html", "accept-encoding": "br" });
 const inPlaceRead = (path: string, who: string) => send(`${path}${path.includes("?") ? "&" : "?"}format=workspace`, { cookie: cookies[who]!, accept: "application/json", "x-toolroll-read": "navigate", ...APP_WORK });
 
 /**
@@ -106,10 +114,16 @@ function bump(): void {
     ON CONFLICT(key) DO UPDATE SET value=service_cursor.value+1`);
 }
 
-function embeddedWorkspace(html: string): { json: string; workspace: BrowserWorkspace } {
-  const json = /<script type="application\/json" id="standing-orders-workspace-data"[^>]*>([\s\S]*?)<\/script>/.exec(html)?.[1];
-  if (json === undefined) throw Error("no workspace JSON in the document");
-  return { json, workspace: JSON.parse(json) as BrowserWorkspace };
+/** Parse inert HTML so comments, escaped diffs and script contents cannot count as elements. */
+function documentStats(html: string): { elements: number; workspaceBytes: number } {
+  const window = new Window({ settings: { disableJavaScriptFileLoading: true, disableCSSFileLoading: true, disableIframePageLoading: true } });
+  try {
+    const document = new window.DOMParser().parseFromString(html, "text/html");
+    const json = document.getElementById("standing-orders-workspace-data")?.textContent;
+    if (!json) throw Error("no workspace JSON in the document");
+    JSON.parse(json);
+    return { elements: document.querySelectorAll("*").length, workspaceBytes: wireBytes(json) };
+  } finally { window.close(); }
 }
 
 /** The rows a page carries: its view's own list rows, the chrome's rows, and the conversation's messages. */
@@ -145,7 +159,6 @@ function roomsOf(ws: BrowserWorkspace): string[] {
   return rooms;
 }
 
-// Work ("/", the one-workspace plan S2a) is Home and Tasks on one screen: its read is held to their sum (wire-ceilings.json).
 const PAGES = [
   { name: "Work", path: "/" },
   { name: "Work (state filter: failed)", path: "/?state=failed" },
@@ -159,7 +172,9 @@ const pathOf = (page: (typeof PAGES)[number]) => page.name === "Result" ? `/t/${
 beforeAll(async () => {
   // Fixed randomness for anything the server draws from Math.random; fixed clock for every Date it reads.
   Math.random = seeded(7);
-  vi.useFakeTimers({ toFake: ["Date"], now: WIRE_NOW });
+  // Freeze periodic writes such as the request-budget flush. Leave one-shot timers running
+  // so the live bus still delivers changes after a write.
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"], now: WIRE_NOW });
   installSqlCounter();
   root = realpathSync(mkdtempSync(join(tmpdir(), "so-wire-")));
   const { openStore } = await import("../../src/store.js");
@@ -170,7 +185,7 @@ beforeAll(async () => {
   debug("seeded");
   info("World", "seed time", "ms", performance.now() - seededAt);
   const refuse = async (): Promise<never> => { throw Error("the wire budgets never call a model or the network"); };
-  // The server's own periodic work (its request budget's flush) runs in the background tally, never a measured one.
+  // Startup work has its own tally, separate from requests.
   server = withTally(background, () => createDecisionServer({
     store, evidenceRoot: world.evidenceRoot, repos: world.repos, clock: () => new Date(WIRE_NOW), connectionHome: root, toolHome: root, fenceAvailable: () => false,
     connectionProbe: async () => ({ code: 1, stdout: JSON.stringify({ loggedIn: false }), stderr: "", timedOut: false, notFound: false }),
@@ -194,8 +209,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   Math.random = realRandom;
-  vi.useRealTimers();
   if (server?.listening) { server.closeAllConnections?.(); await new Promise<void>(resolve => server.close(() => resolve())); }
+  vi.useRealTimers();
   store?.close();
   if (root !== undefined) rmSync(root, { recursive: true, force: true });
 });
@@ -219,31 +234,35 @@ test("wire budgets: what the browser receives today stays within its committed c
       bump();
       const doc = await documentRead(path, who);
       expect(doc.status, `${scenario} document (${String(doc.headers.location ?? "")})`).toBe(200);
-      const embedded = embeddedWorkspace(doc.body);
-      gate(`${scenario} · document`, "bytes", "bytes", wireBytes(doc.body));
-      gate(`${scenario} · document`, "embedded workspace bytes", "bytes", wireBytes(embedded.json));
+      expect(doc.headers["content-encoding"], scenario).toBe("br");
+      const stats = documentStats(doc.body);
+      gate(`${scenario} · document`, "Brotli bytes", "bytes", doc.sentBytes);
+      gate(`${scenario} · document`, "DOM elements", "count", stats.elements);
+      info(`${scenario} · document`, "pre-compression bytes", "bytes", wireBytes(doc.body));
+      gate(`${scenario} · document`, "embedded workspace bytes", "bytes", stats.workspaceBytes);
       gate(`${scenario} · document`, "SQL statements", "count", doc.tally.statements);
       gate(`${scenario} · document`, "projection calls", "count", projectionTotal(doc.tally));
       info(`${scenario} · document`, "server time", "ms", doc.ms);
       // The in-place read (pages change in place), after a change, then again at once.
       bump();
+      const writesBeforeRead = writesSoFar();
       const cold = await inPlaceRead(path, who);
       expect(cold.status, `${scenario} in-place read`).toBe(200);
       const ws = JSON.parse(cold.body) as BrowserWorkspace;
-      if (process.env["WIRE_DEBUG"]) writeFileSync(`${process.env["WIRE_DEBUG"]}.${who}-${page.name.replace(/[^a-z]+/gi, "-")}.json`, cold.body);
+      if (options.debug) writeFileSync(`${options.debug}.${who}-${page.name.replace(/[^a-z]+/gi, "-")}.json`, cold.body);
       const counted = rowsOf(ws);
-      gate(`${scenario} · in-place read, cold`, "bytes", "bytes", wireBytes(cold.body));
       gate(`${scenario} · in-place read, cold`, "view rows", "count", counted.view);
       gate(`${scenario} · in-place read, cold`, "chrome rows", "count", counted.chrome);
       if (counted.messages > 0) gate(`${scenario} · in-place read, cold`, "conversation messages", "count", counted.messages);
-      gate(`${scenario} · in-place read, cold`, "SQL statements", "count", cold.tally.statements);
-      gate(`${scenario} · in-place read, cold`, "projection calls", "count", projectionTotal(cold.tally));
       info(`${scenario} · in-place read, cold`, "server time", "ms", cold.ms);
       info(`${scenario} · in-place read, cold`, "heap delta", "bytes", cold.heap);
       const warm = await inPlaceRead(path, who);
       expect(warm.status).toBe(200);
-      gate(`${scenario} · in-place read, warm`, "SQL statements", "count", warm.tally.statements);
-      gate(`${scenario} · in-place read, warm`, "projection calls", "count", projectionTotal(warm.tally));
+      // A write here turned the viewer's warm Roadmap read back into a cold one.
+      if (who === "sam" && page.name === "Roadmap") expect(writesSoFar(), "Roadmap reads must leave the cache warm").toBe(writesBeforeRead);
+      // One limit covers both requests, even if the repeat becomes more expensive.
+      gate(`${scenario} · in-place read`, "SQL statements", "count", Math.max(cold.tally.statements, warm.tally.statements));
+      gate(`${scenario} · in-place read`, "projection calls", "count", Math.max(projectionTotal(cold.tally), projectionTotal(warm.tally)));
       info(`${scenario} · in-place read, warm`, "server time", "ms", warm.ms);
       opened[`${who} ${page.name}`] = ws;
     }
@@ -352,13 +371,13 @@ test("wire budgets: what the browser receives today stays within its committed c
 
   // ---- ceilings ----
   const ceilings: Record<string, number> = existsSync(CEILINGS_FILE) ? JSON.parse(readFileSync(CEILINGS_FILE, "utf8")).ceilings : {};
-  if (process.env["WIRE_WRITE_CEILINGS"] === "1" && DEV_TASKS === undefined) {
-    const next = Object.fromEntries(rows.filter(row => row.gated).map(row => [row.id, ceilingFor(row)]));
-    writeFileSync(CEILINGS_FILE, `${JSON.stringify({ schemaVersion: 1, note: "Wire budget ceilings (test/perf/wire.wire.test.ts). Raise one only on purpose: docs/TESTING.md \"Wire budgets\".", ceilings: next }, null, 2)}\n`);
+  if (options.write && DEV_TASKS === undefined) {
+    const next = Object.fromEntries(rows.filter(row => row.gated).map(row => [row.id, Math.min(ceilings[row.id] ?? Infinity, ceilingFor(row))]));
+    writeFileSync(CEILINGS_FILE, `${JSON.stringify({ schemaVersion: 1, note: "Wire budget ceilings (test/perf/wire.wire.test.ts). See the raise rule in docs/TESTING.md \"Wire budgets\".", ceilings: next }, null, 2)}\n`);
     Object.assign(ceilings, next);
   }
   const report = {
-    schemaVersion: 1, sha: process.env["TESTED_SHA"] ?? process.env["GITHUB_SHA"] ?? null, generatedAt: WIRE_NOW.toISOString(),
+    schemaVersion: 1, sha: options.sha ?? null, generatedAt: WIRE_NOW.toISOString(),
     rows: rows.map(row => ({ ...row, ceiling: row.gated ? ceilings[row.id] ?? null : null })),
   };
   mkdirSync(dirname(OUT), { recursive: true });

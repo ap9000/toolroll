@@ -25,7 +25,7 @@ export function formatReport(report, base) {
   const lines = ["## Wire budgets", ""];
   const failed = violationsOf(report);
   lines.push(failed.length === 0 ? "Every gated row is within its ceiling." : `**${failed.length} gated row${failed.length === 1 ? "" : "s"} over budget.**`, "");
-  lines.push("Bytes are pre-compression. Gated: bytes, rows, SQL statements and projection calls (deterministic on the seeded world). Server time and memory are reported only.", "");
+  lines.push("Document limits cover Brotli bytes sent and DOM elements. Uncompressed document size, page times and memory are for reference. In-place SQL and projection counts use the higher of the cold and warm reads.", "");
   if (base) {
     const before = new Map(base.rows.map(row => [row.id, row]));
     const changed = report.rows.filter(row => row.gated && before.has(row.id) && before.get(row.id).observed !== row.observed);

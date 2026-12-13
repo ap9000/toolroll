@@ -222,27 +222,36 @@ failed.
 
 ## Wire budgets
 
-`npm run test:perf:wire` (`test/perf/wire.wire.test.ts`, slice 0 of the fluid pages plan) measures what the browser
-receives today for Home, Tasks (the default list, a state filter and the board), a result page and Chat, on a seeded
-world (`test/wire-world.ts`): 10,000 tasks in eight projects with revision families, real diffs and check logs on disk
-for every finished attempt, an operator, an approver, a project-limited viewer, and a few conversations, all at a fixed
-clock and seed. For each page it records the document load (the HTML page and the workspace JSON inside it) and the
-in-place read (`?format=workspace`), with their bytes and row counts, the SQL statements and projection calls each
-request runs after a change and again at once, and what one live-room change costs: the frames every open page's
-stream receives and the whole-workspace re-read each page then makes. Bytes are before compression.
+The wire test (`npm run test:perf:wire`) opens Work, its failed filter and board, Roadmap, a result and Chat.
+It repeats Work, the board and Roadmap as a viewer limited to one project. The seeded world
+(`test/wire-world.ts`) has 10,000 tasks in eight projects, revision families, real diffs and check logs,
+and conversations. The clock and seed are fixed.
 
-Bytes, rows, statements and calls are deterministic, so they are gated: the test fails when one goes over its
-ceiling in `test/perf/wire-ceilings.json` (today's value plus a small margin), or when a new row has no ceiling.
-Server time and memory are printed, never gated. The run writes `evidence/wire-budgets.json` (or `WIRE_OUT`) and prints
-the table; `node scripts/wire-report.mjs <report> [<main's report>]` prints it again, with what changed against main.
+Each page must fit two document limits. We count the bytes the server sends with Brotli and the elements
+in the parsed HTML. The size before compression is for reference. We count the workspace JSON once,
+where it appears in the document. For in-place navigation (`?format=workspace`), we count rows and take
+the higher SQL and projection counts from a read after a change and its immediate repeat. Periodic upkeep
+and slow-request logging are paused so their writes cannot change which reads hit the cache. The live test
+also measures the frames and page reads that follow one task change.
 
-To raise a ceiling, do it on purpose: rerun with `WIRE_WRITE_CEILINGS=1 npm run test:perf:wire` to rewrite every
-ceiling from this run, or edit the one number by hand, then commit the file with a line in the pull request saying
-why. A change that makes a page smaller can lower its ceilings the same way. `wire-budgets.yml` runs the test on pull
-requests that touch the server, the browser app, the work index or the store, and on every push to main (called from
-`main-push.yml`). Its job summary lists every row, the rows that changed against main's latest report and each ceiling
-the pull request raises, and it uploads the report as the `wire-budgets` artifact. It is advisory: not one of
-`REQUIRED_PR_CHECKS`, and the release verdict leaves it out (`ADVISORY_PR_CHECKS`).
+The test fails if a gated row exceeds its limit in `test/perf/wire-ceilings.json` or has no limit.
+Page times and memory are for reference. Timed engine reads have a separate 300 ms limit on the faster of
+two attempts. The run prints the table and saves `evidence/wire-budgets.json` (or `WIRE_OUT`).
+Compare runs with `node scripts/wire-report.mjs <report> [<main's report>]`.
+
+Use `WIRE_WRITE_CEILINGS=1 npm run test:perf:wire -- test/perf/wire.wire.test.ts` to add new limits
+and tighten existing ones. Bytes get 5% headroom (at least 512 bytes) and counts get 10% (at least 2),
+rounded up. The writer keeps any tighter limit. Review the diff and disclose changes with a `Gate-change:` trailer.
+
+**Never raise a limit on what people experience without explaining the benefit to them.** This includes bytes
+sent, requests, wait times, layout shifts and stutters. You may reset an internal limit such as a SQL count
+when all user-facing measures are unchanged or better. Make that change in its own commit. In the
+`Gate-change:` trailer, explain why and give the measured change in bytes sent, even when it is zero.
+
+`wire-budgets.yml` runs the test on pull requests that touch the server, the browser app, the work index or the
+store, and on every push to main (called from `main-push.yml`). Its job summary lists every row, changes since
+main's latest report and any ceilings the pull request raises. It uploads the `wire-budgets` artifact.
+The check is advisory (`ADVISORY_PR_CHECKS`) and does not decide whether a release passes.
 
 What each account sees is exactly what the plain reads give. `src/fast-reads.slow.test.ts` renders, on a smaller wire
 world, Work (list, Needs you, second page, failed filter, completed, archived, one project, board), two result pages, a task
