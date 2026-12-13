@@ -20,6 +20,7 @@ import type { RoadmapBoardRead, RoadmapCard, RoadmapItemDetailRead } from "../ro
 import { RoadmapView } from "./views/roadmap-view.js";
 import { RoadmapItemView } from "./views/roadmap-detail.js";
 import { apiFetch, ensureRoadmapStyles } from "./views/roadmap-shared.js";
+import { saveBinding, storageKey } from "./bindings.js";
 import { installShortcuts } from "./shortcuts.js";
 import { installKitBehavior } from "./ui/kit/behavior.js";
 
@@ -758,7 +759,7 @@ test("BLOCKER 16 & 17 (browser): Load more forwards all active filters and works
 test("lazy Roadmap shortcut delegate handles Roadmap keydown events and ? help overlay when on /roadmap", () => {
   const prevPath = window.location.pathname;
   window.history.replaceState(null, "", "/roadmap");
-  const stop = installShortcuts();
+  const stop = installShortcuts("alex");
   const actions: RoadmapShortcutAction[] = [];
   const onKey = (event: Event) => {
     actions.push((event as CustomEvent<{ action: RoadmapShortcutAction }>).detail.action);
@@ -766,13 +767,31 @@ test("lazy Roadmap shortcut delegate handles Roadmap keydown events and ? help o
   window.addEventListener(ROADMAP_KEY_EVENT, onKey);
   try {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "b", metaKey: true, bubbles: true }));
+    for (const modifier of [{ metaKey: true }, { ctrlKey: true }]) {
+      for (const key of ["d", "b"]) {
+        const event = new KeyboardEvent("keydown", { key, ...modifier, cancelable: true });
+        document.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(false);
+      }
+    }
+    expect(saveBinding("alex", "g j", "g v")).toBeNull();
+    const drawer = vi.fn();
+    window.addEventListener("so:terminals", drawer);
+    try {
+      for (const key of ["g", "j"]) document.dispatchEvent(new KeyboardEvent("keydown", { key }));
+      expect(drawer).not.toHaveBeenCalled();
+      for (const key of ["g", "v"]) document.dispatchEvent(new KeyboardEvent("keydown", { key }));
+      expect(drawer).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("so:terminals", drawer);
+      localStorage.removeItem(storageKey("alex"));
+    }
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "g", bubbles: true }));
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "i", bubbles: true }));
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true }));
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true }));
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "?", bubbles: true }));
-    expect(actions).toEqual(["move-down", "toggle-layout", "go-inbox", "dep-blocks"]);
+    expect(actions).toEqual(["move-down", "go-inbox", "dep-blocks"]);
     const help = document.querySelector<HTMLElement>(".kbd-help");
     expect(help?.hidden).toBe(false);
     expect(help?.textContent).toContain("Roadmap keyboard shortcuts");
@@ -780,6 +799,21 @@ test("lazy Roadmap shortcut delegate handles Roadmap keydown events and ? help o
     window.removeEventListener(ROADMAP_KEY_EVENT, onKey);
     stop();
     window.history.replaceState(null, "", prevPath || "/");
+  }
+});
+
+test("the installed window keeps Roadmap’s layout command", () => {
+  window.history.replaceState(null, "", "/roadmap");
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(display-mode: standalone)" }));
+  const stop = installShortcuts();
+  const action = vi.fn();
+  window.addEventListener(ROADMAP_KEY_EVENT, action);
+  try {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "b", metaKey: true }));
+    expect(action.mock.calls[0]?.[0].detail.action).toBe("toggle-layout");
+  } finally {
+    window.removeEventListener(ROADMAP_KEY_EVENT, action);
+    stop();
   }
 });
 

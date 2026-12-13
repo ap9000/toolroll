@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import type { BrowserWorkspace } from "../browser-workspace.js";
+import { bindingKey } from "./bindings.js";
 import { OPEN_SEARCH_EVENT, ShellOverlay } from "./shell.js";
 
 type PanelProps = { trigger: HTMLElement | null; onClose: () => void };
@@ -20,14 +21,15 @@ const Terminals = lazy(() => import("./terminal-drawer.js").catch(() => ({
   </ShellOverlay>,
 })));
 
-/** The ⌘K panel. Opens on ⌘K / Ctrl+K and on the rail's or the phone header's Search. */
+/** The ⌘K panel. Ctrl+K stays with the browser. Also opens from the rail's or the phone header's Search. */
 export function SearchMenu({ workspace }: { workspace: BrowserWorkspace }) {
   const [trigger, setTrigger] = useState<HTMLElement | null | false>(false);
   const [drawer, setDrawer] = useState<HTMLElement | null>(null);
   useEffect(() => {
     if (workspace.sensitive) return;
+    const installed = window.matchMedia?.("(display-mode: standalone)").matches === true;
     const keys = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 || event.shiftKey || !(event.metaKey || event.ctrlKey) || event.altKey || event.key.toLowerCase() !== "k") return;
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 || bindingKey(event, installed) !== "⌘K") return;
       if (document.querySelector('[aria-modal=true]:not(.so-cmdk),dialog[open],.kbd-help:not([hidden])')) return;
       if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]:not([contenteditable=false]), [role="textbox"]') && !event.target.closest(".so-cmdk")) return;
       event.preventDefault();

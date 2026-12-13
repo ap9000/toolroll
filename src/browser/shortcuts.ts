@@ -17,9 +17,9 @@ import { OPEN_SEARCH_EVENT } from "./shell.js";
 type Act = Shortcut["web"];
 
 export type ShortcutDelegate = {
-  handleKey(event: KeyboardEvent, ctx: { inEditable: boolean; inDialog: boolean; helpOpen: () => boolean; toggleHelp: () => void; runGlobal: (act: Act) => boolean }): boolean;
+  handleKey(event: KeyboardEvent, ctx: { single: ReadonlyMap<string, Act>; afterG: ReadonlyMap<string, Act>; inEditable: boolean; inDialog: boolean; helpOpen: () => boolean; toggleHelp: () => void; runGlobal: (act: Act) => boolean }): boolean;
   clearPending(): void;
-  helpRows(): { title: string; rows: readonly (readonly [keys: readonly string[], says: string, joiner: string])[] };
+  helpRows(bindings: readonly Shortcut[], installed: boolean): { title: string; rows: readonly (readonly [keys: readonly string[], says: string, joiner: string])[] };
 };
 
 let roadmapDelegate: ShortcutDelegate | null = null;
@@ -74,7 +74,7 @@ function helpOverlay(forRoadmap: boolean, bindings: Shortcut[], installed: boole
     right.textContent = says;
   };
   if (forRoadmap && roadmapDelegate !== null) {
-    const spec = roadmapDelegate.helpRows();
+    const spec = roadmapDelegate.helpRows(bindings, installed);
     heading.textContent = spec.title;
     for (const [keys, says, joiner] of spec.rows) row(keys, says, joiner);
   } else {
@@ -198,12 +198,13 @@ export function installShortcuts(user = ""): () => void {
       if (act && run(act)) { clearPending(); event.preventDefault(); return; }
     }
 
+    if (key === null) return;
     if (isRoadmapPath()) {
-      if (roadmapDelegate !== null) roadmapDelegate.handleKey(event, { inEditable, inDialog, helpOpen, toggleHelp, runGlobal: run });
+      if (roadmapDelegate !== null) roadmapDelegate.handleKey(event, { single, afterG, inEditable, inDialog, helpOpen, toggleHelp, runGlobal: run });
       return;
     }
 
-    if (key === null || event.metaKey || event.ctrlKey || inEditable || inDialog) return;
+    if (event.metaKey || event.ctrlKey || inEditable || inDialog) return;
 
     if (event.key === "Escape") {
       clearPending();

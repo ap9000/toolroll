@@ -55,6 +55,7 @@ export function saveBinding(user: string, id: string, key: string): string | nul
 export function bindingKey(event: KeyboardEvent, installed: boolean): string | null {
   if (event.altKey || (event.ctrlKey && event.metaKey)) return null;
   if (!event.metaKey && !event.ctrlKey) return event.key;
-  if (event.shiftKey || (!installed && event.key !== "/")) return null;
+  const palette = event.metaKey && event.key.toLowerCase() === "k";
+  if (event.shiftKey || (!installed && event.key !== "/" && !palette)) return null;
   return "⌘" + event.key.toUpperCase();
 }

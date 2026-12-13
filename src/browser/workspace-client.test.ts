@@ -374,9 +374,13 @@ test("command shortcut opens outside editors and stays absent on sensitive pages
   const workspace = fixture(); workspace.sensitive = false;
   await act(async () => root!.render(createElement(SearchMenu, { workspace })));
   const editor = document.createElement("textarea"); document.body.append(editor); editor.focus();
-  await act(async () => { editor.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true })); });
+  await act(async () => { editor.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true })); });
   expect(document.querySelector(".so-cmdk")).toBeNull();
   editor.blur();
+  const browserSearch = new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true });
+  act(() => { document.body.dispatchEvent(browserSearch); });
+  expect(browserSearch.defaultPrevented).toBe(false);
+  expect(document.querySelector(".so-cmdk")).toBeNull();
   act(() => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true })); });
   const panel = document.querySelector('.so-cmdk[role="dialog"]');
   expect(panel?.contains(document.activeElement)).toBe(true);
