@@ -85,8 +85,8 @@ final class ComputerUseConnection: Sendable {
                         if let packet = channel.take() {
                             try verify()
                             let data = try bridge.send(packet.bytes, replyingTo: packet.id, now: now())
-                            try stream.write(data) {
-                                guard channel.lifetime.valid, packet.ticket?.valid != false else { throw BridgeError.changed }
+                            try stream.write(data, ticket: packet.ticket) {
+                                guard channel.lifetime.valid else { throw BridgeError.changed }
                             }
                         }
                     }

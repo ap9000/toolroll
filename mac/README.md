@@ -39,6 +39,7 @@ On launch, `Toolroll.app` automatically discovers a running local Toolroll daemo
 
 ## Keyboard Shortcuts
 
+- `⌘⎋` — Stop computer use on this Mac, even while View is paused or disconnected. The task keeps running.
 - `⌘K` — Command Palette (jump to task, promote Candidate, open PR, hand off, attach Live Terminal)
 - `⌘J` — Toggle Inspector pane
 - `⌘1` / `⌘2` / `⌘L` — Focus Live Terminal / Diff / Lead Thread

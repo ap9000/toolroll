@@ -5,6 +5,13 @@ final class ComputerUseTicket: Sendable {
     private let cancelled = OSAllocatedUnfairLock(initialState: false)
     func discard() { cancelled.withLock { $0 = true } }
     var valid: Bool { cancelled.withLock { !$0 } }
+
+    func whileValid(_ write: () -> Int) throws -> Int {
+        try cancelled.withLockUnchecked {
+            guard !$0 else { throw BridgeError.changed }
+            return write()
+        }
+    }
 }
 
 final class ComputerUseChannel: Sendable {

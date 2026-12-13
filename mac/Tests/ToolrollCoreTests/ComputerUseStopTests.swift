@@ -53,3 +53,22 @@ extension ComputerUseStopTests {
         try f.interrupted(.stopped)
     }
 }
+
+extension ComputerUseStopTests {
+    @Test func pauseAfterDequeuePreventsTheWrite() throws {
+        let link = ComputerUseChannel(login: "44", person: "alex") { _, _, _ in }
+        let ticket = ComputerUseTicket()
+        link.post(["type": "screenshot"], reply: 7, ticket: ticket)
+        let packet = try #require(link.take())
+        let queued = try #require(packet.ticket)
+        ticket.discard()
+        var wrote = false
+        #expect(throws: BridgeError.self) {
+            try queued.whileValid {
+                wrote = true
+                return 1
+            }
+        }
+        #expect(!wrote)
+    }
+}

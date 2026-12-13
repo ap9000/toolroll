@@ -58,13 +58,14 @@ struct ComputerUseStream {
         return nil
     }
 
-    func write(_ data: Data, validate: () throws -> Void = {}) throws {
+    func write(_ data: Data, ticket: ComputerUseTicket? = nil, validate: () throws -> Void = {}) throws {
         try data.withUnsafeBytes { bytes in
             var offset = 0
             while offset < bytes.count {
                 try wait(POLLOUT)
                 try validate()
-                let n = Darwin.write(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset)
+                func chunk() -> Int { Darwin.write(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset) }
+                let n = try ticket?.whileValid(chunk) ?? chunk()
                 guard n > 0 else { throw BridgeError.unavailable }
                 offset += n
             }
