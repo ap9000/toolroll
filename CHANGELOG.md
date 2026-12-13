@@ -4,6 +4,26 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.178 — 2026-12-13
+
+Let an agent see one window on your Mac — off until you turn it on.
+
+### New
+- **Computer use: View (preview, off by default).** An operator allows an app in Settings → Approvals and safety,
+  you pair the Mac in Settings → Connection & Account, and an agent can then ask to see exactly one window. You pick
+  the window on your Mac, see who will receive it and for how long, and choose Allow viewing or Cancel. The agent
+  gets screenshots and the window's accessibility text — never control, never other windows.
+- **It stops when you do.** Viewing pauses the moment you type or move the mouse, when a password field is focused,
+  when an excluded app comes forward, or when the screen locks; ⌘⎋ stops it outright, even if Toolroll's server is
+  gone. Resuming always asks you again.
+- **Only the real app connects.** The Mac app is checked by its Developer ID signature, your user and your login
+  session before anything is shared; development builds can only show a demo window.
+
+### Improved
+- What an agent reads on screen is treated as untrusted and kept out of logs; while viewing, its other tools are
+  read-only and its network is limited to the project's allowed hosts.
+- A licence check now covers npm, Rust and Swift dependencies.
+
 ## 0.9.177 — 2026-12-13
 
 Find and do anything from one place, and a proper Settings window on the Mac.
