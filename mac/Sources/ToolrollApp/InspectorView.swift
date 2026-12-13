@@ -103,6 +103,56 @@ struct LiveTerminalPaneView: View {
     @Bindable var session: LiveTerminalSession
     var inMainPane: Bool = false
     @State private var selectedProgram: String = "shell"
+    @State private var finding = false
+    @State private var query = ""
+    @State private var hits: [TerminalHit] = []
+    @State private var current = 0
+    @FocusState private var findFocused: Bool
+    private struct TerminalHit: Equatable {
+        let line: Int
+        let range: NSRange
+    }
+    private var hit: TerminalHit? { hits.indices.contains(current) ? hits[current] : nil }
+
+    private func find() {
+        hits = query.isEmpty ? [] : session.renderLines.flatMap { line -> [TerminalHit] in
+            let text = line.plainText as NSString
+            var matches: [TerminalHit] = []
+            var start = 0
+            while start < text.length {
+                let range = text.range(of: query, options: .caseInsensitive, range: NSRange(location: start, length: text.length - start))
+                guard range.location != NSNotFound, range.length > 0 else { break }
+                matches.append(TerminalHit(line: line.id, range: range))
+                start = NSMaxRange(range)
+            }
+            return matches
+        }
+        current = 0
+    }
+
+    private func moveHit(_ step: Int) {
+        guard !hits.isEmpty else { return }
+        current = (current + step + hits.count) % hits.count
+        findFocused = true
+    }
+
+    private var findBar: some View {
+        HStack {
+            TextField("Find in terminal", text: $query)
+                .focused($findFocused)
+                .onSubmit { moveHit(NSEvent.modifierFlags.contains(.shift) ? -1 : 1) }
+                .onChange(of: query) { find() }
+                .onAppear { findFocused = true }
+            Text("\(hits.isEmpty ? 0 : current + 1) / \(hits.count)").monospacedDigit()
+            Button("Previous") { moveHit(-1) }.disabled(hits.isEmpty)
+            Button("Next") { moveHit(1) }.disabled(hits.isEmpty)
+            Button("Done") { finding = false; query = ""; hits = [] }
+                .keyboardShortcut(.cancelAction)
+        }
+        .padding(8)
+        .onChange(of: session.renderLines) { find() }
+    }
+
 
     private var availablePrograms: [String] {
         var list = ["shell", "claude", "codex"]
@@ -121,6 +171,7 @@ struct LiveTerminalPaneView: View {
     var body: some View {
         VStack(spacing: 0) {
             leaseControlBar
+            if finding { findBar }
             HairlineDivider()
 
             if let note = session.statusNote {
@@ -167,6 +218,9 @@ struct LiveTerminalPaneView: View {
             }
 
             Spacer()
+
+            Button("Find") { finding = true; findFocused = true }
+                .keyboardShortcut("f", modifiers: .command)
 
             if inMainPane {
                 Button {
@@ -320,11 +374,15 @@ struct LiveTerminalPaneView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .onChange(of: session.renderLines.count) { _, _ in
-                    proxy.scrollTo("terminal-bottom", anchor: .bottom)
+                    if !finding { proxy.scrollTo("terminal-bottom", anchor: .bottom) }
+                }
+                .onChange(of: hit) {
+                    if let hit { proxy.scrollTo(hit.line, anchor: .center) }
                 }
             }
 
             TerminalKeyCaptureView(
+                finding: finding,
                 onInput: { input in
                     session.sendInput(input)
                 },
@@ -349,6 +407,12 @@ struct LiveTerminalPaneView: View {
                 part.inlinePresentationIntent = .stronglyEmphasized
             }
             result.append(part)
+        }
+        if let hit, hit.line == line.id, let range = Range(hit.range, in: line.plainText),
+           let lower = AttributedString.Index(range.lowerBound, within: result),
+           let upper = AttributedString.Index(range.upperBound, within: result) {
+            result[lower..<upper].backgroundColor = Color(nsColor: .selectedTextBackgroundColor)
+            result[lower..<upper].foregroundColor = Color(nsColor: .selectedTextColor)
         }
         return Text(result)
     }
@@ -388,6 +452,7 @@ struct LiveTerminalPaneView: View {
 }
 
 private struct TerminalKeyCaptureView: NSViewRepresentable {
+    let finding: Bool
     let onInput: (String) -> Void
     let onResize: (Int, Int) -> Void
 
@@ -399,11 +464,14 @@ private struct TerminalKeyCaptureView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: KeyCaptureNSView, context: Context) {
+        if nsView.finding && !finding { nsView.window?.makeFirstResponder(nsView) }
+        nsView.finding = finding
         nsView.onInput = onInput
         nsView.onResize = onResize
     }
 
     final class KeyCaptureNSView: NSView, TerminalInputResponder {
+        var finding = false
         var onInput: ((String) -> Void)?
         var onResize: ((Int, Int) -> Void)?
         private var lastCols: Int = 0

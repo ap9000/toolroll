@@ -5,6 +5,12 @@ impl App {
         self.step_nav.pending = None;
         // A key: what was said before it may give way now.
         self.key_since_said = true;
+        if (self.mode == Mode::TakeOver || (self.mode == Mode::Normal && self.tab == Tab::Terminal
+            && self.effective_focus() == Focus::Detail && self.pane_here().is_some()))
+            && self.term.as_mut().is_some_and(|pane| pane.find_key(key))
+        {
+            return vec![];
+        }
         // Typing in the terminal: every key is the terminal's (Ctrl-C too), but Ctrl-].
         if self.mode == Mode::TakeOver {
             return self.take_over_key(key);
@@ -1010,6 +1016,11 @@ impl App {
 
     /// Pasted text goes into the open text box (line breaks as spaces), or, while typing in the terminal, to it.
     pub fn paste(&mut self, pasted: &str) -> Vec<Effect> {
+        if self.term.as_ref().is_some_and(|pane| pane.find.is_some())
+            && (self.mode == Mode::TakeOver || (self.mode == Mode::Normal && self.tab == Tab::Terminal))
+        {
+            return vec![];
+        }
         self.key_since_said = true;
         if self.mode == Mode::ShellOpening {
             let bytes = match self.term.as_ref().map(|p| p.paste_bytes(pasted)) {
