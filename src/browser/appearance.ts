@@ -46,6 +46,9 @@ export function saveAppearance(csrf: string, value: Appearance, migrate = false)
       body: new URLSearchParams({ ...value, csrf, quiet: "1", ...(migrate ? { migrate: "1" } : {}) }),
     });
     if (!response.ok) throw new Error();
+    // Fetch resolves at the headers. Keep the save pending until the browser has read the full acknowledgement.
+    const result = await response.json() as { saved?: boolean };
+    if (result.saved !== true) throw new Error();
   }).finally(() => { writing--; });
   pending = request.catch(() => {});
   return request;

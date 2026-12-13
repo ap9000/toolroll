@@ -23,6 +23,27 @@ test("v223 gains one independent appearance per account without changing existin
   } finally { db.close(); }
 });
 
+test("a local owner's quiet appearance save returns a complete JSON acknowledgement", async () => {
+  const { openLocalWorld } = await import("../test/local-owner-world.js");
+  const { cookieOf, csrfOf, deliveredKey } = await import("../test/loopback-key-kit.js");
+  const world = await openLocalWorld({ browserKey: true });
+  try {
+    const delivery = await world.send(world.server.mintLocalLink()!, "GET");
+    const cookie = cookieOf(delivery), key = deliveredKey(delivery)!.key;
+    const csrf = await csrfOf(world.port, cookie);
+    const look = { ...defaults, scheme: "dark" };
+    const response = await fetch(world.origin + "/settings/appearance", {
+      method: "POST", redirect: "error",
+      headers: { cookie, origin: world.origin, accept: "application/json", "x-toolroll-key": key, "accept-encoding": "gzip, deflate, br" },
+      body: new URLSearchParams({ ...look, csrf, quiet: "1" }),
+      signal: AbortSignal.timeout(5_000), // guard: bound a response that sends headers but never ends
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ...look, saved: true });
+    expect(savedAppearance(world.store, "alex")).toEqual(look);
+  } finally { await world.close(); }
+});
+
 test("a paired native console shares its own look and only act access saves it", async () => {
   const { serverRequest } = await import("../test/server-request.js");
   const { mintApiToken } = await import("./api-tokens.js");
