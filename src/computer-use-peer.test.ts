@@ -1,9 +1,10 @@
-import { createHmac, generateKeyPairSync, hkdfSync, sign } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createPublicKey, createHmac, generateKeyPairSync, hkdfSync, sign } from "node:crypto";
 import { Socket } from "node:net";
 import { afterEach, expect, test, vi } from "vitest";
 import { toolrollApp } from "./computer-use/events.js";
 import { connectedPeer } from "./computer-use/native.js";
-import { acceptComputerPeer } from "./computer-use/peer.js";
+import { acceptComputerPeer, computerMac, signedSessionKey } from "./computer-use/peer.js";
 import { addApprover } from "./scope.js";
 import { openStore } from "./store.js";
 
@@ -179,4 +180,17 @@ test("CU26: a different native login revokes the Mac's existing grants and disco
   expect(connectedPeer(store)).toBeNull();
   expect(db.prepare("SELECT state,reason FROM computer_use_grant").get()).toEqual({ state: "revoked", reason: "session_mismatch" });
   expect(db.prepare("SELECT state FROM computer_use_launch").get()).toEqual({ state: "revoked" });
+});
+
+
+test("the Swift client and console agree on the signed transcript, session key and directional MACs", () => {
+  const v = JSON.parse(readFileSync(new URL("../test/fixtures/computer-use-v1.json", import.meta.url), "utf8"));
+  const publicKey = createPublicKey({ key: Buffer.from(v.spki, "base64"), format: "der", type: "spki" });
+  const key = signedSessionKey(publicKey, v.hello, v.secret)!;
+  expect(key.toString("hex")).toBe(v.sessionKey);
+  expect(computerMac(Buffer.from(v.secret, "hex"), "console", v.challenge)).toBe(v.challenge.mac);
+  for (const frame of [v.hello, v.pong]) expect(computerMac(key, "app", frame)).toBe(frame.mac);
+  for (const frame of [v.connected, v.ping, v.wrongReply, v.outOfOrder]) {
+    expect(computerMac(key, "console", frame)).toBe(frame.mac);
+  }
 });

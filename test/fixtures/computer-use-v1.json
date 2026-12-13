@@ -1,0 +1,72 @@
+{
+  "secret": "abababababababababababababababababababababababababababababababab",
+  "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEgi9dS6R5y7yTscpE7lrZ8D68p6Rm/lqZtYIVRqcciVHx/j5PEs5SOCiTmYVbeEOeXSMklxr/nasKs5ro6+RM8A==",
+  "sessionKey": "68ffac10dd6c44f331ea1dfbd60faae18b1959533c25d4926f1baec7a2bf01b9",
+  "challenge": {
+    "type": "challenge",
+    "incarnation": "2026-12-13T08:00:00.000Z",
+    "nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "timestamp": 1797148800100,
+    "id": 1,
+    "replyId": 0,
+    "mac": "3e04ebfbe81f86e1951b071b12252c5313275e675b88090b85ebdc6f2ced8eae"
+  },
+  "hello": {
+    "type": "hello",
+    "incarnation": "2026-12-13T08:00:00.000Z",
+    "nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "timestamp": 1797148800100,
+    "id": 1,
+    "replyId": 1,
+    "peerId": "mac",
+    "sessionId": "44",
+    "build": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "signature": "3045022100a116cb0f470fadc4a3ddd3ebd22f9916c69955b7a516c239e2ea9f9cf432432d022009a5697cca382563b2f0c80094b4f898d1e4fa9dc720fe7d2e961cae9d950a91",
+    "mac": "d93fe9ca741344194fc09459a1c35e6efb3ac4d024cf9f79866f83a52cc6ac59"
+  },
+  "connected": {
+    "type": "connected, no operations",
+    "incarnation": "2026-12-13T08:00:00.000Z",
+    "nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "timestamp": 1797148800200,
+    "id": 2,
+    "replyId": 1,
+    "mac": "fbe7ec96b4a068d4d7ca2f299a416550aaedf649c0b48e30d9d5650fe814a818"
+  },
+  "pong": {
+    "type": "pong",
+    "incarnation": "2026-12-13T08:00:00.000Z",
+    "nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "timestamp": 1797148800200,
+    "id": 2,
+    "replyId": 2,
+    "mac": "891bf41910bae8cf09b498a67de38db9fb526db808c1fae64e73ec502ddca77a"
+  },
+  "ping": {
+    "type": "ping",
+    "incarnation": "2026-12-13T08:00:00.000Z",
+    "nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "timestamp": 1797148800300,
+    "id": 3,
+    "replyId": 2,
+    "mac": "014ed81da8a3b6d086b4c28a68b4047242a6c98d9315eed1f89458095d921afb"
+  },
+  "wrongReply": {
+    "type": "ping",
+    "incarnation": "2026-12-13T08:00:00.000Z",
+    "nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "timestamp": 1797148800300,
+    "id": 3,
+    "replyId": 1,
+    "mac": "fc44f1d2044529841e0787a388037b726c65bfecc705c2dccd234122ccf2f2d4"
+  },
+  "outOfOrder": {
+    "type": "ping",
+    "incarnation": "2026-12-13T08:00:00.000Z",
+    "nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "timestamp": 1797148800400,
+    "id": 4,
+    "replyId": 2,
+    "mac": "5d5d6ac642b2c79037b6de42d42fd9d410b6c73e50431f8b17ba9800a8a3e643"
+  }
+}

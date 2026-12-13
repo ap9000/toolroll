@@ -21,16 +21,28 @@ const hello = z.strictObject({
 const pong = z.strictObject({ ...envelope.shape, type: z.literal("pong") });
 type Frame = Omit<z.infer<typeof envelope>, "mac"> & { type: string };
 
-function mac(key: Buffer, direction: "app" | "console", frame: Frame) {
+export function computerMac(key: Buffer, direction: "app" | "console", frame: Frame) {
   const { type, incarnation, nonce, timestamp, id, replyId } = frame;
   return createHmac("sha256", key).update(JSON.stringify(["cu.v1", direction, type, incarnation, nonce, timestamp, id, replyId])).digest("hex");
 }
 function authentic(key: Buffer, frame: Frame & { mac: string }) {
-  return timingSafeEqual(Buffer.from(frame.mac, "hex"), Buffer.from(mac(key, "app", frame), "hex"));
+  return timingSafeEqual(Buffer.from(frame.mac, "hex"), Buffer.from(computerMac(key, "app", frame), "hex"));
+}
+
+export function signedSessionKey(key: ReturnType<typeof createPublicKey>, message: z.infer<typeof hello>, secret: string) {
+  const { nonce, incarnation, build } = message;
+  const challenge = Buffer.from(nonce, "hex");
+  const transcript = Buffer.concat([challenge, Buffer.from(incarnation), Buffer.from(build)]);
+  const signature = Buffer.from(message.signature, "hex");
+  if (!verify("sha256", transcript, key, signature)) return null;
+  // A signature is public. Include the console secret in the key schedule.
+  const sessionKey = Buffer.from(hkdfSync("sha256", Buffer.from(secret, "hex"), challenge,
+    Buffer.concat([Buffer.from("cu.v1/session"), transcript, signature]), 32));
+  return sessionKey;
 }
 
 function authenticate(store: Store, identity: Identity, message: z.infer<typeof hello>, secret: string) {
-  const { peerId, incarnation, build, nonce, sessionId } = message;
+  const { peerId, incarnation, build, sessionId } = message;
   const { uid, pid, teamId, bundleId, codeDirectoryHash } = identity;
   const row = store.handle.prepare("SELECT * FROM computer_use_peer WHERE id=?").get(peerId);
   if (!row || row["uid"] !== uid || row["team_id"] !== teamId || row["bundle_id"] !== bundleId ||
@@ -43,13 +55,8 @@ function authenticate(store: Store, identity: Identity, message: z.infer<typeof 
   const key = createPublicKey({ key: Buffer.from(publicKey, "base64"), format: "der", type: "spki" });
   if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1" ||
       key.export({ type: "spki", format: "der" }).toString("base64") !== publicKey) return null;
-  const challenge = Buffer.from(nonce, "hex");
-  const transcript = Buffer.concat([challenge, Buffer.from(incarnation), Buffer.from(build)]);
-  const signature = Buffer.from(message.signature, "hex");
-  if (!verify("sha256", transcript, key, signature)) return null;
-  // A signature is public. Include the console secret in the key schedule.
-  const sessionKey = Buffer.from(hkdfSync("sha256", Buffer.from(secret, "hex"), challenge,
-    Buffer.concat([Buffer.from("cu.v1/session"), transcript, signature]), 32));
+  const sessionKey = signedSessionKey(key, message, secret);
+  if (!sessionKey) return null;
   if (!authentic(sessionKey, message)) return null;
   if (row["session_id"] !== sessionId) {
     interruptMac(store, "session_mismatch", new Date());
@@ -126,7 +133,7 @@ export async function acceptComputerPeer(store: Store, socket: Socket, name: str
     function send(type: "challenge" | "connected, no operations" | "ping") {
       const frame = { type, incarnation, nonce, timestamp: Date.now(), id: ++sent, replyId: received };
       const key = session?.sessionKey ?? Buffer.from(secret, "hex");
-      socket.write(JSON.stringify({ ...frame, mac: mac(key, "console", frame) }) + "\n");
+      socket.write(JSON.stringify({ ...frame, mac: computerMac(key, "console", frame) }) + "\n");
     }
     const receive = (line: string) => {
       const body: unknown = JSON.parse(line);
