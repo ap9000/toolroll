@@ -448,7 +448,7 @@ struct LeadMessageRow: View {
             }
         }
         .padding(12)
-        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func leadAskView(_ ask: LeadChatAsk) -> some View {
@@ -490,7 +490,7 @@ struct LeadMessageRow: View {
             }
         }
         .padding(12)
-        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func linkButton(_ label: String, act: @escaping () -> Void) -> some View {
