@@ -1,4 +1,3 @@
-// Generated from src/keymap-global.ts by node scripts/shortcut-keys.mjs.
 enum CommandKey: String, CaseIterable {
     case newTask, home, library, chat, agents, settings, sidebar, inspector, terminal, drawer, back, forward, help
 

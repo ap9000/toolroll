@@ -1,8 +1,6 @@
 import SwiftUI
 import ToolrollCore
 
-/// A separate set for each account and server. Only offer combinations outside
-/// the app's other menus, text input and the system's single-modifier commands.
 extension WorkbenchStore {
     private var shortcutScope: String {
         let profile = activeProfile

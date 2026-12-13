@@ -8,8 +8,7 @@ const rows = GLOBAL_SHORTCUTS.filter(row => row.command).map(({ command, says, w
   if (!id) throw Error("Missing Mac command for " + says);
   return { id, key: command.toLowerCase(), title: says };
 });
-writeFileSync("mac/Sources/ToolrollApp/CommandKeys.swift", `// Generated from src/keymap-global.ts by node scripts/shortcut-keys.mjs.
-enum CommandKey: String, CaseIterable {
+writeFileSync("mac/Sources/ToolrollApp/CommandKeys.swift", `enum CommandKey: String, CaseIterable {
     case ${rows.map(row => row.id).join(", ")}
 
     var definition: (key: String, title: String) {
