@@ -4,6 +4,31 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.174 — 2026-12-12
+
+One design language for web, Mac, iPhone and the terminal, a native look, themes, and new controls on the iPhone.
+
+### New
+- **One native look everywhere.** Web, Mac, iPhone and the terminal now share one design language. On Mac and
+  iPhone Toolroll uses the system's own colours, materials and your accent colour. The web uses your system font
+  and follows your light or dark setting.
+- **Themes.** Preview six built-in themes at /kits. Choosing a theme comes next.
+- **iPhone: agents and models.** Settings is now one searchable list like the iPhone's own Settings. Choose which
+  model plans, builds and reviews, for all projects or one project, and pick the lead's model. The ⌄ beside Lead
+  switches the project a conversation is about.
+- **Mac: Manage Permissions.** A guide shows which permissions Toolroll uses and why. Grant… opens the right page
+  of System Settings and puts the steps right beside it. Find it after setup and in Settings → Permissions.
+- **Home shows one decision at a time,** with its actions next to its result, and live project activity in the
+  sidebar and the phone toolbar.
+- **Library (first cut).** Canvases, investigations, references and files you sent in chat in one place, with
+  search. Home, Library, Chat, Agents and Settings now sit side by side in the web app.
+- **Activity on the Mac** opens with ⌘. and a shared paged Work card on Mac and iPhone.
+- **Storage settings on macOS** offer a one-time "Check app folders" to find links hidden inside app folders.
+
+### Fixed
+- **No more macOS privacy and keychain prompts** from Toolroll's own checks and tests. The storage check no longer
+  looks inside private app folders, and test browsers never touch your login keychain.
+
 ## 0.9.173 — 2026-12-12
 
 Work lists refresh as fast as before 0.9.172, without bringing back the freezes.

@@ -1492,7 +1492,7 @@ function autoReleaseOf(scope: Scope | null): { kind: "checking" | "approved"; ca
     : scope.approvalBasis === "auto-check" ? { kind: "checking", candidate: scope.candidate! } : null;
 }
 
-/** A pull request's checks as Ship shows them (src/design/KIT.md timing rows): each check on one elapsed-time axis
+/** A pull request's checks as Ship shows them (DESIGN.md timing rows): each check on one elapsed-time axis
  * from the first one's start, its state in the five words' tones, and one line for the whole. Null: no checks read. */
 export function shipViewOf(ship: ShipChecks | null, now: Date): NonNullable<BrowserTaskView["ship"]> | null {
   if (ship === null || ship.checks.length === 0) return null;

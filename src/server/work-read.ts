@@ -2,8 +2,10 @@
 import type { BrowserQueueOrderView } from "../browser/views/extra-types.js";
 import type { RunActivity } from "../activity-line.js";
 import { browserCrewFromIndex, browserCrewOf, type BrowserWorkView } from "../browser-workspace.js";
-import { buildDecideDeck, deckPage, type BuildDecideDeckInput } from "../decide-deck.js";
+import { buildDecideDeck, deckPage, planCardDetails, type BuildDecideDeckInput } from "../decide-deck.js";
 import { diagnoseTaskDispatch, builderReadyFor, firstRunBuilderRepo } from "../dispatch.js";
+import { forDisplay } from "../evidence.js";
+import { terminalDiffView } from "../result-evidence-readers.js";
 import { waitingForTasks } from "../engine-reads.js";
 import { withBuilderStep, type FirstRunStep } from "../first-run.js";
 import { landedRowsOf } from "../landed-rows.js";
@@ -70,6 +72,18 @@ function otherAsks(store: Store, now: Date, job: Common): HomeAsks {
   };
 }
 
+/** Work reads already batch the page's result runs and artifact rows. Verify just the small
+ * stat, never the patch. Missing or stale evidence cannot supply numbers for this result. */
+function resultDiff(store: Store, root: string, runId: number) {
+  const file = store.artifactsFor(runId).find(one => one.kind === "diff-stat");
+  if (!file || file.truncated || file.captureStatus === "failed") return;
+  limitWorkReuse(); // A changed evidence file has no database revision.
+  const stat = forDisplay(() => terminalDiffView([file], root)?.stat);
+  if (!stat || "problem" in stat || !stat.head || stat.head !== store.getRun(runId)?.headRevision) return;
+  const { additions, deletions } = stat;
+  if ([additions, deletions].every(n => Number.isSafeInteger(n) && n >= 0) && (additions || deletions)) return { additions, deletions };
+}
+
 function enrich(store: Store, page: WorkIndexPage, job: ListRead, details: ReturnType<typeof workRowReads>): WorkIndexPage {
   const { access } = job;
   return { ...page, items: page.items.map(item => {
@@ -83,7 +97,11 @@ function enrich(store: Store, page: WorkIndexPage, job: ListRead, details: Retur
       const parsed = doc === null ? null : parseExecutionPlanDocument(doc.document);
       const words = new Map(parsed?.ok === true ? milestonesOf(parsed.document).map(one => [one.id, one.description] as const) : []);
       const steps = buildProgressOf(recorded.snapshot.milestones.map(one => ({ description: words.get(one.id) ?? null, state: one.state, note: one.note ?? null })));
-      return steps === null ? item : { ...item, progress: steps.line };
+      return steps === null ? item : { ...item, progress: steps.line, blocked: steps.stuck !== null };
+    }
+    if (!job.options.board && !job.options.deck && item.state === "done" && item.familyProblem === null && item.resultRunId !== null) {
+      const diff = resultDiff(readerOf(store), job.evidenceRoot, item.resultRunId);
+      return diff ? { ...item, diff } : item;
     }
     if (item.state !== "failed") return item;
     const family = store.taskFamilyOf(item.activeTaskId, access.repos, access.includeUnplaced);
@@ -162,10 +180,12 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
     return { kind: "order" as const, view, crew: crewFor(store, now, job), fragment: job.fragment };
   }
   const details = workRowReads({ store: readerOf(store), evidenceRoot });
+  const plansByTask = new Map<string, ReturnType<typeof planCardDetails>>();
   const closedDoor = (taskId: string) => {
     limitWorkReuse(); // Live approval readiness belongs to this visit.
     const scope = store.getScope(taskId);
     const door = consentDoorOf(scope, details.routeViewOf(taskId, store.lookupRef(taskId), scope, now, job.kind === "deck" ? job.viewer : job));
+    if (door.open && scope && job.kind === "list" && !job.options.board && !job.options.deck) plansByTask.set(taskId, planCardDetails(scope));
     return door.open ? null : door;
   };
   if (job.kind === "deck") {
@@ -195,7 +215,7 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
   const list = buildTasksView({ projects, project, projectScoped: job.projectScoped, chat: job.chat }, {
     view, order, lens: project, all: options.all, board, work, previous: cursor !== null, state, canPutAway: approver,
     ...(options.projectFilter && project !== null ? { projectFilter: project } : {}),
-    multiProject: new Set(work.items.map(task => task.repo ?? "")).size > 1, now,
+    multiProject: (!board && !options.deck) || new Set(work.items.map(task => task.repo ?? "")).size > 1, now,
     limits: job.showLimits ? limitsView(store.providerLimits(), store.budgets().length === 0 ? [] : store.monthSpendCached(now).budgets,
       { project: projectName, subagent: id => subagentNames(store.handle).get(id) ?? `Subagent ${id}` }, now) : null,
   });
@@ -212,6 +232,12 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
     for (const item of page.items) age(item.movedToRoadmap?.at ?? item.archived?.at ?? item.listedAt);
   for (const group of needs.groups) for (const row of group.rows) if (row.at != null) age(row.at);
   const asked = new Map(needs.groups.flatMap(group => group.rows).map(row => [row.id, row] as const));
+  // A revision keeps the family id on the card. Its preview belongs to the active task alone.
+  for (const item of work.items) {
+    const need = asked.get(item.rootId);
+    const plan = plansByTask.get(item.activeTaskId);
+    if (need?.ask === "approve" && plan) need.plan = plan;
+  }
   const rows = list.rows.map(row => { const need = asked.get(row.id); return need === undefined ? row : { ...row, need }; });
   const onRows = new Set(rows.flatMap(row => row.need === undefined ? [] : [row.id]));
   const model: BrowserWorkView = {

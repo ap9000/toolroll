@@ -45,7 +45,7 @@ export type PersonalQueueRuntimeOptions = {
   store: Store;
   evidenceRoot: string;
   /** The chat provider now (null when chat is off: messages wait). */
-  provider: () => { config: ChatConfig; key: string | null } | null;
+  provider: (project: string | null) => { config: ChatConfig; key: string | null } | null;
   /** The projects the console admits for this person, computed as that person (never from a live request). */
   admittedReposFor: (account: string) => string[];
   /** Whether the task (or result run) a message was sent about is still there for this person. */
@@ -94,7 +94,7 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
     const session = store.getLeadSession(row.session);
     const latched = store.handle.prepare("SELECT COUNT(*) AS n FROM chat_turn WHERE approver = ? AND unknown_spend = 1 AND acknowledged_at IS NULL").get(row.approver);
     return createHash("sha256").update(JSON.stringify([live, liveChat, store.chatTurnsToday(row.approver, now), session?.spentMicrousd ?? null,
-      session?.ceilingMicrousd ?? null, latched?.["n"] ?? 0, updateAdmissionPaused(store.raw()), options.provider()?.config ?? null, Math.floor(now.getTime() / 60_000)])).digest("hex");
+      session?.ceilingMicrousd ?? null, latched?.["n"] ?? 0, updateAdmissionPaused(store.raw()), options.provider(row.context?.project ?? null)?.config ?? null, Math.floor(now.getTime() / 60_000)])).digest("hex");
   }
 
   /** The person as the row was sent: same generation, same session (live, theirs), same projects. Null: it can't run. */
@@ -119,7 +119,7 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
     try {
       const proof = standing(claim);
       if (!proof.ok) { queue.finish(claim, { status: "failed", error: proof.why }, clock()); return; }
-      const provider = options.provider();
+      const provider = options.provider(claim.context?.project ?? null);
       if (provider === null) { if (queue.defer(claim, "Waiting: chat is off. It runs once chat is on again.")) waiting.set(claim.message, stamp(claim)); return; }
       // An update is being installed (or the console is stopping): the message waits for the next start, words kept.
       const holding = () => closed || updateAdmissionPaused(store.raw());

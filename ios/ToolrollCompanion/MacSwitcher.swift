@@ -184,30 +184,11 @@ struct MacsSettingsRows: View {
     @State private var busy: String?
 
     var body: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(appState.macs.enumerated()), id: \.element.id) { index, mac in
-                if index > 0 { Divider().overlay(ToolrollTheme.hairline).padding(.leading, 52) }
-                row(mac)
-            }
-            Divider().overlay(ToolrollTheme.hairline)
-            Button(action: onPairAnother) {
-                HStack(spacing: 12) {
-                    Image(systemName: "plus")
-                        .font(.body.weight(.medium))
-                        .frame(width: 24)
-                        .foregroundStyle(ToolrollTheme.ink)
-                    Text("Pair another Mac")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(ToolrollTheme.ink)
-                    Spacer()
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .hoverEffect(.highlight)
-            .disabled(!CompanionPairingStore.canPairMore(appState.macs.count))
+        Section {
+            ForEach(appState.macs) { mac in row(mac).id(mac.id) }
+            Button("Pair another Mac", systemImage: "plus", action: onPairAnother)
+                .disabled(!CompanionPairingStore.canPairMore(appState.macs.count))
+                .id("pair")
         }
         .confirmationDialog(
             removing.map { "Remove \($0.displayLabel)?" } ?? "",
@@ -244,13 +225,11 @@ struct MacsSettingsRows: View {
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(mac.displayLabel)
-                            .font(.system(size: 16, weight: .medium))
+                            .font(.body)
                             .foregroundStyle(ToolrollTheme.ink)
-                            .lineLimit(1)
                         Text(isActive ? activeStatus : summary.map(MacWords.line) ?? "")
                             .font(.footnote)
                             .foregroundStyle(isActive ? activeStatusColor : ToolrollTheme.muted)
-                            .lineLimit(1)
                     }
                     Spacer(minLength: 0)
                     if isActive {
@@ -276,15 +255,14 @@ struct MacsSettingsRows: View {
                         Image(systemName: "ellipsis")
                             .font(.body)
                             .foregroundStyle(ToolrollTheme.muted)
-                            .frame(width: 36, height: 36)
+                            .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("More for \(mac.displayLabel)")
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .frame(minHeight: 44)
         .hoverEffect(.highlight)
     }
 }

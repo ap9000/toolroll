@@ -1,0 +1,220 @@
+import ImageIO
+import SwiftUI
+import ToolrollShared
+
+public struct WorkMetadata: View {
+    private let changes: HomeChanges?
+    private let context: String
+    private let monochrome: Bool
+
+    public init(_ changes: HomeChanges?, project: String?, age: String?, pr: Int? = nil, monochrome: Bool = false) {
+        self.monochrome = monochrome
+        self.changes = changes
+        context = [project, pr.map { "PR #\($0)" }, age?.replacingOccurrences(of: " ago", with: "")]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    var isEmpty: Bool { changes == nil && context.isEmpty }
+
+    public var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            if let changes {
+                Text("+\(changes.added)").foregroundStyle(monochrome ? DesignTokens.textPrimary : DesignTokens.diffAdded)
+                    .accessibilityLabel("\(changes.added) additions")
+                Text("−\(changes.removed)").foregroundStyle(monochrome ? DesignTokens.textPrimary : DesignTokens.diffRemoved)
+                    .accessibilityLabel("\(changes.removed) deletions")
+                if !context.isEmpty { Text("·").accessibilityHidden(true) }
+            }
+            if !context.isEmpty {
+                Text(verbatim: context).lineLimit(1).truncationMode(.middle).layoutPriority(-1)
+            }
+        }
+        .font(.footnote.monospaced())
+        .lineLimit(1)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+public struct WorkingLabel: View {
+    private let animate: Bool
+
+    public init(animate: Bool = true) { self.animate = animate }
+
+    public var body: some View {
+        HStack(spacing: 4) {
+            WorkStatusSymbol(.live, animate: animate)
+            Text(Vocabulary.Groups.working).font(.footnote).foregroundStyle(DesignTokens.textSecondary)
+        }
+    }
+}
+
+/// Downsample the saved screenshot once, only for the visible result.
+public struct HomeFigure {
+    let image: CGImage
+    let caption: String
+
+    public init?(data: Data, caption: String) {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1080
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        self.image = image
+        self.caption = caption
+    }
+}
+
+/// A navigation label only. The task screen owns review, answers and approvals.
+public struct HomeDecisionLabel: View {
+    private let title: String
+    private let decision: HomeDecision
+    private let ready: Bool
+    private let figure: HomeFigure?
+    private let action: String?
+    private let metadata: WorkMetadata
+    private let tone: WorkTone
+    private let ink: Color
+    private let muted: Color
+    private let paper: Color
+    private let tint: Color
+    private let onTint: Color
+
+    public init(title: String, decision: HomeDecision, action: String?, metadata: WorkMetadata, tone: WorkTone,
+                ready: Bool = false, figure: HomeFigure? = nil,
+                ink: Color = DesignTokens.textPrimary, muted: Color = DesignTokens.textSecondary,
+                paper: Color = DesignTokens.surfaceCell, tint: Color = DesignTokens.tintAction, onTint: Color = DesignTokens.tintOnAction) {
+        self.title = title
+        self.decision = decision
+        self.ready = ready
+        self.figure = figure
+        self.action = action
+        self.metadata = metadata
+        self.tone = tone
+        self.ink = ink
+        self.muted = muted
+        self.paper = paper
+        self.tint = tint
+        self.onTint = onTint
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 4) {
+                if tone == .needs && ready {
+                    Image(systemName: Vocabulary.Status.ready.sf).foregroundStyle(DesignTokens.statusDone).accessibilityHidden(true)
+                } else {
+                    WorkStatusSymbol(tone)
+                }
+                Text(decision.kind.rawValue).font(.subheadline.weight(.medium)).foregroundStyle(muted)
+            }
+            Text(verbatim: title).font(DesignTokens.typeTitle2)
+            if let answer = decision.summary, answer != title {
+                Text(verbatim: answer).font(.callout)
+            }
+            if let figure {
+                Image(figure.image, scale: 1, label: Text(verbatim: figure.caption))
+                    .resizable().scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: 240)
+                    .background(DesignTokens.surfaceRaised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
+            }
+            if !decision.facts.isEmpty || !metadata.isEmpty { factStrip }
+            ForEach(decision.failedChecks, id: \.self) { check in
+                Text(verbatim: check).font(.footnote).foregroundStyle(DesignTokens.statusFailed)
+            }
+            if let action {
+                Text(action)
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 16)
+                    #if os(iOS)
+                    .frame(minHeight: 44)
+                    #else
+                    .frame(minHeight: 32)
+                    #endif
+                    .foregroundStyle(onTint)
+                    .background(tint, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm))
+            }
+        }
+        .foregroundStyle(ink)
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(paper, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet))
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    private var factStrip: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                HStack(spacing: 12) { marks }.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 8)
+                metadata.fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { marks }.fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 6) { marks }
+                }
+                if !metadata.isEmpty { metadata }
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(muted)
+    }
+
+    @ViewBuilder private var marks: some View {
+        ForEach(decision.facts, id: \.label) { fact in
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                switch fact.level {
+                case .failed: Image(systemName: Vocabulary.Marks.failed.sf).foregroundStyle(DesignTokens.statusFailed).accessibilityHidden(true)
+                case .warning: WorkStatusSymbol(.needs)
+                case .waiting: WorkStatusSymbol(.neutral)
+                case .passed: Image(systemName: Vocabulary.Marks.passed.sf).foregroundStyle(DesignTokens.statusDone).accessibilityHidden(true)
+                }
+                Text(verbatim: fact.label)
+                    .foregroundStyle(fact.level == .failed ? DesignTokens.statusFailed : muted)
+            }
+        }
+    }
+}
+
+public extension View {
+    @ViewBuilder func homeGlass() -> some View {
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.radiusSheet, style: .continuous)
+        if #available(iOS 26, macOS 26, *) {
+            glassEffect(.regular, in: shape)
+        } else {
+            background(.regularMaterial, in: shape)
+        }
+    }
+}
+
+/// The rail follows the height of each step even when its description wraps.
+public struct TimelineStep<Content: View>: View {
+    private let tone: WorkTone
+    private let last: Bool
+    private let content: Content
+
+    public init(_ tone: WorkTone, last: Bool, @ViewBuilder content: () -> Content) {
+        self.tone = tone
+        self.last = last
+        self.content = content()
+    }
+
+    public var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            WorkStatusSymbol(tone).frame(height: 22)
+            content.frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+        }
+        .padding(.bottom, last ? 0 : 16)
+        .background(alignment: .topLeading) {
+            if !last {
+                Rectangle().fill(DesignTokens.separator).frame(width: 1)
+                    .padding(.top, 24).padding(.leading, 7.5)
+            }
+        }
+    }
+}

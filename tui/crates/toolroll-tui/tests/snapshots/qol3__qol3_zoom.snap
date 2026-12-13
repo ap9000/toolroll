@@ -1,5 +1,6 @@
 ---
 source: crates/toolroll-tui/tests/qol3.rs
+assertion_line: 296
 expression: zoomed
 ---
 " Toolroll  · shop  $1.84 today · plan 62%                                                                                       ◐ 2 working  ZOOM   2 need you  "
@@ -19,7 +20,7 @@ expression: zoomed
 " │   ✓ Asked a helper: Check the CSV export edge cases                                                                                                        │ "
 " │     ┌ Helper: Check the CSV export edge cases                                                                                                              │ "
 " │     │  Empty rows export as a header line only.                                                                                                            │ "
-" │     │· Read src/export.ts                                                                                                                                  │ "
+" │     │— Read src/export.ts                                                                                                                                  │ "
 " │     └ Helper finished                                                                                                                                      │ "
 " │   ✓ Ran npm test  212 passed (3.1 s)                                                                                                                       │ "
 " │                                                                                                                                                            │ "
@@ -36,9 +37,9 @@ expression: zoomed
 " │                                                                                                                                                            │ "
 " │                                                                                                                                                            │ "
 " │                                                                                                                                                            │ "
-" │ ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮ │ "
-" │ │ Message the agent (it goes to attempt 1)                                                                               [Steer  s] [Pause  p] [Stop  x] │ │ "
-" │ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │ "
+" │                                                                                                                                                            │ "
+" │   Message the agent (it goes to attempt 1)                                                                               [Steer  s] [Pause  p] [Stop  x]   │ "
+" │                                                                                                                                                            │ "
 " ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ "
 "  Zoomed: this panel alone. z comes back.                                                                                                                       "
 "  j/k scroll  / search  o next panel  Esc list  : all actions                                                                                                   "

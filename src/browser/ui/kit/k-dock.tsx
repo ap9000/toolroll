@@ -1,4 +1,4 @@
-/** The phone dock for the screen’s one primary. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** The phone dock for the screen’s one primary. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import type { MouseEvent, ReactNode } from "react";
 import { KButton } from "./k-button.js";
 

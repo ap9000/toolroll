@@ -29,10 +29,10 @@ afterEach(async () => {
 
 const cookieOf = (answer: Response) => answer.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
 const csrfOf = (html: string) => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)![1]!;
-// The rail is Work · Chat · Settings either way (S2a); Advanced on puts Flows and Agents back in Search (the page's
+// The rail is the same either way. Advanced on puts Flows back in Search (the page's
 // `advanced` flag, absent when on).
 const rail = async (cookie: string) => { const read = (await (await fetch(`${base}/?view=all&format=workspace`, { headers: { cookie } })).json()) as BrowserWorkspace;
-  return [...read.navigation.map(one => one.label), ...(read.advanced === false ? [] : ["Flows", "Agents"])]; };
+  return [...read.navigation.map(one => one.label), ...(read.advanced === false ? [] : ["Flows"])]; };
 const ledgerRows = () => Number(store.handle.prepare("SELECT COUNT(*) AS n FROM view_preference").get()?.["n"]);
 async function signIn(name: string) {
   const cookie = cookieOf(await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name, token: passwords[name]! }), redirect: "manual" }));
@@ -64,7 +64,7 @@ test("a person's own switch: off by default after the upgrade, theirs only, stri
   expect([moved.status, moved.headers.get("location")]).toEqual([301, "/settings/general?said=x&section=advanced&open=1"]);
   await fetch(`${base}/settings/advanced`, { method: "HEAD", headers: { cookie: a.cookie } });
   expect(ledgerRows()).toBe(0);
-  expect(await rail(a.cookie)).toEqual(["Work", "Roadmap", "Archive", "Chat", "Settings"]);
+  expect(await rail(a.cookie)).toEqual(["Home", "Library", "Chat", "Agents", "Settings"]);
 
   // Strict: one field, on or off; a duplicate or anything else is refused and changes nothing.
   expect((await a.post("advanced=on&advanced=off")).status).toBe(400);
@@ -82,7 +82,7 @@ test("a person's own switch: off by default after the upgrade, theirs only, stri
   expect(on.headers.get("location")).toMatch(/^\/settings\/general\?section=advanced&said=/);
   expect(advancedPreferenceOf(store, "alex")).toBe(true);
   expect(advancedPreferenceOf(store, "vic")).toBeNull();
-  expect(await rail(a.cookie)).toEqual(["Work", "Roadmap", "Archive", "Chat", "Settings", "Flows", "Agents"]);
+  expect(await rail(a.cookie)).toEqual(["Home", "Library", "Chat", "Agents", "Settings", "Flows"]);
 
   // A viewer limited to one project sets their own, and only their own.
   const v = await signIn("vic");
@@ -111,7 +111,7 @@ test("the local owner changes and keeps it before setting any password", async (
   await start();
   const link = server.mintLocalLink()!;
   const cookie = cookieOf(await fetch(`${base}${link}`, { redirect: "manual" }));
-  expect(await rail(cookie)).toEqual(["Work", "Roadmap", "Archive", "Chat", "Settings"]);
+  expect(await rail(cookie)).toEqual(["Home", "Library", "Chat", "Agents", "Settings"]);
   const page = await (await fetch(`${base}/settings/advanced`, { headers: { cookie } })).text();
   const posted = await fetch(`${base}/settings/advanced`, { method: "POST", headers: { cookie, origin: base }, redirect: "manual", body: new URLSearchParams({ csrf: csrfOf(page), advanced: "on" }) });
   expect(posted.status).toBe(303);

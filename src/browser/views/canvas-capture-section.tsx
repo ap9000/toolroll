@@ -1,6 +1,6 @@
 import React, { useCallback, useContext, useEffect, useState } from "react";
 import { keyed } from "../mutation-key.js";
-import { KButton, KNote, KNotice } from "../ui/kit/index.js";
+import { KButton, KLinkButton, KNote, KNotice } from "../ui/kit/index.js";
 import { FormToken } from "../ui/post-form.js";
 import { KSettingsSection } from "./settings-form.js";
 
@@ -13,7 +13,7 @@ interface Status {
 
 const OFFLINE = "Couldn’t reach Canvas. Check your Mac’s connection.";
 
-export function CanvasCaptureSection({ repo }: { repo: string }): React.ReactElement {
+export function CanvasCaptureSection({ repo, href }: { repo: string; href: string | null }): React.ReactElement {
   const csrf = useContext(FormToken);
   const [status, setStatus] = useState<Status | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -56,6 +56,7 @@ export function CanvasCaptureSection({ repo }: { repo: string }): React.ReactEle
             : busy ? status.progress : status.state === "done" ? "Screens saved in Canvas on your Mac."
             : "Capture desktop and phone screens of your app."}</KNote>}
       </div>
+      {href && <KLinkButton href={href} variant="ghost" label="Open Canvas" />}
     </KSettingsSection>
   );
 }

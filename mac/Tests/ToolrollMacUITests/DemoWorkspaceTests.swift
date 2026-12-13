@@ -84,3 +84,41 @@ func agentActionScope() {
     #expect(AgentRow(id: "a", name: "A", state: "signed-out").setupAction == nil)
     #expect(AgentRow(id: "a", name: "A", state: "signed-in", setup: both).setupAction == nil)
 }
+
+#if DEBUG
+@MainActor
+@Test("Only an explicit demo route skips setup and the initial task selection")
+func demoLaunchRoutes() async throws {
+    let suite = "DemoLaunch.\(UUID().uuidString)"
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    prefs.set(false, forKey: "toolroll.setupCompletedV1")
+    let home = WorkbenchStore(demoMode: true, preferences: prefs)
+    #expect(!home.applyDemoScreen(["--screen", "home"]))
+    #expect(home.isSetupOpen)
+    #expect(!home.applyDemoScreen(["--demo", "--screen", "task:unknown"]))
+    #expect(!home.applyDemoScreen(["--demo", "--screen"]))
+    #expect(home.isSetupOpen)
+    #expect(home.applyDemoScreen(["--demo", "--screen", "home"]))
+    await home.start()
+    #expect(!home.isSetupOpen && home.selectedTaskId == nil && !home.showLeadConversation)
+    let task = WorkbenchStore(demoMode: true, preferences: prefs)
+    let id = try #require(DemoFixtures.workRows.rows.last(where: { $0.status == .running })?.id)
+    #expect(task.applyDemoScreen(["--demo", "--screen", "task:\(id)"]))
+    await task.start()
+    #expect(!task.isSetupOpen && task.selectedTaskId == id && task.stepCards?.task.id == id)
+    #expect(!prefs.bool(forKey: "toolroll.setupCompletedV1"))
+}
+#endif
+
+@MainActor
+@Test("Activity spans projects without changing the sidebar filter")
+func workspaceActivity() {
+    let store = WorkbenchStore(demoMode: true)
+    store.selectedProject = "api-gateway"
+    store.sidebarSearch = "no match"
+    #expect(store.filteredRows.isEmpty)
+    #expect(store.activityRows.map(\.section) == [.blocked, .working, .done])
+    #expect(store.selectedProject == "api-gateway")
+    #expect(store.filteredRows.isEmpty)
+}

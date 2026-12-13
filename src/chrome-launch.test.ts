@@ -1,9 +1,9 @@
 import { approveStatic } from "../test/canvas-capture-fixture.js";
 import { outsideTempDir } from "../test/short-temp.js";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, globSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { CanvasCaptureManager } from "./canvas-capture.js";
 import { CHROME_NO_KEYCHAIN_ARGS, PLAYWRIGHT_MCP_CONFIG_PATH, chromeLaunchArgs, playwrightMcpEnv } from "./chrome-launch.js";
 import { catalogTool } from "./project-tools.js";
@@ -13,6 +13,7 @@ import { CHROME_NO_KEYCHAIN_ARGS as SCRIPT_NO_KEYCHAIN_ARGS, chromiumLaunchOptio
 
 const dirs: string[] = [];
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -33,6 +34,8 @@ describe("shared Chromium launch flags", () => {
       "--headless=new",
     ]);
 
+    vi.stubEnv("VITEST", undefined);
+    vi.stubEnv("TOOLROLL_DISPOSABLE_BROWSER", undefined);
     const persistent = chromeLaunchArgs(["--headless=new", "--user-data-dir=/tmp/profile", "about:blank"], { ephemeral: false });
     expect(persistent).toEqual(["--headless=new", "--user-data-dir=/tmp/profile", "about:blank"]);
     expect(persistent).not.toContain("--use-mock-keychain");
@@ -43,7 +46,7 @@ describe("shared Chromium launch flags", () => {
     ]);
   });
 
-  test("chromiumLaunchOptions requires explicit ephemeral flag and applies flags only when ephemeral", () => {
+  test("chromiumLaunchOptions requires explicit mode and preserves login keychains", () => {
     expect(chromiumLaunchOptions({}, { ephemeral: true })).toEqual({
       args: ["--use-mock-keychain", "--password-store=basic"],
     });
@@ -55,6 +58,8 @@ describe("shared Chromium launch flags", () => {
       args: ["--use-mock-keychain", "--password-store=basic", "--disable-gpu"],
     });
 
+    vi.stubEnv("VITEST", undefined);
+    vi.stubEnv("TOOLROLL_DISPOSABLE_BROWSER", undefined);
     expect(chromiumLaunchOptions({ headless: true }, { ephemeral: false })).toEqual({ headless: true });
     expect(chromiumLaunchOptions({ headless: true, args: ["--use-mock-keychain", "--password-store=basic", "--disable-gpu"] }, { ephemeral: false })).toEqual({
       headless: true,
@@ -64,6 +69,31 @@ describe("shared Chromium launch flags", () => {
     expect(() => chromiumLaunchOptions({}, {} as { ephemeral: boolean })).toThrow(TypeError);
   });
 
+  test("every Toolroll Chrome launch goes through the keychain policy", () => {
+    // Inspect source only. In particular never import a journey, which starts its browser at module load.
+    const files = globSync(["src/**/*.{ts,tsx,js,mjs,cjs}", "scripts/**/*.{ts,js,mjs,cjs,sh}"]);
+    const raw: string[] = [];
+    const playwright: string[] = [];
+    for (const file of files) {
+      if (file.includes(".test.") || file.endsWith(".d.ts")) continue;
+      const source = readFileSync(file, "utf8").replace(/^\s*(?:\/\/|\*).*$/gm, "");
+      for (const call of source.matchAll(/(?:chromium|browserType\(\))\s*\.\s*launch(?:PersistentContext)?\s*\(\s*/g)) {
+        playwright.push(file);
+        const options = source.slice(call.index + call[0].length).split(";", 1)[0]!;
+        if (file === "scripts/fixtures/pilot-scenarios.mjs") expect(options).toContain("JSON.stringify(CHROME_NO_KEYCHAIN_ARGS)");
+        else expect(options, file).toMatch(/^chromiumLaunchOptions\([\s\S]*ephemeral:\s*true/);
+      }
+      for (const call of source.matchAll(/\b(?:spawn|execFile)(?:Sync)?\s*\(\s*(?:browser\w*|chrome\w*|chromium\w*|["'`][^"'\n`]*(?:chrome|chromium)["'`])\s*,\s*/gi)) {
+        raw.push(file);
+        expect(source.slice(call.index + call[0].length), file).toMatch(/^args\s*,/);
+        expect(source.slice(0, call.index), file).toMatch(/const args = chromeLaunchArgs\([\s\S]*?\], \{ ephemeral: (?:true|false) \}\);\s*(?:await new Promise[^\n]*\n\s*)?const child = $/);
+      }
+    }
+    expect(raw.sort()).toEqual(["src/browser-control.ts", "src/canvas-browser.ts", "src/canvas-capture.ts"]);
+    expect(playwright).toContain("scripts/fixtures/pilot-scenarios.mjs");
+    expect(playwright.filter(file => file === "scripts/speed-budget.mjs")).toHaveLength(2);
+  });
+
   test("shared Playwright MCP config file carries both launch flags", () => {
     const parsed = JSON.parse(readFileSync(PLAYWRIGHT_MCP_CONFIG_PATH, "utf8")) as {
       browser?: { launchOptions?: { args?: string[] } };
@@ -71,7 +101,7 @@ describe("shared Chromium launch flags", () => {
     expect(parsed.browser?.launchOptions?.args).toEqual(CHROME_NO_KEYCHAIN_ARGS);
   });
 
-  test("MCP browser launchers wire keychain-free flags only for isolated ephemeral profiles", () => {
+  test("MCP browser launchers use shared flags for isolated profiles and honor explicit config", () => {
     const devTools = catalogTool("chrome-devtools");
     expect(devTools?.args).toEqual(expect.arrayContaining([
       "--isolated",
@@ -86,6 +116,8 @@ describe("shared Chromium launch flags", () => {
     expect(playwright.args).toContain("--isolated");
     expect(playwrightMcpEnv(playwright)).toEqual({ PLAYWRIGHT_MCP_CONFIG: PLAYWRIGHT_MCP_CONFIG_PATH });
 
+    vi.stubEnv("VITEST", undefined);
+    vi.stubEnv("TOOLROLL_DISPOSABLE_BROWSER", undefined);
     // Non-isolated or explicit --user-data-dir Playwright MCP launches are persistent: keep normal OS keychain.
     expect(playwrightMcpEnv({ command: "npx", args: ["-y", "@playwright/mcp@0.0.82", "--headless"] })).toEqual({});
     expect(playwrightMcpEnv({ command: "npx", args: ["-y", "@playwright/mcp@0.0.82", "--isolated", "--user-data-dir", "/tmp/persist"] })).toEqual({});

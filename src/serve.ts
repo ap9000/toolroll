@@ -215,9 +215,13 @@ import { createPhoneSettingsHandlers } from './server/settings-phone.js';
 import { createPhoneAccess, workspaceLabelOf } from './companion/access.js';
 import { createCompanionReads } from './companion/reads.js';
 import { CanvasCaptureManager } from './canvas-capture.js';
+import { libraryHandlers, libraryProject } from "./server/library.js";
+import { indexLibrary, indexLibraryOffThread, stopLibraryIndexing } from "./library/indexer.js";
 import { canvasHandlers } from './server/canvas.js';
 import { canvasServerFence } from './invoke.js';
 import { withCompanionCanvas } from './companion/canvas.js';
+import { leadConfigFor } from './project-lead.js';
+import { createCompanionAgents } from './companion/agents.js';
 import { createCompanionActions } from './companion/actions.js';
 import { createCompanionChat } from './companion/chat.js';
 import { chatAttachmentsRootFor } from './companion/attachments.js';
@@ -327,6 +331,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     get passwordAllowed() { return passwordAllowed; },
     get sessions() { return sessions; },
     get browserKeys() { return browserKeys; },
+    libraryProject: (who, request, id) => libraryProject(handlerRuntime, who, request, id),
     get deferredProjectVisible() { return deferredProjectVisible; },
   });
 
@@ -721,7 +726,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const liveFollower = followWorkspace(store, () => workspaceRevision.current(), liveBus, { file: store.databaseFile() });
   const flowRooms = createFlowRooms(flow => flowFingerprint(store, flow), { bus: liveBus });
   const taskRooms = createTaskRooms(root => taskFingerprint(store, root, clock()), { bus: liveBus });
-  const teamChatProvider: TeamChatProviderResolver = () => { const enabled = chatEnablement(); return enabled.ok ? { config: enabled.config, key: enabled.key } : null; };
+  const teamChatProvider = (project: string | null = null): ReturnType<TeamChatProviderResolver> => { const enabled = chatEnablement(project); return enabled.ok ? { config: enabled.config, key: enabled.key } : null; };
   const team = createTeamRuntime({ store, repos: codingProjects, evidenceRoot, clock, workspaceRevision,
     ...(options.chatFetcher ? { fetcher: options.chatFetcher } : {}),
     provider: teamChatProvider,
@@ -1725,7 +1730,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
    * the first message starts one (chatSend). */
   function dockedConversation(who: Who, focusTask: TaskChatFocus | null, chatProject: string | null, now: Date, back: string, resultRunId: number | null = null): import("./browser-workspace.js").BrowserConversation | null {
     if (who.via !== "cookie" || who.role !== "approver" || (focusTask === null && chatProject === null)) return null;
-    const enabled = chatEnablement();
+    const enabled = chatEnablement(chatProject);
     const principal = enabled.ok ? leadPrincipal(who) : null;
     if (!enabled.ok || principal === null) return null;
     const found = store.activeLeadSession(who.name, enabled.credentialKey);
@@ -1745,24 +1750,27 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   /** Start the person's lead conversation: the session every later turn
    * debits (a membership spends nothing; direct API gets a per-conversation
    * ceiling) and its thread. Starting ends any older session. */
-  function startLeadConversation(who: Who, principal: VerifiedApprover, enabled: Extract<ChatEnablement, { ok: true }>, ceilingUsd: number, follow: LeadFollowStart, now: Date, scope: LeadThreadScope = LEAD_THREAD, request?: string): number {
-    // A page's first send (quiet page visits) starts it under that send's request: the start and its record are one
-    // write, so a retry of the same request finds the conversation it started and never starts another.
-    if (request !== undefined) {
-      return store.transact(() => store.replay({ idempotencyKey: `mate-start:${who.name}:${request}`, actor: who.name, at: now }, "mate-start",
-        () => ({ session: startLeadConversation(who, principal, enabled, ceilingUsd, follow, now, scope) })).session);
-    }
-    const ceilingMicrousd = enabled.billing === "subscription" ? 0 : Math.round(ceilingUsd * 1_000_000);
-    const termsDigest = createHash("sha256").update(`${ceilingMicrousd}\n${principal.ceilingDigest}`).digest("hex");
-    const sessionId = store.mintLeadSession(
-      { approver: who.name, approverGeneration: principal.generation, credentialKey: enabled.credentialKey, ceilingMicrousd, ceilingDigest: principal.ceilingDigest, termsDigest },
-      now,
-    );
-    // The thread the first message goes to (quiet page visits: a task's first message opens only the task's thread).
-    const thread = store.openLeadThread(who.name, principal.ceilingDigest, now, scope).thread;
-    carryLeadFollow(store, principal, store.getLeadSession(sessionId)!, thread, follow, now);
-    if (who.via === "cookie") leadSaid.delete(who.session.csrf);
-    return sessionId;
+  function startLeadConversation(who: Who, principal: VerifiedApprover, enabled: Extract<ChatEnablement, { ok: true }>, ceilingUsd: number, follow: LeadFollowStart, now: Date, scope: LeadThreadScope = LEAD_THREAD, request?: string): number | null {
+    return store.transact(() => {
+      if (store.personalLeadBusy(who.name)) return null;
+      // A busy refusal must leave no start receipt, so the same draft can be retried.
+      const start = () => {
+        const ceilingMicrousd = enabled.billing === "subscription" ? 0 : Math.round(ceilingUsd * 1_000_000);
+        const termsDigest = createHash("sha256").update(`${ceilingMicrousd}\n${principal.ceilingDigest}`).digest("hex");
+        const sessionId = store.mintLeadSession(
+          { approver: who.name, approverGeneration: principal.generation, credentialKey: enabled.credentialKey, ceilingMicrousd, ceilingDigest: principal.ceilingDigest, termsDigest },
+          now,
+        );
+        // The thread the first message goes to (quiet page visits: a task's first message opens only the task's thread).
+        const thread = store.openLeadThread(who.name, principal.ceilingDigest, now, scope).thread;
+        carryLeadFollow(store, principal, store.getLeadSession(sessionId)!, thread, follow, now);
+        if (who.via === "cookie") leadSaid.delete(who.session.csrf);
+        return sessionId;
+      };
+      if (request === undefined) return start();
+      return store.replay({ idempotencyKey: `mate-start:${who.name}:${request}`, actor: who.name, at: now }, "mate-start",
+        () => ({ session: start() })).session;
+    });
   }
   function leadPrincipal(who: Who & { via: "cookie" }): VerifiedApprover | null {
     const verified = verifyApproverStanding(store, who.name, who.session.generation, managedRepos());
@@ -1783,14 +1791,14 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
 
   /** Every condition re-proved per request — the render and the POST each
    * ask again; nothing is cached into authority. */
-  function chatEnablement(): ChatEnablement {
+  function chatEnablement(project: string | null = null): ChatEnablement {
     if (store.isDemo()) return { ok: false, code: "demo", why: "this is a demo database — chat cannot contact an external model" };
     if (unscopedMode) return { ok: false, code: "unscoped", why: "chat needs at least one added project" };
     if (options.currentRepos === undefined && unresolvedRepos().length > 0) {
       return { ok: false, code: "unresolved", why: "a configured project folder hasn't been found yet — chat runs once it answers; if its path is wrong, fix it and restart" };
     }
     if (managedRepos().length === 0) return { ok: false, code: "empty", why: "add a project first — chat will include it automatically" };
-    const config = store.getChatConfig();
+    const config = leadConfigFor(store, project);
     if (config === null) return { ok: false, code: "unconfigured", why: "the lead is off — turn it on in Settings → Lead, or from the terminal: toolroll config set chat" };
     if (isSubscriptionChatProvider(config.provider)) {
       return {
@@ -2053,7 +2061,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       const fallbackBody = htmlString(bodyNow) !== '' || extras.view == null ? bodyNow
         : (browserStepUp === undefined && localStepUp === undefined && rawView !== null ? rawView
           : drawView(extras.view, requestFacts.csrf, viewer, clock().getTime(), { passwordless: requestFacts.passwordless === true, ...(fastActs === undefined ? {} : { fastActs }), ...(browserStepUp === undefined ? {} : { stepUp: browserStepUp }), ...(localStepUp === undefined ? {} : { localStepUp }) }) ?? bodyNow);
-      const document = bareDocument({ title: s.title, body: fallbackBody });
+      const document = bareDocument({ title: s.title, body: fallbackBody, workspace: true });
       const drawn = requestFacts.viewer === undefined ? null : drawWorkspace(workspace, requestFacts.viewer);
       // The stylesheets the first paint waits on, named with the answer's headers: the browser asks for them as the
       // headers arrive, a round trip's worth of the document sooner than its head would have it (phone speed).
@@ -2450,6 +2458,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // restores the context it was started in, never a request's) read folders as the console's work does.
   // A rehearsal (the deploy check, release-from-main.md) answers pages only: no queue, no team, no lead upkeep.
   if (options.rehearsal !== true) server.once('listening', () => consoleFolders(options, identities, () => {
+    if (!options.backgroundChecks) void syncLibrary();
     team.start();
     personalQueue.start();
     const runFollow = (trigger: "receipt" | "sweep") => runLeadFollowPass({ store, repos: managedRepos, evidenceRoot, clock, trigger,
@@ -2481,9 +2490,33 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // services Toolroll uses is asked here, on a timer, and a page reads the last answer. A page visit never starts a
   // process or a network call, and never acts on what a check finds: lifting a sign-in pause and the lead-by-default
   // rule run from this pass (or a person's Check now), not from a GET.
+  let libraryState: "starting" | "delayed" | undefined =
+    options.backgroundChecks && !options.rehearsal && !store.isDemo() ? "starting" : undefined;
+  // The first index waits until the console has settled, so a start (and a short `up --for`) never shares its CPU with
+  // an index worker; maintenance passes before then skip it. Pages show "starting" and read the native source meanwhile.
+  let libraryFirstAt = Number.POSITIVE_INFINITY;
+  let libraryFirst: ReturnType<typeof setTimeout> | null = null;
+  const LIBRARY_FIRST_DELAY_MS = 15_000;
+  async function syncLibrary() {
+    if (leadClosing || store.isDemo()) return;
+    try {
+      const file = store.databaseFile();
+      const shown = visibleNow();
+      if (options.backgroundChecks && file && file !== ":memory:") {
+        await indexLibraryOffThread(store, file, evidenceRoot, store.listProjects().map(p => p.path).filter(shown));
+      } else indexLibrary(store, evidenceRoot, shown);
+      libraryState = undefined;
+    } catch {
+      // The next maintenance pass retries. Reads still recheck the native source.
+      libraryState = "delayed";
+    }
+  }
   let backgroundChecks: ReturnType<typeof startMaintenance> | null = null;
   let agentsCheckedAt = 0;
   if (options.backgroundChecks === true && options.rehearsal !== true) server.once('listening', () => {
+    libraryFirstAt = Date.now() + LIBRARY_FIRST_DELAY_MS;
+    libraryFirst = setTimeout(() => { libraryFirst = null; void syncLibrary(); }, LIBRARY_FIRST_DELAY_MS);
+    libraryFirst.unref?.();
     // This Toolroll's folder for secrets, checked once now, so a page can read which are set without preparing it.
     try { secretFolder(); } catch { /* a page says secrets can't be read; the next action reports why */ }
     backgroundChecks = startMaintenance({ intervalMs: options.backgroundChecksMs ?? BACKGROUND_CHECKS_MS, shouldStop: () => leadClosing,
@@ -2497,7 +2530,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           for (const provider of PROVIDER_IDS.filter(isKeyedProvider).filter(one => one !== "claude" && one !== "codex")) waits.push(connectionCheck(provider).catch(() => undefined));
         }
         // Project identities, resolved off the thread: what pages asked about, and answers gone stale.
-        waits.push(identities.refresh([...configuredPaths, ...exactRepos(), ...(options.currentRepos?.() ?? []), ...store.listProjects().map(one => one.path), ...store.knownRepos()]));
+        waits.push(identities.refresh([...configuredPaths, ...exactRepos(), ...(options.currentRepos?.() ?? []), ...store.listProjects().map(one => one.path), ...store.knownRepos()]).then(() => Date.now() >= libraryFirstAt ? syncLibrary() : undefined));
         integrations.refreshIfDue();
         const sso = ssoSettings();
         if (sso !== null && (ssoProvider === null || ssoProvider.issuer !== sso.issuer || Date.now() - ssoProvider.at >= 10 * 60_000)) waits.push(providerFor(sso.issuer));
@@ -2617,7 +2650,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     sharedBrowserManagerRef?.closeAll();
     detachReads();
     liveFollower.close();
-    void Promise.all([status.close(), captures.close(), closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadFollowWake?.stop()), bounded(leadMaintenance?.stop()), bounded(backgroundChecks?.stop()), bounded((snapshots?.close(), reads?.close())), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
+    if (libraryFirst !== null) { clearTimeout(libraryFirst); libraryFirst = null; }
+    void Promise.all([stopLibraryIndexing(), status.close(), captures.close(), closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadFollowWake?.stop()), bounded(leadMaintenance?.stop()), bounded(backgroundChecks?.stop()), bounded((snapshots?.close(), reads?.close())), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
       // The server always closes; a terminal whose processes couldn't be proved stopped is the close's error.
       // Every live stream and handler is closed by now, so the sockets left are idle keep-alives (kept 65 s, above) or
       // streams their clients already dropped: close them all, so they never hold the shutdown open.
@@ -2672,9 +2706,14 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       : liveHandlersRef.deviceStream({ ...device, ...(companionChatRef === null ? {} : { chat: (task: string | null) => companionChatRef!.liveRoomOf(principal, task) }) }, rooms, onRecord, onEnd),
     workspaceLabel: workspaceLabelOf, toolrollVersion: PACKAGE_VERSION }), { runtime: handlerRuntime, manager: captures,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
+  const engineHandlers = createEngineHandlers(handlerRuntime);
+  const settingsHandlers = createSettingsHandlers(handlerRuntime);
+  const phoneChanged = () => liveBus.publish({ revision: `phone:${Date.now()}` });
   const companionActions = createCompanionActions({ runtime: handlerRuntime, workspaceLabel: workspaceLabelOf,
-    onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
+    agents: createCompanionAgents(handlerRuntime, settingsHandlers, engineHandlers.checkAgents, phoneChanged),
+    onMutated: phoneChanged });
   phoneReadsByServer.set(server, companionReads);
+  phoneActionsByServer.set(server, companionActions);
   // Lead chat from the iPhone (ADR 0006): sends wait in the person's queue and run as the lead's own work; a watch
   // follows the console's own live reply in its thread.
   const companionChat = createCompanionChat({ runtime: handlerRuntime, queue: personalQueue, liveTurns,
@@ -2728,7 +2767,6 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // A failure to resume phone access is reported, never a crash of the console.
   phoneAccess.resume().catch(error => console.error(`phone access: couldn't resume: ${error instanceof Error ? error.message : String(error)}`));
   const phoneSettingsHandlers = createPhoneSettingsHandlers(handlerRuntime, { access: phoneAccess });
-  const engineHandlers = createEngineHandlers(handlerRuntime);
   const flowsHandlers = createFlowsHandlers(handlerRuntime);
   let directChatHandlersRef: ReturnType<typeof createDirectChatHandlers> | null = null;
   const chatHandlers = createChatHandlers(handlerRuntime, {
@@ -2746,7 +2784,6 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       onMutated: () => liveBus.publish({ revision: `browser:${Date.now()}` }),
     }),
   });
-  const settingsHandlers = createSettingsHandlers(handlerRuntime);
   const peopleHandlers = createPeopleHandlers(handlerRuntime);
 
   const remoteRuntime: RemoteRuntime = {
@@ -2781,6 +2818,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     ...createPanelHandlers(handlerRuntime).registrations,
     ...createHandoffHandlers(handlerRuntime, { bus: liveBus }).registrations,
     ...createTaskOverviewHandlers(handlerRuntime).registrations,
+    ...libraryHandlers(handlerRuntime, () => libraryState),
     ...canvasHandlers(handlerRuntime, captures),
     ...sharedBrowserHandlers.registrations,
   ]);
@@ -2861,6 +2899,8 @@ export { redactedPath,SHUTDOWN_WAIT_MS,type ServeOptions } from "./server/http.j
 /** Each console's phone reads (companion/reads.ts), as its phone access runs them: the paired phone's authorization
  * boundary, read in-process by its tests (companion/reads.test.ts) against a real console. Holds nothing a caller in
  * this process couldn't build itself. */
+const phoneActionsByServer = new WeakMap<object, import('./companion/actions.js').CompanionActionHandlers>();
+export function phoneActionsOf(server: object) { return phoneActionsByServer.get(server); }
 const phoneReadsByServer = new WeakMap<object, import('./companion/daemon.js').CompanionReadHandlers>();
 export function phoneReadsOf(server: object): import('./companion/daemon.js').CompanionReadHandlers | undefined {
   return phoneReadsByServer.get(server);

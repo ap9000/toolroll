@@ -2405,7 +2405,7 @@ export function ProjectSettingsPageView({
         </KSettingsSection>
       ) : null}
 
-      {view.canCapture && <CanvasCaptureSection key={view.repo} repo={view.repo} />}
+      {view.canCapture && <CanvasCaptureSection key={view.repo} repo={view.repo} href={view.canvasHref ?? null} />}
 
       {renderCheckAccess()}
 
@@ -3032,6 +3032,7 @@ export function KnowledgePageView({ state }: { state: Extract<SettingsBrowserVie
       {state.said && !state.problem ? <p role="status">{state.said}</p> : <SettingsAnswer said={state.said} problem={state.problem} />}
       {state.errorMessage ? <KNotice>{state.errorMessage}</KNotice> : null}
       <SettingsProjectPicker action="/settings/knowledge" projects={state.projects} chosen={v.repo} />
+      {!v.stale && <KLinkButton variant="ghost" href={"/library?kind=reference&project=" + encodeURIComponent(v.identity)} label="View references in Library" />}
       {v.stale ? (
         <KSettingsSection id="knowledge-stale" title="Saved knowledge">
           <p className="k-notice info" role="status">

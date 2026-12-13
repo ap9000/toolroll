@@ -10,7 +10,6 @@ import {
   APNS_PRODUCTION_AUTHORITY,
   APNS_SANDBOX_AUTHORITY,
   DEFAULT_APNS_BUNDLE_ID,
-  DEFAULT_APNS_KEY_ID,
   DEFAULT_APNS_TEAM_ID,
   type ApnsRequest,
   type ApnsResponse,
@@ -183,7 +182,7 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     const coordinator = new ApnsPushCoordinator({
       store,
       config: {
-        keyId: DEFAULT_APNS_KEY_ID,
+        keyId: "KEYID12345",
         teamId: DEFAULT_APNS_TEAM_ID,
         bundleId: DEFAULT_APNS_BUNDLE_ID,
         privateKeyPem: makePem(),
@@ -238,7 +237,7 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     const requests: ApnsRequest[] = [];
     const coordinator = new ApnsPushCoordinator({
       store,
-      config: { keyId: DEFAULT_APNS_KEY_ID, teamId: DEFAULT_APNS_TEAM_ID, bundleId: DEFAULT_APNS_BUNDLE_ID, privateKeyPem: makePem() },
+      config: { keyId: "KEYID12345", teamId: DEFAULT_APNS_TEAM_ID, bundleId: DEFAULT_APNS_BUNDLE_ID, privateKeyPem: makePem() },
       clock: () => nowRef.value,
       probe: () => ({ screenLocked: true, idleMs: 600_000 }),
       transport: async req => {
@@ -269,7 +268,7 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     const coordinator = new ApnsPushCoordinator({
       store,
       config: {
-        keyId: DEFAULT_APNS_KEY_ID,
+        keyId: "KEYID12345",
         teamId: DEFAULT_APNS_TEAM_ID,
         bundleId: DEFAULT_APNS_BUNDLE_ID,
         privateKeyPem: makePem(),
@@ -328,7 +327,7 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     const requests: ApnsRequest[] = [];
     const coordinator = new ApnsPushCoordinator({
       store,
-      config: { keyId: DEFAULT_APNS_KEY_ID, teamId: DEFAULT_APNS_TEAM_ID, bundleId: DEFAULT_APNS_BUNDLE_ID, privateKeyPem: makePem() },
+      config: { keyId: "KEYID12345", teamId: DEFAULT_APNS_TEAM_ID, bundleId: DEFAULT_APNS_BUNDLE_ID, privateKeyPem: makePem() },
       clock: () => nowRef.value,
       probe: () => presence,
       transport: async req => {
@@ -365,7 +364,7 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     const requests: ApnsRequest[] = [];
     const coordinator = new ApnsPushCoordinator({
       store,
-      config: { keyId: DEFAULT_APNS_KEY_ID, teamId: DEFAULT_APNS_TEAM_ID, bundleId: DEFAULT_APNS_BUNDLE_ID, privateKeyPem: makePem() },
+      config: { keyId: "KEYID12345", teamId: DEFAULT_APNS_TEAM_ID, bundleId: DEFAULT_APNS_BUNDLE_ID, privateKeyPem: makePem() },
       clock: () => nowRef.value,
       probe: () => ({ screenLocked: true, idleMs: 600_000 }),
       transport: async req => {
@@ -404,7 +403,7 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     const coordinator = new ApnsPushCoordinator({
       store,
       config: {
-        keyId: DEFAULT_APNS_KEY_ID,
+        keyId: "KEYID12345",
         teamId: DEFAULT_APNS_TEAM_ID,
         bundleId: DEFAULT_APNS_BUNDLE_ID,
         privateKeyPem: makePem(),

@@ -121,10 +121,10 @@ fn pipeline_gives_each_fact_one_home_and_highlights_active_stage() {
         "{shown}"
     );
 
-    // Ready result: solid ink Ready chip on pipeline, no duplicate Result badge beside title.
+    // Ready result: Ready waits on the viewer, so the pipeline shows the vocabulary's needs-you mark (!), no duplicate Result badge beside title.
     let mut app = on("t-done");
     let shown = draw(&mut app, 120, 30).backend().to_string();
-    assert!(shown.contains("● Ready"), "{shown}");
+    assert!(shown.contains("! Ready"), "{shown}");
 
     // Mid-build Question: keeps the Question ask chip visible on the title line.
     let mut app = on("t-ask");

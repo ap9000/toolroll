@@ -451,10 +451,8 @@ pub(super) fn draw_files(
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-/// The decision row under a result waiting for you: the needs-you chip, what it is, and its clickable acts (Accept the
-/// one ink verb, plus guided next-step buttons when blockers exist), all inside an ink outline.
+/// Keep the decision and its available actions beside the result.
 pub(super) fn draw_decision(f: &mut Frame, app: &mut App, area: Rect) {
-    sheet::outline(f.buffer_mut(), area, needs_you());
     let inner = Rect {
         x: area.x + 2,
         y: area.y + 1,
@@ -489,14 +487,20 @@ pub(super) fn draw_decision(f: &mut Frame, app: &mut App, area: Rect) {
     if !back.is_empty() {
         acts.push((Span::raw(" "), None));
         acts.push((
-            sheet::button("Send back", &back, false),
+            sheet::button(crate::theme::verbs::SEND_BACK, &back, false),
             Some(crate::app::NextStepAction::SendBack),
         ));
     }
     let act_spans: Vec<Span<'static>> = acts.iter().map(|(s, _)| s.clone()).collect();
     let acts_w = sheet::spans_width(&act_spans);
-    let mut spans = vec![sheet::chip("Needs you"), Span::raw("  ")];
-    let room = (inner.width as usize).saturating_sub(acts_w + 14);
+    let mut spans = vec![
+        Span::styled(
+            format!("{} {}", marks().needs, crate::theme::status::NEEDS_YOU.word),
+            needs_you(),
+        ),
+        Span::raw("  "),
+    ];
+    let room = (inner.width as usize).saturating_sub(acts_w + sheet::spans_width(&spans));
     let prompt = if has_blockers {
         "Hit snags · pick next step"
     } else {
@@ -520,10 +524,8 @@ pub(super) fn draw_decision(f: &mut Frame, app: &mut App, area: Rect) {
     f.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
 
-/// The foot of a thread's Diff: its committed work and its own act (Save as branch, the one ink verb), in a plain
-/// outline. Ship stays on its key: whether this project can open pull requests is the console's to say.
+/// Keep Save as branch with the committed work. Ship retains its key binding.
 pub(super) fn draw_thread_acts(f: &mut Frame, app: &App, area: Rect) {
-    sheet::outline(f.buffer_mut(), area, line());
     let inner = Rect {
         x: area.x + 2,
         y: area.y + 1,

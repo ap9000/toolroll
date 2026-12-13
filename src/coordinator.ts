@@ -1,5 +1,5 @@
 /**
- * The coordinator principal (MCP gateway spec v6; DESIGN.md §9b).
+ * The coordinator principal (MCP gateway spec v6; docs/architecture.md §9b).
  *
  * A coordinator is the ONE credential the MCP surface accepts: minted by
  * an operator password ceremony, hashed at rest (a `credential` row of kind

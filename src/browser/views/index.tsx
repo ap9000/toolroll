@@ -7,6 +7,8 @@ import {
   ActionReviewView,
   AgentsView,
   ArchiveTasksView,
+  LibraryView,
+  LibraryItem,
   ArchiveView,
   ChatFallbackView,
   CodeMapView,
@@ -27,6 +29,7 @@ import {
   FlowView,
   GalleryUseView,
   ImportTaskView,
+  KitGallery,
   KitView,
   LedgerView,
   LiveGrid,
@@ -104,6 +107,10 @@ function renderView(
       return <TasksView view={view} />;
     case "task":
       return <TaskView view={view} chat={taskChat} details={taskDetails} csrf={csrf} result={taskResult} />;
+    case "library":
+      return <LibraryView view={view} />;
+    case "library-item":
+      return <LibraryItem view={view} />;
     case "archive":
       return <ArchiveView view={view} />;
     case "projects":
@@ -159,6 +166,8 @@ function renderView(
       return <NewFlowView view={view} />;
     case "gallery-use":
       return <GalleryUseView view={view} />;
+    case "kit-gallery":
+      return <KitGallery theme={view.theme} />;
     case "kit":
       return <KitView view={view} />;
     case "subagents":

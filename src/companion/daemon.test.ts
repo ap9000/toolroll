@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { openStore, type Store } from "../store.js";
+import { lastPhoneReachedLocally } from "../mac-permission-status.js";
 import { addApprover } from "../scope.js";
 import { FrameType, TokenBucket } from "./framing.js";
 import { decodeRelayEnvelope, encodeRelayEnvelope, RelayOp } from "./relay-auth.js";
@@ -100,6 +101,20 @@ describe("downstream pacing (§3.7)", () => {
     expect(await s.call("device.hello")).toMatchObject({ ok: true });
     expect(await s.call("run.window.read", { run: "1" })).toMatchObject({ ok: true });
   });
+});
+
+test("only a paired phone’s authenticated local connection counts for the Mac permission guide", async () => {
+  const { engine, store, pair } = engineOf();
+  const phone = await pair();
+  const db = store.databaseFile()!;
+  const lan = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId, { localNetwork: true }));
+  expect(lastPhoneReachedLocally(db)).toBe(false);
+  expect(await lan.call("device.hello")).toMatchObject({ ok: true });
+  expect(lastPhoneReachedLocally(db)).toBe(true);
+  expect(lastPhoneReachedLocally(db + ".other")).toBe(false);
+  const hosted = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
+  expect(await hosted.call("device.hello")).toMatchObject({ ok: true });
+  expect(lastPhoneReachedLocally(db)).toBe(false);
 });
 
 describe("streams and links (L3–L6)", () => {

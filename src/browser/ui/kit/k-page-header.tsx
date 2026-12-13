@@ -1,4 +1,4 @@
-/** A list page’s header: the phone header and the desk top bar. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** A list page’s header: the phone header and the desk top bar. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import type { ReactNode } from "react";
 import { KIcon } from "./k-icon.js";
 

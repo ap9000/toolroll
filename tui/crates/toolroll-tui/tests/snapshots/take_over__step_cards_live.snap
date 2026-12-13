@@ -1,5 +1,6 @@
 ---
 source: crates/toolroll-tui/tests/take_over.rs
+assertion_line: 299
 expression: shown
 ---
 " Toolroll  · shop  $1.84 today · plan 62%                                                     ◐ 2 working   2 need you  "
@@ -8,9 +9,9 @@ expression: shown
 " │ Work  5                                    │ │ Live · Steps · Diff · Terminal                                      │ "
 " │                                            │ │                                                                     │ "
 " │ Needs you 2                                │ │ Upgrade the test runner                                             │ "
-" │ ● Fix the login redirect         Question  │ │ Claude sonnet · $0.31 · attempt 1                                   │ "
+" │ ! Fix the login redirect         Question  │ │ Claude sonnet · $0.31 · attempt 1                                   │ "
 " │   3m ago                                   │ │ ✓ Plan ── ✓ Approval ── ◐ Build · 4m 12s ── Checks ── Ready         │ "
-" │ ● Add CSV export                   Result  │ ├─────────────────────────────────────────────────────────────────────┤ "
+" │ ! Add CSV export                   Result  │ ├─────────────────────────────────────────────────────────────────────┤ "
 " │   12m ago                                  │ │ Queued                                                              │ "
 " │                                            │ │                                                                     │ "
 " │ Working 2                                  │ │ ✓ Plan                                                 done · 0s  › │ "
@@ -20,9 +21,9 @@ expression: shown
 " │   7m ago                                   │ │ ◐ Build                       running · 4m 12s · $0.31  [Open live] │ "
 " │                                            │ │   Claude sonnet · attempt 1 (build #7)                              │ "
 " │ Recent 1                                   │ │                                                                     │ "
-" │ ✓ Bump dependencies               Complete │ │ ○ Checks                                                 waiting  › │ "
+" │ ✓ Bump dependencies               Complete │ │ … Checks                                                 waiting  › │ "
 " │   3h ago                                   │ │                                                                     │ "
-" │                                            │ │ ○ Ready                                                  waiting  › │ "
+" │                                            │ │ … Ready                                                  waiting  › │ "
 " │                                            │ │                                                                     │ "
 " │                                            │ │                                                                     │ "
 " │                                            │ │                                                                     │ "

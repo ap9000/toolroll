@@ -1,4 +1,4 @@
-//! Colours as named roles, from DESIGN.md ("Signal"): paper, ink, muted, line, selection, and the four that carry
+//! Colours as named roles, from DESIGN.md: paper, ink, muted, line, selection, and the four that carry
 //! meaning — needs you (ink, never amber), running (blue only), passed (green only), failed (red only).
 //!
 //! A theme is a palette of roles drawn at the colour depth the terminal has: truecolor, 256 colours, the terminal's own
@@ -328,33 +328,33 @@ impl Depth {
     }
 }
 
-/// DESIGN.md's light tokens: paper, ink, muted, input-line, selection, ink on it, signal, info, success, danger; then
-/// ground, raised, the neutral fill, and the info, success and danger washes.
-pub fn light() -> Palette {
-    Palette::of([
-        "#ffffff", "#171717", "#666666", "#d4d4d4", "#d4d4d4", "#171717", "#171717", "#0d74ce",
-        "#218358", "#c4320a", "#efefef", "#f5f5f5", "#e8e8e8", "#e6f4fe", "#e6f6eb", "#feebe7",
-        "#f5f5f5", "#171717",
-    ])
+include!("theme_defaults.rs");
+
+impl BuiltInTheme {
+    pub fn colors(&self, dark: bool) -> &ContentColors {
+        if dark {
+            &self.dark
+        } else {
+            &self.light
+        }
+    }
 }
 
-/// DESIGN.md's dark tokens (the washes are each hue at 14% over the paper).
-pub fn dark() -> Palette {
-    Palette::of([
-        "#161616", "#ededed", "#a1a1a1", "#363636", "#3a3a3a", "#ededed", "#ededed", "#70b8ff",
-        "#3dd68c", "#ff977d", "#0b0b0b", "#1c1c1c", "#2a2a2a", "#232d37", "#1b3127", "#372824",
-        "#1c1c1c", "#ededed",
-    ])
-}
-
-/// Pure black and white, the status colours lifted: every pair well past the contrast floor. Its sheets are the ground
-/// (black on black), so the panels are set apart by rules.
-pub fn high_contrast() -> Palette {
-    Palette::of([
-        "#000000", "#ffffff", "#d4d4d4", "#a3a3a3", "#ffffff", "#000000", "#ffffff", "#8ec8ff",
-        "#5ff0a8", "#ffa08a", "#000000", "#141414", "#2e2e2e", "#0d2742", "#0b3220", "#3d1a12",
-        "#141414", "#ffffff",
-    ])
+impl ContentColors {
+    /// Match an RGB role against this theme's own ANSI slots on a 16-color terminal.
+    pub fn color(&self, rgb: Rgb, depth: Depth) -> Option<Color> {
+        match depth {
+            Depth::Off => None,
+            Depth::TrueColor => Some(Color::Rgb(rgb.0, rgb.1, rgb.2)),
+            Depth::Ansi256 => Some(Color::Indexed(rgb.ansi256())),
+            Depth::Ansi16 => self
+                .terminal_ansi
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| rgb.distance(**a).total_cmp(&rgb.distance(**b)))
+                .map(|(slot, _)| Color::Indexed(slot as u8)),
+        }
+    }
 }
 
 /// `a` with `t` of `b` laid over it.
@@ -976,6 +976,7 @@ pub struct Marks {
     pub failed: &'static str,
     pub paused: &'static str,
     pub todo: &'static str,
+    pub not_installed: &'static str,
     pub skipped: &'static str,
     /// A step whose stream ended without an answer.
     pub ended: &'static str,
@@ -984,15 +985,16 @@ pub struct Marks {
 }
 
 pub const UNICODE: Marks = Marks {
-    needs: "●",
-    running: "◐",
-    passed: "✓",
-    failed: "✕",
-    paused: "‖",
-    todo: "○",
-    skipped: "–",
-    ended: "·",
-    enter: "⏎",
+    needs: status::NEEDS_YOU.tui,
+    running: WORKING_FRAMES[0],
+    passed: marks::PASSED.tui,
+    failed: marks::FAILED.tui,
+    paused: status::STOPPED.tui,
+    todo: status::QUEUED.tui,
+    not_installed: status::NOT_INSTALLED.tui,
+    skipped: terminal::SKIPPED,
+    ended: terminal::ENDED,
+    enter: terminal::ENTER,
 };
 
 pub const ASCII: Marks = Marks {
@@ -1002,22 +1004,24 @@ pub const ASCII: Marks = Marks {
     failed: "x",
     paused: "=",
     todo: "o",
+    not_installed: "-",
     skipped: "-",
     ended: ".",
     enter: "Enter",
 };
 
-/// Nerd Font icons (Font Awesome's circle, spinner, check, times, pause, circle-o, minus).
+/// Nerd Font icons (Font Awesome's exclamation, spinner, check, times, pause, circle-o, minus).
 pub const NERD: Marks = Marks {
-    needs: "\u{f111}",
+    needs: "\u{f12a}",
     running: "\u{f110}",
     passed: "\u{f00c}",
     failed: "\u{f00d}",
     paused: "\u{f04c}",
     todo: "\u{f10c}",
+    not_installed: "\u{f068}",
     skipped: "\u{f068}",
-    ended: "·",
-    enter: "⏎",
+    ended: terminal::ENDED,
+    enter: terminal::ENTER,
 };
 
 impl Glyphs {
@@ -1045,12 +1049,12 @@ pub fn ascii_of(c: char) -> Option<char> {
         '↑' => '^',
         '›' => '>',
         '—' | '–' | '−' => '-',
-        '‖' => '=',
+        '‖' | '■' => '=',
         '●' => '*',
         '•' => '*',
-        '◐' => '~',
-        '✓' => '+',
-        '✕' => 'x',
+        '◐' | '◓' | '◑' | '◒' => '~',
+        '✓' | '✔' => '+',
+        '✕' | '✗' => 'x',
         '○' => 'o',
         '⏎' => '>',
         '⋯' => '~',
@@ -1336,6 +1340,28 @@ impl LateReply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_content_respects_terminal_depth() {
+        for theme in THEMES {
+            for dark in [false, true] {
+                let colors = theme.colors(dark);
+                let blue = colors.terminal_ansi[4];
+                assert_eq!(colors.color(blue, Depth::Off), None);
+                assert_eq!(colors.color(blue, Depth::Ansi16), Some(Color::Indexed(4)));
+                assert_eq!(
+                    colors.color(blue, Depth::Ansi256),
+                    Some(Color::Indexed(blue.ansi256()))
+                );
+                assert!(
+                    colors
+                        .terminal_foreground
+                        .contrast(colors.terminal_background)
+                        >= 4.5
+                );
+            }
+        }
+    }
 
     #[test]
     fn built_in_themes_keep_every_rule() {

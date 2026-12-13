@@ -12,14 +12,28 @@
  * readable under policy 2.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { codexFenceArgv, fenceFor, runFolders, srtTermsOf, taskBoundary, trustedWorktreeBinding, type FenceGrants, type FencePolicy } from "../../src/agent-fence.js";
 import { run } from "../../src/exec.js";
-import { prepareProtectedStorage, ProtectedStorageRefusal, protectedStorageDenies, protectedStorageHere, readLook, spawnLook, storageAccessHolder, storageLookScript, storageRefusalOf, type ProtectedStorage, type StorageLook } from "../../src/protected-storage.js";
+import { deepCheckAppFolders, PROTECTED_STORAGE, recordAppFolderCheck, type ProtectedRootWalk, prepareProtectedStorage, ProtectedStorageRefusal, protectedStorageDenies, protectedStorageHere, readLook, spawnLook, storageAccessHolder, storageLookScript, storageRefusalOf, type ProtectedStorage, type StorageLook } from "../../src/protected-storage.js";
+import { openStore } from "../../src/store.js";
 import { readDenyPath } from "../../src/project-sandbox.js";
 import { codexSandbox, git, lines, marker, needs, osFence, repository, underCodex, underSandbox, useScratch, write } from "./harness.js";
+
+// Record the real calls during the automatic pass, including the resolver and parent. Do not stub the answers.
+const audit = vi.hoisted(() => ({ calls: null as [string, string][] | null }));
+vi.mock("node:fs", async importOriginal => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  const watched = ["readdirSync", "opendirSync", "statSync", "lstatSync", "realpathSync", "existsSync", "openSync", "readlinkSync"] as const;
+  return { ...fs, ...Object.fromEntries(watched.map(op => [op, new Proxy(fs[op] as Function, {
+    apply(fn, receiver, args) {
+      audit.calls?.push([op, String(args[0])]);
+      return Reflect.apply(fn, receiver, args);
+    },
+  })])) };
+});
 
 const scratch = useScratch("protected-storage");
 const mac = process.platform === "darwin";
@@ -87,7 +101,7 @@ describe("protected storage: chat apps, browser profiles and password managers, 
     } finally { vi.unstubAllEnvs(); }
   });
 
-  test("only macOS's own links in an app container are passed over; any other outward link there is denied", () => {
+  test("the owner's deep check passes over only macOS mirrors and denies all other outward links", async () => {
     const { home } = plane();
     const slack = join(home, "Library/Containers/com.tinyspeck.slackmacgap"), teams = join(home, "Library/Group Containers/UBF8T346G9.com.microsoft.teams");
     for (const [container, at, name] of [[slack, "Data/Desktop", "Desktop"], [slack, "Data/Library/Fonts", "Library/Fonts"],
@@ -99,7 +113,7 @@ describe("protected storage: chat apps, browser profiles and password managers, 
       mkdirSync(join(container, at, ".."), { recursive: true });
       symlinkSync(join(home, name), join(container, at), "dir");
     }
-    const denies = protectedStorageDenies(home, {}, "darwin", () => {});
+    const { targets: denies } = await deepCheckAppFolders(home, {}, lookHere());
     for (const kept of ["Desktop", "Library/Fonts", "Library/Application Scripts/com.tinyspeck.slackmacgap", "Downloads"]) expect(denies, kept).not.toContain(join(home, kept));
     for (const denied of ["Stash", "Library/Application Scripts/com.other.app", "Desktop-moved", "Elsewhere/Pictures"]) expect(denies, denied).toContain(join(home, denied));
   });
@@ -107,39 +121,83 @@ describe("protected storage: chat apps, browser profiles and password managers, 
   // Release check 3249 and the 0.9.94 deploy: a listing (or open) inside another app's data waited on a macOS privacy
   // prompt, on the thread that serves everything. Codex round 2: an earlier walk is no proof (a link can move deeper
   // inside a root without changing the root), and a look run with spawnSync still stalled that thread. So every launch
-  // awaits its own complete check, run in a child process, and refuses when it can't finish.
+  // awaits its own child check. Private roots are denied whole and require the sandbox.
   const containerHome = () => {
-    const { root, home, worktree, fence } = plane();
+    const { root, state, home, worktree, fence } = plane();
     const slack = join(home, "Library/Containers/com.tinyspeck.slackmacgap"), teams = join(home, "Library/Group Containers/UBF8T346G9.com.microsoft.teams");
     for (const [container, at, name] of [[slack, "Data/Stash", "Stash"], [teams, "Moved", "Moved"]] as const) {
       mkdirSync(join(home, name), { recursive: true });
       mkdirSync(join(container, at, ".."), { recursive: true });
       symlinkSync(join(home, name), join(container, at), "dir");
     }
-    return { root, home, slack, teams, worktree, fence };
+    return { root, state, home, slack, teams, worktree, fence };
   };
   /** The check's child, run in this process: what protected-storage-look.js answers. */
   const lookHere = (list?: (path: string) => import("node:fs").Dirent[]): StorageLook => async request => {
-    const here = protectedStorageHere(request.home, request.env, request.platform, () => {}, list);
-    return { kind: "done", storage: { names: here.names, denies: here.denies }, unfinished: here.unfinished };
+    const roots: ProtectedRootWalk[] = [];
+    const here = protectedStorageHere(request.home, request.env, request.platform, () => {}, list, undefined, {
+      deep: request.deep === true, onRoot: entry => roots.push(entry), skipRoots: new Set(request.skipRoots),
+    });
+    return { kind: "done", storage: { names: here.names, denies: here.denies }, unfinished: here.unfinished, roots };
   };
   const refusalOf = async (pending: Promise<unknown>): Promise<ProtectedStorageRefusal> => {
     try { await pending; } catch (error) { if (error instanceof ProtectedStorageRefusal) return error; throw error; }
     throw new Error("the check didn't refuse");
   };
 
-  test("a nested link moved since an earlier launch is found by this launch's own walk: nothing earlier stands in for it", async () => {
-    const { root, home, slack } = containerHome();
-    const first = await prepareProtectedStorage(home, {}, "darwin", lookHere(), "the program");
-    expect(first.denies).toContain(join(home, "Stash"));
-    // Codex's probe: the link deep in the container now leads to another folder; the container itself looks unchanged.
-    const elsewhere = join(root, "stash-b");
-    mkdirSync(elsewhere);
-    rmSync(join(slack, "Data", "Stash"));
-    symlinkSync(elsewhere, join(slack, "Data", "Stash"), "dir");
-    const second = await prepareProtectedStorage(home, {}, "darwin", lookHere(), "the program");
-    expect(second.denies).toContain(realpathSync(elsewhere));
-    expect(second.denies).not.toContain(join(home, "Stash"));
+  const expectNoNarrowerGrant = (launch: ReturnType<typeof fenceFor>, inside: string[]) => {
+    const terms = srtTermsOf(launch.fence, { ...launch.fenceGrants, readable: inside, readOnly: inside, writes: { subpaths: inside, prefixes: [] } });
+    for (const path of inside) {
+      expect(terms.readConfig.allowWithinDeny ?? []).not.toContain(path);
+      expect(terms.writeConfig.allowOnly).not.toContain(path);
+    }
+  };
+
+  test("automatic checks deny private namespaces and every app without listing or probing inside them", async () => {
+    const { home, slack, teams, fence } = containerHome();
+    const opaque = ["Containers", "Group Containers", "Safari", "Cookies", "HTTPStorages", "WebKit"].map(name => join(home, "Library", name));
+    const chrome = join(home, "Library/Application Support/Google/Chrome");
+    for (const root of [...opaque, chrome]) mkdirSync(root, { recursive: true });
+    const calls: [string, string][] = [];
+    let storage: ProtectedStorage;
+    audit.calls = calls;
+    try {
+      storage = await prepareProtectedStorage(home, {}, "darwin", lookHere(), "automatic", { sandboxEnforced: true });
+      await expect(prepareProtectedStorage(home, {}, "darwin", lookHere(), "automatic")).rejects.toMatchObject({ why: "unfinished" });
+    } finally { audit.calls = null; }
+    expect(calls).toContainEqual(["readdirSync", chrome]);
+    expect(calls).toContainEqual(["lstatSync", chrome]);
+    expect(calls.filter(([op, path]) => opaque.some(root => path.startsWith(root + "/") || (op !== "readlinkSync" && path === root)))).toEqual([]);
+    for (const root of [...opaque, ...PROTECTED_STORAGE.flatMap(app => app.darwin.map(path => join(home, path))), slack, teams]) {
+      expect(storage.denies, root).toContain(root);
+    }
+    for (const hidden of ["Stash", "Moved"]) expect(storage.denies).not.toContain(join(home, hidden));
+    const launch = fence(2, [], storage);
+    const inside = [join(slack, "Data/secret"), join(teams, "secret"), join(opaque[0]!, "other/secret")];
+    expectNoNarrowerGrant(launch, inside);
+  });
+
+  test("a moved container link is updated by the next owner check and stays denied between checks", async () => {
+    const { root, state, home, slack, fence } = containerHome();
+    const store = openStore(join(state, "orders.db"));
+    const launch = () => prepareProtectedStorage(home, {}, "darwin", lookHere(), "the program", { sandboxEnforced: true, store });
+    try {
+      recordAppFolderCheck(store, await deepCheckAppFolders(home, {}, lookHere()), "owner", new Date());
+      const first = await launch();
+      expect(first.denies).toContain(join(home, "Stash"));
+      expect(first.denies).toContain(join(home, "Moved"));
+      const secrets = ["Stash", "Moved"].map(dir => join(home, dir, "session"));
+      expectNoNarrowerGrant(fence(2, [], first), secrets);
+      const elsewhere = join(root, "stash-b");
+      mkdirSync(elsewhere);
+      rmSync(join(slack, "Data", "Stash"));
+      symlinkSync(elsewhere, join(slack, "Data", "Stash"), "dir");
+      expect((await launch()).denies).toContain(join(home, "Stash"));
+      recordAppFolderCheck(store, await deepCheckAppFolders(home, {}, lookHere()), "owner", new Date());
+      const second = await launch();
+      expect(second.denies).toContain(realpathSync(elsewhere));
+      expect(second.denies).not.toContain(join(home, "Stash"));
+    } finally { store.close(); }
   });
 
   test("a check that doesn't finish refuses the launch, naming the app it was on and the program to allow; it never claims macOS is asking", async () => {
@@ -161,13 +219,20 @@ describe("protected storage: chat apps, browser profiles and password managers, 
     mkdirSync(join(slack, "Data", "Deep"), { recursive: true });
     if (process.getuid?.() !== 0) {
       chmodSync(join(slack, "Data", "Deep"), 0o000);
-      try { expect((await prepareProtectedStorage(home, {}, "darwin", lookHere(), "x")).denies).toContain(join(home, "Stash")); }
+      try {
+        const checked = await deepCheckAppFolders(home, {}, lookHere());
+        expect(checked.status).toBe("partial");
+        expect(checked.targets).toContain(join(home, "Stash"));
+      }
       finally { chmodSync(join(slack, "Data", "Deep"), 0o755); }
     }
     const list = (path: string) => {
       if (path.endsWith(join("Data", "Deep"))) throw Object.assign(new Error("too many open files"), { code: "EMFILE" });
       return readdirSync(path, { withFileTypes: true });
     };
+    expect((await deepCheckAppFolders(home, {}, lookHere(list))).status).toBe("partial");
+    // Exercise the same EMFILE refusal on Slack's automatically walked root too.
+    mkdirSync(join(home, "Library/Application Support/Slack/Data/Deep"), { recursive: true });
     const refused = await refusalOf(prepareProtectedStorage(home, {}, "darwin", lookHere(list), "x"));
     expect(refused).toMatchObject({ why: "unfinished", apps: ["Slack"] });
   });
@@ -178,13 +243,14 @@ describe("protected storage: chat apps, browser profiles and password managers, 
     let open!: () => void;
     const gate = new Promise<void>(resolve => { open = resolve; });
     const look: StorageLook = async request => { looks++; await gate; return lookHere()(request); };
-    const both = Promise.all([prepareProtectedStorage(home, {}, "darwin", look, "x"), prepareProtectedStorage(home, {}, "darwin", look, "x")]);
+    const launch = () => prepareProtectedStorage(home, {}, "darwin", look, "x", { sandboxEnforced: true });
+    const both = Promise.all([launch(), launch()]);
     open();
     const [one, two] = await both;
     expect(looks).toBe(1);
     expect(one).toEqual(two);
     // The next launch looks again: a finished check is never kept.
-    await prepareProtectedStorage(home, {}, "darwin", look, "x");
+    await launch();
     expect(looks).toBe(2);
     await prepareProtectedStorage(home, {}, "linux", async () => { throw new Error("asked"); }, "x");
   });
@@ -217,9 +283,49 @@ describe("protected storage: chat apps, browser profiles and password managers, 
   test.runIf(existsSync(storageLookScript()))("the built child script answers what the check run here answers", async () => {
     const { home } = containerHome();
     const env = { OP_CONFIG_DIR: join(home, "op") };
-    const here = protectedStorageHere(realpathSync(home), env, "darwin");
-    const ran = readLook(await spawnLook(process.execPath, [storageLookScript(), JSON.stringify({ home: realpathSync(home), env, platform: "darwin" })], 10_000));
-    expect(ran).toEqual({ kind: "done", storage: { names: here.names, denies: here.denies }, unfinished: [] });
+    const base = realpathSync(home);
+    const roots: ProtectedRootWalk[] = [];
+    const here = protectedStorageHere(base, env, "darwin", undefined, undefined, undefined, { onRoot: entry => roots.push(entry) });
+    const ran = readLook(await spawnLook(process.execPath, [storageLookScript(), JSON.stringify({ home: base, env, platform: "darwin" })], 10_000));
+    // Fixed policy for this fixture, independent of both the catalog and the walk.
+    const unfinished = [
+      "Containers",
+      "Containers/2BUA8C4S2C.com.1password.browser-helper",
+      "Containers/com.1password.1password",
+      "Containers/com.1password.1password-launcher",
+      "Containers/com.1password.1password.autofill-extension",
+      "Containers/com.1password.browser-support",
+      "Containers/com.apple.Safari",
+      "Containers/com.apple.Safari.WebApp",
+      "Containers/com.bitwarden.desktop",
+      "Containers/com.microsoft.teams2",
+      "Containers/com.tinyspeck.slackmacgap",
+      "Containers/net.whatsapp.WhatsApp",
+      "Containers/org.telegram.desktop",
+      "Containers/ru.keepcoder.Telegram",
+      "Cookies",
+      "Group Containers",
+      "Group Containers/2BUA8C4S2C.com.1password",
+      "Group Containers/2BUA8C4S2C.com.agilebits",
+      "Group Containers/6N38VWS5BX.ru.keepcoder.Telegram",
+      "Group Containers/LTZ2PFU5D6.com.bitwarden.desktop",
+      "Group Containers/UBF8T346G9.com.microsoft.oneauth",
+      "Group Containers/UBF8T346G9.com.microsoft.teams",
+      "Group Containers/group.2BUA8C4S2C.com.1password",
+      "Group Containers/group.net.whatsapp.WhatsApp.private",
+      "Group Containers/group.net.whatsapp.WhatsApp.shared",
+      "Group Containers/group.net.whatsapp.family",
+      "HTTPStorages",
+      "Safari",
+      "WebKit",
+    ].map(name => join(base, "Library", name)).sort();
+    expect(here.unfinished).toEqual(unfinished);
+    expect(roots.map(entry => entry.name)).toEqual(here.names);
+    for (const entry of roots) {
+      if (unfinished.includes(entry.name)) expect(entry.status).toBe("skipped");
+      else expect(["walked", "absent"], entry.name).toContain(entry.status);
+    }
+    expect(ran).toEqual({ kind: "done", storage: { names: here.names, denies: here.denies }, unfinished });
   });
 
   // Every road that makes a fence awaits the check first and hands it over; none runs the walk itself.
@@ -250,12 +356,17 @@ describe("protected storage: chat apps, browser profiles and password managers, 
   });
 
   // App containers are a macOS idea: elsewhere there is nothing to walk, and the platform-pure tests above cover the logic.
-  test.runIf(mac)("native: a link inside a container that leads outward is denied by the launch's own check", async ctx => {
+  test.runIf(mac)("native: the owner check makes an outward container link unreadable on the next automatic launch", async ctx => {
     vi.stubEnv("XDG_CONFIG_HOME", "");
     try {
-      const { home, worktree, fence } = containerHome();
+      const { state, home, worktree, fence } = containerHome();
       const secret = write(join(home, "Stash", "session"), marker("stash"));
-      const storage = await prepareProtectedStorage(home, {}, "darwin", lookHere(), "x");
+      const store = openStore(join(state, "orders.db"));
+      let storage: ProtectedStorage;
+      try {
+        recordAppFolderCheck(store, await deepCheckAppFolders(home, {}, lookHere()), "owner", new Date());
+        storage = await prepareProtectedStorage(home, {}, "darwin", lookHere(), "x", { sandboxEnforced: true, store });
+      } finally { store.close(); }
       const launch = fence(2, [], storage);
       expect(launch.fence).toContain(join(home, "Stash"));
       needs(ctx, osFence());

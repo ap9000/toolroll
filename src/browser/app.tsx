@@ -27,7 +27,7 @@ import { knownWork, usePageWork } from "./page-work.js";
 import { createChime } from "./chime.js";
 import { ActivityLine, useLiveTask, WORKSPACE_NUDGE } from "./live-task.js";
 import { closeAll, installKitBehavior } from "./ui/kit/behavior.js";
-import { KButton } from "./ui/kit/index.js";
+import { completeKitSprite, KButton } from "./ui/kit/index.js";
 import { Icon } from "./icons.js";
 import { returnSends } from "./return-sends.js";
 import { LiveState, PhoneHeader, publishNeeds, Rail, useNeeds } from "./shell.js";
@@ -43,7 +43,6 @@ import { ActionCards, FirstRun, FocusTaskCard, LeadChat, LineSteer, lazyPartsRea
 import { installLazyDiffs } from "./lazy-diff.js";
 import { installShortcuts } from "./shortcuts.js";
 import { PresenceSeed } from "./presence.js";
-import { fetchLateFonts, showLateFonts } from "./late-fonts.js";
 import { differsFromBrowser, hydrated, ON_SERVER, releaseHydration, PagePath, pathnameOf, pinForHydration, rememberViewport, rememberZone, renderMatches, renderNow, renderNowMs, renderPinned, searchOf, useBrowserState, whenHydrated, type RenderEnv } from "./render-env.js";
 
 
@@ -76,7 +75,7 @@ function scopeOf(workspace: BrowserWorkspace): DraftScope | null {
 
 function canRefreshWorkspace(): boolean { return !document.hidden && navigator.onLine !== false; }
 
-const FULL_WIDTH_PAGES = new Set(["/tasks", "/tasks/archive", "/archive", "/agents", "/code", "/roadmap"]);
+const FULL_WIDTH_PAGES = new Set(["/tasks", "/tasks/archive", "/archive", "/library", "/agents", "/code", "/roadmap"]);
 
 /** The page's message box as it starts: the draft saved for its conversation, or the words a link started. A server or
  * hydrating render (render-env.ts) reads no browser storage: the saved draft is restored once the page has hydrated. */
@@ -193,9 +192,10 @@ export function useWorkspace(initial: BrowserWorkspace) {
   const liveTask = (page.view?.kind === "task" && page.view.live != null || focusLive !== null) && !page.sensitive;
   // The Agents board follows the workspace too, and its opened agent's own room nudges it (agents-view.tsx).
   // Work follows the workspace the same way: its counts and rows move as work does, and an act given in place re-reads it.
-  const agentsBoard = (page.view?.kind === "agents" || page.view?.kind === "work") && !page.sensitive;
+  const livePage = (page.view?.kind === "agents" || page.view?.kind === "work" ||
+    page.view?.kind === "library" || page.view?.kind === "library-item") && !page.sensitive;
   // On a sensitive page no room opens at all (live.ts setLiveQuiet, set by WorkspaceApp), whatever this follows.
-  const followsWorkspace = Boolean(page.conversation || page.refreshSeconds || agentsBoard);
+  const followsWorkspace = Boolean(page.conversation || page.refreshSeconds || livePage);
   const check = useCallback(async (force = true, retry = false): Promise<void> => {
     clearRefreshRetry();
     if (!mounted.current || state.current.stale || provisional.current || !(followsWorkspace || liveTask) || !canRefreshWorkspace()) return;
@@ -272,11 +272,11 @@ export function useWorkspace(initial: BrowserWorkspace) {
 
   // The task's room says it changed: read now (live-task.tsx).
   useEffect(() => {
-    if (!liveTask && !agentsBoard) return;
+    if (!liveTask && !livePage) return;
     const nudge = () => { void check(true); };
     window.addEventListener(WORKSPACE_NUDGE, nudge);
     return () => { window.removeEventListener(WORKSPACE_NUDGE, nudge); };
-  }, [check, liveTask, agentsBoard]);
+  }, [check, liveTask, livePage]);
 
   useEffect(() => {
     mounted.current = true;
@@ -760,7 +760,7 @@ function useWindowStaysPut(epoch: number) {
 /** The views built from the revamp kit; a server page says so with `data-kit-page` on its root, or by drawing the kit's
  * own phone header (`k-ph`: pageHeader, phoneHeader, settingsShell), which the shell's phone header replaces. */
 const KIT_VIEWS = new Set([
-  "tasks", "task", "agents", "work", "search", "projects", "flow", "roadmap", "roadmap-item", "archive",
+  "tasks", "task", "agents", "work", "search", "projects", "flow", "roadmap", "roadmap-item", "archive", "library", "library-item",
   // SettingsBrowserView (all 22 render KSettingsShell)
   "settings-home", "settings-area", "settings-spend", "settings-mode", "settings-mode-confirm",
   "settings-control", "settings-models", "settings-tools", "settings-project", "settings-project-picker",
@@ -768,7 +768,7 @@ const KIT_VIEWS = new Set([
   "settings-chat-app", "settings-chat-approval", "settings-skills", "settings-phone", "settings-sessions",
   "people", "caps",
   // ExtraBrowserView kinds that draw KPageHeader, KPhoneHeader, KDoc, or KNotFound
-  "flows-list", "flow-import", "new-flow", "gallery-use", "kit", "subagents", "subagent",
+  "flows-list", "flow-import", "new-flow", "gallery-use", "kit", "kit-gallery", "subagents", "subagent",
   "ledger", "not-found", "project-detail", "project-browse", "project-github", "project-pick", "project-outside-add",
   "code-map", "flaky-tests", "new-task", "fast-start", "import-task", "run", "decision", "evidence", "release-sheet", "welcome",
 ]);
@@ -857,7 +857,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   // Pages that are themselves a list of work, or need the width (the board's columns, a coding session), go without the side panel.
   const pathname = pathnameOf(workspace.path);
   const settingsPath = !workspace.team && !workspace.conversation && isSettingsFrame(pathname);
-  // A page built from the revamp kit (src/design/KIT.md) brings its own top bar and spacing: no page padding, no side
+  // A page built from the revamp kit (DESIGN.md) brings its own top bar and spacing: no page padding, no side
   // panel, and no desk header (search lives in the rail); on a phone the shell's header is the phone header.
   const kitPage = isKitPage(workspace);
   // The older settings frame (docs/plans/settings-revamp.md §4): one column, no Crew sheet, the breadcrumb in the header.
@@ -888,7 +888,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
     : view?.kind === "roadmap-item" ? view.detail.item.id
     : view?.kind === "agents" ? view.live ? "Live" : view.selected ? view.selected.project ?? "Agent" : "Agents"
     : crumbs.at(-1)?.label ?? section;
-  const back = view?.kind === "roadmap-item" ? "/roadmap"
+  const back = view?.kind === "library-item" ? view.back : view?.kind === "roadmap-item" ? "/roadmap"
     : view?.kind === "agents" && (view.live || view.selected) ? "/agents" : null;
   useEffect(notifyWorkspaceRendered, [epoch]);
   useWindowStaysPut(epoch);
@@ -903,8 +903,6 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
     accept: (next, href, replace, how) => acceptWorkspace(next, how, href, replace),
     ready: lazyPartsReady,
     show: (next, ahead) => flushSync(() => {
-      // A first visit's typefaces, fetched meanwhile, go on screen with the next page rather than under the reader's eyes.
-      showLateFonts();
       closeAll();
       adopt(next, ahead);
       setTeamSnapshot(next.team);
@@ -1051,7 +1049,7 @@ export function documentRenderEnv(mount: HTMLElement): RenderEnv | null {
 }
 
 /** The page's own behaviour beyond React: the revamp kit's (composer, keyboard, overlays, switches) for kit markup from
- * React views and from the server pages the workspace places (src/design/KIT.md), a result's other changed files,
+ * React views and from the server pages the workspace places (DESIGN.md), a result's other changed files,
  * read when opened (lazy-diff.ts), and the keyboard shortcuts (shortcuts.ts). */
 function installPageBehavior(): void {
   installKitBehavior();
@@ -1073,6 +1071,7 @@ export const WORKSPACE_HYDRATED = "standing-orders:workspace-hydrated";
 
 /** Start the workspace in this document: hydrate the server's markup of it, or render it afresh. */
 function start(): void {
+  completeKitSprite();
   window.addEventListener("pageswap", settleFade);
   window.addEventListener("pagereveal", settleFade);
   // The viewer's zone and width, for the next document the server draws (workspace-ssr.ts reads and checks them).
@@ -1102,8 +1101,6 @@ function start(): void {
       // they are let go once the page has hydrated, and it renders again with this browser's own if they differ.
       pinForHydration(env, mount, () => {
         installPageBehavior();
-        // The typefaces a first visit held back (late-fonts.ts): fetched once the page answers, in a task of their own.
-        setTimeout(fetchLateFonts, 0);
         rememberScriptsCached();
         if (differsFromBrowser(env, width)) redrawWorkspace?.();
         window.dispatchEvent(new CustomEvent(WORKSPACE_HYDRATED));

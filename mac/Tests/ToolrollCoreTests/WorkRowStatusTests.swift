@@ -146,6 +146,8 @@ func reviewEvidence() throws {
     #expect(failed.checkSummary(steps: StepCardsResponse(task: task, cards: [passed], check: .stale)).tone == .failed)
     #expect(failed.status == .finished)
     #expect(failed.displayTone == .failed)
+    #expect(failed.homeSummary(preview: passed.sentence) == nil)
+    #expect(row.homeSummary(preview: passed.sentence) == passed.sentence)
 }
 
 @Test("The sample check uses the same evidence as a real passed check")
@@ -162,4 +164,17 @@ func stepStates() {
         let step = StepCard(key: "build", label: "Build", state: state, mark: mark, sentence: "")
         #expect(step.displayTone == expected)
     }
+}
+
+@Test("Only a current review diff for this task and run contributes Home totals")
+func homeReviewDiff() throws {
+    let need = try JSONDecoder().decode(NeedRow.self, from: Data(#"{"id":"a","state":"needs","action":{"label":"Open result","href":"/t/a?tab=result&run=3"}}"#.utf8))
+    #expect(need.action?.homeRun == 3)
+    let data = Data(#"{"task":"a","run":3,"totals":{"files":1,"additions":8,"deletions":2},"current":false}"#.utf8)
+    let old = try JSONDecoder().decode(ResultDiffResponse.self, from: data)
+    #expect(old.homeChanges(task: "a", run: 3) == nil)
+    let diff = ResultDiffResponse(task: "a", run: 3, totals: old.totals)
+    #expect(diff.homeChanges(task: "a", run: 3)?.added == 8)
+    #expect(diff.homeChanges(task: "a", run: 2) == nil)
+    #expect(diff.homeChanges(task: "b", run: 3) == nil)
 }

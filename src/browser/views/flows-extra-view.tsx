@@ -706,7 +706,7 @@ export function SubagentsListView({ view }: { view: BrowserSubagentsListView }) 
       <KPageHeader title="Subagents" back="/settings/lead" right={<KLinkButton sm variant="ghost" href="/settings/lead" label="Lead" />} />
       {view.problem !== null && <KNotice>{view.problem}</KNotice>}
       {view.said !== null && <KInfoLine>{view.said}</KInfoLine>}
-      <KNote>Your lead's helpers. Each works within rules you write and asks you when they say to. The quickest start is a <a className="k-link" href="/kits">starter kit</a>.</KNote>
+      <KNote>Your lead's helpers. Each works within rules you write and asks you when they say to. The quickest start is a <a className="k-link" href="/flows/new?group=kits">starter kit</a>.</KNote>
       {view.mates.length === 0 ? <KNote>No subagents yet.</KNote> : view.mates.map(m => (
         <article key={m.id} className="card" data-subagent={m.handle}>
           <div className="flow-row">

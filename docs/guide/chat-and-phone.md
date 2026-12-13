@@ -247,3 +247,11 @@ away from home, put it on your tailnet: `toolroll up --host 0.0.0.0
 --allow-host <your-machine>.ts.net:4180`.
 
 Setup details: [Slack](../slack.md), [Discord](../discord.md), [Teams](../teams.md).
+
+## iPhone push notifications
+
+If you manage your own APNs key, keep one `AuthKey_<ID>.p8` in
+`~/.toolroll/keys`. For a custom filename, set both `keyPath` and `keyId` in
+`~/.toolroll/apns.json` or set `TOOLROLL_APNS_KEY_PATH` and `TOOLROLL_APNS_KEY_ID`.
+After upgrading, check the service log if push stops. Toolroll reports a missing
+key ID once at startup or on the first delivery attempt.

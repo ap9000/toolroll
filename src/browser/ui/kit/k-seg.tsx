@@ -1,4 +1,4 @@
-/** The segmented track: filters or views of one list. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** The segmented track: filters or views of one list. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import type { ReactNode } from "react";
 import { cn } from "./utils.js";
 import { type KTabItem } from "./k-tabs.js";

@@ -8,7 +8,7 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { BrowserStepUp } from "../../browser-workspace.js";
 import { proofRow, type ProofRow } from "../../settings-proofs.js";
-import { KField, KInput } from "./kit/k-field.js";
+import { KField, KInput } from "./kit/index.js";
 
 /** Passwordless is on for this signed-in browser (docs/plans/passwordless.md), set once where the workspace mounts. */
 export const Passwordless = createContext(false);

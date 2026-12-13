@@ -1,5 +1,6 @@
 ---
 source: crates/toolroll-tui/tests/qol3.rs
+assertion_line: 319
 expression: shown
 ---
 " Toolroll  · shop  $1.84 today · plan 62%                                                     ◐ 2 working   2 need you  "
@@ -8,9 +9,9 @@ expression: shown
 " │ Live · Steps · Diff · Terminal                                      │ │ Work  5                                    │ "
 " │                                                                     │ │                                            │ "
 " │ Upgrade the test runner                                             │ │ Needs you 2                                │ "
-" │ Claude sonnet · $0.31 · attempt 1                                   │ │ ● Fix the login redirect         Question  │ "
+" │ Claude sonnet · $0.31 · attempt 1                                   │ │ ! Fix the login redirect         Question  │ "
 " │ ✓ Plan ── ✓ Approval ── ◐ Build · 4m 12s ── Checks ── Ready         │ │   3m ago                                   │ "
-" ├─────────────────────────────────────────────────────────────────────┤ │ ● Add CSV export                   Result  │ "
+" ├─────────────────────────────────────────────────────────────────────┤ │ ! Add CSV export                   Result  │ "
 " │   Started.                                                          │ │   12m ago                                  │ "
 " │ Reading the test setup before switching runners.                    │ │                                            │ "
 " │                                                                     │ │ Working 2                                  │ "
@@ -19,16 +20,16 @@ expression: shown
 " │   ✓ Asked a helper: Check the CSV export edge cases                 │ │ ◐ Rate-limit middleware           Planning │ "
 " │     ┌ Helper: Check the CSV export edge cases                       │ │   7m ago                                   │ "
 " │     │  Empty rows export as a header line only.                     │ │                                            │ "
-" │     │· Read src/export.ts                                           │ │ Recent 1                                   │ "
+" │     │— Read src/export.ts                                           │ │ Recent 1                                   │ "
 " │     └ Helper finished                                               │ │ ✓ Bump dependencies               Complete │ "
 " │   ✓ Ran npm test  212 passed (3.1 s)                                │ │   3h ago                                   │ "
 " │                                                                     │ │                                            │ "
 " │ Tests pass on the new runner. Removing the old config next.         │ │                                            │ "
 " │                                                                     │ │                                            │ "
 " │                                                                     │ │                                            │ "
-" │ ╭─────────────────────────────────────────────────────────────────╮ │ │                                            │ "
-" │ │ Message the agent (it goes to…  [Steer  s] [Pause  p] [Stop  x] │ │ │                                            │ "
-" │ ╰─────────────────────────────────────────────────────────────────╯ │ │                                            │ "
+" │                                                                     │ │                                            │ "
+" │   Message the agent (it goes to…  [Steer  s] [Pause  p] [Stop  x]   │ │                                            │ "
+" │                                                                     │ │                                            │ "
 " ╰─────────────────────────────────────────────────────────────────────╯ ╰────────────────────────────────────────────╯ "
 "                                                                                                                        "
 "  j/k move  ⏎ open  / filter  n new  : all actions                                                                      "

@@ -8,6 +8,11 @@ import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { BrowserAgentControls } from "../browser-workspace.js";
 import { hydrated, pinForHydration, withRenderEnv } from "./render-env.js";
+import { KIT_ICONS } from "../design/kit.js";
+import { VOCABULARY } from "../design/vocabulary.js";
+import { htmlString, reactMarkup } from "../html.js";
+import { kitSprite } from "../server/kit.js";
+import { completeKitSprite, KIcon } from "./ui/kit/k-icon.js";
 import { SteerNote, UnsentNote } from "./views/steer-composer.js";
 
 const env = { now: Date.parse("2026-11-29T12:00:00Z"), zone: "UTC", locale: "en-US", width: 390 };
@@ -55,4 +60,21 @@ test("a note whose attempt ended hydrates as nothing, then appears with Send to 
   expect(errors.filter(one => /hydrat|didn't match/i.test(one))).toEqual([]);
   expect(host.querySelector("[data-steer-unsent]")?.getAttribute("data-steer-unsent")).toBe("6");
   expect(host.querySelector("[data-steer-unsent-text]")?.textContent).toBe("Check the retry path");
+});
+
+test("the document shares symbols across both renders and later navigation without replacing the hydrated icons", async () => {
+  const icon = createElement(KIcon, { mark: VOCABULARY.status.complete });
+  const markup = reactMarkup(renderToString(icon));
+  document.body.innerHTML = htmlString(kitSprite(markup, markup));
+  const first = document.getElementById("ki-check-circle");
+  expect(first).not.toBeNull();
+  expect(document.querySelectorAll("symbol")).toHaveLength(1);
+  completeKitSprite();
+  const { host, mismatches } = await hydrate(icon, {});
+  expect(mismatches).toEqual([]);
+  expect(errors).toEqual([]);
+  expect(document.getElementById("ki-check-circle")).toBe(first);
+  expect(document.querySelectorAll("symbol")).toHaveLength(Object.keys(KIT_ICONS).length);
+  for (const name of Object.keys(KIT_ICONS)) expect(document.getElementById("ki-" + name)).not.toBeNull();
+  expect(document.querySelector(host.querySelector("use")!.getAttribute("href")!)).toBe(first);
 });

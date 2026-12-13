@@ -5,6 +5,7 @@ import Observation
 import SwiftUI
 import ToolrollCore
 import enum ToolrollShared.CanvasNote
+import struct ToolrollShared.WorkActivity
 import UniformTypeIdentifiers
 
 public enum SidebarGrouping: String, CaseIterable, Identifiable, Sendable {
@@ -111,6 +112,7 @@ public final class WorkbenchStore {
                 if !activeProfile.isDemo { loadChatPreferences() }
             }
             guard oldValue.origin != activeProfile.origin || oldValue.account != activeProfile.account else { return }
+            showLeadConversation = false
             projectsRead = nil
             canvasDraftProblem = nil
             resetCanvasProject()
@@ -129,7 +131,7 @@ public final class WorkbenchStore {
 
     public var workspaceMode: WorkspaceMode = .workbench {
         didSet {
-            UserDefaults.standard.set(workspaceMode.rawValue, forKey: "toolroll.workspaceMode")
+            if !activeProfile.isDemo { preferences.set(workspaceMode.rawValue, forKey: "toolroll.workspaceMode") }
             if workspaceMode != oldValue {
                 restartSSE()
                 if workspaceMode == .fleet {
@@ -164,17 +166,25 @@ public final class WorkbenchStore {
     public var teamFilter: TeamFilter = .everyone
     public var sidebarSearch: String = ""
     public var isSidebarVisible: Bool = true {
-        didSet { UserDefaults.standard.set(isSidebarVisible, forKey: "toolroll.sidebarVisible") }
+        didSet { if !activeProfile.isDemo { preferences.set(isSidebarVisible, forKey: "toolroll.sidebarVisible") } }
     }
     public var isInspectorVisible: Bool = false {
         didSet {
-            UserDefaults.standard.set(isInspectorVisible, forKey: "toolroll.inspectorVisible")
+            if !activeProfile.isDemo { preferences.set(isInspectorVisible, forKey: "toolroll.inspectorVisible") }
             roadmapController.isInspectorVisible = isInspectorVisible
         }
     }
     public var inspectorTab: InspectorTab = .diff
     public var isCommandPaletteOpen: Bool = false
     public var isNotificationBellOpen: Bool = false
+    var isActivityOpen = false
+
+    var activityRows: [WorkActivity] {
+        workRowsResponse.rows.compactMap { row in
+            WorkActivity(task: row.id, title: row.title, project: row.project, tone: row.displayTone.workTone,
+                         waiting: row.rank == 0 || row.need != nil)
+        }
+    }
     public private(set) var directChatAlerts: [DirectChatAlert] = []
     public var isPairSheetOpen: Bool = false
     public var isNewTaskSheetOpen: Bool = false
@@ -402,16 +412,6 @@ public final class WorkbenchStore {
         self.profileStore = profileStore
         self.preferences = preferences
         self.isSetupOpen = !preferences.bool(forKey: "toolroll.setupCompletedV1")
-        if UserDefaults.standard.object(forKey: "toolroll.sidebarVisible") != nil {
-            self.isSidebarVisible = UserDefaults.standard.bool(forKey: "toolroll.sidebarVisible")
-        }
-        if UserDefaults.standard.object(forKey: "toolroll.inspectorVisible") != nil {
-            self.isInspectorVisible = UserDefaults.standard.bool(forKey: "toolroll.inspectorVisible")
-        }
-        if let savedMode = UserDefaults.standard.string(forKey: "toolroll.workspaceMode"),
-           let parsed = WorkspaceMode(rawValue: savedMode) {
-            self.workspaceMode = parsed
-        }
         let loaded = demoMode ? nil : profileStore.load()
         if demoMode {
             let demo = ProfileStore.demoProfile()
@@ -430,7 +430,20 @@ public final class WorkbenchStore {
         }
         if demoMode {
             useSampleWorkspace()
+            #if DEBUG
+            _ = applyDemoScreen(CommandLine.arguments)
+            #endif
         } else {
+            if preferences.object(forKey: "toolroll.sidebarVisible") != nil {
+                self.isSidebarVisible = preferences.bool(forKey: "toolroll.sidebarVisible")
+            }
+            if preferences.object(forKey: "toolroll.inspectorVisible") != nil {
+                self.isInspectorVisible = preferences.bool(forKey: "toolroll.inspectorVisible")
+            }
+            if let savedMode = preferences.string(forKey: "toolroll.workspaceMode"),
+               let parsed = WorkspaceMode(rawValue: savedMode) {
+                self.workspaceMode = parsed
+            }
             approvalSecuritySettings = ApprovalSecuritySettingsStore.load()
             loadChatPreferences()
         }
@@ -1461,6 +1474,14 @@ public final class WorkbenchStore {
         return CanvasProjectRoot.resolve(projectName: projectName, recorded: projectsRead?.projects ?? [])
     }
 
+    func takePermissionsIntroduction() -> Bool {
+        let key = "toolroll.permissionsShownV1"
+        guard !activeProfile.isDemo, !isSetupOpen, preferences.bool(forKey: "toolroll.setupCompletedV1"),
+              !preferences.bool(forKey: key) else { return false }
+        preferences.set(true, forKey: key)
+        return true
+    }
+
     public func completeSetup() {
         if !activeProfile.isDemo { preferences.set(true, forKey: "toolroll.setupCompletedV1") }
         isSetupOpen = false
@@ -1630,7 +1651,10 @@ public final class WorkbenchStore {
         }
     }
 
+    private(set) var showLeadConversation = false
+
     public func openWorkHome() {
+        showLeadConversation = false
         if let current = selectedTaskId { backStack.append(current); forwardStack.removeAll() }
         workspaceMode = .workbench
         isComposingNewWork = false
@@ -3268,7 +3292,34 @@ public final class WorkbenchStore {
         )
     }
 
+    #if DEBUG
+    private(set) var demoScreen: String?
+
+    func applyDemoScreen(_ arguments: [String]) -> Bool {
+        guard activeProfile.isDemo, arguments.contains("--demo"),
+              let index = arguments.firstIndex(of: "--screen"), arguments.indices.contains(index + 1)
+        else { return false }
+        let screen = arguments[index + 1]
+        guard screen == "home" || DemoFixtures.workRows.rows.contains(where: { screen == "task:\($0.id)" })
+        else { return false }
+        demoScreen = screen
+        isSetupOpen = false
+        return true
+    }
+    #endif
+
     public func start() async {
+        #if DEBUG
+        if activeProfile.isDemo, let screen = demoScreen {
+            await refreshLiveFleet()
+            if screen == "home" {
+                openWorkHome()
+            } else {
+                await selectTask(String(screen.dropFirst("task:".count)), recordHistory: false)
+            }
+            return
+        }
+        #endif
         DesktopNotifier.shared.configure()
         DesktopNotifier.shared.onSelectTask = { [weak self] taskId in
             guard let self else { return }
@@ -4859,8 +4910,15 @@ public final class WorkbenchStore {
         }
     }
 
+    func prepareLeadPrompt(_ prompt: String) {
+        guard workDraft.isEmpty, !workDraft.isSending else { return }
+        openLeadCanvas()
+        workDraftText = prompt
+    }
+
     public func openLeadCanvas() {
         openWorkHome()
+        showLeadConversation = true
         preferredOrchestrationMode = "lead"
         Task { await refreshLeadChat() }
     }

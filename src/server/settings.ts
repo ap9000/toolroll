@@ -1,4 +1,6 @@
+import { leadConfigFor, saveSubscriptionLead } from "../project-lead.js";
 import { PASSWORDLESS_OTHERS, PASSWORDLESS_STILL_ASKS, PASSWORDLESS_TRADE, passwordlessSetting, setPasswordless } from "../passwordless.js";
+import { projectCanvas } from "./library.js";
 import { acknowledgeDirectChatCharge, heldDirectChatCharges } from "../agent-thread/chat-spend.js";
 import { forgetOpenRouterKey, keepOpenRouterKey, openRouterKeyConflict, readOpenRouterManagementKey, saveOpenRouterKey } from "../openrouter-key.js";
 import { openRouterCreditsNeedManagementKey } from "../subscription-usage.js";
@@ -200,6 +202,7 @@ import { notePlanLimitsViewed } from "../plan-limits-demand.js";
 import { budgetStates,monthNamed,spendItems,usd as spendUsd,subagentNames as subagentNamesOf } from "../spend.js";
 import { removeSsoSettings,saveSsoSettings,SSO_CALLBACK,ssoChangeWords } from "../sso-settings.js";
 import type { OidcSettings } from "../oidc.js";
+import { appFolderCheck, appFolderRevision, deepCheckAppFolders, recordAppFolderCheck, storageRefusalOf } from "../protected-storage.js";
 import { lastSweep,saveSweep,storageSweepOff, sweepDetails, sweepWords as storageSweepWords, type SweepRecord } from "../storage-sweep.js";
 import { sweepSchedule, sweepScheduleWords, type SweepSchedule } from "../storage-sweep-schedule.js";
 import { landedSummary, type LandedSummary } from "../landed-cleanup.js";
@@ -489,6 +492,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const view = chosen === ""
       ? { repo: "", name: "Projects", holdings: { tasks: 0, runs: 0, chats: 0, artifacts: 0 } as unknown as ProjectSettingsView["holdings"], running: [], canDelete: false }
       : {
+          canvasHref: projectCanvas(runtime, ctx, chosen),
           ...projectViewOf(chosen, who),
           remoteUrl: store.projectRemote(chosen),
           codeMap: codeMapView(chosen),
@@ -708,6 +712,67 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const lastSweep = lastSweepAt(store);
     return areaScreen(ctx, "Retention", { group: "system", lead: "How long each kind of data is kept.", sections: buildRetentionSections(periods, chosen, plan.counts, lastSweep) });
   }
+  // Private app folders are opened only for this POST. A check can outlive its browser session.
+  let checkingAppFolders = false;
+  const appFoldersAvailable = () => (options.platform ?? process.platform) === "darwin" && !store.isDemo() && store.databaseFile() !== null;
+  async function checkAppFolders(ctx: HandlerContext): Promise<void> {
+    const { who, response } = ctx;
+    if (who.via !== "cookie" || who.authority !== "full" || who.role !== "approver" || !appFoldersAvailable()) {
+      return refuse(response, who, 403, "An operator signed in on this Mac can check app folders.", "/settings/storage");
+    }
+    const back = sayTo(response, "/settings/storage", "#app-folders");
+    if (checkingAppFolders) return back("problem", "An app folder check is already running. Check back in a moment.");
+    const body = readForm(ctx.posted, CONSOLE_FORMS.appFolders);
+    const stands = () => store.isInstanceOperator(who.name) && store.accountOf(who.name)?.generation === who.session.generation
+      && sessions.holds(who.session) && sessions.savedNow(who.session) && sessionWithinLifetime(who.session, clock().getTime());
+    const proved = store.transact(() => {
+      if (!stands() || body.getAll("password").length > 1 || !authenticateCredential(who, body.get("password") ?? "").ok) return null;
+      return { revision: appFolderRevision(store) };
+    });
+    if (!proved) return back("problem", "Confirm your sign-in to check app folders.");
+    checkingAppFolders = true;
+    try {
+      const result = await deepCheckAppFolders();
+      const saved = store.transact(() => {
+        if (!stands() || !appFoldersAvailable() || appFolderRevision(store) !== proved.revision) return false;
+        recordAppFolderCheck(store, result, who.name, clock());
+        return true;
+      });
+      if (!saved) return back("problem", "Your access or the saved check changed. Review the current result and try again.");
+      return redirect(response, "/settings/storage#app-folders");
+    } catch {
+      return back("problem", "Toolroll couldn't save the check. Previous blocks are unchanged.");
+    } finally { checkingAppFolders = false; }
+  }
+  function appFolderSections(who: Extract<Who, { via: "cookie" }>): SettingsSectionBlock[] {
+    if (!appFoldersAvailable() || who.authority !== "full" || !store.isInstanceOperator(who.name)) return [];
+    const items: SettingsBlockItem[] = [];
+    const section = { id: "app-folders", title: "App folder protection", items };
+    let check;
+    try { check = appFolderCheck(store); } catch (error) {
+      if (!storageRefusalOf(error)) throw error;
+      items.push({ type: "notice", text: "The saved check is unreadable. Run a complete check to resume sandboxed work." });
+    }
+    if (check === null) items.push({ type: "note", text: "No deep check yet. Private app folders are blocked by default." });
+    else if (check) {
+      items.push({ type: "note", text: `Last checked ${utcWhen(check.checkedAt)}. ${pluralize(check.added.length, "path")} added.` });
+      if (check.status !== "complete") items.push({ type: "notice", text: check.status === "failed"
+        ? "The check failed. Previous blocks are unchanged. Try again."
+        : "Some folders couldn't be checked. Previous blocks are still in place. Try again to update them." });
+      if (check.targets.length) {
+        const added = new Set(check.added);
+        items.push({ type: "disclose", label: `Blocked paths (${check.targets.length})`, items: [{
+          type: "records", records: check.targets.map(path => ({ title: path, mono: true, ...(added.has(path) ? { badge: "Added" } : {}) })),
+        }] });
+      }
+    }
+    items.push({ type: "form", form: {
+      id: "app-folders-form", action: "/settings/storage/deep-check", proof: "app-folders", fields: [],
+      note: "Run once to block paths linked from private app folders until the next complete check. macOS may show privacy prompts.",
+      save: { label: "Deep check app folders", variant: "outline" },
+    } });
+    return [section];
+  }
   // Settings → Storage: what task checkouts use, cleaning up now (the preview behind the password), and when a
   // finished task's clean checkout goes by itself. An instance operator's page.
   async function storagePage(ctx: HandlerContext): Promise<void> {
@@ -715,19 +780,21 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const who = browserCaller(ctx.who);
     const databaseFile = store.databaseFile();
     if (databaseFile === null) return refuse(response, who, 403, "An instance operator looks after storage.", "/settings");
+    const appFolders = appFolderSections(who);
+    const lead = appFolders.length ? "Task folders and app data on this Mac." : "Task folders on this computer, and cleaning them up.";
     const measured = lastChecks.known<CheckoutPlan>("storage");
     if (measured === null) {
-      return areaScreen(ctx, "Storage", { group: "system", lead: "Task folders on this computer, and cleaning them up.", said: null, problem: null, sections: [{
+      return areaScreen(ctx, "Storage", { group: "system", lead, sections: [{
           id: "storage",
           title: "Task folders not measured yet",
           lead: "Toolroll measures the task folders in the background. Check now measures them at once.",
           items: [{ type: "form", form: { action: "/settings/storage/check", save: { label: "Check now", sm: true }, fields: [] } }],
-        }] }, "settings", false);
+        }, ...appFolders] }, "settings", appFolders.length > 0);
     }
     const plan = { ...measured.value, cleanup: store.checkoutCleanup(), idle: checkoutIdle(store), lowDiskGb: checkoutLowDiskGb(store) };
     const sweep = { last: lastSweep(store), off: storageSweepOff(), schedule: sweepSchedule(store, now) };
     const measuredTime = new Date(measured.at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
-    return areaScreen(ctx, "Storage", { group: "system", lead: "Task folders on this computer, and cleaning them up.", sections: buildStorageSections(plan, sweep, landedSummary(store), measuredTime) });
+    return areaScreen(ctx, "Storage", { group: "system", lead, sections: [...buildStorageSections(plan, sweep, landedSummary(store), measuredTime), ...appFolders] });
   }
   // Settings → Projects → Pull requests: one project's setup.
   async function pullRequestsPage(ctx: HandlerContext): Promise<void> {
@@ -2807,9 +2874,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     return redirect(response, switched === null ? back ?? "/chat" : chatReturnWithSaid(back ?? "/chat", switched));
   }
 
-  /** Settings → Models, read from the saved catalog and the role rows at the scope being edited (the installation,
-   * or one project and what it inherits). */
-  function modelsView(canManage: boolean, csrf: string, now: Date, said: string | null, problem: string | null, query: URLSearchParams = new URLSearchParams()) {
+  /** The role menus shared by the page, its on-demand endpoint and paired phones. */
+  function roleMenus(now: Date, query: URLSearchParams) {
     const runtimes = runtimeStates(store);
     const installed = new Set(runtimes.map(one => one.tool));
     const openrouter = (readProviderKey("openrouter", providerHome) ?? process.env["OPENROUTER_API_KEY"] ?? "") !== "";
@@ -2884,6 +2950,13 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       const current = own === null ? "" : `${own.provider}|${own.model ?? ""}`;
       return { key: slotKey(slot), label: slotWords(slot), current, words, unset, groups: lazyMenus ? currentOnly(groups, current) : groups, tier: slot.tier !== "routine" };
     });
+    return { roles, scope, repo, projects, runtimes, allAgents, hiddenAgents, lazyMenus, optionsOf };
+  }
+
+  /** Settings → Models, read from the saved catalog and the role rows at the scope being edited (the installation,
+   * or one project and what it inherits). */
+  function modelsView(canManage: boolean, csrf: string, now: Date, said: string | null, problem: string | null, query: URLSearchParams = new URLSearchParams()) {
+    const { roles, scope, repo, projects, runtimes, allAgents, hiddenAgents, lazyMenus, optionsOf } = roleMenus(now, query);
     const inUse = presetInUse(store, scope);
     const unchosen = repo === null && ALL_SLOTS.every(slot => rowAt(store, INSTALLATION_SCOPE, slot) === null);
     const checked = checkScope(store, repo);
@@ -2913,7 +2986,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       // A new installation with nothing chosen yet opens on the default, ready to apply.
       : unchosen ? previewOf(`Start with ${PRESETS[DEFAULT_PRESET].label}`, presetChange(DEFAULT_PRESET, { store, scope }), { preset: DEFAULT_PRESET })
       : null;
-    const chat = store.getChatConfig();
+    const chat = leadConfigFor(store, repo);
     const chatName = chat === null ? "" : leadProviderLabel(chat.provider);
     const capital = (words: string) => `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
     const alsoSet = store.listPhaseTierAlternates(INSTALLATION_SCOPE).length + (repo === null ? 0 : store.listPhaseTierAlternates(repo).length) > 0;
@@ -3070,6 +3143,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     "control.connection": controlPage("connection"),
     "settings.updates-check-send": updatesCheck,
     "settings.storage-check-send": storageCheck,
+    "settings.storage-deep-check": checkAppFolders,
     "settings.pull-requests-check-send": pullRequestsCheck,
     "settings.connection-check": connectionCheckNow,
     "control.models-refresh": modelsRefresh,
@@ -4223,17 +4297,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         }, who.name, now);
       });
     } else {
-      store.transact(() => {
-        const current = store.getChatConfig();
-        store.setChatConfig({
-          provider,
-          model,
-          dailyTurns: carriedChatDailyTurns(provider, current),
-          weeklyCeilingMicrousd: 0,
-          priceInMicrousd: 0,
-          priceOutMicrousd: 0,
-        }, who.name, now);
-      });
+      store.transact(() => saveSubscriptionLead(store, null, { provider, model }, who.name, now));
     }
     const saved = store.getChatConfig();
     const savedProvider = saved?.provider ?? provider;
@@ -4376,7 +4440,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const scope = url.searchParams.get("scope");
     if (scope !== null) query.set("scope", scope);
     if (url.searchParams.get("agents") === "all") query.set("agents", "all");
-    const view = modelsView(store.isInstanceOperator(who.name), who.session.csrf, now, null, null, query);
+    const view = roleMenus(now, query);
     const providers: Record<string, { label: string; options: RoleView["groups"][number]["options"] }> = {};
     const roles: Record<string, string[]> = {};
     for (const role of view.roles) {
@@ -4386,7 +4450,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       });
     }
     response.setHeader("cache-control", "no-store");
-    return respond(response, 200, "application/json", JSON.stringify({ scope: view.scope.value, agents: view.agents, providers, roles }));
+    return respond(response, 200, "application/json", JSON.stringify({ scope: view.scope, agents: { all: view.allAgents, hidden: view.hiddenAgents }, providers, roles }));
   }
 
   // Finish green results automatically (auto-finish.ts): an approver of the project. Turning it on is a credential act
@@ -4408,7 +4472,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     setAutoFinish(store, repo, true, who.name, now);
     return back("said", "Green results finish automatically in Fast mode.");
   }
-  return { registrations, modelsView };
+  return { registrations, modelsView, roleMenus, availableLeadProviders };
 }
 
 /** Where `toolroll up` saved this install's first password, as it reads on the computer running Toolroll (login-help.ts

@@ -3,18 +3,18 @@ import ToolrollShared
 import ToolrollSharedUI
 
 public enum RoadmapSignal {
-    public static let ground = ToolrollColor.dynamic(light: 0xF7F7F7, dark: 0x0A0A0A)
-    public static let paper = ToolrollColor.dynamic(light: 0xFFFFFF, dark: 0x111111)
-    public static let raised = ToolrollColor.dynamic(light: 0xF2F2F2, dark: 0x191919)
-    public static let ink = ToolrollColor.dynamic(light: 0x171717, dark: 0xEDEDED)
-    public static let inverseInk = ToolrollColor.dynamic(light: 0xFFFFFF, dark: 0x0A0A0A)
-    public static let muted = ToolrollColor.dynamic(light: 0x6B6B6B, dark: 0x8F8F8F)
-    public static let line = ToolrollColor.dynamic(light: 0xE6E6E6, dark: 0x262626)
-    public static let inputLine = ToolrollColor.dynamic(light: 0xCFCFCF, dark: 0x3A3A3A)
-    public static let selection = ToolrollColor.dynamic(light: 0xEAEAEA, dark: 0x242424)
-    public static let danger = ToolrollColor.dynamic(light: 0xDC2626, dark: 0xEF4444)
-    public static let success = ToolrollColor.dynamic(light: 0x15803D, dark: 0x4ADE80)
-    public static let live = ToolrollColor.dynamic(light: 0x2563EB, dark: 0x60A5FA)
+    public static let ground = DesignTokens.surfaceWindow
+    public static let paper = DesignTokens.surfaceCell
+    public static let raised = DesignTokens.surfaceRaised
+    public static let ink = DesignTokens.textPrimary
+    public static let inverseInk = DesignTokens.tintOnAction
+    public static let muted = DesignTokens.textSecondary
+    public static let line = DesignTokens.separator
+    public static let inputLine = DesignTokens.separator
+    public static let selection = DesignTokens.selection
+    public static let danger = DesignTokens.statusFailed
+    public static let success = DesignTokens.statusDone
+    public static let live = DesignTokens.statusWorking
 }
 
 public struct RoadmapButtonStyle: ButtonStyle {
@@ -41,23 +41,18 @@ public struct RoadmapButtonStyle: ButtonStyle {
         }()
         let bg: Color = {
             switch variant {
-            case .primary: return RoadmapSignal.ink.opacity(configuration.isPressed ? 0.85 : 1)
-            case .outline: return configuration.isPressed ? RoadmapSignal.selection : RoadmapSignal.paper
+            case .primary: return DesignTokens.tintAction.opacity(configuration.isPressed ? 0.85 : 1)
+            case .outline: return configuration.isPressed ? RoadmapSignal.selection : RoadmapSignal.raised
             case .ghost: return configuration.isPressed ? RoadmapSignal.selection : Color.clear
             }
         }()
-        let border: Color = variant == .outline ? RoadmapSignal.line : Color.clear
         return configuration.label
             .font(.system(size: compact ? 11.5 : 12.5, weight: variant == .primary ? .semibold : .medium))
             .foregroundStyle(fg)
             .padding(.horizontal, compact ? 8 : 12)
             .padding(.vertical, compact ? 4 : 6)
-            .background(bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(border, lineWidth: 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .background(bg, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
     }
 }
 
@@ -70,8 +65,8 @@ public struct RoadmapColumnGlyph: View {
 
     public var body: some View {
         switch role {
-        case "inbox": Image(systemName: "tray").accessibilityHidden(true)
-        case "next_up": Image(systemName: "text.line.first.and.arrowtriangle.forward").accessibilityHidden(true)
+        case "inbox": Image(systemName: Vocabulary.Symbols.inbox).accessibilityHidden(true)
+        case "next_up": Image(systemName: Vocabulary.Symbols.nextUp).accessibilityHidden(true)
         case "in_progress": WorkStatusSymbol(.live)
         case "done": WorkStatusSymbol(.done)
         case "needs": WorkStatusSymbol(.needs)

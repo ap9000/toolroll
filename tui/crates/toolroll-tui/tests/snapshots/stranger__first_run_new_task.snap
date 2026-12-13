@@ -1,5 +1,6 @@
 ---
 source: crates/toolroll-tui/tests/stranger.rs
+assertion_line: 251
 expression: "screen(&mut app, 120, 30)"
 ---
 " Toolroll  · shop  $1.84 today · plan 62%                                                             Nothing needs you "
@@ -25,10 +26,10 @@ expression: "screen(&mut app, 120, 30)"
 " │                                            │ │                                                                     │ "
 " │                                            │ │                                                                     │ "
 " │                                            │ │                                                                     │ "
-" │                                            │ │ ╭─────────────────────────────────────────────────────────────────╮ │ "
-" │                                            │ │ │ In proj · to Claude Code · ⏎ just code · Tab: plan first        │ │ "
-" │                                            │ │ │ New task: Add a subtract function▏       Send  ⏎  [Cancel  Esc] │ │ "
-" │                                            │ │ ╰─────────────────────────────────────────────────────────────────╯ │ "
+" │                                            │ │                                                                     │ "
+" │                                            │ │   In proj · to Claude Code · ⏎ just code · Tab: plan first          │ "
+" │                                            │ │   New task: Add a subtract function▏       Send  ⏎  [Cancel  Esc]   │ "
+" │                                            │ │                                                                     │ "
 " ╰────────────────────────────────────────────╯ ╰─────────────────────────────────────────────────────────────────────╯ "
 "                                                                                                                        "
 "  n new task  A agents  ? keys  : all actions                                                                           "

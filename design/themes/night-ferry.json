@@ -1,0 +1,36 @@
+{
+  "id": "night-ferry",
+  "name": "Night Ferry",
+  "pair": "salt-air",
+  "dark": {
+    "tint": "#93c4ff",
+    "surface.content": "#141d31",
+    "terminal.background": "#0c162b",
+    "terminal.foreground": "#e5eeff",
+    "terminal.cursor": "#93c4ff",
+    "terminal.selection": "#273b60",
+    "terminal.ansi": [
+      "#a2aab9",
+      "#e19398",
+      "#87dec8",
+      "#debb87",
+      "#8baadf",
+      "#cb97e2",
+      "#87c5de",
+      "#c0cade",
+      "#a5acbb",
+      "#f29ca2",
+      "#9cf2dc",
+      "#f2cf9c",
+      "#9cbcf2",
+      "#d79cf2",
+      "#9cd9f2",
+      "#dae0ec"
+    ],
+    "syntax.keyword": "#cb97e2",
+    "syntax.string": "#87dec8",
+    "syntax.number": "#e19398",
+    "syntax.comment": "#a2aab9",
+    "syntax.function": "#8baadf"
+  }
+}

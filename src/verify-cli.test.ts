@@ -40,13 +40,15 @@ test('filing waits for the composer echo even when the task prefix is scrolled o
   const filing = taskApproval(term);
   await draw('New task:');
   expect(sent).toEqual(['n']);
-  await draw('New task: ▏ Send ⏎ Cancel Esc\n╰────╯');
+  await draw('New task: ▏ Send ⏎ Cancel');
+  expect(sent).toEqual(['n']);
+  await draw('New task: ▏                                                  Send  ⏎   Cancel  Esc');
   expect(sent).toHaveLength(2);
   expect(sent[1]).toContain('subtract(a, b)');
   // The old predicate waited forever: subtract(a, b) is outside the visible input.
   await draw('subtract(a, b) elsewhere\nNew task: nction next to add');
   expect(sent).toHaveLength(2);
-  await draw('New task: nction next to add in src/math.js, with a test.▏ Send ⏎ Cancel Esc\n╰────╯');
+  await draw('New task: nction next to add in src/math.js, with a test.▏ Send ⏎ Cancel Esc');
   expect(sent).toHaveLength(3);
   expect(sent[2]).toBe('enter');
   let filed = false;
@@ -65,8 +67,8 @@ test('filing waits for the composer echo even when the task prefix is scrolled o
   // Direct filing is also a completed submission; it needs no second Enter.
   const direct = terminalSteps();
   const filedDirectly = taskApproval(direct.term);
-  await direct.draw('New task: ▏ Send ⏎ Cancel Esc\n╰────╯');
-  await direct.draw('New task: with a test.▏ Send ⏎ Cancel Esc\n╰────╯');
+  await direct.draw('New task: ▏ Send ⏎ Cancel Esc');
+  await direct.draw('New task: with a test.▏ Send ⏎ Cancel Esc');
   await direct.draw('Filed. Just code: no plan step.');
   await filedDirectly;
   expect(direct.sent.filter(key => key === 'enter')).toHaveLength(1);
@@ -269,7 +271,7 @@ test('only declared dependents fail with a prerequisite; independent features re
   const results = await runFeatures(features.slice(1), { features }, { term }, exercise, async () => { resets++; });
   expect(ran).toEqual(['result', 'threads', 'help']);
   expect(results.map((r: any) => [r.id, r.status, r.error])).toEqual([
-    ['accept', 'FAIL', 'Prerequisite failed: result'], ['threads', 'PASS', undefined], ['help', 'PASS', undefined],
+    ['accept', 'FAIL', 'Prerequisite failed: result (result unavailable)'], ['threads', 'PASS', undefined], ['help', 'PASS', undefined],
   ]);
   const all = await runFeatures(features, { features }, { term }, async (f: { id: string }) => ({ excerpt: f.id }), async () => {});
   expect(all.map((r: any) => r.status)).toEqual(['PASS', 'PASS', 'PASS', 'PASS']);

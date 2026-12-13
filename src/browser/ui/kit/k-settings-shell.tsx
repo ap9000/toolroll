@@ -1,4 +1,4 @@
-/** The Settings frame. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** The Settings frame. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import { createContext, useContext, type ReactNode } from "react";
 import { SETTINGS_GROUP_ICONS, SETTINGS_GROUPS } from "../../../design/kit.js";
 import type { SettingsNav } from "../../../settings-shared.js";

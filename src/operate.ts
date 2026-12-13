@@ -2311,7 +2311,7 @@ async function runnerCommand(
 }
 
 /**
- * The coordinator principal's ceremonies (MCP gateway spec v6, DESIGN.md
+ * The coordinator principal's ceremonies (MCP gateway spec v6, docs/architecture.md
  * 9b): minting is an operator act that binds repos and a rate at the
  * mint; the token prints once; revocation is immediate and audited.
  */

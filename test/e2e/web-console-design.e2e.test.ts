@@ -106,7 +106,7 @@ describe("F1 & F2 — Web Console (SSR + React), Signal Accent & Zero-Amber UI",
       expect(await res.text()).not.toContain("<!--$!-->");
     });
 
-    test("6. Linked /assets/workspace*.js and /fonts/geist-sans-400.woff2 serve 200 with nosniff", async () => {
+    test("6. Linked /assets/workspace*.js serves 200 with nosniff", async () => {
       const html = await (await admin.get("/")).text();
       const jsPath = /src="(\/assets\/workspace\.[0-9a-f]{64}\.js)"/.exec(html)?.[1];
       expect(jsPath).toBeTruthy();
@@ -115,8 +115,7 @@ describe("F1 & F2 — Web Console (SSR + React), Signal Accent & Zero-Amber UI",
       expect(jsRes.headers.get("x-content-type-options")).toBe("nosniff");
       expect((await jsRes.text()).length).toBeGreaterThan(1_000);
       const fontRes = await admin.get("/fonts/geist-sans-400.woff2");
-      expect(fontRes.status).toBe(200);
-      expect((await fontRes.arrayBuffer()).byteLength).toBeGreaterThan(1_000);
+      expect(fontRes.status).toBe(404);
     });
   });
 

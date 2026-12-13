@@ -1,4 +1,4 @@
-/** Notices: a refusal in place, a neutral system line, a muted note. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** Notices: a refusal in place, a neutral system line, a muted note. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import type { ReactNode } from "react";
 import { KIcon } from "./k-icon.js";
 

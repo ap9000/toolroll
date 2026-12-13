@@ -1,4 +1,4 @@
-/** The one empty state: a sentence and one action. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** The one empty state: a sentence and one action. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import type { ReactNode } from "react";
 
 export function KEmpty({ title, text, action }: { title: string; text?: string; action?: ReactNode }) {

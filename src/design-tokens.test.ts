@@ -1,0 +1,98 @@
+import { readFileSync, readdirSync } from "node:fs";
+import { expect, test } from "vitest";
+import { designFiles, checkContrast } from "../scripts/design-tokens.mjs";
+import { HEADLINES, OPEN_RESULT } from "./task-status.js";
+
+const root = new URL("../", import.meta.url);
+test("all generated language files are in sync", () => {
+  const files = designFiles();
+  const assets = "swift/ToolrollShared/Sources/ToolrollSharedUI/Colors.xcassets";
+  const catalog = readdirSync(new URL(assets, root), { recursive: true, encoding: "utf8" })
+    .filter(path => path.endsWith(".json")).map(path => assets + "/" + path.replaceAll("\\", "/"));
+  expect(Object.keys(files).sort()).toEqual([
+    ...catalog,
+    "src/design/themes.css",
+    "src/design/theme.css",
+    "src/design/tokens.css",
+    "src/design/vocabulary.ts",
+    "swift/ToolrollShared/Sources/ToolrollSharedUI/DesignTokens.swift",
+    "tui/crates/toolroll-tui/src/theme_defaults.rs",
+  ].sort());
+  for (const [path, content] of Object.entries(files)) {
+    expect(readFileSync(new URL(path, root), "utf8").replace(/\r\n/g, "\n"), `${path} is stale. Run node scripts/design-tokens.mjs`).toBe(content);
+  }
+});
+
+test("each task headline resolves to a mark on every target", async () => {
+  const { VOCABULARY } = await import("./design/vocabulary.js");
+  const { notInstalled, ...tasks } = VOCABULARY.status;
+  expect(Object.values(tasks).map(status => status.word)).toEqual(HEADLINES);
+  expect(notInstalled.tui).not.toBe(VOCABULARY.status.waiting.tui);
+  expect(VOCABULARY.verbs.openResult).toBe(OPEN_RESULT);
+  for (const status of Object.values(VOCABULARY.status)) {
+    for (const mark of [status.sf, status.web, status.tui]) expect(mark.length).toBeGreaterThan(0);
+  }
+});
+
+test("generation rejects illegible text in either appearance", () => {
+  for (const mode of ["light", "dark"] as const) {
+    const tokens = JSON.parse(readFileSync(new URL("design/tokens.json", root), "utf8"));
+    tokens.colors["text.primary"].web[mode] = tokens.colors["surface.field"].web[mode];
+    expect(() => checkContrast(tokens)).toThrow(/text.primary/);
+  }
+});
+
+test("built-ins resolve both schemes, including a paired variant, and keep chrome intact", async () => {
+  const { loadThemes } = await import("../scripts/design-tokens.mjs");
+  const themes = loadThemes();
+  expect(themes[0]!.id).toBe("system");
+  expect(themes.length).toBeGreaterThanOrEqual(7);
+  expect(themes.length).toBeLessThanOrEqual(9);
+  for (const theme of themes) for (const scheme of ["light", "dark"] as const) {
+    const colors = theme[scheme];
+    expect(colors["terminal.ansi"]).toHaveLength(16);
+    expect(new Set(colors["terminal.ansi"]).size).toBe(16);
+    expect(colors).not.toHaveProperty("surface.window");
+  }
+  const night = themes.find(t => t.id === "night-ferry")!;
+  expect(night.light).toEqual(themes.find(t => t.id === "salt-air")!.light);
+  expect(night.dark).not.toEqual(themes.find(t => t.id === "salt-air")!.dark);
+});
+
+test("theme validation rejects chrome, incomplete palettes, broken pairs and low contrast", async () => {
+  const { loadThemes } = await import("../scripts/design-tokens.mjs");
+  const sample = JSON.parse(readFileSync(new URL("design/themes/salt-air.json", root), "utf8"));
+  const withLight = (patch: object) => () => loadThemes([{ ...sample, light: { ...sample.light, ...patch } }]);
+  for (const key of ["surface.window", "surface.cell", "status.needs", "separator", "surface.float"]) {
+    expect(withLight({ [key]: "#ffffff" })).toThrow();
+  }
+  expect(withLight({ "terminal.ansi": ["#000000"] })).toThrow();
+  expect(() => loadThemes([{ ...sample, dark: undefined, pair: "unknown" }])).toThrow(/pair/);
+  expect(withLight({ "terminal.foreground": sample.light["terminal.background"] })).toThrow(/contrast/);
+  expect(withLight({ "syntax.keyword": sample.light["surface.content"] })).toThrow(/contrast/);
+});
+
+test("the TUI resolves status roles from the source", () => {
+  const { colors, tuiPalette } = JSON.parse(readFileSync(new URL("design/tokens.json", root), "utf8"));
+  const { status } = JSON.parse(readFileSync(new URL("design/vocabulary.json", root), "utf8"));
+  const rust = designFiles()["tui/crates/toolroll-tui/src/theme_defaults.rs"];
+  for (const { role } of Object.values(status) as { role: string }[]) {
+    const name = colors[role].tui;
+    expect(tuiPalette[name]).toHaveProperty("highContrast");
+    expect(rust).toContain(`role: super::Role::${name}`);
+  }
+});
+
+test("build validation names stale targets without rewriting them", async () => {
+  const { verifyDesignFiles } = await import("../scripts/design-tokens.mjs");
+  expect(() => verifyDesignFiles()).not.toThrow();
+  expect(() => verifyDesignFiles({ ...designFiles(), "src/design/themes.css": "outdated" })).toThrow(/themes.css.*design-tokens/);
+});
+
+test("shared type roles include a platform style and both web scales", () => {
+  const { typography } = JSON.parse(readFileSync(new URL("design/tokens.json", root), "utf8"));
+  for (const name of ["largeTitle", "title2", "headline", "body", "callout", "footnote", "caption", "mono", "libraryBody", "terminal"]) {
+    expect(typography[name].apple).toBeTruthy();
+    expect(typography[name].phone).toBeGreaterThanOrEqual(typography[name].desktop);
+  }
+});

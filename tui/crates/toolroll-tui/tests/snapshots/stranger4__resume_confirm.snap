@@ -1,5 +1,6 @@
 ---
 source: crates/toolroll-tui/tests/stranger4.rs
+assertion_line: 95
 expression: "screen(&mut app, 120, 30)"
 ---
 " Toolroll  · proj                                                                                          1 needs you  "
@@ -8,13 +9,13 @@ expression: "screen(&mut app, 120, 30)"
 " │ Work  5                                    │ │ Live · Steps · Diff · Terminal                                      │ "
 " │                                            │ │                                                                     │ "
 " │ Needs you 1                                │ │ Rename the config loader                                            │ "
-" │ ● Add a subtract function          Failed  │ │ [Change builder  m] On hold · 40s · after attempt 3                 │ "
-" │   1m ago                                   │ │ ‖ Build · On hold ── – Checks ──  ● Ready                           │ "
+" │ ! Add a subtract function          Failed  │ │ [Change builder  m] On hold · 40s · after attempt 3                 │ "
+" │   1m ago                                   │ │ ■ Build · On hold ── – Checks ──  ! Ready                           │ "
 " │                                            │ ├─────────────────────────────────────────────────────────────────────┤ "
 " │ Up next 2           ╭ Resume ────────────────────────────────────────────────────────────────╮                     │ "
-" │ ○ Rename the config │                                                                        │rror                 │ "
+" │ … Rename the config │                                                                        │rror                 │ "
 " │   4m ago            │ Resume retrying this task?                                             │                     │ "
-" │ ○ Add a changelog en│                                                                        │                     │ "
+" │ … Add a changelog en│                                                                        │                     │ "
 " │   just now          │ Last build failed · The agent stopped with an error                    │                     │ "
 " │                     │                                                                        │                     │ "
 " │ Recent 2            │ Your hold is released: it tries again when a builder is free, on the   │                     │ "

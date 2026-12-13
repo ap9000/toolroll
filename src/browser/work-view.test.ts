@@ -69,10 +69,10 @@ test("All leads with what needs you, Decide / Review / Unblock with exact counts
   expect(document.querySelector('[data-row="a"] .k-row-d')?.textContent).toBe("Plan ready");
   expect(document.querySelector('[data-row="r"] .k-row-d .k-chip')).not.toBeNull();
   expect(document.querySelector('[data-row="r"] .k-chip')?.textContent).toBe("Review needed");
-  expect(document.querySelector('[data-row="w"] .k-chip.live')?.textContent).toBe("Building");
+  expect(document.querySelector('[data-row="w"] [role=status]')?.getAttribute("aria-label")).toBe("Building");
   expect(document.querySelector('[data-row="a"] .k-row-t')?.getAttribute("href")).toBe("/t/a");
   expect(document.querySelector('[data-row="setup:builder"] .k-row-t')?.getAttribute("href")).toBe("/start-builder");
-  expect([...document.querySelectorAll("[data-row] .k-row-a .k-btn")].map(one => one.textContent)).toEqual(["Review plan", "Answer", "Review and retry", "Start a builder", "Watch"]);
+  expect([...document.querySelectorAll("[data-row] .k-row-a .k-btn")].map(one => one.textContent)).toEqual(["Watch"]);
   // The segments are addresses, Needs you first with the tasks' count: the same number as the rail's Work.
   expect([...document.querySelectorAll(".so-work-tools .k-seg a")].map(one => [one.textContent, one.getAttribute("href"), one.getAttribute("aria-current")]))
     .toEqual([["Needs you19", "/?view=needs-you", null], ["All23", "/", "page"], ["Running1", "/?view=running", null], ["Queued1", "/?view=queued", null], ["Done2", "/?view=completed", null]]);
@@ -120,20 +120,18 @@ test("a click selects in place at a desk and keeps it in the address; arrows mov
   window.history.replaceState(null, "", "/");
 });
 
-test("900px and narrower: one column, Needs you first, no panel, and a row is a plain link to its own page", async () => {
+test("one column keeps the active decision above plain links to the other tasks", async () => {
   narrow(390);
   await mount(view());
-  expect(document.querySelector("[data-work-panel]")).toBeNull();
+  expect(document.querySelectorAll("[data-work-panel]")).toHaveLength(1);
+  expect(pane().getAttribute("data-card")).toBe("a");
   expect(selectedRow()).toBeUndefined();
-  const link = document.querySelector<HTMLAnchorElement>('[data-row="r"] .k-row-t')!;
-  expect(link.getAttribute("href")).toBe("/t/r?tab=result&run=3");
-  expect(link.getAttribute("aria-label")).toBe("Task r, Open result");
-  expect(document.querySelectorAll('[data-row="r"] a')).toHaveLength(1);
+  const link = document.querySelector<HTMLAnchorElement>('[data-row="w"] .k-row-t')!;
+  expect(link.getAttribute("href")).toBe("/t/w");
   const click = new MouseEvent("click", { bubbles: true, cancelable: true });
   await act(async () => { link.dispatchEvent(click); });
   expect(click.defaultPrevented).toBe(false);
-  expect(document.querySelector("[data-group]")?.getAttribute("data-group")).toBe("decide");
-  expect(document.querySelector(".k-dock")?.textContent).toContain("New task");
+  expect(document.querySelector<HTMLSelectElement>("#home-mode")?.value).toBe("task");
 });
 
 test("Work uses the result’s own outcome in All and the review filter, even when its ask says Ready", async () => {
@@ -191,29 +189,42 @@ test("a narrow desk still identifies Work and the current project above the one-
   await mount(view());
   expect(document.querySelector("[data-work] h1")?.textContent).toBe("Work");
   expect(document.querySelector("[data-work] .k-tb-ctx")?.textContent).toBe("All projects");
-  expect(document.querySelector("[data-work-panel]")).toBeNull();
+  expect(pane().getAttribute("data-card")).toBe("a");
 });
 
-test("901 to 1149px: nothing opens by itself; a chosen row opens as a drawer over the list, and closes", async () => {
+test("901 to 1149px: needs open inline and running tasks still use a drawer", async () => {
   narrow(1024);
   await mount(view());
   expect(document.querySelector(".so-work-drawer")).toBeNull();
-  expect(document.querySelector(".so-work-split [data-work-panel]")).toBeNull();
-  const origin = document.querySelector<HTMLAnchorElement>('[data-row="setup:builder"] .k-row-t')!;
+  await act(async () => document.querySelector<HTMLAnchorElement>('[data-row="setup:builder"] .k-row-t')!.click());
+  expect(pane().textContent).toContain("Start a builder line");
+  expect(document.querySelector(".so-work-drawer")).toBeNull();
+  const origin = document.querySelector<HTMLAnchorElement>('[data-row="w"] .k-row-t')!;
   await act(async () => origin.click());
   const drawer = document.querySelector(".so-work-drawer")!;
   expect(drawer.getAttribute("role")).toBe("dialog");
-  expect(drawer.textContent).toContain("Start a builder line");
+  expect(drawer.textContent).toContain("Task w");
   await act(async () => { drawer.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click(); });
   expect(document.querySelector(".so-work-drawer")).toBeNull();
   expect(document.activeElement).toBe(origin);
   window.history.replaceState(null, "", "/");
 });
 
-test("no task yet: what to do first and New task", async () => {
+test("an empty project keeps an unsaved task draft and offers the task form when tab storage fails", async () => {
+  vi.stubGlobal("sessionStorage", { getItem: () => null, setItem: () => { throw new Error("Storage full"); } });
   await mount(view({ needs: [], needsCount: 0, empty: { title: "No tasks yet", text: "Describe a change in a sentence; an agent writes a plan for you to approve." }, list: list({ rows: [] }) }));
   expect(document.querySelector(".k-empty-t")?.textContent).toBe("No tasks yet");
-  expect(document.querySelector(".so-work-list .k-btn-primary")?.getAttribute("href")).toBe("/tasks/new");
+  const draft = document.querySelector<HTMLTextAreaElement>("#home-text")!;
+  const text = "Keep invoice totals visible when the filters change";
+  const formLinks = () => document.querySelectorAll('a[href="/tasks/new"]');
+  expect(formLinks()).toHaveLength(0);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(draft, text);
+    draft.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => document.querySelector<HTMLButtonElement>(".so-home-ask .k-send")!.click());
+  expect(document.querySelector<HTMLTextAreaElement>("#home-text")?.value).toBe(text);
+  expect(formLinks()).toHaveLength(1);
 });
 
 // The yellow word itself is guarded everywhere by the design folder's own test; here, the tokens Work must not reach for.
@@ -224,31 +235,34 @@ test("Work's stylesheets name no warning or attention colour and no hand-written
   }
 });
 
-test("the rail is Work · Roadmap · Archive · Chat · Settings: Work holds the one Needs-you count, a task's pages and an agent's question; Flows and Agents sit under Settings", () => {
-  const at = (path: string) => browserNavigationOf(path).map(one => [one.label, one.active]);
-  expect(browserNavigationOf("/").map(one => one.label)).toEqual(["Work", "Roadmap", "Archive", "Chat", "Settings"]);
-  expect(at("/chat")).toEqual([["Work", false], ["Roadmap", false], ["Archive", false], ["Chat", true], ["Settings", false]]);
-  expect(at("/roadmap")).toEqual([["Work", false], ["Roadmap", true], ["Archive", false], ["Chat", false], ["Settings", false]]);
-  expect(at("/archive")).toEqual([["Work", false], ["Roadmap", false], ["Archive", true], ["Chat", false], ["Settings", false]]);
-  for (const path of ["/", "/t/x", "/d/7", "/tasks"]) expect(at(path)[0], path).toEqual(["Work", true]);
-  for (const path of ["/flows", "/agents", "/settings/models"]) expect(at(path)[4], path).toEqual(["Settings", true]);
+test("Home owns task and planning views, Library owns Canvas, Agents owns automation", () => {
+  expect(browserNavigationOf("/").map(one => one.label)).toEqual(["Home", "Library", "Chat", "Agents", "Settings"]);
+  for (const [label, paths] of Object.entries({
+    Home:["/", "/t/x", "/d/7", "/tasks", "/archive", "/roadmap", "/roadmap/rm-1"],
+    Library:["/library","/library?item=test","/canvas/one"], Chat:["/chat","/direct-chats"],
+    Agents:["/agents","/term","/flows","/settings/lead/subagents"], Settings:["/settings/models"],
+  })) for (const path of paths) {
+    expect(browserNavigationOf(path).filter(one=>one.active).map(one=>one.label),path).toEqual([label]);
+  }
   expect(browserNavigationOf("/", 3)[0]).toHaveProperty("count", 3);
   expect(browserNavigationOf("/", 3)[1]).not.toHaveProperty("count");
 });
 
-test("an agent's question is answered in place: one click, the recommended option chosen, the outcome said where it happened", async () => {
+test("an agent's question is answered in place: the person picks the recommended option, the outcome said where it happened", async () => {
   const posts: { url: string; body: string }[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => { posts.push({ url, body: String(init.body) }); return new Response("", { status: 200 }); }));
   await mount(view());
   await act(async () => document.querySelector<HTMLElement>('[data-row="q"]')!.click());
   expect(pane().textContent).toContain("How should retries back off?");
-  expect(pane().querySelector<HTMLInputElement>('input[value="exp"]')!.checked).toBe(true);
+  expect(pane().querySelector("input:checked")).toBeNull();
+  await act(async () => pane().querySelector<HTMLInputElement>('input[value="exp"]')!.click());
   expect(pane().textContent).toContain("Recommended");
   const answer = [...pane().querySelectorAll("button")].find(one => one.textContent === "Answer")!;
   await act(async () => { answer.click(); });
-  await act(async () => { await new Promise(done => setTimeout(done, 0)); });
+  await vi.waitFor(() => expect(document.querySelector("[data-work-said]")).not.toBeNull());
   expect(posts).toEqual([{ url: "/d/7/answer", body: "csrf=csrf-1&choice=exp" }]);
-  expect(pane().textContent).toContain("Answered");
+  expect(document.querySelector("[data-work-said]")?.textContent).toContain("Answered");
+  expect(pane().getAttribute("data-card")).toBe("r");
   window.history.replaceState(null, "", "/");
 });
 
@@ -256,8 +270,9 @@ test("a refused answer stays in place and says nothing changed", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response('<main><div class="problem">already answered — somebody got there first</div></main>', { status: 409 })));
   await mount(view());
   await act(async () => document.querySelector<HTMLElement>('[data-row="q"]')!.click());
+  await act(async () => pane().querySelector<HTMLInputElement>('input[value="exp"]')!.click());
   await act(async () => { [...pane().querySelectorAll("button")].find(one => one.textContent === "Answer")!.click(); });
-  await act(async () => { await new Promise(done => setTimeout(done, 0)); });
+  await vi.waitFor(() => expect(pane().querySelector('[role="alert"]')).not.toBeNull());
   expect(pane().querySelector('[role="alert"]')?.textContent).toBe("Couldn’t answer: already answered — somebody got there first. Nothing changed.");
   window.history.replaceState(null, "", "/");
 });
@@ -300,14 +315,14 @@ test("the one Needs-you count moves when work does: the summary snapshot carries
   expect(host.querySelector("[data-needs-count]")?.textContent).toBe("3");
   // New task is a plus beside the brand.
   expect(host.querySelector('.so-rail-top a[aria-label="New task"]')?.getAttribute("href")).toBe("/tasks/new");
-  expect([...host.querySelectorAll('.so-rail-top a[aria-label="New task"] path')].map(one => one.getAttribute("d"))).toEqual(["M12 5v14", "M5 12h14"]);
+  expect(host.querySelector('.so-rail-top a[aria-label="New task"] use')?.getAttribute("href")).toBe("#ki-plus");
   // Work moved: the snapshot's own count (every project's, the badge's scope here), with nothing read again for it.
   await act(async () => { publishNeeds([], 4); });
   expect(asked).toEqual([]);
   expect(host.querySelector("[data-needs-count]")?.textContent).toBe("4");
   expect(host.querySelector(".k-dock-needs")?.getAttribute("aria-label")).toBe("Needs you: 4 need you across all your projects");
   await act(async () => { host.querySelector<HTMLButtonElement>(".k-dock-needs")!.click(); });
-  await act(async () => { await new Promise(done => setTimeout(done, 0)); });
+  await vi.waitFor(() => expect(document.querySelector(".so-needs-sheet .so-ti")).not.toBeNull());
   const sheet = document.querySelector(".so-needs-sheet")!;
   // Opening the list is what reads it.
   expect(asked).toEqual(["/?view=needs-you&format=workspace"]);
@@ -550,7 +565,7 @@ test.each([
     list: list({ rows: [] }),
   }));
 
-  const report = document.querySelector('[data-row="harness-problem:77"]')!;
+  const report = document.querySelector('[data-row="harness-problem:77"], [data-card="harness-problem:77"]')!;
   const dismiss = report.querySelector<HTMLButtonElement>('[data-dismiss-harness-problem="77"]')!;
   await act(async () => dismiss.click());
   expect(fetch).toHaveBeenCalledWith(
@@ -559,7 +574,7 @@ test.each([
   );
   expect(report.isConnected).toBe(true);
   expect(report.querySelector('[role="alert"]')?.textContent).toBe(words);
-  expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  expect([...document.querySelectorAll('[role="alert"]')].map(alert => alert.textContent).filter(Boolean)).toEqual([words]);
   expect(report.querySelector("blockquote")?.textContent).toBe(hpRow.agentQuote!.text);
   expect(document.querySelector("[data-work-said]")).toBeNull();
   await act(async () => dismiss.click());
@@ -597,4 +612,210 @@ test("one Dismiss at a time per report, and a late success doesn't move a newer 
   await act(async () => thirdRow.click());
   await act(async () => finish(Response.json({ outcome: "done", words: "Dismissed." })));
   expect(pane().querySelector(".so-open-t")?.textContent).toBe("Third report");
+});
+
+test("phone card navigation keeps the exact result and never answers a decision", async () => {
+  narrow(390);
+  await mount(view());
+  const right = () => act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+  const track = pane().parentElement!;
+  Object.defineProperties(track, { clientWidth: { value: 358 }, scrollWidth: { value: 366 * track.children.length - 8 } });
+  [...track.children].forEach((slide, at) => Object.defineProperty(slide, "offsetLeft", { value: at * 366 }));
+  const swipe = async (left: number) => act(async () => {
+    track.scrollLeft = left;
+    track.dispatchEvent(new Event("scroll"));
+  });
+  await swipe(230);
+  expect(pane().getAttribute("data-card")).toBe("a");
+  await swipe(365.5);
+  expect(pane().getAttribute("data-card")).toBe("q");
+  await right();
+  expect(track.scrollLeft).toBe(732);
+  expect(pane().getAttribute("data-card")).toBe("r");
+  expect(pane().querySelector("[data-work-open]")?.getAttribute("href")).toBe("/t/r?tab=result&run=3");
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("the list exposes only supplied diff totals and distinguishes active work from a queue", async () => {
+  const rows = list().rows;
+  rows[3] = { ...rows[3]!, diff: { additions: 519, deletions: 259 } };
+  await mount(view({ list: list({ rows }) }));
+  expect(document.querySelector('[data-row="d"]')?.textContent).toContain("+519 −259");
+  expect(document.querySelector('[data-row="w"] [role=status]')).not.toBeNull();
+  expect(document.querySelector('[data-row="k"] [role=status]')).toBeNull();
+  expect(document.querySelector('[data-row="k"]')?.textContent).not.toContain("+0");
+});
+
+test("Home keeps plan evidence with the right task and shows a blocked build without an active status", async () => {
+  const rows = list().rows;
+  rows[0] = { ...rows[0]!, need: { ...row("a"), plan: { summary: "Round the balance after tax", facts: ["2 paths", "1 check"] } } };
+  rows[1] = { ...rows[1]!, blocked: true, detail: "Waiting for ledger access" };
+  await mount(view({ list: list({ rows }), needs: [{ key: "decide", label: "Decide", count: 1, rows: [] }] }));
+  const plan = document.querySelector('[data-row="a"]')!;
+  expect(pane().textContent).toContain("Round the balance after tax");
+  expect(plan.textContent).toContain("2 paths · 1 check");
+  expect(document.querySelector('[data-row="w"] [role=status]')).toBeNull();
+  expect(document.querySelector('[data-row="w"]')?.textContent).toContain("Waiting for ledger access");
+});
+
+test("Home renders a single Work title and scoped count, keeps the first complete plan sentence and omits account details", async () => {
+  const { withRenderEnv } = await import("./render-env.js");
+  const { renderToString } = await import("react-dom/server");
+  const goal = "Download the CSV for each project.";
+  const data = view({ needs: [{ key: "decide", label: "Decide", count: 1, rows: [
+    row("a", { plan: { summary: goal + " Replace the streaming wr…", facts: ["8 paths", "6 checks"] } }),
+  ] }] });
+  const host = document.createElement("div");
+  host.innerHTML = withRenderEnv({ now: Date.parse("2026-12-12T16:00Z"), zone: "America/Los_Angeles", locale: "en-US", width: 1440 },
+    () => renderToString(createElement(WorkView, { view: data, workspace: { user: "alex.pelletier" } as import("../browser-workspace.js").BrowserWorkspace })));
+  expect([...host.querySelectorAll("h1")].map(one => one.textContent)).toEqual(["Work"]);
+  expect(host.textContent).not.toContain("Alex");
+  expect(host.querySelector(".so-work-hero")?.textContent).toContain("1 needs you");
+  expect(host.querySelector("[data-card]")?.textContent).toContain(goal);
+  expect(host.textContent).not.toContain("streaming wr");
+});
+
+test("paging selects one decision, keeps its identity on arrival and clears new only when seen", async () => {
+  const data = view();
+  await mount(data);
+  const id = () => document.querySelector("[data-card]")?.getAttribute("data-card");
+  const next = () => document.querySelector<HTMLButtonElement>('[aria-label="Next card"]')!;
+  expect(document.querySelectorAll("[data-card]")).toHaveLength(1);
+  expect(id()).toBe("a");
+  await act(async () => next().click());
+  expect(id()).toBe("q");
+  const updated = structuredClone(data);
+  updated.needs[0]!.rows.unshift(row("new-plan"));
+  updated.needs[0]!.count++;
+  await act(async () => root!.render(createElement(FormToken.Provider, { value: "csrf-1" }, createElement(WorkView, { view: updated }))));
+  expect(id()).toBe("q");
+  expect(document.querySelector("[data-new-cards]")?.textContent).toBe("1 new");
+  await act(async () => document.querySelector<HTMLElement>('[data-row="new-plan"] .k-row-t')!.click());
+  expect(id()).toBe("new-plan");
+  expect(document.querySelector("[data-new-cards]")).toBeNull();
+  await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })));
+  expect(id()).toBe("a");
+  expect(fetch).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ method: "POST" }));
+});
+
+test("a suggested choice waits for a pick before it can be submitted", async () => {
+  await mount(view());
+  await act(async () => document.querySelector<HTMLElement>('[data-row="q"]')!.click());
+  expect(pane().querySelector("input:checked")).toBeNull();
+  const submit = [...pane().querySelectorAll("button")].find(one => one.textContent === "Answer")!;
+  expect(submit.disabled).toBe(true);
+  await act(async () => pane().querySelector<HTMLInputElement>('input[value="fixed"]')!.click());
+  expect(submit.disabled).toBe(false);
+});
+
+test("Activity follows the live projects across a filtered view and is unavailable on a sensitive page", async () => {
+  const { Rail } = await import("./shell.js");
+  const { NO_COUNTS } = await import("../agent-state-words.js");
+  const states = ["shop", "ops"].map((name, index) => ({
+    path: "/" + name, name, href: "/?project=" + name, state: "working" as const,
+    counts: { ...NO_COUNTS, working: 1 }, more: index, asks: [],
+    tasks: (index ? ["done", "failed"] as const : ["working", "needs-you"] as const).map(state =>
+      ({ id: state, title: name + " task", href: "/t/" + state, state, line: "" })),
+  }));
+  const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+  const draw = async (sensitive: boolean) => {
+    const workspace = { sensitive, path: "/", projects: [], navigation: [], user: "Alex", projectStates: states } as unknown as import("../browser-workspace.js").BrowserWorkspace;
+    await act(async () => root!.render(createElement(Rail, { workspace, states, current: "/shop" })));
+  };
+  const shortcut = () => act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: ".", metaKey: true, cancelable: true })));
+  await draw(false);
+  await shortcut();
+  const links = () => [...document.querySelectorAll('[role="dialog"] a[href^="/t/"]')].map(one => one.getAttribute("href"));
+  expect(links()).toEqual(["/t/needs-you", "/t/failed", "/t/working", "/t/done"]);
+  states[0]!.tasks = [];
+  await draw(false);
+  expect(links()).toEqual(["/t/failed", "/t/done"]);
+  await shortcut();
+  expect(links()).toEqual([]);
+  await draw(true);
+  await shortcut();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("choosing a row after minimising a decision reveals its controls, and editing never pages", async () => {
+  await mount(view());
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Minimise card"]')!.click());
+  await act(async () => document.querySelector<HTMLElement>('[data-row="q"]')!.click());
+  expect(pane().querySelector("input")!.closest("[hidden]")).toBeNull();
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Minimise card"]')!.click());
+  await act(async () => document.querySelector<HTMLElement>('[data-row="q"]')!.click());
+  const choice = pane().querySelector<HTMLInputElement>('[value="fixed"]')!;
+  expect(choice.closest("[hidden]")).toBeNull();
+  await act(async () => choice.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })));
+  expect(pane().getAttribute("data-card")).toBe("q");
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("a decision removed by a live update advances to the next one and stays there on arrival", async () => {
+  const data = view();
+  await mount(data);
+  await act(async () => document.querySelector<HTMLElement>('[data-row="q"]')!.click());
+  const draw = async () => act(async () => root!.render(createElement(FormToken.Provider, { value: "csrf-1" }, createElement(WorkView, { view: structuredClone(data) }))));
+  data.needs[0]!.rows.pop();
+  data.needs[0]!.count--;
+  await draw();
+  expect(pane().getAttribute("data-card")).toBe("r");
+  expect(new URL(window.location.href).searchParams.get("task")).toBe("r");
+  data.needs[0]!.rows.unshift(row("another"));
+  data.needs[0]!.count++;
+  await draw();
+  expect(pane().getAttribute("data-card")).toBe("r");
+  expect(document.querySelector("[data-new-cards]")?.textContent).toBe("1 new");
+});
+
+test("paging away from an unanswered question keeps the person's choice for this question only", async () => {
+  const data = view();
+  await mount(data);
+  const pick = (id: string) => act(async () => document.querySelector<HTMLElement>(`[data-row="${id}"]`)!.click());
+  await pick("q");
+  await act(async () => pane().querySelector<HTMLInputElement>('[value="fixed"]')!.click());
+  await pick("a");
+  await pick("q");
+  expect(pane().querySelector<HTMLInputElement>("input:checked")?.value).toBe("fixed");
+  const next = structuredClone(data);
+  next.needs[0]!.rows[1]!.question!.id++;
+  await act(async () => root!.render(createElement(FormToken.Provider, { value: "csrf-1" }, createElement(WorkView, { view: next }))));
+  expect(pane().querySelector("input:checked")).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("a pending answer survives paging and a refusal returns to that question", async () => {
+  let respond!: (response: Response) => void;
+  vi.mocked(fetch).mockImplementation(() => new Promise<Response>(resolve => { respond = resolve; }));
+  await mount(view());
+  const pick = (id: string) => act(async () => document.querySelector<HTMLElement>(`[data-row="${id}"]`)!.click());
+  await pick("q");
+  await act(async () => pane().querySelector<HTMLInputElement>('[value="fixed"]')!.click());
+  const send = () => pane().querySelector<HTMLButtonElement>(".k-acts button")!;
+  await act(async () => send().click());
+  await pick("a");
+  await pick("q");
+  expect(send().disabled).toBe(true);
+  await act(async () => respond(new Response(JSON.stringify({ words: "Already answered." }), { status: 409 })));
+  expect(pane().querySelector('[role="alert"]')?.textContent).toContain("Already answered.");
+  expect(pane().querySelector<HTMLInputElement>("input:checked")?.value).toBe("fixed");
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+test("a late answer leaves a new question on the same task open", async () => {
+  let respond!: (response: Response) => void;
+  vi.mocked(fetch).mockImplementation(() => new Promise<Response>(resolve => { respond = resolve; }));
+  const data = view();
+  await mount(data);
+  await act(async () => document.querySelector<HTMLElement>('[data-row="q"]')!.click());
+  await act(async () => pane().querySelector<HTMLInputElement>('[value="fixed"]')!.click());
+  await act(async () => pane().querySelector<HTMLButtonElement>(".k-acts button")!.click());
+  const next = structuredClone(data);
+  next.needs[0]!.rows[1]!.question!.id++;
+  await act(async () => root!.render(createElement(FormToken.Provider, { value: "csrf-1" }, createElement(WorkView, { view: next }))));
+  await act(async () => respond(new Response("", { status: 200 })));
+  expect(pane().getAttribute("data-card")).toBe("q");
+  expect(pane().querySelector("input:checked")).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(1);
 });

@@ -1524,7 +1524,7 @@ describe("toolroll release: approve automatically when checks pass", () => {
     expect(plane.gaveUp).toEqual([expect.stringContaining("release build")]);
   });
 
-  test("ui-wave0: youiyoux's drift check from its own workflow never holds or fails a release; the same name from elsewhere still counts", () => {
+  test("the retired design workflow has no advisory exception", () => {
     const CI_YML = ".github/workflows/ci.yml", RC_YML = ".github/workflows/release-candidate.yml", UI_YML = ".github/workflows/youiyoux.yml", UI = "youiyoux · UI drift";
     const all = (): CheckRun[] => REQUIRED_PR_CHECKS.map((name, i) => {
       const rc = REQUIRED_PR_CHECKS_WORKFLOW[name] === RC_YML;
@@ -1534,10 +1534,8 @@ describe("toolroll release: approve automatically when checks pass", () => {
     expect((REQUIRED_PR_CHECKS as readonly string[]).includes(UI)).toBe(false);
     for (const auto of [{}, { auto: true as const }]) {
       const verdict = (extra: CheckRun[]) => prChecksVerdict([...all(), ...extra], SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW });
-      // Failed, still running, or an earlier failed attempt: the release still passes on its required checks.
-      expect(verdict([ui({})])).toMatchObject({ state: "passed", failures: [] });
-      expect(verdict([ui({ status: "in_progress", conclusion: null })])).toMatchObject({ state: "passed" });
-      expect(verdict([ui({ id: 299 }), ui({ id: 301, conclusion: "success" })])).toMatchObject({ state: "passed", failures: [] });
+      expect(verdict([ui({})])).toMatchObject({ state: "failed" });
+      expect(verdict([ui({ status: "in_progress", conclusion: null })])).toMatchObject({ state: "pending" });
       // The same name from another workflow or app is an ordinary check: it fails the verdict.
       expect(verdict([ui({ workflowPath: CI_YML, workflow: 1, suite: 5 })])).toMatchObject({ state: "failed" });
       expect(verdict([ui({ workflowPath: `${UI_YML}@evil.yml` })])).toMatchObject({ state: "failed" });

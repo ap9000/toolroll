@@ -6,12 +6,12 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
+import { kitSprite } from './server/kit.js';
 import { type BrowserWorkspace } from './browser-workspace.js';
 import { html, jsonScript, replaceMarkup, scriptElement, type Html } from './html.js';
 import { acceptedEncodings, identityAccepted } from './style-asset.js';
 import { styleAsset } from './style-asset.js';
 import { LAZY_PARTS, lazyPartsOf, type LazyPart } from './browser-lazy-parts.js';
-import { FONT_FACES_CSS, FONT_WAIT_SCRIPT } from './late-fonts.js';
 
 const SHELL_DIR = dirname(fileURLToPath(import.meta.url));
 const STANDALONE_CSS =
@@ -25,10 +25,9 @@ const STANDALONE_CSS =
   '.focus-page .focus-brand{display:inline-flex;margin:0 0 2.5rem}' +
   '.focus-page h1{margin:0 0 1rem}';
 
-/** The workspace's own stylesheet: the typefaces (late-fonts.ts) + design tokens + revamp kit + standalone
+/** The workspace's own stylesheet: design tokens + revamp kit + standalone
  * brand/step-up/focus styles. */
 export const WORKSPACE_STYLE = styleAsset(
-  FONT_FACES_CSS +
   readFileSync(join(SHELL_DIR, 'design', 'tokens.css'), 'utf8') +
   readFileSync(join(SHELL_DIR, 'design', 'kit.css'), 'utf8') +
   STANDALONE_CSS,
@@ -361,12 +360,10 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
   drawn: { markup: Html; env: { now: number; zone: string; locale: string; width: number } } | null = null): Html {
   // The kit's script runs here (html.k-js, kit.css): said before the first paint, so a page the server drew is laid out
   // as the app will keep it (a gated form's idle save bar hidden), never re-laid out once the bundle arrives.
-  // On a first visit the typefaces wait until the app has hydrated the page (late-fonts.ts), so they never share the
-  // line with its scripts; marked here, before the first style is computed, so the page never restyles to wait.
-  // And the browser's date formatting (ICU, some 30 ms on a phone the first time anything formats a date or reads the time
+  // The browser's date formatting (ICU, some 30 ms on a phone the first time anything formats a date or reads the time
   // zone) is warmed right after the first paint, while the scripts are still on the way, rather than inside the app's
   // own start, where it would hold up the hydration.
-  const scripted = drawn === null ? "" : `document.documentElement.classList.add('k-js');${FONT_WAIT_SCRIPT}${WARM_DATES}`;
+  const scripted = drawn === null ? "" : `document.documentElement.classList.add('k-js');${WARM_DATES}`;
   const initialize = `${scripted}window.addEventListener('standing-orders:workspace-rendered',function initializeWorkspace(){window.removeEventListener('standing-orders:workspace-rendered',initializeWorkspace);${functionalScript}});`;
   // A cross-page fade the browser gives up on rejects its promises; settle them from the head, before the
   // first frame (the app's own listener arrives too late when a page is revealed before the bundle runs).
@@ -401,6 +398,7 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
   if (drawn === null) out = replaceMarkup(out, /<\/head>/, () => html`${preloads.map(path => html`<link rel="modulepreload" href="${path}" nonce="${nonce}">`)}</head>`);
   // The workspace reads its live stream with fetch (browser/live-supervisor.ts): this server sends the frames it needs
   // (`hello`, named `tick`). Without the mark the page keeps its EventSource.
+  const sprite = kitSprite(document, drawn?.markup ?? html``);
   if (drawn !== null) {
     // The server's render is the page, as React's own first render would draw it; `data-render` is the env it was drawn
     // with, which the hydrating render reads (browser/render-env.ts). The native document stays whole for a browser
@@ -409,10 +407,10 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
     // (a nested one would end the outer early).
     out = replaceMarkup(out, /<noscript>(?<=<body>[\s\S]*<noscript>)/g, () => html`<span class="so-noscript">`);
     out = replaceMarkup(out, /<\/noscript>(?<=<body>[\s\S]*<\/noscript>)/g, () => html`</span>`);
-    out = replaceMarkup(out, /<body>/, () => html`<body><div id="standing-orders-workspace" data-live-reader="stream" data-render="${JSON.stringify(drawn.env)}">${drawn.markup}</div><noscript data-so-native>`);
+    out = replaceMarkup(out, /<body>/, () => html`<body>${sprite}<div id="standing-orders-workspace" data-live-reader="stream" data-render="${JSON.stringify(drawn.env)}">${drawn.markup}</div><noscript data-so-native>`);
     return replaceMarkup(out, /<\/body>/, () => html`</noscript>${scripts}</body>`);
   }
-  out = replaceMarkup(out, /<body>/, () => html`<body><div id="standing-orders-workspace" data-live-reader="stream">`);
+  out = replaceMarkup(out, /<body>/, () => html`<body>${sprite}<div id="standing-orders-workspace" data-live-reader="stream">`);
   return replaceMarkup(out, /<\/body>/, () => html`</div>${scripts}</body>`);
 }
 

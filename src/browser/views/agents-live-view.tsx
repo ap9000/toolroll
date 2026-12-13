@@ -191,7 +191,7 @@ export function createScheduler(onRead: (key: string, answer: Answer) => void, f
   };
 }
 
-/** A status chip: the shared Badge chip (components/ui/badge.tsx, youiyoux's spec): 20px, the 6px radius, a soft fill,
+/** A status chip: the shared Badge chip (components/ui/badge.tsx): 20px, the 6px radius, a soft fill,
  * ink words and the tone in the dot. "Needs you" (DESIGN.md, waits on you) is solid ink with paper words; the
  * tile that waits takes the thin full ink outline, never a fill or a stripe. */
 type ChipTone = "info" | "success" | "danger" | "neutral" | "needs";
@@ -734,7 +734,7 @@ function LeadFull({ thread, lead, now, lost, onClose, filed }: { thread: number;
   </DialogPrimitive.Root>;
 }
 
-/** The headline (youiyoux's): one sentence that carries the counts. */
+/** The headline: one sentence that carries the counts. */
 function Headline({ working, needsYou, shownLive, local }: { working: number; needsYou: number; shownLive: number; local: number }) {
   const n = (value: number) => <span className="font-semibold tabular-nums text-foreground">{value}</span>;
   return <p className="text-[13px] text-muted-foreground" data-live-headline>

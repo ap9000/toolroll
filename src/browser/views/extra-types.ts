@@ -1040,6 +1040,7 @@ export type ExtraBrowserView =
   | BrowserFlowImportView
   | BrowserNewFlowView
   | BrowserGalleryUseView
+  | { kind: "kit-gallery"; theme: "auto" | "light" | "dark" }
   | BrowserKitView
   | BrowserSubagentsListView
   | BrowserSubagentDetailView

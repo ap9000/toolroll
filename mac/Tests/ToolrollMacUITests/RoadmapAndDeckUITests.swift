@@ -171,7 +171,7 @@ struct RoadmapAndDeckUITests {
         }
     }
 
-    @Test("Linear keys drive board/list toggle, quick actions, Shift+F last-filter pop, Opt+Shift+F clear all, and ⌘. copy")
+    @Test("Linear keys drive board/list toggle, quick actions, Shift+F last-filter pop, Opt+Shift+F clear all, and ⇧⌘. copy")
     func linearKeysDriveRoadmapUI() async throws {
         let server = UITestStubServer { method, path, _, _ in
             if method == "GET" && path == "/engine/roadmap" {
@@ -208,7 +208,7 @@ struct RoadmapAndDeckUITests {
         try await Self.waitUntil { server.hasRequest(method: "PATCH", path: "/engine/roadmap/items/rm-1", bodyContains: "\"alex\"") }
         #expect(server.hasRequest(method: "PATCH", path: "/engine/roadmap/items/rm-1", bodyContains: "\"alex\""))
 
-        #expect(controller.handleKey(RoadmapKeyInput(key: ".", command: true)) == .action(.copyId))
+        #expect(controller.handleKey(RoadmapKeyInput(key: ".", command: true, shift: true)) == .action(.copyId))
         #expect(copied == ["rm-1"])
         #expect(controller.statusLine == "Copied rm-1.")
 
@@ -576,7 +576,7 @@ struct RoadmapAndDeckUITests {
         #expect(controller.promoteItemId == "rm-2")
         controller.promoteItemId = nil
 
-        #expect(controller.handleKey(RoadmapKeyInput(key: ".", command: true)) == .action(.copyId))
+        #expect(controller.handleKey(RoadmapKeyInput(key: ".", command: true, shift: true)) == .action(.copyId))
         #expect(copied == ["rm-2"])
 
         #expect(controller.handleKey(RoadmapKeyInput(key: "Escape")) == .action(.escape))

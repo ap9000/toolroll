@@ -115,4 +115,4 @@ they have waited, which no model can misjudge.
 
 - firstmate README and `docs/architecture.md`, read 2026-09-02.
 - Standing Orders: README §"Steering a fleet", `docs/PROGRESS.md` (fleet chat
-  v13, MCP gateway arc), `docs/mcp-gateway-spec.md`, `docs/DESIGN.md` §2 and §9b.
+  v13, MCP gateway arc), `docs/mcp-gateway-spec.md`, `docs/architecture.md` §2 and §9b.

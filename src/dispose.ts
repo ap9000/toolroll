@@ -637,7 +637,7 @@ function isIntegrityRefutation(reasons: readonly string[]): boolean {
 }
 
 /** Strict shrink: `to` is a proper subset of `from` — gnhf's no-progress
- * rule (docs/DESIGN.md:229), extended: an attempt that does not strictly
+ * rule (docs/architecture.md:229), extended: an attempt that does not strictly
  * shrink the unresolved-criterion set counts as a failure. */
 function strictlyShrunk(from: readonly string[], to: readonly string[]): boolean {
   if (to.length >= from.length) return false;

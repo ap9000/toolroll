@@ -197,7 +197,16 @@ export function seedWireWorld(store: Store, root: string, options: { tasks?: num
     const things = ["receipt totals", "the checkout form", "webhook retries", "the search index", "nightly exports", "login rate limits",
       "the billing cron", "image uploads", "the orders list paging", "S3 log retention", "the settings page", "push notifications"];
     const people = ["alex", "robin"];
+    // The v206 triggers scan engine_dirty twice per insert (MAX and MIN in a
+    // single aggregate). Keep both endpoints so their span and overflow policy
+    // are unchanged. Stage the interior rows until the end of this transaction,
+    // then restore every event with its original sequence before any reads.
+    db.exec("CREATE TEMP TABLE wire_events AS SELECT * FROM engine_dirty WHERE 0");
+    const stage = `INSERT INTO wire_events SELECT * FROM engine_dirty
+      WHERE seq > (SELECT min(seq) FROM engine_dirty) AND seq < (SELECT max(seq) FROM engine_dirty);
+      DELETE FROM engine_dirty WHERE seq > (SELECT min(seq) FROM engine_dirty) AND seq < (SELECT max(seq) FROM engine_dirty)`;
     for (let i = 0; i < total; i++) {
+      if (i > 0 && i % 100 === 0) db.exec(stage);
       if (i % 1000 === 0) options.progress?.(`seeding task ${i}`);
       const id = `wt-${String(i).padStart(5, "0")}`;
       // Oldest first: the newest tasks are the last ones (minutes ago grows toward the start).
@@ -265,6 +274,7 @@ export function seedWireWorld(store: Store, root: string, options: { tasks?: num
         else { family.latestId = id; family.latestRun = last; }
       }
     }
+    db.exec("INSERT INTO engine_dirty SELECT * FROM wire_events ORDER BY seq; DROP TABLE temp.wire_events");
     // Sign-ins and console requests, the rest of a team's ledger.
     for (let n = 0; n < 6_000; n++) {
       if (n % 3 === 0) record(at(n * 7), people[n % 2]!, null, null, null, "signed in", "ok", "sign-in");

@@ -50,6 +50,7 @@ export interface GuardsRuntime {
   /** Easy-start C2: the browser mutation key's one check (server/mutation-key.ts). */
   browserKeys: Pick<import("./mutation-key.js").BrowserKeys, "check">;
   /** Whether a deferred unreadable project belongs to this console's own deferred scope (only `projects.retry-access`). */
+  libraryProject?: (who: Who, request: IncomingMessage, id: string) => string | null | undefined;
   deferredProjectVisible?: (repo: string) => boolean;
 }
 export function createSharedGuards(runtime: GuardsRuntime) {
@@ -208,13 +209,14 @@ export function createSharedGuards(runtime: GuardsRuntime) {
    * What a project-limited account may do at this address: a projection of the route table's `limited` column
    * (server/route-table.ts), never a hand-kept list. An address the table does not declare is instance-only.
    */
-  function resolveRouteProject(source: RouteDeclaration['project'], url: URL, who: Who, request: IncomingMessage, body: URLSearchParams | null): string | null {
+  function resolveRouteProject(source: RouteDeclaration['project'], url: URL, who: Who, request: IncomingMessage, body: URLSearchParams | null): string | null | undefined {
     const id = Number(url.pathname.split('/')[2]);
     const runRepo = (runId: number | null | undefined): string | null => {
       const run = runId == null ? null : runtime.store.getRun(runId);
       return run === null ? null : runtime.store.refForId(run.taskRef)?.repo ?? null;
     };
     switch (source) {
+      case 'library-item': return runtime.libraryProject?.(who, request, url.pathname.split('/')[4]!);
       case 'none': return null;
       case 'session': return projectOf(who, request) ?? null;
       case 'form': return body?.get('repo')?.trim() || projectOf(who, request) || null;
@@ -242,6 +244,11 @@ export function createSharedGuards(runtime: GuardsRuntime) {
   function projectRequestAllowed(route: RouteDeclaration, source: RouteDeclaration['project'], url: URL, who: Who, request: IncomingMessage, response: ServerResponse, body: URLSearchParams | null): boolean {
     const path = url.pathname;
     const project = resolveRouteProject(source, url, who, request, body);
+    // General is an affirmative admission. An absent or hidden item must never use the open project.
+    if (project === undefined) {
+      refuse(response, who, 404, "Item unavailable.", "/library");
+      return false;
+    }
     if (restricted() && body !== null) {
       const repos = readForm(body, CONSOLE_FORMS.projectCeiling).getAll("repo");
       if (repos.length > 1 || repos.some(repo => repo.trim() !== "" && !visible(repo.trim()))) {

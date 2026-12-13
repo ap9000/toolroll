@@ -252,6 +252,14 @@ public struct ChallengeBinding: Codable, Equatable, Sendable {
     /** Resume: the stop as the Mac bound it (when it was asked for and when it settled). */
     public let stopRequestedAt: String?
     public let stopSettledAt: String?
+    /// Model changes bind the selection and the version of the settings shown on this phone.
+    public let project: String?
+    public let title: String?
+    public let digest: String?
+    public let role: String?
+    public let provider: String?
+    public let model: String?
+    public let repairFollowed: [RepairChange]?
     /** Update (`verb: "update"`): exact action, attemptId, escalate flag, versions, and schedule. */
     public let action: String?
     public let attemptId: String?
@@ -266,9 +274,17 @@ public struct ChallengeBinding: Codable, Equatable, Sendable {
         into: String? = nil, undo: Bool? = nil, prNumber: Int? = nil, headSha: String? = nil, method: String? = nil, anyway: Bool? = nil,
         githubRepo: String? = nil, base: String? = nil, destination: PublishDestination? = nil, sawDigest: String? = nil,
         stopRequestedAt: String? = nil, stopSettledAt: String? = nil,
+        project: String? = nil, title: String? = nil, digest: String? = nil, role: String? = nil, provider: String? = nil, model: String? = nil,
         action: String? = nil, attemptId: String? = nil, escalate: Bool? = nil,
         from: String? = nil, to: String? = nil, when: String? = nil, at: String? = nil
     ) {
+        self.project = project
+        self.title = title
+        self.digest = digest
+        self.role = role
+        self.provider = provider
+        self.model = model
+        self.repairFollowed = nil
         self.sawDigest = sawDigest
         self.stopRequestedAt = stopRequestedAt
         self.stopSettledAt = stopSettledAt

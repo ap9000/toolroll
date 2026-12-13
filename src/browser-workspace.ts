@@ -21,6 +21,7 @@ import type { FirstRunStep, FirstTaskSuggestion, JourneyStep } from './first-run
 import type { BrowserFirstRunAgentsSummary } from './first-run-detect.js';
 import type { SettingsBrowserView } from './browser/views/settings-types.js';
 import type { ExtraBrowserView } from './browser/views/extra-types.js';
+import { LIBRARY_LABEL, type LibraryView, type LibraryItemView } from "./contracts/library-types.js";
 import type { RoadmapBoardRead, RoadmapItemDetailRead } from './roadmap-types.js';
 
 export type BrowserProject = { name: string; path: string; href: string; knowledgeHref: string };
@@ -273,9 +274,13 @@ export type BrowserTasksView = {
   states?: (BrowserLink & { active: boolean })[];
 };
 export type BrowserTaskRow = {
+  /** A live build whose latest checkpoint explicitly reports a blocked step. */
+  blocked?: true;
+  /** Verified totals from this result's saved diff, when it contains line changes. */
+  diff?: { additions: number; deletions: number };
   id: string; title: string; href: string; project: string | null; age: string;
   status: { label: string; tone: StatusTone; token: string };
-  /** The row's chip word and tone (src/design/KIT.md): the ask under Needs you, else the headline. */
+  /** The row's chip word and tone (DESIGN.md): the ask under Needs you, else the headline. */
   word: { word: string; tone: '' | 'needs' | 'ask' | 'live' | 'done' | 'failed' };
   /** What a Needs you row asks: its group. */
   ask: Ask | null;
@@ -844,7 +849,7 @@ export type BrowserTaskView = {
   historical?: { label: string; href: string } | null;
   /** Where the approval sits: under the header when it is the thing to do now, else at the top of the Plan tab. */
   approvalPlacement?: "lead" | "plan";
-  /** The kit approval box (src/design/KIT.md): the act's form and the facts that decide password, one click or none;
+  /** The kit approval box (DESIGN.md): the act's form and the facts that decide password, one click or none;
    * `sheet` is the structured plan sheet it signs. Null when nothing waits on this person's approval here. */
   approve?: { action: string; fields: Record<string, string>; label: string; heading: string; text: string;
     kind: import("./design/kit.js").ApprovalKind; facts: { passwordless: boolean; remembered: boolean; automatic?: boolean };
@@ -1733,6 +1738,7 @@ export type BrowserView =
   | BrowserSearchView
   | BrowserWorkView
   | BrowserRoadmapView
+  | LibraryView | LibraryItemView
   | BrowserRoadmapItemView
   | SettingsBrowserView
   | ExtraBrowserView;
@@ -1923,6 +1929,8 @@ export type WorkNeedsGroup = 'decide' | 'review' | 'unblock';
 /** What a waiting row asks (work-index.ts WorkAskGroup), plus a flow card waiting on you and a first-run step. */
 export type BrowserHomeAsk = 'release' | 'approve' | 'answer' | 'flow' | 'wrong' | 'review' | 'setup' | 'other';
 export type BrowserHomeRow = {
+  /** Preview only. A plan is reviewed through the existing task controls. */
+  plan?: Pick<import("./decide-deck-types.js").DecideCard, "summary" | "facts">;
   /** A task row's family id; a row that isn't a task is namespaced (`release:<task>`, `flow:<card>`, `setup:<step>`). */
   id: string; title: string; href: string; project: string | null; age: string;
   /** When it began waiting, as ISO time (the moment `age` counts from); absent when unknown. Newest / Oldest first sorts by it. */
@@ -2031,17 +2039,14 @@ export function browserProjectsOf(projects: readonly { name: string; path: strin
 export function browserNavigationOf(path: string, needsYou = 0, needsYouLabel?: string): BrowserNavigationItem[] {
   const pathname = path.split('?')[0]!.split('#')[0]!;
   const under = (...roots: string[]) => roots.some(root => pathname === root || pathname.startsWith(`${root}/`));
-  // The rail (the one-workspace plan S2a): Work · Chat · Settings. Work is the list and the selected task, carries the one
-  // Needs-you count, and holds every task's pages and an agent's question; Projects sit in the sidebar under them (with
-  // Manage projects); Flows and Agents are reached from Settings → Advanced and Search, their pages under Settings.
+  const agents = under('/agents', '/flows', '/recipes', '/kits', '/routines', '/peek', '/term', '/fleet', '/runs', '/settings/lead/subagents');
   return [
-    { label: 'Work', href: '/', active: pathname === '/' || under('/tasks', '/t', '/r', '/review', '/d', '/activity', '/morning'),
+    { label: 'Home', href: '/', active: pathname === '/' || under('/tasks', '/t', '/r', '/review', '/d', '/activity', '/morning', '/roadmap', '/archive'),
       ...(needsYou > 0 ? { count: needsYou, ...(needsYouLabel === undefined ? {} : { countLabel: needsYouLabel }) } : {}) },
-    { label: 'Roadmap', href: '/roadmap', active: under('/roadmap') },
-    { label: 'Archive', href: '/archive', active: under('/archive') },
-    { label: 'Chat', href: '/chat', active: under('/chat') },
-    { label: 'Settings', href: '/settings', active: under('/settings', '/spend', '/mode', '/people', '/ledger', '/menu',
-      '/flows', '/recipes', '/kits', '/routines', '/agents', '/peek', '/term', '/fleet', '/system', '/runs') },
+    { label: LIBRARY_LABEL, href: '/library', active: under('/library', '/canvas') },
+    { label: 'Chat', href: '/chat', active: under('/chat', '/direct-chats') },
+    { label: 'Agents', href: '/agents', active: agents },
+    { label: 'Settings', href: '/settings', active: !agents && under('/settings', '/spend', '/mode', '/people', '/ledger', '/menu', '/system') },
   ];
 }
 

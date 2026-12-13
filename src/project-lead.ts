@@ -1,0 +1,44 @@
+import { isSubscriptionChatProvider } from "./converse.js";
+import { validModelId } from "./provider.js";
+import { carriedChatDailyTurns, type SubscriptionChatProviderId, type ChatConfig, type Store } from "./store.js";
+
+// Only the routing choice belongs to the project. Credentials, the on/off switch and limits stay installation-wide.
+type LeadChoice = { provider: SubscriptionChatProviderId; model: string };
+export const projectLeadKey = (repo: string) => "project-lead.v1:" + repo;
+
+export function projectLead(store: Store, repo: string | null): LeadChoice | null {
+  if (repo === null) return null;
+  const raw = store.installationFact(projectLeadKey(repo));
+  if (raw === null) return null;
+  const choice = JSON.parse(raw) as LeadChoice;
+  if (!isSubscriptionChatProvider(choice.provider) || typeof choice.model !== "string" || !validModelId(choice.model)) {
+    throw new Error("Invalid project Lead setting.");
+  }
+  return { provider: choice.provider, model: choice.model };
+}
+
+function subscriptionConfig(current: ChatConfig | null, { provider, model }: LeadChoice) {
+  return { provider, model, dailyTurns: carriedChatDailyTurns(provider, current),
+    weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 };
+}
+
+export function leadConfigFor(store: Store, repo: string | null): ChatConfig | null {
+  const current = store.getChatConfig();
+  if (current === null) return null;
+  const choice = projectLead(store, repo);
+  return choice === null ? current : { ...current, ...subscriptionConfig(current, choice) };
+}
+
+/** Called by the console and companion inside their write transaction. */
+export function saveSubscriptionLead(store: Store, repo: string | null, choice: LeadChoice | null, by: string, now: Date): void {
+  if (choice !== null && (!isSubscriptionChatProvider(choice.provider) || !validModelId(choice.model))) throw new Error("Invalid Lead choice.");
+  if (repo === null) {
+    if (choice === null) throw new Error("Choose a default Lead.");
+    store.setChatConfig(subscriptionConfig(store.getChatConfig(), choice), by, now);
+  } else if (choice === null) {
+    store.handle.prepare("DELETE FROM installation_fact WHERE key = ?").run(projectLeadKey(repo));
+  } else {
+    store.handle.prepare("INSERT OR REPLACE INTO installation_fact (key, value, created_at) VALUES (?, ?, ?)")
+      .run(projectLeadKey(repo), JSON.stringify(choice), now.toISOString());
+  }
+}

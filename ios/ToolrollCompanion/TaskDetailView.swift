@@ -348,7 +348,13 @@ struct TaskDetailView: View {
             if let moved = steps.value?.movedToRoadmap {
                 StatusLabel(word: "Moved to Roadmap → \(moved.itemId)", tone: .neutral, size: .subheadline)
             } else if let cards = steps.value, case .watchLive = next {
-                StatusLabel(word: PlanSteps.progress(cards)?.label ?? "Running", tone: .live, size: .subheadline)
+                if appState.isOffline {
+                    StatusLabel(word: "Running when last connected", tone: .neutral, size: .subheadline)
+                } else if appState.liveTile(for: taskId)?.isPaused == true {
+                    StatusLabel(word: "Paused", tone: .neutral, size: .subheadline)
+                } else {
+                    StatusLabel(word: PlanSteps.progress(cards)?.label ?? "Running", tone: .live, size: .subheadline)
+                }
             } else if next == .approvePlan, steps.value?.waitingTerms != nil {
                 StatusLabel(word: "Needs your approval", tone: .needs, size: .subheadline)
                 ageText(prefix: notice?.kind == .changed ? "Plan updated" : "Planned")
@@ -1327,33 +1333,43 @@ struct TaskDetailView: View {
         return notes
     }
 
-    /// The steps after the approval with where each stands (running tasks).
+    /// Show the actual chain, including planning runs. Current can also mean waiting for a person.
     @ViewBuilder
     private func stepsCard(_ cards: StepCards) -> some View {
-        let plan = PlanSteps.after(approvalIn: cards)
-        if !plan.isEmpty {
-            VStack(spacing: 0) {
-                ForEach(Array(plan.enumerated()), id: \.offset) { index, step in
-                    let live = step.state == .current || step.mark == .live
-                    let done = step.state == .done
-                    HStack(spacing: 12) {
-                        StatusGlyph(tone: live ? .live : done ? .done : tone(step.mark))
-                        Text(step.title)
-                            .font(.subheadline.weight(live ? .medium : .regular))
-                            .foregroundStyle(live || done ? ToolrollTheme.ink : ToolrollTheme.muted)
-                        Spacer(minLength: 8)
-                        if live {
-                            Text("Running").font(.footnote).foregroundStyle(ToolrollTheme.info)
-                        } else if !done, index == (plan.firstIndex { $0.state == .current || $0.mark == .live } ?? -2) + 1 {
-                            Text("Next").font(.footnote).foregroundStyle(ToolrollTheme.muted)
+        let chain = (cards.cards ?? []).filter(\.inChain)
+        let paused = appState.liveTile(for: taskId)?.isPaused == true
+        if !chain.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(chain.enumerated()), id: \.offset) { index, step in
+                    let issue = step.key == .checks ? (row?.checkIssue(cards) ?? cards.check) : nil
+                    let active = issue == nil && step.mark == .live && !step.needsYou && !paused && !appState.isOffline
+                    let status: WorkTone = issue == .failed ? .failed :
+                        (issue != nil || (step.mark == .live && !active)) ? .neutral : tone(step.mark)
+                    let detail = issue == nil ? step.sentence : row?.workSummary(steps: cards, diff: nil)
+                        ?? (issue == .failed ? "Checks failed" : "Checks unavailable")
+                    TimelineStep(status, last: index == chain.count - 1) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: step.label)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(step.state == .todo ? ToolrollTheme.muted : ToolrollTheme.ink)
+                            if active {
+                                WorkingLabel()
+                            } else if step.mark == .live && paused {
+                                Text("Paused").font(.footnote)
+                            } else if step.state == .skipped {
+                                Text("Skipped").font(.footnote)
+                            }
+                            if !detail.isEmpty && detail != step.label {
+                                Text(verbatim: detail).font(.footnote)
+                                    .foregroundStyle(ToolrollTheme.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
                     .accessibilityElement(children: .combine)
-                    if index < plan.count - 1 { rowDivider }
                 }
             }
+            .padding(16)
             .card()
         }
     }

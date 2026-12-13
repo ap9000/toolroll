@@ -1,4 +1,4 @@
-/** Radio cards: one choice from a few. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** Radio cards: one choice from a few. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import type { ReactNode } from "react";
 
 

@@ -12,10 +12,10 @@ enum WorkFilter: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .needsYou: return "Needs you"
+        case .needsYou: return Vocabulary.Groups.you
         case .all: return "All"
         case .running: return "Running"
-        case .done: return "Done"
+        case .done: return Vocabulary.Groups.done
         }
     }
 
@@ -24,7 +24,7 @@ enum WorkFilter: String, CaseIterable, Identifiable {
         case .needsYou: return "Needs"
         case .all: return "All"
         case .running: return "Running"
-        case .done: return "Done"
+        case .done: return Vocabulary.Groups.done
         }
     }
 
@@ -46,6 +46,17 @@ struct WorkInboxView: View {
     @State private var showCanvas = false
     @State private var showBrowser = false
     @State private var showNewTask = false
+    @FocusState private var promptFocused: Bool
+    @State private var filingPrompt = ""
+    @State private var filingScope: String?
+    @State private var focusedCard: String?
+    @State private var leadFigure: (key: String, image: HomeFigure)?
+    @State private var showActivity = false
+    @State private var activity: [WorkActivity]?
+    @State private var activityFailure: String?
+    @State private var activityRetry = 0
+    @State private var deck: [DecideCard] = []
+    @State private var deckScope: String?
     /// DEBUG `--screen canvas:<project id>:<name>[:<screen id>[@dark][@pin]]` opens that project's screens (and one of them).
     @State private var canvasDebugProject: CanvasProject?
     @State private var canvasDebugScreen: String?
@@ -69,53 +80,100 @@ struct WorkInboxView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            List {
-                Section {
-                    VStack(alignment: .leading, spacing: 10) {
-                        topHeader
-                        if let notice = appState.notice, appState.isPaired {
-                            MacNoticeCard(text: notice) { appState.notice = nil }
-                        }
-                        if case .unreachable(let hint) = appState.connection {
-                            if appState.isRestartingUpdate {
-                                RestartingCard(appState: appState)
-                            } else if appState.localNetworkDenied {
-                                LocalNetworkCard()
+            VStack(spacing: 0) {
+                List {
+                    Section {
+                        VStack(alignment: .leading, spacing: 10) {
+                            if !appState.isTerminal, !appState.isOffline, let count = appState.needsCount, count > 0 {
+                                Text(count == 1 ? "1 needs you" : "\(count) need you")
+                                    .font(.subheadline).foregroundStyle(ToolrollTheme.muted)
+                            }
+                            if let notice = appState.notice, appState.isPaired {
+                                MacNoticeCard(text: notice) { appState.notice = nil }
+                            }
+                            if case .unreachable(let hint) = appState.connection {
+                                if appState.isRestartingUpdate {
+                                    RestartingCard(appState: appState)
+                                } else if appState.localNetworkDenied {
+                                    LocalNetworkCard()
+                                } else {
+                                    OfflineCard(appState: appState, hint: hint) { showScanner = true }
+                                }
+                            }
+                            if appState.isTerminal {
+                                terminalCard
                             } else {
-                                OfflineCard(appState: appState, hint: hint) { showScanner = true }
+                                if appState.approvalsNeedPasskey { ApprovalsNeedPasskeyCard(appState: appState) }
+                                if !appState.isOffline { filterControl }
                             }
                         }
-                        if appState.isTerminal {
-                            terminalCard
-                        } else {
-                            if appState.approvalsNeedPasskey { ApprovalsNeedPasskeyCard(appState: appState) }
-                            if !appState.isOffline { filterControl }
-                        }
+                        .buttonStyle(.borderless)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
                     }
-                    .buttonStyle(.borderless)
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
+                    if !appState.isTerminal {
+                        content
+                    }
                 }
-                if !appState.isTerminal {
-                    content
-                    Section { AskLeadEntry(appState: appState) }
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+                .listSectionSpacing(.compact)
+                .contentMargins(.top, 12, for: .scrollContent)
+                .environment(\.showsStaleData, appState.isOffline)
+                .refreshable {
+                    guard !appState.isTerminal else { return }
+                    await appState.loadInbox(filter.view)
+                    if filter != .running { await appState.loadInbox(.running, quiet: true) }
+                    await appState.loadWorkProjects()
+                    await appState.loadLiveFleet(quiet: true)
+                    if page.phase == .loaded { refreshed += 1 }
                 }
+                .scrollDismissesKeyboard(.interactively)
+                .clipped()
+
+                if !appState.isTerminal { homeComposer }
             }
-            .listStyle(.insetGrouped)
-            .listSectionSpacing(.compact)
-            .contentMargins(.top, 12, for: .scrollContent)
-            .environment(\.showsStaleData, appState.isOffline)
-            .refreshable {
-                guard !appState.isTerminal else { return }
-                await appState.loadInbox(filter.view)
-                if filter != .running { await appState.loadInbox(.running, quiet: true) }
-                await appState.loadWorkProjects()
-                await appState.loadLiveFleet(quiet: true)
-                if page.phase == .loaded { refreshed += 1 }
+            .background(ToolrollTheme.paper.ignoresSafeArea())
+            .toolbar(promptFocused ? .hidden : .visible, for: .tabBar)
+            .onDisappear { promptFocused = false }
+            .onChange(of: appState.chatScope, initial: true) { _, _ in
+                showActivity = false
+                activity = nil
+                leadFigure = nil
+                appState.leadChat.prepareHomeDraft()
+                if filingScope != appState.chatScope {
+                    filingScope = nil
+                    filingPrompt = ""
+                    showNewTask = false
+                }
             }
             .sensoryFeedback(.success, trigger: refreshed)
             .sensoryFeedback(.selection, trigger: filter)
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationTitle("Work")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { workspace }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !appState.isTerminal && !appState.isOffline {
+                        Button("Activity", systemImage: "waveform.path.ecg") {
+                            activity = nil
+                            activityFailure = nil
+                            showActivity.toggle()
+                        }
+                            .keyboardShortcut(".", modifiers: .command)
+                            .popover(isPresented: $showActivity) { activityPopover }
+                    }
+                    if !appState.isTerminal {
+                        Menu("Tools", systemImage: "ellipsis") {
+                            Button("Browser", systemImage: "globe") { showBrowser = true }
+                            Button("Canvas", systemImage: "square.grid.2x2") { showCanvas = true }
+                        }
+                    }
+                    Button("Settings", systemImage: "slider.horizontal.3") { showSettings = true }
+                }
+            }
+            .onChange(of: appState.isOffline) { _, offline in if offline { showActivity = false } }
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .task(let id):
@@ -172,7 +230,12 @@ struct WorkInboxView: View {
                 }
             }
             .sheet(isPresented: $showNewTask) {
-                NewTaskView(appState: appState) { made in
+                NewTaskView(appState: appState, prompt: filingPrompt, onPromptFiled: {
+                    if filingScope == appState.chatScope, appState.leadChat.homeDraft == filingPrompt {
+                        appState.leadChat.homeDraft = ""
+                    }
+                }) { made in
+                    guard filingScope == appState.chatScope else { return }
                     path = [.task(made.task)]
                     Task { await appState.loadInbox(filter.view, quiet: true) }
                 }
@@ -255,136 +318,145 @@ struct WorkInboxView: View {
         await appState.loadLiveFleet(quiet: true)
     }
 
-    private enum PrefetchRead: Sendable {
-        case steps(String)
-        case diff(String)
-    }
-
-    /// Loads the step cards (and a review's file list) of the rows on screen that don't have them yet, so a row can
-    /// show the scope, check result or running task's progress from data the Mac already sends.
+    /// Waiting cards load as they become visible. Keep the running rows ready below the deck.
     private func prefetchRowDetails() async {
         guard !appState.isOffline else { return }
         let rows = (page.value?.rows ?? []) + (appState.inbox(.running).value?.rows ?? [])
         var seen = Set<String>()
-        let wanted = rows.filter { ($0.kind.isNeedsYou || $0.kind == .running) && seen.insert($0.id).inserted }.prefix(6)
-        // Every read not loaded yet, at the same time, at most six in flight (one slow row no longer holds up the rest).
-        let reads: [PrefetchRead] = wanted.filter { appState.steps($0.id).value == nil }.map { .steps($0.id) }
-            + wanted.filter { $0.kind == .review && appState.diff($0.id).value == nil }.map { .diff($0.id) }
-        guard !reads.isEmpty else { return }
+        let wanted = rows.filter { $0.kind == .running && seen.insert($0.id).inserted }.prefix(6)
         let app = appState
         await withTaskGroup(of: Void.self) { group in
-            var index = 0
-            while index < min(6, reads.count) {
-                let read = reads[index]
-                index += 1
-                group.addTask {
-                    switch read {
-                    case .steps(let id): await app.loadSteps(id, quiet: true)
-                    case .diff(let id): await app.loadDiff(id, quiet: true)
-                    }
-                }
-            }
-            while await group.next() != nil {
-                guard index < reads.count else { continue }
-                let read = reads[index]
-                index += 1
-                group.addTask {
-                    switch read {
-                    case .steps(let id): await app.loadSteps(id, quiet: true)
-                    case .diff(let id): await app.loadDiff(id, quiet: true)
-                    }
-                }
+            for row in wanted where app.steps(row.id).value == nil {
+                group.addTask { await app.loadSteps(row.id, quiet: true) }
             }
         }
     }
 
     // MARK: Header
 
-    private var topHeader: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                workspace.fixedSize()
-                Spacer(minLength: 0)
-                shortcuts
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                workspace
-                shortcuts
-            }
-        }
-    }
-
     private var workspace: some View {
         MacSwitcherMenu(appState: appState, showAllMacs: { showAllMacs = true }, pairAnother: { showScanner = true }) {
-            HStack(spacing: 10) {
-                BrandMark(size: 36)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Toolroll")
-                        .font(.title3.weight(.semibold))
-                        .accessibilityAddTraits(.isHeader)
-                    HStack(spacing: 6) {
-                        if appState.isReconnecting {
-                            ProgressView().controlSize(.mini).accessibilityHidden(true)
-                        }
-                        Text(statusText)
-                            .font(.footnote)
-                            .foregroundStyle(statusTextColor)
-                            .accessibilityLabel(appState.isDemoMode ? "Demo workspace · Sample data" : statusText)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if appState.hasSeveralMacs {
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .accessibilityElement(children: .combine)
+            HStack(spacing: 4) {
+                if appState.isReconnecting { ProgressView().controlSize(.mini) }
+                Text(statusText).font(.subheadline).foregroundStyle(statusTextColor)
+                    .lineLimit(1).truncationMode(.tail)
+                    .accessibilityLabel(appState.isDemoMode ? "Demo workspace · Sample data" : statusText)
+                if appState.hasSeveralMacs {
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2).accessibilityHidden(true)
                 }
             }
             .frame(minHeight: 44)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
     }
 
-    private var shortcuts: some View {
-        HStack(spacing: 0) {
-            if canStartWork {
-                Button {
-                    showNewTask = true
-                } label: {
-                    Image(systemName: "square.and.pencil").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+    private var activityPopover: some View {
+        NavigationStack {
+            Group {
+                if let activityFailure {
+                    VStack(spacing: 12) {
+                        Text(verbatim: activityFailure)
+                        Button("Try again") { activityRetry += 1 }.buttonStyle(PillButtonStyle())
+                    }.padding()
+                } else if let activity {
+                    WorkActivityList(activity) { id in
+                        showActivity = false
+                        path.append(.task(id))
+                    }
+                } else {
+                    ProgressView()
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("New task")
             }
-            if !appState.isTerminal {
-                Button {
-                    showBrowser = true
-                } label: {
-                    Image(systemName: "globe").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            .navigationTitle("Activity")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { showActivity = false }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Browser")
-                .accessibilityHint("Open or take over shared browser sessions on your Mac")
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .task(id: "\(activityRetry)-\(appState.liveWorkTick)") {
+            let scope = appState.chatScope
+            activityFailure = nil
+            do {
+                let response = try await appState.chatFetch(scope: scope) { source in
+                    try await source.workRows(view: .all, cursor: nil)
+                }
+                guard !Task.isCancelled, appState.chatScope == scope else { return }
+                activity = response.rows.compactMap { row in
+                    WorkActivity(task: row.id, title: row.title, project: row.project,
+                                 tone: row.workStatus(steps: nil), waiting: row.kind.isNeedsYou)
+                }
+            } catch {
+                guard !Task.isCancelled, appState.chatScope == scope else { return }
+                activityFailure = loadFailureMessage(error)
+            }
+        }
+    }
 
-                Button {
-                    showCanvas = true
-                } label: {
-                    Image(systemName: "square.grid.2x2").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+    private func startTask() {
+        promptFocused = false
+        filingScope = appState.chatScope
+        filingPrompt = appState.leadChat.homeDraft
+        showNewTask = true
+    }
+
+    private var homeComposer: some View {
+        @Bindable var chat = appState.leadChat
+        return HStack(alignment: .bottom, spacing: 4) {
+            if canStartWork {
+                Button(action: startTask) {
+                    VStack(spacing: 2) {
+                        Image(systemName: "square.and.pencil")
+                        Text("Task").font(.caption2.weight(.medium))
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Canvas")
-                .accessibilityHint("Screens your Mac captured for each project")
+                .accessibilityLabel("New task")
+                .accessibilityHint("Opens this draft in New task")
+            }
+            TextField("Plan, ask, build…", text: $chat.homeDraft,
+                      prompt: Text("Plan, ask, build…").foregroundColor(ToolrollTheme.muted), axis: .vertical)
+                .focused($promptFocused)
+                .textFieldStyle(.plain)
+                .accessibilityIdentifier("work.prompt")
+                .lineLimit(1...4)
+                .frame(minHeight: 44)
+                .padding(.horizontal, 8)
+                .background(DesignTokens.surfaceRaised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
+                .overlay {
+                    if promptFocused {
+                        RoundedRectangle(cornerRadius: DesignTokens.radiusMd).strokeBorder(ToolrollTheme.ink, lineWidth: 2)
+                    }
+                }
+            if promptFocused {
+                Button { promptFocused = false } label: {
+                    Image(systemName: "keyboard.chevron.compact.down").frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Dismiss keyboard")
             }
             Button {
-                showSettings = true
+                promptFocused = false
+                chat.askFromHome()
             } label: {
-                Image(systemName: "slider.horizontal.3").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                VStack(spacing: 2) {
+                    Image(systemName: "arrow.up.right.circle.fill").font(.title3)
+                    Text("Lead").font(.caption2.weight(.medium))
+                }
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Settings")
+            .accessibilityLabel("Ask the lead")
+            .accessibilityHint("Review your message in Lead before sending")
         }
+        .buttonStyle(.plain)
+        .foregroundStyle(ToolrollTheme.ink)
+        .padding(5)
+        .homeGlass()
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 
     /// New task shows once the Mac says it takes filings from the phone (work.v1), and in the demo (which says it can't).
@@ -506,7 +578,7 @@ struct WorkInboxView: View {
                 .accessibilityValue(activeFilters)
             }
             if let project = appState.workProject {
-                Text(project.name).font(.footnote).foregroundStyle(.secondary)
+                Text(project.name).font(.footnote).foregroundStyle(ToolrollTheme.muted)
             }
         }
     }
@@ -516,7 +588,7 @@ struct WorkInboxView: View {
     @ViewBuilder
     private var content: some View {
         if let value = page.value {
-            let sections = value.sections(needsOnly: filter == .needsYou, running: runningRows, order: appState.needsOrder)
+            let sections = value.sections(needsOnly: filter == .needsYou, running: runningRows, order: appState.needsOrder, unifiedDeck: true)
             if sections.isEmpty {
                 if let failure = page.failure {
                     failedState(failure)
@@ -534,7 +606,10 @@ struct WorkInboxView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                ForEach(sections) { section in
+                if let waiting = sections.first, waiting.id == .decide {
+                    decisionDeck(waiting.entries)
+                }
+                ForEach(sections.filter { $0.id != .decide }) { section in
                     Section(section.id.rawValue) {
                         ForEach(section.entries) { entry in
                             switch entry {
@@ -543,6 +618,8 @@ struct WorkInboxView: View {
                             }
                         }
                     }
+                    .listRowSeparator(.hidden)
+                    .listSectionSeparator(.hidden)
                     .textCase(nil)
                 }
                 if value.next != nil {
@@ -554,6 +631,109 @@ struct WorkInboxView: View {
         } else {
             loadingState
         }
+    }
+
+    private func decisionDeck(_ entries: [NeedsEntry]) -> some View {
+        let current = entries.first { $0.id == focusedCard } ?? entries.first
+        return Section {
+            HomePager(entries, selection: $focusedCard) { entry in
+                switch entry {
+                case .task(let row): decisionLink(row, visible: current?.id == entry.id)
+                case .ask(let need):
+                    NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:))
+                        .card()
+                }
+            }
+            .task(id: deckKey(entries)) {
+                deck = []
+                guard let scope = appState.chatScope, !appState.isOffline,
+                      entries.contains(where: { if case .task = $0 { true } else { false } }) else { return }
+                let read = try? await appState.chatFetch(scope: scope) { try await $0.decideDeck() }
+                guard !Task.isCancelled, scope == appState.chatScope else { return }
+                deckScope = scope
+                deck = read?.cards ?? []
+            }
+            .buttonStyle(.plain)
+            .listRowSeparator(.hidden)
+            .listSectionSeparator(.hidden)
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+        }
+    }
+
+    private func deckKey(_ entries: [NeedsEntry]) -> [String] {
+        [appState.chatScope ?? "", String(appState.isOffline)] + entries.flatMap { entry -> [String] in
+            var key = [entry.id, entry.raisedAt ?? ""]
+            if case .task(let row) = entry {
+                key += [row.title, row.group.rawValue, row.need?.action?.href ?? "", row.check?.rawValue ?? ""]
+            }
+            return key
+        }
+    }
+
+    private func decisionLink(_ row: WorkRow, visible: Bool) -> some View {
+        let steps = row.homeSteps(appState.steps(row.id).value)
+        let diff = appState.diff(row.id).value
+        let tile = appState.liveTile(for: row.id)
+        let action = row.kind == .review ? "Open result" : row.kind == .decide
+            ? (row.need?.ask == .answer ? "Answer" : "Review plan") : "Open task"
+        let terms = steps?.waitingTerms
+        let card = deckScope == appState.chatScope ? deck.first { $0.taskId == row.id } : nil
+        let preview = card?.homePreview(task: row.id, title: row.title, at: row.need?.at,
+                                        result: row.kind == .review, run: steps?.review?.run ?? row.need?.action?.homeRun)
+        let issue = row.checkIssue(steps)
+        let blockers = steps?.review?.accept?.blockers ?? []
+        let problem = row.problem ?? blockers.first
+        let failed = issue == .failed || preview?.facts.contains("Checks failed") == true
+        let build = steps?.cards?.first { $0.key == .build && $0.state == .done }?.sentence
+        let outcome = row.kind == .review ? build : terms?.decision?.summary.first
+        let message = failed ? "Review the failed checks before continuing." : "Check the latest result."
+        let answer = row.need?.question?.text ?? problem
+            ?? (failed || issue != nil ? message : preview?.summary ?? outcome ?? row.askLine)
+        var facts = preview?.facts ?? []
+        if facts.isEmpty, let files = terms?.rows.first(where: { $0.label == "Files" })?.words {
+            facts.append(files)
+        }
+        if let run = steps?.review?.run { facts.append("Build #\(run)") }
+        let failures = failed ? steps?.cards?.filter { $0.key == .checks && $0.state == .stuck }.map(\.sentence) ?? [] : []
+        let warnings = (preview?.caveats ?? []) + blockers.filter { $0 != answer }
+        let failedTask = row.workStatus(steps: steps) == .failed
+        let decision = HomeDecision(kind: failedTask || row.kind == .unblock || problem != nil ? .attention : .decision,
+                                    summary: answer, facts: facts, caveats: warnings, check: issue,
+                                    passed: steps?.passedChecks,
+                                    pr: steps?.finish?.run == steps?.review?.run ? steps?.finish?.pr : nil, failures: failures)
+        let scope = appState.chatScope
+        let run = steps?.review?.run
+        let showFigure = visible && row.kind == .review && !appState.isOffline && appState.supportsResultEvidence
+            && diff?.current != false
+        let key = ResultEvidenceDisplay.loadKey(scope: scope, task: row.id, run: run, latestRun: steps?.latestRun, supported: showFigure)
+        return Button { path.append(.task(row.id)) } label: {
+            HomeDecisionLabel(title: row.title, decision: decision, action: action,
+                              metadata: row.metadata(steps: steps, diff: diff, tile: tile, offline: appState.isOffline, pr: decision.pr),
+                              tone: failed || failedTask ? .failed : .needs, ready: row.kind == .review,
+                              figure: leadFigure?.key == key ? leadFigure?.image : nil)
+        }
+        .task(id: visible ? deckKey([.task(row)]) : []) {
+            guard visible, !appState.isOffline else { return }
+            await appState.loadSteps(row.id, quiet: true)
+            guard !Task.isCancelled, row.kind == .review, scope == appState.chatScope else { return }
+            await appState.loadDiff(row.id, quiet: true)
+        }
+        .task(id: key) {
+            guard showFigure, let run, leadFigure?.key != key,
+                  let evidence = try? await appState.resultEvidence(task: row.id, run: run, scope: scope),
+                  let shot = evidence.homeScreenshot(task: row.id, run: run), !Task.isCancelled,
+                  let data = try? await appState.resultImage(task: row.id, run: run, artifact: shot.artifact, scope: scope),
+                  !Task.isCancelled, scope == appState.chatScope,
+                  let image = HomeFigure(data: data, caption: shot.caption) else { return }
+            leadFigure = (key, image)
+        }
+        .accessibilityIdentifier("work.task.\(row.id)")
+        .modifier(WorkRowPeekContextMenu(
+            appState: appState, row: row, steps: steps, liveTile: tile,
+            onOpen: { path.append(.task(row.id)) },
+            onWatchLive: { runId in watchTarget = LiveWatchTarget(taskId: row.id, run: runId, title: row.title) }
+        ))
     }
 
     private func rowLink(_ row: WorkRow) -> some View {
@@ -568,6 +748,7 @@ struct WorkInboxView: View {
                 offline: appState.isOffline
             )
         }
+        .listRowBackground(ToolrollTheme.surface)
         .accessibilityIdentifier("work.task.\(row.id)")
         .modifier(WorkRowPeekContextMenu(
             appState: appState,
@@ -638,7 +819,7 @@ struct WorkInboxView: View {
                     .foregroundStyle(ToolrollTheme.muted)
                     .multilineTextAlignment(.center)
                 Button("Try again") { Task { await appState.loadInbox(filter.view) } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(SignalButtonStyle(compact: true))
             }
             .padding(24)
             .frame(maxWidth: .infinity)
@@ -695,7 +876,7 @@ struct WorkInboxView: View {
         case "all":
             filter = .all
         case "newtask":
-            showNewTask = true
+            startTask()
         case "task" where parts.count >= 2:
             path = [.task(parts[1])]
         case "exception" where parts.count >= 2:
@@ -837,24 +1018,7 @@ extension CompanionConnectionState {
 /// Work status uses shape as well as color. The adjacent text carries the state for VoiceOver.
 struct StatusGlyph: View {
     let tone: WorkTone
-    @Environment(\.toolrollAppearance) private var appearance
-
-    var body: some View {
-        Image(systemName: tone.systemImage)
-            .symbolRenderingMode(.monochrome)
-            .foregroundStyle(color)
-            .accessibilityHidden(true)
-    }
-
-    private var color: Color {
-        switch tone {
-        case .done: ToolrollTheme.success
-        case .failed: ToolrollTheme.danger
-        case .needs: ToolrollTheme.ink
-        case .live: appearance.signalText
-        case .neutral: .secondary
-        }
-    }
+    var body: some View { WorkStatusSymbol(tone) }
 }
 
 struct StatusLabel: View {
@@ -872,7 +1036,13 @@ struct StatusLabel: View {
     }
 }
 
-/// The title and relative time share the first line. The summary has the whole text column.
+private extension WorkRow {
+    @MainActor func metadata(steps: StepCards?, diff: ResultDiff?, tile: LiveFleetTile?, offline: Bool, pr: Int? = nil) -> WorkMetadata {
+        let changes = homeChanges(steps: steps, diff: diff, tile: tile)
+        return WorkMetadata(changes, project: project, age: offline ? nil : age, pr: pr)
+    }
+}
+
 struct WorkRowCard: View {
     let row: WorkRow
     let steps: StepCards?
@@ -895,19 +1065,19 @@ struct WorkRowCard: View {
             StatusGlyph(tone: paused || (offline && row.kind == .running) ? .neutral : row.workStatus(steps: steps))
                 .font(.title3)
             VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(verbatim: row.title)
-                        .font(.body.weight(.semibold))
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if !dynamicTypeSize.isAccessibilitySize { age }
+                Text(verbatim: row.title)
+                    .font(.body.weight(.medium))
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                row.metadata(steps: steps, diff: diff, tile: liveTile, offline: offline)
+                    .foregroundStyle(ToolrollTheme.muted)
+                if row.kind == .running && !paused && !offline && row.workStatus(steps: steps) == .live {
+                    Text("Working").font(.footnote).foregroundStyle(ToolrollTheme.muted)
+                } else if (row.kind != .done && row.kind != .queued) || row.checkIssue(steps) != nil || row.problem != nil || row.waiting != nil {
+                    Text(verbatim: summary)
+                        .font(.footnote)
+                        .foregroundStyle(row.workStatus(steps: steps) == .failed ? ToolrollTheme.danger : ToolrollTheme.muted)
                 }
-                Text(verbatim: summary)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize || row.kind == .running ? nil : 1)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if dynamicTypeSize.isAccessibilitySize { age }
             }
         }
         .multilineTextAlignment(.leading)
@@ -924,16 +1094,6 @@ struct WorkRowCard: View {
         return [action, row.project, liveTile?.agentLabel].compactMap { $0 }
             .filter { !$0.isEmpty && !text.contains($0) }
             .joined(separator: ", ")
-    }
-
-    @ViewBuilder
-    private var age: some View {
-        if !row.age.isEmpty, !offline {
-            Text(row.age.replacingOccurrences(of: " ago", with: ""))
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize()
-        }
     }
 }
 
@@ -1037,10 +1197,9 @@ struct NeedsOrderMenu: View {
             .font(.subheadline.weight(.medium))
             .foregroundStyle(ToolrollTheme.ink)
             .padding(.horizontal, compact ? 10 : 14)
-            .frame(minHeight: 36)
-            .background(Capsule().fill(ToolrollTheme.surface))
-            .overlay { Capsule().strokeBorder(ToolrollTheme.border, lineWidth: 1) }
-            .contentShape(Capsule())
+            .frame(minHeight: 44)
+            .background(RoundedRectangle(cornerRadius: DesignTokens.radiusMd).fill(ToolrollTheme.surface))
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
         }
         .accessibilityLabel("Sort")
         .accessibilityValue(order.title)
@@ -1072,10 +1231,9 @@ struct WorkProjectMenu: View {
             .font(.subheadline.weight(.medium))
             .foregroundStyle(ToolrollTheme.ink)
             .padding(.horizontal, 10)
-            .frame(minHeight: 36)
-            .background(Capsule().fill(ToolrollTheme.surface))
-            .overlay { Capsule().strokeBorder(project == nil ? ToolrollTheme.border : ToolrollTheme.ink, lineWidth: 1) }
-            .contentShape(Capsule())
+            .frame(minHeight: 44)
+            .background(RoundedRectangle(cornerRadius: DesignTokens.radiusMd).fill(ToolrollTheme.surface))
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
         }
         .accessibilityLabel("Project")
         .accessibilityValue(project?.name ?? "All projects")
@@ -1090,30 +1248,17 @@ struct NeedOnlyRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                StatusGlyph(tone: need.ask == .wrong ? .failed : .needs).font(.title3)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: need.title)
-                        .font(.body.weight(.semibold))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text([word, need.project].compactMap { $0 }.joined(separator: " · "))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                if !need.age.isEmpty {
-                    Text(need.age.replacingOccurrences(of: " ago", with: ""))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            }
+            let canDismiss = onDismiss != nil && need.id.hasPrefix("harness-problem:")
+            let decision = HomeDecision(kind: need.ask == .wrong || canDismiss ? .attention : .note,
+                                        summary: need.line ?? need.reason)
+            HomeDecisionLabel(title: need.title, decision: decision, action: nil,
+                              metadata: WorkMetadata(nil, project: need.project, age: need.age),
+                              tone: need.ask == .wrong ? .failed : .needs)
             if let quote = need.agentQuote {
                 let byLine = (quote.count ?? 1) > 1
                     ? "\(quote.attribution) (\(quote.count ?? 1) reports)"
                     : quote.attribution
                 HStack(alignment: .top, spacing: 8) {
-                    Rectangle()
-                        .fill(ToolrollTheme.hairline)
-                        .frame(width: 2)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: byLine)
                             .font(.caption.weight(.medium))
@@ -1129,12 +1274,6 @@ struct NeedOnlyRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
-            if let line = (need.line ?? need.reason)?.trimmingTrailingPeriod {
-                Text(verbatim: line)
-                    .font(.footnote)
-                    .foregroundStyle(ToolrollTheme.muted)
-                    .lineLimit(2)
-            }
             if let onDismiss, need.id.hasPrefix("harness-problem:") {
                 Button(dismissal == .loading ? "Dismissing…" : "Dismiss") {
                     dismissal = .loading
@@ -1144,6 +1283,7 @@ struct NeedOnlyRow: View {
                     }
                 }
                 .buttonStyle(OutlineButtonStyle(compact: true))
+                .padding(.horizontal, 16)
                 .disabled(dismissal == .loading)
                 if case .failed(let message) = dismissal {
                     Text(verbatim: message)
@@ -1154,21 +1294,14 @@ struct NeedOnlyRow: View {
             } else {
                 Label("Open Toolroll on your Mac to answer", systemImage: "lock")
                     .font(.caption)
-                    .foregroundStyle(ToolrollTheme.subtle)
+                    .foregroundStyle(ToolrollTheme.muted)
             }
         }
-        .padding(.vertical, 5)
+        .padding(.bottom, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: need.id.hasPrefix("harness-problem:") ? .contain : .combine)
     }
 
-    private var word: String {
-        switch need.group {
-        case .review: return "Review"
-        case .unblock: return "Unblock"
-        default: return "Decide"
-        }
-    }
 }
 
 /// Long-press Peek preview + quick actions (`Watch live`, `Pause`/`Resume`, `Stop`, `Open`).
@@ -1333,7 +1466,7 @@ struct PeekSummaryPreviewCard: View {
             if let started = RelativeTime.date(summary.startedAt) {
                 Text("Started \(RelativeTime.ago(started))")
                     .font(.caption)
-                    .foregroundStyle(ToolrollTheme.subtle)
+                    .foregroundStyle(ToolrollTheme.muted)
             }
         }
         .padding(16)

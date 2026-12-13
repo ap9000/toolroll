@@ -1,5 +1,6 @@
 ---
 source: crates/toolroll-tui/tests/stranger5.rs
+assertion_line: 404
 expression: "screen(&mut app, 120, 30)"
 ---
 " Toolroll  · proj                                                                                          1 needs you  "
@@ -8,15 +9,15 @@ expression: "screen(&mut app, 120, 30)"
 " │ Work  5                                    │ │ Live · Steps · Diff · Terminal                                      │ "
 " │                                            │ │                                                                     │ "
 " │ Needs you 1                                │ │ Rename the config loader                                            │ "
-" │ ● Add a subtract function          Failed  │ │ [Change builder  m] Waiting to retry · 40s · after attempt 3        │ "
-" │   1m ago                                   │ │ ◐ Build · Waiting to retry ── – Checks ──  ● Ready                  │ "
+" │ ! Add a subtract function          Failed  │ │ [Change builder  m] Waiting to retry · 40s · after attempt 3        │ "
+" │   1m ago                                   │ │ ◐ Build · Waiting to retry ── – Checks ──  ! Ready                  │ "
 " │                                            │ ├─────────────────────────────────────────────────────────────────────┤ "
 " │ Up next 2                                  │ │ Last build failed · The agent stopped with an error · next try in   │ "
-" │ ○ Rename the config loader         Waiting │ │ 1m 40s                                                              │ "
+" │ … Rename the config loader         Waiting │ │ 1m 40s                                                              │ "
 " │   4m ago                                   │ │                                                                     │ "
 " │   Last build failed · The agent stopped    │ │ x  Stop retrying   X  Cancel task                                   │ "
 " │   with an error · next try in 1m 40s       │ │                                                                     │ "
-" │ ○ Add a changelog entry             Queued │ │                                                                     │ "
+" │ … Add a changelog entry             Queued │ │                                                                     │ "
 " │   just now                                 │ │                                                                     │ "
 " │                                            │ │                                                                     │ "
 " │ Recent 2                                   │ │                                                                     │ "

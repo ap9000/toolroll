@@ -1,4 +1,4 @@
-/** Buttons: one ink primary per screen; outline and ghost for everything else; danger for an irreversible act. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** Buttons: one primary per screen; outline and ghost for everything else; danger for an irreversible act. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import type { ComponentProps } from "react";
 import { type KitIcon } from "../../../design/kit.js";
 import { cn } from "./utils.js";

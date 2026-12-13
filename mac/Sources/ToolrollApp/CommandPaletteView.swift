@@ -42,12 +42,9 @@ public struct CommandPaletteView: View {
                         .padding(.horizontal, 5)
                         .padding(.vertical, 2)
                         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 3))
-                        .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(ToolrollPalette.line, lineWidth: 1))
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
-
-                HairlineDivider()
 
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -130,7 +127,6 @@ public struct CommandPaletteView: View {
                     .padding(.horizontal, 5)
                     .padding(.vertical, 2)
                     .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 3))
-                    .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(ToolrollPalette.line, lineWidth: 1))
             }
         }
         .padding(.horizontal, 10)

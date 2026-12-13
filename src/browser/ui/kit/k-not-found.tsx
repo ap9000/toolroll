@@ -1,4 +1,4 @@
-/** The not-found page inside the shell. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** The not-found page inside the shell. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import { NOT_FOUND } from "../../../design/kit.js";
 import { KActs } from "./k-acts.js";
 import { KLinkButton } from "./k-button.js";

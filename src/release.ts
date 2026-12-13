@@ -93,15 +93,9 @@ export const PROTECTION_REPORT_ONLY_CHECKS: readonly string[] = [];
 /** The checks main's protection must require at minimum: every required check that isn't report-only. */
 export const PROTECTION_MINIMUM_CHECKS: readonly string[] = REQUIRED_PR_CHECKS.filter(name => !PROTECTION_REPORT_ONLY_CHECKS.includes(name));
 /**
- * Pull-request checks a release never waits for or fails on, by exact name and the workflow file that defines them:
- * youiyoux's UI drift check (src/design/KIT.md), which fails a pull request that adds design drift but says nothing
- * about whether a build is safe to release, and the scripted journeys on a pull request (journeys.yml,
- * docs/plans/ci-speed.md item 4), advisory while they settle in CI: the release check runs every journey itself. Only a
- * GitHub Actions run of that name from that workflow is left out; the same name from anywhere else is judged like any
- * other check. Never a required check.
+ * Only listed GitHub Actions jobs from their own workflow are advisory. A required check always counts.
  */
 export const ADVISORY_PR_CHECKS: Readonly<Record<string, string>> = {
-  "youiyoux · UI drift": ".github/workflows/youiyoux.yml",
   "journeys · app (scripted)": ".github/workflows/journeys.yml",
   "journeys · flows (scripted)": ".github/workflows/journeys.yml",
   "journeys · roadmap (scripted)": ".github/workflows/journeys.yml",
@@ -2159,7 +2153,6 @@ export function prChecksVerdict(runs: readonly CheckRun[], head: string, require
   const failedAttempts: CheckRun[] = [];
   const valid: CheckRun[] = [];
   for (const run of runs) {
-    // youiyoux's drift check from its own workflow neither holds nor fails a release (ADVISORY_PR_CHECKS).
     const advisory = Object.hasOwn(ADVISORY_PR_CHECKS, run.name) ? ADVISORY_PR_CHECKS[run.name] : undefined;
     if (advisory !== undefined && !required.includes(run.name) && run.app === "github-actions" && workflowIs(run.workflowPath, advisory)) continue;
     if (run.head !== head) { failed.push(`${run.name} (reported for ${run.head == null ? "no commit" : run.head.slice(0, 7)}, not ${head.slice(0, 7)})`); continue; }

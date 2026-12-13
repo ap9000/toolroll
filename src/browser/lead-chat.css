@@ -1,5 +1,5 @@
 /* The lead chat (lead-chat.tsx): the revamp prototype's chat (pages/setup.css .chat-*), on the kit's tokens and motion
- * (src/design/KIT.md). Everything is scoped under .lc; colour only from --so-* tokens; no resting shadows. */
+ * (DESIGN.md). Everything is scoped under .lc; colour only from --so-* tokens; no resting shadows. */
 
 .lc { display: flex; flex-direction: column; flex: 1; min-height: 0; background: var(--so-paper); }
 .lc .lc-tb-form { display: contents; }

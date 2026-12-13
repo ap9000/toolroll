@@ -234,7 +234,7 @@ fn live_checklist_rendering_and_todowrite_step_deserialization() {
     assert!(shown.contains("✓ Audit screens"), "{shown}");
     assert!(shown.contains("✓ Fix shader bloom"), "{shown}");
     assert!(shown.contains("◐ Tune camera shake"), "{shown}");
-    assert!(shown.contains("○ Verify 60fps build"), "{shown}");
+    assert!(shown.contains("… Verify 60fps build"), "{shown}");
 
     // 3. Checklist from overview.checklist overrides/renders cleanly alongside Now Doing.
     let ov: TaskOverview = parse(json!({

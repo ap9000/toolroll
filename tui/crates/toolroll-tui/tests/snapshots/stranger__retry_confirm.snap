@@ -1,5 +1,6 @@
 ---
 source: crates/toolroll-tui/tests/stranger.rs
+assertion_line: 155
 expression: "screen(&mut app, 120, 30)"
 ---
 " Toolroll  · proj                                                                                          1 needs you  "
@@ -8,15 +9,15 @@ expression: "screen(&mut app, 120, 30)"
 " │ Work  5                                    │ │ Live · Steps · Diff · Terminal                                      │ "
 " │                                            │ │                                                                     │ "
 " │ Needs you 1                                │ │ Add a subtract function                                             │ "
-" │ ● Add a subtract function          Failed  │ │ [Change builder  m] The build finished · 0s · attempt 1             │ "
-" │   1m ago                                   │ │ ✓ Build ── – Checks ──  ● Ready                                     │ "
+" │ ! Add a subtract function          Failed  │ │ [Change builder  m] The build finished · 0s · attempt 1             │ "
+" │   1m ago                                   │ │ ✓ Build ── – Checks ──  ! Ready                                     │ "
 " │                    ╭ Retry ───────────────────────────────────────────────────────────────────╮────────────────────┤ "
 " │ Up next 2          │                                                                          │3 consecutive       │ "
-" │ ○ Rename the config│ Retry: starts a new attempt after attempt 1.                             │                    │ "
+" │ … Rename the config│ Retry: starts a new attempt after attempt 1.                             │                    │ "
 " │   4m ago           │                                                                          │                    │ "
 " │   Last build failed│ A temporary problem on the machine stopped it · 3 consecutive failures   │                    │ "
 " │   with an error · n│ If it stops the same way, try another agent.                             │                    │ "
-" │ ○ Add a changelog e│                                                                          │                    │ "
+" │ … Add a changelog e│                                                                          │                    │ "
 " │   just now         │ It clears the repeated failures and starts again under your approval,    │                    │ "
 " │                    │ keeping the branch and workspace. It may cost again.                     │                    │ "
 " │ Recent 2           │                                                                          │                    │ "

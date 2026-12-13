@@ -122,7 +122,8 @@ export function createChatHandlers(
   async function mateStatus(ctx: HandlerContext): Promise<void> {
     const { url, response, now } = ctx;
     const who = browserCaller(ctx.who);
-    const enabled = chatEnablement();
+    const chatProject = url.searchParams.get("task") ? null : chatProjectOf(url.searchParams.getAll("project").filter(one => one !== ""));
+    const enabled = chatEnablement(chatProject);
     const found = enabled.ok ? store.activeLeadSession(who.name, enabled.credentialKey) : null;
     const principal = leadPrincipal(who);
     // Quiet page visits: a membership conversation not started yet is still a page to keep current (its task's
@@ -143,7 +144,6 @@ export function createChatHandlers(
       // draft and says so; it never falls back to the unified thread.
       return respond(response, 200, "application/json", JSON.stringify({ session: sessionId, task: requestedTask, unavailable: true, received }));
     }
-    const chatProject = focusTask !== null ? null : chatProjectOf(url.searchParams.getAll("project").filter(one => one !== ""));
     if (chatProject === undefined) return respond(response, 200, "application/json", JSON.stringify({ session: sessionId, unavailable: true, received }));
     const rows = leadConversationRows(who, principal, focusTask, now, chatProject);
     const version = leadChatVersion({ ...rows, focusTask });
@@ -302,7 +302,7 @@ export function createChatHandlers(
     const coordinatorRows = focusTask === null
       ? allCoordinatorRows
       : allCoordinatorRows.filter(one => focusTask.family.versions.some(version => version.id === one.payload["task"]));
-    const enabled = chatEnablement();
+    const enabled = chatEnablement(chatProject);
     const pending = store.liveChatTurnFor(who.name);
     const latched = enabled.ok ? store.latchedChatTurns(enabled.credentialKey) : [];
     // The mate (mate arc §5): while a mate session is live, /chat IS the
@@ -817,7 +817,9 @@ export function createChatHandlers(
     // first-time owner, otherwise the owner's carried choice).
     const follows = body.getAll("follow");
     const follow = follows.includes("yes") ? "explicit-on" : follows.includes("no") ? "explicit-off" : true;
-    startLeadConversation(who, verified.who, enabled, ceilingUsd, follow, now);
+    if (startLeadConversation(who, verified.who, enabled, ceilingUsd, follow, now) === null) {
+      return redirect(response, chatReturnWithSaid(back, "Lead is still answering. Try again when the conversation is quiet."));
+    }
     return redirect(response, back);
   }
   async function leadFollow(ctx: HandlerContext): Promise<void> {
@@ -1176,7 +1178,7 @@ export function createChatHandlers(
       return said(400, "Choose Build, Plan only or Just answer, then send again. Your draft is saved.");
     }
     const modeContext = modeValue === null ? "" : ` ${TASK_COMPOSER_MODES[modeValue as TaskComposerMode]}`;
-    const enabled = chatEnablement();
+    const enabled = chatEnablement(chatProject);
     if (!enabled.ok) return said(409, enabled.why);
     // A live mate session: the message is a mate turn — no password, the
     // session's ceremony already covered it (§1); the engine refuses on
@@ -1214,6 +1216,7 @@ export function createChatHandlers(
         const scope = chatScopeOf(focusTask, chatProject);
         // The start and its record are one write: a retry finds it, and never starts a second conversation.
         const started = startLeadConversation(who, principal, enabled, 0, true, now, scope, sentRequest ?? undefined);
+        if (started === null) return said(409, "Lead is answering another message. Send again when it finishes.");
         leadSession = store.activeLeadSession(who.name, enabled.credentialKey);
         if (leadSession === null || leadSession.id !== started) return said(409, "This conversation changed. Reload it before sending your message.");
         startedHere = true;

@@ -1488,16 +1488,23 @@ await journey("pages", SCRIPTED, "A task with an open question opens in place, o
   const says = async on => (await on.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 500);
   const at = (on, path) => new URL(on.url()).pathname === path;
   const card = on => on.locator(`[data-decision-id="${asked.id}"]`);
-  /** From Work, the task opens its page: the same document, the question on it, nothing held. On a phone the row is the
-   * link; at a desk the row opens beside the list and Open full page opens it. */
+  // Work shows one decision card on a phone. Its question and the task it belongs to have distinct links.
   const openFromList = async (on, who) => {
     await on.goto(list);
-    const row = on.locator(`a.k-row-t[href="/t/${id}"]:visible`).first();
-    await waitFor(row, `${id} in Work (${who})`, { timeoutMs: 15_000, seen: () => says(on) });
-    // A mark on this document: a page load would lose it.
+    const panel = on.locator(`[data-card="${id}"]`);
+    if (who === "phone") {
+      const question = panel.locator(`a[href="/d/${asked.id}"]`);
+      await waitFor(question, `${id} decision in Work`, { timeoutMs: 15_000, seen: () => says(on) });
+      await question.click();
+      await waitFor(on.locator(`form[action="/d/${asked.id}/answer"]`), "the open question", { timeoutMs: 15_000, seen: () => says(on) });
+      await on.goBack();
+    } else {
+      await on.locator(`[data-row="${id}"] a.k-row-t:visible`).first().click();
+    }
+    const taskLink = panel.locator(`a[data-work-open][href="/t/${id}"]`);
+    await waitFor(taskLink, `${id} in Work (${who})`, { timeoutMs: 15_000, seen: () => says(on) });
     await on.evaluate(() => { window.__sameDocument = true; });
-    await row.click();
-    if (who !== "phone") await on.locator("[data-work-panel] [data-work-open]").first().click();
+    await taskLink.click();
     await until(`${id} to open (${who})`, async () => at(on, `/t/${id}`), { timeoutMs: 15_000, everyMs: 200, seen: () => says(on) });
   };
   const phone = await alexPhone();
@@ -2527,12 +2534,12 @@ await journey("rosa", SCRIPTED, "A subagent's week and undo: its page shows the 
 
 await journey("flows", SCRIPTED, "Starter kits: the Support desk kit sets up Maya and its flow in one click, its checklist says what's left, and Try it has Maya draft a reply for you to check", [], async () => {
   script({ role: "subagent", when: [/WHERE YOU ARE: the zone “Maya answers”/, /Title: Where's my order/], answer: { action: "route", answer: "Reply", text: "Hi Priya, good news: order #1042 shipped on the 15th with UPS and is out for delivery tomorrow. Thanks for your patience! — Maya", reason: "The order's status is in the message." } });
-  await page.goto(`${base}/kits`);
+  await page.goto(`${base}/flows/new?group=kits`);
   await page.waitForSelector('[data-kit="support-desk"]');
   if ((await page.locator("[data-kit]").count()) !== 4) throw new Error("the gallery doesn't show the four kits");
   await shot("kits-gallery");
   const phone = await alexPhone("dark");
-  await phone.goto(`${base}/kits`); await phone.waitForSelector("[data-kit]"); await settle(phone);
+  await phone.goto(`${base}/flows/new?group=kits`); await phone.waitForSelector("[data-kit]"); await settle(phone);
   await phone.screenshot({ path: join(w.out, "kits-gallery-phone.png") });
   const wide = await phone.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
   await putPhoneDown();

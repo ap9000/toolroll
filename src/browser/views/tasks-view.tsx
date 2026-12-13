@@ -1,4 +1,4 @@
-/** Tasks (src/design/KIT.md): one list with filters and two views. The top bar holds the title, the project and
+/** Tasks (DESIGN.md): one list with filters and two views. The top bar holds the title, the project and
  * status filters with their counts, the text filter, the List / Board switch and New task; on a phone they become one
  * row of selects under the header. Rows are quiet one-liners between hairlines: what needs you first, grouped by what
  * it asks (Decide, Review, Unblock), each with its one action; then Running, Queued and Finished. The Board view is

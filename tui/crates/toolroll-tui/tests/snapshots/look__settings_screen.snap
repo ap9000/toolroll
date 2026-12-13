@@ -1,5 +1,6 @@
 ---
 source: crates/toolroll-tui/tests/look.rs
+assertion_line: 405
 expression: "text(&draw(&mut app, 110, 36))"
 ---
  Toolroll   shop   $1.84 today · plan 62%                                          ◐ 2 working    2 need you  
@@ -9,10 +10,10 @@ expression: "text(&draw(&mut app, 110, 36))"
          │       read                                                                              │          
    Needs │                                                                                         │          
          │ › Theme             terminal: its own colours, with dark roles (it didn't say its       │          
-   ● Fix │                     background)                                                         │› Ready   
+   ! Fix │                     background)                                                         │› Ready   
      3m a│   Density           compact                                                             │───────── 
          │   Glyphs            unicode                                                             │          
-   ● Add │   List side         left                                                                │          
+   ! Add │   List side         left                                                                │          
      12m │   Notify: asks      on                                                                  │          
          │   Notify: finished  off                                                                 │          
    Workin│   Notify: failed    on                                                                  │          
@@ -32,9 +33,9 @@ expression: "text(&draw(&mut app, 110, 36))"
          │   tui.toml: Line 3: themes isn't a setting, so it was ignored.                          │          
          │   Your colour for running (#3dd68c) wasn't used: running and passed would look alike.   │          
          │                                                                                         │          
-         │ j/k choose  Enter change it (saved to tui.toml)  t next theme, this session only        │──────╮   
-         │ Other settings and keys: edit tui.toml ([keys] preset = "vim"). Esc closes.             │      │   
-         ╰─────────────────────────────────────────────────────────────────────────────────────────╯──────╯   
+         │ j/k choose  Enter change it (saved to tui.toml)  t next theme, this session only        │          
+         │ Other settings and keys: edit tui.toml ([keys] preset = "vim"). Esc closes.             │          
+         ╰─────────────────────────────────────────────────────────────────────────────────────────╯          
                                                                                                               
                                                                                                               
    j/k  move   ⏎  open   /  filter   n  new   :  all actions

@@ -1,5 +1,6 @@
 ---
 source: crates/toolroll-tui/tests/screens.rs
+assertion_line: 1135
 expression: "screen(&mut app, 80, 24)"
 ---
 " Toolroll  · shop  $1.84 today · plan 62%             ◐ 2 working   2 need you  "
@@ -7,9 +8,9 @@ expression: "screen(&mut app, 80, 24)"
 "│ Work  5                          │ │ Live · Steps · Diff · Terminal          │"
 "│                                  │ │ Add CSV export                          │"
 "│ Needs you 2                      │ │ The build finished · 0s · attempt 1     │"
-"│ ● Fix the login redi…  Question  │ │ ✓ Build ── – Checks ──  ● Ready         │"
+"│ ! Fix the login redi…  Question  │ │ ✓ Build ── – Checks ──  ! Ready         │"
 "│   3m ago                         │ │ Assumptions                             │"
-"│ ● Add CSV export         Result  │ │   The owner wants to keep the approved  │"
+"│ ! Add CSV export         Result  │ │   The owner wants to keep the approved  │"
 "│   12m ago                        │ │   scope.                                │"
 "│                                  │ │                                         │"
 "│ Working 2                        │ │ Not done                                │"

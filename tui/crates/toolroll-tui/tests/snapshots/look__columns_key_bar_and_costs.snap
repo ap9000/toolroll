@@ -1,5 +1,6 @@
 ---
 source: crates/toolroll-tui/tests/look.rs
+assertion_line: 333
 expression: shown
 ---
  Toolroll   shop   $1.84 today · plan 62%                                                                        ◐ 2 working    2 need you  
@@ -7,15 +8,15 @@ expression: shown
    Work  5                                                          Live    Steps    Diff    Terminal                                       
                                                                   Upgrade the test runner                                                   
    Needs you 2                                                    Claude sonnet · $0.31 · attempt 1                                         
-   ● Fix the login redi… 3m                         Question      ✓ Plan ── ✓ Approval ──  ◐ Build · 4m 12s  ── Checks ── Ready             
+   ! Fix the login redi… 3m                         Question      ✓ Plan ── ✓ Approval ──  ◐ Build · 4m 12s  ── Checks ── Ready             
      3m ago                                                                                                                                 
-   ● Add CSV export       12m                         Result                                                                                
+   ! Add CSV export       12m                         Result                                                                                
      12m ago                                                        Worked · 3 steps                                                        
                                                                     ✓ Edited vitest.config.ts  +14 −3                                       
    Working 2                                                        ✓ Asked a helper: Check the CSV export edge cases                       
    ◐ Upgrade the test r… 2m  claude sonnet  $0.31   Building          ┌ Helper: Check the CSV export edge cases                             
      2m ago                                                           │  Empty rows export as a header line only.                           
-   ◐ Rate-limit middlew… 7m                         Planning          │· Read src/export.ts                                                 
+   ◐ Rate-limit middlew… 7m                         Planning          │— Read src/export.ts                                                 
      7m ago                                                           └ Helper finished                                                     
                                                                     ✓ Ran npm test  212 passed (3.1 s)                                      
    Recent 1                                                                                                                                 

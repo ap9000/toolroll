@@ -1,9 +1,4 @@
-/* Terminals (UI revamp wave B): the kit's look on the standalone page. Tokens (tokens.css) and the kit (kit.css) are
- * bundled ahead of this sheet; colour comes only from --so-* tokens, so the page follows the system's light or dark. */
-@font-face { font-family: "Geist"; src: url("/fonts/geist-sans-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
-@font-face { font-family: "Geist"; src: url("/fonts/geist-sans-500.woff2") format("woff2"); font-weight: 500; font-display: swap; }
-@font-face { font-family: "Geist"; src: url("/fonts/geist-sans-600.woff2") format("woff2"); font-weight: 600; font-display: swap; }
-@font-face { font-family: "Geist Mono"; src: url("/fonts/geist-mono-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+/* The terminal palette follows the selected content theme. */
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--so-paper); color: var(--so-ink); font: 400 13px/1.5 var(--so-font-sans); -webkit-font-smoothing: antialiased; }
 body { overscroll-behavior: none; }
@@ -42,11 +37,11 @@ body { overscroll-behavior: none; }
 .term-link--live { color: var(--so-live-ink); }
 .term-link--signed-out, .term-link--gone { color: var(--so-fail-ink); }
 .term-link--busy { color: var(--so-ink); }
-.term-screen { flex: 1; min-height: 320px; padding: 10px var(--so-space-md); border: 1px solid var(--so-line); border-radius: var(--so-radius-card); background: var(--so-code-bg); overflow: hidden; }
+.term-screen { flex: 1; min-height: 320px; padding: 10px var(--so-space-md); font: var(--tr-type-terminal); border-radius: var(--tr-radius-card); background: var(--tr-terminal-background); overflow: hidden; }
 .term-screen .xterm { height: 100%; }
-.term-screen .xterm-viewport { background: var(--so-code-bg) !important; }
+.term-screen .xterm-viewport { background: var(--tr-terminal-background) !important; }
 .term-keys { display: none; gap: 6px; overflow-x: auto; flex: none; padding-bottom: env(safe-area-inset-bottom); }
-.term-key { min-width: 44px; font-family: var(--so-font-mono); flex: none; touch-action: manipulation; }
+.term-key { min-width: 44px; font-family: var(--tr-font-mono); flex: none; touch-action: manipulation; }
 .term-key[aria-pressed="true"] { background: var(--so-soft); border-color: var(--so-ink); }
 
 /* New terminal: project, program, the terms, Start. */
@@ -69,7 +64,7 @@ body { overscroll-behavior: none; }
   .term-app--pane .term-side { display: none; }
   .term-app:not(.term-app--pane) .term-main { display: none; }
   .term-pane { padding: var(--so-space-sm) var(--so-space-sm) var(--so-space-sm); gap: var(--so-space-sm); }
-  .term-screen { padding: var(--so-space-xs) 6px; border-radius: var(--so-radius-md); }
+  .term-screen { padding: var(--so-space-xs) 6px; border-radius: var(--tr-radius-md); }
   .term-keys { display: flex; }
   .term-form { padding: var(--so-phone-gutter); }
 }

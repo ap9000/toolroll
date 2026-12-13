@@ -1,5 +1,6 @@
 ---
 source: crates/toolroll-tui/tests/review.rs
+assertion_line: 406
 expression: shown
 ---
 " Toolroll  · shop  $1.84 today · plan 62%                                                     ◐ 2 working   2 need you  "
@@ -9,10 +10,10 @@ expression: shown
 " │         │ Notes on the changes:                                                                          │         │ "
 " │ Needs yo│ - src/cart.rs line 3 — subtotal reads better                                                   │         │ "
 " │         │ - src/cart.rs line 22 — count only real items                                                  │         │ "
-" │ ● Fix th│                                                                                                │         │ "
+" │ ! Fix th│                                                                                                │         │ "
 " │   3m ago│ Otherwise good.                                                                                │─────────┤ "
 " │         │                                                                                                │         │ "
-" │ ● Add CS│                                                                                                │         │ "
+" │ ! Add CS│                                                                                                │         │ "
 " │   12m ag│ Enter  Send back                                                                               │         │ "
 " │         │ Esc  Back to your words (nothing is sent)                                                      │         │ "
 " │ Working │                                                                                                │         │ "
@@ -30,9 +31,9 @@ expression: shown
 " │         │                                                                                                │         │ "
 " │         │                                                                                                │count()  │ "
 " │         │                                                                                                │         │ "
-" │         │                                                                                                │───────╮ │ "
-" │         │                                                                                                │ck  r] │ │ "
-" │         │                                                                                                │───────╯ │ "
+" │         │                                                                                                │         │ "
+" │         │                                                                                                │ck  r]   │ "
+" │         │                                                                                                │         │ "
 " ╰─────────│                                                                                                │─────────╯ "
 "           ╰────────────────────────────────────────────────────────────────────────────────────────────────╯           "
 "  j/k line  c note  a accept  r send back  F6 run checks  {/} file  Esc list  : all actions                             "

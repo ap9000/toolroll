@@ -140,9 +140,8 @@ const REPEAT = "Windows Job Object containment · c2 repeat";
 const LATEST = "node 26 · SQLite";
 /** gate-changes.yml: a changed judge without a Gate-change trailer fails it, on every pull request; advisory. */
 const GATE = "gate changes";
-/** Checks a pull request also runs that no release waits for (youiyoux.yml: it fails a pull request that adds UI
- * drift, but a release never waits for it). */
-const ADVISORY = ["youiyoux · UI drift", "journeys · app (scripted)", "journeys · flows (scripted)", "journeys · roadmap (scripted)", "upgrade path · scope", "upgrade path", GATE, "guard checks"];
+/** Additional pull request checks outside the required release set. */
+const ADVISORY = ["journeys · app (scripted)", "journeys · flows (scripted)", "journeys · roadmap (scripted)", "upgrade path · scope", "upgrade path", GATE, "guard checks"];
 /** install-smoke.yml: advisory too, but only on pull requests that change what gets packed or installed. */
 const INSTALL_SMOKE_HOSTS = ["install smoke · ubuntu-24.04", "install smoke · macos-latest"];
 /** Its container lanes (scripts/container-smoke.sh): the first terminal start on the Linux machines people have. */
@@ -321,16 +320,10 @@ describe("the CI workflows", () => {
     expect(steps.filter(({ where }) => where in PINNED).length).toBe(Object.keys(PINNED).length);
   });
 
-  test("the youiyoux UI check fails a pull request that adds drift (strict, pinned) but is never a required check a release waits for", () => {
+  test("design checks stay local to the repository and outside the advisory exceptions", () => {
+    const steps = workflows.flatMap(one => Object.values(one.jobs).flatMap(runsOf));
+    expect(steps.filter(run => /\byouiyoux\b/i.test(run))).toEqual([]);
     expect(ADVISORY.filter(name => (REQUIRED_PR_CHECKS as readonly string[]).includes(name))).toEqual([]);
-    const ui = workflow("youiyoux.yml").jobs["ui"]!;
-    expect(ui.if).toBeUndefined();
-    const checks = runsOf(ui).filter(run => /\bcheck --diff\b/.test(run));
-    expect(checks.map(run => /--strict\b/.test(run))).toEqual([true]);
-    expect(checks.every(run => /\byouiyoux@\d+\.\d+\.\d+\b/.test(run))).toBe(true);
-    // The release verdict leaves out exactly this job, from exactly this workflow (release.ts ADVISORY_PR_CHECKS;
-    // release.slow.test.ts proves a failed or pending run of it neither fails nor holds a release).
-    expect(ADVISORY_PR_CHECKS[ui.name!]).toBe(".github/workflows/youiyoux.yml");
     expect(Object.keys(ADVISORY_PR_CHECKS).sort()).toEqual([...ADVISORY, ...INSTALL_SMOKE, ...WIRE, ...RUST, ...TUI_BUNDLE, SKIPPED_BUILD].sort());
   });
 

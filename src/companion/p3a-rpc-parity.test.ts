@@ -16,7 +16,7 @@ import { sendFinding } from "../findings.js";
 import { liveDir, openLiveLog } from "../live.js";
 import { register } from "../runner.js";
 import { addApprover } from "../scope.js";
-import { createDecisionServer, phoneReadsOf } from "../serve.js";
+import { createDecisionServer, phoneReadsOf, phoneActionsOf } from "../serve.js";
 import { openStore, type Store } from "../store.js";
 import { requestTaskStop } from "../task-control.js";
 import { canvasIdKey } from "./canvas.js";
@@ -24,6 +24,8 @@ import { CompanionDaemonEngine, type CompanionReadHandlers, type PairedDevicePri
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, savePendingDevice } from "./store.js";
 import { createCompanionWork } from "./work.js";
 import { EngineWire, PairingPhone, PhoneSession } from "../../test/companion-phone.js";
+import { assertionPayload, enrollAndUnlock, simulatedPasskey } from "../../test/webauthn-test-support.js";
+import { derivePasskeyUserHandle } from "./webauthn.js";
 
 const T0 = new Date("2026-11-29T10:00:00.000Z");
 const KEY = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -109,6 +111,7 @@ beforeEach(() => {
     evidenceRoot,
     repos: [repoA, repoB],
     localRunner: "mac-runner",
+    connectionProbe: async () => ({ code: 1, stdout: "", stderr: "", timedOut: false, notFound: true }),
     clock,
   });
   reads = phoneReadsOf(server)!;
@@ -420,4 +423,117 @@ describe("Companion task.pause & task.resume + daemon dispatch", () => {
     await expect(reads.taskResult!(beaPrincipal, { task: "t-hid" })).rejects.toMatchObject({ code: "not_found" });
     await expect(reads.taskResult!(beaPrincipal, { task: "t-missing" })).rejects.toMatchObject({ code: "not_found" });
   });
+});
+
+test("paired model settings use the console roles and exact single-use passkey, even while approvals are unlocked", async () => {
+  const actions = phoneActionsOf(server)!;
+  const project = canvasProjectId(repoA, canvasIdKey(store));
+  const hidden = canvasProjectId(repoB, canvasIdKey(store));
+  const limited = actions.agents!.read(beaPrincipal, { project });
+  expect(limited).toMatchObject({ canChange: false, projects: [{ id: project }], agents: [], catalog: [] });
+  expect(JSON.stringify(limited)).not.toContain(repoB);
+  expect(() => actions.agents!.read(beaPrincipal, { project: hidden })).toThrow(/project/i);
+  await expect(actions.agents!.check(beaPrincipal, { project })).rejects.toMatchObject({ code: "not_operator" });
+  expect(() => actions.agents!.set(beaPrincipal, { project })).toThrow(/operator/i);
+  const engine = new CompanionDaemonEngine({ store, handlers: reads, actions,
+    paths: () => [{ kind: "direct", url: "ws://192.168.1.20:4199/v1/direct" }] });
+  try {
+    const started = engine.startPairing("alex", "alex:s", store.accountOf("alex")!.generation);
+    if (!started.ok) throw new Error(started.error);
+    const phone = await PairingPhone.scan(started.qr, EngineWire.open(engine, "pair", started.qr.pairSessionId));
+    await phone.ready();
+    await engine.confirmPairing(started.qr.pairSessionId, "alex:s");
+    const out = await phone.answer(1);
+    if (!out?.ok) throw new Error("pair failed");
+    const paired = phone.paired(out.result);
+    await phone.done(paired.deviceId);
+    await phone.answer(3);
+    const session = await PhoneSession.connect(paired, EngineWire.open(engine, "device", paired.deviceId));
+    expect(await session.call("device.hello")).toMatchObject({ ok: true, result: { features: expect.arrayContaining(["models.v1"]) } });
+    const key = simulatedPasskey();
+    const handle = derivePasskeyUserHandle(store.workspaceIdentity().id, "alex");
+    await enrollAndUnlock(actions, { ...beaPrincipal, deviceId: paired.deviceId, accountName: "alex" }, key, handle);
+    async function read(scope: string) {
+      const reply = await session.call("models.read.v1", { project: scope });
+      if (!reply.ok) throw Error(reply.code);
+      expect(reply.result).toMatchObject({ version: 1, project: scope, canChange: true });
+      expect(JSON.stringify(reply.result)).not.toContain(dir);
+      return reply.result as { digest: string; catalog: { provider: string; options: { value: string }[] }[] };
+    }
+    async function signed(change: Record<string, unknown>) {
+      const asked = await session.call("approval.challenge", { verb: "policy", action: "models", ...change });
+      if (!asked.ok) throw Error(asked.code);
+      const { challenge } = asked.result as { challenge: string };
+      expect(challenge).not.toBe("");
+      expect(asked.result).toMatchObject({ userVerification: "required", binding: {
+        action: "models", title: change["project"] === "all" ? "All projects" : "repo-a",
+        project: change["project"], role: change["role"], digest: change["digest"],
+      } });
+      return { ...change, challenge, assertion: assertionPayload(key, challenge, handle) };
+    }
+    const checked = await session.call("agents.check.v1", { project: "all" });
+    expect(checked).toMatchObject({ ok: true, result: { agents: expect.arrayContaining([
+      expect.objectContaining({ id: "claude", logo: "claude", state: "not-installed" }),
+    ]) } });
+    const initial = await read("all");
+    const model = initial.catalog.find(group => group.provider === "claude")!.options[0]!.value;
+    const plan = { project: "all", digest: initial.digest, role: "plan", provider: "claude", model };
+    expect(await session.call("models.set.v1", plan)).toMatchObject({ ok: false, code: "passkey_required" });
+    expect(await session.call("models.set.v1", { ...plan, useFreshSession: true })).toMatchObject({ ok: false });
+    expect(await session.call("approval.challenge", { ...plan, role: "review", provider: "gemini", verb: "policy", action: "models" }))
+      .toMatchObject({ ok: false, code: "invalid_params" });
+    const proof = await signed(plan);
+    expect(await session.call("models.set.v1", { ...proof, role: "build" })).toMatchObject({ ok: false });
+    expect(store.phaseConfig("installation", "build")).toBeNull();
+    expect(await session.call("models.set.v1", proof)).toMatchObject({ ok: true });
+    expect(store.phaseConfig("installation", "plan")).toMatchObject({ provider: "claude", model });
+    expect(await session.call("models.set.v1", proof)).toMatchObject({ ok: false });
+    const inherited = await read(project);
+    expect(inherited).toMatchObject({ roles: expect.arrayContaining([{ role: "plan", provider: "claude", model, overridden: false }]) });
+    const local = await signed({ ...plan, project, digest: inherited.digest });
+    expect(await session.call("models.set.v1", local)).toMatchObject({ ok: true });
+    expect(store.phaseConfig(repoA, "plan")).toMatchObject({ model });
+    const reset = await signed({ project, digest: (await read(project)).digest, role: "plan", clear: true });
+    expect(await session.call("models.set.v1", reset)).toMatchObject({ ok: true });
+    expect(store.phaseConfig(repoA, "plan")).toBeNull();
+    expect(await session.call("models.set.v1", local)).toMatchObject({ ok: false, code: "passkey_required" });
+    for (const role of ["build", "review"] as const) {
+      const choice = { ...plan, role, digest: (await read("all")).digest };
+      expect(await session.call("models.set.v1", await signed(choice))).toMatchObject({ ok: true });
+      expect(store.phaseConfig("installation", role)).toMatchObject({ provider: "claude", model });
+    }
+    for (const phase of ["build", "repair"] as const) {
+      store.setPhaseConfig("installation", phase, "codex", "gpt-5.4", "alex", new Date());
+    }
+    store.setPhaseTierConfig("installation", "repair", "strong", "codex", "gpt-5.4", "alex", new Date());
+    const build = { ...plan, role: "build", digest: (await read("all")).digest };
+    const repairFollowed = ["routine", "strong"].map(tier => ({ tier, clear: true, provider: "claude", model }));
+    const preview = await session.call("approval.challenge", { verb: "policy", action: "models", ...build });
+    expect(preview).toMatchObject({ ok: true, result: { binding: { repairFollowed } } });
+    const signedBuild = await signed(build);
+    expect(await session.call("models.set.v1", signedBuild)).toMatchObject({ ok: false, code: "stale" });
+    expect(await session.call("models.set.v1", { ...signedBuild, repairFollowed: repairFollowed.slice(0, 1) })).toMatchObject({ ok: false });
+    expect(store.phaseConfig("installation", "repair")).toMatchObject({ provider: "codex" });
+    expect(await session.call("models.set.v1", { ...signedBuild, repairFollowed })).toMatchObject({ ok: true,
+      result: { repairFollowed, notice: expect.any(String) } });
+    expect(store.phaseConfig("installation", "repair")).toBeNull();
+    expect(store.phaseTierConfig("installation", "repair", "strong")).toBeNull();
+    const lead = { role: "lead", provider: "claude-subscription", model };
+    const stale = await signed({ ...plan, digest: (await read(project)).digest, project });
+    expect(await session.call("models.set.v1", await signed({ ...lead, project: "all", digest: (await read("all")).digest }))).toMatchObject({ ok: true });
+    expect(await session.call("models.set.v1", stale)).toMatchObject({ ok: false, code: "stale" });
+    expect(await session.call("models.set.v1", { ...lead, project, digest: (await read(project)).digest }))
+      .toMatchObject({ ok: false, code: "passkey_required" });
+    const override = await signed({ ...lead, provider: "codex-subscription", model: "default", project, digest: (await read(project)).digest });
+    expect(await session.call("models.set.v1", { ...override, provider: lead.provider })).toMatchObject({ ok: false, code: "passkey_required" });
+    expect(await session.call("models.set.v1", override)).toMatchObject({ ok: true });
+    expect(await read(project)).toMatchObject({ roles: expect.arrayContaining([{ role: "lead", provider: "codex-subscription", model: "default", overridden: true }]) });
+    expect(store.getChatConfig()?.provider).toBe("claude-subscription");
+    expect(await session.call("models.set.v1", await signed({ project, role: "lead", clear: true, digest: (await read(project)).digest }))).toMatchObject({ ok: true });
+    expect(await read(project)).toMatchObject({ roles: expect.arrayContaining([{ role: "lead", provider: "claude-subscription", model, overridden: false }]) });
+    const pending = await signed({ ...plan, role: "build", project, digest: (await read(project)).digest });
+    store.handle.prepare("UPDATE approver SET projects_json = ? WHERE name = 'alex'").run(JSON.stringify([repoA]));
+    expect(await session.call("models.set.v1", pending)).toMatchObject({ ok: false, code: "not_operator" });
+    expect(store.phaseConfig(repoA, "build")).toBeNull();
+  } finally { engine.handleRelayDisconnected(); }
 });

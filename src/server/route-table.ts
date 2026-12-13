@@ -30,6 +30,7 @@ export type ProjectResolver =
   | "session" // the session's open project, or the bearer's X-Standing-Orders-Project header
   | "form" // a `repo` field in the posted form (falls back to the session)
   | "form-path" // project selection/opening names `path`; blank explicitly means no project
+  | "library-item" // admitted item, including explicitly shared General items
   | "task" // the task named in /t/:id
   | "task-ref" // the task ref number in /approve/:n (a release's opaque push locator)
   | "run" // the run behind /r/:id
@@ -390,7 +391,6 @@ export const EDGE_LOCAL: Readonly<Record<string, { local: "allow" | "deny"; why:
   "edge.browser-asset": { local: "allow", why: "public asset" },
   "edge.workspace-style": { local: "allow", why: "public asset" },
   "edge.install-asset": { local: "allow", why: "public asset" },
-  "edge.font": { local: "allow", why: "public asset" },
   "edge.desktop-health": { local: "allow", why: "public read" },
   "edge.login-page": { local: "allow", why: "before sign-in" },
   "edge.login-link": { local: "allow", why: "before sign-in: a one-time link" },
@@ -488,7 +488,6 @@ edge("remote", "edge.teams", "POST", "/teams/messages", { callers: ["service"], 
 edge("pages", "edge.browser-asset", "GET,HEAD", "^\\/assets\\/((workspace|terminal)(\\.[0-9a-f]{64})?\\.(js|css)|chunk-[a-z0-9-]{1,40}\\.[0-9a-f]{64}\\.(js|css)|THIRD_PARTY_NOTICES\\.txt)$", { sample: `/assets/workspace.${"0".repeat(64)}.js` });
 edge("pages", "edge.workspace-style", "GET,HEAD", "^\\/assets\\/workspace-[0-9a-f]{64}\\.css$", { sample: `/assets/workspace-${"0".repeat(64)}.css` });
 edge("pages", "edge.install-asset", "GET", "^\\/(manifest\\.webmanifest|favicon\\.ico|icon\\.svg|icon-attention\\.svg|icon-192\\.png|icon-512\\.png|apple-touch-icon\\.png|sw\\.js)$", { sample: "/sw.js" });
-edge("pages", "edge.font", "GET", "^\\/fonts\\/geist-(sans|mono)-(400|500|600)\\.woff2$", { sample: "/fonts/geist-sans-400.woff2" });
 edge("pages", "edge.desktop-health", "GET", "/desktop/health");
 edge("people", "edge.login-page", "GET", "/login");
 edge("people", "edge.login-link", "GET", "^\\/login\\/once\\/[^/]+$", { sample: "/login/once/abc" });
@@ -618,6 +617,17 @@ post("tasks", "engine.tasks.handoff", `^\\/engine\\/tasks\\/${TASK}\\/handoff$`,
 // Universal Lead coordinator selection via JSON (TUI / CLI / Engine).
 post("settings", "engine.lead.provider", "/engine/lead/provider", { callers: ["cookie", "bearer"], project: "none", limited: "deny", jsonBody: true, ...anyApprover("Sign in as an approver to switch Lead's coordinator provider.", "/settings/lead") });
 // Canvas checks the selected project and caller again on each launch.
+const LIBRARY = { callers: ["cookie"], project: "none", limited: "unscoped", ...free } as const;
+get("pages", "library.page", "/library", LIBRARY);
+get("pages", "canvas.alias", "/canvas", LIBRARY);
+get("pages", "canvas.item", "^/canvas/[a-zA-Z0-9_-]{1,100}$", { ...LIBRARY, sample: "/canvas/one" });
+get("pages", "engine.library.items", "/engine/library/items", LIBRARY);
+get("pages", "engine.library.search", "/engine/library/search", LIBRARY);
+for (const [name, suffix] of [["item", ""], ["image", "/image"], ["download", "/download"]] as const) {
+  get("pages", `engine.library.${name}`, `^/engine/library/items/[a-zA-Z0-9_-]{1,100}${suffix}$`,
+    { ...LIBRARY, project: "library-item", sample: `/engine/library/items/one${suffix}` });
+}
+
 const CANVAS = { callers: ["cookie"], project: "none", limited: "unscoped", ...free, ...anyApprover("Sign in as an approver to capture screens.", "/settings/project") } as const;
 get("pages", "engine.canvas.status", "/engine/canvas/status", CANVAS);
 post("pages", "engine.canvas.capture", "/engine/canvas/capture", { ...CANVAS, project: "form", jsonBody: true });
@@ -979,6 +989,9 @@ post("settings", "settings.release-approval-send", "/settings/release-approval",
 // password (the handler proves it as a credential act); off is one click.
 post("settings", "settings.auto-finish-send", "/settings/auto-finish", { callers: ["cookie"], ...approver("An approver sets whether green results finish automatically.", "/settings/approval") });
 post("pages", "ledger.checkpoint", "/ledger/checkpoint", operator("An instance operator makes ledger checkpoints.", "/ledger"));
+post("settings", "settings.storage-deep-check", "/settings/storage/deep-check", {
+  scope: "step-up", ...operator("An instance operator checks app folders.", "/settings"),
+});
 const SETTINGS_ACT_ROLES: Record<string, RoleOptions> = {
   policy: operator("An instance operator sets the policy.", "/settings/policy"),
   approval: operator("An instance operator sets approval rules.", "/settings/approval"),

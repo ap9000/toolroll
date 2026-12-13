@@ -7,9 +7,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { VOCABULARY } from "../design/vocabulary.js";
+import { LIBRARY_LABEL } from "../contracts/library-types.js";
 import type { BrowserProjectState, BrowserTaskRow, BrowserTasksView, BrowserWorkspace, BrowserWorkView } from "../browser-workspace.js";
-import { KButton, KChip, KCount, KDockNeeds, KIcon } from "./ui/kit/index.js";
-import { openMenu, openOverlay } from "./ui/kit/behavior.js";
+import { KButton, KChip, KCount, KDockNeeds, KGroup, KIcon, KOverlay, RowStatusGlyph } from "./ui/kit/index.js";
+import { STATE_WORDS } from "../agent-state-words.js";
+import { isPhone, openMenu, openOverlay } from "./ui/kit/behavior.js";
 import type { KitIcon } from "../design/kit.js";
 import { PostForm } from "./ui/index.js";
 import { chimeOn, setChime } from "./chime.js";
@@ -63,7 +66,7 @@ export function publishNeeds(states: readonly BrowserProjectState[], total: numb
   if (count !== null) publish(value.href, count);
 }
 
-const NAV_ICONS: Record<string, KitIcon> = { Work: "tasks", Roadmap: "board", Archive: "file", Home: "home", Tasks: "tasks", Flows: "flows", Agents: "agents", Projects: "projects", Settings: "settings" };
+const NAV_ICONS: Record<string, KitIcon> = { Chat: "chat", Work: "tasks", [LIBRARY_LABEL]: "file", Home: "home", Tasks: "tasks", Flows: "flows", Agents: "agents", Projects: "projects", Settings: "settings" };
 export const OPEN_SEARCH_EVENT = "so:open-search";
 const openSearch = (trigger?: HTMLElement | null): void => { window.dispatchEvent(new CustomEvent(OPEN_SEARCH_EVENT, { detail: trigger ?? null })); };
 
@@ -81,10 +84,56 @@ function Destinations({ workspace, needs }: { workspace: BrowserWorkspace; needs
     const counted = (item.label === "Work" || item.label === "Home") && needs.count > 0
       && (workspace.projects.length > 1 || !hasNeedsFilter(workspace));
     return <a key={item.href} className="so-nav" href={item.href} aria-current={item.active ? "page" : undefined}>
-      {item.label === "Chat" ? <ChatIcon /> : <KIcon name={NAV_ICONS[item.label] ?? "more"} />}<span className="so-nav-l">{item.label}</span>
+      {<KIcon name={NAV_ICONS[item.label] ?? "more"} />}<span className="so-nav-l">{item.label}</span>
       {counted && <><span className="k-count ink" title={needs.label} aria-hidden="true" data-needs-count>{needs.count}{needs.saturated ? "+" : ""}</span><span className="k-sr">{`, ${needs.label}`}</span></>}
     </a>;
   })}</>;
+}
+
+const stateTone = { "needs-you": "needs", failed: "failed", stuck: "ask", paused: "ask", working: "live", done: "done", waiting: "", idle: "" } as const;
+const { groups } = VOCABULARY;
+const activityGroups = [groups.blocked, groups.working, groups.done] as const;
+
+/** Use the same permission-filtered live snapshot as the project list, including its limit. */
+function Activity({ states, phone = false }: { states: BrowserProjectState[]; phone?: boolean }) {
+  const anchor = useRef<HTMLSpanElement>(null);
+  const [trigger, setTrigger] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.key !== "." || !(event.metaKey || event.ctrlKey) || event.shiftKey ||
+        event.altKey || event.repeat || event.isComposing || isPhone() !== phone) return;
+      if (!trigger && document.querySelector('[aria-modal="true"]')) return;
+      event.preventDefault();
+      setTrigger(trigger ? null : anchor.current?.querySelector("button") ?? null);
+    };
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  }, [phone, trigger]);
+  const rows = trigger ? states.flatMap(project => project.tasks.flatMap(task =>
+    task.state === "idle" || task.state === "waiting" ? [] : [{ project, task,
+      group: task.state === "working" ? groups.working : task.state === "done" ? groups.done : groups.blocked }])) : [];
+  const more = states.some(one => one.more > 0 || one.others);
+  return <span className="so-activity" data-live ref={anchor}>
+    <KButton variant="ghost" {...(phone ? { iconOnly: "bolt" } : { lead: "bolt" })} label="Activity"
+      aria-keyshortcuts="Meta+. Control+." aria-haspopup="dialog" aria-expanded={!!trigger} onClick={event => setTrigger(event.currentTarget)} />
+    {trigger && <KOverlay kind="popover" title="Activity" trigger={trigger} onClose={() => setTrigger(null)}>
+      <div className="so-activity-list">
+        {activityGroups.map(group => {
+          const members = rows.filter(row => row.group === group);
+          return members.length > 0 && <section key={group}>
+            <KGroup label={group} />
+            {members.map(({ task, project }) => <a className="so-ti" href={task.href} key={task.id}>
+              <RowStatusGlyph tone={stateTone[task.state]} />
+              <span className="so-ti-t">{task.title}</span>
+              <span className="so-ti-m">{[project.name, task.line || STATE_WORDS[task.state]].join(" · ")}</span>
+            </a>)}
+          </section>;
+        })}
+        {!rows.length && !more && <p className="k-note">No recent activity.</p>}
+        {more && <a className="k-link" href="/">View all work</a>}
+      </div>
+    </KOverlay>}
+  </span>;
 }
 
 /** The projects in view, each with what needs this person there (the live project summary, when the page has it), each
@@ -94,8 +143,8 @@ function RailProjects({ workspace, states, current }: { workspace: BrowserWorksp
   // live snapshot's when it carries one, else the page's.
   const pageNeeds = (path: string) => workspace.needsYouByProject?.find(one => one.path === path)?.count ?? 0;
   const rows = states !== null && states.length > 0
-    ? states.filter(one => one.path !== null && !one.others).map(one => ({ key: one.path!, name: one.name, href: workHrefOf(one.path!), needs: one.needsYou ?? pageNeeds(one.path!) }))
-    : workspace.projects.map(one => ({ key: one.path, name: one.name, href: workHrefOf(one.path), needs: pageNeeds(one.path) }));
+    ? states.filter(one => one.path !== null && !one.others).map(one => ({ state: one.state, key: one.path!, name: one.name, href: workHrefOf(one.path!), needs: one.needsYou ?? pageNeeds(one.path!) }))
+    : workspace.projects.map(one => ({ state: null, key: one.path, name: one.name, href: workHrefOf(one.path), needs: pageNeeds(one.path) }));
   // Keep the breakdown where it adds information beyond the Work total.
   const scope = workspace.needsYou?.scope;
   const repeated = scope === null && rows.length === 1 ? rows[0]?.key : scope === current ? scope : null;
@@ -103,7 +152,9 @@ function RailProjects({ workspace, states, current }: { workspace: BrowserWorksp
   return <nav aria-label="Projects" className="so-rail-projects" data-live data-sidebar-slot="projects">
     <p className="so-rail-h">Projects</p>
     {rows.map(row => <a key={row.key} className="so-nav so-nav-sub" href={row.href} aria-current={row.key === current ? "true" : undefined} title={row.name}>
-      <span className="so-pdot" aria-hidden="true" /><span className="so-nav-l">{row.name}</span>
+      {row.state && row.state !== "idle"
+        ? <span className="so-project-state" title={STATE_WORDS[row.state]}><RowStatusGlyph tone={stateTone[row.state]} /><span className="k-sr">{STATE_WORDS[row.state]}</span></span>
+        : <KIcon name="folder" />}<span className="so-nav-l">{row.name}</span>
       {row.needs > 0 && !workspace.sensitive && row.key !== repeated && <span className="so-nav-n k-num" aria-label={`${row.needs} ${row.needs === 1 ? "needs" : "need"} you`}>{row.needs}</span>}
     </a>)}
     <a className="so-nav so-nav-sub so-nav-manage" href="/projects" aria-current={managing ? "page" : undefined} data-manage-projects><KIcon name="projects" small /><span className="so-nav-l">Manage projects</span></a>
@@ -138,7 +189,7 @@ function Account({ workspace }: { workspace: BrowserWorkspace }) {
   </div>;
 }
 
-/** The desk rail: the brand with New task as a plus beside it, Search (⌘K), the destinations (Chat under Home), the
+/** The desk rail: the brand with New task as a plus beside it, Search (⌘K), the destinations (Library after Home), the
  * projects, and the account. */
 export function Rail({ workspace, states, current }: { workspace: BrowserWorkspace; states: BrowserProjectState[] | null; current: string | null }) {
   const needs = useNeeds(workspace);
@@ -148,6 +199,7 @@ export function Rail({ workspace, states, current }: { workspace: BrowserWorkspa
     {/* The search page is the fallback; the panel opens in place (never on a sensitive page, which has no palette). */}
     <a className="so-nav" href="/search" data-rail-search onClick={event => { if (workspace.sensitive || event.metaKey || event.ctrlKey) return; event.preventDefault(); openSearch(event.currentTarget); }}>
       <KIcon name="search" /><span className="so-nav-l">Search</span><kbd className="so-kbd" aria-hidden="true">⌘K</kbd></a>
+    {!workspace.sensitive && states && <Activity states={states} />}
     <Destinations workspace={workspace} needs={needs} />
     <RailProjects workspace={workspace} states={workspace.sensitive ? null : states} current={current} />
     <span className="k-grow" />
@@ -190,15 +242,18 @@ export function PhoneHeader({ workspace, title, back, states, current, trailing 
   const [sheet, setSheet] = useState<HTMLElement | null>(null);
   const view = workspace.view;
   const Title = (!view && workspace.conversation) || view?.kind === "work" || view?.kind === "roadmap" || view?.kind === "roadmap-item" ||
-    view?.kind === "archive" || (view?.kind === "agents" && !view.selected) ? "h1" : "p";
+    view?.kind === "library" || view?.kind === "archive" || (view?.kind === "agents" && !view.selected) ? "h1" : "p";
+  const work = view?.kind === "work" && !view.deck && view.list.layout !== "board" &&
+    ["all", "needs-you"].includes(view.list.tabs.find(tab => tab.active)?.key ?? "all");
   return <header className="so-ph">
     {back ? <a className="k-btn k-btn-ghost k-btn-icon" href={back} aria-label="Back" title="Back"><KIcon name="back" /></a>
       : <KButton variant="ghost" iconOnly="menu" label="Open navigation" aria-haspopup="dialog" onClick={event => setSheet(event.currentTarget)} />}
-    <Title className="so-ph-t">{title}
-      {workspace.projects.length > 1 && workspace.needsYou && <span className="k-dock-needs-s">{workspace.needsYou.scope === null
+    {work ? <span className="so-ph-t">{view.projectName}</span> : <Title className="so-ph-t">{title}
+      {view?.kind !== "library" && view?.kind !== "library-item" && workspace.projects.length > 1 && workspace.needsYou && <span className="k-dock-needs-s">{workspace.needsYou.scope === null
         ? "All projects" : workspace.projects.find(one => one.path === workspace.needsYou?.scope)?.name}</span>}
-    </Title>
+    </Title>}
     {trailing}
+    {!workspace.sensitive && states && work && <Activity states={states} phone />}
     <NeedsDock workspace={workspace} />
     {!workspace.sensitive && <KButton variant="ghost" iconOnly="search" label="Search" onClick={event => openSearch(event.currentTarget)} />}
     {sheet && <NavSheet workspace={workspace} trigger={sheet} onClose={() => setSheet(null)} states={states} current={current} />}
@@ -283,9 +338,6 @@ export function NeedsDock({ workspace }: { workspace: BrowserWorkspace }) {
     {sheet && <NeedsSheet needs={needs} trigger={sheet} onClose={() => setSheet(null)} />}
   </>;
 }
-
-/** Chat's icon: a speech bubble, drawn like the kit's icons (the kit's set has none for it yet). */
-const ChatIcon = () => <svg className="k-i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>;
 
 /** A dropped line is often back within a second or two: say "Reconnecting…" only once it has lasted this long. */
 const LIVE_STATE_DELAY_MS = 1_500;

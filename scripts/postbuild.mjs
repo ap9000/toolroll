@@ -22,11 +22,16 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // The Windows Job Object helper is PowerShell — tsc ignores it, and
 // containment.ts resolves it as a sibling, so dist needs its own copy.
 await copyFile(resolve(root, "src", "job-object-helper.ps1"), resolve(root, "dist", "job-object-helper.ps1"));
-// Signal's generated token sheet and the revamp kit's sheet are served as sibling CSS files.
+// Keep both sheets on the first paint path small. Preserve selectors, values and rule order.
 await mkdir(resolve(root, "dist", "design"), { recursive: true });
-await copyFile(resolve(root, "src", "design", "tokens.css"), resolve(root, "dist", "design", "tokens.css"));
-// And the revamp kit's sheet, which it appends (src/design/KIT.md).
-await copyFile(resolve(root, "src", "design", "kit.css"), resolve(root, "dist", "design", "kit.css"));
+{
+  const { transform } = await import("esbuild");
+  for (const sheet of ["kit.css", "tokens.css"]) {
+    const source = await readFile(resolve(root, "src", "design", sheet), "utf8");
+    const { code } = await transform(source, { loader: "css", minifyWhitespace: true });
+    await writeFile(resolve(root, "dist", "design", sheet), code);
+  }
+}
 // The deployment phase table is one JSON file; deploy-phase.js reads it as a sibling (the deploy scripts read src's copy).
 await copyFile(resolve(root, "src", "deploy-phase-data.json"), resolve(root, "dist", "deploy-phase-data.json"));
 // Inert git-lfs config keys are one JSON table shared by teardown-git.js and the Rust toolroll-engine binary.

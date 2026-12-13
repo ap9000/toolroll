@@ -1,5 +1,6 @@
 ---
 source: crates/toolroll-tui/tests/nine2.rs
+assertion_line: 165
 expression: shown
 ---
 " Toolroll  · proj                                                                                          1 needs you  "
@@ -9,18 +10,18 @@ expression: shown
 " │                                            │ │                                                                     │ "
 " │ Needs you 1                                │ │ Rename the config loader                                            │ "
 " │                                            │ │ [Change builder  m] Waiting to retry · 40s · after attempt 3        │ "
-" │ ● Add a subtract function          Failed  │ │ ◐ Build · Waiting to retry ── – Checks ──  ● Ready                  │ "
+" │ ! Add a subtract function          Failed  │ │ ◐ Build · Waiting to retry ── – Checks ──  ! Ready                  │ "
 " │   1m ago                                   │ ├─────────────────────────────────────────────────────────────────────┤ "
 " │                                            │ │ Last build failed · A temporary problem on the machine stopped it · │ "
 " │ Up next 2                                  │ │ next try in 1m 40s                                                  │ "
 " │                                            │ │                                                                     │ "
-" │ ○ Rename the config loader         Waiting │ │ What the agent said                                                 │ "
+" │ … Rename the config loader         Waiting │ │ What the agent said                                                 │ "
 " │   4m ago                                   │ │   API Error: stand-in claude refuses to run a model                 │ "
 " │   Last build failed · A temporary problem  │ │     (STUB-AGENT-ERROR) because this machine has no model access at  │ "
 " │   on the machine stopped it · next try in  │ │     all, and here is the rest of a long line that a narrow pane     │ "
 " │   1m 40s                                   │ │     would cut                                                       │ "
 " │                                            │ │                                                                     │ "
-" │ ○ Add a changelog entry             Queued │ │ x  Stop retrying   X  Cancel task                                   │ "
+" │ … Add a changelog entry             Queued │ │ x  Stop retrying   X  Cancel task                                   │ "
 " │   just now                                 │ │ ─────────────────────────────────────────────────────────────────── │ "
 " │                                            │ │ Started.                                                            │ "
 " │ Recent 2                                   │ │                                                                     │ "

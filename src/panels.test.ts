@@ -234,7 +234,7 @@ describe("declarative panels file security, secret scrubbing, and tone normaliza
     expect(normalizePanelTone("running")).toBe("live");
     expect(normalizePanelTone("failed")).toBe("bad");
     expect(normalizePanelTone("error")).toBe("bad");
-    // No warning colour (DESIGN.md's One Signal Rule): a caution is neutral ink.
+    // No warning colour (DESIGN.md, status glyphs): a caution is neutral ink.
     for (const forbidden of ["yellow", "warn", "warning", "orange", "caution"]) {
       expect(normalizePanelTone(forbidden)).toBe("neutral");
     }

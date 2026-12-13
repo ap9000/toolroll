@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 /**
- * React UI kit security rules (src/design/KIT.md "Approval"):
+ * React UI kit security rules (DESIGN.md "Approval"):
  * - KApprove renders nothing when approval is automatic, opens a password popover when password is required
  *   (including way-in even under Passwordless), and rejects synthetic non-trusted click events.
  * - PostForm injects the FormToken CSRF field and prevents empty-token POST submission.

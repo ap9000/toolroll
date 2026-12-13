@@ -152,7 +152,7 @@ public enum AppSurfaceStorage {
               raw.schema == AppScreensManifest.schemaName
         else { return nil }
         let surfaces = raw.surfaces.prefix(8).compactMap { surface -> AppSurface? in
-            guard isSlug(surface.id), surface.kind == "ios",
+            guard isSlug(surface.id), ["ios", "mac"].contains(surface.kind),
                   isPlainRelativePath(surface.build.project),
                   !surface.paths.isEmpty, surface.paths.allSatisfy(isPlainRelativePath),
                   !surface.appearances.isEmpty, surface.appearances.allSatisfy(appearanceWords.contains)
@@ -320,8 +320,9 @@ public enum AppSurfaceStorage {
         projectRoot: String? = nil,
         home: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> [CanvasArtboard] {
-        let w = CanvasViewportPreset.mobile.width
-        let h = CanvasViewportPreset.mobile.height
+        let viewport: CanvasViewportPreset = surface.kind == "mac" ? .desktop : .mobile
+        let w = viewport.width
+        let h = viewport.height
         let gapX: Double = 28
         let pairGap: Double = 52
         let gapY: Double = 64
@@ -382,41 +383,7 @@ public enum AppSurfaceStorage {
     }
 
     public static func surfaceStateKey(projectRoot: String, pathspecs specs: [String], limit: Int = 20_000) -> String {
-        guard HardenedGit.refusal(in: projectRoot) == nil, !specs.isEmpty else { return "unread" }
-        guard let staged = HardenedGit.run(["ls-files", "-s", "-z", "--"] + specs, in: projectRoot, timeout: 10), staged.status == 0 else {
-            return "nogit"
-        }
-        let changedOut = HardenedGit.run(["ls-files", "-z", "-m", "-o", "--exclude-standard", "--"] + specs, in: projectRoot, timeout: 10)
-        let changed = changedOut.flatMap { $0.status == 0 ? $0.stdout : nil } ?? Data()
-        return stateKey(projectRoot: projectRoot, staged: staged.stdout, changed: changed, limit: limit)
-    }
-
-    static func stateKey(projectRoot: String, staged: Data, changed: Data, limit: Int) -> String {
-        var hasher = SHA256()
-        hasher.update(data: staged)
-        hasher.update(data: Data("\n--\n".utf8))
-        let names = Array(Set(changed.split(separator: 0).map { Data($0) }))
-            .sorted { $0.lexicographicallyPrecedes($1) }
-            .prefix(limit)
-        var present: [String] = []
-        for name in names {
-            let rel = String(decoding: name, as: UTF8.self)
-            var st = stat()
-            if lstat(projectRoot + "/" + rel, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG { present.append(rel) }
-        }
-        var hashes: [String: String] = [:]
-        for chunk in stride(from: 0, to: present.count, by: 400).map({ Array(present[$0..<min($0 + 400, present.count)]) }) {
-            guard let out = HardenedGit.run(["hash-object", "--no-filters", "--"] + chunk, in: projectRoot, timeout: 10), out.status == 0 else { continue }
-            let lines = String(decoding: out.stdout, as: UTF8.self).split(separator: "\n").map(String.init)
-            for (rel, hash) in zip(chunk, lines) { hashes[rel] = hash }
-        }
-        for name in names {
-            let rel = String(decoding: name, as: UTF8.self)
-            hasher.update(data: name)
-            hasher.update(data: Data("\u{0}\(hashes[rel] ?? "missing")\n".utf8))
-        }
-        let hex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-        return "s-" + hex.prefix(12)
+        CanvasStateKey.compute(projectRoot: projectRoot, pathspecs: specs, limit: limit)
     }
 }
 
@@ -434,7 +401,7 @@ public struct CanvasAppTarget: Sendable {
     }
 
     public init?(root: String, surface: AppSurface) {
-        guard let digest = Self.buildHash(root: root, surface: surface) else { return nil }
+        guard surface.kind == "ios", let digest = Self.buildHash(root: root, surface: surface) else { return nil }
         buildDigest = digest
         self.root = root
         self.surface = surface

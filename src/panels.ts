@@ -11,7 +11,7 @@
  *   no redirects, a short timeout, and a 64 KiB body cap.
  * - All rendered labels, titles, subtitles, values, and errors are cleaned and scrubbed via
  *   scanForSecrets + liveSecretHit + sensitive key checks.
- * - Normalized card tones are strictly "neutral" | "live" | "good" | "bad" (no warning colour: DESIGN.md's One Signal Rule).
+ * - Normalized card tones are strictly "neutral" | "live" | "good" | "bad" (no warning colour: DESIGN.md, status glyphs).
  */
 import {
   chmodSync,

@@ -55,6 +55,23 @@ struct CanvasAppSurfaceTests {
         #expect(ios.screens.first(where: { $0.id == "diff" })?.launch == ["--demo", "--screen", "diff:t-frame-limits:0"])
     }
 
+    @Test("Mac captures belong to the desktop and cannot launch through the Simulator runner")
+    func macManifest() throws {
+        let manifest = try #require(AppSurfaceStorage.loadManifest(projectRoot: repoRoot))
+        let mac = try #require(manifest.surfaces.first { $0.id == "mac" })
+        #expect(mac.kind == "mac" && mac.appearances == ["light", "dark"])
+        #expect(mac.paths.contains("mac") && mac.paths.contains("swift/ToolrollShared"))
+        #expect(mac.screens.contains { $0.launch == ["--demo", "--screen", "home"] })
+        for screen in mac.screens {
+            #expect(FileManager.default.fileExists(atPath: "\(repoRoot)/\(screen.view)"))
+            #expect(screen.launch.starts(with: ["--demo", "--screen"]))
+        }
+        let boards = AppSurfaceStorage.layoutAppArtboards(surface: mac, captures: nil, originY: 0)
+        #expect(boards.count == mac.screens.count * 2)
+        #expect(boards.allSatisfy { $0.width > $0.height && $0.surface == "mac" })
+        #expect(CanvasAppTarget(root: repoRoot, surface: mac) == nil)
+    }
+
     @Test("A surface or screen that breaks a rule is left out, never half-shown")
     func manifestRules() throws {
         func manifest(screen: String, surfacePaths: String = #"["ios"]"#, schema: String = "toolroll.app-screens/v1") -> Data {
@@ -112,10 +129,10 @@ struct CanvasAppSurfaceTests {
         let temp = try twoSurfaceRepo()
         let root = try #require(CanvasStaticCapture.canonical(temp))
         defer { try? FileManager.default.removeItem(atPath: root) }
-        func scriptKey(_ extra: [String] = [], refused: Bool = false) throws -> String {
+        func scriptKey(_ extra: [String] = [], refused: Bool = false, surface: String = "ios") throws -> String {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/bin/bash")
-            proc.arguments = ["\(repoRoot)/scripts/canvas-capture-ios.sh", "--repo", root, "--print-state-key"] + extra
+            proc.arguments = ["\(repoRoot)/scripts/canvas-capture-\(surface).sh", "--repo", root, "--print-state-key"] + extra
             let pipe = Pipe()
             proc.standardOutput = pipe
             proc.standardError = FileHandle.nullDevice
@@ -124,6 +141,10 @@ struct CanvasAppSurfaceTests {
             #expect((proc.terminationStatus != 0) == refused)
             return String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        try write("struct Home {}\n", "\(root)/mac/Home.swift")
+        try write("struct Card {}\n", "\(root)/swift/ToolrollShared/Card.swift")
+        let macKey = AppSurfaceStorage.surfaceStateKey(projectRoot: root, pathspecs: ["mac", "swift/ToolrollShared"])
+        #expect(try scriptKey(surface: "mac") == macKey)
         let swiftKey = { AppSurfaceStorage.surfaceStateKey(projectRoot: root, pathspecs: AppSurfaceStorage.pathspecs(including: ["ios"])) }
         #expect(try scriptKey() == swiftKey())
         let surface = try #require(AppSurfaceStorage.loadManifest(projectRoot: root)?.surfaces.first)

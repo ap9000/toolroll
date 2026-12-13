@@ -1,5 +1,5 @@
 /**
- * The revamp kit for React views (src/design/KIT.md). Import from here; the server kit (src/server/kit.ts) writes the
+ * The revamp kit for React views (DESIGN.md). Import from here; the server kit (src/server/kit.ts) writes the
  * same markup for server pages, and ./behavior.ts wires the same behaviour onto both.
  */
 export * from "./k-icon.js";

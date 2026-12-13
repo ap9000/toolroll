@@ -1,13 +1,18 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
+import struct ToolrollShared.HomeDecision
 
 struct WorkHomeView: View {
     @Bindable var store: WorkbenchStore
     @State private var isComposerDropTargeted = false
-    @State private var expandedFleetSection: String? = nil
-    @State private var isContinuityDismissed = false
     @FocusState private var quickPromptFocused: Bool
+    @State private var deck: [DecideCard] = []
+    @State private var deckClient: ObjectIdentifier?
+    @State private var demoDeck = false
+    @State private var focusedCard: String?
+    @State private var reviewDetails: (key: [String], steps: StepCardsResponse, diff: ResultDiffResponse?, figure: HomeFigure?)?
 
     private enum ComposerGear: String {
         case lead
@@ -23,10 +28,11 @@ struct WorkHomeView: View {
         }
     }
 
-    private var rows: [WorkRow] { store.filteredRows }
-    private var waiting: [WorkRow] { rows.filter { $0.rank == 0 } }
-    private var running: [WorkRow] { rows.filter { $0.rank == 1 } }
-    private var queued: [WorkRow] { rows.filter { $0.rank == 2 } }
+    var waiting: [WorkRow] { store.filteredRows.filter { $0.rank == 0 || $0.status == .needs || $0.need != nil } }
+    var running: [WorkRow] { store.runningRows.filter { $0.rank != 0 && $0.need == nil } }
+    private var queued: [WorkRow] { store.queuedRows.filter { $0.rank != 0 && $0.need == nil } }
+    private var activeChats: [AgentChatThread] { store.filteredChatThreads.filter { store.runningChatThreadIds.contains($0.id) } }
+    private var hasActiveWork: Bool { !running.isEmpty || !queued.isEmpty || !activeChats.isEmpty }
     private var asks: [NeedRow] { store.workRowsResponse.needs.flatMap(\.rows) }
     private var needsTotal: Int { waiting.count + asks.count }
     private enum NeedItem: Identifiable {
@@ -35,10 +41,6 @@ struct WorkHomeView: View {
         var at: String? { switch self { case .task(let row): row.need?.at; case .ask(let need): need.at } }
     }
     private var needItems: [NeedItem] { store.needsOrder.sorted(waiting.map(NeedItem.task) + asks.map(NeedItem.ask)) { $0.at } }
-    private var inFlightTotal: Int { running.count + queued.count + store.runningChatThreadIds.count }
-    private var hasActiveWork: Bool { needsTotal > 0 || inFlightTotal > 0 }
-    private var hasLeadConversation: Bool { !store.leadChat.messages.isEmpty || store.leadChat.busy }
-
     private var activeProject: String? {
         store.activeProject ?? store.selectedProject ?? store.allProjects.first
     }
@@ -47,7 +49,6 @@ struct WorkHomeView: View {
         VStack(spacing: 0) {
             if let notice = store.notice {
                 noticeBar(notice)
-                HairlineDivider()
             } else if !store.activeProfile.isDemo && store.client == nil {
                 HStack(spacing: 10) {
                     if store.isAutoConnectingLocal || store.busyLabel != nil {
@@ -73,7 +74,7 @@ struct WorkHomeView: View {
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 5)
                                 .background(
-                                    Capsule().fill(ToolrollPalette.signal)
+                                    RoundedRectangle(cornerRadius: DesignTokens.radiusMd).fill(ToolrollPalette.signal)
                                 )
                         }
                         .buttonStyle(.plain)
@@ -82,13 +83,12 @@ struct WorkHomeView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
                 .background(ToolrollPalette.paper)
-                HairlineDivider()
             }
 
-            if hasLeadConversation {
+            if store.showLeadConversation {
                 activeLeadCanvas
             } else {
-                freshHomeCanvas
+                homeCanvas
             }
         }
         .background(ToolrollPalette.ground)
@@ -113,10 +113,14 @@ struct WorkHomeView: View {
 
     private var activeLeadCanvas: some View {
         VStack(spacing: 0) {
-            if hasActiveWork || store.leadChat.pendingProposals > 0 {
-                ambientFleetHeader
-                HairlineDivider()
+            HStack {
+                Button { store.openWorkHome() } label: { Label("Work", systemImage: "chevron.left") }
+                    .buttonStyle(.plain)
+                Spacer()
+                Text(store.leadChat.leadName).font(.headline)
             }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 10)
 
             ScrollViewReader { proxy in
                 ScrollView {
@@ -211,8 +215,7 @@ struct WorkHomeView: View {
                                         .textSelection(.enabled)
                                         .padding(10)
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                                        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
                                 }
                             }
                             .padding(.horizontal, 2)
@@ -240,35 +243,26 @@ struct WorkHomeView: View {
                 }
             }
 
-            VStack(spacing: 8) {
-                if currentGear == .lead, let problem = store.leadChat.problem, !problem.isEmpty {
-                    HStack(spacing: 6) {
-                        Image(systemName: "exclamationmark.triangle")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(ToolrollPalette.warning)
-                        Text(problem)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(ToolrollPalette.muted)
-                            .lineLimit(2)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 4)
-                }
-
-                unifiedComposer
-
-                compactQuotaBar
-            }
-            .padding(.horizontal, 24)
-            .padding(.top, 6)
-            .padding(.bottom, 14)
-            .frame(maxWidth: 848)
-            .frame(maxWidth: .infinity)
+            composerDock
         }
     }
 
+    private var composerDock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if currentGear == .lead, let problem = store.leadChat.problem, !problem.isEmpty,
+               problem != store.workDraft.problem {
+                Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
+            }
+            unifiedComposer
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 12)
+        .frame(maxWidth: 848)
+        .frame(maxWidth: .infinity)
+    }
+
     private func scrollLeadToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
-        if animated {
+        if animated && !WorkspaceThemeEngine.shared.config.reducedMotion {
             withAnimation(.easeOut(duration: 0.18)) {
                 proxy.scrollTo("lead-bottom-anchor", anchor: .bottom)
             }
@@ -277,278 +271,103 @@ struct WorkHomeView: View {
         }
     }
 
-    private var ambientFleetHeader: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                if needsTotal > 0 {
-                    fleetDisclosure(
-                        id: "needs",
-                        title: needsTotal == 1 ? "1 needs you" : "\(needsTotal) needs you"
-                    )
-                }
-                if inFlightTotal > 0 {
-                    Button {
-                        withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
-                            store.openLiveFleet()
+    private var homeCanvas: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 22) {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Work").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                        if needsTotal > 0 {
+                            Text(needsTotal == 1 ? "1 needs you" : "\(needsTotal) need you")
+                                .font(.subheadline).foregroundStyle(ToolrollPalette.muted)
                         }
-                    } label: {
-                        HStack(spacing: 6) {
-                            StatusGlyph(tone: .running)
-                            Text(inFlightTotal == 1 ? "1 in flight" : "\(inFlightTotal) in flight")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(ToolrollPalette.signal)
-                            Image(systemName: "square.grid.2x2")
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .foregroundStyle(ToolrollPalette.signal.opacity(0.8))
+                    }
+                    Spacer()
+                    if needsTotal > 1 { NeedsOrderMenu(order: $store.needsOrder) }
+                    if needsTotal > 0, store.decideController.isEnabled {
+                        Button { store.openDecideDeck() } label: {
+                            Image(systemName: "rectangle.stack").frame(width: 32, height: 32)
                         }
-                        .padding(.horizontal, 9)
-                        .frame(height: 24)
-                        .contentShape(Capsule())
+                        .buttonStyle(.plain)
+                        .background(ToolrollPalette.paper, in: Circle())
+                        .accessibilityLabel("Open Decide deck").help("Open Decide deck")
+                    }
+                    Button { store.openLeadCanvas() } label: {
+                        Image(systemName: "bubble.left.and.bubble.right").frame(width: 32, height: 32)
                     }
                     .buttonStyle(.plain)
-                    .help("Open Live Fleet Grid (⌘⇧L)")
+                    .background(ToolrollPalette.paper, in: Circle())
+                    .help("Open lead conversation")
+                    .accessibilityLabel("Lead conversation")
                 }
-                if store.leadChat.pendingProposals > 0 {
-                    HStack(spacing: 5) {
-                        StatusGlyph(tone: .needs)
-                        Text(store.leadChat.pendingProposals == 1 ? "1 proposal ready" : "\(store.leadChat.pendingProposals) proposals ready")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(ToolrollPalette.ink)
-                    }
-                    .padding(.horizontal, 9)
-                    .frame(height: 24)
-                }
-                if !recentContinuityChats.isEmpty || needsTotal > 0 {
-                    fleetDisclosure(
-                        id: "updates",
-                        title: "Recent updates"
-                    )
-                }
-                Spacer(minLength: 8)
-                if expandedFleetSection == "needs" && needsTotal > 1 { NeedsOrderMenu(order: $store.needsOrder) }
-            }
-            .padding(.horizontal, 28)
-            .padding(.vertical, 10)
-            .frame(maxWidth: 800, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .center)
-
-            if expandedFleetSection == "updates" {
-                sinceAwayContinuityCard(compact: true)
-                    .padding(.horizontal, 28)
-                    .padding(.bottom, 10)
-                    .frame(maxWidth: 800)
-                    .frame(maxWidth: .infinity)
-            } else if expandedFleetSection == "needs" && needsTotal > 0 {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(needItems.enumerated()), id: \.element.id) { idx, item in
-                        if idx > 0 { HairlineDivider() }
-                        switch item {
-                        case .task(let row): taskRow(row)
-                        case .ask(let need): askRow(need)
+                if store.leadChat.pendingProposals > 0 || store.leadChat.busy {
+                    Button { store.openLeadCanvas() } label: {
+                        HStack {
+                            Text(store.leadChat.leadName).font(.headline)
+                            if store.leadChat.busy { working }
+                            if store.leadChat.pendingProposals > 0 {
+                                Text(store.leadChat.pendingProposals == 1 ? "Review proposal" : "Review \(store.leadChat.pendingProposals) proposals")
+                            }
+                            Image(systemName: "chevron.right")
                         }
                     }
+                    .buttonStyle(.plain)
                 }
-                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
-                .padding(.horizontal, 24)
-                .padding(.bottom, 10)
-                .frame(maxWidth: 848)
-                .frame(maxWidth: .infinity)
-            } else if expandedFleetSection == "inflight" && inFlightTotal > 0 {
-                let activeTasks = running + queued
-                let activeChats = store.chatThreads.filter { store.runningChatThreadIds.contains($0.id) }
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(activeTasks.enumerated()), id: \.element.id) { idx, row in
-                        if idx > 0 { HairlineDivider() }
-                        taskRow(row)
-                    }
-                    ForEach(Array(activeChats.enumerated()), id: \.element.id) { idx, thread in
-                        if idx > 0 || !activeTasks.isEmpty { HairlineDivider() }
-                        runningChatRow(thread)
-                    }
-                }
-                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
-                .padding(.horizontal, 24)
-                .padding(.bottom, 10)
-                .frame(maxWidth: 848)
-                .frame(maxWidth: .infinity)
-            }
-        }
-    }
-
-    private func fleetDisclosure(id: String, title: String) -> some View {
-        let isOpen = expandedFleetSection == id
-        return Button {
-            withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
-                expandedFleetSection = isOpen ? nil : id
-            }
-        } label: {
-            HStack(spacing: 6) {
-                if id == "needs" { StatusGlyph(tone: .needs) }
-                Text(title)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(ToolrollPalette.ink)
-                Image(systemName: isOpen ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.muted)
-            }
-            .padding(.horizontal, 9)
-            .frame(height: 24)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var freshHomeCanvas: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                if !hasActiveWork {
-                    Spacer().frame(height: 52)
-                }
-
-                if !isContinuityDismissed && (!waiting.isEmpty || !recentContinuityChats.isEmpty) {
-                    sinceAwayContinuityCard(compact: false)
-                }
-
-                if needsTotal > 0 {
-                    needsAttentionSection
-                }
-
-                heroHeading
-
+                if needsTotal > 0 { needsAttentionSection }
                 if store.allProjects.isEmpty && !store.unconnectedGitRepos.isEmpty {
                     discoveredReposHomeCard
                 }
-
-                unifiedComposer
-
-                if currentGear == .lead {
-                    leadStarterChips
-                }
-
-                compactQuotaBar
-
-                if !running.isEmpty || !queued.isEmpty {
+                if hasActiveWork {
                     activeRunsSection
                 }
+                if !recentContinuityChats.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Recent chats").font(.headline)
+                        VStack(spacing: 0) {
+                            ForEach(recentContinuityChats) { thread in continuityChatRow(thread) }
+                        }
+                        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet))
+                    }
+                }
+                if needsTotal == 0 && !hasActiveWork
+                    && store.leadChat.pendingProposals == 0 && store.notice == nil && (store.client != nil || store.activeProfile.isDemo) {
+                    Text("Nothing waiting on you").foregroundStyle(ToolrollPalette.muted)
+                }
+                ScrollView(.horizontal) {
+                    compactQuotaBar
+                }
+                .scrollBounceBehavior(.basedOnSize)
             }
-            .padding(.horizontal, 36)
-            .padding(.vertical, 28)
-            .frame(maxWidth: 760, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .center)
+            .foregroundStyle(ToolrollPalette.ink)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 26)
+            .frame(maxWidth: 848, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) { composerDock }
+    }
+
+    private var working: some View {
+        WorkingLabel(animate: !WorkspaceThemeEngine.shared.config.reducedMotion)
     }
 
     private var recentContinuityChats: [AgentChatThread] {
         Array(
             store.filteredChatThreads
-                .filter { !$0.messages.isEmpty }
+                .filter { !$0.messages.isEmpty && !store.runningChatThreadIds.contains($0.id) }
                 .prefix(3)
         )
     }
 
-    private func sinceAwayContinuityCard(compact: Bool) -> some View {
-        let readyTasks = Array(waiting.prefix(3))
-        let recentChats = recentContinuityChats
-        let summaryParts: [String] = {
-            var parts: [String] = []
-            if !readyTasks.isEmpty {
-                parts.append(readyTasks.count == 1 ? "1 ready result" : "\(readyTasks.count) ready results")
-            }
-            if !recentChats.isEmpty {
-                parts.append(recentChats.count == 1 ? "1 active Direct Chat" : "\(recentChats.count) Direct Chats")
-            }
-            if inFlightTotal > 0 {
-                parts.append("\(inFlightTotal) in flight")
-            }
-            return parts
-        }()
-
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.live)
-                Text("Since you were away")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.ink)
-                if !summaryParts.isEmpty {
-                    Text("· \(summaryParts.joined(separator: " · "))")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(ToolrollPalette.muted)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                Button {
-                    expandedFleetSection = nil
-                    Task {
-                        _ = await store.sendLeadMessage("Catch me up on what changed while I was away across my tasks and Direct Chats.")
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "text.alignleft")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text("Catch me up")
-                            .font(.system(size: 11, weight: .semibold))
-                    }
-                    .foregroundStyle(ToolrollPalette.ink)
-                    .padding(.horizontal, 9)
-                    .frame(height: 24)
-                }
-                .buttonStyle(.plain)
-
-                if !compact {
-                    Button {
-                        withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
-                            isContinuityDismissed = true
-                        }
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(ToolrollPalette.muted)
-                            .frame(width: 22, height: 22)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Dismiss")
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(readyTasks.enumerated()), id: \.element.id) { idx, row in
-                    if idx > 0 { HairlineDivider() }
-                    taskRow(row)
-                }
-                ForEach(Array(recentChats.enumerated()), id: \.element.id) { idx, thread in
-                    if idx > 0 || !readyTasks.isEmpty { HairlineDivider() }
-                    continuityChatRow(thread)
-                }
-            }
-            .background(ToolrollPalette.ground.opacity(0.65), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
-        }
-        .padding(12)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
-    }
-
     private func continuityChatRow(_ thread: AgentChatThread) -> some View {
-        let isLive = store.runningChatThreadIds.contains(thread.id)
         let preview = thread.messages.last(where: { $0.role == .assistant })?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let firstLine = preview.components(separatedBy: .newlines).first ?? ""
         return Button {
-            expandedFleetSection = nil
             store.selectChatThread(thread.id)
         } label: {
             HStack(spacing: 10) {
-                if isLive {
-                    StatusGlyph(tone: .running)
-                        .frame(width: 14, height: 14)
-                } else {
-                    ProviderBrandGlyph(provider: thread.provider.rawValue, size: 20)
-                        .frame(width: 14, height: 14)
-                }
+                ProviderBrandGlyph(provider: thread.provider.rawValue, size: 20)
+                    .frame(width: 14, height: 14)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(thread.title)
                         .font(.system(size: 12.5, weight: .medium))
@@ -560,42 +379,16 @@ struct WorkHomeView: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 10)
-                Text(isLive ? "Running" : thread.relativeAge)
+                Text(thread.relativeAge)
                     .font(.system(size: 10.5))
-                    .foregroundStyle(isLive ? ToolrollPalette.live : ToolrollPalette.muted)
+                    .foregroundStyle(ToolrollPalette.muted)
             }
             .padding(.horizontal, 12)
-            .frame(height: 44)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
-            .toolrollHoverSurface(cornerRadius: 8, isSelected: false)
+            .toolrollHoverSurface(cornerRadius: DesignTokens.radiusMd, isSelected: false)
         }
         .buttonStyle(.plain)
-    }
-
-    private var leadStarterChips: some View {
-        let prompts = [
-            "Catch me up since I was away",
-            "What needs my attention right now?",
-            "Check my subscription usage and agents",
-        ]
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(prompts, id: \.self) { prompt in
-                    Button {
-                        Task { _ = await store.sendLeadMessage(prompt) }
-                    } label: {
-                        Text(prompt)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(ToolrollPalette.muted)
-                            .padding(.horizontal, 11)
-                            .frame(height: 28)
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .toolrollHoverSurface(cornerRadius: 14, isSelected: false)
-                }
-            }
-        }
     }
 
     private func noticeBar(_ notice: WorkbenchNotice) -> some View {
@@ -620,42 +413,6 @@ struct WorkHomeView: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 8)
         .background(ToolrollPalette.raised)
-    }
-
-    private var heroHeading: some View {
-        HStack(alignment: .center, spacing: 10) {
-            ProviderBrandGlyph(provider: "lead", size: 24)
-
-            Text(heroTitle)
-                .font(.system(size: 23, weight: .semibold))
-                .tracking(-0.4)
-                .foregroundStyle(ToolrollPalette.ink)
-                .lineLimit(1)
-                .truncationMode(.tail)
-
-            Spacer(minLength: 8)
-
-            if inFlightTotal > 0 {
-                HStack(spacing: 5) {
-                    StatusGlyph(tone: .running)
-                    Text(inFlightTotal == 1 ? "1 running" : "\(inFlightTotal) running")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(ToolrollPalette.muted)
-                }
-            }
-        }
-        .padding(.horizontal, 2)
-    }
-
-    private var heroTitle: String {
-        switch currentGear {
-        case .lead:
-            return activeProject.map { "Coordinate \($0) with \(store.leadChat.leadName)" } ?? "What should \(store.leadChat.leadName) coordinate?"
-        case .chat:
-            return activeProject.map { "Chat in \($0)" } ?? "Start a direct chat"
-        case .task:
-            return activeProject.map { "Build in \($0)" } ?? "Kick off a task"
-        }
     }
 
     private var discoveredReposHomeCard: some View {
@@ -702,17 +459,15 @@ struct WorkHomeView: View {
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
-                        .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
-                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
             }
         }
         .padding(14)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet, style: .continuous))
     }
 
     private var unifiedComposer: some View {
@@ -750,14 +505,14 @@ struct WorkHomeView: View {
             }
 
             TextField(
-                composerPlaceholder,
+                "Plan, ask, build…",
                 text: $store.workDraftText,
                 axis: .vertical
             )
             .textFieldStyle(.plain)
             .font(.system(size: 14.5))
             .foregroundStyle(ToolrollPalette.ink)
-            .lineLimit(hasLeadConversation ? 1...6 : 2...7)
+            .lineLimit(1...6)
             .focused($quickPromptFocused)
             .onSubmit { submitQuickPrompt() }
             .padding(.horizontal, 2)
@@ -768,48 +523,40 @@ struct WorkHomeView: View {
                     appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
                 }
 
-                projectSelectorMenu
-
-                gearSwitch
-
-                if currentGear == .task {
-                    planFirstChip
-                } else if currentGear == .chat {
-                    ChatModelMenu(store: store)
-                    chatEffortMenu
+                ViewThatFits(in: .horizontal) {
+                    composerSettings
+                    ScrollView(.horizontal) { composerSettings }
+                        .scrollIndicators(.hidden)
                 }
 
-                Spacer(minLength: 8)
+                Spacer(minLength: 0)
+                if store.workDraft.isSending { working }
 
                 VoiceMicButton(controller: VoiceDictationController.shared, compact: true)
 
-                Button {
-                    submitQuickPrompt()
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(store.workDraft.isSending ? "Sending…" : store.workDraft.problem == nil ? submitLabel : "Retry")
-                            .fixedSize()
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 10.5, weight: .bold))
-                    }
-                    .font(.system(size: 12, weight: .semibold))
+                Button { submitQuickPrompt() } label: {
+                    Image(systemName: "arrow.up").font(.body.bold())
+                        .frame(width: 32, height: 32)
+                        .foregroundStyle(ToolrollPalette.onSignal)
+                        .background(ToolrollPalette.signal, in: Circle())
                 }
-                .buttonStyle(KitButtonStyle(.primary, compact: true))
+                .buttonStyle(.plain)
+                .accessibilityLabel(submitLabel)
+                .help(submitLabel)
                 .disabled(
                     store.workDraft.isEmpty || store.workDraft.isSending
                         || (currentGear == .lead && !store.leadChat.canSend && !store.activeProfile.isDemo)
                 )
             }
         }
-        .padding(hasLeadConversation ? 13 : 16)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(
-                    isComposerDropTargeted ? ToolrollPalette.live : (quickPromptFocused ? ToolrollPalette.inputLine : ToolrollPalette.line),
-                    lineWidth: 1
-                )
-        )
+        .padding(13)
+        .homeGlass()
+        .overlay {
+            if isComposerDropTargeted || quickPromptFocused {
+                RoundedRectangle(cornerRadius: DesignTokens.radiusSheet)
+                    .strokeBorder(isComposerDropTargeted ? ToolrollPalette.live : ToolrollPalette.muted)
+            }
+        }
         .onComposerPaste(isActive: !store.activeProfile.isDemo && quickPromptFocused) { incoming in
             appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
         }
@@ -827,16 +574,16 @@ struct WorkHomeView: View {
         }
     }
 
-    private var composerPlaceholder: String {
-        switch currentGear {
-        case .lead:
-            return "Ask \(store.leadChat.leadName) to plan, delegate, or check \(activeProject ?? "your workspace")…"
-        case .chat:
-            return "Message \(store.defaultChatProvider.displayName) directly in \(activeProject ?? "your workspace")…"
-        case .task:
-            return store.workDraftPlanFirst
-                ? "Describe a task to plan & verify in \(activeProject ?? "your workspace")…"
-                : "Describe a task to build in an isolated worktree…"
+    private var composerSettings: some View {
+        HStack(spacing: 8) {
+            projectSelectorMenu.frame(maxWidth: 160)
+            gearSwitch
+            if currentGear == .task {
+                planFirstToggle
+            } else if currentGear == .chat {
+                ChatModelMenu(store: store)
+                chatEffortMenu
+            }
         }
     }
 
@@ -852,33 +599,25 @@ struct WorkHomeView: View {
     }
 
     private var gearSwitch: some View {
-        HStack(spacing: 2) {
-            gearPill(title: store.leadChat.leadName, active: currentGear == .lead) {
-                store.preferredOrchestrationMode = "lead"
+        Menu {
+            Button("Ask the lead") { store.preferredOrchestrationMode = "lead" }
+            Button("Direct chat") { store.preferredOrchestrationMode = "chat" }
+            Button("New task") { store.preferredOrchestrationMode = "task" }
+            Divider()
+            Menu("Lead prompts") {
+                ForEach(["Catch me up on my tasks and chats", "What needs my attention?",
+                         "Check my subscription usage and agents"], id: \.self) { prompt in
+                    Button(prompt) { store.prepareLeadPrompt(prompt) }
+                }
             }
-            gearPill(title: "Chat", active: currentGear == .chat) {
-                store.preferredOrchestrationMode = "chat"
-            }
-            gearPill(title: "Task", active: currentGear == .task) {
-                store.preferredOrchestrationMode = "task"
-            }
+            .disabled(!store.workDraft.isEmpty || store.workDraft.isSending)
+        } label: {
+            Text(currentGear == .task ? "New task" : submitLabel).font(.callout.weight(.medium)).lineLimit(1)
         }
-        .padding(2.5)
-        .help("Lead: coordinate across projects · Chat: direct streaming CLI · Task: isolated worktree + checks (⌘.)")
-    }
-
-    private func gearPill(title: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 11, weight: active ? .semibold : .medium))
-                .foregroundStyle(active ? ToolrollPalette.ink : ToolrollPalette.muted)
-                .padding(.horizontal, 9)
-                .frame(height: 22)
-                .background(active ? ToolrollPalette.raised : Color.clear, in: Capsule())
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .contentShape(Capsule())
+        .menuStyle(.borderlessButton)
+        .frame(maxWidth: 128)
+        .accessibilityLabel("Send to")
+        .accessibilityValue(submitLabel)
     }
 
     private var chatEffortMenu: some View {
@@ -913,7 +652,7 @@ struct WorkHomeView: View {
             }
             .padding(.horizontal, 8)
             .frame(height: 26)
-            .contentShape(Capsule())
+            .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -921,7 +660,7 @@ struct WorkHomeView: View {
         .help("Reasoning effort level for \(store.directChatModelLabel(provider: store.defaultChatProvider, modelId: store.defaultChatModelId))")
     }
 
-    private var planFirstChip: some View {
+    private var planFirstToggle: some View {
         Button {
             store.workDraftPlanFirst.toggle()
         } label: {
@@ -934,10 +673,10 @@ struct WorkHomeView: View {
             .foregroundStyle(store.workDraftPlanFirst ? ToolrollPalette.ink : ToolrollPalette.muted)
             .padding(.horizontal, 9)
             .frame(height: 26)
-            .contentShape(Capsule())
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .contentShape(Capsule())
+        .contentShape(Rectangle())
         .help("Approve plan and checks before the agent edits files")
     }
 
@@ -987,11 +726,10 @@ struct WorkHomeView: View {
             }
             .padding(.horizontal, 9)
             .frame(height: 26)
-            .contentShape(Capsule())
+            .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .fixedSize()
     }
 
     @ViewBuilder
@@ -1058,8 +796,7 @@ struct WorkHomeView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(ToolrollPalette.raised.opacity(0.55), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+            .background(ToolrollPalette.raised.opacity(0.55), in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
         }
     }
 
@@ -1080,8 +817,8 @@ struct WorkHomeView: View {
                 .foregroundStyle(reachedNow ? ToolrollPalette.danger : ToolrollPalette.ink)
             if !stale {
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.10))
-                    Capsule()
+                    Rectangle().fill(ToolrollPalette.inputLine)
+                    Rectangle()
                         .fill(reachedNow ? ToolrollPalette.danger : ToolrollPalette.ink)
                         .frame(width: 28 * CGFloat(max(0, min(100, percent))) / 100)
                 }
@@ -1101,65 +838,135 @@ struct WorkHomeView: View {
     }
 
     private var needsAttentionSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                StatusGlyph(tone: .needs)
-                Text("Needs you")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.ink)
-                Text("\(needsTotal)")
-                    .font(.system(size: 11))
-                    .foregroundStyle(ToolrollPalette.muted)
+        let items = needItems
+        let current = items.first { $0.id == focusedCard } ?? items.first
+        let key = deckKey + [current?.id ?? ""]
+        return HomePager(items, selection: $focusedCard, animate: !WorkspaceThemeEngine.shared.config.reducedMotion) { item in
+            switch item {
+            case .task(let row): decisionCard(row, detailsKey: key)
+            case .ask(let need): askRow(need)
             }
-            .padding(.horizontal, 4)
-
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(waiting.enumerated()), id: \.element.id) { idx, row in
-                    if idx > 0 { HairlineDivider() }
-                    taskRow(row)
-                }
-                ForEach(Array(asks.enumerated()), id: \.element.id) { idx, need in
-                    if idx > 0 || !waiting.isEmpty { HairlineDivider() }
-                    askRow(need)
-                }
-            }
-            .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
         }
+        .task(id: key) {
+            reviewDetails = nil
+            guard case .task(let row) = current, isReview(row), let client = store.client,
+                  let steps = try? await client.fetchSteps(taskId: row.id),
+                  steps.task.id == row.id, steps.task.title == row.title, let run = steps.review?.run,
+                  row.need?.action?.homeRun == nil || row.need?.action?.homeRun == run,
+                  !Task.isCancelled, client === store.client else { return }
+            reviewDetails = (key, steps, nil, nil)
+            let diff = try? await client.fetchDiff(taskId: row.id, runId: run)
+            guard !Task.isCancelled, client === store.client else { return }
+            reviewDetails = (key, steps, diff, nil)
+            guard diff?.current != false,
+                  let result = try? await client.fetchTaskResult(taskId: row.id, runId: run),
+                  let shot = result.homeScreenshot(task: row.id, run: run),
+                  !Task.isCancelled, client === store.client,
+                  let data = try? await client.fetchAuthenticatedBytes(path: shot.url),
+                  !Task.isCancelled, client === store.client else { return }
+            reviewDetails = (key, steps, diff, HomeFigure(data: data, caption: shot.caption))
+        }
+        .task(id: deckKey) {
+            deck = []
+            let client = store.client
+            let demo = store.activeProfile.isDemo
+            guard !waiting.isEmpty else { return }
+            let response = demo ? DemoFixtures.decideDeck : (try? await client?.fetchDecideDeck())
+            guard !Task.isCancelled, store.client === client, demo == store.activeProfile.isDemo else { return }
+            deckClient = client.map(ObjectIdentifier.init)
+            demoDeck = demo
+            deck = response?.cards ?? []
+        }
+    }
+
+    private var deckKey: [String] {
+        let client = store.client.map { String(describing: ObjectIdentifier($0)) } ?? ""
+        return [client, String(store.activeProfile.isDemo)] + waiting.flatMap { row in
+            [row.id, row.title, row.need?.at ?? "", row.need?.action?.href ?? "",
+             row.group, row.check?.rawValue ?? "", row.problem ?? ""]
+        }
+    }
+
+    private func isReview(_ row: WorkRow) -> Bool {
+        row.group == "review" || row.need?.ask == "review"
+    }
+
+    private func decisionCard(_ row: WorkRow, detailsKey: [String]) -> some View {
+        let review = isReview(row)
+        let action = row.need?.question != nil ? "Answer" : review ? Vocabulary.Verbs.openResult :
+            row.need?.ask == "approve" || row.chip == "Plan ready" ? Vocabulary.Verbs.reviewPlan : "Open task"
+        let details = reviewDetails?.key == detailsKey && reviewDetails?.steps.task.id == row.id ? reviewDetails : nil
+        let steps = details?.steps
+        let run = steps?.review?.run
+        let sameWorkspace = deckClient == store.client.map(ObjectIdentifier.init) && demoDeck == store.activeProfile.isDemo
+        let card = sameWorkspace ? deck.first { $0.taskId == row.id } : nil
+        let preview = card?.homePreview(task: row.id, title: row.title, at: row.need?.at, result: review, run: run ?? row.need?.action?.homeRun)
+        let check = row.checkSummary(steps: steps)
+        let failed = check.tone == .failed || preview?.facts.contains("Checks failed") == true
+        let blockers = steps?.review?.accept.blockers ?? []
+        let problem = row.problem ?? blockers.first
+        let issue = row.check ?? steps?.check
+        let build = steps?.cards.first { $0.key == "build" && $0.state == "done" }?.sentence
+        let message = failed ? "Review the failed checks before continuing." : "Check the latest result."
+        let summary = row.need?.question?.text ?? problem
+            ?? (failed || issue != nil ? message : row.homeSummary(preview: preview?.summary ?? build))
+        var facts = preview?.facts ?? []
+        if let run { facts.append("Build #\(run)") }
+        if let chip = row.chip, chip.hasPrefix("PR #") { facts.append(chip) }
+        let failures = failed ? steps?.cards.filter { $0.key == "checks" && $0.state == "stuck" }.map(\.sentence) ?? [] : []
+        let decision = HomeDecision(kind: row.status == .failed || row.group == "unblock" || problem != nil ? .attention : .decision,
+                                    summary: summary, facts: facts,
+                                    caveats: (preview?.caveats ?? []) + blockers.filter { $0 != summary },
+                                    check: failed ? .failed : issue,
+                                    passed: check.tone == .finished ? check.label : nil,
+                                    pr: steps?.finish?.run == run ? steps?.finish?.pr : nil, failures: failures)
+        let totals = run.flatMap { details?.diff?.homeChanges(task: row.id, run: $0) }
+        let changes = review ? totals : store.liveTile(forTaskId: row.id)?.homeChanges(for: row)
+        return Button {
+            Task { await store.selectTask(row.id) }
+        } label: {
+            HomeDecisionLabel(title: row.title, decision: decision, action: action,
+                              metadata: WorkMetadata(changes, project: row.project, age: row.age, pr: decision.pr),
+                              tone: failed || row.status == .failed ? .failed : .needs, ready: review, figure: details?.figure,
+                              ink: ToolrollPalette.ink, muted: ToolrollPalette.muted,
+                              paper: ToolrollPalette.paper, tint: ToolrollPalette.signal, onTint: ToolrollPalette.onSignal)
+        }
+        .buttonStyle(.plain)
+        .contextMenu { TaskRowMenuItems(store: store, row: row) }
     }
 
     private var activeRunsSection: some View {
         let active = running + queued
+        let chats = activeChats
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                StatusGlyph(tone: running.isEmpty ? .unknown : .running)
-                Text("In flight")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.ink)
-                Text("\(active.count)")
-                    .font(.system(size: 11))
-                    .foregroundStyle(ToolrollPalette.muted)
+            HStack {
+                Text("In progress").font(.headline)
+                Spacer()
+                Button { store.openLiveFleet() } label: {
+                    Image(systemName: "square.grid.2x2").frame(width: 32, height: 32)
+                }
+                .buttonStyle(.plain)
+                .background(ToolrollPalette.paper, in: Circle())
+                .accessibilityLabel("Live fleet").help("Live fleet")
             }
-            .padding(.horizontal, 4)
-
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(active.enumerated()), id: \.element.id) { idx, row in
-                    if idx > 0 { HairlineDivider() }
+                ForEach(active) { row in
                     taskRow(row)
                 }
+                ForEach(chats) { thread in
+                    runningChatRow(thread)
+                }
             }
-            .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+            .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet))
         }
     }
 
     private func runningChatRow(_ thread: AgentChatThread) -> some View {
         Button {
-            expandedFleetSection = nil
             store.selectChatThread(thread.id)
         } label: {
             HStack(spacing: 10) {
-                ToolrollKineticLoader(provider: thread.provider.rawValue, height: 11)
+                StatusGlyph(tone: .running)
                     .frame(width: 14, height: 14)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(thread.title)
@@ -1172,21 +979,18 @@ struct WorkHomeView: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 10)
-                Text(thread.relativeAge)
-                    .font(.system(size: 11))
-                    .foregroundStyle(ToolrollPalette.muted)
+                Text("Working").font(.footnote).foregroundStyle(ToolrollPalette.muted)
             }
             .padding(.horizontal, 12)
-            .frame(height: 44)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
-            .toolrollHoverSurface(cornerRadius: 8, isSelected: false)
+            .toolrollHoverSurface(cornerRadius: DesignTokens.radiusMd, isSelected: false)
         }
         .buttonStyle(.plain)
     }
 
     private func taskRow(_ row: WorkRow) -> some View {
         Button {
-            expandedFleetSection = nil
             Task { await store.selectTask(row.id) }
         } label: {
             HStack(spacing: 10) {
@@ -1197,27 +1001,21 @@ struct WorkHomeView: View {
                         .foregroundStyle(ToolrollPalette.ink)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    Text(subtitle(row))
-                        .font(.system(size: 11))
-                        .foregroundStyle(ToolrollPalette.muted)
-                        .lineLimit(1)
+                    metadata(row).foregroundStyle(ToolrollPalette.muted)
                 }
                 Spacer(minLength: 10)
-                if let chip = row.chip, !chip.isEmpty {
-                    Text(chip)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(ToolrollPalette.muted)
-                        .padding(.horizontal, 7)
-                        .frame(height: 20)
+                if row.check != nil {
+                    Text(row.checkSummary(steps: nil).label).foregroundStyle(ToolrollPalette.muted)
+                } else if row.status == .running && store.liveTile(forTaskId: row.id)?.isPaused != true {
+                    Text("Working").font(.footnote).foregroundStyle(ToolrollPalette.muted)
+                } else {
+                    Text(row.status == .running ? "Paused" : row.word).foregroundStyle(ToolrollPalette.muted)
                 }
-                Text(row.age)
-                    .font(.system(size: 11))
-                    .foregroundStyle(ToolrollPalette.muted)
             }
             .padding(.horizontal, 12)
-            .frame(height: 46)
+            .padding(.vertical, 10)
             .contentShape(Rectangle())
-            .toolrollHoverSurface(cornerRadius: 8, isSelected: false)
+            .toolrollHoverSurface(cornerRadius: DesignTokens.radiusMd, isSelected: false)
         }
         .buttonStyle(.plain)
         .contextMenu { TaskRowMenuItems(store: store, row: row) }
@@ -1227,30 +1025,19 @@ struct WorkHomeView: View {
         let heading = need.title?.isEmpty == false
             ? need.title!
             : (need.line ?? need.ask ?? need.reason ?? "Waiting on you")
+        let canDismiss = need.id.hasPrefix("harness-problem:")
+        let decision = HomeDecision(kind: canDismiss || need.ask == "wrong" ? .attention : .note,
+                                    summary: need.line ?? need.reason)
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                StatusGlyph(tone: .needs)
-                Text(verbatim: heading)
-                    .font(.system(size: 13, weight: need.agentQuote != nil ? .medium : .regular))
-                    .foregroundStyle(ToolrollPalette.ink)
-                    .lineLimit(2)
-                Spacer()
-                if need.id.hasPrefix("harness-problem:") {
-                    Button("Dismiss") {
-                        Task { await store.dismissHarnessProblem(needId: need.id) }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-            }
+            HomeDecisionLabel(title: heading, decision: decision, action: nil,
+                              metadata: WorkMetadata(nil, project: need.project, age: need.age),
+                              tone: need.ask == "wrong" ? .failed : .needs,
+                              ink: ToolrollPalette.ink, muted: ToolrollPalette.muted, paper: ToolrollPalette.paper)
             if let quote = need.agentQuote {
                 let byLine = (quote.count ?? 1) > 1
                     ? "\(quote.attribution) (\(quote.count ?? 1) reports)"
                     : quote.attribution
                 HStack(alignment: .top, spacing: 8) {
-                    Rectangle()
-                        .fill(ToolrollPalette.line)
-                        .frame(width: 2)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(verbatim: byLine)
                             .font(.system(size: 11, weight: .medium))
@@ -1264,34 +1051,30 @@ struct WorkHomeView: View {
                 .padding(.vertical, 6)
                 .padding(.horizontal, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .padding(.leading, 16)
+                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
+                .padding([.horizontal, .bottom], 16)
             }
-            if need.agentQuote != nil, let line = need.line, !line.isEmpty {
-                Text(verbatim: line)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 16)
+            if canDismiss {
+                Button("Dismiss") {
+                    Task { await store.dismissHarnessProblem(needId: need.id) }
+                }
+                .buttonStyle(KitButtonStyle())
+                .padding([.horizontal, .bottom], 16)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, need.agentQuote != nil ? 10 : 8)
-        .frame(minHeight: 42)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet))
     }
 
-    private func subtitle(_ row: WorkRow) -> String {
-        if row.check != nil { return row.checkSummary(steps: nil).label }
-        let what = row.detail?.isEmpty == false ? row.detail! : row.word
-        guard let project = row.project, !project.isEmpty else { return what }
-        return "\(project) · \(what)"
+    private func metadata(_ row: WorkRow) -> WorkMetadata {
+        WorkMetadata(store.liveTile(forTaskId: row.id)?.homeChanges(for: row), project: row.project, age: row.age)
     }
 
     private func submitQuickPrompt() {
         let project = activeProject
         switch currentGear {
         case .lead:
-            store.submitLeadDraft($store.workDraft, project: project)
+            if store.submitLeadDraft($store.workDraft, project: project) != nil { store.openLeadCanvas() }
         case .task:
             store.submitTaskDraft($store.workDraft, project: project, planFirst: store.workDraftPlanFirst)
         case .chat:

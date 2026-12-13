@@ -14,11 +14,10 @@
  * A press mints for exactly what is shown (a header-less read; a moved digest posts nothing), then posts in place
  * (src/browser/act.ts). A lost answer is never called a failure: Home reads the task again and says what it now says.
  */
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { BrowserHomeRow, BrowserWorkspace } from "../../browser-workspace.js";
 import { mintedNonce, mintRead, offersApprove, postInPlace, REDRAW_HOLD_MS, selectionRead, sentence, snapshotOf, taskViewOf, type ApprovalSnapshot } from "../act.js";
 import { KButton, KLinkButton, pressedByPerson } from "../ui/kit/index.js";
-import { isPhone } from "../ui/kit/behavior.js";
 import { FormToken, PlanSheet } from "../ui/index.js";
 
 /** A selection read waits this long after the last move, so arrowing down a long list reads only where it stops. */
@@ -30,8 +29,11 @@ const taskChatHref = (taskId: string): string => `/chat?task=${encodeURIComponen
 type Shown = { phase: "reading" } | { phase: "shown"; snapshot: ApprovalSnapshot | null; sensitive: boolean } | { phase: "unread" };
 type Said = { tone: "refused" | "words" | "checking"; text: string } | null;
 
-export function HomeApproval({ row, onApproved, onChanged, onSettled }: {
+export function HomeApproval({ row, header, preview, facts, onApproved, onChanged, onSettled }: {
   row: BrowserHomeRow;
+  header: (showTaskLink: boolean) => ReactNode;
+  preview: string | null;
+  facts: ReactNode;
   /** The approval was kept: Home takes the row out and selects the next one. */
   onApproved: (id: string) => void;
   /** Something changed that Home's own list should show (a vote, a refusal's re-read): Home reads itself again. */
@@ -75,6 +77,7 @@ export function HomeApproval({ row, onApproved, onChanged, onSettled }: {
   /** Read the selected task again (a prefetch read: never minted). Resolves once it landed or was dropped. */
   const readAgain = async (): Promise<BrowserWorkspace | null | undefined> => {
     const mine = ++generation.current;
+    if (shown.phase === "unread") setShown({ phase: "reading" });
     const workspace = await selectionRead(href);
     if (mine !== generation.current) return undefined;
     accept(workspace);
@@ -88,7 +91,6 @@ export function HomeApproval({ row, onApproved, onChanged, onSettled }: {
     pressing.current = false;
     setShown({ phase: "reading" }); setChanged(false); setSaid(null); setBusy(null);
     armedRef.current = false; setArmed(false);
-    if (isPhone()) return () => { generation.current++; };
     const timer = window.setTimeout(() => {
       void selectionRead(href).then(workspace => { if (mine === generation.current) accept(workspace); });
     }, SELECTION_SETTLE_MS);
@@ -166,21 +168,25 @@ export function HomeApproval({ row, onApproved, onChanged, onSettled }: {
 
   const snapshot = shown.phase === "shown" ? shown.snapshot : null;
   const offer = shown.phase === "shown" && offersApprove(snapshot, shown.sensitive);
-  return <div ref={pane} className="so-home-approval" data-home-approval={shown.phase === "shown" ? (offer ? "approve" : "review") : shown.phase}>
-    {snapshot && <p className="so-open-chip">{snapshot.heading}</p>}
+  return <>{header(offer || shown.phase === "reading")}
+  <div ref={pane} className="so-home-approval" data-home-approval={shown.phase === "shown" ? (offer ? "approve" : "review") : shown.phase}>
+    {snapshot && snapshot.heading !== "Plan ready" && <p className="so-open-chip">{snapshot.heading}</p>}
     {changed && <p className="so-home-changed" role="status" data-home-changed>The plan changed. Read it again.</p>}
-    {shown.phase === "reading" && <p className="so-open-x so-home-reading">Reading the plan…</p>}
+    {shown.phase === "reading" && <p className="so-open-x">{preview || "Reading the plan…"}</p>}
+    {shown.phase === "unread" && <p className="so-open-x">Couldn’t load the plan here.</p>}
     {snapshot?.sheet != null && <PlanSheet key={snapshot.digest} sheet={snapshot.sheet} className="so-home-plan" preview />}
     {offer && snapshot !== null ? <div className="so-home-do">
       <p className="so-home-terms" data-home-terms>{[snapshot.text, snapshot.termsWords].filter(Boolean).join(" ")}</p>
+      {facts}
       <div className="k-acts">
-        <KButton variant="primary" label="Approve" busy={busy === "sending" ? "Approving…" : busy === "checking" ? "Checking…" : false}
+        <KButton variant="primary" label={snapshot.rebuild ? "Approve and retry" : snapshot.sheet?.deliverable === "report" ? "Approve investigation" : "Approve and build"} busy={busy === "sending" ? "Approving…" : busy === "checking" ? "Checking…" : false}
           aria-disabled={!armed || busy !== null ? true : undefined} data-home-approve="" onClick={event => { if (pressedByPerson(event)) void press(); }} />
-        <a className="k-link" href={taskChatHref(snapshot.taskId)} data-home-changes="">Request changes</a>
+        <KLinkButton href={taskChatHref(snapshot.taskId)} data-home-changes="" label="Request changes" />
       </div>
-    </div> : shown.phase !== "reading" && <div className="k-acts">
-      <KLinkButton variant="primary" label="Review the plan" href={href} data-full-load="" data-home-review="" />
-    </div>}
+    </div> : <>{facts}{shown.phase !== "reading" && <div className="k-acts">
+      {shown.phase === "unread" && <KButton label="Retry" onClick={() => void readAgain()} />}
+      <KLinkButton label="Review the plan" href={href} data-full-load="" data-home-review="" />
+    </div>}</>}
     {said && <p className={`so-home-said${said.tone === "refused" ? " is-refused" : ""}`} role="status" data-home-said={said.tone}>{said.text}</p>}
-  </div>;
+  </div></>;
 }

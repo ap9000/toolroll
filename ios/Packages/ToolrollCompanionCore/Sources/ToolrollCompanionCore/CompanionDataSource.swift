@@ -213,6 +213,10 @@ public protocol CompanionDataSource: Sendable {
     func roadmapComment(_ request: CompanionRoadmapCommentRequest) async throws -> RoadmapMutatedResponse
 
     // MARK: Toolroll updates (`update.v1`, CompanionUpdate.swift, operators only, exact attempt binding)
+    func agentSettings(project: String, check: Bool) async throws -> AgentSettings
+    func modelChallenge(_ change: ModelChange) async throws -> ApprovalChallengeResponse
+    func setModel(_ change: ModelChange, challenge: String, assertion: WebAuthnAssertion) async throws -> AgentSettings
+
     func updateStatus() async throws -> UpdateStatus
     func updateChallenge(action: UpdateActionKind, attemptId: String?, from: String?, to: String?, when: UpdateWhen?, at: String?, escalate: Bool?) async throws -> ApprovalChallengeResponse
     func startUpdate(when: UpdateWhen, at: String?, version: String?, escalate: Bool, attemptId: String?, challenge: String, assertion: WebAuthnAssertion) async throws -> UpdateActedResponse

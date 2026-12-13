@@ -119,7 +119,7 @@ public enum RoadmapKeymap {
         RoadmapShortcutBinding(keys: "Shift+P", displayKeys: "⇧P", says: "set project", resolution: .action(.project)),
         RoadmapShortcutBinding(keys: "Cmd+M", displayKeys: "⌘M", says: "add comment", resolution: .action(.comment)),
         RoadmapShortcutBinding(keys: "Cmd+Enter", displayKeys: "⌘⏎", says: "submit form or comment", resolution: .action(.submit)),
-        RoadmapShortcutBinding(keys: "Cmd+.", displayKeys: "⌘.", says: "copy item ID", resolution: .action(.copyId)),
+        RoadmapShortcutBinding(keys: "Shift+Cmd+.", displayKeys: "⇧⌘.", says: "copy item ID", resolution: .action(.copyId)),
         RoadmapShortcutBinding(keys: "Shift+Cmd+,", displayKeys: "⇧⌘,", says: "copy item link", resolution: .action(.copyUrl)),
         RoadmapShortcutBinding(keys: "m r", displayKeys: "m r", says: "relate to item", resolution: .action(.depRelates)),
         RoadmapShortcutBinding(keys: "m x", displayKeys: "m x", says: "mark blocking", resolution: .action(.depBlocks)),
@@ -134,6 +134,7 @@ public enum RoadmapKeymap {
         let lower = input.key.lowercased()
         if input.command && !input.option && !input.control {
             if input.shift {
+                if input.key == "." || input.key == ">" { return "Shift+Cmd+." }
                 if input.key == "," || input.key == "<" { return "Shift+Cmd+," }
                 return nil
             }
@@ -143,7 +144,6 @@ public enum RoadmapKeymap {
             case "k": return "Cmd+K"
             case "d": return "Cmd+D"
             case "m": return "Cmd+M"
-            case ".": return "Cmd+."
             case "enter", "return", "\r", "\n": return "Cmd+Enter"
             default: return nil
             }

@@ -19,6 +19,13 @@ public final class WorkspaceThemeEngine {
     private init() {
         if preview {
             self.config = WorkspaceAppearanceConfig()
+            #if DEBUG
+            let args = CommandLine.arguments
+            if args.contains("--screen"), let index = args.firstIndex(of: "--appearance"),
+               args.indices.contains(index + 1), ["light", "dark"].contains(args[index + 1]) {
+                config.activeTheme = args[index + 1]
+            }
+            #endif
             return
         }
         self.config = WorkspaceThemeStore.load()
@@ -83,17 +90,10 @@ public final class WorkspaceThemeEngine {
     }
 
     public var snappyAnimation: Animation? {
-        config.reducedMotion ? nil : .snappy(duration: 0.16)
+        config.reducedMotion ? nil : .snappy(duration: DesignTokens.motionFast)
     }
 
     public var preferredColorScheme: ColorScheme? {
-        if let custom = config.effectiveCustomPalette {
-            switch custom.base.lowercased() {
-            case "light": return .light
-            case "dark", "high-contrast": return .dark
-            default: return nil
-            }
-        }
         switch config.activeTheme.lowercased() {
         case "light": return .light
         case "dark", "high-contrast": return .dark
@@ -127,107 +127,38 @@ public final class WorkspaceThemeEngine {
 
 @MainActor
 public enum ToolrollPalette {
-    private static func dynamic(light: UInt32, dark: UInt32) -> Color {
-        ToolrollColor.dynamic(light: light, dark: dark)
+    private static var theme: ToolrollSharedUI.Theme {
+        ToolrollSharedUI.Theme(rawValue: WorkspaceThemeEngine.shared.config.activeTheme) ?? .system
     }
 
-    private static func fromHex(_ raw: String?) -> Color? {
-        guard let rgb = WorkspaceThemeStore.parseHex(raw) else { return nil }
-        return Color(red: rgb.r, green: rgb.g, blue: rgb.b)
-    }
-
-    private static var custom: CustomThemePalette? {
-        WorkspaceThemeEngine.shared.config.effectiveCustomPalette
-    }
-
-    private static var isHighContrast: Bool {
-        WorkspaceThemeEngine.shared.config.activeTheme.lowercased() == "high-contrast"
-    }
-
-    public static var ground: Color {
-        fromHex(custom?.ground) ?? dynamic(light: 0xEFEFEF, dark: isHighContrast ? 0x000000 : 0x0B0B0B)
-    }
-    public static var paper: Color {
-        fromHex(custom?.paper) ?? dynamic(light: 0xFFFFFF, dark: isHighContrast ? 0x080808 : 0x161616)
-    }
-    public static var raised: Color {
-        fromHex(custom?.raised ?? custom?.fill) ?? dynamic(light: 0xF5F5F5, dark: isHighContrast ? 0x141414 : 0x1C1C1C)
-    }
-    public static var ink: Color {
-        fromHex(custom?.ink) ?? dynamic(light: 0x171717, dark: isHighContrast ? 0xFFFFFF : 0xEDEDED)
-    }
-    public static var inverseInk: Color {
-        fromHex(custom?.selectionInk ?? custom?.ground) ?? dynamic(light: 0xFFFFFF, dark: 0x0B0B0B)
-    }
-    public static var muted: Color {
-        fromHex(custom?.muted) ?? dynamic(light: 0x666666, dark: isHighContrast ? 0xCCCCCC : 0xA1A1A1)
-    }
-    public static var line: Color {
-        fromHex(custom?.line).map { $0.opacity(0.42) } ?? dynamic(light: 0xE6E6E6, dark: isHighContrast ? 0x525252 : 0x262626)
-    }
-    public static var inputLine: Color {
-        fromHex(custom?.line).map { $0.opacity(0.68) } ?? dynamic(light: 0xD4D4D4, dark: isHighContrast ? 0x7A7A7A : 0x323238)
-    }
-    public static var live: Color {
-        fromHex(custom?.live ?? custom?.selection) ?? dynamic(light: 0x0D74CE, dark: 0x70B8FF)
-    }
-    public static var success: Color {
-        fromHex(custom?.success) ?? dynamic(light: 0x218358, dark: 0x3DD68C)
-    }
-    public static var danger: Color {
-        fromHex(custom?.danger) ?? dynamic(light: 0xC4320A, dark: 0xFF977D)
-    }
+    public static var ground: Color { DesignTokens.surfaceWindow }
+    public static var paper: Color { DesignTokens.surfaceCell }
+    public static var raised: Color { DesignTokens.surfaceRaised }
+    public static var ink: Color { DesignTokens.textPrimary }
+    public static var inverseInk: Color { DesignTokens.surfaceContent }
+    public static var muted: Color { DesignTokens.textSecondary }
+    public static var line: Color { DesignTokens.separator }
+    public static var inputLine: Color { DesignTokens.separator }
+    public static var live: Color { DesignTokens.statusWorking }
+    public static var success: Color { DesignTokens.statusDone }
+    public static var danger: Color { DesignTokens.statusFailed }
+    public static var warning: Color { DesignTokens.statusNeeds }
     public static var signal: Color {
-        ToolrollColor.signal(for: WorkspaceThemeEngine.shared.config.accent, fallback: ink)
+        ToolrollColor.signal(for: WorkspaceThemeEngine.shared.config.accent, fallback: DesignTokens.tintAction)
     }
-
     public static var onSignal: Color {
-        ToolrollColor.onSignal(for: WorkspaceThemeEngine.shared.config.accent, fallback: inverseInk)
+        ToolrollColor.onSignal(for: WorkspaceThemeEngine.shared.config.accent, fallback: DesignTokens.tintOnAction)
     }
-
     public static var signalSoft: Color {
-        ToolrollColor.signalSoft(for: WorkspaceThemeEngine.shared.config.accent, fallback: raised)
+        ToolrollColor.signalSoft(for: WorkspaceThemeEngine.shared.config.accent, fallback: DesignTokens.selection)
     }
-
-    public static var warning: Color {
-        fromHex(custom?.warning) ?? signal
-    }
-    public static var codeBg: Color {
-        fromHex(custom?.ground) ?? dynamic(light: 0xFAFAFA, dark: isHighContrast ? 0x040404 : 0x111111)
-    }
-    public static var composer: Color {
-        fromHex(custom?.fill ?? custom?.raised) ?? dynamic(light: 0xF2F2F2, dark: 0x242424)
-    }
-    public static var selection: Color {
-        if let sel = fromHex(custom?.selection) {
-            return sel.opacity(0.22)
-        }
-        return dynamic(light: 0xE5E5E5, dark: 0x262626)
-    }
-
-    public static var chatBubble: Color {
-        fromHex(custom?.chatBubble) ?? raised
-    }
-
-    public static var chatBubbleInk: Color {
-        if let explicit = fromHex(custom?.chatBubbleInk) {
-            return explicit
-        }
-        if let rgb = WorkspaceThemeStore.parseHex(custom?.chatBubble) {
-            let lum = ToolrollColor.relativeLuminance(r: rgb.r, g: rgb.g, b: rgb.b)
-            return lum > 0.28
-                ? Color(red: 0x17 / 255.0, green: 0x17 / 255.0, blue: 0x17 / 255.0)
-                : Color(red: 0xEF / 255.0, green: 0xEF / 255.0, blue: 0xF1 / 255.0)
-        }
-        return ink
-    }
-
-    public static var chatBubbleBorder: Color {
-        if WorkspaceThemeStore.parseHex(custom?.chatBubble) != nil {
-            return chatBubbleInk.opacity(0.16)
-        }
-        return line
-    }
+    public static var codeBg: Color { theme.colors.surfaceContent }
+    public static var composer: Color { DesignTokens.surfaceRaised }
+    public static var selection: Color { DesignTokens.selection }
+    public static var chatBubble: Color { theme == .system ? raised : theme.colors.surfaceContent }
+    public static var chatBubbleInk: Color { ink }
+    public static var chatBubbleBorder: Color { .clear }
+    static var terminal: ThemeColors { theme.colors }
 }
 
 public struct HairlineDivider: View {
@@ -258,11 +189,11 @@ public struct StatusChip: View {
             self.label = label
         } else {
             switch tone {
-            case .needs: self.label = "Needs you"
-            case .running: self.label = "Running"
-            case .queued: self.label = "Queued"
+            case .needs: self.label = Vocabulary.Status.needsYou.word
+            case .running: self.label = Vocabulary.Marks.running.word
+            case .queued: self.label = Vocabulary.Status.queued.word
             case .finished: self.label = "Finished"
-            case .failed: self.label = "Failed"
+            case .failed: self.label = Vocabulary.Status.failed.word
             case .unknown: self.label = "Task"
             }
         }
@@ -312,12 +243,8 @@ private struct KitButtonBody: View {
             .padding(.horizontal, compact ? 9 : 12)
             .padding(.vertical, compact ? 4.5 : 6)
             .foregroundStyle(foreground)
-            .background(background, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(border, lineWidth: variant == .primary ? 0 : 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .background(background, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
             .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1.0) : 0.36)
             .onHover { hovering in
                 isHovered = hovering
@@ -340,18 +267,9 @@ private struct KitButtonBody: View {
             return ToolrollPalette.signal
         case .ghost:
             if configuration.isPressed { return ToolrollPalette.selection }
-            if isHovered && isEnabled { return ToolrollPalette.raised }
-            return ToolrollPalette.paper
+            return ToolrollPalette.ink.opacity(isHovered && isEnabled ? 0.14 : 0.09)
         case .danger:
             return configuration.isPressed ? ToolrollPalette.danger.opacity(0.18) : ToolrollPalette.danger.opacity(isHovered && isEnabled ? 0.13 : 0.08)
-        }
-    }
-
-    private var border: Color {
-        switch variant {
-        case .primary: return .clear
-        case .ghost: return isHovered && isEnabled ? ToolrollPalette.muted : ToolrollPalette.inputLine
-        case .danger: return ToolrollPalette.danger.opacity(0.45)
         }
     }
 }
@@ -511,13 +429,9 @@ private struct ToolrollIconButtonBody: View {
                 isActive
                     ? ToolrollPalette.paper
                     : (isHovered && isEnabled ? ToolrollPalette.raised : Color.clear),
-                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous)
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(isActive ? ToolrollPalette.line : Color.clear, lineWidth: 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
             .opacity(isEnabled ? (configuration.isPressed ? 0.78 : 1.0) : 0.35)
             .onHover { isHovered = $0 }
     }
@@ -537,12 +451,10 @@ public extension View {
             } else {
                 self
                     .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
             }
         } else {
             self
                 .background(ToolrollPalette.paper, in: Capsule())
-                .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
         }
     }
 
@@ -555,18 +467,10 @@ public extension View {
             } else {
                 self
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .strokeBorder(ToolrollPalette.inputLine, lineWidth: 1)
-                    )
             }
         } else {
             self
                 .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(ToolrollPalette.inputLine, lineWidth: 1)
-                )
         }
     }
 }
@@ -576,26 +480,10 @@ public extension Color {
     static func fromTerminal(_ tc: TerminalColor, isForeground: Bool) -> Color {
         switch tc {
         case .default:
-            return isForeground ? ToolrollPalette.ink : .clear
+            return isForeground ? ToolrollPalette.terminal.terminalForeground : .clear
         case .ansi(let code):
-            switch code {
-            case 0: return Color(red: 0.15, green: 0.15, blue: 0.15)
-            case 1: return ToolrollPalette.danger
-            case 2: return ToolrollPalette.success
-            case 3: return Color(red: 0.90, green: 0.72, blue: 0.16)
-            case 4: return ToolrollPalette.live
-            case 5: return Color(red: 0.62, green: 0.36, blue: 0.82)
-            case 6: return Color(red: 0.12, green: 0.62, blue: 0.68)
-            case 7: return ToolrollPalette.muted
-            case 8: return ToolrollPalette.muted.opacity(0.8)
-            case 9: return ToolrollPalette.danger
-            case 10: return ToolrollPalette.success
-            case 11: return Color(red: 1.0, green: 0.79, blue: 0.09)
-            case 12: return ToolrollPalette.live
-            case 13: return Color(red: 0.78, green: 0.50, blue: 0.94)
-            case 14: return Color(red: 0.25, green: 0.78, blue: 0.84)
-            default: return ToolrollPalette.ink
-            }
+            let ansi = ToolrollPalette.terminal.terminalAnsi
+            return ansi.indices.contains(Int(code)) ? ansi[Int(code)] : ToolrollPalette.terminal.terminalForeground
         case .palette(let idx):
             if idx < 16 { return fromTerminal(.ansi(idx), isForeground: isForeground) }
             if idx >= 232 {

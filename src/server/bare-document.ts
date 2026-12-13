@@ -1,24 +1,17 @@
 /**
  * Chromeless bare document helpers (`bareDocument`, `bareOutPage`, `bareInlineDocument`,
- * `focusDocument`, theme/accent helpers, `BRAND_HTML`, `DESIGN_CONTRACT`) extracted from
+ * `focusDocument`, theme/accent helpers, `BRAND_HTML`) extracted from
  * `src/server/chrome.ts`, backed by `WORKSPACE_STYLE` (`src/browser-shell.ts`) without
  * `console.css` or `shell()`.
  */
 import { accentStyle } from "../accent-colors.js";
 import { WORKSPACE_STYLE } from "../browser-shell.js";
 import { attributes, html, joinHtml, scriptElement, styleElement, type Html, type HtmlValue } from "../html.js";
+import { kitSprite } from "./kit.js";
 import { requestContext } from "./request-context.js";
 
 /** The brand, as the workspace sidebar shows it. */
 const BRAND_HTML = html`<span class="so-brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>Toolroll`;
-
-/** The design contract every page carries (impeccable direction, 2026-09-27). */
-const DESIGN_CONTRACT = html`<!-- THESIS: a control plane that stays quiet until a person is needed; it refuses the dashboard default of coloured status everywhere and an accent on every button.
-OWN-WORLD: a neutral grey frame with paper sheets inset into it (Arc, Linear), Geist for words and Geist Mono for machine facts, ink for every act a person can take, one chart magenta only for what waits on a person plus focus and selection; hairlines and one soft sheet shadow, no glass, no gradients.
-STORY: glance, see the accent count, open the one thing that needs you, act with the one accent verb, leave.
-FIRST VIEWPORT: sidebar on the frame (accent mark, ink New task, the current page as a raised pill, the accent needs-you count); the main sheet with a 52px header over compact 13px rows; the Crew sheet beside it.
-FORM: the Raycast and Arc canon, user-pinned; seed 9c849086.
-FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, and DESIGN.md -->`;
 
 /** The person's pinned theme from their own cookie; null follows the device. */
 export function pinnedTheme(cookieHeader: string | undefined): "light" | "dark" | null {
@@ -44,6 +37,8 @@ function accentHead(): Html {
 export type BareDocumentOptions = {
   title: string;
   body: HtmlValue;
+  /** browserWorkspaceDocument supplies the sprite for both renders. */
+  workspace?: boolean;
   refreshSeconds?: number;
   live?: { nonce: string; script: string; fallbackRefresh?: boolean };
 };
@@ -70,12 +65,13 @@ export function bareDocument(options: BareDocumentOptions): Html {
       html`<link rel="icon" href="/icon.svg" type="image/svg+xml">`,
       ...(options.refreshSeconds === undefined ? [] : [html`<meta http-equiv="refresh" content="${Math.max(5, Math.floor(options.refreshSeconds))}">`]),
       ...(options.live?.fallbackRefresh !== true ? [] : [html`<noscript><meta http-equiv="refresh" content="30"><style>@view-transition { navigation: none; }</style></noscript>`]),
-      html`<title>${options.title}</title><link rel="stylesheet" href="${WORKSPACE_STYLE.path}">${accentHead()}</head><body>${DESIGN_CONTRACT}`,
+      html`<title>${options.title}</title><link rel="stylesheet" href="${WORKSPACE_STYLE.path}">${accentHead()}</head><body>`,
     ],
     "\n",
   );
   const tail = options.live === undefined ? html`</body></html>` : html`${scriptElement(options.live.script, { nonce: options.live.nonce })}</body></html>`;
-  return joinHtml([head, html`<main>`, options.body, html`</main>`, tail], "\n");
+  const main = html`<main>${options.body}</main>`;
+  return joinHtml([head, options.workspace ? "" : kitSprite(main), main, tail], "\n");
 }
 
 function outPage(options: { brand: Html; brandHref?: string; title: string; sub?: HtmlValue; note?: HtmlValue; body?: HtmlValue; foot?: HtmlValue }): Html {

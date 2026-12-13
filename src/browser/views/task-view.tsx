@@ -1,4 +1,4 @@
-/** One task (src/design/KIT.md, docs/plans/task-page-steps.md): a reading page in one centred column. The title and
+/** One task (DESIGN.md, docs/plans/task-page-steps.md): a reading page in one centred column. The title and
  * its meta, Full record, Activity and Details; then the steps are the page — Plan, Approval, Build, Checks, Ready (four
  * for a report) as step rows: a finished step is one line that opens on press, the step happening now is open and
  * holds the one action, a step not reached is one grey line. Under the rows, "More about this task". Forms, ceremonies
@@ -7,6 +7,7 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type MouseEvent, type ReactNode, type SyntheticEvent } from "react";
 import type { MoveTaskRef } from "./move-to-roadmap-dialog.js";
 import { freshDraft, loadDraft, saveDraft, SteerNote, UnsentNote, type SteerDraft } from "./steer-composer.js";
+import { VOCABULARY } from "../../design/vocabulary.js";
 import { HEADLINES, type Headline } from "../../task-status.js";
 import { PlanSheet, PostForm, StepUpContext } from "../ui/index.js";
 import { CheckProgressLine, CompletionReceiptCard, MilestoneProgress, TaskStatusFallbackCard } from "../ui/task-parts.js";
@@ -20,7 +21,7 @@ import { useApprovalPost } from "./approval-form.js";
 import { DecisionCard, type TaskDecideData } from "./decision-card.js";
 import { PlanEditor, TaskApprovalCard, TaskCancelForm, TaskLeadCard, TaskPlanCard, TaskSectionBody } from "./task-view-parts.js";
 import {
-  KApprove, KButton, KChip, KCount, KDisclose, KDocHeader, KDock, KEmpty, KFacts, KHeadlineChip, KInfoLine, KLinkButton, KNote, KOverlay, KRow, KSelect,
+  KApprove, KButton, KChip, KCount, KDisclose, KDocHeader, KDock, KEmpty, KFacts, KHeadlineChip, KIcon, KInfoLine, KLinkButton, KNote, KOverlay, KRow, KSelect,
   KNotice, KSlots, KStepRows, KTextarea, KTiming, KWork, KWorkRecords, KWorkSubagents, openOverlay, useConversation, useKMenu, usePasswordAsked, type KStepRowItem,
 } from "../ui/kit/index.js";
 import { RETRY_NOTE_LIMIT } from "../../needs-you.js";
@@ -92,7 +93,7 @@ function useNarrow(): boolean {
 }
 
 /**
- * Below 1100px the open work panel is a kit overlay (src/design/KIT.md "Overlays"): a scrim, the page behind it inert,
+ * Below 1100px the open work panel is a kit overlay (DESIGN.md "Overlays"): a scrim, the page behind it inert,
  * Tab kept inside, Escape and the scrim close it, focus back on what opened it. Nothing under it can be reached or
  * pressed while it is open. Beside the rows (1100px and wider) it is part of the page and none of this applies.
  */
@@ -248,7 +249,7 @@ function RecheckStopped({ form, label }: { form: NonNullable<BrowserTaskView["re
   </PostForm>;
 }
 
-/** The plan's approval (src/design/KIT.md "Approval"): four fixed slots, waiting. The act asks for a password only
+/** The plan's approval (DESIGN.md "Approval"): four fixed slots, waiting. The act asks for a password only
  * when the rules say so: a password popover when one is needed, one click with Passwordless on or a password
  * remembered on this computer, and nothing to press when a rule approves automatically. The approval covers exactly
  * what was shown: the box keeps the terms it first showed, and says so when newer ones arrive. */
@@ -433,7 +434,7 @@ function approvedWords(approved: NonNullable<BrowserTaskView["approved"]>): stri
     : `Approved by ${approved.by} · ${at}${approved.how === "" ? "" : ` · ${approved.how}`}`;
 }
 
-/** The status box: chip and heading, one sentence, the one act, and a terms line (src/design/KIT.md "Approval"
+/** The status box: chip and heading, one sentence, the one act, and a terms line (DESIGN.md "Approval"
  * slots). A live build says the step it is on, or the step it is stuck on with the act that helps; Pause, Resume and
  * Stop sit beside it. A failed task says what it missed and offers Retry with its note. The recorded reasons sit
  * under More. */
@@ -699,7 +700,7 @@ function BuildSteps({ steps }: { steps: NonNullable<NonNullable<BrowserTaskView[
   const WORD = { pending: "not started", current: "in progress", completed: "done", blocked: "stuck" } as const;
   return <ol className="so-build-steps" aria-label="Plan steps" data-build-steps="">
     {steps.map((step, index) => <li key={index} data-state={step.state} aria-current={step.state === "current" ? "step" : undefined}>
-      <span className="so-build-step-mark" aria-hidden="true">{step.state === "completed" ? "" : index + 1}</span>
+      <span className="so-build-step-mark" aria-hidden="true">{step.state === "completed" ? <KIcon mark={VOCABULARY.marks.passed} /> : index + 1}</span>
       <span>{step.title}<span className="k-sr">, {WORD[step.state]}</span></span>
     </li>)}
   </ol>;
@@ -796,7 +797,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
   const loadedResult = useRef(view.result ?? null);
   const hasResult = loadedResult.current !== null;
   const rows = view.steps ?? null;
-  // The approval keeps the terms it first showed (src/design/KIT.md): a refresh never swaps them under a person's hands.
+  // The approval keeps the terms it first showed (DESIGN.md): reloading never swaps them under a person's hands.
   const shownApproval = useRef(view.approve ?? null);
   if (shownApproval.current === null && view.approve != null) shownApproval.current = view.approve;
   const approve = view.approve != null ? shownApproval.current : null;
@@ -1015,7 +1016,10 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
   const items: KStepRowItem[] = (rows ?? []).map(row => {
     const here = row.state === "current" || row.state === "stuck";
     const rowNeedsYou = decide !== null && row.key === "approve" ? false : row.needsYou;
-    return { key: row.key, label: row.label, mark: row.mark, sentence: row.sentence, needsYou: rowNeedsYou, current: here,
+    const building = row.key === "build" && row.mark === "live" && row.state === "current";
+    const waiting = building && (view.progress?.stuck != null || view.pause?.state != null || view.progress?.steps?.some(step => step.state === "blocked"));
+    const sentence = !building ? row.sentence : waiting ? null : <span role="status" className="so-shimmer">Working…</span>;
+    return { key: row.key, label: row.label, mark: waiting ? "wait" : row.mark, sentence, needsYou: rowNeedsYou, current: here,
       at: row.at, when: row.at === null ? "" : threadWhen(row.at), body: row.opens || here ? bodyOf(row) : undefined,
       toggle: row.opens && !here && !(row.key === "approve" && approve !== null && decide === null), open: here || opened.has(row.key) || (row.key === "approve" && approve !== null && decide === null) };
   });

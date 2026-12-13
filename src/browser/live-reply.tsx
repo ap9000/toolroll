@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { BrowserWorkspace } from "../browser-workspace.js";
 import type { LeadLiveTool } from "../lead-progress.js";
 import { replyPieces } from "../reply-shape.js";
-import { KDisclose } from "./ui/kit/index.js";
+import { VOCABULARY } from "../design/vocabulary.js";
+import { KDisclose, KIcon } from "./ui/kit/index.js";
 import { roomName, useLiveRoom } from "./live.js";
 import { Message, MessageContent } from "./ui/conversation.js";
 
@@ -98,6 +99,8 @@ export function LiveReplyBubble({ live, leadName, look = "bubble" }: { live: Liv
         const state = tool.state === "running" && !active ? "unknown" : tool.state;
         const words = state === "succeeded" ? "Done" : state === "failed" ? "Failed" : state === "running" ? "Running" : "Outcome not reported";
         return <li key={tool.id} data-state={state} data-done={state === "succeeded" ? "true" : "false"}>
+          <span className="so-glyph">{state !== "unknown" && <KIcon mark={state === "running" ? VOCABULARY.marks.running :
+            state === "succeeded" ? VOCABULARY.marks.passed : VOCABULARY.marks.failed} />}</span>
           <div><span>{tool.label}</span><span className="so-tool-status"> · {words}</span>
             {tool.state === "failed" && <p className="so-tool-reason">{tool.reason}</p>}
           </div>
@@ -107,7 +110,7 @@ export function LiveReplyBubble({ live, leadName, look = "bubble" }: { live: Liv
   </KDisclose>;
   const lost = live?.disconnected === true ? "" : undefined;
   if (look === "lead") {
-    const line = status !== "" && <span className="so-working lc-thinking" role="status" data-live-status><span className="lc-dots" aria-hidden="true"><i /><i /><i /></span>{status}</span>;
+    const line = status !== "" && <span className="so-working lc-thinking" role="status" data-live-status>{active && <KIcon mark={VOCABULARY.marks.running} />}{status}</span>;
     const nothingYet = tools.length === 0 && text === "";
     return <article className="lc-msg lc-lead lc-live so-live-reply" data-live-reply data-live-lost={lost} aria-label={`${leadName} is replying`}>
       <header className="lc-who"><ChatMark /><b>{leadName}</b>{nothingYet && line}</header>
@@ -122,7 +125,7 @@ export function LiveReplyBubble({ live, leadName, look = "bubble" }: { live: Liv
     <div className="so-message-label">{leadName}</div>
     <MessageContent>
       {text !== "" && <LiveText text={text} writing={writing} />}
-      {status !== "" && <div className="so-working" role="status" data-live-status><span className="so-live-dot" />{status}</div>}
+      {status !== "" && <div className="so-working" role="status" data-live-status>{active && <KIcon mark={VOCABULARY.marks.running} />}{status}</div>}
       {toolList}
     </MessageContent>
   </Message>;

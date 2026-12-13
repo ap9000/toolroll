@@ -1259,11 +1259,6 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     serveInstallAsset(response, url.pathname, respond);
   }
 
-  async function fontAsset(ctx: EdgeContext): Promise<void> {
-    const { response, url } = ctx;
-    serveInstallAsset(response, url.pathname, respond);
-  }
-
   async function desktopHealth(ctx: EdgeContext): Promise<void> {
     const { response, url } = ctx;
     const identity = options.desktopIdentity;
@@ -1386,7 +1381,6 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     "edge.browser-asset": browserAsset,
     "edge.workspace-style": workspaceStyle,
     "edge.install-asset": installAsset,
-    "edge.font": fontAsset,
     "edge.desktop-health": desktopHealth,
   });
   // ---- Adding a repository: the picker and the checks every addition passes ---------------------------------------

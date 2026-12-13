@@ -1,3 +1,4 @@
+import { leadConfigFor } from "./project-lead.js";
 import { handoffIntentTerms, parseHandoffIntentInput } from "./agent-handoff.js";
 import { parseFeedbackImage, type FeedbackImage } from "./result-review.js";
 /** Shared membership-chat identity, proposal previews and result links. Transport adapters never grant authority. */
@@ -94,7 +95,12 @@ export function resolveChannelLead(
   /** Which of the person's threads: the lead conversation (a chat app's), or a task's own (the iPhone app's task chat). */
   scope: LeadThreadScope = LEAD_THREAD,
 ): ResolvedLead {
-  const config = store.getChatConfig();
+  return store.transact(() => resolveLocked(store, binding, repos, now, scope));
+}
+
+function resolveLocked(store: Store, binding: { approver: string; approverGeneration: number },
+  repos: readonly string[], now: Date, scope: LeadThreadScope): ResolvedLead {
+  const config = leadConfigFor(store, scope.kind === "project" ? scope.key : null);
   if (config === null) {
     return {
       ok: false,
@@ -135,7 +141,7 @@ export function resolveChannelLead(
   const threadMismatch =
     liveThread !== null && liveThread.ceilingDigest !== who.ceilingDigest;
   // Replacing either would end a turn still running on the computer.
-  if ((sessionMismatch || threadMismatch) && store.liveLeadTurnFor(who.name) !== null)
+  if ((session === null || sessionMismatch || threadMismatch) && store.personalLeadBusy(who.name))
     return { ok: false, reason: "busy", said: null };
   let startedSession = false;
   if (session === null || sessionMismatch) {

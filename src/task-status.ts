@@ -10,6 +10,7 @@
  * doesn't undo the outcome (a pull request that couldn't open, shortened
  * output) is an ink note on its own row with one action; the exact
  * technical reason stays one tap away in `why`. */
+import { VOCABULARY } from "./design/vocabulary.js";
 import { DEFAULT_LEAD_NAME } from "./lead-identity.js";
 import { html, type Html } from "./html.js";
 import type { AssignmentSnapshot } from "./assignment.js";
@@ -21,7 +22,8 @@ export type { WaitKey } from "./needs-you.js";
 export const replacedWords = (successor: string): string => `Replaced by ${successor}`;
 const REPLACED = /^Replaced by \S+/;
 /** Waiting: a reason no person can act on, worded as what it waits for (needs-you.ts). */
-export const HEADLINES = ["Queued", "Planning", "Needs you", "Waiting", "Building", "Ready", "Complete", "Failed", "Stopped"] as const;
+export const HEADLINES = Object.freeze(Object.values(VOCABULARY.status)
+  .filter(status => status.word !== VOCABULARY.status.notInstalled.word).map(status => status.word));
 export type Headline = (typeof HEADLINES)[number];
 export type HeadlineTone = "neutral" | "live" | "attention" | "ready" | "success" | "danger";
 export const HEADLINE_TONE: Readonly<Record<Headline, HeadlineTone>> = {
@@ -33,7 +35,7 @@ export const HEADLINE_TONE: Readonly<Record<Headline, HeadlineTone>> = {
 const CHECKS_LABEL = "Project checks";
 const PR_CI_LABEL = "PR CI";
 /** The one verb for opening a saved result, on every surface. */
-export const OPEN_RESULT = "Open result";
+export const OPEN_RESULT = VOCABULARY.verbs.openResult;
 /** A machine-run check under way (a prepared candidate: no agent runs), on every surface that has no richer words. */
 export const MACHINE_CHECK_RUNNING = "Running the check on the prepared version.";
 

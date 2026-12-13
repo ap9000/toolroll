@@ -1,5 +1,6 @@
 ---
 source: crates/toolroll-tui/tests/take_over.rs
+assertion_line: 555
 expression: "screen(&mut app, 60, 24)"
 ---
 " Toolroll  · shop         ◐ 2 working  NARROW   2 need you  "
@@ -7,7 +8,7 @@ expression: "screen(&mut app, 60, 24)"
 "│ Live · Steps · Diff · Terminal         2 of 5 · Esc list │"
 "│ Add CSV export                                           │"
 "│ Claude sonnet · The build finished · 0s · attempt 1      │"
-"│ ✓ Build ── – Checks ──  ● Ready                          │"
+"│ ✓ Build ── – Checks ──  ! Ready                          │"
 "│ ╭ Open build shell ────────────────────────────────────╮ │"
 "│ │                                                      │ │"
 "│ │ [1 Shell] 2 Claude Code 3 Codex 4 Gemini             │ │"

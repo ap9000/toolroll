@@ -90,8 +90,7 @@ describe("the Agents board", () => {
     expect(peek.headers.get("location")).toBe("/agents");
 
     const empty = await page("/agents", cookie);
-    // Agents is off the rail (Work · Chat · Settings, S2a): its pages sit under Settings.
-    expect(empty.navigation.find(item => item.label === "Settings")).toMatchObject({ href: "/settings", active: true });
+    expect(empty.navigation.find(item => item.label === "Agents")).toMatchObject({ href: "/agents", active: true });
 
     const quiet = running("t-quiet", repoA);
     const asking = running("t-ask", repoA);

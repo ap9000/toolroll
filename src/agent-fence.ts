@@ -41,6 +41,7 @@ import type { LoopbackMode } from "./egress.js";
 import type { ExecutionProfile } from "./scope.js";
 import { SEATBELT_PROBE, sandboxRuntimeProblem, srtSpawn, type SrtTerms } from "./sandbox-runtime.js";
 import { seccompHelperPath } from "./sandbox-tools.js";
+import { storagePath } from "./storage-path.js";
 import { protectedStorageDenies, protectedStorageNames, type ProtectedStorage } from "./protected-storage.js";
 import { ensureSecretsDir, legacyLoginFileOf, SECRETS_DIR, secretsDirOf } from "./login-secrets.js";
 
@@ -147,6 +148,20 @@ export function trustedWorktreeBinding(repository: string, worktree: string, poo
     }
   } catch { throw fail(); }
   throw fail();
+}
+
+/** Recheck storage aliases at use, keeping every earlier deny. Never pass these names back to unrestricted
+ * realpath or split a protected directory to make room for a grant. */
+function storageDenySet(names: readonly string[] = [], home = homedir()): Set<string> {
+  const paths = new Set(names);
+  for (const name of names) paths.add(storagePath(name, home, process.platform).path);
+  return paths;
+}
+
+function inStorage(path: string, storage: Iterable<string>): boolean {
+  const absolute = resolve(path);
+  for (const root of storage) if (absolute === root || absolute.startsWith(root.endsWith(sep) ? root : root + sep)) return true;
+  return false;
 }
 
 /**
@@ -346,16 +361,16 @@ export function agentFence(options: { databaseFile: string | null; worktree: str
     fence.add(real(options.evidenceRoot));
   }
   // Secret, state, database, explicit-extra and home-config denies are never exemptible.
-  for (const path of options.boundary?.protectedShell ?? []) fence.add(real(path));
+  const storage = storageDenySet(options.protectedStorage ?? protectedStorageDenies(home), home);
+  for (const path of options.boundary?.protectedShell ?? []) if (!storage.has(path)) fence.add(real(path));
   const protectedPaths = new Set([...fence].flatMap(path => literal.has(path) ? [path] : path === runFolder || pinned.has(path) || SECRETS_AND_ENGINE_IPC.has(basename(path)) ? [path, real(path)] : [real(path)]));
   // Protected storage (chat apps, browser profiles, password managers): every launch, every policy, never exemptible,
   // kept by the name it was resolved under as well as where it leads.
-  const storage = options.protectedStorage ?? protectedStorageDenies(home);
-  for (const path of storage) { protectedPaths.add(path); protectedPaths.add(real(path)); }
+  for (const path of storage) protectedPaths.add(path);
   for (const path of options.boundary?.shell ?? []) fence.add(path);
   const binding = options.binding;
   const needed = binding === undefined || binding === null ? [] : [binding.gitdir, real(join(binding.main, ".git"))];
-  return [...new Set([...[...fence].flatMap(path => literal.has(path) ? [path] : path === runFolder || pinned.has(path) || SECRETS_AND_ENGINE_IPC.has(basename(path)) ? [path, real(path)] : [real(path)]), ...storage.flatMap(path => [path, real(path)])])].filter(path => {
+  return [...new Set([...[...fence].flatMap(path => literal.has(path) ? [path] : path === runFolder || pinned.has(path) || SECRETS_AND_ENGINE_IPC.has(basename(path)) ? [path, real(path)] : [real(path)]), ...storage])].filter(path => {
     if (protectedPaths.has(path) || !needed.some(target => target === path || inside(target, path))) return true;
     console.warn(`Dropped build fence entry covering this checkout's own Git data: ${path}`);
     return false;
@@ -593,6 +608,7 @@ export type FenceGrants = { readOnly: string[]; readable: string[]; lookup: stri
   /** Protected storage (protected-storage.ts): denied to read and write by every backend, and no grant equal to or
    * inside one survives (a sandbox that lets the more specific path win can't reopen it). */
   protectedStorage?: string[];
+  storageHome?: string;
   /** A Flexible thread's launch (flexible-thread.ts): none of the sandbox runtime's shared write folders (/tmp/claude),
    * which every other launch on this computer may also write; its temp is its own. */
   noSharedTemp?: true;
@@ -1020,6 +1036,7 @@ export function codexFenceConfig(fence: readonly string[], fullAccess: boolean, 
 
 /** Each path of a Codex permission profile and its access, the strongest last (a deny outranks a grant). */
 function codexFilesystem(fence: readonly string[], fullAccess: boolean, grants: FenceGrants): Map<string, "write" | "read" | "deny"> {
+  const storage = storageDenySet(grants.protectedStorage, grants.storageHome);
   const { deny, readOnly } = flattened(fence, grants);
   // Codex's harness reads its own launch files outside the command sandbox.
   // Deny the namespace, including folders created after this policy was built.
@@ -1040,8 +1057,13 @@ function codexFilesystem(fence: readonly string[], fullAccess: boolean, grants: 
   // allowlist, in either mode, beside the workspace Codex's own profile gives.
   // Codex's own workspace profile also writes the shared temp folders; a workspace build starts from its read-only
   // profile instead, with exactly the allowlist (its checkout among it) written back.
-  if (grants.writes !== undefined) for (const path of grants.writes.subpaths) access.set(real(path), "write");
-  else if (fullAccess) access.set("/", "write");
+  if (grants.writes !== undefined) {
+    for (const path of grants.writes.subpaths) {
+      if (!inStorage(path, storage)) access.set(real(path), "write");
+    }
+  } else if (fullAccess) {
+    access.set("/", "write");
+  }
   const readOnlySet = new Set(readOnly.map(real));
   for (const path of readOnly) if (!pooled(real(path))) access.set(real(path), "read");
   if (pool !== undefined) {
@@ -1055,7 +1077,7 @@ function codexFilesystem(fence: readonly string[], fullAccess: boolean, grants: 
   }
   // What no launch writes (homeWriteDenies): read-only, where Codex writes at all (Full access, or an allowlist).
   // Never inside a denied path: Codex lets the more specific path win, so a read there would bring it back.
-  const deniedPaths = deny.filter(one => !one.includes("*")).map(real);
+  const deniedPaths = deny.filter(one => !one.includes("*")).map(path => storage.has(path) ? path : real(path));
   for (const path of grants.writeDenies ?? []) {
     const leads = resolvedPath(path);
     const denied = (one: string) => access.get(one) === "deny" || deniedPaths.some(den => one === den || inside(one, den));
@@ -1067,17 +1089,16 @@ function codexFilesystem(fence: readonly string[], fullAccess: boolean, grants: 
   }
   // Denies are keyed where they resolve; the console's run folder is also denied by its
   // own pathname, so a link there stays unreplaceable, not only its target.
-  for (const path of deny) { access.set(real(path), "deny"); if (basename(path) === INSTANCE_DIR) access.set(path, "deny"); }
+  for (const path of deny) { access.set(storage.has(path) ? path : real(path), "deny"); if (basename(path) === INSTANCE_DIR) access.set(path, "deny"); }
   // Exact files: read by their own path inside whatever is denied around them, never written, nothing beside them read.
   // A read on a path covers what is under it: should the file become a folder after the profile is made, what it then
   // holds stays denied (a pattern outranks the read; checked against `codex sandbox`).
   for (const path of exactFileReads(grants)) { access.set(path, "read"); access.set(join(path, "**"), "deny"); }
   // Protected storage: denied by name and real path, and nothing granted inside it (Codex lets the more specific path
   // win, so a grant there would reopen it).
-  const storage = grants.protectedStorage ?? [];
-  if (storage.length > 0) {
-    for (const [path, mode] of [...access]) if (mode !== "deny" && storage.some(one => path === one || inside(path, one))) access.delete(path);
-    for (const path of storage) { access.set(path, "deny"); access.set(real(path), "deny"); }
+  if (storage.size > 0) {
+    for (const [path, mode] of [...access]) if (mode !== "deny" && inStorage(path, storage)) access.delete(path);
+    for (const path of storage) access.set(path, "deny");
   }
   return access;
 }
@@ -1142,6 +1163,7 @@ export function flattened(fence: readonly string[], grants: FenceGrants = NO_GRA
   // One meant as a regular file opens nothing even after it became a folder or a link (never a fall back to a split).
   const exact = new Set([...exactFileReads(grants), ...grants.exactRegular ?? []]);
   const split = (path: string): void => {
+    if (inStorage(path, grants.protectedStorage ?? [])) { deny.push(path); return; }
     const within = grants.readable.filter(one => inside(one, path) && !exact.has(one));
     if (within.length === 0) { deny.push(path); return; }
     let entries: string[];
@@ -1172,7 +1194,7 @@ export function flattened(fence: readonly string[], grants: FenceGrants = NO_GRA
  * after launch is read. An exact folder (a direct chat's clone) is still split by `flattened`.
  */
 export function exactFileReads(grants: FenceGrants): string[] {
-  return (grants.exactFiles ?? []).filter(path => grants.readable.includes(path) && exactEntryValid(path, grants));
+  return (grants.exactFiles ?? []).filter(path => grants.readable.includes(path) && !inStorage(path, grants.protectedStorage ?? []) && exactEntryValid(path, grants));
 }
 
 /** Regular file at this exact canonical path (not a link, not a folder, not through a linked folder): returns its
@@ -1261,15 +1283,17 @@ export function linuxFenceAvailable(platform: NodeJS.Platform = process.platform
  * outside the denies), its mach services and its network.
  */
 export function srtTermsOf(fence: readonly string[], grants: FenceGrants = NO_GRANTS): SrtTerms {
-  const denyRead = new Set<string>(fence.map(real));
+  const storage = storageDenySet(grants.protectedStorage, grants.storageHome);
+  const resolveDeny = (path: string) => inStorage(path, storage) ? path : real(path);
+  const denyRead = new Set<string>(fence.map(resolveDeny));
   // A readable grant's own folder is read too: bundlers (esbuild) find node_modules by listing it. The runtime can't
   // grant a listing without the folder's files, so the shared copy's folder is read whole (its ready note among them).
   // An exact file meant as a regular file is read only while it is one, by its own canonical path: never through a link
   // it became (that would grant where the link leads) and never as a folder.
   const regular = new Set(grants.exactRegular ?? []);
-  const allowRead = new Set<string>(grants.readable.flatMap(path => regular.has(path) ? (exactEntryValid(path, grants) ? [path] : [])
+  const allowRead = new Set<string>(grants.readable.filter(path => !inStorage(path, storage)).flatMap(path => regular.has(path) ? (exactEntryValid(path, grants) ? [path] : [])
     : grants.exactFiles?.includes(path) === true ? [real(path)] : [real(path), real(dirname(path))]));
-  const denyWrite = new Set<string>([...fence, ...grants.readOnly].map(real));
+  const denyWrite = new Set<string>([...fence, ...grants.readOnly].map(resolveDeny));
   for (const path of grants.writeDenies ?? []) denyWrite.add(path);
   for (const name of grants.homeNames ?? []) { denyRead.add(name); denyWrite.add(name); }
   for (const path of grants.readDenyOnly ?? []) denyRead.add(real(path));
@@ -1310,8 +1334,7 @@ export function srtTermsOf(fence: readonly string[], grants: FenceGrants = NO_GR
     }
   }
   // Protected storage last: denied to read and write by name and real path, and no read grant inside it survives.
-  const storage = grants.protectedStorage ?? [];
-  const isProtected = (path: string): boolean => storage.some(one => path === one || inside(path, one) || real(path) === one || inside(real(path), one));
+  const isProtected = (path: string): boolean => storage.size > 0 && (inStorage(path, storage) || inStorage(real(path), storage));
   for (const path of storage) { denyRead.add(path); denyWrite.add(path); }
   // This process's own outer launch folder, read back around every deny inside it (never widened to writes).
   if (container !== null) for (const path of containerReadBack(container, denyRead)) allowRead.add(path);
@@ -1641,6 +1664,7 @@ export function fenceFor(kind: FenceKind, ctx: FenceContext): LaunchFence {
     // Under a write allowlist these are out of reach already; where the launch writes anywhere, they are denied by name.
     writeDenies: homeWriteDenies(ctx.home ?? homedir(), ctx.binding, ctx.provider ?? null),
     protectedStorage: storage,
+    storageHome: ctx.home ?? homedir(),
     ...(made.pool === undefined ? {} : { pool: { ...made.pool, ...(!isReview && ctx.policy === 2 ? { readable: true as const } : {}),
       // Flows' scratch folders in the pool (and any the caller names) stay denied whole, at every policy version.
       sealed: sealedScratch(ctx.poolRoots, ctx.scratchRoots ?? []) } }),

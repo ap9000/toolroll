@@ -7,99 +7,96 @@
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: var(--so-space-md);
+  gap: var(--tr-space-md);
   width: 100%;
   max-width: 640px;
   min-width: 0;
   margin: 0 auto;
-  padding: var(--so-space-sm) var(--so-space-lg) var(--so-space-3xl);
+  padding: var(--tr-space-sm) var(--tr-space-lg) var(--tr-space-3xl);
 }
 
 :is([data-view], body) .dd-shell .dd-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--so-space-sm);
+  gap: var(--tr-space-sm);
   flex-wrap: wrap;
 }
+
+.dd-nav [data-deck-next] .k-i { transform: rotate(180deg); }
 
 :is([data-view], body) .dd-shell .dd-nav {
   display: inline-flex;
   align-items: center;
-  gap: var(--so-space-xs);
+  gap: var(--tr-space-xs);
   flex-wrap: wrap;
 }
 
 :is([data-view], body) .dd-shell .dd-truncated {
-  font: var(--so-typography-caption);
-  color: var(--so-muted);
+  font: var(--tr-type-footnote);
+  color: var(--tr-text-secondary);
   font-variant-numeric: tabular-nums;
-  padding: 0 var(--so-space-xs);
+  padding: 0 var(--tr-space-xs);
 }
 
 :is([data-view], body) .dd-shell .dd-bar-right {
   display: inline-flex;
   align-items: center;
-  gap: var(--so-space-xs);
+  gap: var(--tr-space-xs);
   margin-left: auto;
 }
 
 :is([data-view], body) .dd-shell .dd-reason {
   display: flex;
   align-items: flex-start;
-  gap: var(--so-space-sm);
+  gap: var(--tr-space-sm);
   margin: 0;
-  padding: var(--so-space-sm) var(--so-space-md);
-  border: 1px solid var(--so-line);
-  border-radius: var(--so-radius-card);
-  background: var(--so-raised);
-  color: var(--so-ink);
-  font: var(--so-typography-body);
+  padding: var(--tr-space-sm) var(--tr-space-md);
+  border: 0;
+  border-radius: var(--tr-radius-card);
+  background: var(--tr-surface-raised);
+  color: var(--tr-text-primary);
+  font: var(--tr-type-body);
 }
 
 :is([data-view], body) .dd-shell .dd-reason.is-danger {
-  border-color: var(--so-danger);
-  background: var(--so-danger-soft);
-  color: var(--so-danger);
+  background: var(--tr-diff-removed-fill);
+  color: var(--tr-diff-removed);
 }
 
 :is([data-view], body) .dd-shell .dd-reason.is-flash {
-  border-color: var(--so-ink);
-}
-
-:is([data-view], body) .dd-shell .dd-reason.is-danger.is-flash {
-  border-color: var(--so-danger);
+  font-weight: 600;
 }
 
 :is([data-view], body) .dd-shell .dd-undo-stack {
   display: flex;
   flex-direction: column;
-  gap: var(--so-space-xs);
+  gap: var(--tr-space-xs);
 }
 
 :is([data-view], body) .dd-shell .dd-undo {
   display: flex;
   flex-direction: column;
-  gap: var(--so-space-xs);
-  padding: var(--so-space-sm) var(--so-space-md);
-  border: 1px solid var(--so-ink);
-  border-radius: var(--so-radius-card);
-  background: var(--so-paper);
-  box-shadow: var(--so-pill-shadow);
+  gap: var(--tr-space-xs);
+  padding: var(--tr-space-sm) var(--tr-space-md);
+  border: 0;
+  border-radius: var(--tr-radius-card);
+  background: var(--tr-surface-cell);
+  box-shadow: none;
 }
 
 :is([data-view], body) .dd-shell .dd-undo-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--so-space-sm);
+  gap: var(--tr-space-sm);
   flex-wrap: wrap;
 }
 
 :is([data-view], body) .dd-shell .dd-undo-text {
   margin: 0;
-  font: var(--so-typography-body);
-  color: var(--so-ink);
+  font: var(--tr-type-body);
+  color: var(--tr-text-primary);
   min-width: 0;
   flex: 1 1 200px;
 }
@@ -109,21 +106,21 @@
 }
 
 :is([data-view], body) .dd-shell .dd-undo-meta {
-  color: var(--so-muted);
+  color: var(--tr-text-secondary);
   font-variant-numeric: tabular-nums;
 }
 
 :is([data-view], body) .dd-shell .dd-undo-track {
   width: 100%;
   height: 2px;
-  border-radius: var(--so-radius-full);
-  background: var(--so-line);
+  border-radius: var(--tr-radius-sm);
+  background: var(--tr-separator);
   overflow: hidden;
 }
 
 :is([data-view], body) .dd-shell .dd-undo-fill {
   height: 100%;
-  background: var(--so-signal);
+  background: var(--tr-tint-action);
   transform-origin: left center;
   transition: width 100ms linear;
 }
@@ -134,22 +131,22 @@
   align-items: center;
   justify-content: center;
   min-height: 320px;
-  padding: var(--so-space-2xl) var(--so-space-sm) var(--so-space-xl);
+  padding: var(--tr-space-2xl) var(--tr-space-sm) var(--tr-space-xl);
   touch-action: pan-y;
 }
 
 :is([data-view], body) .dd-shell .dd-stage.is-reduced {
-  padding-top: var(--so-space-sm);
-  padding-bottom: var(--so-space-sm);
+  padding-top: var(--tr-space-sm);
+  padding-bottom: var(--tr-space-sm);
   touch-action: auto;
 }
 
 :is([data-view], body) .dd-shell .dd-stack-back {
   position: absolute;
-  inset: calc(var(--so-space-2xl) + 10px) calc(var(--so-space-sm) + 12px) calc(var(--so-space-xl) - 10px);
-  border: 1px solid var(--so-line);
-  border-radius: var(--so-radius-sheet);
-  background: var(--so-raised);
+  inset: calc(var(--tr-space-2xl) + 10px) calc(var(--tr-space-sm) + 12px) calc(var(--tr-space-xl) - 10px);
+  border: 0;
+  border-radius: var(--tr-radius-card);
+  background: var(--tr-surface-raised);
   z-index: 0;
   pointer-events: none;
 }
@@ -160,32 +157,32 @@
   pointer-events: none;
   display: inline-flex;
   align-items: center;
-  gap: var(--so-space-xs);
-  padding: var(--so-space-sm) var(--so-space-md);
-  border-radius: var(--so-radius-md);
-  border: 1.5px solid var(--so-signal);
-  background: var(--so-paper);
-  color: var(--so-ink);
-  font: var(--so-typography-label);
+  gap: var(--tr-space-xs);
+  padding: var(--tr-space-sm) var(--tr-space-md);
+  border-radius: var(--tr-radius-md);
+  border: 0;
+  background: var(--tr-surface-cell);
+  color: var(--tr-text-primary);
+  font: var(--tr-type-headline);
   white-space: nowrap;
   opacity: 0;
-  box-shadow: var(--so-pill-shadow);
-  transition: background-color 120ms var(--so-ease-out), color 120ms var(--so-ease-out), border-color 120ms var(--so-ease-out), opacity 120ms var(--so-ease-out);
+  box-shadow: none;
+  transition: background-color var(--tr-motion-fast) ease-out, color var(--tr-motion-fast) ease-out, opacity var(--tr-motion-fast) ease-out;
 }
 
 :is([data-view], body) .dd-shell .dd-bookmark-right {
-  left: var(--so-space-md);
+  left: var(--tr-space-md);
   top: 50%;
 }
 
 :is([data-view], body) .dd-shell .dd-bookmark-left {
-  right: var(--so-space-md);
+  right: var(--tr-space-md);
   top: 50%;
 }
 
 :is([data-view], body) .dd-shell .dd-bookmark-up {
   left: 50%;
-  bottom: var(--so-space-xs);
+  bottom: var(--tr-space-xs);
 }
 
 :is([data-view], body) .dd-shell .dd-bookmark[data-visible="true"] {
@@ -193,15 +190,13 @@
 }
 
 :is([data-view], body) .dd-shell .dd-bookmark[data-solid="true"] {
-  background: var(--so-signal);
-  color: var(--so-on-signal);
-  border-color: var(--so-signal);
+  background: var(--tr-tint-action);
+  color: var(--tr-tint-on-action);
 }
 
 :is([data-view], body) .dd-shell .dd-bookmark[data-blocked="true"] {
-  background: var(--so-danger-soft);
-  color: var(--so-danger);
-  border-color: var(--so-danger);
+  background: var(--tr-diff-removed-fill);
+  color: var(--tr-diff-removed);
 }
 
 :is([data-view], body) .dd-shell .dd-card {
@@ -211,22 +206,21 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--so-space-md);
-  padding: var(--so-space-xl);
-  border: 1px solid var(--so-line);
-  border-radius: var(--so-radius-sheet);
-  background: var(--so-paper);
-  box-shadow: var(--so-sheet-shadow);
+  gap: var(--tr-space-md);
+  padding: var(--tr-space-xl);
+  border: 0;
+  border-radius: var(--tr-radius-card);
+  background: var(--tr-surface-cell);
+  box-shadow: none;
   cursor: grab;
   user-select: none;
   will-change: transform;
-  transition: transform 180ms var(--so-ease-out), opacity 180ms var(--so-ease-out), border-color 140ms var(--so-ease-out);
+  transition: transform var(--tr-motion-quick) ease-out, opacity var(--tr-motion-quick) ease-out;
 }
 
 :is([data-view], body) .dd-shell .dd-card.is-dragging {
   cursor: grabbing;
   transition: none;
-  border-color: var(--so-field-line);
 }
 
 :is([data-view], body) .dd-shell .dd-card.is-reduced {
@@ -237,133 +231,136 @@
 }
 
 :is([data-view], body) .dd-shell .dd-card:focus-visible {
-  outline: 2px solid var(--so-ring);
+  outline: 2px solid var(--tr-tint-action);
   outline-offset: 2px;
 }
 
 :is([data-view], body) .dd-shell .dd-kicker {
   display: flex;
   align-items: center;
-  gap: var(--so-space-sm);
+  gap: var(--tr-space-sm);
   flex-wrap: wrap;
 }
 
 :is([data-view], body) .dd-shell .dd-meta {
-  font: var(--so-typography-caption);
-  color: var(--so-muted);
+  font: var(--tr-type-footnote);
+  color: var(--tr-text-secondary);
+  overflow-wrap: anywhere;
 }
 
 :is([data-view], body) .dd-shell .dd-title {
   margin: 0;
-  font: var(--so-typography-headline);
-  color: var(--so-ink);
+  font: var(--tr-type-title2);
+  color: var(--tr-text-primary);
   overflow-wrap: anywhere;
 }
 
 :is([data-view], body) .dd-shell .dd-summary {
   margin: 0;
-  font: var(--so-typography-body-reading);
-  color: var(--so-muted);
+  font: var(--tr-type-body);
+  color: var(--tr-text-secondary);
   overflow-wrap: anywhere;
 }
 
 :is([data-view], body) .dd-shell .dd-agent-quote {
   margin: 0;
-  padding: var(--so-space-sm) var(--so-space-md);
-  border-left: 2px solid var(--so-field-line);
-  border-radius: 0 var(--so-radius-sm) var(--so-radius-sm) 0;
-  background: var(--so-raised);
+  padding: var(--tr-space-sm) var(--tr-space-md);
+  border-radius: var(--tr-radius-sm);
+  background: var(--tr-surface-raised);
   display: flex;
   flex-direction: column;
-  gap: var(--so-space-xs);
+  gap: var(--tr-space-xs);
 }
 
 :is([data-view], body) .dd-shell .dd-agent-quote-by {
-  font: var(--so-typography-caption);
-  color: var(--so-muted);
+  font: var(--tr-type-footnote);
+  color: var(--tr-text-secondary);
+  overflow-wrap: anywhere;
 }
 
 :is([data-view], body) .dd-shell .dd-agent-quote-body {
   margin: 0;
-  font: var(--so-typography-body);
-  color: var(--so-ink);
+  font: var(--tr-type-body);
+  color: var(--tr-text-primary);
   overflow-wrap: anywhere;
 }
 
 :is([data-view], body) .dd-shell .dd-facts {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--so-space-xs);
+  gap: var(--tr-space-xs);
   list-style: none;
   margin: 0;
   padding: 0;
 }
 
 :is([data-view], body) .dd-shell .dd-fact {
-  font: var(--so-typography-caption);
-  color: var(--so-neutral-ink);
-  background: var(--so-neutral-soft);
-  border-radius: var(--so-radius-badge);
-  padding: 2px var(--so-space-sm);
+  font: var(--tr-type-footnote);
+  color: var(--tr-text-primary);
+  overflow-wrap: anywhere;
+}
+
+:is([data-view], body) .dd-shell .dd-fact + .dd-fact::before {
+  content: "·";
+  margin-right: var(--tr-space-xs);
 }
 
 :is([data-view], body) .dd-shell .dd-caveats {
   display: flex;
   flex-direction: column;
-  gap: var(--so-space-xs);
+  gap: var(--tr-space-xs);
 }
 
 :is([data-view], body) .dd-shell .dd-caveat {
   margin: 0;
-  padding: var(--so-space-xs) var(--so-space-sm);
-  border-left: 2px solid var(--so-ink);
-  border-radius: 0 var(--so-radius-sm) var(--so-radius-sm) 0;
-  background: var(--so-raised);
-  color: var(--so-ink);
-  font: var(--so-typography-body);
+  padding: var(--tr-space-xs) var(--tr-space-sm);
+  border-radius: var(--tr-radius-sm);
+  background: var(--tr-surface-raised);
+  color: var(--tr-text-primary);
+  font: var(--tr-type-body);
 }
 
 :is([data-view], body) .dd-shell .dd-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--so-space-sm);
-  padding-top: var(--so-space-md);
-  border-top: 1px solid var(--so-line);
+  gap: var(--tr-space-sm);
+  padding-top: var(--tr-space-md);
 }
 
 :is([data-view], body) .dd-shell .dd-actions-end {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
-  gap: var(--so-space-sm);
+  gap: var(--tr-space-sm);
   flex-wrap: wrap;
 }
 
 :is([data-view], body) .dd-shell .dd-cues {
   margin: 0;
   text-align: center;
-  font: var(--so-typography-caption);
-  color: var(--so-muted);
+  font: var(--tr-type-footnote);
+  color: var(--tr-text-secondary);
+  overflow-wrap: anywhere;
 }
 
 :is([data-view], body) .k-sheet-b .dd-sheet-stack {
   display: flex;
   flex-direction: column;
-  gap: var(--so-space-md);
+  gap: var(--tr-space-md);
   margin: 0;
-  padding: var(--so-space-md) var(--so-space-lg) var(--so-space-sm);
+  padding: var(--tr-space-md) var(--tr-space-lg) var(--tr-space-sm);
 }
 
 :is([data-view], body) .k-sheet-b .dd-sheet-stack .dd-choice-row {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--so-space-md);
-  padding: var(--so-space-sm) var(--so-space-md);
-  border: 1px solid var(--so-line);
-  border-radius: var(--so-radius-card);
-  background: var(--so-paper);
+  gap: var(--tr-space-md);
+  padding: var(--tr-space-sm) var(--tr-space-md);
+  border: 0;
+  border-radius: var(--tr-radius-card);
+  background: var(--tr-surface-cell);
 }
 
 :is([data-view], body) .k-sheet-b .dd-sheet-stack .dd-choice-info {
@@ -375,51 +372,52 @@
 }
 
 :is([data-view], body) .k-sheet-b .dd-sheet-stack .dd-choice-label {
-  font: var(--so-typography-label);
-  color: var(--so-ink);
+  font: var(--tr-type-headline);
+  color: var(--tr-text-primary);
 }
 
 :is([data-view], body) .k-sheet-b .dd-sheet-stack .dd-choice-desc {
   margin: 0;
-  font: var(--so-typography-caption);
-  color: var(--so-muted);
+  font: var(--tr-type-footnote);
+  color: var(--tr-text-secondary);
+  overflow-wrap: anywhere;
 }
 
 :is([data-view], body) .k-sheet-b .dd-sheet-stack .dd-choice-blocked {
   margin: 0;
-  font: var(--so-typography-caption);
-  color: var(--so-danger);
+  font: var(--tr-type-footnote);
+  color: var(--tr-diff-removed);
 }
 
 :is([data-view], body) .k-sheet-b .dd-sheet-stack .dd-sheet-acts {
   display: flex;
   justify-content: flex-end;
-  gap: var(--so-space-sm);
+  gap: var(--tr-space-sm);
   flex-wrap: wrap;
 }
 
 :is([data-view], body) .dd-shell .dd-status {
   margin: 0;
-  font: var(--so-typography-body);
-  color: var(--so-muted);
+  font: var(--tr-type-body);
+  color: var(--tr-text-secondary);
 }
 
 @media (max-width: 900px) {
   :is([data-view], body) .dd-shell {
-    padding: var(--so-space-xs) var(--so-phone-gutter) var(--so-space-2xl);
+    padding: var(--tr-space-xs) var(--tr-phone-gutter) var(--tr-space-2xl);
   }
 
   :is([data-view], body) .dd-shell .dd-stage {
     min-height: 280px;
-    padding: var(--so-space-xl) 0 var(--so-space-lg);
+    padding: var(--tr-space-xl) 0 var(--tr-space-lg);
   }
 
   :is([data-view], body) .dd-shell .dd-stack-back {
-    inset: calc(var(--so-space-xl) + 8px) 10px calc(var(--so-space-lg) - 8px);
+    inset: calc(var(--tr-space-xl) + 8px) 10px calc(var(--tr-space-lg) - 8px);
   }
 
   :is([data-view], body) .dd-shell .dd-card {
-    padding: var(--so-space-lg);
+    padding: var(--tr-space-lg);
   }
 
   :is([data-view], body) .dd-shell .dd-bar .k-btn,
@@ -438,8 +436,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   :is([data-view], body) .dd-shell .dd-stage {
-    padding-top: var(--so-space-sm);
-    padding-bottom: var(--so-space-sm);
+    padding-top: var(--tr-space-sm);
+    padding-bottom: var(--tr-space-sm);
     touch-action: auto;
   }
 

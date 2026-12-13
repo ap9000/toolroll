@@ -1,5 +1,5 @@
 /* Agents (UI revamp wave B): what the kit leaves to the page. Tokens and the kit's spacing only; every class starts
- * with agents- so nothing here reaches another page. Rules: src/design/KIT.md.
+ * with agents- so nothing here reaches another page. Rules: DESIGN.md.
  *
  * Page rules sit under #agents-view (the view's root): the workspace's scoped preflight (src/browser/tailwind.css)
  * resets every element without a k- class at a higher specificity than one class, so a bare .agents- rule would

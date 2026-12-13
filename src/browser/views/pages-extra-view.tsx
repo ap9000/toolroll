@@ -1,9 +1,12 @@
 import { useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import { VOCABULARY } from "../../design/vocabulary.js";
 import type { ResultSlot } from "./task-view.js";
+import { useBrowserState } from "../render-env.js";
+import { askDraft, keepAskDraft } from "../workspace-client.js";
 import { keyed } from "../mutation-key.js";
 import {
   KActs, KButton, KChip, KComposer, KCount, KDisclose, KDoc, KDocHeader, KDock, KEmpty, KFacts, KField,
-  KGroup, KInfoLine, KInput, KLinkButton, KLinkSeg, KNote, KNotice, KNotFound, KPageHeader,
+  KGroup, KIcon, KInfoLine, KInput, KLinkButton, KLinkSeg, KNote, KNotice, KNotFound, KPageHeader,
   KPhoneHeader, KRadios, KRow, KSelect, KSlots, KTextarea,
 } from "../ui/kit/index.js";
 import { ActionCards } from "../chat-cards.js";
@@ -880,7 +883,22 @@ function isTaskReview(reply: Record<string, unknown>): reply is BrowserFastStart
 }
 
 export function NewTaskView({ view }: { view: BrowserNewTaskView }) {
+  const csrf = useContext(FormToken);
+  // A Home request stays in the originating tab and sign-in. Never put the words into a URL
+  // or fill a different project's form after the project selection changes.
+  const [home] = useBrowserState(() => null, () => {
+    if (window.location.hash !== "#home" || view.text) return null;
+    const project = new URLSearchParams(window.location.search).get("project");
+    if (project !== null && project !== view.chosenProject) return null;
+    const text = askDraft(csrf, project);
+    return text && text.length <= 200 ? { project, text } : null;
+  });
   const [title, setTitle] = useState(view.text);
+  useEffect(() => { if (home) setTitle(home.text); }, [home]);
+  const editTitle = (value: string) => {
+    setTitle(value);
+    if (home) keepAskDraft(csrf, home.project, value);
+  };
   const [planOn, setPlanOn] = useState(view.planOn);
   const [permissionMode, setPermissionMode] = useState<string>(view.permissionMode);
   const chosenName = view.projects.find(p => p.value === view.chosenProject)?.label ?? "your project";
@@ -920,6 +938,7 @@ export function NewTaskView({ view }: { view: BrowserNewTaskView }) {
           .querySelector(".problem, [role=alert], .k-notice")?.textContent?.trim() ?? "" };
       if (!form.isConnected) return;
       if (response.ok && reply.outcome === "filed" && typeof reply.task === "string" && reply.task) {
+        if (home && askDraft(csrf, home.project) === title) keepAskDraft(csrf, home.project, "");
         const href = `/t/${encodeURIComponent(reply.task)}`;
         if (typeof reply.problem === "string" && reply.problem) setCreated({ href, problem: reply.problem });
         else window.location.assign(href);
@@ -975,7 +994,7 @@ export function NewTaskView({ view }: { view: BrowserNewTaskView }) {
             label="What should change?"
             placeholder="What should change? One or two sentences is enough."
             value={title}
-            onChange={setTitle}
+            onChange={editTitle}
             onSend={() => {}}
             submit
             gate={false}
@@ -1051,7 +1070,7 @@ export function NewTaskView({ view }: { view: BrowserNewTaskView }) {
             <p className="k-note">Ideas for {chosenName}</p>
             <div className="k-ideas">
               {view.suggestions.map(s => (
-                <a key={s.label} className="k-btn k-btn-outline k-idea" href={s.href} onClick={e => { e.preventDefault(); if (!pending.current) setTitle(s.draft); }}>{s.label}</a>
+                <a key={s.label} className="k-btn k-btn-outline k-idea" href={s.href} onClick={e => { e.preventDefault(); if (!pending.current) editTitle(s.draft); }}>{s.label}</a>
               ))}
             </div>
           </section>
@@ -2456,8 +2475,11 @@ export function SweepView({ view }: { view: BrowserSweepView }) {
 }
 
 export function WelcomeView({ view }: { view: BrowserWelcomeView }) {
-  const AGENT_WORDS: Record<string, string> = { "signed-in": "Signed in", "signed-out": "Not signed in", "not-installed": "Not installed", checking: "Checking…" };
-  const OTHER_WORDS: Record<string, string> = { "signed-in": "Signed in", "signed-out": "Not signed in", unknown: "Installed", "not-installed": "Not installed" };
+  const { notInstalled } = VOCABULARY.status;
+  const agentWords: Record<string, string | ReactElement> = {
+    "signed-in": "Signed in", "signed-out": "Not signed in", unknown: "Installed", checking: "Checking…",
+    "not-installed": <><KIcon small mark={notInstalled} /> {notInstalled.word}</>,
+  };
   const useForm = (agentId: string, label: string, primary: boolean, docked = false) => (
     <PostForm action="/settings/lead/on">
       <input type="hidden" name="agent" value={agentId} />
@@ -2502,9 +2524,9 @@ export function WelcomeView({ view }: { view: BrowserWelcomeView }) {
                   <div className="k-srec-m">
                     <span className="k-srec-t">{a.name}</span>
                     <span className="k-srec-s">
-                      {a.command === null ? AGENT_WORDS[a.state] : (
+                      {a.command === null ? agentWords[a.state] : (
                         <>
-                          {AGENT_WORDS[a.state]}. To sign in, run this on the computer running Toolroll:
+                          {agentWords[a.state]}. To sign in, run this on the computer running Toolroll:
                           <code className="k-codeline">{a.command}</code>
                         </>
                       )}
@@ -2523,12 +2545,12 @@ export function WelcomeView({ view }: { view: BrowserWelcomeView }) {
                     <span className="k-srec-s">
                       {o.state !== "signed-in" && o.signIn !== null ? (
                         <>
-                          {OTHER_WORDS[o.state]}. To sign in, run this on the computer running Toolroll:
+                          {agentWords[o.state]}. To sign in, run this on the computer running Toolroll:
                           <code className="k-codeline">{o.signIn}</code>
                         </>
                       ) : o.next !== null ? (
-                        <>{OTHER_WORDS[o.state]}. {withCode(o.next)}</>
-                      ) : OTHER_WORDS[o.state]}
+                        <>{agentWords[o.state]}. {withCode(o.next)}</>
+                      ) : agentWords[o.state]}
                     </span>
                   </div>
                   {o.inUse && <div className="k-srec-a"><KChip word="In use" dot={false} /></div>}

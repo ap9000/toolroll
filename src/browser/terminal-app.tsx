@@ -49,7 +49,6 @@ const INITIAL = boot?.dataset["session"] || null;
 /** Passwordless (docs/plans/passwordless.md): starting a terminal takes no password; the server proves the session. */
 const PASSWORDLESS = boot?.dataset["passwordless"] === "1";
 const FACTS = { passwordless: PASSWORDLESS, remembered: false };
-const isPhone = () => window.matchMedia("(max-width: 760px)").matches;
 
 async function readState(): Promise<State | null> {
   const response = await fetch("/term/state", { headers: { accept: "application/json" }, credentials: "same-origin" });
@@ -66,15 +65,26 @@ async function post(path: string, fields: Record<string, string>): Promise<{ ok:
 
 /** The terminal's colours, from the design tokens of the theme in use (light or dark). */
 function themeOf(): ITheme {
-  const read = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  const ink = read("--so-ink"), paper = read("--so-code-bg") || read("--so-paper"), muted = read("--so-muted");
-  return {
-    background: paper, foreground: ink, cursor: ink, cursorAccent: paper, selectionBackground: read("--so-selection") || read("--so-soft"),
-    black: ink, brightBlack: muted, white: muted, brightWhite: ink,
-    blue: read("--so-info"), brightBlue: read("--so-info"), green: read("--so-success"), brightGreen: read("--so-success"),
-    red: read("--so-danger"), brightRed: read("--so-danger"), yellow: read("--so-warning"), brightYellow: read("--so-warning"),
-    cyan: read("--so-info"), brightCyan: read("--so-info"), magenta: read("--so-accent-text"), brightMagenta: read("--so-accent-text"),
+  // xterm needs resolved colors, including when a theme uses light-dark().
+  const sample = document.createElement("span");
+  sample.hidden = true;
+  document.body.append(sample);
+  const read = (role: string) => {
+    sample.style.color = `var(--tr-terminal-${role})`;
+    return getComputedStyle(sample).color;
   };
+  const ansi = (index: number) => read(`ansi-${index}`);
+  try {
+    const background = read("background");
+    return {
+      background, foreground: read("foreground"), cursor: read("cursor"), cursorAccent: background,
+      selectionBackground: read("selection"),
+      black: ansi(0), red: ansi(1), green: ansi(2), yellow: ansi(3),
+      blue: ansi(4), magenta: ansi(5), cyan: ansi(6), white: ansi(7),
+      brightBlack: ansi(8), brightRed: ansi(9), brightGreen: ansi(10), brightYellow: ansi(11),
+      brightBlue: ansi(12), brightMagenta: ansi(13), brightCyan: ansi(14), brightWhite: ansi(15),
+    };
+  } finally { sample.remove(); }
 }
 
 /** One live terminal: xterm on a WebSocket, refitted to its box and to the phone's keyboard. */
@@ -87,14 +97,17 @@ function TerminalPane({ session, onLink, onControl, keys, controls }: {
 }) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    const type = getComputedStyle(box.current!);
     const term = new Terminal({
-      fontFamily: '"Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: isPhone() ? 12 : 13,
+      fontFamily: type.fontFamily, fontSize: parseFloat(type.fontSize),
       cursorBlink: true, allowProposedApi: true, scrollback: 5000, macOptionIsMeta: true, theme: themeOf(),
     });
     // The theme follows the system's light or dark, as the rest of the page does.
     const scheme = window.matchMedia("(prefers-color-scheme: dark)");
     const retheme = () => { term.options.theme = themeOf(); };
     scheme.addEventListener("change", retheme);
+    const appearance = new MutationObserver(retheme);
+    appearance.observe(document.documentElement, { attributeFilter: ["data-theme", "data-scheme"] });
     const fit = new FitAddon();
     term.loadAddon(fit);
     // Emoji and wide characters measured as current terminals measure them (Unicode 11 widths).
@@ -115,6 +128,8 @@ function TerminalPane({ session, onLink, onControl, keys, controls }: {
     const input = (data: string) => { if (isController) send({ t: "in", d: data }); };
     keys(input);
     const refit = () => {
+      const size = parseFloat(type.fontSize);
+      if (term.options.fontSize !== size) term.options.fontSize = size;
       try { fit.fit(); } catch { return; }
       if (isController) send({ t: "resize", cols: term.cols, rows: term.rows });
     };
@@ -168,6 +183,7 @@ function TerminalPane({ session, onLink, onControl, keys, controls }: {
       stopped = true;
       window.clearTimeout(timer);
       window.clearTimeout(busyTimer);
+      appearance.disconnect();
       scheme.removeEventListener("change", retheme);
       observer.disconnect();
       viewport?.removeEventListener("resize", refit);

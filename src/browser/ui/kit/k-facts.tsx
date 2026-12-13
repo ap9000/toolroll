@@ -1,4 +1,4 @@
-/** Facts: a key/value list. Rules: src/design/KIT.md; same markup as src/server/kit.ts. */
+/** Facts: a key/value list. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import { Fragment } from "react";
 import type { ReactNode } from "react";
 

@@ -20,6 +20,7 @@ import { defaultWorktreeRoot, safePoolPath, worktreePath, type Runner } from "./
 import { quarantined } from "./checkout-hold.js";
 import { heldCheckouts } from "./warm-pool.js";
 import { teardownGit, refusal } from "./teardown-git.js";
+import { projectLeadKey } from "./project-lead.js";
 import { BUILT_IN, forgetProjectModels, V149_REPO_TABLES, type Database, type Store } from "./store.js";
 import { BRANCH_PREFIXES, isOwnBranch } from "./names.js";
 
@@ -118,7 +119,8 @@ export function projectHoldings(store: Store, repo: string): ProjectHoldings {
     checkouts: count("SELECT COUNT(*) AS n FROM worktree WHERE repo = ?", repo),
     chats: d.threads.length, flows: d.flows.length, cards: d.cards.length, subagents: d.subagents.length,
     budgets: count(`SELECT COUNT(*) AS n FROM budget WHERE removed_at IS NULL AND ((scope_kind = 'project' AND scope_key = ?) OR (scope_kind = 'subagent' AND scope_key IN (SELECT CAST(value AS TEXT) FROM json_each(?))))`, repo, json(d.subagents)),
-    settings: [...SETTINGS, ...MODEL_SETTINGS].filter(([table]) => tableExists(db, table)).reduce((sum, [table, column]) => sum + count(`SELECT COUNT(*) AS n FROM ${table} WHERE ${column} = ?`, repo), 0),
+    settings: count("SELECT COUNT(*) AS n FROM installation_fact WHERE key = ?", projectLeadKey(repo))
+      + [...SETTINGS, ...MODEL_SETTINGS].filter(([table]) => tableExists(db, table)).reduce((sum, [table, column]) => sum + count(`SELECT COUNT(*) AS n FROM ${table} WHERE ${column} = ?`, repo), 0),
     roadmapItems: d.roadmapItems.length,
     roadmapEvents: d.roadmapEvents.length,
     roadmapViews: d.roadmapViews.length,
@@ -450,6 +452,9 @@ function deleteRows(store: Store, repo: string, d: Doomed, now: Date): number {
   del("flow_card", IN("id"), C);
   del("flow", IN("id"), F);
 
+  // Library children cascade from the item, including the search documents whose delete trigger updates FTS.
+  del("library_item", "repo = ?", repo);
+  del("installation_fact", "key = ?", projectLeadKey(repo));
   // Settings, knowledge and the project itself.
   del("operating_mode_event", "mode IN (SELECT id FROM operating_mode WHERE repo = ?)", repo);
   del("decision_change", "decision IN (SELECT id FROM project_decision WHERE repo = ?)", repo);
