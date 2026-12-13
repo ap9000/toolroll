@@ -239,7 +239,11 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect(review).toContain('<span class="k-dock-needs-s">All projects</span>');
     expect(workspaceOf(review).openProject).toBeNull();
     expect(review).toContain('Empty state is clear');
-    expect(await page(cookie, "/")).toContain('<span class="so-ph-t">All projects</span>');
+    const home = new Window();
+    try {
+      home.document.body.innerHTML = await page(cookie, "/");
+      expect(home.document.querySelector(".so-ph .so-ph-t")?.textContent?.trim()).toBe("All projects");
+    } finally { await home.happyDOM.close(); }
     // Old task-only links lead to the same view, and resolve their authorized project without a switch.
     const old = await fetch(url("/review?result=t-navigation"), { headers: { cookie }, redirect: "manual" });
     expect(old.status).toBe(303);
