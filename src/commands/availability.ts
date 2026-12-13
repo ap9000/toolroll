@@ -47,9 +47,11 @@ export function admission(runtime: Access, who: Who, project: string | null, tra
   for (const { id, adapters, minimum, owner, description } of CORE_COMMANDS) {
     const via = adapters[transport];
     if (via === "not-offered" || via === "socket") continue;
+    if (typeof via === "object" && via.kind === "cli" && !runtime.store.databaseFile()) continue;
     const actual = typeof via === "object" && "minimum" in via ? via.minimum : minimum;
     const fallback = via === "open-in-browser";
     if (fallback) {
+      if (minimum.kind === "route" && (minimum.scope === "act" || minimum.scope === "step-up") && principal.capability !== "act") continue;
       if (minimum.kind === "route" && minimum.role === "approver" && who.role !== "approver") continue;
       if (limited && minimum.kind === "route" && minimum.limited === "deny") continue;
       if (minimum.kind === "route" && minimum.role === "operator" && !operator) continue;
@@ -72,14 +74,15 @@ export function admission(runtime: Access, who: Who, project: string | null, tra
 type Offer = (id: CommandId, href: string, detail?: string) => void;
 
 /** A task page and the phone both address the current attempt, even when a child is still running. */
-function controls(store: ServerRuntime["store"], control: TaskControlView, now: Date, href: string, offer: Offer) {
+function controls(store: ServerRuntime["store"], control: TaskControlView, now: Date, page: string, offer: Offer) {
+  const href = page + "#task-control";
   if (control.kind === "paused") offer("task.resume", href, `Run #${control.run} · Confirm with your password`);
-  if (control.kind !== "stop") return;
+  if (control.kind !== "stop" && control.kind !== "stopping") return;
   const capability = steerCapabilityOf(store, control.run, now);
   const detail = `Run #${control.run}`;
-  if (capability?.stop?.run === control.run) offer("task.stop", href, detail);
-  if (capability?.pause && !store.livePauseOf(control.run)) offer("task.pause", href, detail);
-  if (capability?.send) offer("task.steer", href, detail);
+  if (control.kind === "stop" && capability?.stop?.run === control.run) offer("task.stop", href, detail);
+  if (control.kind === "stop" && capability?.pause && !store.livePauseOf(control.run)) offer("task.pause", href, detail);
+  if (capability?.send) offer("task.steer", page + "#steering", detail);
 }
 
 /** The phone's read and write gates, without adding an RPC or accepting a device identity over HTTP. */
@@ -159,7 +162,7 @@ export function taskTargets(runtime: ServerRuntime, who: Who, row: WorkIndexItem
   if (row.state === "failed" && retryPinsOf(store, task) && (!local || localWorkEligible(store, who.name, task, { act: "retry" }).ok)) offer("task.retry", page);
   if (row.state === "done") return targets;
   const control = taskControlOf(store, ref.id, now);
-  controls(store, control, now, page + "#task-control", offer);
+  controls(store, control, now, page, offer);
   const held = store.activeHolds(ref.id, now).some(one => one.ownerKind === "operator");
   const scope = store.getScope(task);
   const approved = approvalOf(scope).approved;

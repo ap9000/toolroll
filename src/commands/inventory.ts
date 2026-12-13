@@ -144,7 +144,7 @@ export const COMMAND_INVENTORY: Readonly<Record<keyof typeof COMMAND_TITLES, Ent
   "release.approve": route("task.act.approve", "Release sheet only, via approveFromSheet in src/server/tasks.ts. Current card digest, nonce and release proof.",
     adapters(open("/release approve"), browser, rpc("release.approve", "act", "live"))),
   "release.continue": route("task.release.go-on", "Recheck the waiting release and the person's fresh confirmation.", adapters(card("/release continue"))),
-  "task.hold": route("task.act.hold", "No manual hold yet. Use a valid reason.", adapters(card("/hold"), cli("task hold"))),
+  "task.hold": route("task.act.hold", "No manual hold yet. Use a valid reason.", adapters(card("/hold"), cli("task hold", "--reason"))),
   "task.unhold": route("task.act.unhold", "Same manual hold on an unfinished task. Leave other holds in place.",
     adapters(card("/hold"), cli("task unhold"), rpc("task.unhold", "act"))),
   "task.cancel": route("task.act.cancel", "Confirm the displayed task state and latest run together. Phone decline only for unstarted, unapproved tasks.",

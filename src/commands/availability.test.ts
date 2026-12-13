@@ -1,23 +1,27 @@
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquire } from "../claim.js";
+import { acquire, finalize } from "../claim.js";
 import { storeEvidence } from "../evidence.js";
 import { mintApiToken } from "../api-tokens.js";
 import { register } from "../runner.js";
-import { addApprover, propose } from "../scope.js";
+import { addApprover, localApprovalEligible, propose } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
 import { initLocalMode, openStore, type Store } from "../store.js";
-import { presented, T0 } from "../../test/serve-kit.js";
+import { presented, T0, workspaceOf } from "../../test/serve-kit.js";
 import { serverRequest } from "../../test/server-request.js";
 import type { CommandCatalog } from "../contracts/command-catalog.js";
 import { commandDescriptionSchema } from "../contracts/commands.js";
 import { pairedControls } from "../commands/availability.js";
 import { activatePendingDevice, revokePairedDeviceRecord, savePendingDevice } from "../companion/store.js";
-import { taskControlOf } from "../task-control.js";
-import { steerCapabilityOf } from "../steer-capabilities.js";
-import { localApprovalEligible } from "../scope.js";
+import { randomUUID } from "node:crypto";
+import { terminalConnectionSchema } from "../contracts/terminal-connection.js";
+import { deviceActors } from "../engine-service.js";
+import { requestTaskStop, resumeBindingOf } from "../task-control.js";
+import * as registry from "../server/handler-registry.js";
+import { ROUTES } from "../server/route-table.js";
+import { CompanionWorkError, createCompanionWork } from "../companion/work.js";
 
 const cookies: Record<string, string> = {};
 let store: Store, server: ReturnType<typeof createDecisionServer>, evidenceRoot: string, worktree: string, repoA: string, repoB: string, readToken: string;
@@ -30,7 +34,7 @@ async function login(name: string, token: string) {
   return session(reply.headers);
 }
 
-function started(id: string, repo: string, sealed = false): number {
+function started(store: Store, id: string, repo: string, sealed = false): number {
   store.createTask({ id, title: `Fix ${id}` }, T0);
   const ref = store.refFor("built-in", id, "ours").id;
   store.placeTask(ref, repo);
@@ -44,10 +48,157 @@ function started(id: string, repo: string, sealed = false): number {
   return store.startRun({ taskRef: ref, leaseId: taken.claim.leaseId, runner: "builder-1", branch: `b-${id}`, worktree, now: new Date(), ...presented(store, ref, "builder") });
 }
 
+function seedTasks(store: Store, evidenceRoot: string) {
+  register(store, { name: "builder-1", host: "here", capacity: 8, repos: [repoA, repoB], now: new Date(), newToken: () => "tok-builder-1" });
+  // A live build in repoA writing its records, and a finished result in repoA with a saved patch.
+  const live = started(store, "t-live", repoA);
+  store.setRunPhase(live, "agent-running");
+  store.markSteerFolderOpened(live, new Date());
+  store.markLiveInputOpened(live, new Date());
+  const resultRun = started(store, "t-done", repoA, true);
+  store.finishRun(resultRun, { outcome: "built", committed: true, now: new Date() });
+  store.setTaskState("t-done", "done", T0);
+  storeEvidence(store, evidenceRoot, resultRun, "terminal-diff", "diff.patch", Buffer.from("diff --git a/a b/a"), "git diff (exit 0)", T0, { captureStatus: "ok" });
+  started(store, "t-b", repoB);
+  expect(store.createConsoleTask({ id: "t-review", title: "Update tax", repo: repoA, goal: "Include tax",
+    acceptance: [{ id: "c1", statement: "Tax is included", evidence: ["check"] }], filedVia: "cli" }, T0).ok).toBe(true);
+  const stopped = started(store, "t-paused", repoA, true);
+  expect(requestTaskStop(store, { taskId: "t-paused", runId: stopped, by: "alex", via: "web" }, new Date()).ok).toBe(true);
+  finalize(store, store.getRun(stopped)!.leaseId!, { kind: "interrupted", runId: stopped, taskId: "t-paused", stopRun: stopped, now: new Date() });
+  const held = started(store, "t-held", repoA);
+  store.hold(store.getRun(held)!.taskRef, "Waiting for review", null, new Date());
+  const runId = started(store, "t-stopping", repoA);
+  expect(requestTaskStop(store, { taskId: "t-stopping", runId, by: "alex", via: "web" }, new Date()).ok).toBe(true);
+}
+
+// Stop console probes at the last boundary before a write. The real server has
+// already resolved the target and proved the session, local act, role and CSRF.
+// Read the owning screen separately, without using the catalog as an oracle.
+const registerHandlers = registry.createHandlerRegistry;
+function matrixServer(options: Parameters<typeof createDecisionServer>[0]) {
+  const observer = vi.spyOn(registry, "createHandlerRegistry").mockImplementation(rows => {
+    const handlers = registerHandlers(rows);
+    const dispatch = handlers.console.bind(handlers);
+    handlers.console = async (route, ctx) => {
+      if (ctx.request.headers["x-test-admission"] === route.id && route.method === "POST") {
+        ctx.response.writeHead(204).end();
+        return;
+      }
+      return dispatch(route, ctx);
+    };
+    return handlers;
+  });
+  try { return createDecisionServer(options); } finally { observer.mockRestore(); }
+}
+
+type HeadersFor = Record<string, string>;
+const states = ["t-live", "t-b", "t-done", "t-review", "t-held", "t-stopping", "t-paused"];
+async function compareOwners(app: typeof server, db: Store, persona: string, headers: HeadersFor, tasks: string[]) {
+  const get = (path: string) => serverRequest(app, path, headers);
+  const response = await get("/engine/commands");
+  expect(response.status, persona).toBe(200);
+  expect(response.body).not.toMatch(/"owner":|"nonce":|"csrf":|task\.act\./);
+  const data = JSON.parse(response.body) as CommandCatalog;
+  for (const command of data.commands) expect(commandDescriptionSchema.parse(command)).toEqual(command);
+  const offered = (id: string, target?: string) =>
+    target === undefined || data.nouns.some(n => n.id === target && n.actions.some(a => a.id === id))
+      ? data.commands.find(c => c.id === id)?.availability.state : undefined;
+  const browser = !!headers.cookie;
+  // Both API tokens belong to alex. A browser-only link must work in that same account's
+  // actual browser session and must never be reported as executable by the token.
+  const remote = browser ? null : terminalConnectionSchema.parse(JSON.parse((await serverRequest(app, "/engine/connection",
+    { ...headers, "x-toolroll-client": "terminal-remote" })).body));
+  const web = browser ? headers : { cookie: cookies.operator! };
+  const webGet = (path: string) => serverRequest(app, path, web);
+  const home = workspaceOf((await webGet("/")).body);
+  const { csrf } = home;
+  if (remote) expect(remote.principal.account).toBe(home.user);
+  const webState = browser ? "available" : "open-in-browser";
+  const json = (path: string, body: unknown) => serverRequest(app, path, {
+    ...headers, "content-type": "application/json",
+    ...(browser ? { origin: "http://" + allowedHosts[0], "x-csrf-token": csrf }
+      : path.startsWith("/api/handoff/") ? { "x-toolroll-client": "terminal-remote",
+          "x-toolroll-workspace": db.workspaceIdentity().id, "x-toolroll-recovery": db.workspaceIdentity().recoveryGeneration } : {}),
+  }, { method: "POST", body: JSON.stringify(body) });
+  const admitted = async (owner: string, task = "one", repo = "") => {
+    const route = ROUTES.find(r => r.id === owner)!;
+    const path = route.sample.replace("/one/", "/" + task + "/");
+    const reply = await serverRequest(app, path, { ...web, "x-test-admission": owner,
+      "content-type": "application/x-www-form-urlencoded" }, { method: "POST", body: new URLSearchParams({ csrf, repo }).toString() });
+    expect([204, 403, 404], persona + " " + path).toContain(reply.status);
+    return reply.status === 204 && (!remote || remote.principal.access === "act");
+  };
+  const cli = async (...argv: string[]) => {
+    const answer = await json("/api/cli", { argv: [...argv, "--json"] });
+    expect([200, 403], persona + " " + argv[1]).toContain(answer.status);
+    return answer.status === 200 && JSON.parse(answer.body).exitCode === 0;
+  };
+  if (persona === "local-owner") {
+    const invite = await admitted("people.invite") && (await webGet("/people")).status === 200;
+    expect(offered("people.invite")).toBe(invite ? webState : undefined);
+  }
+  const models = await webGet("/settings/models");
+  const settings = models.status === 200 ? workspaceOf(models.body).view : null;
+  const changeModels = await admitted("settings.models-agent") && settings?.kind === "settings-models" && settings.view.canManage;
+  expect(offered("model.set"), persona).toBe(changeModels ? webState : undefined);
+  for (const repo of new Set(tasks.map(task => db.lookupRef(task)!.repo!))) {
+    const file = browser ? await admitted("tasks.add", "one", repo) && (await get("/tasks/new?project=" + encodeURIComponent(repo))).status === 200
+      : await cli("task", "add", "Reconcile the totals", "--repo", repo, "--key", randomUUID().replaceAll("-", ""));
+    expect(offered("task.new", repo), persona + " " + repo).toBe(file ? "available" : undefined);
+  }
+  for (const task of tasks) {
+    const path = "/t/" + task;
+    const label = persona + " " + task;
+    const check = (id: string, eligible: boolean, state = webState) =>
+      expect.soft(offered("task." + id, task), label + " " + id).toBe(eligible ? state : undefined);
+    const page = await webGet(path);
+    const screen = page.status === 200 ? workspaceOf(page.body).view : null;
+    const view = screen?.kind === "task" ? screen : null;
+    const bar = view?.manage.find(s => s.content.kind === "task-diagnostics")?.content;
+    const options = bar?.kind === "task-diagnostics" ? bar.actsBar : null;
+    const card = view?.lead.find(b => b.key === "control")?.control;
+    const control = card && !card.inert ? card.control : null;
+    const allowed = (verb: string) => admitted("task.act." + verb, task);
+    const diff = await get(path + "/diff");
+    check("diff", diff.status === 200 && JSON.parse(diff.body).problem === null, "available");
+    const handoff = await json("/api/handoff/task/" + task + "/assign-person", { person: "ines" });
+    expect([200, 400, 403, 404], label).toContain(handoff.status);
+    check("assign", handoff.status === 200, "available");
+    check("stop", await allowed("stop") && (view?.stop != null || control?.kind === "stop"));
+    check("pause", await allowed("pause") && (view?.pause?.state === null || card?.livePause?.state === null));
+    check("resume", await allowed("resume") && control?.kind === "paused" && !!db.accountOf(home.user)?.passwordSet);
+    check("approve", await allowed("approve") && !!view?.approve?.fields.nonce &&
+      (persona !== "local-owner" || localApprovalEligible(db, home.user, task).ok));
+    check("cancel", await allowed("cancel") && view?.cancel != null);
+    const move = await serverRequest(app, "/work/move-to-roadmap/preview", { ...web, "content-type": "application/json", "x-csrf-token": csrf },
+      { method: "POST", body: JSON.stringify({ taskIds: [task], csrf }) });
+    check("move-to-roadmap", await allowed("move-to-roadmap") && move.status === 200 && JSON.parse(move.body).preview.eligible.length > 0);
+    if (!browser) {
+      const complete = view?.result?.selected.complete;
+      check("complete", !!complete && await cli("task", "complete", task, "--digest", complete.receipt), "available");
+      check("steer", !!view?.steering?.steer && await cli("task", "steer", task, "--note", "Keep the receipt number.", "--key", randomUUID()), "available");
+      const held = options?.unholdLabel === "Remove hold";
+      check("unhold", held && await cli("task", "unhold", task), "available");
+      check("hold", !!options?.showHold && !held && await cli("task", "hold", task, "--reason", "Review totals"), "available");
+    } else {
+      check("complete", await allowed("complete") && view?.result?.selected.complete != null);
+      check("steer", await allowed("steer") && view?.steering?.steer != null);
+      const held = options?.unholdLabel === "Remove hold";
+      check("hold", await allowed("hold") && !!options?.showHold && !held);
+      check("unhold", await allowed("unhold") && held);
+      for (const action of data.nouns.find(n => n.id === task)?.actions ?? []) {
+        if (action.id === "task.hold" || action.id === "task.unhold") expect(action.href).toBe(path + "#task-diagnostics");
+        if (action.id === "task.approve") expect(action.href).toBe(path + "?decide=1");
+      }
+    }
+  }
+  return response.body;
+}
+
 beforeAll(async () => {
-  store = openStore(":memory:");
-  for (const phase of ["plan", "build", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
   evidenceRoot = realpathSync(mkdtempSync(join(tmpdir(), "so-engine-ev-")));
+  store = openStore(join(evidenceRoot, "console.db"));
+  for (const phase of ["plan", "build", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
   worktree = mkdtempSync(join(tmpdir(), "so-engine-wt-"));
   repoA = realpathSync(mkdtempSync(join(tmpdir(), "so-engine-a-")));
   repoB = realpathSync(mkdtempSync(join(tmpdir(), "so-engine-b-")));
@@ -63,17 +214,8 @@ beforeAll(async () => {
   const minted = mintApiToken();
   store.createApiToken({ id: minted.id, account: "alex", name: "terminal", secretHash: minted.hash, access: "read", expiresAt: new Date(Date.now() + 86_400_000).toISOString(), by: "alex" }, new Date());
   readToken = minted.token;
-  register(store, { name: "builder-1", host: "here", capacity: 4, repos: [repoA, repoB], now: new Date(), newToken: () => "tok-builder-1" });
-  // A live build in repoA writing its records, and a finished result in repoA with a two-file patch.
-  started("t-live", repoA);
-  const resultRun = started("t-done", repoA, true);
-  store.finishRun(resultRun, { outcome: "built", committed: true, now: new Date() });
-  store.setTaskState("t-done", "done", T0);
-  storeEvidence(store, evidenceRoot, resultRun, "terminal-diff", "diff.patch", Buffer.from("diff --git a/a b/a"), "git diff (exit 0)", T0, { captureStatus: "ok" });
-  started("t-b", repoB);
-  expect(store.createConsoleTask({ id: "t-review", title: "Update tax", repo: repoA, goal: "Include tax",
-    acceptance: [{ id: "c1", statement: "Tax is included", evidence: ["check"] }], filedVia: "cli" }, T0).ok).toBe(true);
-  server = createDecisionServer({ store, evidenceRoot, repos: [repoA, repoB], allowedHosts, readWorkers: 0 });
+  seedTasks(store, evidenceRoot);
+  server = matrixServer({ store, evidenceRoot, repos: [repoA, repoB], allowedHosts, readWorkers: 0 });
   cookies["operator"] = await login("alex", alex.token);
   cookies["approver"] = await login("ines", ines.token);
   cookies["project-limited"] = await login("robin", robin.token);
@@ -97,44 +239,41 @@ describe("command discovery", () => {
     return minted;
   };
 
-  test("descriptions retain admission and the current attempt's controls for each caller", async () => {
-    const actToken = tokenFor("act");
-    for (const persona of ["operator", "approver", "viewer", "project-limited", "remote-read", "remote-act"]) {
-      const remote = persona.startsWith("remote");
-      const headers: Record<string, string> = remote ? { authorization: "Bearer " + (persona === "remote-act" ? actToken.token : readToken) } : { cookie: cookies[persona]! };
-      const response = await get(catalog, headers);
-      expect(response.status, persona).toBe(200);
-      const bytes = response.body;
-      expect(bytes).not.toMatch(/"owner":|"nonce":|"csrf":|task\.act\./);
-      const data = JSON.parse(bytes) as CommandCatalog;
-      const available = data.commands.filter(c => c.availability.state === "available").map(c => c.id);
-      for (const command of data.commands) expect(commandDescriptionSchema.parse(command)).toEqual(command);
-      const canAct = !["viewer", "remote-read"].includes(persona);
-      const limited = persona === "project-limited";
-      expect(available.includes("model.set"), persona).toBe(persona === "operator");
-      expect(available.includes("task.new"), persona).toBe(canAct);
-      expect(available.includes("task.move-to-roadmap") && remote).toBe(false);
-      const id = limited ? "t-b" : "t-live";
-      const control = taskControlOf(store, store.lookupRef(id)!.id, new Date());
-      expect(control.kind).toBe("stop");
-      const capability = control.kind === "stop" ? steerCapabilityOf(store, control.run, new Date()) : null;
-      const actions = commandsOf(data, id).filter(id => available.includes(id));
-      expect(actions.includes("task.stop"), persona).toBe(!remote && canAct && !!capability?.stop);
-      if (persona === "remote-act") expect(data.commands.find(c => c.id === "task.stop")?.availability.state).toBe("open-in-browser");
-      expect(actions.includes("task.pause"), persona).toBe(!remote && canAct && !!capability?.pause);
-      expect(actions.includes("task.assign"), persona).toBe(canAct);
-      expect(actions.includes("task.resume"), persona).toBe(false);
-      expect(actions.includes("task.complete"), persona).toBe(false);
-      expect(commandsOf(data, "t-done")).not.toContain("task.stop");
-      expect(commandsOf(data, "t-done").includes("task.diff"), persona).toBe(!limited);
-      const approval = data.nouns.find(one => one.id === "t-review")?.actions.find(one => one.id === "task.approve");
-      expect(Boolean(approval), persona).toBe(canAct && !limited);
-      if (approval) expect(approval.href).toBe("/t/t-review?decide=1");
-      if (limited) {
+  test.each(["operator", "approver", "viewer", "project-limited", "remote-read", "remote-act"])(
+    "%s sees exactly the actions admitted for each task and offered by its owner", async persona => {
+      const headers: HeadersFor = persona.startsWith("remote")
+        ? { authorization: "Bearer " + (persona === "remote-act" ? tokenFor("act").token : readToken) }
+        : { cookie: cookies[persona]! };
+      const bytes = await compareOwners(server, store, persona, headers, states);
+      if (persona === "project-limited") {
         expect(bytes).not.toContain(repoA);
         expect(bytes).not.toContain("t-live");
         expect(bytes).not.toContain("t-done");
       }
+    });
+
+  test("a remote CLI command needs a database the CLI can open", async () => {
+    const memory = openStore(":memory:");
+    memory.createTask({ id: "existing", title: "Review the order" }, T0);
+    memory.placeTask(memory.refFor("built-in", "existing", "ours").id, repoA);
+    const app = matrixServer({ store: memory, evidenceRoot, repos: [repoA], allowedHosts, readWorkers: 0 });
+    try {
+      const owner = addApprover(memory, "alex", T0);
+      if (!owner.ok) throw Error("owner");
+      const token = mintApiToken();
+      memory.createApiToken({ id: token.id, account: "alex", name: "memory", secretHash: token.hash, access: "act",
+        expiresAt: new Date(Date.now() + 86_400_000).toISOString(), by: "alex" }, new Date());
+      const headers = { authorization: "Bearer " + token.token, "content-type": "application/json" };
+      const listing = await serverRequest(app, catalog, headers);
+      expect(listing.status).toBe(200);
+      const command = (JSON.parse(listing.body) as CommandCatalog).commands.find(c => c.id === "task.new");
+      const answer = await serverRequest(app, "/api/cli", headers, { method: "POST",
+        body: JSON.stringify({ argv: ["task", "add", "Reconcile totals", "--repo", repoA, "--key", randomUUID().replaceAll("-", ""), "--json"] }) });
+      expect(JSON.parse(JSON.parse(answer.body).stdout)).toMatchObject({ reason: "failed", command: "task add" });
+      expect(command?.availability.state === "available").toBe(answer.status === 200 && JSON.parse(answer.body).exitCode === 0);
+    } finally {
+      await new Promise<void>(resolve => app.close(() => resolve()));
+      memory.close();
     }
   });
 
@@ -186,7 +325,7 @@ describe("command discovery", () => {
     expect(denied.body).not.toContain("t-live");
   });
 
-  test("the paired adapter follows device standing and exact live controls without enrolling an HTTP caller", () => {
+  test("paired descriptions follow the real phone controls across changes of standing", async () => {
     const identity = store.workspaceIdentity(), deviceId = "dev_commands";
     const phone = { kind: "paired-device", accountName: "alex", deviceId, workspaceId: identity.id,
       recoveryGeneration: identity.recoveryGeneration, requestFromThisComputer: false } as const;
@@ -195,13 +334,33 @@ describe("command discovery", () => {
       deviceRelayPub: Buffer.alloc(32, 2), devicePsk: Buffer.alloc(32, 3), recoveryGeneration: identity.recoveryGeneration,
       accountGeneration: store.accountOf("alex")!.generation, createdAt: new Date().toISOString() });
     const ids = (task: string) => pairedControls(runtime, phone, task, new Date()).map(c => commandDescriptionSchema.parse(c).id);
-    expect(ids("t-live")).toEqual([]);
+    const gate = deviceActors(runtime, { sameWorkspace: true });
+    const compare = async (task: string) => {
+      const work = createCompanionWork({ runtime: { ...runtime, evidenceRoot, clock: () => new Date(),
+        familyOf: task => store.taskFamilyOf(task, [repoA], false), runVisible: run => store.refForId(run.taskRef)?.repo === repoA } });
+      const ref = store.lookupRef(task)!;
+      const run = store.runsFor(ref.id)[0]?.id ?? 999;
+      const offered = ids(task);
+      // The stopped-run RPC binds the stop before it asks for passkey proof.
+      const resumable = gate.stands(phone) && gate.canSee(phone, ref.repo) && !!resumeBindingOf(store, task, run, new Date());
+      expect(offered.includes("task.resume"), task).toBe(resumable);
+      for (const method of ["task.steer", "task.pause", "task.stop"]) {
+        const result = await work.call(phone, method, { task, run, idempotencyKey: randomUUID(),
+          ...(method === "task.steer" ? { note: "Keep the receipt number." } : {}) }).then(reply =>
+          // Replaying a stop acknowledges the existing request, without offering another Stop.
+          (reply as { repeated?: boolean }).repeated ? "repeated" : "ok", error => {
+          if (!(error instanceof CompanionWorkError)) throw error;
+          return error.code;
+        });
+        expect(["ok", "repeated", "standing_revoked", "not_found", "cannot_steer", "refused", "attempt_ended", "stale"]).toContain(result);
+        expect(offered.includes(method), task + " " + method + " " + result).toBe(result === "ok");
+      }
+    };
+    for (const task of states) await compare(task);
     expect(activatePendingDevice(store, deviceId, new Date())).toBe("activated");
-    expect(ids("t-live")).toContain("task.stop");
-    expect(ids("t-done")).not.toContain("task.stop");
-    expect(ids("t-b")).toEqual([]);
+    for (const task of states) await compare(task);
     revokePairedDeviceRecord(store.handle, deviceId, new Date());
-    expect(ids("t-live")).toEqual([]);
+    for (const task of states) await compare(task);
   });
 });
 
@@ -211,18 +370,13 @@ test("the local owner sees only eligible reviews and local actions", async () =>
   const init = initLocalMode(local, { owner: "alex", fenceAvailable: true, now: new Date() });
   expect(init.ok).toBe(true);
   for (const phase of ["build", "plan", "review"] as const) local.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
-  expect(local.createConsoleTask({ id: "one", title: "Update totals", repo: repoA, goal: "Update totals", filedVia: "cli",
-    acceptance: [{ id: "c1", statement: "Tax is included", evidence: ["check"] }] }, T0).ok).toBe(true);
-  const app = createDecisionServer({ store: local, evidenceRoot, repo: repoA, allowedHosts, readWorkers: 0 });
+  const root = join(evidenceRoot, "local-evidence");
+  seedTasks(local, root);
+  const app = matrixServer({ store: local, evidenceRoot: root, repo: repoA, allowedHosts, readWorkers: 0 });
   try {
     const link = app.mintLocalLink()!;
     const cookie = session((await serverRequest(app, link)).headers);
-    const answer = await serverRequest(app, "/engine/commands?task=one", { cookie });
-    expect(answer.status).toBe(200);
-    const data = JSON.parse(answer.body) as CommandCatalog;
-    expect(data.commands.some(c => c.id === "people.invite")).toBe(false);
-    const task = data.nouns.find(one => one.id === "one")!;
-    expect(task.actions.some(action => action.id === "task.approve")).toBe(localApprovalEligible(local, "alex", "one").ok);
+    await compareOwners(app, local, "local-owner", { cookie }, states);
   } finally {
     await new Promise<void>(resolve => app.close(() => resolve()));
     local.close();
