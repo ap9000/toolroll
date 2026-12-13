@@ -1409,6 +1409,7 @@ await journey("console", SCRIPTED, "Scheduled work: an old link to routines land
 });
 
 await journey("pages", SCRIPTED, "Settings: the color scheme, theme and accent persist across pages", [], async () => {
+  await watchHydration(page);
   await page.goto(`${base}/settings/general#appearance`);
   await untilHydrated(page);
   const option = (group, name) => page.getByRole("group", { name: group, exact: true }).getByRole("button", { name, exact: true });
@@ -2130,10 +2131,15 @@ await journey("maya", SCRIPTED, "The lead queue: a message sent while the lead a
   await waitFor(page.locator('[data-queue-state="queued"]').first(), "the second message shown Queued", { timeoutMs: 15_000 });
   if (await page.locator('[data-queue-state="queued"] .so-queued-remove').count() !== 1) throw new Error("the queued message has no Remove");
   await say("Check which refunds are overdue.");
-  const waiting = page.locator('[data-queue-state="queued"]');
-  await waiting.last().getByRole("button", { name: "Earlier" }).click();
+  const waiting = messages.filter({ has: page.locator('[data-queue-state="queued"]') });
+  const overdue = waiting.filter({ hasText: "Check which refunds are overdue." });
+  const [edit] = await Promise.all([
+    page.waitForResponse(r => new URL(r.url()).pathname === "/engine/chat/reorder" && r.request().method() === "POST"),
+    overdue.getByRole("button", { name: "Earlier", exact: true }).click(),
+  ]);
+  if (!edit.ok() || !(await edit.json()).ok) throw new Error(`Queue move failed (HTTP ${edit.status()})`);
   await until("the moved message to come first", async () =>
-    (await messages.filter({ has: page.locator('[data-queue-state="queued"]') }).first().innerText()).includes("Check which refunds"));
+    (await waiting.first().innerText()).includes("Check which refunds are overdue."));
   writeFileSync(join(w.provider.dir, "release-" + hold), "");
   await until("the three replies in the chosen order", async () => (await messages.count()) >= before + 6 && rows("SELECT 1 FROM lead_queue WHERE status = 'answered'").length === 2, { timeoutMs: w.scripted ? 60_000 : 2 * REAL_TURN_MS });
   const order = (await messages.allInnerTexts()).slice(before).map(one => one.replace(/\s+/g, " "));
@@ -2160,7 +2166,7 @@ await journey("maya", SCRIPTED, "The lead queue: a message sent while the lead a
     throw new Error(`out of order: ${JSON.stringify(order)}`);
   const statuses = rows("SELECT status FROM lead_queue").map(one => one.status);
   const moved = rows("SELECT turn FROM lead_message WHERE role = 'operator' AND text = 'Check which refunds are overdue.'")[0];
-  if (!(moved?.turn > first && moved.turn < second && at("Overdue refunds checked") < at("Open questions listed")))
+  if (!(moved?.turn > first && moved.turn < second && (!w.scripted || (at("Refunds summarised") < at("Overdue refunds checked") && at("Overdue refunds checked") < at("Open questions listed")))))
     throw new Error("Delivery did not follow the edited queue.");
   if (statuses.length !== 2 || statuses.some(status => status !== "answered")) throw new Error(`lead queue rows: ${JSON.stringify(statuses)}`);
   await shot("lead-queue-answered");
@@ -3529,6 +3535,19 @@ async function laptopReady(id, after = 0) {
   await until(`${id}'s review to settle`, async () => laptopRows(`SELECT state FROM build_review WHERE run = ${run.id}`).every(one => one.state !== "pending"), { timeoutMs: 120_000, everyMs: 500 });
   return run;
 }
+async function waitForSampleProject(on) {
+  await until("the project step done", async () => {
+    const later = on.getByRole("link", { name: "Later", exact: true });
+    if (await later.count()) {
+      await Promise.all([on.waitForNavigation(), later.click()]);
+      await waitFor(on.locator("[data-welcome]"), "Welcome after deferring appearance", { seen: () => saysNow(on) });
+    }
+    if (await on.locator('[data-step="project"][data-done="1"]').count() > 0) return true;
+    await on.reload();
+    return false;
+  }, { timeoutMs: 90_000, everyMs: 1000, seen: () => saysNow(on) });
+}
+
 /** Approve a laptop task's plan on its page as the local owner: no password field, no password dialog. */
 async function approveLocally(on, base, id) {
   await until(`${id}'s plan`, async () => laptopRows(`SELECT 1 FROM task_scope WHERE task_id = '${id}'`).length > 0 && laptopRows(`SELECT plan FROM task_ref WHERE external_id = '${id}'`)[0]?.plan === "drafted",
@@ -3644,16 +3663,7 @@ await journey("easy-start", SCRIPTED, "A new laptop install opens signed in with
   await Promise.all([on.waitForNavigation(), on.locator('form[action="/welcome/sample"] button').click()]);
   // Added at once; the builder `up` runs takes it on within a moment (no "Start taking work" for a person to press).
   const addedAt = Date.now();
-  await until("the project step done", async () => {
-    const later = on.getByRole("link", { name: "Later", exact: true });
-    if (await later.count()) {
-      await Promise.all([on.waitForNavigation(), later.click()]);
-      await waitFor(on.locator("[data-welcome]"), "Welcome after deferring appearance", { seen: () => saysNow(on) });
-    }
-    if (await on.locator('[data-step="project"][data-done="1"]').count() > 0) return true;
-    await on.reload();
-    return false;
-  }, { timeoutMs: 90_000, everyMs: 1000, seen: () => saysNow(on) });
+  await waitForSampleProject(on);
   w.say(`the sample project was taking work ${Math.round((Date.now() - addedAt) / 1000)} s after it was added`);
   if (laptopRows("SELECT action, detail FROM action_ledger WHERE action LIKE '%project%' OR action LIKE '%repo%'").length === 0) w.say("note: no ledger line names the project added");
   // Choosing the agent (the first start's own choice, or "Use this one") started the models on its default preset:
@@ -3911,11 +3921,7 @@ await journey("direct-chat", SCRIPTED, "Direct Chat's pickers on a laptop instal
     const use = on.locator('[data-agent="claude"] button', { hasText: "Use this one" });
     if (await use.count() > 0) await Promise.all([on.waitForNavigation(), use.click()]);
     await Promise.all([on.waitForNavigation(), on.locator('form[action="/welcome/sample"] button').click()]);
-    await until("the sample project", async () => {
-      if (await on.locator('[data-step="project"][data-done="1"]').count() > 0) return true;
-      await on.reload();
-      return false;
-    }, { timeoutMs: 90_000, everyMs: 1000, seen: () => saysNow(on) });
+    await waitForSampleProject(on);
 
     // The inventory every picker reads: each agent Toolroll can chat with, ready or marked with why not and the fix.
     const inventory = await until("the agent inventory with every agent checked", async () => {
