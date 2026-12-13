@@ -27,6 +27,62 @@ func helloWithoutFeatures() throws {
 
 // MARK: - Models
 
+// chat.read after moving Second before First in src/companion/chat.test.ts.
+@Test("Edit queue gets both waiting IDs in execution order, including after a round trip")
+func waitingMessagesRoundTrip() throws {
+    let json = #"""
+{
+  "v": 1,
+  "key": "lead",
+  "thread": {
+    "kind": "lead"
+  },
+  "leadName": "Lead",
+  "canSend": true,
+  "problem": null,
+  "busy": false,
+  "waiting": [
+    2,
+    1
+  ],
+  "earlier": false,
+  "messages": [
+    {
+      "id": 1,
+      "role": "operator",
+      "text": "First",
+      "createdAt": "2026-11-28T12:00:00.000Z",
+      "activity": null,
+      "key": "00000000-0000-4000-8000-000000000001",
+      "delivery": {
+        "state": "waiting",
+        "detail": "Waiting for your earlier messages…"
+      },
+      "cards": []
+    },
+    {
+      "id": 2,
+      "role": "operator",
+      "text": "Second",
+      "createdAt": "2026-11-28T12:00:00.000Z",
+      "activity": null,
+      "key": "00000000-0000-4000-8000-000000000002",
+      "delivery": {
+        "state": "saved",
+        "detail": null
+      },
+      "cards": []
+    }
+  ]
+}
+"""#
+    let chat = try JSONDecoder().decode(PhoneChat.self, from: Data(json.utf8))
+    #expect(chat.messages.map(\.id) == [1, 2])
+    #expect(chat.waiting == [2, 1])
+    let restored = try JSONDecoder().decode(PhoneChat.self, from: JSONEncoder().encode(chat))
+    #expect(restored.waiting == chat.waiting)
+}
+
 private let samplePhoneChat = #"""
 {
   "v": 1, "key": "task:fix-login", "leadName": "Lead", "canSend": true, "problem": null, "busy": true, "earlier": true,
