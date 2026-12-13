@@ -138,6 +138,10 @@ test("chat messages, notifications and finished checkout records older than thei
   const oldMessage = store.appendLeadMessage({ thread: lead, turn: null, role: "operator", text: "what's running?" }, OLD);
   const newMessage = store.appendLeadMessage({ thread: lead, turn: null, role: "assistant", text: "two builds" }, new Date(NOW.getTime() - DAY));
   const neededMessage = store.appendLeadMessage({ thread: openTask, turn: null, role: "operator", text: "keep the old API" }, OLD);
+  // Timeline side rows (v226): the swept message's go with it, the kept message's stay.
+  const anchor = store.handle.prepare("INSERT INTO decision_anchor (kind, ref, thread_key, under_message_key, created_at) VALUES ('proposal', ?, ?, ?, ?)");
+  anchor.run("1", `lead:${lead}`, `lm:${oldMessage}`, OLD.toISOString()); anchor.run("2", `lead:${openTask}`, `lm:${neededMessage}`, OLD.toISOString());
+  store.handle.prepare("INSERT INTO chat_external_ref (provider, installation, channel, external_msg_id, thread_key, message_key, direction, created_at) VALUES ('telegram', 'b', 'c', '9', ?, ?, 'in', ?)").run(`lead:${lead}`, `lm:${oldMessage}`, OLD.toISOString());
 
   const notify = (key: string, at: Date, resolved: boolean, source?: { taskRef: number }) => {
     store.enqueueNotification({ dedupeKey: key, kind: "note", subject: key, body: "body", ...(source === undefined ? {} : { source }) }, at);
@@ -165,6 +169,8 @@ test("chat messages, notifications and finished checkout records older than thei
   const messages = store.handle.prepare("SELECT id FROM lead_message ORDER BY id").all().map(row => Number(row["id"]));
   expect(messages).toEqual([newMessage, neededMessage]);
   expect(messages).not.toContain(oldMessage);
+  expect(store.handle.prepare("SELECT under_message_key FROM decision_anchor").all().map(row => row["under_message_key"])).toEqual([`lm:${neededMessage}`]);
+  expect(store.handle.prepare("SELECT COUNT(*) AS n FROM chat_external_ref").get()!["n"]).toBe(0);
   const notifications = store.handle.prepare("SELECT dedupe_key FROM notification WHERE dedupe_key NOT LIKE 'life:%' ORDER BY id").all().map(row => String(row["dedupe_key"]));
   expect(notifications).toEqual(["old-waiting", "old-open-task", "new-resolved"]);
   expect(store.handle.prepare("SELECT COUNT(*) AS n FROM notification_delivery").get()!["n"]).toBe(0);
