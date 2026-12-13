@@ -149,7 +149,7 @@ extension AgentRow {
 
 struct AgentsSection: View {
     @Bindable var store: WorkbenchStore
-    @State private var showMoreAgents = false
+    private var showMoreAgents: Bool { store.expandAgentSetup }
     @State private var confirmingInstallAgent: AgentRow?
     @State private var searchRole: String?
     @State private var setupError: String?
@@ -193,7 +193,7 @@ struct AgentsSection: View {
                 if showMoreAgents {
                     ForEach(available) { agent in agentRow(agent) }
                 }
-                Button { showMoreAgents.toggle() } label: {
+                Button { store.expandAgentSetup.toggle() } label: {
                     Label(showMoreAgents ? "Show fewer agents" : "Add an agent",
                           systemImage: showMoreAgents ? "minus.circle" : "plus.circle")
                 }

@@ -46,6 +46,7 @@ pub enum Focus {
 /// The screen's own state (the agents and models themselves are the console's answers).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Screen {
+    pub return_to_picker: Option<crate::chat_providers::SwitcherTarget>,
     /// The agent on screen, by id (its place in the groups can move when detection answers again).
     pub agent: Option<String>,
     pub focus: Focus,
@@ -173,6 +174,7 @@ pub fn open(app: &mut App) -> Vec<Effect> {
     // What was said belonged to the screen left.
     app.status = None;
     app.agents_screen = Some(Screen {
+        return_to_picker: None,
         agent: None,
         focus: Focus::Agents,
         row: 0,
@@ -201,7 +203,8 @@ pub fn open_models(app: &mut App) -> Vec<Effect> {
 
 /// The screen closes; an agent's pane is let go of (its program keeps running in the console until it ends).
 pub fn close(app: &mut App) -> Vec<Effect> {
-    app.agents_screen = None;
+    let picker = app.agents_screen.take().and_then(|screen| screen.return_to_picker);
+    let mut effects = Vec::new();
     app.status = None;
     if app
         .term
@@ -214,10 +217,13 @@ pub fn close(app: &mut App) -> Vec<Effect> {
         }
         // The pane (its screen and all) goes; letting go of its one page ends it on the console too.
         if let Some(id) = app.term.take().and_then(|p| p.id) {
-            return vec![Effect::TermDetach(id)];
+            effects.push(Effect::TermDetach(id));
         }
     }
-    vec![]
+    if let Some(target) = picker {
+        effects.extend(crate::chat_providers::open_model_switcher(app, target));
+    }
+    effects
 }
 
 /// Detection again (Check again, and after a sign-in or install ends).

@@ -3910,6 +3910,12 @@ await journey("direct-chat", SCRIPTED, "Direct Chat's pickers on a laptop instal
     const shown = await agentsOffered.evaluateAll(all => all.map(one => ({ id: one.getAttribute("data-direct-chat-agent"), ready: one.getAttribute("data-direct-chat-agent-ready"), text: (one.textContent ?? "").replace(/\s+/g, " ").trim() })));
     /** Choose an agent in the picker. */
     const pick = id => on.selectOption("#dc-agent-select", id);
+    const selected = await on.inputValue("#dc-agent-select");
+    const [setup] = await Promise.all([on.context().waitForEvent("page"), pick("add-provider")]);
+    await setup.waitForURL(/\/settings\/agents#providers$/);
+    await setup.waitForSelector("#providers");
+    await setup.close();
+    if (await on.inputValue("#dc-agent-select") !== selected) throw new Error("Opening provider setup changed the selected agent.");
     // Every chat agent once, in the inventory's order; no other.
     if (JSON.stringify(shown.map(one => one.id)) !== JSON.stringify(expected)) throw new Error(`the picker offers ${shown.map(one => one.id).join(", ")}; the inventory has ${expected.join(", ")}`);
     for (const agent of inventory) {

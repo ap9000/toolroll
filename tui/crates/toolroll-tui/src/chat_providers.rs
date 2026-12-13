@@ -1032,7 +1032,13 @@ pub fn switcher_key(app: &mut App, mut modal: ModelSwitcher, key: KeyEvent) -> V
             app.mode = Mode::ModelSwitcher(modal);
             vec![]
         }
-        KeyCode::Char('M') if !ctrl_or_alt => crate::agents::open_models(app),
+        KeyCode::Char(c @ ('a' | 'M')) if !ctrl_or_alt => {
+            let effects = if c == 'a' { crate::agents::open(app) } else { crate::agents::open_models(app) };
+            if let Some(screen) = app.agents_screen.as_mut() {
+                screen.return_to_picker = Some(modal.target);
+            }
+            effects
+        }
         KeyCode::Enter => {
             let Some(tab) = modal.current_tab().cloned() else {
                 restore_switcher_exit(app, &modal.target);
@@ -1322,6 +1328,7 @@ pub fn draw_model_switcher(f: &mut Frame, app: &mut App, area: Rect) {
     rows.push(crate::view::fit_line(Line::from(effort_spans), inner_w));
 
     rows.push(Line::raw(""));
+    rows.push(Line::from(sheet::act("a", "Add a provider…", false)));
     let mut footer = sheet::act(m.enter, "Apply", true);
     footer.push(Span::raw("  "));
     footer.extend(sheet::act("←/→", "Agent", false));
@@ -1351,4 +1358,16 @@ pub fn draw_model_switcher(f: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
     f.render_widget(Paragraph::new(rows).block(block), rect);
+}
+
+#[test]
+fn provider_setup_keeps_the_new_chat_draft() {
+    let mut app = App::new(true, None);
+    let target = SwitcherTarget::NewDirectSession { draft: "Show the changes".into() };
+    open_model_switcher(&mut app, target.clone());
+    let Mode::ModelSwitcher(modal) = app.mode.clone() else { panic!() };
+    switcher_key(&mut app, modal, KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+    assert!(app.agents_screen.is_some());
+    crate::agents::close(&mut app);
+    assert!(matches!(app.mode, Mode::ModelSwitcher(m) if m.target == target));
 }

@@ -1333,6 +1333,13 @@ public struct AgentChatView: View {
             }
             .pickerStyle(.menu)
 
+            if !store.activeProfile.isDemo {
+                Button("Add a provider…") {
+                    isHarnessSwitcherOpen = false
+                    store.addProvider()
+                }
+            }
+
             if let offer = store.agentsRead.chatOffer(for: switcherTab), let reason = offer.reason {
                 Text(offer.fix.map { "\(reason) Run: \($0)" } ?? reason)
                     .font(.system(size: 10.5))

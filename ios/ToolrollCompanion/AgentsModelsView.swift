@@ -56,7 +56,7 @@ struct AgentsModelsView: View {
             if let settings {
                 ModelList(appState: appState, settings: settings, choice: choice, saved: { updated in
                     self.settings = updated
-                }, search: modelQuery)
+                }, addProvider: { editing = nil; showSetup = true }, search: modelQuery)
             }
         }
     }
@@ -302,6 +302,7 @@ private struct ModelList: View {
     let settings: AgentSettings
     let choice: AgentSettings.Choice
     let saved: (AgentSettings) -> Void
+    let addProvider: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State var search = ""
     private struct Review {
@@ -324,13 +325,8 @@ private struct ModelList: View {
                         Button("Reset to defaults") { save(provider: nil, model: nil) }
                     }
                 }
-                if groups.isEmpty {
-                    if search.isEmpty {
-                        Text("Set up an agent on your Mac to see models here.")
-                    } else {
-                        ContentUnavailableView.search(text: search)
-                    }
-                }
+                Button("Add a provider…", action: addProvider).disabled(saving)
+                if groups.isEmpty && !search.isEmpty { ContentUnavailableView.search(text: search) }
                 ForEach(groups) { group in
                     Section {
                         ForEach(group.options) { option in

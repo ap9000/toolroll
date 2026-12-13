@@ -472,6 +472,10 @@ function DirectChatHarnessPicker({
             aria-describedby={said !== null ? "dc-agent-fix" : undefined}
             onChange={e => {
               const next = e.target.value;
+              if (next === "add-provider") {
+                window.open("/settings/agents#providers", "_blank", "noopener");
+                return;
+              }
               const firstForAgent = models.find(m => m.provider === next);
               onSelect({ provider: next, modelId: firstForAgent?.id ?? "", effort: firstForAgent?.defaultEffort ?? "high" });
             }}
@@ -481,6 +485,7 @@ function DirectChatHarnessPicker({
                 {agent.mark === null ? agent.label : `${agent.label} (${agent.mark})`}
               </option>
             ))}
+            <option value="add-provider">Add a provider…</option>
           </select>
         </span>
         {said !== null && (

@@ -216,6 +216,12 @@ public final class WorkbenchStore {
     private var lastKnownTaskStatuses: [String: TaskStatusTone] = [:]
     private var deletingChatThreadIds: Set<String> = []
     public var isComposingNewWork: Bool = false
+    var expandAgentSetup = false
+    func addProvider() {
+        expandAgentSetup = true
+        isSetupOpen = true
+    }
+
     public var isSetupOpen: Bool = false
     public var isSettledExpanded: Bool = false
     public private(set) var archivedRows: [WorkRow] = []
