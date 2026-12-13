@@ -714,16 +714,15 @@ function DeckQuestion({ card, choose }: { card: DecideCard; choose: (option: Dec
     select(option.id);
     return true;
   }, save, () => close(true));
-  if (closed) return <KButton variant="ghost" label="Show choices" onClick={() => close(false)} />;
   return <>
-    <div ref={group} tabIndex={-1}>
+    {!closed && <div ref={group} tabIndex={-1}>
       <KRadios name={card.id} legend="Choose one" current={selected} onChange={select}
         items={options.map((option, index) => ({ value: option.id, label: `${index + 1}. ${option.label}`,
           text: [option.consequence, option.destructive ? "Can’t be undone" : option.reason].filter(Boolean).join(" · "),
           tag: option === card.mainChoice ? "Recommended" : null }))} />
-    </div>
+    </div>}
     <div className="k-acts">
-      {(!choice || allowed) && <KButton variant="primary" label="Save & next" disabled={!allowed}
+      {closed ? <KButton variant="ghost" label="Show choices" onClick={() => close(false)} /> : (!choice || allowed) && <KButton variant="primary" label="Save & next" disabled={!allowed}
         onClick={event => { if (pressedByPerson(event)) save(); }} />}
       <KLinkButton variant="ghost" label="Open question" href={card.href} data-full-load="" />
     </div>
@@ -1229,7 +1228,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
           )}
         </div>
         <div className="dd-bar-right">
-          {currentCard && (
+          {currentCard && currentCard.kind !== "question" && (
             <KLinkButton
               variant="ghost"
               sm
