@@ -273,8 +273,8 @@ event loop, a bounded staleness of one synchronous turn), and nothing outlives t
 
 ## Phone speed budget
 
-`npm run test:perf:speed` (`scripts/speed-budget.mjs`) measures every console page against the owner's bar: under half
-a second to load on a phone. It seeds the wire world at owner size (`test/perf/speed-world.ts`, about 1,000 tasks),
+`npm run test:perf:speed` (`scripts/speed-budget.mjs`) measures every console page. The goal is to load in under
+500 ms on a phone. It seeds the wire world at owner size (`test/perf/speed-world.ts`, about 1,000 tasks),
 serves it with the built console in its own throwaway environment (no model, no network), and drives Chromium on a
 phone profile: 390x844, a 4x slower CPU, 10 Mbps down and a 60 ms round trip.
 
@@ -295,16 +295,16 @@ raise carries a `Gate-change:` trailer.
 Every page is timed two ways: HTTP/1.1 straight to the console, and HTTP/2 over TLS through a local front (the shape
 of Tailscale's HTTPS front, which is how the owner reaches the console); the browser trusts the front's throwaway
 certificate by its key, so its cache works as on a real HTTPS origin. Timings are reported, not gated in CI: on a first and a repeat visit, the first paint (navigation to the first
-contentful paint, the bar is 500 ms) and the time the app has taken the page over (hydrated: navigation to the
+contentful paint) and the time the app has taken the page over (hydrated: navigation to the
 workspace's rendered event, which a page the server drew says once every part of it has hydrated), the layout shift
 over the load, and the server's wall time and its CPU time per read (the world reports the CPU each probed read cost). Each is a
 median, with every sample in the report. Wall-clock time on a shared runner moves with whatever else the machine does,
 so these numbers say how fast a page is, not whether a change may land. A fixed workload calibrates the CPU slowdown
 and server times against the computer the timing ceilings were set on, before the pages and again after them; when the
 two differ by more than `calibrationTolerance` (20%), the run says its timings are unstable and never judges them.
-`--strict-timings`, for a quiet computer of your own, makes a timing over its ceiling and the 15% noise allowance fail
-too. Interactive (hydrated, and a task queued then has run: the main thread is free for the first tap) is reported
-beside each, against the same 500 ms bar. `--profiles slow,recent` times every page a second way, as a recent iPhone
+The budget's optional `--strict-timings` still checks absolute ceilings with a 15% noise allowance for local diagnostics.
+For release decisions, use the comparison below. Interactive measures when hydration and the next queued task have
+finished, leaving the main thread free for the first tap. `--profiles slow,recent` times every page a second way, as a recent iPhone
 on good Wi-Fi (1.5x CPU, 50 Mbps, 30 ms), reported under each page's `recent` and never judged; `--pages "Work,Chat"`
 times only those pages (and refuses `--write-resource-ceilings`); `--trace` adds each first visit's waterfall and long
 tasks to the report. `wire-budgets.yml` runs it after the wire budgets, with Playwright's Chromium installed as the journeys install it,
@@ -314,6 +314,33 @@ A hydration mismatch in production React only shows as a counted error (attribut
 drew them, silently). To see every difference, build React's development bundle (`node scripts/browser-build.mjs
 --development`, never shipped) and open the pages with `accept-encoding: identity`: a compressed page masks each CSRF
 token afresh (`src/server/compress.ts`), so its tokens differ from the page data by design.
+
+### Compare every release with the previous release tag
+
+Before each release, compare the exact candidate against the previous published release tag on the same quiet machine.
+Use two clean checkouts with dependencies installed and `npm run build` complete in each. Run from the candidate
+checkout with Playwright and its Chromium installed. For example, if the previous tag was `v0.9.174` and its built
+checkout is in `../toolroll-v0.9.174`, run
+
+```sh
+node scripts/speed-compare.mjs --base ../toolroll-v0.9.174 --candidate . --output evidence/release-speed
+```
+
+Use `--playwright /path/to/playwright/index.mjs` to select a specific installation. Save
+`evidence/release-speed/speed-compare.json` with the release evidence. Without `--output`, the report goes in
+`evidence/speed-compare/`. It includes the samples, both calibrations and the 1, 5 and 15 minute load averages.
+
+Each build serves its own 1,000-task world. For every budget page on both phone profiles and both HTTP versions,
+the tool measures ten rounds, alternating which build goes first. Each round measures first paint and first
+interactive in a fresh context, then repeat paint with that cache warm. The table shows candidate minus base medians,
+a 95% bootstrap interval from resampling rounds, and exact two-sided Mann–Whitney p-values. Holm correction covers
+all pages, metrics, profiles and protocols together.
+
+A **REGRESSION** requires a slowdown greater than both 25 ms and 5% of the base median, with adjusted p < 0.01.
+**IMPROVED** uses the same rule for a speedup. Other rows are **SAME**. Any regression takes precedence and exits 1.
+If either calibration changes beyond `calibrationTolerance`, every row is **INCONCLUSIVE**. This exits 0 but supplies
+no release verdict. Repeat on a quiet machine before deciding. A failed measurement also returns **INCONCLUSIVE**
+with the error in the report. Check the verdict before releasing. CI keeps its separate resource checks.
 
 ## Destinations and click paths
 
