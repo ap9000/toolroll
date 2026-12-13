@@ -202,7 +202,8 @@ type FreshFacts
 } from "./scope.js";
 import { instrumentRequest } from "./server-telemetry.js";
 import { createChatHandlers } from './server/chat.js';
-import { snapshotStands } from "./server/work-visit.js";
+import { askInputs, snapshotStands } from "./server/work-visit.js";
+import { otherAsks } from "./server/work-read.js";
 import { createLiveHandlers, rereadBrowser } from './server/live.js';
 import { createTerminalHandlers, terminalHostFor } from './server/terminals.js';
 import { createDirectChatHandlers } from './server/direct-chat.js';
@@ -2165,7 +2166,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
    * over every project (the badge's own figure, needsYouCount): the summary room's fingerprint, which live.ts
    * summaryFrame splits. Null when the account is gone or its scope moved. */
   const projectSummaryFor = (account: string, scope: string, signal: AbortSignal): Promise<string | null> =>
-    requestContext.run({ csrf: "", returnTo: "/", actor: account }, async () => {
+    // The summary room feeds the console's sidebar, so its count is a browser's (askCount).
+    requestContext.run({ csrf: "", returnTo: "/", actor: account, browser: true }, async () => {
       if (projectScopeFor(account) !== scope) return null;
       if (reads === null) return withWorkReads(() => {
         const states = JSON.stringify(projectSummary());
@@ -2278,7 +2280,20 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   function needsYouCount(project: string | null): { count: number; saturated: boolean } {
     const count = projectCounts(clock()).filter(one => project === null || one.repo === project)
       .reduce((sum, one) => sum + one.totals['needs-you'], 0);
-    return { count, saturated: false };
+    return { count: count + askCount(project), saturated: false };
+  }
+  /** What Work lists under Needs you besides tasks (workflow decisions, held releases, blocked projects, setup), for
+   * a browser approver as work reads list them: read once per workspace revision, which every flow write moves. */
+  function askCount(project: string | null): number {
+    const facts = requestContext.getStore();
+    const name = facts?.actor;
+    if (name === undefined || facts?.browser !== true || store.accountOf(name)?.role !== 'approver') return 0;
+    const access = workAccess();
+    return chromeRead(`asks\u0000${name}\u0000${project ?? ''}\u0000${accessKey(access)}`, () => {
+      const now = clock();
+      const asks = otherAsks(store, now, { access, project, asks: askInputs(handlerRuntime, name, project, now) });
+      return asks.held.length + asks.flows.length + (asks.projects?.length ?? 0) + (asks.harnessProblems?.length ?? 0) + asks.setup.length;
+    });
   }
   /** One work index page for an already-admitted reader, through the chrome cache: a whole view the chat landing reads
    * on every refresh. */

@@ -58,7 +58,9 @@ export function listOptions(url: URL, cookie: string | undefined) {
   };
 }
 
-function otherAsks(store: Store, now: Date, job: Common): HomeAsks {
+/** The asks that are not tasks (held releases, workflow decisions, blocked projects, harness problems, setup). The
+ * console badge counts the same ones (serve.ts askCount), so the badge, the Needs you filter and the deck agree. */
+export function otherAsks(store: Store, now: Date, job: Pick<Common, "access" | "project" | "asks">): HomeAsks {
   const { access, project, asks } = job;
   if (asks === null) return NO_HOME_ASKS;
   const { name, managed, steps, blocked, phone } = asks;
