@@ -1,6 +1,6 @@
 /**
  * Password freshness through the console (docs/plans/agents-cockpit.md B2): a password typed to sign in on this
- * computer approves standard work with an empty field for fifteen minutes, and the approval says so; a forwarded
+ * computer approves standard work with an empty field for an hour, and the approval says so; a forwarded
  * request, Forget, a quarantined filing and every other step-up still take a password typed now.
  */
 import { listenLocal } from "../test/test-world.js";
@@ -75,9 +75,9 @@ test("a forwarded request, an expired window and Forget each take a password typ
     expect(store.getScope(`t-proxy-${Object.keys(header)[0]}`)?.approvedBy ?? null).toBeNull();
   }
   const later = await filed("t-later");
-  // Sixteen minutes on (a form drawn then, so its own nonce is current): no remembered password, and no approval.
-  const sixteen = Date.now() + 16 * 60_000;
-  vi.spyOn(Date, "now").mockReturnValue(sixteen);
+  // Sixty-one minutes on, past the one-hour window (a form drawn then, so its own nonce is current): no remembered password, and no approval.
+  const pastWindow = Date.now() + 61 * 60_000;
+  vi.spyOn(Date, "now").mockReturnValue(pastWindow);
   const laterPage = await (await fetch(`${base}/t/t-later`, { headers: { cookie: cookieAt } })).text();
   expect(laterPage).not.toContain("data-approval-fresh");
   expect((await post("/t/t-later/approve", { nonce: nonceOf(laterPage), digest: later.digest, token: "" })).status).toBe(400);
@@ -156,7 +156,7 @@ test("the task page's approve form: a remembered password is one click, a lapsed
   expect((await post("/t/t-next-fresh/approve", { nonce: nonceOf(fresh), digest: remembered.digest, token: "", return: "next" })).status).toBe(303);
   expect(store.getScope("t-next-fresh")?.approvedBy).toBe("alex");
   await filed("t-next-stale");
-  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61 * 60_000);
   const lapsed = await pageOf("t-next-stale");
   expect(lapsed).toContain("Asks for your password.");
   expect(lapsed).not.toContain("data-approval-fresh");
