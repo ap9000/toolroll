@@ -1,9 +1,7 @@
 /**
- * The per-browser accent from before themes: a colour saved in the person's `so-accent` cookie (six hex digits,
- * never in the database). Appearance now offers Accent: System or Theme; a saved cookie is still honoured.
- * The default is ink, set by hand in serve.ts (ink and near-white), not derived.
- *
- * Pure and shared: the server derives the tokens it prints for the cookie's colour.
+ * The old so-accent cookie stored a custom hex colour. Account migration keeps
+ * the colour scheme and resets the accent to Auto, which follows the theme.
+ * The default ink tokens are set by hand.
  *
  * Each colour keeps its hue and gives up only lightness (and, when needed,
  * chroma to stay in sRGB) until it reads: in light, its text passes 4.5:1 on
