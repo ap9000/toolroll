@@ -14,6 +14,10 @@ interface Status {
 const OFFLINE = "Couldn’t reach Canvas. Check your Mac’s connection.";
 
 export function CanvasCaptureSection({ repo, href }: { repo: string; href: string | null }): React.ReactElement {
+  const [full, setFull] = useState(false);
+  useEffect(() => {
+    try { setFull(localStorage.getItem("toolroll.fullResolution") === "1"); } catch { /* page only */ }
+  }, []);
   const csrf = useContext(FormToken);
   const [status, setStatus] = useState<Status | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -24,7 +28,7 @@ export function CanvasCaptureSection({ repo, href }: { repo: string; href: strin
       const response = digest
         ? await fetch("/engine/canvas/capture", {
             method: "POST", headers: keyed({ "content-type": "application/json", accept: "application/json" }),
-            body: JSON.stringify({ repo, digest, csrf }),
+            body: JSON.stringify({ repo, digest, csrf, ...(full ? { fullResolution: "1" } : {}) }),
           })
         : await fetch("/engine/canvas/status?repo=" + encodeURIComponent(repo), { headers: { accept: "application/json" } });
       const result = await response.json().catch(() => null) as Status | null;
@@ -35,7 +39,7 @@ export function CanvasCaptureSection({ repo, href }: { repo: string; href: strin
     } finally {
       setSending(false);
     }
-  }, [repo, csrf]);
+  }, [repo, csrf, full]);
   useEffect(() => { void update(); }, [update]);
   useEffect(() => {
     if (status?.state !== "running" || problem) return;
@@ -56,6 +60,13 @@ export function CanvasCaptureSection({ repo, href }: { repo: string; href: strin
             : busy ? status.progress : status.state === "done" ? "Screens saved in Canvas on your Mac."
             : "Capture desktop and phone screens of your app."}</KNote>}
       </div>
+      <label className="flex min-h-11 items-center gap-2">
+        <input type="checkbox" checked={full} disabled={busy || sending} onChange={event => {
+          setFull(event.target.checked);
+          try { localStorage.setItem("toolroll.fullResolution", event.target.checked ? "1" : "0"); } catch { /* page only */ }
+        }} />
+        Keep images at full resolution
+      </label>
       {href && <KLinkButton href={href} variant="ghost" label="Open Canvas" />}
     </KSettingsSection>
   );

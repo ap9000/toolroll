@@ -533,6 +533,7 @@ public struct DroppedFolderProjectBar: View {
 }
 
 public struct ComposerAttachMenuButton: View {
+    @AppStorage("toolroll.fullResolution") private var fullResolution = false
     let demoMode: Bool
     let compact: Bool
     let onAddAttachments: ([ComposerAttachment]) -> Void
@@ -574,6 +575,7 @@ public struct ComposerAttachMenuButton: View {
                 } label: {
                     Label("Attach Image or File…", systemImage: "photo.badge.plus")
                 }
+                Toggle("Keep images at full resolution", isOn: $fullResolution)
 
                 Divider()
 

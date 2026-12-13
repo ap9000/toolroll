@@ -44,7 +44,7 @@ export async function servePausedRequest(origin: string, request: { url: string;
   return { method: "Fetch.fulfillRequest", params: { responseCode: status, responseHeaders, body: body.toString("base64") } };
 }
 
-export async function renderLive(browser: string, port: number, path: string, viewport: string, read: ReadPage, signal: AbortSignal): Promise<Buffer> {
+export async function renderLive(browser: string, port: number, path: string, viewport: string, read: ReadPage, signal: AbortSignal, fullResolution = false): Promise<Buffer> {
   const origin = "http://127.0.0.1:" + port;
   const profile = mkdtempSync(join(tmpdir(), "so-cmd-canvas-browser-"));
   try {
@@ -77,7 +77,7 @@ export async function renderLive(browser: string, port: number, path: string, vi
       await client.send("Network.setBypassServiceWorker", { bypass: true });
       await client.send("Network.setCacheDisabled", { cacheDisabled: true });
       const [width, height] = viewport.split(",").map(Number);
-      await client.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width === 390 });
+      await client.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: fullResolution ? 2 : 1, mobile: width === 390 });
       // A module-heavy page can ask for dozens of scripts at once. Queue them
       // behind a small number of verified sockets instead of dropping assets.
       const lanes = Array.from({ length: 8 }, () => Promise.resolve());

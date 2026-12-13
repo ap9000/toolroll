@@ -29,7 +29,7 @@ export function canvasHandlers(runtime: ServerRuntime, captures: CanvasCaptureMa
       check();
       const digest = captures.digest(repo);
       if (!start) return send(200, { ...captures.status(repo, repo), digest });
-      if ([...posted.keys()].some(key => !["repo", "digest", "csrf", "toolroll-key"].includes(key))) {
+      if ([...posted.keys()].some(key => !["repo", "digest", "fullResolution", "csrf", "toolroll-key"].includes(key))) {
         return send(400, { error: "Choose the capture target in Canvas on your Mac." });
       }
       if (!digest || body.get("digest") !== digest) return send(409, { error: "Capture settings changed. Check Canvas on your Mac." });
@@ -39,7 +39,7 @@ export function canvasHandlers(runtime: ServerRuntime, captures: CanvasCaptureMa
           at: runtime.clock().toISOString(), actor: who.name, repo, taskId: null, runId: null,
           action: "canvas capture requested", outcome: "requested", source: "work", detail: digest,
         });
-        return captures.start({ projectId: repo, repo, target: "web", digest }, check);
+        return captures.start({ projectId: repo, repo, target: "web", digest, fullResolution: body.get("fullResolution") === "1" }, check);
       });
       return send(200, { ...status, digest });
     } catch (error) {

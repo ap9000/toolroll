@@ -81,6 +81,7 @@ test.each(["fails", "succeeds"])("a replacement can retry after the running capt
   const first = Promise.withResolvers<number>();
   execute.mockReturnValueOnce(first.promise);
   manager.start({ projectId: "mac", repo, target: "web", digest: manager.digest(repo)! });
+  expect(manager.start({ projectId: "phone", repo, target: "web", fullResolution: true, digest: manager.digest(repo)! }).state).toBe("failed");
   approveStatic(home, repo);
   const replacement = { projectId: "phone", repo, target: "all" as const, digest: manager.digest(repo)! };
   const refused = manager.start(replacement);

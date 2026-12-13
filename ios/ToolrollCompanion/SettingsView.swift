@@ -46,6 +46,7 @@ private struct SettingsLink: Identifiable {
 }
 
 struct SettingsView: View {
+    @AppStorage("toolroll.fullResolution") private var fullResolution = false
     @Bindable var appState: CompanionAppState
     @Environment(\.dismiss) private var dismiss
     @Environment(\.toolrollAppearance) private var appearance
@@ -352,6 +353,7 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var general: some View {
+        Toggle("Keep images at full resolution", isOn: $fullResolution)
         Section {
             Toggle("Swipe to decide", isOn: Bindable(appearance).swipeToDecide)
                 .accessibilityIdentifier("appearance.swipeToDecide")

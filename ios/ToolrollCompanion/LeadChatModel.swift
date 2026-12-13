@@ -484,6 +484,7 @@ final class LeadChatModel {
     /// Photos (from the library, the camera or the clipboard): prepared off the main thread, then uploaded.
     func addPhotos(_ photos: [(data: Data, name: String)]) {
         let room = photosLeft
+        let full = UserDefaults.standard.bool(forKey: "toolroll.fullResolution")
         for photo in photos.prefix(room) {
             let item = ComposerAttachment(id: UUID(), kind: "image", filename: ChatImagePrepName.of(photo.name), mime: "image/jpeg", prepared: nil, state: .preparing,
                                           uploadKey: UUID().uuidString.lowercased(), pageKeys: [])
@@ -491,7 +492,7 @@ final class LeadChatModel {
             let data = photo.data, name = photo.name
             Task { [weak self] in
                 let prepared = await Task.detached(priority: .userInitiated) { () -> Result<PreparedAttachment, ChatPrepError> in
-                    do { return .success(try ChatImagePrep.prepare(data, filename: name)) } catch let error as ChatPrepError { return .failure(error) } catch { return .failure(.unreadable) }
+                    do { return .success(try ChatImagePrep.prepare(data, filename: name, fullResolution: full)) } catch let error as ChatPrepError { return .failure(error) } catch { return .failure(.unreadable) }
                 }.value
                 self?.prepared(item.id, prepared)
             }

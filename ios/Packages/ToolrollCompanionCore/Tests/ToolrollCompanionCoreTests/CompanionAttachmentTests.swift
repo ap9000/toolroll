@@ -64,6 +64,9 @@ func photoLosesLocation() throws {
 func photoDownscaleBound() throws {
     let big = photoWithLocation(width: 4_032, height: 3_024, type: .jpeg)
     let prepared = try ChatImagePrep.prepare(big)
+    let full = try ChatImagePrep.prepare(big, fullResolution: true)
+    #expect(full.pixelSize == CGSize(width: 4032, height: 3024))
+    #expect(!JPEGMetadata.carriesMetadata(full.data))
     let size = try #require(prepared.pixelSize)
     #expect(max(size.width, size.height) <= CGFloat(ChatImagePrep.maxPixels))
     #expect(max(size.width, size.height) == 2_048)

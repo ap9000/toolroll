@@ -5068,7 +5068,9 @@ public final class WorkbenchStore {
                 pixelSize = NSSize(width: rep.pixelsWide, height: rep.pixelsHigh)
             }
             let maxSide: CGFloat = 1600
-            let scale = min(1.0, maxSide / max(pixelSize.width, pixelSize.height, 1))
+            let full = UserDefaults.standard.bool(forKey: "toolroll.fullResolution")
+            if full && pixelSize.width * pixelSize.height > 64_000_000 { continue }
+            let scale = full ? 1.0 : min(1.0, maxSide / max(pixelSize.width, pixelSize.height, 1))
             let targetW = max(1, Int((pixelSize.width * scale).rounded()))
             let targetH = max(1, Int((pixelSize.height * scale).rounded()))
             guard let bitmap = NSBitmapImageRep(
@@ -5270,6 +5272,10 @@ public final class WorkbenchStore {
         }
 
         let imageUploads = encodeLeadImages(from: fallbackAttachments)
+        if UserDefaults.standard.bool(forKey: "toolroll.fullResolution"),
+           imageUploads.count < fallbackAttachments.filter({ $0.kind == .image }).count {
+            return "An image is too large. Choose a smaller image or turn off full resolution."
+        }
         var finalMessage = baseMessage
         if !fallbackAttachments.isEmpty && !finalMessage.contains("Attached context:") {
             let block = ComposerAttachmentStore.formatContextBlock(for: fallbackAttachments)

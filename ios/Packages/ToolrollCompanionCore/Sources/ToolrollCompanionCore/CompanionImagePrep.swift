@@ -57,10 +57,17 @@ public enum ChatImagePrep {
     public static let maxPixels = 2_048
     public static let quality: CGFloat = 0.8
 
-    public static func prepare(_ data: Data, filename: String = "photo.jpg") throws -> PreparedAttachment {
+    public static func prepare(_ data: Data, filename: String = "photo.jpg", fullResolution: Bool = false) throws -> PreparedAttachment {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetCount(source) > 0 else { throw ChatPrepError.unreadable }
         var edge = maxPixels
+        if fullResolution {
+            guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let width = properties[kCGImagePropertyPixelWidth] as? Int,
+                  let height = properties[kCGImagePropertyPixelHeight] as? Int,
+                  width > 0, height > 0, width <= 64_000_000 / height else { throw ChatPrepError.tooLarge(limitMB: 4) }
+            edge = max(width, height)
+        }
         var quality = quality
         for _ in 0..<6 {
             let options: [CFString: Any] = [
@@ -75,7 +82,7 @@ public enum ChatImagePrep {
                 return PreparedAttachment(kind: "image", mime: "image/jpeg", filename: jpegName(filename), data: jpeg,
                                           pixelSize: CGSize(width: image.width, height: image.height))
             }
-            edge = Int(Double(edge) * 0.8)
+            if !fullResolution { edge = Int(Double(edge) * 0.8) }
             quality = max(0.5, quality - 0.1)
         }
         throw ChatPrepError.tooLarge(limitMB: 4)
