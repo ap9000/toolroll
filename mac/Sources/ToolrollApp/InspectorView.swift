@@ -553,6 +553,7 @@ private struct TerminalKeyCaptureView: NSViewRepresentable {
 
 private struct DiffInspectorView: View {
     @Bindable var store: WorkbenchStore
+    @State private var quoteOld = false
     @State private var selectionFilePath: String? = nil
     @State private var selectionStartLine: Int? = nil
     @State private var selectionEndLine: Int? = nil
@@ -565,7 +566,8 @@ private struct DiffInspectorView: View {
         return min(start, end)...max(start, end)
     }
 
-    private func handleLineSelect(filePath: String, line: Int) {
+    private func handleLineSelect(filePath: String, line: Int, old: Bool) {
+        if old != quoteOld { clearSelection(); quoteOld = old }
         let shiftHeld = NSEvent.modifierFlags.contains(.shift)
         if shiftHeld, selectionFilePath == filePath, let anchor = selectionStartLine {
             selectionEndLine = line
@@ -859,7 +861,7 @@ private struct DiffInspectorView: View {
 
     private func diffLineRow(_ line: DiffLine, filePath: String, hunkLines: [DiffLine]) -> some View {
         let targetLine = line.newLine ?? line.oldLine
-        let activeRange = normalizedRange(for: filePath)
+        let activeRange = (line.isDeletion == quoteOld || (!line.isDeletion && !line.isAddition)) ? normalizedRange(for: filePath) : nil
         let isInSelectedRange = targetLine.map { ln in activeRange?.contains(ln) ?? false } ?? false
         let isComposerAnchor = targetLine != nil && activeRange?.upperBound == targetLine
 
@@ -880,7 +882,18 @@ private struct DiffInspectorView: View {
             queuedComments: queuedComments,
             onToggleComment: {
                 guard let ln = targetLine else { return }
-                handleLineSelect(filePath: filePath, line: ln)
+                handleLineSelect(filePath: filePath, line: ln, old: line.isDeletion)
+            },
+            onQuote: {
+                guard let id = store.selectedTaskId, let range = activeRange,
+                      let quote = DiffReviewEngine.messageQuote(path: filePath, range: range, old: quoteOld, lines: hunkLines) else {
+                    store.notice = WorkbenchNotice(kind: .info, message: "Select consecutive lines in one change.")
+                    return
+                }
+                let draft = store.taskSteerDrafts[id]?.text ?? ""
+                store.taskSteerDrafts[id, default: ComposerDraft()].text = draft.isEmpty ? quote : draft + "\n\n" + quote
+                store.composerFocusTick &+= 1
+                clearSelection()
             },
             onQueueComment: { text in
                 guard let range = activeRange else { return }
@@ -915,6 +928,7 @@ private struct DiffLineRowView: View {
     let existingComments: [InlineDiffComment]
     let queuedComments: [InlineDiffComment]
     let onToggleComment: () -> Void
+    let onQuote: () -> Void
     let onQueueComment: (String) -> Void
     let onSaveComment: (String) -> Void
     let onRemoveQueued: (UUID) -> Void
@@ -1001,6 +1015,7 @@ private struct DiffLineRowView: View {
             .onHover { isHovered = $0 }
 
             if isCommenting {
+                Button("Quote in message", action: onQuote).keyboardShortcut("q", modifiers: [.command, .shift])
                 HStack(spacing: 6) {
                     Text(activeRangeLabel ?? "L\(targetLine ?? 0)")
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))

@@ -331,7 +331,7 @@ export function CodeThreadView({ view }: { view: BrowserCodeThreadView }) {
                             })}
                           </ul>
                         )}
-                        {changes.diff !== "" && <pre tabIndex={0} aria-label="Current diff">{changes.diff}</pre>}
+                        {changes.diff !== "" && <pre data-patch="" tabIndex={0} aria-label="Current diff">{changes.diff}</pre>}
                         {changes.truncated && <p>This diff is shortened. Inspect the complete changes in the worktree before shipping.</p>}
                       </>
                     )}

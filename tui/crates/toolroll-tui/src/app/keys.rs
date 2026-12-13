@@ -1219,6 +1219,7 @@ impl App {
         // The Diff tab's keys apply only when the Detail panel is focused (never stealing j/k or n from the task list).
         if self.effective_focus() == Focus::Detail && !self.chat_focused() && self.tab == Tab::Diff
         {
+            if key.code == KeyCode::Char('Q') { return self.quote_line(); }
             if let Some(action) = self.prefs.settings.keymap.lookup(Scope::Diff, &key) {
                 return self.run_action(action);
             }

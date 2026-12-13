@@ -482,6 +482,16 @@ struct DiffFileView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Rectangle().fill(background(line.kind)))
         .contentShape(Rectangle())
+        .contextMenu {
+            if let n = line.newLine ?? line.oldLine {
+                Button("Quote in message") {
+                    let quote = DiffReviewEngine.messageQuote(path: route.path, start: n, old: line.newLine == nil, lines: [line.text])
+                    let chat = appState.leadChat
+                    chat.open(.task(route.task))
+                    chat.draft += (chat.draft.isEmpty ? "" : "\n\n") + quote
+                }
+            }
+        }
         .onTapGesture { comment(on: line) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText(line) + (commented ? ", has your comment" : ""))

@@ -1,5 +1,5 @@
-import { Fragment, startTransition, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { stopLeadTurn, useTurnEscape } from "./turn-escape.js";
+import { Fragment, lazy, Suspense, startTransition, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { StatusGlyph, type GlyphKind } from "./ui/status-glyph.js";
 import type { FormEvent } from "react";
@@ -828,6 +828,8 @@ function useRenderEnvReleased(): void {
  * page's epoch: an in-place change remounts the header's page parts, `#workspace-main` and the side panels from the new
  * workspace, so page state (a live task, the agents board, a pinned approval, a guarded region) starts from it.
  */
+const QuoteSelection = lazy(() => import("./quote-selection.js").then(module => ({ default: module.QuoteSelection })));
+
 export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   useRenderEnvReleased();
   const controller = useWorkspace(initial);
@@ -857,6 +859,16 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   const docked = !workspace.team && workspace.conversation !== null && workspace.view != null && taskView === null;
   const [panelTab, setPanelTab] = useState<"chat" | "crew">("chat");
   const pageOnly = !workspace.team && (!workspace.conversation || docked || taskView !== null);
+  const [quoting, setQuoting] = useState(false);
+  useEffect(() => {
+    if (quoting) return;
+    const start = () => {
+      const selection = window.getSelection();
+      if (selection && !selection.isCollapsed && selection.anchorNode?.parentElement?.closest(".diff-lines,.agents-diff-lines,pre[data-patch],pre[data-direct-chat-diff]")) setQuoting(true);
+    };
+    document.addEventListener("selectionchange", start);
+    return () => document.removeEventListener("selectionchange", start);
+  }, [quoting]);
   const taskChat = useTaskThreadChat(controller);
   useEffect(() => {
     if (taskView === null) return;
@@ -1000,6 +1012,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
           }} />
         </Alert>}
       </div>}
+      {quoting && <Suspense fallback={null}><QuoteSelection key={epoch} reveal={() => { setPanelTab("chat"); setPhoneView("chat"); }} /></Suspense>}
       <main id="workspace-main" className="so-main-content" tabIndex={-1}><Fragment key={epoch}>
         {workspace.team ? <TeamChat initial={workspace.team} user={workspace.user} csrf={workspace.csrf} onSnapshot={setTeamSnapshot} /> : workspace.conversation && !docked && taskView === null ? <LeadChat controller={controller} /> : <div className="so-page-content" data-workspace-page><DemoNotice demo={demo} />{isChat && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}{workspace.view ? <ViewHost view={workspace.view} csrf={workspace.csrf} taskChat={taskChat} taskDetails={false} workspace={workspace} onBoard={setBoard} /> : null}</div>}
       </Fragment></main>

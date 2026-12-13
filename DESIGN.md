@@ -36,6 +36,7 @@ Mac and iPad use a split view. Desktop web follows the Mac. On iPhone and narrow
 | Focused primary action | ⌘↵ | ⌘↵ | Enter | Button or swipe right |
 | Send back or decline | ⌘⇧↵ | ⌘⇧↵ | `b` | Swipe left |
 | Chat ⇄ Terminal | ⌘T | ⌘T | `t` | Thread segments |
+| Quote selected lines in a message | ⌘⇧Q | ⌘⇧Q or Ctrl+Shift+Q | Q on a diff line | Hold a line |
 | Find in terminal | ⌘F | ⌘F or Ctrl+Shift+F | Ctrl+Shift+F | — |
 | Terminal drawer | ⌘J | ⌘J | Terminal pane | — |
 | Sidebar and inspector | ⌘B and ⌘I | ⌘B and ⌘I | ListCycle and `i` | — |

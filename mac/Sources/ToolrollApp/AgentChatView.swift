@@ -15,6 +15,7 @@ public struct AgentChatView: View {
     @State private var isComposerDropTargeted: Bool = false
     @State private var expandedToolMessageIds: Set<String> = []
     @State private var selectedDiffFileFilter: String? = nil
+    @State private var quoteOld = false
     @State private var diffSelectionFile: String? = nil
     @State private var diffSelectionStart: Int? = nil
     @State private var diffSelectionEnd: Int? = nil
@@ -86,7 +87,8 @@ public struct AgentChatView: View {
         return min(start, end)...max(start, end)
     }
 
-    private func handleChatDiffLineClick(filePath: String, line: Int) {
+    private func handleChatDiffLineClick(filePath: String, line: Int, old: Bool) {
+        if old != quoteOld { clearChatDiffSelection(); quoteOld = old }
         let shiftHeld = NSEvent.modifierFlags.contains(.shift)
         if shiftHeld, diffSelectionFile == filePath, let anchor = diffSelectionStart {
             diffSelectionEnd = (line == anchor) ? nil : line
@@ -685,7 +687,7 @@ public struct AgentChatView: View {
 
     private func chatDiffLineRow(line: DiffLine, filePath: String, hunkLines: [DiffLine]) -> some View {
         let targetLine = line.newLine ?? line.oldLine
-        let activeRange = chatSelectionRange(for: filePath)
+        let activeRange = (line.isDeletion == quoteOld || (!line.isDeletion && !line.isAddition)) ? chatSelectionRange(for: filePath) : nil
         let isSelected = targetLine.map { activeRange?.contains($0) ?? false } ?? false
         let isComposerAnchor = targetLine != nil && activeRange?.upperBound == targetLine
         let queuedAtLine = targetLine.map { ln in
@@ -705,7 +707,7 @@ public struct AgentChatView: View {
             HStack(spacing: 4) {
                 if let ln = targetLine {
                     Button {
-                        handleChatDiffLineClick(filePath: filePath, line: ln)
+                        handleChatDiffLineClick(filePath: filePath, line: ln, old: line.isDeletion)
                     } label: {
                         Image(systemName: !queuedAtLine.isEmpty ? "text.bubble.fill" : "plus")
                             .font(.system(size: 8, weight: .bold))
@@ -744,6 +746,15 @@ public struct AgentChatView: View {
             .background(rowBg)
 
             if isComposerAnchor, let range = activeRange {
+                if let quote = DiffReviewEngine.messageQuote(path: filePath, range: range, old: quoteOld, lines: hunkLines) {
+                    Button("Quote in message") {
+                        let draft = store.chatReplyDrafts[thread.id]?.text ?? ""
+                        replyTextBinding.wrappedValue = draft.isEmpty ? quote : draft + "\n\n" + quote
+                        replyFocused = true
+                        clearChatDiffSelection()
+                    }
+                    .keyboardShortcut("q", modifiers: [.command, .shift])
+                }
                 let rangeLabel = range.lowerBound == range.upperBound ? "L\(range.lowerBound)" : "L\(range.lowerBound)-\(range.upperBound)"
                 HStack(spacing: 6) {
                     Text(rangeLabel)
