@@ -11,7 +11,7 @@
  *  - `prefers-reduced-motion: reduce` disables drag transforms and presents explicit action buttons.
  */
 import { useQuestionKeys } from "../shortcuts.js";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import {
   DECIDE_UNDO_WINDOW_MS,
   type DecideCard,
@@ -23,6 +23,7 @@ import type { mintedNonce, mintRead, postInPlace, selectionRead, snapshotOf, tas
 import { WORKSPACE_NUDGE } from "../live-task.js";
 import { createLazyStyleLoader } from "../lazy-style.js";
 import { keyed } from "../mutation-key.js";
+import { toast } from "../toast.js";
 import { renderMatches } from "../render-env.js";
 import { FormToken } from "../ui/index.js";
 import { KButton, KChip, KEmpty, KField, KIcon, KLinkButton, KNote, KNotice, KOverlay, KRadios, KTextarea, pressedByPerson, useKMenu } from "../ui/kit/index.js";
@@ -633,6 +634,40 @@ type PendingUndo = {
   windowMs: number;
 };
 
+// The document owns the timers. A deck may unmount and return during either Undo or the POST.
+type Held = PendingUndo & { timer: ReturnType<typeof setTimeout> | null };
+const emptyQueue: Held[] = [];
+let queue = emptyQueue;
+const subscribers = new Set<() => void>();
+const outcomes = new Set<(item: Held, result: ActExecResult) => void>();
+function subscribe(listener: () => void) {
+  subscribers.add(listener);
+  return () => { subscribers.delete(listener); };
+}
+function warnOnLeave(event: BeforeUnloadEvent) {
+  event.preventDefault();
+  event.returnValue = true;
+}
+function publish(next: Held[]) {
+  if (!queue.length && next.length) window.addEventListener("beforeunload", warnOnLeave);
+  if (!next.length) window.removeEventListener("beforeunload", warnOnLeave);
+  queue = next;
+  for (const update of subscribers) update();
+}
+function hold(item: PendingUndo, send: () => Promise<ActExecResult>) {
+  const submit = async () => {
+    const sending = { ...item, timer: null };
+    publish(queue.map(one => one === held ? sending : one));
+    const result = await send().catch(() => ({ ok: false as const, words: "Couldn’t confirm the change. Check the card before trying again." }));
+    publish(queue.filter(one => one !== sending));
+    for (const show of outcomes) show(sending, result);
+    if (result.ok) window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
+    else if (!outcomes.size) toast.error(item.card.title + " — " + result.words);
+  };
+  const held: Held = { ...item, timer: setTimeout(() => { void submit(); }, item.windowMs) };
+  publish([...queue, held]);
+}
+
 type NotePrompt = {
   card: DecideCard;
   choice: DecideChoice;
@@ -709,9 +744,9 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
   const [activeId, setActiveId] = useState<string | null>(initialDeck?.cards[0]?.id ?? null);
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
 
-  const [pendingQueue, setPendingQueue] = useState<PendingUndo[]>([]);
+  const outstanding = useSyncExternalStore(subscribe, () => queue, () => emptyQueue);
+  const pendingQueue = outstanding.filter(one => one.timer !== null);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [sendingLabels, setSendingLabels] = useState<string[]>([]);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -725,14 +760,9 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
   const [drag, setDrag] = useState<{ pointerId: number; startX: number; startY: number; dx: number; dy: number } | null>(null);
 
   const aliveRef = useRef(true);
-  const pendingQueueRef = useRef<PendingUndo[]>([]);
-  const undoTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-  const tickTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadingMoreRef = useRef(false);
   const cardRef = useRef<HTMLDivElement>(null);
-
-  pendingQueueRef.current = pendingQueue;
 
   const navigateTo = useCallback((href: string, fullLoad: boolean) => {
     if (onNavigate) {
@@ -833,21 +863,17 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
 
   useEffect(() => {
     aliveRef.current = true;
-    const timers = undoTimersRef.current;
     if (initialDeck === undefined) void loadDeck(false);
     const onNudge = () => { if (initialDeck === undefined) void loadDeck(true); };
     window.addEventListener(WORKSPACE_NUDGE, onNudge);
     return () => {
       aliveRef.current = false;
       window.removeEventListener(WORKSPACE_NUDGE, onNudge);
-      for (const timer of timers.values()) clearTimeout(timer);
-      timers.clear();
-      if (tickTimerRef.current !== null) { clearInterval(tickTimerRef.current); tickTimerRef.current = null; }
       if (flashTimerRef.current !== null) clearTimeout(flashTimerRef.current);
     };
   }, [initialDeck, loadDeck]);
 
-  const pendingIds = useMemo(() => new Set(pendingQueue.map(item => item.card.id)), [pendingQueue]);
+  const pendingIds = useMemo(() => new Set(outstanding.map(item => item.card.id)), [outstanding]);
 
   const visibleCards = useMemo(() => {
     const cards = deck?.cards ?? [];
@@ -870,19 +896,11 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
     }
   }, [deck?.nextCursor, loadMore, loadingMore, visibleCards.length]);
 
-  const syncTickTimer = useCallback((hasPending: boolean) => {
-    if (hasPending) {
-      if (tickTimerRef.current === null) {
-        tickTimerRef.current = setInterval(() => {
-          if (!aliveRef.current) return;
-          setNowMs(Date.now());
-        }, 100);
-      }
-    } else if (tickTimerRef.current !== null) {
-      clearInterval(tickTimerRef.current);
-      tickTimerRef.current = null;
-    }
-  }, []);
+  useEffect(() => {
+    if (!pendingQueue.length) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 100);
+    return () => clearInterval(timer);
+  }, [pendingQueue.length]);
 
   const flashReason = useCallback((reason: string, danger: boolean) => {
     setBlockedFlash({ reason, danger });
@@ -892,39 +910,25 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
     }, 3_500);
   }, []);
 
-  const commitHeld = useCallback(async (held: PendingUndo) => {
-    const label = `${held.choice.label} · ${held.card.title}`;
-    setSendingLabels(prev => [...prev, label]);
-    setProblem(null);
-    const result = await executeDecideChoice({ card: held.card, choice: held.choice, csrf, fetcher: fetchImpl, ...(act === undefined ? {} : { act }) });
-    if (!aliveRef.current) return;
-    setSendingLabels(prev => {
-      const idx = prev.indexOf(label);
-      return idx === -1 ? prev : [...prev.slice(0, idx), ...prev.slice(idx + 1)];
-    });
-    if (result.ok) {
-      setStatusNote(result.words);
-      window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
-      return;
-    }
-    // Refused / stale / failed: restore card so nothing is silently lost.
-    setDismissedIds(prev => {
-      const next = new Set(prev);
-      next.delete(held.card.id);
-      return next;
-    });
-    setActiveId(held.card.id);
-    setProblem(result.words);
-    if (result.openHref && result.fullLoad) {
-      navigateTo(result.openHref, true);
-      return;
-    }
-    if (initialDeck === undefined) void loadDeck(true);
-  }, [act, csrf, fetchImpl, initialDeck, loadDeck, navigateTo]);
+  useEffect(() => {
+    const show = (held: Held, result: ActExecResult) => {
+      if (result.ok) {
+        setDismissedIds(prev => new Set([...prev, held.card.id]));
+        setStatusNote(result.words);
+        return;
+      }
+      setActiveId(held.card.id);
+      setProblem(held.card.title + " — " + result.words);
+      if (result.openHref && result.fullLoad) navigateTo(result.openHref, true);
+      else if (initialDeck === undefined) void loadDeck(true);
+    };
+    outcomes.add(show);
+    return () => { outcomes.delete(show); };
+  }, [initialDeck, loadDeck, navigateTo]);
 
   const enqueueUndo = useCallback((card: DecideCard, choice: DecideChoice) => {
     // Each swipe keeps its own independent 4-second Undo window; never prematurely flush earlier queued swipes.
-    if (pendingQueueRef.current.some(item => item.card.id === card.id)) return;
+    if (queue.some(item => item.card.id === card.id)) return;
     setProblem(null);
     setBlockedFlash(null);
     setStatusNote(null);
@@ -940,43 +944,18 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
     const nextCard = remaining[Math.max(0, Math.min(idx, remaining.length - 1))] ?? null;
     setActiveId(nextCard?.id ?? null);
 
-    const nextQueue = [...pendingQueueRef.current, held];
-    pendingQueueRef.current = nextQueue;
-    setPendingQueue(nextQueue);
     setNowMs(now);
-    syncTickTimer(true);
-
-    const timer = setTimeout(() => {
-      undoTimersRef.current.delete(id);
-      const stillQueued = pendingQueueRef.current.find(item => item.id === id);
-      if (stillQueued === undefined) return;
-      const after = pendingQueueRef.current.filter(item => item.id !== id);
-      pendingQueueRef.current = after;
-      setPendingQueue(after);
-      syncTickTimer(after.length > 0);
-      setDismissedIds(prev => new Set([...prev, stillQueued.card.id]));
-      void commitHeld(stillQueued);
-    }, windowMs);
-    undoTimersRef.current.set(id, timer);
-  }, [commitHeld, deck?.undoWindowMs, syncTickTimer, visibleCards]);
+    hold(held, () => executeDecideChoice({ card, choice, csrf, fetcher: fetchImpl, ...(act === undefined ? {} : { act }) }));
+  }, [act, csrf, fetchImpl, deck?.undoWindowMs, visibleCards]);
 
   const undoEntry = useCallback((entryId?: string) => {
-    const queue = pendingQueueRef.current;
-    if (queue.length === 0) return;
-    const held = entryId === undefined ? queue[queue.length - 1]! : queue.find(item => item.id === entryId);
-    if (held === undefined) return;
-    const timer = undoTimersRef.current.get(held.id);
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      undoTimersRef.current.delete(held.id);
-    }
-    const after = queue.filter(item => item.id !== held.id);
-    pendingQueueRef.current = after;
-    setPendingQueue(after);
-    syncTickTimer(after.length > 0);
+    const held = [...queue].reverse().find(item => item.timer !== null && (entryId === undefined || item.id === entryId));
+    if (!held || held.timer === null) return;
+    clearTimeout(held.timer);
+    publish(queue.filter(item => item !== held));
     setActiveId(held.card.id);
     setStatusNote(`Undid ${held.choice.label}. Nothing was sent.`);
-  }, [syncTickTimer]);
+  }, []);
 
   const applyIntent = useCallback((card: DecideCard, intent: SwipeIntent, trigger: HTMLElement | null) => {
     if (intent.kind === "none") return;
@@ -1056,7 +1035,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
       if (event.repeat) return;
 
       if (event.key === "z" || event.key === "Z") {
-        if (pendingQueueRef.current.length > 0) {
+        if (queue.some(item => item.timer !== null)) {
           event.preventDefault();
           undoEntry();
         }
@@ -1169,11 +1148,13 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
     );
   };
 
-  const sendingLabel = sendingLabels[0] ?? null;
+  const sending = outstanding.find(item => item.timer === null);
+  const sendingLabel = sending ? sending.choice.label + " · " + sending.card.title : null;
 
   if (loading && deck === null) {
     return (
       <section className="dd-shell" aria-label="Swipe to decide" data-decide-deck="loading">
+        {problem && <KNotice>{problem}</KNotice>}
         <p className="dd-status">Loading decisions…</p>
       </section>
     );
@@ -1182,6 +1163,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
   if (loadError !== null && deck === null) {
     return (
       <section className="dd-shell" aria-label="Swipe to decide" data-decide-deck="error">
+        {problem && <KNotice>{problem}</KNotice>}
         <KNotice>{loadError}</KNotice>
         <div>
           <KButton sm label="Try again" onClick={() => { void loadDeck(false); }} />
