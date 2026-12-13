@@ -1,5 +1,6 @@
 import { stopLeadTurn, useTurnEscape } from "./turn-escape.js";
-import { Fragment, lazy, Suspense, startTransition, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { ViewBoundary, ViewProblem } from "./view-boundary.js";
+import { lazy, Suspense, startTransition, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { StatusGlyph, type GlyphKind } from "./ui/status-glyph.js";
 import type { FormEvent } from "react";
@@ -249,7 +250,7 @@ export function useWorkspace(initial: BrowserWorkspace) {
     } catch (error) {
       if (!mounted.current || gen !== generation.current) return;
       if (error instanceof WorkspaceAuthError) { state.current.stale = true; setStale(true); }
-      setNotice(error instanceof Error ? error.message : "Updates are unavailable. Your work is still saved.");
+      setNotice(error instanceof WorkspaceAuthError ? error.message : "Couldn’t refresh this page. Check your connection and try again.");
       // One failure-only retry: a server fingerprint may stay unchanged after this missed read.
       // A second failure waits for a new event or an explicit refresh; healthy pages never poll.
       if (!retry && !state.current.stale && canRefreshWorkspace()) {
@@ -1022,9 +1023,9 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
       {quoting && <Suspense fallback={null}><QuoteSelection key={epoch} reveal={() => { setPanelTab("chat"); setPhoneView("chat"); }} /></Suspense>}
       {!desk && isChat && !hasWork && !workspace.team && workspace.sharedThreadsHref &&
         <KLinkButton variant="ghost" className="min-h-11 shrink-0 self-start" lead="chat" href={workspace.sharedThreadsHref} label="Shared threads" />}
-      <main id="workspace-main" className="so-main-content" tabIndex={-1}><Fragment key={epoch}>
+      <main id="workspace-main" className="so-main-content" tabIndex={-1}><ViewBoundary key={epoch} name={workspace.navigation.find(item => item.active)?.label ?? "This view"}>
         {workspace.team ? <TeamChat initial={workspace.team} user={workspace.user} csrf={workspace.csrf} onSnapshot={setTeamSnapshot} /> : workspace.conversation && !docked && taskView === null ? <LeadChat controller={controller} /> : <div className="so-page-content" data-workspace-page><DemoNotice demo={demo} />{isChat && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}{workspace.view ? <ViewHost view={workspace.view} csrf={workspace.csrf} taskChat={taskChat} taskDetails={false} workspace={workspace} onBoard={setBoard} /> : null}</div>}
-      </Fragment></main>
+      </ViewBoundary></main>
     </div>
     {docked && <aside key={`ask-${epoch}`} className="so-supporting-panel so-ask-panel" data-workspace-detail aria-label="Ask">
       <div className="so-ask-header">
@@ -1124,7 +1125,16 @@ function start(): void {
   // Over the server's markup, the kit waits until React has adopted it: what it adjusts at install (a composer's
   // height) is React's to draw first.
   if (env === null) installPageBehavior();
-  if (!mount || !data) return;
+  if (!mount) return;
+  function unavailable(host: HTMLElement) {
+    // Keep server content and native forms usable when startup fails.
+    host.setAttribute("data-workspace-unavailable", "true");
+    const notice = document.createElement("div");
+    host.prepend(notice);
+    createRoot(notice).render(<ViewProblem loading />);
+    if (env !== null) installPageBehavior();
+  }
+  if (!data) return unavailable(mount);
   try {
     const initial: unknown = parseWorkspaceText(data.textContent ?? "null");
     if (!isWorkspace(initial)) throw new Error("Workspace data is incomplete");
@@ -1132,8 +1142,9 @@ function start(): void {
     setLiveQuiet(initial.sensitive);
     // A split view this page shows (lazy-views.tsx) is drawn in the first render: its chunks were preloaded with the page.
     const workspace = initial;
+    const app = <ViewBoundary><WorkspaceApp initial={workspace} /></ViewBoundary>;
     void lazyPartsReady(workspace).then(() => {
-      if (env === null) { createRoot(mount).render(<WorkspaceApp initial={workspace} />); return; }
+      if (env === null) { createRoot(mount).render(app); return; }
       // The first render reads the time, zone, locale and width the server drew with, so it matches the markup exactly;
       // they are let go once the page has hydrated, and it renders again with this browser's own if they differ.
       pinForHydration(env, mount, () => {
@@ -1143,7 +1154,7 @@ function start(): void {
         window.dispatchEvent(new CustomEvent(WORKSPACE_HYDRATED));
       });
       let mismatches = 0;
-      hydrateRoot(mount, <WorkspaceApp initial={workspace} />, {
+      hydrateRoot(mount, app, {
         // A markup mismatch makes React draw that part afresh: said in the console and counted on the mount, so the
         // speed budget and the hydration check see it (a mismatch is a bug: the two renders must be the same).
         onRecoverableError: error => {
@@ -1152,11 +1163,9 @@ function start(): void {
           releaseHydration();
         },
       });
-    });
+    }).catch(() => unavailable(mount));
   } catch {
-    // The server-rendered fallback remains usable if mounting cannot start.
-    installPageBehavior();
-    mount.setAttribute("data-workspace-unavailable", "true");
+    unavailable(mount);
   }
 }
 // Only in a page: the server's render (ssr.tsx) imports this module for WorkspaceApp alone. A page the server drew asks

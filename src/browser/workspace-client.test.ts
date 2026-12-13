@@ -448,3 +448,31 @@ describe("the controller's steer (a line comment) through the real send path", (
     expect(probe.current().draft.text).toBe("half a thought");
   });
 });
+
+test("a throwing view can retry without exposing its exception or replaying a request", async () => {
+  const { ViewBoundary } = await import("./view-boundary.js");
+  const host = document.createElement("div");
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  root = createRoot(host, { onCaughtError: () => {} });
+  let broken = true;
+  function View() {
+    if (broken) throw Error("private request data");
+    return createElement("input", { defaultValue: "restored" });
+  }
+  const show = (key: number) => act(async () => root!.render(createElement(ViewBoundary, { key, children: createElement(View) })));
+  const retry = () => act(async () => host.querySelector<HTMLButtonElement>('[data-act="retry"]')!.click());
+  await show(1);
+  expect(host.textContent).not.toContain("private request data");
+  broken = false;
+  await retry();
+  expect(host.querySelector("input")?.value).toBe("restored");
+  broken = true;
+  await show(2);
+  await retry();
+  expect(host.querySelector("a")?.origin).toBe(location.origin);
+  broken = false;
+  await show(3);
+  expect(host.querySelector("input")?.value).toBe("restored");
+  expect(fetcher).not.toHaveBeenCalled();
+});
