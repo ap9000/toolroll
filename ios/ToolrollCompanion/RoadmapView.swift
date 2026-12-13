@@ -482,6 +482,24 @@ struct RoadmapView: View {
         }
     }
 
+    private func roadmapMeta(_ card: RoadmapCard) -> some View {
+        let parts = [
+            card.projectName,
+            card.labels.first.map { $0.v.isEmpty ? $0.k : $0.v },
+            card.subItemsTotal > 0 ? "\(card.subItemsDone) of \(card.subItemsTotal)" : nil,
+        ].compactMap { $0 }.filter { !$0.isEmpty }
+        let base = Text(verbatim: parts.joined(separator: " · ")).foregroundStyle(ToolrollTheme.muted)
+        let status: Text? = card.linkedTasks.first.map { task in
+            Text(verbatim: (parts.isEmpty ? "" : " · ") + task.statusWord)
+                .fontWeight(.medium)
+                .foregroundStyle(task.needsYou ? appearance.signalText : ToolrollTheme.muted)
+        }
+        return (status.map { base + $0 } ?? base)
+            .font(.caption.monospacedDigit())
+            .lineLimit(1)
+            .truncationMode(.tail)
+    }
+
     private func groupedRow(_ card: RoadmapCard, role: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             RoadmapStatusGlyph(role: role, needsYou: card.needsYou)
@@ -492,31 +510,7 @@ struct RoadmapView: View {
                     .foregroundStyle(ToolrollTheme.ink)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 6) {
-                    if card.needsYou {
-                        Text("Needs you").font(.caption).foregroundStyle(.secondary)
-                    }
-                    if let proj = card.projectName, !proj.isEmpty {
-                        Text(proj)
-                            .font(.caption2)
-                            .foregroundStyle(ToolrollTheme.muted)
-                    }
-                    if let firstLabel = card.labels.first {
-                        Text(firstLabel.k.isEmpty ? firstLabel.v : "\(firstLabel.k)=\(firstLabel.v)")
-                            .font(.caption2)
-                            .foregroundStyle(ToolrollTheme.muted)
-                    }
-                    if card.subItemsTotal > 0 {
-                        Text("\(card.subItemsDone)/\(card.subItemsTotal)")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(ToolrollTheme.muted)
-                    }
-                    if let task = card.linkedTasks.first {
-                        Text("· \(task.statusWord)")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(task.needsYou ? appearance.signalText : ToolrollTheme.muted)
-                    }
-                }
+                roadmapMeta(card)
             }
             Spacer(minLength: 4)
             RoadmapPriorityBars(priority: card.priority)
