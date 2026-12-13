@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, vi } from "vitest";
-import { openStore } from "../src/store.js";
+import { openStore, type Store } from "../src/store.js";
 import { addApprover, approve, propose } from "../src/scope.js";
 import { register } from "../src/runner.js";
 import { acquire } from "../src/claim.js";
@@ -16,7 +16,7 @@ export const peer = { uid: 501, sessionId: "login", peerId: "mac", incarnation: 
 const closers: (() => void)[] = [];
 afterEach(() => { for (const close of closers.splice(0)) close(); vi.restoreAllMocks(); });
 
-export function fixture(requested: ComputerUseTerm | null = term) {
+export function fixture(requested: ComputerUseTerm | null = term, beforeApproval?: (store: Store, repo: string) => void) {
   const store = openStore(":memory:"), now = new Date(), repo = "/project";
   closers.push(() => store.close());
   vi.spyOn(native, "connectedPeer").mockReturnValue(peer);
@@ -37,6 +37,7 @@ export function fixture(requested: ComputerUseTerm | null = term) {
     if (!yes.ok) throw Error(yes.reason);
     return scope.digest;
   };
+  beforeApproval?.(store, repo);
   const digest = file(requested);
   register(store, { name: "builder", host: "test", capacity: 1, repos: [repo], now, newToken: () => "tok" });
   const taken = acquire(store,ref,"builder",{ now, token: "tok", newLeaseId: () => "lease", ttlMs: 60_000 });
