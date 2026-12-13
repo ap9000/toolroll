@@ -23,6 +23,7 @@ import { agentModelName } from "./model-names.js";
 import { makesNoPlan, NO_READINESS, PLANNED_FIRST_REASON, projectRoute, routeFromJson, sizeWords, type PhaseRoute, type ReadinessLookup } from "./phase-routing.js";
 import { sandboxTermsWords } from "./project-sandbox.js";
 import { qualityModeTitle, type QualityMode } from "./quality.js";
+import { termWords } from "./computer-use/term.js";
 import { approvalOf, chainTermsLines, describeApproval, liveChainFromJson, releaseAsksAgainWords, releaseCheckSentence, releaseTermsSentence, type ExecutionProfile, type Scope } from "./scope.js";
 import { writesWords } from "./writes-mode.js";
 import { quotaRoutingReasonForRoute } from "./model-routing.js";
@@ -31,7 +32,7 @@ import { parseExecutionPlanDocument, type ExecutionPlanDocument } from "./plan.j
 
 /** What a yes binds, field by field: the digest's own inputs, and each key of the sealed profile. */
 export type BoundField =
-  | "goal" | "outOfScope" | "touches" | "acceptance" | "budget" | "qualityMode" | "candidate" | "releaseTerms" | "releaseCheck"
+  | "computerUse" | "goal" | "outOfScope" | "touches" | "acceptance" | "budget" | "qualityMode" | "candidate" | "releaseTerms" | "releaseCheck"
   | "route" | `route.${string}` | "chain" | `profile.${string}`
   /** A Flexible thread start's terms card (flexible-start.ts): its own rows, bound by its own key. */
   | `flexible.${string}`
@@ -420,6 +421,7 @@ export function approvalSummaryOf(scope: Scope, context: SummaryContext = NO_CON
     : reviewOnly ? { label: "Done when", words: "You review the result", fields: ["acceptance"] }
     : { label: "Done when", words: `${scope.acceptance[0]!.statement} (${scope.acceptance[0]!.evidence.map(kind => EVIDENCE_WORDS[kind] ?? kind).join(", ")})`,
       lines: scope.acceptance.slice(1).map(one => `${one.statement} (${one.evidence.map(kind => EVIDENCE_WORDS[kind] ?? kind).join(", ")})`), fields: ["acceptance"] });
+  if (scope.computerUse != null) decisions.push({ label: "Computer use", words: termWords(scope.computerUse), fields: ["computerUse"], risky: true });
   if (scope.candidate) decisions.push({ label: "Commit", words: `${scope.candidate}, checked out as it is; no agent runs`, fields: ["candidate"] });
 
   // Which agent and model.
@@ -529,6 +531,7 @@ export function boundFieldsOf(scope: Scope): BoundField[] {
   const fields: BoundField[] = ["goal", "touches", "acceptance", "budget", "qualityMode"];
   if (scope.outOfScope !== null) fields.push("outOfScope");
   if (scope.candidate) fields.push("candidate");
+  if (scope.computerUse != null) fields.push("computerUse");
   if (scope.releaseTerms != null) fields.push("releaseTerms");
   if (scope.releaseCheck != null) fields.push("releaseCheck");
   const route = routeFromJson(scope.proposedRouteJson ?? null);

@@ -1,5 +1,6 @@
 // The rubric's vocabulary loads before anything that reaches the plan contract (see contracts/acceptance-terms.ts).
 export { ACCEPTANCE_LIMITS, EVIDENCE_KINDS, type EvidenceKind } from "./contracts/acceptance-terms.js";
+import { termDigest, type ComputerUseTerm } from "./computer-use/term.js";
 import { directChatShipSealAllowed, flexibleCandidateChangeRefusal, laptopShipSealAllowed } from "./agent-thread/guards.js";
 import { cardShowsScope, cardTermsDigest } from "./chat-terms.js";
 import { mintSecret } from "./secret-mint.js";
@@ -857,6 +858,7 @@ export type Scope = SavedScopeTerms & {
   /** v138 (docs/plans/pipeline-speed.md, P0): a release check's purpose when the release can't carry (no terms) — this
    * exact candidate is a release's check. Part of the digest when present; never present beside terms. */
   releaseCheck?: ReleaseCheckPurpose | null;
+  computerUse?: ComputerUseTerm | null;
 };
 
 /** Who wrote a scope's text, when not a person (approval-policy plan §1.4). */
@@ -912,6 +914,7 @@ export type ScopeInput = {
   /** v138: a release check's purpose (release-carry.ts releaseCheckPurposeFor), from the plane's own records. Undefined
    * keeps any purpose the scope already carries; null removes it. */
   releaseCheck?: ReleaseCheckPurpose | null;
+  computerUse?: ComputerUseTerm | null;
   now: Date;
   mutation?: Mutation;
 };
@@ -940,6 +943,7 @@ export function digestOf(
     releaseTerms?: ReleaseTerms | null;
     /** v138: a release check's purpose, folded in only when present. */
     releaseCheck?: ReleaseCheckPurpose | null;
+  computerUse?: ComputerUseTerm | null;
   },
   // The execution target: a single profile (legacy v24), OR an explicit
   // fallback chain (v30). BOTH fold through the SAME outer `profileDigest`
@@ -981,6 +985,7 @@ export function digestOf(
         ...(scope.qualityMode === "strict" ? { qualityMode: "strict" } : {}),
         ...(scope.candidate ? { candidate: scope.candidate } : {}),
         ...(scope.releaseTerms == null ? {} : { releaseTerms: releaseTermsDigest(scope.releaseTerms) }),
+        ...(scope.computerUse == null ? {} : { computerUse: termDigest(scope.computerUse) }),
         ...(scope.releaseCheck == null ? {} : { releaseCheck: releaseCheckPurposeDigest(scope.releaseCheck) }),
         // The single outer key, whichever target produced its inner value:
         // absent => the golden and every profileless approval are untouched;
@@ -1017,7 +1022,7 @@ export function propose(store: Store, input: ScopeInput): Scope {
 function proposeLocked(store: Store, input: ScopeInput): Scope {
   const { taskId, goal, outOfScope = null, touches = [], budgetMicrousd = null, acceptance = [], qualityMode = "default", now, mutation = {}, profile, permissionMode, posture, proposedVia = null } = input;
 
-  const draft = { goal, outOfScope, touches: [...touches], budgetMicrousd, acceptance: [...acceptance], qualityMode, candidate: input.candidate ?? null };
+  const draft = { goal, computerUse: input.computerUse ?? null, outOfScope, touches: [...touches], budgetMicrousd, acceptance: [...acceptance], qualityMode, candidate: input.candidate ?? null };
   const previous = store.getScope(taskId);
   // A Flexible Ship's task checks exactly the commit its Ship imported (flexible-merge-guard.ts): never replaced, by
   // any road that writes a scope.
@@ -1934,7 +1939,7 @@ export function scopeAuthorityOf(scope: Scope, env: ScopeAuthorityEnv = {}): Sco
   const parity = routeParityProblem(route, profile, { riskLevel: scope.riskLevel ?? "routine", qualityMode: scope.qualityMode ?? "default" });
   if (parity !== null) return { ok: false, reason: "parity", problem: parity };
   const digest = digestOf(
-    { goal: scope.goal, outOfScope: scope.outOfScope, touches: scope.touches, budgetMicrousd: scope.budgetMicrousd, acceptance: scope.acceptance, candidate: scope.candidate ?? null, qualityMode: scope.qualityMode ?? "default", releaseTerms: scope.releaseTerms ?? null, releaseCheck: scope.releaseCheck ?? null },
+    { goal: scope.goal, outOfScope: scope.outOfScope, touches: scope.touches, budgetMicrousd: scope.budgetMicrousd, acceptance: scope.acceptance, candidate: scope.candidate ?? null, qualityMode: scope.qualityMode ?? "default", releaseTerms: scope.releaseTerms ?? null, releaseCheck: scope.releaseCheck ?? null, computerUse: scope.computerUse ?? null },
     chain === null ? profile : { chain, version: LIVE_CHAIN_VERSION },
     route,
   );

@@ -180,6 +180,7 @@ import {
   requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, checkoutLowDiskGb, setCheckoutLowDiskGb, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
 } from "./store.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
+import { reconcileComputerUse } from "./computer-use/service.js";
 import { claimInstance, clearInstance, instanceRunDir, openComputerSocket, openInstanceSocket, prepareRunDir, proveLiveConsole } from "./console-instance.js";
 import { backgroundOff, backgroundOn, backgroundShow, laptopStatus, laptopStop, restartOwnBuilder, type LaptopSeams } from "./laptop-background.js";
 import { authorizePlanUnderMode } from "./plan-auto.js";
@@ -15338,6 +15339,7 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
   let lifecycleStarted = false;
   let lifecycleBeat: ReturnType<typeof setInterval> | undefined;
   let instanceSocket: Awaited<ReturnType<typeof openInstanceSocket>> | null = null;
+  let computerSweep: ReturnType<typeof setInterval> | undefined;
   let computerSocket: Awaited<ReturnType<typeof openComputerSocket>> | null = null;
   let mintedSecret: string | null = null;
   let closeProblem: string | null = null;
@@ -15388,6 +15390,14 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
           mintedSecret = null;
         }
         instanceSecret = mintedSecret;
+        if (mintedSecret !== null) {
+          reconcileComputerUse(store, mintedSecret, clock(), true);
+          computerSweep = setInterval(() => {
+            try { briefly(store, () => reconcileComputerUse(store, mintedSecret!, clock()), 25); }
+            catch { /* a busy writer is retried at the next sweep. Every call checks independently. */ }
+          }, 3000);
+          computerSweep.unref();
+        }
         if (mintedSecret === null) progress("attach: another console is running on this database — `toolroll` in a repository opens that one");
       } else if (!instanceSocket.ok) progress(`attach: ${instanceSocket.problem} — \`toolroll\` in a repository won't find this console`);
 
@@ -15400,6 +15410,7 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
     draining = true;
     closeCoding();
     if (lifecycleBeat !== undefined) clearInterval(lifecycleBeat);
+    if (computerSweep) clearInterval(computerSweep);
     if (computerSocket?.ok) computerSocket.close();
     if (instanceSocket?.ok) instanceSocket.close();
     if (mintedSecret !== null) {

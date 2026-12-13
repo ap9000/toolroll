@@ -753,6 +753,10 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/store.ts#resetAccountPassword@1>store.transact(_)@1": 1,
   },
   "credential_hash": {
+    // Computer use stores and looks up the hash of a random launch credential.
+    "src/computer-use/schema.ts#<module>": 1,
+    "src/computer-use/service.ts#computerCall@1>store.transact(_)@1": 1,
+    "src/computer-use/service.ts#mintLaunch@1>store.transact(_)@1": 1,
     "src/export.ts#<module>": 2,
     "src/store-baseline.ts#<module>": 1,
     "src/store.ts#Store.accountOf@1": 2,

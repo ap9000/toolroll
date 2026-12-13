@@ -34,6 +34,8 @@ import { adoptDispatchSkip, dispatchSkipShapeProblem, V217_STEPS } from "./dispa
 import { adoptProjectReviewCheck, projectReviewCheckShapeProblem, V218_STEPS } from "./review-check-schema.js";
 import { adoptGrokCredential, grokCredentialShapeProblem, V219_STEPS } from "./grok-credential-schema.js";
 import { adoptMoveToRoadmap, moveToRoadmapShapeProblem, V220_STEPS } from "./move-to-roadmap-schema.js";
+import { runEnding } from "./computer-use/lifecycle.js";
+import { readTerm, termDigest, termJson } from "./computer-use/term.js";
 import { adoptComputerUse, computerUseShapeProblem, V225_STEPS } from "./computer-use/schema.js";
 import { adoptAppearance, appearanceShapeProblem, V224_STEPS } from "./appearance-schema.js";
 import { adoptLibrary, libraryShapeProblem, V223_STEPS } from "./library-schema.js";
@@ -3409,7 +3411,7 @@ export class Store {
       if (releaseTerms !== null && releaseCheck !== null) throw new Error("A scope carries release terms or a release check purpose, never both.");
       const digestInput = {
                             goal: scope.goal, outOfScope: scope.outOfScope, touches: scope.touches, budgetMicrousd: scope.budgetMicrousd, acceptance: scope.acceptance,
-                            qualityMode, candidate: scope.candidate ?? null, releaseTerms, releaseCheck,
+                            qualityMode, candidate: scope.candidate ?? null, releaseTerms, releaseCheck, computerUse: scope.computerUse ?? null,
                           };
       // EVERY route filed since v47 binds into the digest — routine-shaped
       // ones included — so approval freezes exactly which agent runs each
@@ -3455,13 +3457,13 @@ export class Store {
         }
       }
       this.runSql(`INSERT INTO task_scope (task_id, goal, out_of_scope, touches, budget_microusd, proposed_at, digest, approved_at, approved_by, approved_digest, profile_json, profile_state, unresolved_reason,
-                    digest_version, profile_provenance, proposed_chain_json, acceptance_json, quality_mode, risk_level, proposed_route_json, route_era, candidate, release_terms_json, release_check_json) VALUES (?,
+                    digest_version, profile_provenance, proposed_chain_json, acceptance_json, quality_mode, risk_level, proposed_route_json, route_era, candidate, release_terms_json, release_check_json, computer_use_json) VALUES (?, ?,
                     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (task_id) DO UPDATE SET goal = excluded.goal, out_of_scope = excluded.out_of_scope, touches = excluded.touches,
                     budget_microusd = excluded.budget_microusd, proposed_at = excluded.proposed_at, digest = excluded.digest, approved_at = excluded.approved_at, approved_by = excluded.approved_by, approved_digest
                     = excluded.approved_digest, profile_json = excluded.profile_json, profile_state = excluded.profile_state, unresolved_reason = excluded.unresolved_reason, digest_version =
                     excluded.digest_version, profile_provenance = excluded.profile_provenance, proposed_chain_json = excluded.proposed_chain_json, acceptance_json = excluded.acceptance_json, quality_mode =
                     excluded.quality_mode, risk_level = excluded.risk_level, proposed_route_json = excluded.proposed_route_json, route_era = excluded.route_era, candidate = excluded.candidate, release_terms_json =
-                    excluded.release_terms_json, release_check_json = excluded.release_check_json`, scope.taskId, scope.goal, scope.outOfScope, JSON.stringify(scope.touches), scope.budgetMicrousd ?? null, scope.proposedAt, boundDigest, scope.approvedAt, scope.approvedBy, scope.approvedDigest, profile === null ? null : canonicalProfileJson(profile), profile === null ? "unresolved" : "resolved", unresolvedReason, profile === null ? 1 : 2, provenance, chain === null ? null : chainJsonOf(chain), scope.acceptance.length === 0 ? null : JSON.stringify(scope.acceptance), qualityMode, "routine", route === null ? null : canonicalRouteJson(route), ROUTE_ERA, scope.candidate ?? null, releaseTerms === null ? null : serializeReleaseTerms(releaseTerms), releaseCheck === null ? null : serializeReleaseCheckPurpose(releaseCheck));
+                    excluded.release_terms_json, release_check_json = excluded.release_check_json, computer_use_json = excluded.computer_use_json`, scope.taskId, scope.goal, scope.outOfScope, JSON.stringify(scope.touches), scope.budgetMicrousd ?? null, scope.proposedAt, boundDigest, scope.approvedAt, scope.approvedBy, scope.approvedDigest, profile === null ? null : canonicalProfileJson(profile), profile === null ? "unresolved" : "resolved", unresolvedReason, profile === null ? 1 : 2, provenance, chain === null ? null : chainJsonOf(chain), scope.acceptance.length === 0 ? null : JSON.stringify(scope.acceptance), qualityMode, "routine", route === null ? null : canonicalRouteJson(route), ROUTE_ERA, scope.candidate ?? null, releaseTerms === null ? null : serializeReleaseTerms(releaseTerms), releaseCheck === null ? null : serializeReleaseCheckPurpose(releaseCheck), scope.computerUse == null ? null : termJson(scope.computerUse));
       // Who wrote THIS text (mate arc, ruling 2): set per write, so a human
       // rewrite clears the lead's mark and a mate rewrite sets it — but only a
       // person's write clears one (approval policy §1.4): the lead (its token)
@@ -3640,6 +3642,10 @@ export class Store {
         if (working === undefined) return false;
         const authority = scopeAuthorityOf(readScope(working), { authMode: provider => readAuthModeStrict(provider) });
         if (!authority.ok) return false;
+        // No inherited approvals. Chat must have shown all the terms in this exact card.
+        if (working["computer_use_json"] != null && basis !== undefined &&
+          !(basis.kind === "chat" && basis.card === "shown" && basis.shownTerms !== undefined &&
+            cardShowsScope(readScope(working), basis.shownTerms))) return false;
         if (routeProblems(authority.route).length > 0) return false;
         // RESULTS ROUTING (route v3): a build leg selected by an earned rule that switched itself off since it was
         // filed seals nothing — re-filing routes it on the configured builder (route-rules.ts holds what was approved).
@@ -4544,6 +4550,7 @@ export class Store {
   recordProjectDeleted(by: string, repo: string, held: string, how: string, now: Date): number { this.recordPolicy(by, repo, "project deleted", held, how, now, "deleted"); return this.ledgerHeadId(); }
 
   recordAction(entry: Omit<LedgerEntry, "id" | "detail"> & { detail?: string | null }): number {
+    if (entry.source === "computer") throw Error("Computer events require a complete cu.v1 record");
     if (entry.action === MERGE_FIRING_ADMITTED) throw new Error("Merge firing admission is written only by the firing transaction");
     const detail = entry.detail == null ? null : entry.detail.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 300);
     return this.insertId("INSERT INTO action_ledger(at,actor,repo,task_id,run_id,action,outcome,source,detail) VALUES (?,?,?,?,?,?,?,?,?)", entry.at, entry.actor, entry.repo, entry.taskId, entry.runId, entry.action, entry.outcome, entry.source, detail);
@@ -8191,7 +8198,7 @@ export class Store {
     if (route === null) {
       return { ok: false, reason: "unreadable", detail: scope.approvedRouteJson == null ? "the approval sealed no agent route — re-file the scope and approve it again" : "the approval's sealed agent route cannot be read — re-file the scope and approve it again" };
     }
-    const fields = { goal: scope.goal, outOfScope: scope.outOfScope, touches: scope.touches, budgetMicrousd: scope.budgetMicrousd, acceptance: scope.acceptance, candidate: scope.candidate ?? null, qualityMode: scope.qualityMode ?? "default", releaseTerms: scope.releaseTerms ?? null, releaseCheck: scope.releaseCheck ?? null };
+    const fields = { goal: scope.goal, outOfScope: scope.outOfScope, touches: scope.touches, budgetMicrousd: scope.budgetMicrousd, acceptance: scope.acceptance, candidate: scope.candidate ?? null, qualityMode: scope.qualityMode ?? "default", releaseTerms: scope.releaseTerms ?? null, releaseCheck: scope.releaseCheck ?? null, computerUse: scope.computerUse ?? null };
     const liveChain = scope.approvalKind === "chain" ? liveChainFromJson(scope.approvedChainJson ?? null) : null;
     const chain = liveChain ?? (scope.approvalKind === "chain" ? chainFromJson(scope.approvedChainJson ?? null) : null);
     const target = chain !== null ? { chain, version: liveChain !== null ? LIVE_CHAIN_VERSION : CHAIN_DIGEST_VERSION } : (scope.approvedProfile ?? null);
@@ -9587,6 +9594,7 @@ export class Store {
     // An outcome alone does not prove subprocess exit. Settlement checks
     // retained witnesses and every owned run; recovery revisits a pending
     // stop after an orphan finishes shutdown.
+    runEnding(this, id, "launch_ended", result.now);
     this.recordRunProcessExits(id, result.now);
     // An ended attempt's open questions close unanswered: a reply would reach no one.
     closeRunQuestions(this, id, result.now);
@@ -12531,6 +12539,7 @@ export class Store {
 
   /** Add one tool; false when the project already has an active tool of that name. */
   addProjectTool(tool: { repo: string; name: string; specJson: string; digest: string; source: string; by: string }, now: Date): boolean {
+    if (tool.name.toLowerCase() === "computer-use") return false;
     const clash = this.getOne("SELECT 1 AS hit FROM project_tool WHERE repo = ? AND name = ? AND state = 'active'", tool.repo, tool.name);
     if (clash !== undefined) return false;
     this.runSql("INSERT INTO project_tool (repo, name, spec_json, digest, source, state, created_at, created_by) VALUES (?, ?, ?, ?, ?, 'active', ?, ?)", tool.repo, tool.name, tool.specJson, tool.digest, tool.source, now.toISOString(), tool.by);
@@ -12551,7 +12560,14 @@ export class Store {
   sealProjectTools(taskId: string, approvedDigest: string, now: Date): void {
     const repo = this.getOne("SELECT repo FROM task_ref WHERE backend = ? AND external_id = ?", BUILT_IN, taskId)?.["repo"];
     if (typeof repo !== "string") return;
-    const tools = this.projectTools(repo).map(one => ({ name: one.name, digest: one.digest }));
+    const tools = this.projectTools(repo).filter(one => one.name !== "computer-use").map(one => ({ name: one.name, digest: one.digest }));
+    const scope = this.getScope(taskId);
+    if (scope?.computerUse != null && scope.digest === approvedDigest && scope.approvedDigest === approvedDigest &&
+      approvalOf(scope).approved && scopeAuthorityOf(scope).ok) {
+      this.runSql("INSERT INTO computer_use_term(task, approved_digest, terms_json) VALUES (?,?,?) ON CONFLICT(task, approved_digest) DO UPDATE SET terms_json=excluded.terms_json",
+        taskId, approvedDigest, termJson(scope.computerUse));
+      tools.push({ name: "computer-use", digest: termDigest(scope.computerUse) });
+    }
     this.runSql("INSERT INTO tool_seal (task, approved_digest, tools_json, sealed_at) VALUES (?, ?, ?, ?) ON CONFLICT (task, approved_digest) DO UPDATE SET tools_json = excluded.tools_json, sealed_at = excluded.sealed_at", taskId, approvedDigest, JSON.stringify(tools), now.toISOString());
   }
 
@@ -13588,6 +13604,7 @@ export class Store {
         return { ok: false as const, reason: "publication" as const, detail: `run #${args.runId} has already admitted its publication — an external request in flight is not recalled by a stop` };
       }
       this.runSql("INSERT INTO run_stop (run, task_ref, requested_by, requested_via, requested_at) VALUES (?, ?, ?, ?, ?)", args.runId, run.taskRef, args.by, args.via, now.toISOString());
+      runEnding(this, args.runId, "task_stopped", now);
       // The pause this stop OWNS: one row keyed to the run, beside — never
       // over — any operator, decision, incident, or backoff hold already
       // standing. A review has no queue to pause (retries are explicit),
@@ -15906,6 +15923,7 @@ export function scopeTermsProblem(row: Record<string, unknown>): string | null {
     const terms = storedReleaseTerms(row["release_terms_json"]);
     if (!terms.ok) return terms.problem;
   }
+  if (row["computer_use_json"] != null && !readTerm(row["computer_use_json"])) return "the computer use terms cannot be read";
   // v138: likewise the release check purpose, and never beside terms.
   if ("release_check_json" in row) {
     const purpose = storedReleaseCheckPurpose(row["release_check_json"]);
@@ -15921,7 +15939,7 @@ export function scopeTermsProblem(row: Record<string, unknown>): string | null {
 function readScope(row: Record<string, unknown>): Scope {
   const terms = storedReleaseTerms(row["release_terms_json"]), check = storedReleaseCheckPurpose(row["release_check_json"]);
   return {
-           termsProblem: scopeTermsProblem(row), taskId: String(row["task_id"]), goal: String(row["goal"]), outOfScope: optStr(row["out_of_scope"]),
+           computerUse: readTerm(row["computer_use_json"]), termsProblem: scopeTermsProblem(row), taskId: String(row["task_id"]), goal: String(row["goal"]), outOfScope: optStr(row["out_of_scope"]),
            touches: readStoreTextList("task_scope.touches", row["touches"]), proposedAt: String(row["proposed_at"]), digest: String(row["digest"]),
            budgetMicrousd: optNum(row["budget_microusd"]),
            approvalBasis: row["approval_basis"] == null ? null : APPROVAL_BASES.find(one => one === row["approval_basis"]) ?? "unknown",
