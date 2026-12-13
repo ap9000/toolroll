@@ -190,8 +190,6 @@ struct CanvasScreenViewer: View {
                         openTask(task)
                     }
                 )
-                .navigationTitle("Pin")
-                .navigationBarTitleDisplayMode(.inline)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -208,10 +206,6 @@ struct CanvasScreenViewer: View {
                     onCreated: { created in
                         draftPinPoint = nil
                         if let pin = created.pin { selectedPinId = pin.id }
-                    },
-                    onOpenTask: { taskId in
-                        draftPinPoint = nil
-                        openTask(taskId)
                     }
                 )
                 .id(point.id)
@@ -457,9 +451,6 @@ struct CanvasPinView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 8) {
-                    Text("Pin \(number)")
-                        .font(.headline)
-                        .foregroundStyle(ToolrollTheme.ink)
                     let tone = CanvasPinStyle.tone(pin.status, appearance: appearance)
                     Text(isDraft ? "Draft" : pin.status.label)
                         .font(.caption.weight(.semibold))
@@ -554,6 +545,8 @@ struct CanvasPinView: View {
             .padding(20)
         }
         .background(ToolrollTheme.paper.ignoresSafeArea())
+        .navigationTitle("Pin \(number)")
+        .navigationBarTitleDisplayMode(.inline)
         .discardingLinks()
     }
 
@@ -598,7 +591,6 @@ struct CanvasPinComposer: View {
     let y: Double
     let cancel: () -> Void
     let onCreated: (CanvasPinActionResult) -> Void
-    let onOpenTask: (String) -> Void
 
     @Environment(\.toolrollAppearance) private var appearance
     @State private var kind: CanvasPinKind = .change

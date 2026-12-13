@@ -32,6 +32,7 @@ struct TaskDetailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.toolrollAppearance) private var appearance
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openRoute) private var openRoute
     @Environment(\.replaceTaskRoute) private var replaceTaskRoute
 
     static let handoffActivity = "dev.toolroll.ios.task"
@@ -125,7 +126,7 @@ struct TaskDetailView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if let target = sendBackTarget {
                     SendBackComposer(review: DiffReviews.shared.review(task: taskId, run: target.run, app: appState),
-                                     cancel: { sendBackTarget = nil }) { await sendBack(target) }
+                                     current: isCurrent(target), cancel: { sendBackTarget = nil }) { await sendBack(target) }
                 } else if writingRetry {
                     retryComposer
                 } else {
@@ -1389,10 +1390,12 @@ struct TaskDetailView: View {
 
                 VStack(spacing: 0) {
                     ForEach(Array(value.files.enumerated()), id: \.element.file) { index, entry in
-                        NavigationLink(value: Route.diff(DiffRoute(
-                            task: taskId, run: run, file: entry.file, path: entry.path,
-                            additions: entry.additions, deletions: entry.deletions
-                        ))) {
+                        Button {
+                            openRoute(.diff(DiffRoute(
+                                task: taskId, run: run, file: entry.file, path: entry.path,
+                                additions: entry.additions, deletions: entry.deletions
+                            )))
+                        } label: {
                             FileRow(entry: entry, protectedPaths: steps.value?.passkey?.protectedPaths ?? [])
                         }
                         .buttonStyle(.plain)
@@ -1910,7 +1913,7 @@ struct TaskDetailView: View {
         layout {
             Group {
                 if let first = firstFileRoute {
-                    NavigationLink(value: Route.diff(first)) { Text("Review diff") }
+                    Button("Review diff") { openRoute(.diff(first)) }
                         .buttonStyle(OutlineButtonStyle())
                 } else {
                     Button("Review diff") { jumpToChanges(proxy) }
@@ -2000,7 +2003,13 @@ struct TaskDetailView: View {
         .composerDock()
     }
 
+    private func isCurrent(_ target: SendBackTarget) -> Bool {
+        guard let review = steps.value?.review else { return false }
+        return review.run == target.run && review.source == target.source
+    }
+
     private func sendBack(_ target: SendBackTarget) async {
+        guard isCurrent(target) else { return }
         let review = DiffReviews.shared.review(task: taskId, run: target.run, app: appState)
         guard let result = await review.sendBack(source: target.source, app: appState) else { return }
         sendBackTarget = nil

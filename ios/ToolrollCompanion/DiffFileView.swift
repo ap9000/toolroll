@@ -159,7 +159,8 @@ struct DiffFileView: View {
                 }
                 .id(target.key)
             } else if let source = sendBackSource {
-                SendBackComposer(review: review, cancel: { sendBackSource = nil }) { await send(source: source) }
+                SendBackComposer(review: review, current: list?.current == true && list?.source == source,
+                                 cancel: { sendBackSource = nil }) { await send(source: source) }
             } else {
                 bottomBar
             }
@@ -201,6 +202,7 @@ struct DiffFileView: View {
     }
 
     private func send(source: String) async {
+        guard list?.current == true, list?.source == source else { return }
         if let result = await review.sendBack(source: source, app: appState) {
             sendBackSource = nil
             sent += 1
@@ -555,7 +557,7 @@ struct DiffFileView: View {
                         Button("Send back") { sendBackSource = list?.source }
                             .buttonStyle(SignalButtonStyle(compact: true))
                             .frame(maxWidth: 170)
-                            .disabled(list?.source == nil || list?.run != route.run || list?.current != true)
+                            .disabled(list?.source == nil)
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 10)

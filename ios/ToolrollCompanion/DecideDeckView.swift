@@ -760,6 +760,13 @@ struct DecideDeckView: View {
     private func submitNote(card: DecideCard, choice: DecideChoice) async {
         let clean = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !noteBusy else { return }
+        guard let latest = visibleCards.first(where: { $0.id == card.id }),
+              latest.source == card.source, !latest.alreadyAnswered,
+              latest.mainChoice == choice || latest.upChoice == choice || latest.otherChoices.contains(choice),
+              DecideDeckPolicy.evaluateChoice(card: latest, choice: choice) == .note(choice) else {
+            noteError = "This card changed. Close the note and review the card again."
+            return
+        }
         guard !clean.isEmpty else { noteError = "Write a short note explaining what should change."; return }
         noteBusy = true
         noteError = nil

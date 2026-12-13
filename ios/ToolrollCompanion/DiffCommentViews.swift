@@ -45,6 +45,7 @@ struct LineCommentComposer: View {
 /// plans afresh and waits for its plan's approval.
 struct SendBackComposer: View {
     @Bindable var review: DiffReview
+    let current: Bool
     let cancel: () -> Void
     let onSend: () async -> Void
 
@@ -64,8 +65,7 @@ struct SendBackComposer: View {
                                 Text(group.path)
                                     .font(.caption.monospaced())
                                     .foregroundStyle(ToolrollTheme.muted)
-                                    .lineLimit(1)
-                                    .truncationMode(.head)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 VStack(spacing: 0) {
                                     ForEach(Array(group.drafts.enumerated()), id: \.element.id) { index, draft in
                                         HStack(alignment: .top, spacing: 10) {
@@ -101,13 +101,17 @@ struct SendBackComposer: View {
                 .scrollBounceBehavior(.basedOnSize)
                 .disabled(review.sending)
             }
-            if let problem = review.sendProblem {
+            if !current {
+                Text("This result changed. Review the latest result before sending feedback.")
+                    .font(.footnote).foregroundStyle(ToolrollTheme.danger)
+            } else if let problem = review.sendProblem {
                 Text(problem).font(.footnote).foregroundStyle(ToolrollTheme.danger)
+            } else {
+                Text("The revision waits for plan approval.")
+                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 12)
             }
-            Text("The revision waits for plan approval.")
-                .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 12)
             InlineComposer(text: $review.overallNote, prompt: grouped.isEmpty ? "What should change?" : "Optional note",
-                           action: "Send back", busy: review.sending, enabled: review.hasSomethingToSend, cancel: cancel) {
+                           action: "Send back", busy: review.sending, enabled: current && review.hasSomethingToSend, cancel: cancel) {
                 Task { await onSend() }
             }
         }

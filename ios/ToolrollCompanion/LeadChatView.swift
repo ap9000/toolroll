@@ -221,7 +221,12 @@ struct LeadChatView: View {
                 showThreads = false
             }
         }
-        .onChange(of: chat.thread) { _, _ in path = []; editingQueue = false; showingFiles = false; diffOptions = [] }
+        .onChange(of: chat.thread) { _, _ in
+            if !path.isEmpty { path = [] }
+            editingQueue = false
+            showingFiles = false
+            diffOptions = []
+        }
         .userActivity(Self.handoffActivity, isActive: chat.handoffURL != nil && chat.tab == .lead) { activity in
             activity.title = chat.threadTitle
             activity.webpageURL = chat.handoffURL
@@ -263,7 +268,7 @@ struct LeadChatView: View {
                             .foregroundStyle(ToolrollTheme.muted)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
                     }
-                    Image(systemName: "chevron.down")
+                    Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(ToolrollTheme.muted)
                         .accessibilityHidden(true)

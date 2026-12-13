@@ -173,47 +173,60 @@ struct InlineComposer: View {
     let submit: () -> Void
     @FocusState private var focused: Bool
     @Environment(\.verticalSizeClass) private var size
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 0) {
-            if let cancel {
-                Button("Cancel", systemImage: "xmark", action: cancel)
-                    .labelStyle(.iconOnly)
-                    .frame(width: 44, height: 44)
-                    .foregroundStyle(.secondary)
-                    .keyboardShortcut(.cancelAction)
-            }
+        let stacked = typeSize.isAccessibilitySize && cancel != nil
+        let layout = stacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(alignment: .bottom, spacing: 0))
+        layout {
+            if !stacked, let cancel { cancelButton(cancel) }
             TextField(prompt, text: $text, axis: .vertical)
                 .textFieldStyle(.plain)
-                .lineLimit(1...(size == .compact ? 2 : 5))
+                .lineLimit(1...(size == .compact || stacked ? 2 : 5))
                 .focused($focused)
                 .padding(.vertical, 11)
-                .padding(.leading, cancel == nil ? 16 : 0)
+                .padding(.leading, stacked || cancel == nil ? 16 : 0)
                 .accessibilityLabel(label ?? prompt)
                 .accessibilityIdentifier(fieldIdentifier ?? identifier.map { "\($0).input" } ?? (label ?? prompt))
-            Button(action: submit) {
-                Group {
-                    if busy {
-                        ProgressView()
-                    } else if cancel == nil {
-                        Image(systemName: "arrow.up.circle.fill").font(.title)
-                    } else {
-                        Text(action).font(.callout.weight(.semibold)).lineLimit(1)
-                    }
+            HStack(spacing: 0) {
+                if stacked, let cancel {
+                    cancelButton(cancel)
+                    Spacer()
                 }
-                .padding(.horizontal, 10)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
+                Button(action: submit) {
+                    Group {
+                        if busy {
+                            ProgressView()
+                        } else if cancel == nil {
+                            Image(systemName: "arrow.up.circle.fill").font(.title)
+                        } else {
+                            Text(action).font(.callout.weight(.semibold)).lineLimit(1)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .layoutPriority(1)
+                .disabled(!enabled)
+                .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
+                .accessibilityLabel(action)
+                .accessibilityIdentifier(identifier.map { "\($0).submit" } ?? action)
             }
-            .fixedSize()
-            .disabled(!enabled)
-            .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
-            .accessibilityLabel(action)
-            .accessibilityIdentifier(identifier.map { "\($0).submit" } ?? action)
+            .fixedSize(horizontal: !stacked, vertical: true)
         }
         .buttonStyle(.borderless)
         .disabled(busy)
         .composerFill()
         .onAppear { if cancel != nil { focused = true } }
+    }
+
+    private func cancelButton(_ cancel: @escaping () -> Void) -> some View {
+        Button(action: cancel) {
+            Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Cancel")
+        .foregroundStyle(.secondary)
+        .keyboardShortcut(.cancelAction)
     }
 }

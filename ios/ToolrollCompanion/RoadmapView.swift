@@ -100,7 +100,6 @@ struct RoadmapView: View {
                     syncPendingFromAppState()
                 }
             }
-            .onChange(of: appState.chatScope) { _, _ in showQuickAdd = false }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: RoadmapRoute.self) { route in
                 switch route {
@@ -227,18 +226,19 @@ struct RoadmapView: View {
                         .font(.title3)
                         .foregroundStyle(ToolrollTheme.ink)
                 }
+                .frame(minWidth: 44, minHeight: 44)
                 .accessibilityLabel("Display and filter")
                 .accessibilityIdentifier("roadmap.filter.button")
 
                 if state.value?.canEdit ?? appState.canRunActions {
                     Button {
-                        activeDraft = nil
                         showQuickAdd = true
                     } label: {
                         Image(systemName: "plus.circle.fill")
                             .font(.title3)
                             .foregroundStyle(appearance.signal)
                     }
+                    .frame(minWidth: 44, minHeight: 44)
                     .accessibilityLabel("New roadmap item")
                     .accessibilityIdentifier("roadmap.add.button")
                 }
@@ -266,7 +266,6 @@ struct RoadmapView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)
@@ -352,7 +351,6 @@ struct RoadmapView: View {
                             .foregroundStyle(ToolrollTheme.ink)
                         if board.canEdit {
                             Button("Add item") {
-                                activeDraft = nil
                                 showQuickAdd = true
                             }
                             .buttonStyle(OutlineButtonStyle())
@@ -552,8 +550,9 @@ struct RoadmapView: View {
                             .foregroundStyle(active ? appearance.onSignal : ToolrollTheme.ink)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
-                            .background(active ? appearance.signal : ToolrollTheme.surface, in: Capsule())
-                            .overlay(Capsule().strokeBorder(active ? Color.clear : ToolrollTheme.border, lineWidth: 1))
+                            .frame(minHeight: 44)
+                            .background(active ? appearance.signal : ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+                            .accessibilityAddTraits(active ? .isSelected : [])
                         }
                         .buttonStyle(.plain)
                     }
@@ -780,7 +779,6 @@ struct IPadRoadmapView: View {
                 syncPendingFromAppState()
             }
         }
-        .onChange(of: appState.chatScope) { _, _ in showQuickAdd = false }
         .focusable()
         .focused($boardFocused)
         .onKeyPress { press in
@@ -924,7 +922,6 @@ struct IPadRoadmapView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
 
             Picker("Layout", selection: $layout) {
                 Label("Board", systemImage: "rectangle.split.3x1").tag(RoadmapLayoutMode.board)
@@ -961,7 +958,6 @@ struct IPadRoadmapView: View {
 
             if state.value?.canEdit ?? appState.canRunActions {
                 Button {
-                    activeDraft = nil
                     showQuickAdd = true
                 } label: {
                     Label("New", systemImage: "plus")
@@ -1060,12 +1056,8 @@ struct IPadRoadmapView: View {
                     .frame(width: 300)
                     .frame(maxHeight: .infinity, alignment: .top)
                     .background(
-                        isDropTargeted ? ToolrollTheme.raised : ToolrollTheme.paper,
+                        isDropTargeted ? appearance.signalSoft : ToolrollTheme.paper,
                         in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(isDropTargeted ? appearance.signal : ToolrollTheme.border, lineWidth: isDropTargeted ? 1.5 : 1)
                     )
                     .dropDestination(for: String.self) { droppedIds, _ in
                         guard board.canEdit, let itemId = droppedIds.first else { return false }
@@ -1215,7 +1207,6 @@ struct IPadRoadmapView: View {
         case .goMine:
             columnFilter = nil
         case .create:
-            activeDraft = nil
             showQuickAdd = true
         case .status:
             if let card = selectedCard { moveTargetCard = card }
