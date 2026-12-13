@@ -20,6 +20,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { operation, viewTools, type Operation } from "./computer-use/wire.js";
 import { readBoundedHttpBody } from "./broker-body.js";
 import type { AddressInfo } from "node:net";
 import { accessSync, constants, existsSync, realpathSync } from "node:fs";
@@ -29,7 +30,7 @@ import { playwrightMcpEnv } from "./chrome-launch.js";
 import { withoutLeadTokenEnv } from "./names.js";
 
 /** One tool a launch may use: its values (never leaving this process) and, for research, the only actions it offers. */
-export type BuiltinTool = { kind: "builtin"; spec: { name: "computer-use" }; call: () => Promise<string> };
+export type BuiltinTool = { kind: "builtin"; spec: { name: "computer-use" }; call: (op?: Operation) => Promise<string> };
 type ExternalTool = { kind?: "external"; spec: ToolSpec; values: Record<string, string>; actions?: readonly string[] };
 
 export type BrokeredTool = ExternalTool | BuiltinTool;
@@ -85,7 +86,7 @@ function limitList(message: Message, actions: readonly string[] | undefined): Me
 }
 
 const RESEARCH_METHODS = new Set(["initialize", "ping", "notifications/initialized", "notifications/cancelled", "tools/list", "resources/list", "resources/templates/list", "prompts/list"]);
-function refused(message: Message, actions: readonly string[] | undefined): Message | null {
+export function refusedToolAction(message: Message, actions: readonly string[] | undefined): Message | null {
   if (actions === undefined || RESEARCH_METHODS.has(String(message.method))) return null;
   const name = (message.params as { name?: unknown } | undefined)?.name;
   if (message.method === "tools/call" && typeof name === "string" && actions.includes(name)) return null;
@@ -323,7 +324,7 @@ export async function startToolBroker(tools: readonly BrokeredTool[], options: B
     if (tool === undefined) return reply(response, json(404, { error: "No such tool in this launch." }));
     if (request.method === "GET") return reply(response, { status: 405, type: "text/plain", body: "" });
     const server = local.get(tool.spec.name);
-    if (request.method === "DELETE" && tool.kind !== "builtin") {
+    if (request.method === "DELETE" && tool.kind !== "builtin" && tool.actions === undefined) {
       if (server !== undefined) { server.stop(); return reply(response, { status: 200, type: "text/plain", body: "" }); }
       return reply(response, await relayWeb(tool, request, ""));
     }
@@ -335,18 +336,27 @@ export async function startToolBroker(tools: readonly BrokeredTool[], options: B
     const messages = Array.isArray(parsed) ? parsed : [parsed];
     if (messages.length === 0 || messages.some(one => one === null || typeof one !== "object" || Array.isArray(one) || typeof one.method !== "string")) return reply(response, json(400, rpcError(null, "Invalid request", -32600)));
     if (tool.kind === "builtin") {
-      // No method or arguments cross the boundary in CU-0. No operations advertised.
+      // Never hold an observation behind another request in a batch.
+      if (messages.length > 1) return reply(response, json(400, rpcError(null, "Send one request at a time.")));
       const answers = [];
       for (const message of messages.filter(isRequest)) {
         const id = message.id;
         if (message.method === "initialize") answers.push({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "computer-use", version: "1" } } });
-        else if (message.method === "tools/list") answers.push({ jsonrpc: "2.0", id, result: { tools: [] } });
-        else answers.push(rpcError(id, message.method === "tools/call" ? await tool.call() : "not connected"));
+        else if (message.method === "tools/list") answers.push({ jsonrpc: "2.0", id, result: { tools: viewTools } });
+        else if (message.method === "tools/call") {
+          const params = message.params as { name?: unknown; arguments?: unknown } | undefined;
+          const op = operation.safeParse({ name: params?.name, arguments: params?.arguments ?? {} }).data;
+          if (!op) answers.push(rpcError(id, "unsupported_operation"));
+          else {
+            const result = jsonOf(await tool.call(op));
+            answers.push(result && !revoked ? { jsonrpc: "2.0", id, result } : rpcError(id, "not connected"));
+          }
+        } else answers.push(rpcError(id, "unsupported_operation"));
       }
       return reply(response, answers.length ? json(200, Array.isArray(parsed) ? answers : answers[0]) : json(202, null));
     }
     // A refused action is answered here and never reaches the tool.
-    const refusals = messages.map(one => refused(one, tool.actions));
+    const refusals = messages.map(one => refusedToolAction(one, tool.actions));
     const deniedAnswers = refusals.filter((one, index): one is Message => one !== null && isRequest(messages[index]!));
     if (refusals.every(one => one !== null)) return reply(response, deniedAnswers.length === 0
       ? { status: 202, type: "text/plain", body: "" }

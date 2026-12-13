@@ -8,7 +8,10 @@ import { askInputs, workVisit } from "./work-visit.js";
 import { projectOutcomes } from '../project-outcomes.js';
 import { steerControlsFor } from "../steer-controls.js";
 import { canReveal, cdCommandOf, localCheckoutOf } from "../checkout-proof.js";
-import { computerCall } from "../computer-use/service.js";
+import { readBoundedHttpBody } from "../broker-body.js";
+import { connections } from "../computer-use/native.js";
+import { validPeerRequest } from "../computer-use/transport.js";
+import { viewCall } from "../computer-use/view.js";
 import { instanceHttpAnswer } from "../console-instance.js";
 import { commandsHandler } from "../commands/registry.js";
 import { handlersOf } from './handler-registry.js';
@@ -1385,9 +1388,17 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       const { request, response } = ctx;
       const secret = options.instanceSecret?.();
       const local = request.socket.remoteAddress === "127.0.0.1" && request.socket.localAddress === "127.0.0.1";
-      const result = computerCall(store, local ? request.headers.authorization : undefined, new Date(), secret ?? null);
+      const raw = local && secret ? await readBoundedHttpBody(request, 4096) : null;
+      if (!raw || !secret || secret !== options.instanceSecret?.()) return respond(response, 403, "application/json", "{}");
+      let input;
+      try { input = JSON.parse(raw); } catch { return respond(response, 400, "application/json", "{}"); }
+      const auth = request.headers.authorization;
+      const connection = connections.get(store);
+      const result = validPeerRequest(secret, input?.nonce, auth)
+        ? (connection?.app && connection.current()) ?? null
+        : await viewCall(store, auth, secret, input);
       response.setHeader("Cache-Control", "no-store");
-      respond(response, result.status, "application/json; charset=utf-8", JSON.stringify({ error: result.error }));
+      respond(response, 200, "application/json; charset=utf-8", JSON.stringify(result));
     },
     "edge.instance": instanceEdge,
     "edge.browser-asset": browserAsset,

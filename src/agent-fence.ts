@@ -713,6 +713,8 @@ export function writeAllowlist(options: {
   cache: string | null;
   /** Narrow workspace access to read-only (investigate mode): checkout and git data stay write-denied. */
   readOnlyWorkspace?: boolean;
+  /** A View launch has no writable Claude transcript folder. */
+  privateSession?: boolean;
   /** Private-only write policy (reviews & review checks): excludes workspace, caches, and all provider home write dirs. */
   privateOnly?: boolean;
   /** Run-private folders outside the checkout that remain writable in read-only mode (e.g. handoff output dir). */
@@ -759,7 +761,7 @@ export function writeAllowlist(options: {
     }
   }
   if (options.provider === "claude") {
-    if (!privateOnly) {
+    if (!privateOnly && !options.privateSession) {
       const folder = claudeProjectFolder(home, worktree);
       if (folder.byPrefix) { made(dirname(folder.path)); prefixes.set(folder.path, { path: folder.path, suffix: CLAUDE_SHORTENED }); }
       else grant(folder.path);

@@ -361,6 +361,9 @@ export function selectBuilderResume(args: {
 }): BuilderResumeSelection {
   const { store, taskId, taskRef, runId, provider, branch, worktree, baseRevision, scopeDigest, profileDigest, answersCount, recoveredDraftRun, claudeHome } = args;
 
+  // Decide before copying a single session file or recording a resume.
+  if (store.getScope(taskId)?.computerUse) return { kind: "cold", repairTranscriptFallbackRun: null, note: null };
+
   // ACP sessions have no isolated copy: every repair attempt must start fresh (session/new) carrying the source
   // build's transcript and handoff, never resuming a persistent ACP session (including parked retries).
   const repairChain = store.repairChainForDraft(taskId);

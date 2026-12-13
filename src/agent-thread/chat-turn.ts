@@ -1,3 +1,4 @@
+import { hasRetentionWriter, logWriter } from "../computer-use/retention.js";
 /**
  * `toolroll internal chat-turn --spec <file>`: one Direct Chat turn with Claude, Codex, OpenRouter (Codex on the
  * OpenRouter key), Pi or Gemini (`agy -p`), as its own detached process, the way an ACP agent's turn is (acp-turn.ts).
@@ -14,7 +15,7 @@
  * `agy -p` runs in the Antigravity CLI's own sandbox (macOS can't nest one inside another): no fence of Toolroll's.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { computerNetwork, type FenceGrants } from "../agent-fence.js";
 import { proxyEnv, startEgressProxy, type EgressProxy, type LoopbackMode } from "../egress.js";
@@ -27,7 +28,7 @@ import type { ToolLaunchArgs } from "../project-tools.js";
 import { removeAcpTurnOwned } from "./acp-chat.js";
 import { turnToolsOf } from "./acp-turn.js";
 import { directChatCapArgs } from "./chat-spend.js";
-import { chatHomeEnv, type ChatHomeKind } from "./chat-home.js";
+import { seedCodexHome, chatHomeEnv, type ChatHomeKind } from "./chat-home.js";
 import { withChatTools } from "./fence.js";
 import { buildProviderCommand, type DirectChatProvider } from "./providers.js";
 
@@ -190,6 +191,9 @@ export async function runChatTurn(specPath: string, out: (line: Line) => void = 
   const prepared = await turnToolsOf(turn, turn.provider as DirectChatProvider, turn.fence !== null);
   if (prepared !== null && "refused" in prepared) return end({ kind: "failed", message: prepared.refused }, 1);
   tools = prepared;
+  if (tools?.computerUse && (!hasRetentionWriter(turn.provider) || turn.sessionId !== null || !turn.temp)) {
+    return end({ kind: "failed", message: "This chat needs a fresh private session to view a window." }, 1);
+  }
   if (tools?.computerUse && (!turn.fence || !proxy || !turn.network || turn.network.open)) {
     return end({ kind: "failed", message: "Computer use needs a sandbox and a list of allowed network hosts." }, 1);
   }
@@ -199,6 +203,15 @@ export async function runChatTurn(specPath: string, out: (line: Line) => void = 
   const argv = directChatCapArgs(turn.provider, buildProviderCommand({ provider: turn.provider, modelId: turn.model, effort: turn.effort, prompt: turn.prompt, sessionId: turn.sessionId, fenced: turn.fence !== null, ...(tools === null ? {} : { toolArgv: tools.argv }) }), turn.capMicrousd);
   if (argv === null) return end({ kind: "failed", message: `${name} can't hold the spending cap this chat needs, so nothing was started.` }, 1);
   const env: Record<string, string> = withoutLeadTokenEnv({ ...turn.env, ...secrets, ...tools?.env, ...(turn.home === null ? {} : chatHomeEnv(turn.home.kind, turn.home.dir)) });
+  if (tools?.computerUse && turn.provider !== "claude") {
+    if (!turn.home || turn.home.kind !== turn.provider || !turn.temp) return end({ kind: "failed", message: "The private chat folder is unavailable." }, 1);
+    const dir = join(turn.temp, "view-home");
+    try {
+      mkdirSync(dir, { mode: 0o700 });
+      seedCodexHome(dir, turn.provider === "codex" ? turn.home.dir : null);
+      env.CODEX_HOME = dir;
+    } catch { return end({ kind: "failed", message: "The private chat folder is unavailable." }, 1); }
+  }
   let launch: { file: string; args: string[]; env: Record<string, string> };
   try {
     if (turn.fence === null || proxy === null || turn.network === null) launch = { file: turn.binary, args: argv, env: {} };
@@ -208,6 +221,7 @@ export async function runChatTurn(specPath: string, out: (line: Line) => void = 
         ? computerNetwork({ mode: turn.network.open ? "open" : "allowlist" }, proxy, tools.brokerPort!, turn.socketRoots)
         : { mode: "allowlist" as const, proxyPort: proxy.port, brokerPorts: [], loopback, socketRoots: turn.socketRoots, token: proxy.secret };
       const fenceGrants = withChatTools({ ...turn.fence.fenceGrants, network }, tools);
+      tools?.bindComputerNetwork?.(fenceGrants.network);
       Object.assign(env, proxyEnv(proxy, loopback), turn.temp === null ? {} : { TMPDIR: turn.temp, TMP: turn.temp, TEMP: turn.temp, CLAUDE_CODE_TMPDIR: turn.temp });
       launch = confined(turn.binary, argv, { fence: turn.fence.fence, fenceGrants, confinement: "required", cwd: turn.cwd, ...(turn.temp === null ? {} : { temp: turn.temp }) });
     }
@@ -221,8 +235,13 @@ export async function runChatTurn(specPath: string, out: (line: Line) => void = 
     try { spawned = spawn("/bin/sh", ["-c", 'IFS= read -r turn_gate || exit 125; [ "$turn_gate" = start ] || exit 125; exec "$@"', "toolroll-chat-gate", launch.file, ...launch.args], { cwd: turn.cwd, env: withoutLeadTokenEnv({ ...env, ...launch.env }), detached: true, stdio: ["pipe", "pipe", "pipe"] }); }
     catch (error) { done({ code: null, error: error instanceof Error ? error.message : String(error), pgid: null }); return; }
     child = spawned;
-    spawned.stdout?.on("data", (chunk: Buffer) => { try { writeSync(1, chunk); } catch {} });
-    spawned.stderr?.on("data", (chunk: Buffer) => { try { writeSync(2, chunk); } catch {} });
+    if (tools?.computerUse) {
+      spawned.stdout?.on("data", logWriter(turn.provider, line => { writeSync(1, line); }));
+      spawned.stderr?.resume();
+    } else {
+      spawned.stdout?.on("data", (chunk: Buffer) => { try { writeSync(1, chunk); } catch {} });
+      spawned.stderr?.on("data", (chunk: Buffer) => { try { writeSync(2, chunk); } catch {} });
+    }
     let exitCode: number | null = null, finished = false, identityError: string | null = null;
     const finish = (error: string | null) => { if (finished) return; finished = true; done({ code: exitCode, error: identityError ?? error, pgid: spawned.pid ?? null }); };
     spawned.on("error", error => { if (spawned.pid === undefined) finish(error.message); });
