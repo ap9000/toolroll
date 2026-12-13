@@ -418,6 +418,7 @@ describe("the queued phone turn (F2, F3)", () => {
     expect(seen).toEqual([{ machine: true, approval: { ok: false, reason: "machine-proof" } }]);
     expect(queue.get(sent.message)).toMatchObject({ status: "answered", origin: "phone" });
     expect(machineActing()).toBe(false);
+    expect(store.listNotifications("all")).toContainEqual(expect.objectContaining({ kind: "turn-finished", recipient: "alex", pushClass: null }));
     await runtime.close();
   });
 
@@ -459,6 +460,7 @@ describe("the queued phone turn (F2, F3)", () => {
     const runtime = runtimeWith(async () => (step++ === 0 ? answer("", [{ id: "c1", name: "propose_hold", args: { task: "t-1", reason: "later" } }]) : answer("Drafted a hold.")));
     await runtime.drain();
     expect(store.handle.prepare("SELECT state FROM lead_proposal").all().map(row => row["state"])).toEqual(["pending"]);
+    expect(store.listNotifications("all")).toContainEqual(expect.objectContaining({ kind: "lead-ask", recipient: "alex", pushClass: "attention" }));
     await runtime.close();
   });
 

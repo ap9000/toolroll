@@ -10,9 +10,8 @@
  *   APNs responds with `410 Unregistered` / `400 BadDeviceToken`.
  */
 
-import type { Store } from "../store.js";
-import { ACTIVITY_ONLY_KINDS } from "../needs-you.js";
-import { readNotification } from "../notification-rows.js";
+import type { Notification, Store } from "../store.js";
+import { isLifecycleNotification, readNotification } from "../notification-rows.js";
 import { releasePushOf, releaseReadyObsolete } from "../release-approval.js";
 import { alertLineOf } from "../push-line.js";
 import {
@@ -33,7 +32,21 @@ import {
 } from "./store.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 
-import { needsPerson } from "../notification-rows.js";
+// These updates carry no stored attention class. An explicit decision or alert always wins.
+const routineUpdates = new Map([
+  ["check-progress", "Checks in progress"],
+  ["run-started", "Work started"],
+  ["run-phase", "Work in progress"],
+  ["run-finished", "Work finished"],
+  ["turn-finished", "Reply ready"],
+]);
+function routineLine(row: Notification) {
+  if (row.pushClass !== null && row.pushClass !== "progress") return undefined;
+  // A saved task result is Ready for inspection, unlike a conversational reply.
+  if (row.kind === "run-finished" && isLifecycleNotification(row)) return undefined;
+  const body = routineUpdates.get(row.kind);
+  return body ? { body, url: row.taskRef === null ? "/" : `/n/${row.taskRef}` } : undefined;
+}
 
 // Alert registrations have one delivery category per device. Live Activity
 // registrations use the same key column for the individual activity id.
@@ -394,7 +407,7 @@ export class ApnsPushCoordinator {
     if (live === undefined) return;
     const notif = this.store.notificationById(item.notificationId);
     if (notif === null || notif.resolvedAt !== null) return;
-    if (live.onlyWhenNeeded && !needsPerson(notif)) return;
+    if (live.onlyWhenNeeded && routineLine(notif) !== undefined) return;
     if (notif.recipient !== null && notif.recipient !== live.accountName) return;
     if (!this.store.accountCanAccess(live.accountName, notif.project) || !this.store.pingAllowed(notif, live.accountName)) return;
 
@@ -519,24 +532,22 @@ export class ApnsPushCoordinator {
     const tokens = listActivePushTokens(this.store, { kind: "alert" });
     if (tokens.length > 0) {
       const cutoffIso = new Date(now.getTime() - APNS_MAX_NOTIFICATION_AGE_MS).toISOString();
-      const rows = this.store.handle
-        .prepare(`
-          SELECT * FROM notification
-          WHERE push_class IS NOT NULL
-            AND resolved_at IS NULL
-            AND created_at >= ?
-            AND kind NOT IN (SELECT value FROM json_each(?))
-          ORDER BY id ASC
-          LIMIT 64
-        `)
-        .all(cutoffIso, JSON.stringify([...ACTIVITY_ONLY_KINDS]))
-        .map(raw => readNotification(raw));
+      // Keep a separate window for routine updates so progress cannot crowd out decisions.
+      const rows = this.store.handle.prepare(`
+        SELECT * FROM notification WHERE push_class IS NOT NULL
+          AND resolved_at IS NULL AND created_at >= ? ORDER BY id ASC LIMIT 64
+      `).all(cutoffIso).map(readNotification);
+      const updates = this.store.handle.prepare(`
+        SELECT * FROM notification WHERE push_class IS NULL AND kind IN (SELECT value FROM json_each(?))
+          AND resolved_at IS NULL AND created_at >= ? ORDER BY id DESC LIMIT 64
+      `).all(JSON.stringify([...routineUpdates.keys()]), cutoffIso).map(readNotification);
+      rows.push(...updates.reverse());
 
       for (const notif of rows) {
         if (/^lead-promise:(telegram|slack|discord|teams):/.test(notif.dedupeKey)) continue;
         if (releaseReadyObsolete(this.store, notif)) continue;
         const release = releasePushOf(this.store, notif);
-        const line = alertLineOf(notif, release);
+        const line = routineLine(notif) ?? alertLineOf(notif.pushClass === null ? { ...notif, pushClass: "attention" } : notif, release);
         const timeSensitive = isTimeSensitiveNotification({
           pushClass: release !== null ? "release" : notif.pushClass,
           kind: notif.kind,
@@ -552,7 +563,7 @@ export class ApnsPushCoordinator {
           const pairKey = `${notif.id}:${token.tokenHex}`;
           if (this.seenPairs.has(pairKey)) continue;
           this.seenPairs.add(pairKey);
-          if (token.onlyWhenNeeded && !needsPerson(notif)) continue;
+          if (token.onlyWhenNeeded && routineLine(notif) !== undefined) continue;
 
           const pending: PendingApnsAlert = {
             notificationId: notif.id,

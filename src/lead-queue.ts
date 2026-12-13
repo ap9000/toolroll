@@ -182,6 +182,27 @@ export class PersonalQueue {
       .run(turnId, claim.message, claim.generation).changes) === 1;
   }
 
+  // Use the saved phone turn, including after recovery. Never put chat content in a notification.
+  private notifyPhoneAnswer(message: number, now: Date): void {
+    const row = this.db.prepare(`SELECT t.id, t.approver, t.thread FROM lead_queue q
+      JOIN mate_turn t ON t.id=q.turn_id AND t.thread=q.thread AND t.approver=q.approver
+      WHERE q.message=? AND q.origin='phone' AND q.status='answered' AND t.state='answered'`).get(message);
+    if (!row) return;
+    const turn = Number(row["id"]), thread = this.store.getLeadThread(Number(row["thread"]));
+    if (!thread || thread.approver !== row["approver"] || thread.closedAt !== null) return;
+    const scope = thread.scope;
+    const ref = scope.kind === "task" ? this.store.lookupRef(scope.key) : null;
+    if (scope.kind === "task" && !ref) return;
+    const needsReply = this.store.leadAskOpen(turn, now) !== null
+      || this.db.prepare("SELECT 1 FROM lead_proposal WHERE turn=? AND state='pending' LIMIT 1").get(turn) !== undefined;
+    this.store.enqueueNotification({
+      dedupeKey: `phone-answer:${turn}`, recipient: thread.approver, body: "",
+      source: ref ? { taskRef: ref.id } : scope.kind === "project" ? { project: scope.key } : { installation: true },
+      ...(needsReply ? { kind: "lead-ask", pushClass: "attention" as const, subject: "Your reply is needed" }
+        : { kind: "turn-finished", subject: "Reply ready" }),
+    }, now);
+  }
+
   /** The claim ends: answered (its turn's reply is in the thread), failed or cancelled (words kept as the error), or
    * uncertain (an outcome that can't be confirmed — never sent again). A message that never got a turn loses its words. */
   finish(claim: LeadQueueClaim, result: { status: "answered" | "failed" | "cancelled" | "uncertain"; error?: string; turnId?: number }, now: Date): boolean {
@@ -191,6 +212,7 @@ export class PersonalQueue {
       if (result.turnId !== undefined && row["turn_id"] !== null && Number(row["turn_id"]) !== result.turnId) return false;
       this.db.prepare("UPDATE lead_queue SET status = ?, error = ?, turn_id = COALESCE(turn_id, ?), revision = revision + 1, settled_at = ? WHERE message = ?")
         .run(result.status, result.error ?? null, result.turnId ?? null, now.toISOString(), claim.message);
+      if (result.status === "answered" && claim.origin === "phone") this.notifyPhoneAnswer(claim.message, now);
       if (row["turn_id"] === null && result.turnId === undefined) this.forgetWords(claim.message);
       return true;
     });
@@ -253,12 +275,13 @@ export class PersonalQueue {
     if (this.db.prepare("SELECT 1 FROM lead_queue WHERE status IN ('running','queued') LIMIT 1").get() === undefined) return 0;
     return this.store.transact(() => {
       let changed = 0;
-      for (const row of this.db.prepare(`SELECT q.message, t.state, t.failure_reason FROM lead_queue q JOIN mate_turn t ON t.id = q.turn_id
+      for (const row of this.db.prepare(`SELECT q.message, q.origin, t.state, t.failure_reason FROM lead_queue q JOIN mate_turn t ON t.id = q.turn_id
         WHERE q.status = 'running' AND t.state IN ('answered','failed')`).all()) {
         const uncertain = this.store.leadTurnCostUnconfirmed(Number(this.db.prepare("SELECT turn_id FROM lead_queue WHERE message = ?").get(Number(row["message"]))!["turn_id"]));
         const status = row["state"] === "answered" ? "answered" : uncertain ? "uncertain" : "failed";
         changed += Number(this.db.prepare("UPDATE lead_queue SET status = ?, error = ?, revision = revision + 1, settled_at = ? WHERE message = ? AND status = 'running'")
           .run(status, status === "answered" ? null : String(row["failure_reason"] ?? "failed"), now.toISOString(), Number(row["message"])).changes);
+        if (status === "answered" && row["origin"] === "phone") this.notifyPhoneAnswer(Number(row["message"]), now);
       }
       const stale = new Date(now.getTime() - turnDeadlineMs).toISOString();
       changed += Number(this.db.prepare("UPDATE lead_queue SET status = 'uncertain', error = 'Delivery could not be confirmed. Nothing was sent again.', revision = revision + 1, settled_at = ? WHERE status = 'running' AND turn_id IS NULL AND claimed_at < ?")

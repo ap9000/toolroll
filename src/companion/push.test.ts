@@ -231,6 +231,38 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     });
   });
 
+  test("two phones on one account get the same decisions and asks but only one gets progress and completions", async () => {
+    const nowRef = { value: Date.parse("2026-12-01T12:00:00Z") };
+    const { store, engine, pair } = setupHarness(nowRef);
+    const quiet = "b".repeat(64);
+    for (const tokenHex of [ALERT_TOKEN, quiet]) {
+      const phone = await pair();
+      const session = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
+      await session.call("device.hello");
+      await session.call("push.register.v1", { kind: "alert", tokenHex, onlyWhenNeeded: tokenHex === quiet });
+    }
+    const requests: ApnsRequest[] = [];
+    const coordinator = new ApnsPushCoordinator({
+      store, config: { keyId: "KEYID12345", teamId: DEFAULT_APNS_TEAM_ID, bundleId: DEFAULT_APNS_BUNDLE_ID, privateKeyPem: makePem() },
+      clock: () => nowRef.value, probe: () => ({ screenLocked: true, idleMs: 600_000 }),
+      transport: async req => { requests.push(req); return { status: 200, apnsId: "ok", reason: null }; },
+    });
+    nowRef.value += 1000;
+    const actions = ["decision", "task-ask", "lead-ask", "budget-alert"];
+    const routine = ["check-progress", "run-started", "run-phase", "turn-finished"];
+    for (const kind of [...actions, ...routine]) {
+      store.enqueueNotification({ dedupeKey: kind, kind, recipient: "owner", subject: kind, body: "Details",
+        ...(actions.includes(kind) ? { pushClass: kind === "decision" ? "decision" : "attention" } as const : {}) }, new Date(nowRef.value));
+    }
+    store.enqueueNotification({ dedupeKey: "life:run-finished:r1:1", kind: "run-finished", subject: "Ready", body: "" }, new Date(nowRef.value));
+    actions.push("run-finished");
+    await coordinator.pass();
+    const received = (token: string) => requests.filter(req => req.path.endsWith(token))
+      .map(req => store.notificationById(Number(req.headers["apns-collapse-id"]))!.kind).sort();
+    expect(received(ALERT_TOKEN)).toEqual([...actions, ...routine].sort());
+    expect(received(quiet)).toEqual(actions.sort());
+  });
+
   test("a budget alert opens its month on Spend, through the same line rule as web push", async () => {
     const nowRef = { value: Date.parse("2026-12-01T12:00:00Z") };
     const { dir, store, engine, pair } = setupHarness(nowRef);
