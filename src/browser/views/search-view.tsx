@@ -43,4 +43,4 @@ export function SearchView({ view, workspace }: { view: BrowserSearchView; works
   </div>;
 }
 
-export { SearchPanel } from "../search.js";
+export { SearchPanel } from "../commands/palette.js";

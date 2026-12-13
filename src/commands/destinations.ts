@@ -53,4 +53,3 @@ export const LEGACY: readonly (readonly [title: string, href: string, now: strin
   ["All settings", "/settings", "Settings"],
   ["Advanced", "/settings/general?section=advanced&open=1", "Settings → General", "advanced pages"],
 ];
-

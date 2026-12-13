@@ -10,6 +10,7 @@
     "build": "node scripts/build-dist.mjs && node scripts/postbuild.mjs && node scripts/engine-build.mjs --ensure --profile ci",
     "test": "vitest run --exclude '**/*.slow.test.ts'",
     "test:slow": "vitest run .slow.test",
+    "measure:commands": "node --experimental-strip-types scripts/benchmark-commands.ts",
     "measure:send-backs": "node scripts/send-back-measures.mjs",
     "test:all": "vitest run",
     "test:attacks": "vitest run --config test/attacks/vitest.config.ts",
