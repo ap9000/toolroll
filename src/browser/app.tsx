@@ -29,7 +29,7 @@ import { knownWork, usePageWork } from "./page-work.js";
 import { createChime } from "./chime.js";
 import { ActivityLine, useLiveTask, WORKSPACE_NUDGE } from "./live-task.js";
 import { closeAll, installKitBehavior } from "./ui/kit/behavior.js";
-import { completeKitSprite, KButton } from "./ui/kit/index.js";
+import { completeKitSprite, KButton, KLinkButton } from "./ui/kit/index.js";
 import { Icon } from "./icons.js";
 import { returnSends } from "./return-sends.js";
 import { LiveState, PhoneHeader, publishNeeds, Rail, useNeeds } from "./shell.js";
@@ -1018,6 +1018,8 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
         </Alert>}
       </div>}
       {quoting && <Suspense fallback={null}><QuoteSelection key={epoch} reveal={() => { setPanelTab("chat"); setPhoneView("chat"); }} /></Suspense>}
+      {!desk && isChat && !hasWork && !workspace.team && workspace.sharedThreadsHref &&
+        <KLinkButton variant="ghost" className="min-h-11 shrink-0 self-start" lead="chat" href={workspace.sharedThreadsHref} label="Shared threads" />}
       <main id="workspace-main" className="so-main-content" tabIndex={-1}><Fragment key={epoch}>
         {workspace.team ? <TeamChat initial={workspace.team} user={workspace.user} csrf={workspace.csrf} onSnapshot={setTeamSnapshot} /> : workspace.conversation && !docked && taskView === null ? <LeadChat controller={controller} /> : <div className="so-page-content" data-workspace-page><DemoNotice demo={demo} />{isChat && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}{workspace.view ? <ViewHost view={workspace.view} csrf={workspace.csrf} taskChat={taskChat} taskDetails={false} workspace={workspace} onBoard={setBoard} /> : null}</div>}
       </Fragment></main>

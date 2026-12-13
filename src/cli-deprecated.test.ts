@@ -1,7 +1,7 @@
 /**
  * D5: the central team CLI and native coding sessions were deprecated in 0.9.56 and are removed. Every legacy command
  * below answers with one removal line (one envelope with --json), runs nothing and is hidden from help and the command
- * contract. `connect` still saves a profile, with its warning. The local lead's own commands stay visible and quiet.
+ * contract. `connect` still saves a profile. The local lead's own commands stay visible and quiet.
  */
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { main } from "./cli.js";
 import { maybeRunConnectCommand } from "./connect-cli.js";
-import { deprecationWarning, removedMessage } from "./deprecations.js";
+import { removedMessage } from "./deprecations.js";
 
 /** The exact legacy inventory: each invocation and the words its warning names. */
 const TEAM: readonly { argv: string[]; named: string }[] = [
@@ -44,10 +44,10 @@ describe("removed central team and native session commands", () => {
     expect(plain.stdout).toEqual([removedMessage(named, kind)]);
   });
 
-  test("connect still saves a profile path and warns once on stderr", async () => {
+  test("connect reports usage without a removal warning", async () => {
     const { code, stdout, stderr } = await run(["connect", "--json"]);
     expect(code).toBe(2);
-    expect(stderr.filter(line => line.startsWith("Warning:"))).toEqual([deprecationWarning("connect", "team")]);
+    expect(stderr.filter(line => line.startsWith("Warning:"))).toEqual([]);
     expect(stdout).toHaveLength(1);
     expect(JSON.parse(stdout[0]!)).toMatchObject({ ok: false, code: "usage" });
   });
@@ -65,7 +65,8 @@ describe("removed central team and native session commands", () => {
     await main(["help"], line => help.push(line));
     await main(["internals"], line => internals.push(line));
     for (const text of [help.join("\n"), internals.join("\n")]) {
-      for (const hidden of [/toolroll session\b/, /toolroll connect\b/, /toolroll conversation\b/, /toolroll lead +named leads/, /--lead <id> --conversation/]) expect(text).not.toMatch(hidden);
+      expect(text).toContain("toolroll connect");
+      for (const hidden of [/toolroll session\b/, /toolroll conversation\b/, /toolroll lead +named leads/, /--lead <id> --conversation/]) expect(text).not.toMatch(hidden);
     }
     expect(internals.join("\n")).toContain("toolroll lead token");
     expect(internals.join("\n")).toContain('toolroll lead say "<text>"');
@@ -77,7 +78,7 @@ describe("removed central team and native session commands", () => {
       if (legacy === "chat" || legacy === "brief") continue;
       expect(invocations, legacy).not.toContain(legacy);
     }
-    expect(invocations).toEqual(expect.arrayContaining(["lead token", "lead say", "chat", "brief"]));
+    expect(invocations).toEqual(expect.arrayContaining(["lead token", "lead say", "chat", "brief", "connect"]));
     expect(invocations.some(one => one.startsWith("session ") || one.startsWith("conversation "))).toBe(false);
 
     const capabilities: string[] = [];

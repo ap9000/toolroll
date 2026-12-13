@@ -18,7 +18,7 @@ beside the lead's pick; a scope the lead wrote never seals under an operating
 mode. Absolute paths, internal digests and account names are redacted; source
 context includes relative file citations. Direct API use spends against a
 ceiling you set per conversation. The console keeps a live pulse for every
-admitted project beside that shared thread, with one-click fleet questions
+admitted project beside that thread, with one-click fleet questions
 and a direct road to each project's board.
 
 The lead has **subagents**: named helpers, each with its own personality,
@@ -76,12 +76,10 @@ Coding agents you run elsewhere reach the same plane through the MCP gateway
 (see [Toolroll for agents](../agents.md)). Both roads keep the one rule: the
 plane never acts on a model's word.
 
-The central team service (`toolroll connect`, the central `toolroll lead
-list|create|update|member|transfer`, `toolroll conversation …`, team chat)
-and native coding sessions (`toolroll session …`, the `/code` page) are
-deprecated: they still work for this release, hidden from help and the
-console, print one warning when used, and are removed in the next minor
-release.
+Manage [leads](../team-leads.md) in **Agents → Leads** and open **Chat → Shared threads**
+to talk with other people. Toolroll 0.9.68 removed the old central `lead` commands,
+`conversation`, and `chat` or `brief` with `--conversation`. You can still use
+`toolroll connect` to save a server connection.
 
 ### Restyle the workbench by asking your agent
 
@@ -107,7 +105,7 @@ it within a second.
   screen. A running workbench keeps its keys when tui.toml changes; new keys
   take effect the next time it starts.
 - Only your own conversation in the console, from this computer, can do it:
-  never a team chat, Telegram, a token, another person, or a task's agents.
+  never a shared thread, Telegram, a token, another person, or a task's agents.
   Each change is in the action history (written before the file is touched,
   then marked done or failed; "uncertain" when the workbench never answered,
   meaning it may or may not have applied), at most 10 a minute.

@@ -1112,6 +1112,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       appOrigins: [consoleOrigin(request.headers.host), publicOrigin?.origin ?? null, options.configDir === undefined ? null : loadConsoleUrl(process.env, options.configDir)],
       // Every signed-in page shares the workspace shell; pages showing a one-time secret opt out (forceSensitive).
       browser: who.via === 'cookie',
+      ...(who.via === "cookie" && who.authority === "full" ? { sharedThreadsHref: "/chat?team=1" } : {}),
       // Fast mode (single owner, verified loopback or Tailscale transport, read once for rendering; every act proves
       // it again inside its transaction): step-up fields render as nothing, and `fastActs` lists the exact
       // FAST_OWNER_ACTS authorized by `fastOwnerMay` so forms omit password fields for allowed acts only.
@@ -2020,6 +2021,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         conversation, ...(extras.team ? { team: extras.team } : {}), focus: extras.focus ?? null, result: extras.result ?? null,
         catchUp: extras.catchUp ?? null, controls: extras.controls ?? null, notices, view: extras.view ?? null,
         ...(s.chrome.demo ? { demo: { text: DEMO_BANNER, short: DEMO_BANNER_SHORT } } : {}),
+        ...(!s.chrome.demo && requestFacts.sharedThreadsHref ? { sharedThreadsHref: requestFacts.sharedThreadsHref } : {}),
         navigation: browserNavigationOf(currentPath, needsYou, s.chrome.inboxLabel),
         ...(requestFacts.advanced === false ? { advanced: false as const } : {}),
         needsYou: { count: needsYou, saturated: s.chrome.inboxSaturated === true, scope: tasksProject ?? null,

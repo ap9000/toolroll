@@ -1105,7 +1105,7 @@ describe("Slack shared chat", () => {
     expect(inRoom("team", "USAM")).toBe(true);
     await processSlackEvent(options); await drain();
     expect(sends().at(-1)?.args).toMatchObject({ channel: ROOM });
-    expect(String(sends().at(-1)?.args["text"])).toContain("No team conversation you manage");
+    expect(String(sends().at(-1)?.args["text"])).toContain("No shared thread you manage");
     expect(inRoom("team 1")).toBe(true);
     await processSlackEvent(options); await drain();
     expect(String(sends().at(-1)?.args["text"])).toContain("This room now follows Website launch (lead Engineering)");

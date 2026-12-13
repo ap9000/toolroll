@@ -29,6 +29,8 @@ export type RequestFacts = {
   /** This request's latency timeline (latency-timeline.ts): kept when the answer was slow. */
   timeline?: import("../latency-timeline.js").Timeline;
   browser?: boolean;
+  /** Display link only. The team endpoints authenticate every request. */
+  sharedThreadsHref?: string;
   workspaceRead?: boolean;
   /** Why a `?format=workspace` GET was made (`x-toolroll-read`, readPurpose below): bookkeeping only, never authority. */
   readPurpose?: ReadPurpose;

@@ -120,7 +120,7 @@ function renderView(
     case "flow":
       return <FlowView view={view} csrf={csrf} />;
     case "agents":
-      return <AgentsView view={view} LiveGrid={LiveGrid} />;
+      return <AgentsView view={view} LiveGrid={LiveGrid} leadsHref={workspace?.sharedThreadsHref} />;
     case "work":
       return <WorkView view={view} workspace={workspace} DecideDeck={DecideDeckView} />;
     case "roadmap":

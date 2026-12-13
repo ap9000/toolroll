@@ -199,8 +199,6 @@ export function createRemoteHandlers(runtime: RemoteRuntime) {
       admitSource: request => teamsSourceBudget.admit(joinSourceOf(request)), admitTenant: tenant => teamsTenantBudget.admit(tenant) })) return;
     return respond(response, 404, 'text/plain; charset=utf-8', 'No such address.');
   };
-  // D5: the central team service is deprecated (still served this release); each answer says so in a Deprecation
-  // header (RFC 9745).
   // Each protocol adapter keeps its own operation boundary; every row still names its own entry.
   const registrations = handlersOf("remote", {}, {
     "edge.telegram-hook": async ({ request, response }) => { await telegramHook(hookContext, request, response); },
@@ -213,8 +211,8 @@ export function createRemoteHandlers(runtime: RemoteRuntime) {
     "edge.oauth-token": async ({ request, response, url }) => { await oauthHttp(request, response, url); },
     "edge.oauth-authorize": async ({ request, response, url }) => { await oauthHttp(request, response, url); },
     "edge.oauth-consent": async ({ request, response, url }) => { await oauthHttp(request, response, url); },
-    "edge.team-read": async ({ request, response }) => { response.setHeader('Deprecation', 'true'); await teamEndpoint(request, response); },
-    "edge.team-send": async ({ request, response }) => { response.setHeader('Deprecation', 'true'); await teamEndpoint(request, response); },
+    "edge.team-read": async ({ request, response }) => { await teamEndpoint(request, response); },
+    "edge.team-send": async ({ request, response }) => { await teamEndpoint(request, response); },
     "edge.cli": async ({ request, response }) => { await cliEndpoint(request, response); },
     "edge.terminal-connection": async ({ request, response }) => { handleTerminalConnection(request, response, { store, clock, authenticate: tokenPrincipalOf, admit: principal => requestBudget.admit(principal.tokenId, "api") }); },
     "edge.handoff-pull": async ({ request, response, url }) => { await handleHandoffPull(request, response, url, { store, evidenceRoot, clock, authenticate: tokenPrincipalOf, admit: principal => requestBudget.admit(principal.tokenId, "api") }); },

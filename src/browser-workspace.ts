@@ -1843,6 +1843,7 @@ export type BrowserWorkspace = {
   result: { runId: number; panel: BrowserResultPanel; completion: BrowserCompletionForm | null } | null;
   catchUp?: BrowserCatchUpBrief | null; controls?: BrowserChatControls | null; notices: string[];
   navigation: BrowserNavigationItem[];
+  sharedThreadsHref?: string;
   /** This person's recent project and task conversations (v77), newest first. */
   chats?: BrowserChatLink[];
   view?: BrowserView | null;

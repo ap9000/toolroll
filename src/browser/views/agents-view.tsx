@@ -161,7 +161,7 @@ function Models({ view }: { view: BrowserAgentsView }) {
   </section>;
 }
 
-function AgentsList({ view }: { view: BrowserAgentsView }) {
+function AgentsList({ view, leadsHref }: { view: BrowserAgentsView; leadsHref?: string | undefined }) {
   const now = useNow(30_000);
   const [range, setRange] = useState<AgentLaneWindow>(view.window ?? "24h");
   const choose = (next: string) => {
@@ -184,6 +184,7 @@ function AgentsList({ view }: { view: BrowserAgentsView }) {
     <div className="so-inset">
     <KActs>
       <KLinkButton sm variant="ghost" href="/flows" label="Flows & schedules" />
+      {leadsHref && <KLinkButton sm variant="ghost" href={leadsHref} label="Leads" />}
       {view.computers != null && <KLinkButton sm variant="ghost" href="/settings/lead/subagents" label="Subagents" />}
     </KActs>
     {view.computerSaid && <div data-computer-said>{view.computerSaid.tone === "error" ? <KNotice>{view.computerSaid.text}</KNotice> : <KInfoLine>{view.computerSaid.text}</KInfoLine>}</div>}
@@ -476,8 +477,8 @@ function LivePage({ LiveGrid }: { LiveGrid: ComponentType }) {
   </div>;
 }
 
-export function AgentsView({ view, LiveGrid }: { view: BrowserAgentsView; LiveGrid: ComponentType }) {
+export function AgentsView({ view, LiveGrid, leadsHref }: { view: BrowserAgentsView; LiveGrid: ComponentType; leadsHref?: string | undefined }) {
   if (view.live === true) return <LivePage LiveGrid={LiveGrid} />;
   if (view.selected !== null) return <AgentPage key={view.selected.runId} detail={view.selected} />;
-  return <AgentsList view={view} />;
+  return <AgentsList view={view} leadsHref={leadsHref} />;
 }

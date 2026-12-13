@@ -24,6 +24,7 @@
     { "path": "scripts/package-reuse.mjs", "why": "which prior package binaries a release tag may reuse instead of rebuilding" },
     { "path": "vitest.config.ts", "why": "which test files run" },
     { "path": "test/destinations.json", "why": "every address a signed-in browser can land on" },
+    { "path": "src/team-substrate.test.ts", "why": "keeps leads, shared threads and their routes available" },
     { "path": "src/server/password-policy.test.ts", "why": "the cookie-only and password-ceremony lists, kept apart from the route table" },
     { "path": "src/password-freshness.test.ts", "why": "the tripwire pins on every authentication call" },
     { "path": "src/server/adapter-inventory.test.ts", "why": "every way into the console, classified for the local owner" },

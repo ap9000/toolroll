@@ -3,7 +3,6 @@ import { forgetOpenRouterKey, saveOpenRouterKey } from "../openrouter-key.js";
 import { approvalPasswordField } from "../approval-password.js";
 import { CHAT_ACTION_LOCAL_ACTS, localOwnerRefusal } from "../local-owner.js";
 import { handlersOf } from './handler-registry.js';
-import { DEPRECATED_PAGE } from "../deprecations.js";
 /** chat handlers, moved without changing their route bodies. */
 import { randomBytes } from "node:crypto";
 import type { LeadQueueContext } from "../lead-queue.js";
@@ -208,7 +207,7 @@ export function createChatHandlers(
       return sendScreen(response, 200, {
         title: 'Chat',
         chrome: chromeFor(null, 'chat', undefined, 'all'),
-        workspace: { team: reply.snapshot, notices: [DEPRECATED_PAGE.team, ...(said ? [said] : [])] },
+        workspace: { team: reply.snapshot, notices: said ? [said] : [] },
       });
     }
     // Settling a turn past its deadline (its spend) and expiring old proposals are the background passes' work, never a
@@ -285,7 +284,7 @@ export function createChatHandlers(
     if (roomId) {
       const shared = await team.execute({ name: who.name, generation: who.session.generation }, { operation: 'show', args: { conversationId: roomId } });
       if (!shared.ok || !shared.snapshot?.selected) return refuse(response, who, 404, shared.message, '/chat');
-      if (focusTask && !shared.snapshot.selected.projects.includes(store.lookupRef(focusTask.executionId)?.repo ?? '')) return refuse(response, who, 404, 'This task is outside the conversation’s projects.', '/chat?conversation=' + encodeURIComponent(roomId));
+      if (focusTask && !shared.snapshot.selected.projects.includes(store.lookupRef(focusTask.executionId)?.repo ?? '')) return refuse(response, who, 404, 'This task is outside the thread’s projects.', '/chat?conversation=' + encodeURIComponent(roomId));
       return sendScreen(response, 200, {
         title: 'Chat',
         chrome: chromeFor(null, 'chat', undefined, 'all'),

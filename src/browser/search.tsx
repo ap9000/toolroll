@@ -107,6 +107,7 @@ export function searchIndex(workspace: BrowserWorkspace): SearchEntry[] {
     ...(workspace.chats ?? []).map((one): SearchEntry => ({ kind: "chat", title: one.title, sub: one.kind === "task" ? "Task chat" : "Project chat", href: one.href })),
     ...workspace.navigation.map((one): SearchEntry => ({ kind: "page", title: one.label, sub: "", href: one.href, also: one.href === "/agents" ? "computers builders live" : one.href === "/library" ? "canvas references files reports" : one.href === "/" ? "work tasks" : "" })),
     { kind: "page", title: "Chat with the lead", sub: "Chat", href: "/chat", also: "lead ask" },
+    ...(workspace.sharedThreadsHref ? [{ kind: "page" as const, title: "Shared threads", sub: "Chat", href: workspace.sharedThreadsHref, also: "leads team chat conversations" }] : []),
     { kind: "page", title: "Projects", sub: "Manage projects", href: "/projects", also: "add repository open project" },
     ...(workspace.advanced === false ? [] : [
       { kind: "page" as const, title: "Flows", sub: "Agents", href: "/flows", also: "automation recipes" },

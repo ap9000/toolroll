@@ -105,18 +105,18 @@ function managerOf(domain: TeamLeads, actor: TeamActor, conversationId: string):
 }
 
 function privateListing(rows: { conversation: TeamConversation; leadName: string }[], current: string | null): string {
-  if (rows.length === 0) return "You are not in any team conversation yet. Join one in Toolroll under Chat → Team chat, then send /team again.";
-  const lines = ["Your conversations", ""];
+  if (rows.length === 0) return "You have no threads yet. Open Chat → Shared threads in Toolroll, then send /team again.";
+  const lines = ["Your threads", ""];
   rows.forEach((row, index) => {
-    lines.push(`${index + 1}. ${phoneText(row.conversation.title, 80)} — ${row.conversation.visibility === "team" ? "Team" : "Private"} · lead ${phoneText(row.leadName, 40)}${row.conversation.id === current ? " (current)" : ""}`);
+    lines.push(`${index + 1}. ${phoneText(row.conversation.title, 80)} — ${row.conversation.visibility === "team" ? "Shared" : "Private"} · lead ${phoneText(row.leadName, 40)}${row.conversation.id === current ? " (current)" : ""}`);
   });
-  lines.push("", current === null ? "This chat talks to your private assistant. Send /team <number> to talk in a conversation instead." : "Send /team <number> to switch, or /team off for your private assistant.");
+  lines.push("", current === null ? "This chat talks to your private assistant. Send /team <number> to choose a thread." : "Send /team <number> to switch, or /team off for your private assistant.");
   return lines.join("\n");
 }
 
 function groupListing(rows: { conversation: TeamConversation; leadName: string }[], current: string | null, noun: "room" | "group"): string {
-  if (rows.length === 0) return `No team conversation you manage is available to this ${noun}. Create one in Toolroll under Chat → Team chat, then send /team again.`;
-  const lines = [current === null ? `Choose the conversation this ${noun} follows` : `This ${noun} follows a conversation`, ""];
+  if (rows.length === 0) return `No shared thread you manage is available to this ${noun}. Create one in Toolroll under Chat → Shared threads, then send /team again.`;
+  const lines = [current === null ? `Choose the thread this ${noun} follows` : `This ${noun} follows a thread`, ""];
   rows.forEach((row, index) => {
     lines.push(`${index + 1}. ${phoneText(row.conversation.title, 80)} — lead ${phoneText(row.leadName, 40)}${row.conversation.id === current ? " (current)" : ""}`);
   });
@@ -148,7 +148,7 @@ export function applyRoomInbound(input: RoomInbound): boolean {
     if (command.kind === "list") { say(isGroup ? groupListing(rows, current, noun) : privateListing(rows, current)); return true; }
     if (command.kind === "off") {
       const ended = room !== null && (!isGroup || managerOf(domain, actor, room.conversation) || room.boundBy === actor.name) && backend.unbind(chatId, actor.name);
-      say(ended ? (isGroup ? `This ${noun} no longer follows a conversation.` : "Back to your private assistant.") : isGroup ? `This ${noun} follows nothing you can change.` : "This chat already talks to your private assistant.");
+      say(ended ? (isGroup ? `This ${noun} no longer follows a thread.` : "Back to your private assistant.") : isGroup ? `This ${noun} follows nothing you can change.` : "This chat already talks to your private assistant.");
       return true;
     }
     const chosen = rows[command.index - 1];
@@ -156,8 +156,8 @@ export function applyRoomInbound(input: RoomInbound): boolean {
     const bound = backend.bind({ chatId, kind: isGroup ? "group" : "private", conversation: chosen.conversation.id, by: actor.name, binding: sender!.binding });
     if (!bound.ok) {
       say(noun === "group"
-        ? "Another group already follows that conversation. Stop it there first, or choose a different one."
-        : "Another room already follows that conversation. Stop it there first, or choose a different conversation.");
+        ? "Another group already follows that thread. Stop it there first, or choose a different one."
+        : "Another room already follows that thread. Stop it there first, or choose a different thread.");
       return true;
     }
     say(isGroup
@@ -185,13 +185,13 @@ export function applyRoomInbound(input: RoomInbound): boolean {
   // A current sender must not queue into a destination whose sharing grant
   // ended: it could run successfully while every reply is withheld.
   if (!roomGrantAllowed(domain, backend, room)) {
-    say(isGroup ? `This ${noun}'s connection ended. Ask a conversation manager to send /team and connect it again.` : "This chat's connection ended. Send /team and choose the conversation again.");
+    say(isGroup ? `This ${noun}'s connection ended. Ask someone who manages the thread to send /team and connect it again.` : "This chat's connection ended. Send /team and choose the thread again.");
     report.chatRefused = (report.chatRefused ?? 0) + 1;
     return true;
   }
   // Membership first, in the domain's own words: a removed person is told so.
   try { domain.access(actor, row.conversation, "contributor"); }
-  catch (error) { say(phoneText(error instanceof Error ? error.message : "You cannot talk in this conversation.", 300)); report.chatRefused = (report.chatRefused ?? 0) + 1; return true; }
+  catch (error) { say(phoneText(error instanceof Error ? error.message : "You cannot talk in this thread.", 300)); report.chatRefused = (report.chatRefused ?? 0) + 1; return true; }
   // Consent is the person's own, per conversation, and is checked before the
   // message is saved: an unconsented message must not sit in the shared queue.
   const session = store.teamMateSession(actor.name, row.thread);

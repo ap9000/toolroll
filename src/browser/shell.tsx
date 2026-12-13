@@ -4,7 +4,7 @@
  * Every Needs-you figure here reads the one count the server sends (`workspace.needsYou`, the Tasks list's own count
  * for its scope), so the rail, the header and Home never disagree.
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { VOCABULARY } from "../design/vocabulary.js";
@@ -83,10 +83,17 @@ function Destinations({ workspace, needs }: { workspace: BrowserWorkspace; needs
     // Across projects the rail needs its total alongside the individual project counts.
     const counted = (item.label === "Work" || item.label === "Home") && needs.count > 0
       && (workspace.projects.length > 1 || !hasNeedsFilter(workspace));
-    return <a key={item.href} className="so-nav" href={item.href} aria-current={item.active ? "page" : undefined}>
-      {<KIcon name={NAV_ICONS[item.label] ?? "more"} />}<span className="so-nav-l">{item.label}</span>
-      {counted && <><span className="k-count ink" title={needs.label} aria-hidden="true" data-needs-count>{needs.count}{needs.saturated ? "+" : ""}</span><span className="k-sr">{`, ${needs.label}`}</span></>}
-    </a>;
+    const threads = item.href === "/chat" && item.active && workspace.sharedThreadsHref;
+    const inThreads = threads && workspace.team != null;
+    return <Fragment key={item.href}>
+      <a className="so-nav" href={item.href} aria-current={item.active && !inThreads ? "page" : undefined}>
+        <KIcon name={NAV_ICONS[item.label] ?? "more"} /><span className="so-nav-l">{item.label}</span>
+        {counted && <><span className="k-count ink" title={needs.label} aria-hidden="true" data-needs-count>{needs.count}{needs.saturated ? "+" : ""}</span><span className="k-sr">{`, ${needs.label}`}</span></>}
+      </a>
+      {threads && <a className="so-nav so-nav-sub" href={threads} aria-current={inThreads ? "page" : undefined}>
+        <KIcon name="chat" small /><span className="so-nav-l">Shared threads</span>
+      </a>}
+    </Fragment>;
   })}</>;
 }
 

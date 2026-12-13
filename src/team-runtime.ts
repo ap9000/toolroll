@@ -52,7 +52,7 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
       const price=priceForConfig(live.config, livePin(store, live.config.provider, live.config.model)),minimum=isDirectChatProvider(live.config.provider)&&price?leadWorstCaseForPrice(price,0,{steps:1,maxOutputTokens:maxOutputTokensForModel(live.config.model),thinkingCap:live.config.provider==='anthropic-api'?LEAD_THINKING_CAP_BYTES:0}):0;
       if(latched)reason='A previous chat cost is unconfirmed. Open Settings to inspect it.';
       else if(chatDailyCapReached(used,resolveChatDailyTurns(live.config.provider,live.config.dailyTurns)))reason='The daily chat limit is reached. Queued messages are saved.';
-      else if(session.ceilingMicrousd-session.spentMicrousd<minimum)reason='This conversation has used its chat allowance. Queued messages are saved.';
+      else if(session.ceilingMicrousd-session.spentMicrousd<minimum)reason='This thread has used its chat allowance. Queued messages are saved.';
       else if(live.config.weeklyCeilingMicrousd-weekly<minimum)reason='The weekly chat limit is reached. Queued messages are saved.';
     }
     return {ok:reason===null,stamp,reason};
@@ -91,7 +91,7 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
     const id = typeof args['conversationId'] === 'string' ? args['conversationId'] : '';
     const access = domain.access(actor, id, 'contributor');
     const who = verifyApproverStanding(store, actor.name, actor.generation, access.conversation.projects);
-    if (!who.ok) return response(false, 'forbidden', 'Your account needs chat access before enabling this conversation.');
+    if (!who.ok) return response(false, 'forbidden', 'Your account needs chat access before enabling this thread.');
     const view = snapshot(actor, id), terms = view.chatAuthorization!;
     if (terms.waitingReason || !terms.termsDigest) return { ...response(false, 'unavailable', terms.waitingReason ?? 'Chat is unavailable.'), snapshot: view };
     if (args['termsDigest'] !== terms.termsDigest || (args['ceilingUsd'] !== undefined && args['ceilingUsd'] !== terms.conversationCeilingUsd))
@@ -114,7 +114,7 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
 
   async function run(claim: TeamClaim): Promise<void> {
     try {
-      if (!domain.current(claim)) { domain.finish(claim,{status:'cancelled',error:'Conversation access changed.'},clock()); return; }
+      if (!domain.current(claim)) { domain.finish(claim,{status:'cancelled',error:'Thread access changed.'},clock()); return; }
       const view = snapshot(claim.actor, claim.conversationId), grant = view.chatAuthorization;
       if(claim.requestId.startsWith('team-update:')&&!view.selected?.follow){domain.finish(claim,{status:'cancelled',error:'Automatic updates were paused.'},clock());return;}
       const provider = options.provider(), session = store.teamMateSession(claim.actor.name, claim.threadId), thread = store.getLeadThread(claim.threadId);
@@ -192,7 +192,7 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
       if (request.operation === 'send' || request.operation === 'follow' && request.args['enabled'] === true) {
         const id = typeof request.args['conversationId'] === 'string' ? request.args['conversationId'] : '';
         const view = snapshot(actor, id);
-        if (!view.chatAuthorization?.enabled) return { ...response(false, 'grant-needed', 'Enable chat for this conversation before sending.'), snapshot: view };
+        if (!view.chatAuthorization?.enabled) return { ...response(false, 'grant-needed', 'Enable chat for this thread before sending.'), snapshot: view };
       }
       const result = store.transact(()=>{
         const id=typeof request.args['conversationId']==='string'?request.args['conversationId']:'';
@@ -207,7 +207,7 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
       if (result.ok && request.operation === 'send') setImmediate(() => { void pass().catch(() => undefined); });
       return result;
     } catch (error) {
-      return response(false, 'unavailable', error instanceof Error ? error.message : 'This conversation is unavailable.');
+      return response(false, 'unavailable', error instanceof Error ? error.message : 'This thread is unavailable.');
     }
   };
 
