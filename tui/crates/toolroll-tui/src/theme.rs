@@ -288,7 +288,10 @@ impl ThemeName {
         match key {
             "system" | "signal" => Some(Self::Terminal),
             _ => Self::ALL.into_iter().find(|t| t.key() == key).or_else(|| {
-                THEMES.iter().find(|t| t.id == key).map(|t| Self::Named(t.id))
+                THEMES
+                    .iter()
+                    .find(|t| t.id == key)
+                    .map(|t| Self::Named(t.id))
             }),
         }
     }
@@ -313,7 +316,10 @@ impl ThemeName {
                 return *next;
             }
         }
-        let i = THEMES.iter().position(|t| t.id == self.palette_id()).unwrap_or(0);
+        let i = THEMES
+            .iter()
+            .position(|t| t.id == self.palette_id())
+            .unwrap_or(0);
         Self::from_key(THEMES[(i + 1) % THEMES.len()].id).unwrap_or(Self::Terminal)
     }
 }
@@ -483,7 +489,9 @@ impl Theme {
         let is_dark = match name {
             ThemeName::Light => false,
             ThemeName::Dark | ThemeName::HighContrast => true,
-            ThemeName::Terminal | ThemeName::Named(_) => background.is_none_or(|b| b.luminance() < 0.25),
+            ThemeName::Terminal | ThemeName::Named(_) => {
+                background.is_none_or(|b| b.luminance() < 0.25)
+            }
         };
         let mut palette = match name {
             ThemeName::Light => light(),
@@ -1129,7 +1137,10 @@ pub fn marks() -> &'static Marks {
 
 pub(crate) fn terminal_colors() -> (Option<&'static ContentColors>, Depth) {
     let look = theme();
-    (look.name.named().map(|palette| palette.colors(look.dark)), look.depth)
+    (
+        look.name.named().map(|palette| palette.colors(look.dark)),
+        look.depth,
+    )
 }
 
 pub fn content() -> Style {

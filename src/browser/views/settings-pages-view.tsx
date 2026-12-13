@@ -39,7 +39,6 @@ import {
   SettingsAnswer,
   SettingsProjectPicker,
   SettingsRadios,
-  SettingsSectionBlockView,
   SettingsSectionForm,
 } from "./settings-form.js";
 import { CanvasCaptureSection } from "./canvas-capture-section.js";
@@ -60,42 +59,7 @@ import type {
   UpdateJournalData,
 } from "./settings-types.js";
 
-export function SettingsAreaPageView({ view }: { view: Extract<SettingsBrowserView, { kind: "settings-area" }> }): React.ReactElement {
-  const askedJump = view.askedSection ? view.jump.find((j) => j.id === view.askedSection) : undefined;
-  return (
-    <KSettingsShell
-      group={view.group}
-      title={view.title}
-      {...(view.lead !== undefined ? { lead: view.lead } : {})}
-      sub={view.back !== undefined}
-      {...(view.back !== undefined ? { back: view.back } : {})}
-    >
-      <SettingsAnswer said={view.said} problem={view.problem} />
-      {view.extraNotice ? <KNotice>{view.extraNotice}</KNotice> : null}
-      {askedJump ? (
-        <p className="k-note">
-          <a className="k-link" href={`#${askedJump.id}`}>
-            Jump to {askedJump.title}
-          </a>
-        </p>
-      ) : null}
-      {view.jump.length > 1 ? (
-        <nav className="k-sjump" aria-label="Sections">
-          {view.jump.map((j) => (
-            <a key={j.id} className={`k-sjump-item${view.askedSection === j.id ? " is-active" : ""}`} href={`#${j.id}`}>
-              <span>{j.title}</span>
-              {j.state ? <span className="k-muted">{j.state}</span> : null}
-            </a>
-          ))}
-        </nav>
-      ) : null}
-      {view.sections.map((section) => (
-        <SettingsSectionBlockView key={section.id} section={section} asked={view.askedSection === section.id} />
-      ))}
-    </KSettingsShell>
-  );
-}
-
+export { SettingsAreaPageView } from "./settings-area-view.js";
 
 export function ModePageReactView({ view }: { view: ModePageView }): React.ReactElement {
   const [preset, setPreset] = useState("standard");

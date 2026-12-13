@@ -4,7 +4,6 @@ import ToolrollCore
 import ToolrollSharedUI
 import struct ToolrollShared.HomeDecision
 
-// Native menus and popovers own the cancel shortcut while presented.
 @MainActor
 func canStopFromKeyboard() -> Bool {
     guard let event = NSApp.currentEvent, event.type == .keyDown else { return true }

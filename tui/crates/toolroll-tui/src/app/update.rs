@@ -650,9 +650,17 @@ impl App {
                             list.threads.iter().find(|row| row.id == id)?.usage.as_ref()
                         });
                         if let Some(u) = usage {
-                            let cost = u.cost_usd.map(|n| format!("  ~${n:.4}")).unwrap_or_default();
-                            self.say(Tone::Said, format!("Input {}  Cached {}  Output {}{cost}",
-                                u.input_tokens, u.cache_read_tokens, u.output_tokens));
+                            let cost = u
+                                .cost_usd
+                                .map(|n| format!("  ~${n:.4}"))
+                                .unwrap_or_default();
+                            self.say(
+                                Tone::Said,
+                                format!(
+                                    "Input {}  Cached {}  Output {}{cost}",
+                                    u.input_tokens, u.cache_read_tokens, u.output_tokens
+                                ),
+                            );
                         } else {
                             self.say(Tone::Refused, "No token usage available for this thread.");
                         }

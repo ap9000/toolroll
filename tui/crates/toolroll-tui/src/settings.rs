@@ -145,7 +145,11 @@ impl Choice {
     pub fn words(self, s: &Settings) -> String {
         let on = |b: bool| if b { "on" } else { "off" }.to_string();
         match self {
-            Choice::Theme => s.theme.named().map_or(s.theme.key(), |t| t.name).to_string(),
+            Choice::Theme => s
+                .theme
+                .named()
+                .map_or(s.theme.key(), |t| t.name)
+                .to_string(),
             Choice::Density => s.density.key().to_string(),
             Choice::Glyphs => s.glyphs.key().to_string(),
             Choice::ListSide => s.list_side.key().to_string(),
@@ -1682,11 +1686,19 @@ impl Prefs {
                 }
                 style
             };
-            let mark = if item.id == self.theme.name.palette_id() { "[x]" } else { "[ ]" };
+            let mark = if item.id == self.theme.name.palette_id() {
+                "[x]"
+            } else {
+                "[ ]"
+            };
             let focus = if i == cursor { ">" } else { " " };
             let label = Span::styled(
                 format!("{focus} {mark} {:<14}", item.name),
-                if i == cursor { self.theme.ink() } else { Style::default() },
+                if i == cursor {
+                    self.theme.ink()
+                } else {
+                    Style::default()
+                },
             );
             let mut row = vec![label];
             if width < 56 {
@@ -1699,10 +1711,16 @@ impl Prefs {
             }
             row.push(Span::styled(" Aa ", sample(c.tint)));
             row.push(Span::styled("~/", prompt));
-            row.push(Span::styled(" ", sample(c.terminal_cursor).add_modifier(Modifier::REVERSED)));
+            row.push(Span::styled(
+                " ",
+                sample(c.terminal_cursor).add_modifier(Modifier::REVERSED),
+            ));
             if self.depth != Depth::Off {
                 for rgb in c.terminal_ansi {
-                    row.push(Span::styled(" ", sample(rgb).add_modifier(Modifier::REVERSED)));
+                    row.push(Span::styled(
+                        " ",
+                        sample(rgb).add_modifier(Modifier::REVERSED),
+                    ));
                 }
             }
             lines.push(Line::from(row));
@@ -2152,7 +2170,11 @@ running = "#5aa9ff"
                 let lines = prefs.theme_choices(0, 80);
                 assert_eq!(lines.len(), crate::theme::THEMES.len() + 1);
                 if depth == Depth::Off {
-                    assert!(lines.iter().flat_map(|line| &line.spans).all(|s| s.style.fg.is_none() && s.style.bg.is_none()));
+                    assert!(lines.iter().flat_map(|line| &line.spans).all(|s| s
+                        .style
+                        .fg
+                        .is_none()
+                        && s.style.bg.is_none()));
                 }
             }
         }

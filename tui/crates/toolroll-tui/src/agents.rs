@@ -203,7 +203,10 @@ pub fn open_models(app: &mut App) -> Vec<Effect> {
 
 /// The screen closes; an agent's pane is let go of (its program keeps running in the console until it ends).
 pub fn close(app: &mut App) -> Vec<Effect> {
-    let picker = app.agents_screen.take().and_then(|screen| screen.return_to_picker);
+    let picker = app
+        .agents_screen
+        .take()
+        .and_then(|screen| screen.return_to_picker);
     let mut effects = Vec::new();
     app.status = None;
     if app

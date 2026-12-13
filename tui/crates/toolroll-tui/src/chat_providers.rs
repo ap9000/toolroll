@@ -1033,7 +1033,11 @@ pub fn switcher_key(app: &mut App, mut modal: ModelSwitcher, key: KeyEvent) -> V
             vec![]
         }
         KeyCode::Char(c @ ('a' | 'M')) if !ctrl_or_alt => {
-            let effects = if c == 'a' { crate::agents::open(app) } else { crate::agents::open_models(app) };
+            let effects = if c == 'a' {
+                crate::agents::open(app)
+            } else {
+                crate::agents::open_models(app)
+            };
             if let Some(screen) = app.agents_screen.as_mut() {
                 screen.return_to_picker = Some(modal.target);
             }
@@ -1363,10 +1367,18 @@ pub fn draw_model_switcher(f: &mut Frame, app: &mut App, area: Rect) {
 #[test]
 fn provider_setup_keeps_the_new_chat_draft() {
     let mut app = App::new(true, None);
-    let target = SwitcherTarget::NewDirectSession { draft: "Show the changes".into() };
+    let target = SwitcherTarget::NewDirectSession {
+        draft: "Show the changes".into(),
+    };
     open_model_switcher(&mut app, target.clone());
-    let Mode::ModelSwitcher(modal) = app.mode.clone() else { panic!() };
-    switcher_key(&mut app, modal, KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+    let Mode::ModelSwitcher(modal) = app.mode.clone() else {
+        panic!()
+    };
+    switcher_key(
+        &mut app,
+        modal,
+        KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+    );
     assert!(app.agents_screen.is_some());
     crate::agents::close(&mut app);
     assert!(matches!(app.mode, Mode::ModelSwitcher(m) if m.target == target));

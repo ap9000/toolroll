@@ -271,20 +271,30 @@ impl Pane {
 
     /// Search the same cleaned cells as Copy. No input reaches the shell while finding.
     pub fn find_key(&mut self, key: KeyEvent) -> bool {
-        if self.sensitive { return false; }
+        if self.sensitive {
+            return false;
+        }
         if matches!(key.code, KeyCode::Char('F' | 'f'))
             && key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::SHIFT)
         {
             self.find = Some((String::new(), 0, 0));
             return true;
         }
-        let Some((mut query, mut index, _)) = self.find.take() else { return false };
+        let Some((mut query, mut index, _)) = self.find.take() else {
+            return false;
+        };
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         match key.code {
             KeyCode::Esc => return true,
             KeyCode::Enter => {}
-            KeyCode::Backspace => { query.pop(); index = 0; }
-            KeyCode::Char(c) if !c.is_control() && query.len() < 256 => { query.push(c); index = 0; }
+            KeyCode::Backspace => {
+                query.pop();
+                index = 0;
+            }
+            KeyCode::Char(c) if !c.is_control() && query.len() < 256 => {
+                query.push(c);
+                index = 0;
+            }
             _ => {}
         }
         let mut hits = Vec::new();
@@ -296,7 +306,9 @@ impl Pane {
         }
         let count = hits.len();
         if count > 0 {
-            if key.code == KeyCode::Enter { index += if shift { count - 1 } else { 1 }; }
+            if key.code == KeyCode::Enter {
+                index += if shift { count - 1 } else { 1 };
+            }
             index %= count;
             self.scroll_by(i64::MAX / 2);
             self.scroll_by(-(hits[index] as i64));

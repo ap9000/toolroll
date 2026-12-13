@@ -1,8 +1,16 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import type { Appearance, Gallery } from "../../appearance.js";
-import { previewAppearance, saveAppearance } from "../appearance.js";
+import { applyAppearance, beginAppearanceChange, readAppearance, saveAppearance } from "../appearance.js";
 import { FormToken } from "../ui/post-form.js";
 import { KActs, KButton, KSeg } from "../ui/kit/index.js";
+
+async function previewAppearance(value: Appearance) {
+  const current = beginAppearanceChange();
+  const loaded = applyAppearance(value);
+  if (loaded === value.theme) return;
+  const css = value.theme === "system" ? "" : (await readAppearance(value.theme)).css;
+  if (current()) applyAppearance(value, css);
+}
 
 export function AppearancePicker({ gallery, firstRun = false }: { gallery: Gallery; firstRun?: boolean }) {
   const csrf = useContext(FormToken);

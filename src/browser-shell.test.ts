@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
 import { browserAssetPath, browserAssetsAvailable, browserPreloadPaths, browserStylePaths, browserWorkspaceDocument, retainBrowserAssets, RETAINED_BUILDS, serveBrowserAsset, type RetainedBrowserAssets } from "./browser-shell.js";
-import type { BrowserWorkspace } from "./browser-workspace.js";
+import { gallery } from "./appearance.js";
+import { lazyPartsOf } from "./browser-lazy-parts.js";
+import type { BrowserView, BrowserWorkspace } from "./browser-workspace.js";
 import { html, htmlString, reactMarkup } from "./html.js";
 
 describe("the workspace document", () => {
@@ -18,6 +20,26 @@ describe("the workspace document", () => {
     const data = /<script type="application\/json" id="standing-orders-workspace-data" nonce="n0nce">([^]*?)<\/script>/.exec(page)![1]!;
     expect(JSON.parse(data).firstRun.suggestions[0].label).toBe(title);
     expect(page.match(/<\/script>/g)).toHaveLength(4);
+  });
+
+  test("Settings and Customize each need only one view chunk beside core, with the picker only for a gallery", () => {
+    const parts = (view: object) => lazyPartsOf({ view: view as BrowserView });
+    const area = { kind: "settings-area", sections: [{ id: "appearance" }] };
+    const withPicker = { ...area, sections: [{ id: "appearance", gallery: gallery() }] };
+    expect(parts(withPicker)).toEqual(["appearance"]);
+    expect(parts({ kind: "welcome", gallery: gallery() })).toEqual(["appearance"]);
+    expect(parts({ kind: "welcome" })).toEqual(["pages"]);
+    expect(parts(area)).toEqual(["settings"]);
+    for (const kind of ["settings-home", "settings-models", "settings-sessions", "settings-spend"]) {
+      expect(parts({ kind })).toEqual(["settings"]);
+    }
+    // The document, two stylesheets and workspace.js leave two requests for core and the page.
+    const core = browserPreloadPaths([]);
+    expect(core).toHaveLength(1);
+    const appearance = browserPreloadPaths(["appearance"]).filter(path => !core.includes(path));
+    expect(appearance).toHaveLength(1);
+    expect(browserPreloadPaths(["settings"])).toHaveLength(2);
+    for (const part of ["settings", "pages"] as const) expect(browserPreloadPaths([part])).not.toContain(appearance[0]);
   });
 
   test("a page the server drew: its markup replaces the native body, its env rides with it, and its scripts wait for the stylesheets", () => {

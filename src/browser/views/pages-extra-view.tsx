@@ -1,4 +1,3 @@
-import { AppearancePicker } from "./appearance-picker.js";
 import { useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { VOCABULARY } from "../../design/vocabulary.js";
 import type { ResultSlot } from "./task-view.js";
@@ -2476,8 +2475,6 @@ export function SweepView({ view }: { view: BrowserSweepView }) {
 }
 
 export function WelcomeView({ view }: { view: BrowserWelcomeView }) {
-  if (view.gallery) return <div data-kit-page=""><KPageHeader title="Customize the look" />
-    <div className="k-doc"><AppearancePicker gallery={view.gallery} firstRun /></div></div>;
   const { notInstalled } = VOCABULARY.status;
   const agentWords: Record<string, string | ReactElement> = {
     "signed-in": "Signed in", "signed-out": "Not signed in", unknown: "Installed", checking: "Checking…",

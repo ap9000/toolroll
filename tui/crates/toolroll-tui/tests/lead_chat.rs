@@ -125,8 +125,12 @@ fn escape_stops_only_the_identified_turn_and_keeps_the_draft() {
     let mut app = loaded_app();
     app.key(key('C'));
     app.key(key('a'));
-    app.chat.live_turn = Some(serde_json::from_value(json!({"turn": 72, "phase": "writing"})).unwrap());
-    assert!(matches!(app.key(code(KeyCode::Esc)).as_slice(), [Effect::StopLead(72)]));
+    app.chat.live_turn =
+        Some(serde_json::from_value(json!({"turn": 72, "phase": "writing"})).unwrap());
+    assert!(matches!(
+        app.key(code(KeyCode::Esc)).as_slice(),
+        [Effect::StopLead(72)]
+    ));
     assert!(matches!(app.mode, Mode::ChatCompose(ref draft) if draft == "a"));
 }
 
@@ -286,13 +290,16 @@ fn alt_up_moves_the_selected_waiting_message_with_the_order_seen() {
     data.queued = serde_json::from_value(json!([
         {"id": 8, "text": "First", "status": "queued"},
         {"id": 10, "text": "Next", "status": "queued"}
-    ])).unwrap();
+    ]))
+    .unwrap();
     app.chat.items = vec![ChatHit::RemoveQueued(10)];
     app.chat.selected_hit = 0;
     let mut up = code(KeyCode::Up);
     up.modifiers = KeyModifiers::ALT;
-    assert!(matches!(app.key(up).as_slice(), [Effect::QueueMove {expected, order, ..}]
-        if expected == "8,10" && order == "10,8"));
+    assert!(
+        matches!(app.key(up).as_slice(), [Effect::QueueMove {expected, order, ..}]
+        if expected == "8,10" && order == "10,8")
+    );
 }
 
 #[test]
