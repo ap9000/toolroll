@@ -34,7 +34,7 @@ const COOKIE_ONLY_POSTS = [
   // A Flexible thread's owner answering its agent's request, and starting a thread (refused while Flexible is off).
   'agents.live.thread.answer', 'agents.live.thread.start', 'agents.live.thread.turn', 'agents.live.thread.stop', 'agents.live.thread.end', 'agents.live.thread.ship', 'agents.live.thread.ship-cancel', 'agents.live.thread.ship-send-back', 'agents.live.thread.save',
   // Settings → Advanced: the person's own view switch, from their own browser.
-  'settings.advanced', 'settings.appearance-send',
+  'settings.advanced',
   'chat.send', 'chat.file', 'chat.ack-send',
   // Cockpit E: Show in Finder reveals a proved checkout — a person's act in their own browser.
   'run.act.reveal',

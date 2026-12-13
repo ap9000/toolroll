@@ -131,6 +131,7 @@ pub async fn run(client: Client, mut opts: Options) -> std::io::Result<i32> {
 }
 
 struct Loop {
+    themes: mpsc::UnboundedSender<&'static str>,
     client: Client,
     tx: mpsc::UnboundedSender<Msg>,
     watch: Option<JoinHandle<()>>,
@@ -262,6 +263,9 @@ impl Loop {
         let tx = self.tx.clone();
         let remote = self.client.remote_info();
         match fx {
+            Effect::SaveTheme(id) => {
+                let _ = self.themes.send(id);
+            }
             Effect::OpenInEditor { name, text } => self.editor = Some((name, text)),
             Effect::HandoffLocal(task) => self.handoff_task = Some(task),
             Effect::FetchWork => {
@@ -943,7 +947,21 @@ async fn event_loop(
     env: &crate::settings::Env,
 ) -> std::io::Result<i32> {
     let (tx, mut rx) = mpsc::unbounded_channel::<Msg>();
+    // Serialize rapid picks so an older save cannot land after a newer one.
+    let (themes, mut choices) = mpsc::unbounded_channel::<&'static str>();
+    let theme_client = client.clone();
+    let theme_tx = tx.clone();
+    if opts.fatal.is_none() {
+        drop(tokio::spawn(async move {
+            let _ = theme_tx.send(Msg::AccountTheme(theme_client.account_theme().await));
+            while let Some(id) = choices.recv().await {
+                let result = theme_client.save_theme(id).await;
+                let _ = theme_tx.send(Msg::ThemeSaved(id, result));
+            }
+        }));
+    }
     let mut lp = Loop {
+        themes,
         client: client.clone(),
         tx: tx.clone(),
         watch: None,

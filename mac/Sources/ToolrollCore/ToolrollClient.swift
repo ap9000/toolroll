@@ -151,13 +151,11 @@ public actor ToolrollClient {
     }
 
     public func appearance(_ value: AppearancePreference?, migrate: Bool) async throws -> AppearancePreference {
-        guard case .localSession(let session) = transport else {
-            throw ToolrollClientError.refused("Sign in to sync appearance.")
-        }
         guard let value else {
             return try await send(try makeRequest(path: "/settings/general?appearance=1"), as: AppearancePreference.self)
         }
-        let fields = [("csrf", session.csrf), ("quiet", "1")] + value.fields(migrate: migrate).map { ($0.key, $0.value) }
+        var fields = [("quiet", "1")] + value.fields(migrate: migrate).map { ($0.key, $0.value) }
+        if case .localSession(let session) = transport { fields.append(("csrf", session.csrf)) }
         let request = try makeRequest(path: "/settings/appearance", method: "POST",
                                       body: Data(Self.formEncoded(fields).utf8),
                                       contentType: "application/x-www-form-urlencoded")

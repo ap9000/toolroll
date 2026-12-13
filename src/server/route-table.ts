@@ -858,10 +858,11 @@ post("settings", "settings.updates-checks", "/settings/updates/checks");
 // Cockpit B2: Forget ends this session's remembered password now.
 // Forget is about the caller's own session only: anyone signed in with a browser may use it (a viewer, a project-limited person).
 post("settings", "session.forget-password", "/session/forget-password", { ...free, limited: "self", viewer: true, callers: ["cookie"] });
+// Native clients may save their own look with a bound act token. Swipe preferences stay browser-only.
+post("settings", "settings.appearance-send", "/settings/appearance", { ...free, limited: "self", viewer: true, callers: ["cookie", "bearer"] });
 // Settings → Advanced: "Show advanced features" is the caller's own view (it hides or shows entry points, never grants),
 // so a viewer, a project-limited person and the local owner may each set their own. Browser sign-in only; the account
 // comes from the session, and advanced.ts proves that session (or the local owner's act) again inside the write.
-post("settings", "settings.appearance-send", "/settings/appearance", { ...free, limited: "self", viewer: true, callers: ["cookie"] });
 post("settings", "settings.advanced", "/settings/advanced", { ...free, limited: "self", viewer: true, callers: ["cookie"] });
 const CODING_ACT = { scope: "step-up", project: "coding", limited: "self" } as const;
 post("tasks", "code.start", "/code/start", CODING_ACT);

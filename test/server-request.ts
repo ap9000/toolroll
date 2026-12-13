@@ -11,6 +11,7 @@ export function serverRequest(server: Server, path: string, headers: Record<stri
     Object.defineProperty(socket, 'localAddress', { value: options.localAddress ?? (options.remoteAddress === undefined ? '127.0.0.1' : undefined) });
     const request = new IncomingMessage(socket as Socket);
     request.method = options.method ?? 'GET'; request.url = path; request.headers = { host: '127.0.0.1:4180', ...headers };
+    request.rawHeaders = Object.entries(request.headers).flatMap(([key, value]) => [key, String(value)]);
     const response = new ServerResponse(request);
     response.assignSocket(socket as Socket);
     response.on('error', reject);

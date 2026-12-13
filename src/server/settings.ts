@@ -112,6 +112,7 @@ import { html, htmlString, joinHtml, type Html } from "../html.js";
 import { authorityOfWho,browserCaller,sessionWithinLifetime,type Who } from "./session.js";
 /** settings handlers, moved without changing their route bodies. */
 import { DEFAULT_ACCENT } from "../accent-colors.js";
+import { admitRemoteTerminalRequest } from "../terminal-connection.js";
 import { defaults, parseAppearance, savedAppearance, writeAppearance } from "../appearance.js";
 import { paletteCSS } from "../design/palettes.js";
 import { buildsOnly } from "../acp-agents.js";
@@ -1986,7 +1987,9 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
   async function appearanceSave(ctx: HandlerContext): Promise<void> {
     const { who, response, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.appearance);
-    if (who.via !== "cookie") return refuse(response, who, 403, "Sign in to change appearance.", "/settings");
+    if (who.via === "bearer" && (posted.has("swipeDecide") || body.get("quiet") !== "1" || !who.principal)) {
+      return respond(response, 403, "application/json", "{}");
+    }
     const swipeField = body.get("swipeDecide");
     if (swipeField !== null) {
       if (swipeField !== "on" && swipeField !== "off") return refuse(response, who, 400, "Choose On or Off.", "/settings");
@@ -1996,24 +1999,37 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       if (body.get("quiet") === "1") { response.writeHead(204); response.end(); return; }
       return redirect(response, safeReturn(body.get("return") ?? "/settings"));
     }
-    const session = who.session;
-    const door: AdvancedDoor = who.authority === "full"
-      ? { kind: "person", actor: who.name, generation: session.generation, live: () => sessions.holds(session) && sessions.savedNow(session) && sessionWithinLifetime(session, Date.now()) }
-      : { kind: "local-owner", actor: who.name };
+    let door: AdvancedDoor;
+    if (who.via === "bearer") {
+      door = { kind: "person", actor: who.name, generation: who.generation, live: () => {
+        const proof = admitRemoteTerminalRequest(ctx.request, store, who.principal, clock);
+        return proof.ok && proof.scope === "act" && who.principal?.account === who.name && who.role === "approver";
+      } };
+    } else {
+      const session = who.session;
+      door = who.authority === "full"
+        ? { kind: "person", actor: who.name, generation: session.generation, live: () => sessions.holds(session) && sessions.savedNow(session) && sessionWithinLifetime(session, Date.now()) }
+        : { kind: "local-owner", actor: who.name };
+    }
     // Older forms used "theme" for the scheme alone.
     const theme = body.get("theme");
     const legacy = body.get("scheme") === null && (theme === "dark" || theme === "light" || theme === "system");
-    const look = parseAppearance(legacy
+    const palette = body.get("palette");
+    const look = palette !== null ? parseAppearance({ ...defaults, theme: palette }) : parseAppearance(legacy
       ? { ...requestContext.getStore()?.appearance, scheme: theme === "system" ? "auto" : theme }
       : { theme, scheme: body.get("scheme"), interface: body.get("interface"), accent: body.get("accent") });
     if (!look || posted.has("account") || posted.has("actor")) return refuse(response, who, 400, "Choose an available appearance.", "/settings/general");
     let saved = look;
     const ok = changeOwnView(store, door, () => {
-      saved = writeAppearance(store, who.name, look, body.get("migrate") === "1");
+      // The terminal changes just the palette. Merge it with the current account settings under this lock.
+      const current = palette === null ? null : savedAppearance(store, who.name);
+      const value = current ? parseAppearance({ ...current, theme: look.theme })
+        ?? { ...current, theme: look.theme, accent: defaults.accent } : look;
+      saved = writeAppearance(store, who.name, value, body.get("migrate") === "1");
       return true;
     });
     if (!ok) return refuse(response, who, 403, "Sign in again to save your appearance.", "/settings");
-    response.setHeader("Set-Cookie", ["so-theme", "so-accent"].map(key => key + "=; SameSite=Lax; Path=/; Max-Age=0"));
+    if (who.via === "cookie") response.setHeader("Set-Cookie", ["so-theme", "so-accent"].map(key => key + "=; SameSite=Lax; Path=/; Max-Age=0"));
     if (body.get("quiet") === "1") return respond(response, 200, "application/json", JSON.stringify({ ...saved, saved: true }));
     return redirect(response, safeReturn(body.get("return") ?? "/settings/general"));
   }
@@ -3860,7 +3876,10 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
   // admitted before any of its readers runs, and only an asked section's detail is read (?section=<id>&open=1).
   async function generalPage(ctx: HandlerContext): Promise<void> {
     if (ctx.url.searchParams.get("appearance") === "1") {
-      if (ctx.who.via !== "cookie") return respond(ctx.response, 403, "application/json", "{}");
+      if (ctx.who.via === "bearer" && (ctx.url.search !== "?appearance=1"
+        || !admitRemoteTerminalRequest(ctx.request, store, ctx.who.principal, clock).ok)) {
+        return respond(ctx.response, 403, "application/json", "{}");
+      }
       const saved = savedAppearance(store, ctx.who.name);
       const value = saved ?? requestContext.getStore()?.appearance ?? defaults;
       const palette = ctx.url.searchParams.get("palette") ?? value.theme;

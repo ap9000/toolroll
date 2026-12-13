@@ -582,6 +582,55 @@ impl Client {
         Ok(text)
     }
 
+    pub async fn account_theme(&self) -> Result<Option<String>, ApiError> {
+        let look: serde_json::Value = self.get("/settings/general?appearance=1", "theme").await?;
+        if look["saved"] == false {
+            return Ok(None);
+        }
+        look["theme"]
+            .as_str()
+            .map(|id| Some(id.to_owned()))
+            .ok_or_else(|| ApiError::Contract("Missing account theme.".into()))
+    }
+
+    pub async fn save_theme(&self, id: &str) -> Result<(), ApiError> {
+        let path = "/settings/appearance";
+        let text = match &*self.auth {
+            ClientAuth::Local(_) => {
+                self.post_form_json(path, &[("palette", id), ("quiet", "1")])
+                    .await?
+            }
+            ClientAuth::Remote(r) => {
+                if r.access != ConnectionAccess::Act {
+                    return Err(ApiError::Refused("Read-only connection.".into()));
+                }
+                self.http
+                    .post(format!("{}{path}", self.origin))
+                    .header("authorization", r.bearer.as_str())
+                    .header("x-toolroll-client", "terminal-remote")
+                    .header("x-toolroll-workspace", r.workspace_id.as_str())
+                    .header("x-toolroll-recovery", r.recovery_generation.as_str())
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("accept", "application/json")
+                    .body(format!("quiet=1&palette={}", encode(id)))
+                    .timeout(Duration::from_secs(30))
+                    .send()
+                    .await
+                    .and_then(|response| response.error_for_status())
+                    .map_err(|e| ApiError::Unreachable(e.to_string()))?
+                    .text()
+                    .await
+                    .map_err(|e| ApiError::Unreachable(e.to_string()))?
+            }
+        };
+        let look: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|_| ApiError::Contract("Missing theme confirmation.".into()))?;
+        if look["saved"] != true || look["theme"] != id {
+            return Err(ApiError::Refused("Theme was not saved.".into()));
+        }
+        Ok(())
+    }
+
     async fn get<T: DeserializeOwned>(&self, path: &str, what: &str) -> Result<T, ApiError> {
         self.read(path, what, false).await
     }

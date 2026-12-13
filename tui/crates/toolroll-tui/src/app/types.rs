@@ -882,6 +882,7 @@ pub const JUMPS_KEPT: usize = 20;
 /// What the loop does for an update.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
+    SaveTheme(&'static str),
     StopLead(i64),
     FetchWork,
     /// The agents on this computer (GET /engine/agents), read while there are no tasks: the first run's lines.
@@ -1125,6 +1126,8 @@ pub struct ContextAsk {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum Msg {
+    AccountTheme(Result<Option<String>, ApiError>),
+    ThemeSaved(&'static str, Result<(), ApiError>),
     TaskBuilder(String, Result<toolroll_api::BuilderPicker, ApiError>),
     Work(Result<WorkRows, ApiError>),
     Agents(Result<AgentsRead, ApiError>),

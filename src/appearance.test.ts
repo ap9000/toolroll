@@ -22,3 +22,42 @@ test("v223 gains one independent appearance per account without changing existin
     expect(parseAppearance({ ...defaults, theme: "__proto__" })).toBeNull();
   } finally { db.close(); }
 });
+
+test("a paired native console shares its own look and only act access saves it", async () => {
+  const { serverRequest } = await import("../test/server-request.js");
+  const { mintApiToken } = await import("./api-tokens.js");
+  const { createDecisionServer } = await import("./serve.js");
+  const { openStore } = await import("./store.js");
+  const { addApprover } = await import("./scope.js");
+  const store = openStore(":memory:");
+  try {
+    const now = new Date();
+    expect(addApprover(store, "alex", now).ok).toBe(true);
+    const server = createDecisionServer({ store, evidenceRoot: "/nowhere", allowedHosts: ["127.0.0.1:4180"], terminalHost: null });
+    const identity = store.workspaceIdentity();
+    const headers = (access: "act" | "read") => {
+      const minted = mintApiToken();
+      store.createApiToken({ id: minted.id, account: "alex", name: access, secretHash: minted.hash, access,
+        projects: ["/sample"], expiresAt: new Date(now.getTime() + 86_400_000).toISOString(), by: "alex" }, now);
+      return { authorization: `Bearer ${minted.token}`, "x-toolroll-client": "terminal-remote",
+        "x-toolroll-workspace": identity.id, "x-toolroll-recovery": identity.recoveryGeneration };
+    };
+    const act = headers("act"), read = headers("read");
+    const save = (auth: Record<string, string>, body: string) => serverRequest(server, "/settings/appearance",
+      { ...auth, "content-type": "application/x-www-form-urlencoded" }, { method: "POST", body: "quiet=1&" + body });
+    const full = "theme=fern-print&accent=system&scheme=dark&interface=classic";
+    expect((await save(read, full)).status).toBe(403);
+    expect((await save(act, "swipeDecide=on")).status).toBe(403);
+    expect((await save({ ...act, "x-toolroll-workspace": "other" }, full)).status).not.toBe(200);
+    expect(savedAppearance(store, "alex")).toBeNull();
+    expect((await save(act, full + "&account=someone")).status).toBe(400);
+    expect((await save(act, full)).status).toBe(200);
+    expect((await save(act, "palette=violet-index")).status).toBe(200);
+    expect(savedAppearance(store, "alex")).toEqual({ theme: "violet-index", accent: "system", scheme: "dark", interface: "classic" });
+    expect((await save(act, "palette=night-ferry")).status).toBe(200);
+    const lookup = await serverRequest(server, "/settings/general?appearance=1", read);
+    expect(lookup.status).toBe(200);
+    expect(JSON.parse(lookup.body)).toMatchObject({ theme: "night-ferry", scheme: "dark", interface: "classic", accent: "system" });
+    expect(savedAppearance(store, "someone")).toBeNull();
+  } finally { store.close(); }
+});

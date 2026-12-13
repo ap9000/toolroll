@@ -3,6 +3,31 @@ use super::*;
 impl App {
     pub fn update(&mut self, msg: Msg) -> Vec<Effect> {
         match msg {
+            Msg::AccountTheme(result) => {
+                if !self.theme_changed {
+                    match result {
+                        Ok(Some(id)) => {
+                            self.prefs.apply_account_theme(&id);
+                            self.line_cache = None;
+                        }
+                        Ok(None) => {}
+                        Err(_) => self.say(Tone::Refused, "Couldn't load your account theme."),
+                    }
+                }
+                vec![]
+            }
+            Msg::ThemeSaved(id, result) => {
+                if self.prefs.settings.theme.palette_id() == id {
+                    match result {
+                        Ok(()) => self.say(Tone::Said, "Theme saved to your account."),
+                        Err(_) => self.say(
+                            Tone::Refused,
+                            "Theme changed here only. Select it again to retry sync.",
+                        ),
+                    }
+                }
+                vec![]
+            }
             Msg::Work(Ok(rows)) => self.got_work(rows),
             Msg::Agents(read) => {
                 self.fetching_agents = false;

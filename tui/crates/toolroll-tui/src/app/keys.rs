@@ -180,6 +180,8 @@ impl App {
                                 Err(words) => self.say(Tone::Refused, words),
                             }
                             self.line_cache = None;
+                            self.theme_changed = true;
+                            return vec![Effect::SaveTheme(choices[i].id)];
                         }
                         _ => self.theme_cursor = None,
                     }
@@ -188,6 +190,7 @@ impl App {
                 let rows = crate::settings::Choice::ALL.len();
                 match key.code {
                     KeyCode::Char('t') => {
+                        self.theme_changed = true;
                         self.prefs.cycle_theme();
                         self.line_cache = None;
                     }

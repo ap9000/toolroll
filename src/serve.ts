@@ -1043,7 +1043,10 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // One source charge before password proof and one account/token charge after it, including GET /login.
     if (refuseBudget(admitPasswordSource(request))) return;
     const refusedToken: { principal?: Principal; elsewhere?: boolean } = {};
-    const remoteTerminal = isRemoteTerminalRequest(request) && (edgeRoute?.domain === "live" || (matchedRoute?.stage === "console" && REMOTE_TUI_READ_ROUTES.has(matchedRoute.id)));
+    const remoteLook = matchedRoute?.id === "settings.appearance-send"
+      || (matchedRoute?.id === "settings.group-general" && url.search === "?appearance=1");
+    const remoteTerminal = isRemoteTerminalRequest(request) && (remoteLook || edgeRoute?.domain === "live"
+      || (matchedRoute?.stage === "console" && REMOTE_TUI_READ_ROUTES.has(matchedRoute.id)));
     const who = identify(request, touch, edgeRoute?.domain === 'live' || remoteTerminal, refusedToken);
     timeline.mark("signed in");
     // Local-owner slice 0: a local owner's session presented from anywhere but this computer (another address, a

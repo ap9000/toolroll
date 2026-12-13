@@ -1616,6 +1616,20 @@ impl Prefs {
         self.persist(choice, value)
     }
 
+    /// A console preference is scoped to this connection. Never copy it into another account's file.
+    pub fn apply_account_theme(&mut self, id: &str) {
+        let Some(choice) = crate::theme::THEMES.iter().find(|item| item.id == id) else {
+            return;
+        };
+        let Some(name) = ThemeName::from_key(choice.id) else {
+            return;
+        };
+        self.settings.theme = name;
+        self.settings.theme_label = None;
+        (self.theme, self.color_warnings) =
+            Theme::build(name, self.depth, self.background, &self.settings.colors);
+    }
+
     pub fn select_theme(&mut self, choice: &crate::theme::BuiltInTheme) -> Result<String, String> {
         self.settings.theme = ThemeName::from_key(choice.id).ok_or("Unknown theme")?;
         self.settings.theme_label = None;
@@ -2166,7 +2180,8 @@ running = "#5aa9ff"
             let mut prefs = Prefs::default();
             for depth in [Depth::Off, Depth::Ansi16, Depth::Ansi256, Depth::TrueColor] {
                 prefs.depth = depth;
-                prefs.theme = Theme::build(s.theme, depth, None, &[]).0;
+                prefs.apply_account_theme(choice.id);
+                assert_eq!(prefs.theme.name.palette_id(), choice.id);
                 let lines = prefs.theme_choices(0, 80);
                 assert_eq!(lines.len(), crate::theme::THEMES.len() + 1);
                 if depth == Depth::Off {
