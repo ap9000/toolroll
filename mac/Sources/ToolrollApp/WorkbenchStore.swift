@@ -198,8 +198,11 @@ public final class WorkbenchStore {
     public var isForkSheetOpen: Bool = false
     public var isPhonePairSheetOpen: Bool = false
     var shortcutRevision = 0
-    var isKeyboardSettingsOpen = false
-    public var isAppearanceSheetOpen: Bool = false
+    var settingsPane: SettingsPane = .general {
+        didSet {
+            if !activeProfile.isDemo { preferences.set(settingsPane.rawValue, forKey: "toolroll.settingsPane") }
+        }
+    }
     public var isSignInSheetOpen: Bool = false
     public var signInProblem: String? = nil
     public var signInBusy: Bool = false
@@ -222,7 +225,7 @@ public final class WorkbenchStore {
     var expandAgentSetup = false
     func addProvider() {
         expandAgentSetup = true
-        isSetupOpen = true
+        showSettings(.agents)
     }
 
     public var isSetupOpen: Bool = false
@@ -445,6 +448,9 @@ public final class WorkbenchStore {
             _ = applyDemoScreen(CommandLine.arguments)
             #endif
         } else {
+            if let saved = preferences.string(forKey: "toolroll.settingsPane"), let pane = SettingsPane(rawValue: saved) {
+                settingsPane = pane
+            }
             if preferences.object(forKey: "toolroll.sidebarVisible") != nil {
                 self.isSidebarVisible = preferences.bool(forKey: "toolroll.sidebarVisible")
             }
@@ -1506,7 +1512,7 @@ public final class WorkbenchStore {
         async let mReq = client.fetchModels()
         async let pReq = client.fetchProjects()
         let (agents, models, projects) = await (try? aReq, try? mReq, try? pReq)
-        guard !activeProfile.isDemo else { return }
+        guard !activeProfile.isDemo, self.client === client, !Task.isCancelled else { return }
         if let agents { agentsRead = agents }
         if let models { modelsRead = models }
         if let projects { projectsRead = projects }
@@ -4043,7 +4049,7 @@ public final class WorkbenchStore {
         case "accept":
             await acceptSelectedResultFromCard()
         case "settings-agents":
-            isSetupOpen = true
+            showSettings(.agents)
         case "retry":
             if stepCards?.retry != nil {
                 await retrySelectedTask()
@@ -5042,7 +5048,7 @@ public final class WorkbenchStore {
             return
         }
         if href == "/settings/appearance" {
-            isAppearanceSheetOpen = true
+            showSettings(.appearance)
             return
         }
         if href.hasPrefix("/direct-chats/") {
@@ -6121,7 +6127,7 @@ public final class WorkbenchStore {
         case .switchProfile(let name):
             await switchProfile(name: name)
         case .openPairWorkspace:
-            isPairSheetOpen = true
+            showWorkspacePairing()
         case .refreshAll:
             await refreshAll()
         case .openRoadmap:

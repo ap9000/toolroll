@@ -499,13 +499,9 @@ public struct VoiceDictationSettingsSection: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Toggle("Right ⌥ voice dictation", isOn: $controller.rightOptionEnabled)
-                .font(.system(size: 12.5, weight: .medium))
-            Text("Hold Right ⌥ (>280ms) to dictate while held, or quick-tap Right ⌥ to toggle hands-free listening (Esc stops). Runs 100% on-device with Apple Speech when available.")
-                .font(.system(size: 10.5))
-                .foregroundStyle(ToolrollPalette.muted)
-                .fixedSize(horizontal: false, vertical: true)
+        Toggle(isOn: $controller.rightOptionEnabled) {
+            Text("Voice dictation")
+            Text("Hold Right ⌥ to dictate, or tap it for hands-free dictation. Press Esc to stop. Uses on-device speech recognition when available.")
         }
     }
 }

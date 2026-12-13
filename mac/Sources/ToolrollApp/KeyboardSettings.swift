@@ -40,29 +40,33 @@ struct KeyboardSettings: View {
     @State private var query = ""
     @State private var problem: String?
 
-    private var matches: [CommandKey] {
+    private func matches(_ text: String) -> Bool {
         let needle = query.lowercased().replacingOccurrences(of: "cmd+", with: "⌘")
-        return CommandKey.allCases.filter { command in
+        return needle.isEmpty || text.localizedCaseInsensitiveContains(needle)
+    }
+
+    private var commands: [CommandKey] {
+        CommandKey.allCases.filter { command in
             let (key, title) = command.definition
             let value = store.alternative(command)
-            return needle.isEmpty || "\(title) ⌘\(key) ⌃⌘\(value)".localizedCaseInsensitiveContains(needle)
+            return matches("\(title) ⌘\(key) ⌃⌘\(value)")
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Keyboard Shortcuts").font(.title2.bold())
-                Spacer()
-                Button("Done") { store.isKeyboardSettingsOpen = false }.keyboardShortcut(.cancelAction)
+        let overlay = matches("Floating card and Lead overlay \(CardOverlayController.shared.settings.shortcut.displayLabel)")
+        let voice = matches("Voice dictation Right ⌥ Option")
+        Form {
+            TextField("Search", text: $query, prompt: Text("Action or shortcut"))
+            if let problem {
+                Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
             }
-            TextField("Action or shortcut", text: $query)
-            if let problem { Text(problem).foregroundStyle(.secondary) }
-            if matches.isEmpty {
+            if commands.isEmpty && !overlay && !voice {
                 ContentUnavailableView.search(text: query)
-            } else {
-                Form {
-                    ForEach(matches, id: \.self) { command in
+            }
+            if !commands.isEmpty {
+                Section("Shortcuts") {
+                    ForEach(commands, id: \.self) { command in
                         let (key, title) = command.definition
                         Picker(title, selection: Binding(get: { store.alternative(command) }, set: {
                             problem = store.changeShortcut(command, to: $0)
@@ -74,10 +78,15 @@ struct KeyboardSettings: View {
                         }
                     }
                 }
-                .formStyle(.grouped)
+            }
+            if overlay || voice {
+                Section("Global shortcuts") {
+                    if overlay { CardOverlaySettingsSection(controller: .shared) }
+                    if voice { VoiceDictationSettingsSection() }
+                }
             }
         }
-        .padding(20)
-        .frame(width: 480, height: 500)
+        .formStyle(.grouped)
+        .onChange(of: query) { problem = nil }
     }
 }

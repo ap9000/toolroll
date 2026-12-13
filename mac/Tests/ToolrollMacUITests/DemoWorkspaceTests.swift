@@ -122,3 +122,31 @@ func workspaceActivity() {
     #expect(store.selectedProject == "api-gateway")
     #expect(store.filteredRows.isEmpty)
 }
+
+@MainActor
+@Test("Settings routes preserve onboarding and restore the last pane outside the demo")
+func settingsRoutes() async throws {
+    let name = UUID().uuidString
+    let prefs = try #require(UserDefaults(suiteName: name))
+    defer { prefs.removePersistentDomain(forName: name) }
+    let profiles = ProfileStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(name))
+    func reopen() -> WorkbenchStore { WorkbenchStore(profileStore: profiles, preferences: prefs) }
+
+    prefs.set("removed", forKey: "toolroll.settingsPane")
+    let store = reopen()
+    #expect(store.settingsPane == .general)
+    await store.openLeadLink(.init(label: "Appearance", href: "/settings/appearance"))
+    #expect(store.settingsPane == .appearance && store.isSetupOpen)
+    store.completeSetup()
+    store.addProvider()
+    #expect(store.settingsPane == .agents && store.expandAgentSetup && !store.isSetupOpen)
+    store.showPhonePairing()
+    #expect(store.settingsPane == .notifications && store.isPhonePairSheetOpen)
+    store.isPhonePairSheetOpen = false
+    await store.executePaletteAction(.openPairWorkspace)
+    #expect(store.settingsPane == .connection && store.isPairSheetOpen)
+    store.isPairSheetOpen = false
+    store.showSettings(.keyboard)
+    WorkbenchStore(demoMode: true, preferences: prefs).showSettings(.appearance)
+    #expect(reopen().settingsPane == .keyboard)
+}

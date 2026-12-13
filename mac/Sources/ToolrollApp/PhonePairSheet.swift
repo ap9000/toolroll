@@ -204,6 +204,7 @@ struct PhonePairSheet: View {
                     }
                     Spacer()
                     Button("Set Password") {
+                        ToolrollWindowCoordinator.shared.showMainWindow()
                         store.openSetPassword()
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
