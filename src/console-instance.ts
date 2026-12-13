@@ -455,18 +455,29 @@ function computerSocketProblem(dir: string, name: string): string | null {
   return socketPathProblem(path) ?? (Buffer.byteLength(path) > 103 ? `${path} is too long for a socket here` : runDirProblem(dir));
 }
 
-/** CU-0b will replace this refusal with the native peer-verifying listener. Never read a byte,
- * interpret a hello, or unlink a path read from the database. Only the owning listener closes it. */
-export async function openComputerSocket(databaseFile: string): Promise<Awaited<ReturnType<typeof openInstanceSocket>>> {
+/** The app checks the listening console PID. Keep all accepted streams paused
+ * until the native verifier has inspected that exact descriptor. */
+export async function openComputerSocket(databaseFile: string, accept?: (socket: Socket, name: string) => void): Promise<Awaited<ReturnType<typeof openInstanceSocket>>> {
   const dir = instanceRunDir(databaseFile);
   const name = `${randomBytes(8).toString("hex")}.sock`;
   const problem = instanceSocketTooLong(databaseFile) ?? prepareRunDir(dir) ?? computerSocketProblem(dir, name);
   if (problem !== null) return { ok: false, problem };
-  const listener = createServer(socket => socket.destroy());
+  const clients = new Set<Socket>();
+  const listener = createServer({ pauseOnConnect: true }, socket => {
+    socket.on("error", () => socket.destroy());
+    if (!accept) return socket.destroy();
+    clients.add(socket);
+    socket.once("close", () => clients.delete(socket));
+    accept(socket, name);
+  });
+  listener.maxConnections = 8;
   const listening = await new Promise<boolean>(resolve => {
     listener.once("error", () => resolve(false));
     listener.listen(join(dir, name), () => resolve(true));
   });
   if (!listening) return { ok: false, problem: "Could not open the computer use socket." };
-  return { ok: true, name, close: () => { listener.close(); } };
+  return { ok: true, name, close: () => {
+    listener.close();
+    for (const client of clients) client.destroy();
+  } };
 }

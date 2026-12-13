@@ -180,6 +180,7 @@ import {
   requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, checkoutLowDiskGb, setCheckoutLowDiskGb, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
 } from "./store.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
+import { acceptComputerPeer } from "./computer-use/peer.js";
 import { reconcileComputerUse } from "./computer-use/service.js";
 import { claimInstance, clearInstance, instanceRunDir, openComputerSocket, openInstanceSocket, prepareRunDir, proveLiveConsole } from "./console-instance.js";
 import { backgroundOff, backgroundOn, backgroundShow, laptopStatus, laptopStop, restartOwnBuilder, type LaptopSeams } from "./laptop-background.js";
@@ -15384,7 +15385,9 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
         () => console_.server.mintLocalLink());
       if (instanceSocket.ok && !stopEarly) {
         try {
-          computerSocket = await openComputerSocket(context.databaseFile);
+          computerSocket = await openComputerSocket(context.databaseFile, (socket, name) => {
+            void acceptComputerPeer(store, socket, name, () => draining ? null : mintedSecret);
+          });
           mintedSecret = await claimInstance(store, context.databaseFile, { pid: process.pid, port: console_.port, build: packageVersion(), socket: instanceSocket.name, ...(computerSocket.ok ? { cuSocket: computerSocket.name } : {}), keyEpoch: console_.server.keyEpoch }, clock());
         } catch {
           mintedSecret = null;
