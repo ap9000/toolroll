@@ -186,7 +186,13 @@ mod tests {
             assert_eq!(requirement(team, bundle), Err("bad_requirement"));
         }
         let text = requirement(APP.0, APP.1).unwrap();
-        for part in [APP.0, APP.1, "anchor apple generic", "100.6.2.6", "100.6.1.13"] {
+        for part in [
+            APP.0,
+            APP.1,
+            "anchor apple generic",
+            "100.6.2.6",
+            "100.6.1.13",
+        ] {
             assert!(text.contains(part));
         }
         #[cfg(target_os = "macos")]
@@ -201,7 +207,10 @@ mod tests {
     fn rejects_ad_hoc_wrong_identity_and_failed_validity() {
         assert_eq!(signed_identity(1, APP, APP), Err("peer_unsigned"));
         assert_eq!(signed_identity(2, ("other", APP.1), APP), Err("wrong_team"));
-        assert_eq!(signed_identity(2, (APP.0, "other"), APP), Err("wrong_bundle"));
+        assert_eq!(
+            signed_identity(2, (APP.0, "other"), APP),
+            Err("wrong_bundle")
+        );
         assert_eq!(signed_identity(2, APP, APP), Err("requirement_failed"));
         assert_eq!(signed_identity(0, APP, APP), Err("unverifiable"));
         assert_eq!(signed_identity(3, APP, APP), Ok(()));

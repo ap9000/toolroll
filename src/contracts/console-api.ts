@@ -137,6 +137,9 @@ export const CONSOLE_FORMS = {
   releaseApproval: formContract("POST /settings/release-approval", ["repo", "action", "password"]),
   // Finish green results automatically (auto-finish.ts): an approver's project switch; on takes a typed password.
   computerUse: formContract("POST /settings/computer-use/apps", ["repo", "app", "action", "password"]),
+  // The Mac's own pairing (local, signed) and a person's Stop for one viewing launch.
+  computerPair: formContract("POST /settings/computer-use/pair", ["csrf", "previous", "sessionId", "build", "spki", "signature"]),
+  computerStop: formContract("POST /settings/computer-use/stop", ["launchId"]),
   autoFinish: formContract("POST /settings/auto-finish", ["repo", "on", "password"]),
   // Flexible projects (flexible.ts, slice F1): turn on (the shown terms' digest and a password), lower (max), turn off.
   projectFlexible: formContract("POST /settings/project/flexible", ["repo", "action", "max", "digest", "password"]),

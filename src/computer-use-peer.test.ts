@@ -7,10 +7,11 @@ import { connectedPeer } from "./computer-use/native.js";
 import { acceptComputerPeer, computerMac, signedSessionKey } from "./computer-use/peer.js";
 import { addApprover } from "./scope.js";
 import { openStore } from "./store.js";
+import { fakePid } from "../test/fake-pid.js";
 
 const name = "0000000000000002.sock", secret = "ab".repeat(32);
 const identity = {
-  ok: true, ...toolrollApp, pid: 123, uid: process.geteuid!(), sessionId: "44",
+  ok: true, ...toolrollApp, pid: fakePid(), uid: process.geteuid!(), sessionId: "44",
   consoleSessionId: "44", codeDirectoryHash: "cd".repeat(20),
 };
 const keys = () => generateKeyPairSync("ec", { namedCurve: "prime256v1" });
@@ -115,7 +116,7 @@ test("CU21: connected without operations, content-free audit, directional MAC bi
   expect(connected.mac).toBe(mac(sessionKey, "console", connected));
   expect(events()).toHaveLength(1);
   expect(JSON.parse(String(events()[0]!.detail))).toEqual({ v: "cu.v1", event: "connection", outcome: "ok",
-    ...toolrollApp, pid: 123, uid: identity.uid, sessionId: "44", codeDirectoryHash: identity.codeDirectoryHash });
+    ...toolrollApp, pid: fakePid(), uid: identity.uid, sessionId: "44", codeDirectoryHash: identity.codeDirectoryHash });
   const pong = { ...connected, type: "pong", replyId: 2 };
   send({ ...pong, mac: mac(sessionKey, "app", { ...pong, replyId: 1 }) });
   expect(socket.destroyed).toBe(true);

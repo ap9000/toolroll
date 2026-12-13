@@ -2,6 +2,15 @@ name: Mac computer use
 
 on:
   workflow_dispatch:
+  # Before merge as well: a pull request from this repository that touches the bridge runs the signed lane.
+  pull_request:
+    paths:
+      - "src/computer-use/**"
+      - "src/computer-use*.ts"
+      - "tui/crates/toolroll-engine/src/peer_verify*"
+      - "mac/Sources/**/ComputerUse*.swift"
+      - "mac/Package.resolved"
+      - ".github/workflows/mac-computer-use.yml"
 
 permissions:
   contents: read
@@ -9,6 +18,8 @@ permissions:
 jobs:
   signed:
     name: Signed Mac bridge
+    # Signing secrets never reach a fork's pull request.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: macos-15
     timeout-minutes: 45
     steps:
