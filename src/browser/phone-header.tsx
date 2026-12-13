@@ -34,7 +34,7 @@ export function PhoneHeader({ workspace, title, back, states, current, trailing 
     {settings && <KOverlay kind="sheet" id="phone-settings" title="Settings" trigger={settings} onClose={() => setSettings(null)}>
       <a className="so-nav" href="/settings">All settings</a>
       <a className="so-nav" href="/settings/general?section=appearance">Appearance</a>
-      <a className="so-nav" href={shortcutsHref}>Keyboard Shortcuts</a>
+      <a className="so-nav" href={shortcutsHref}>Keyboard shortcuts</a>
       <a className="so-nav" href="/projects">Manage projects</a>
       <Account workspace={workspace} />
     </KOverlay>}

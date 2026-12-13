@@ -113,8 +113,6 @@
 .so-home-ask .k-composer-err:not(:empty) { overflow-wrap: anywhere; padding: 0 var(--tr-space-lg) var(--tr-space-md); }
 /* A lost connection puts a status line at the bottom of the shell. Give it its own space. */
 .so-workspace:has(.so-live-state:not(:empty)) .so-home-ask { padding-bottom: calc(48px + var(--safe-bottom)); }
-[data-view] .so-work .so-work-hero { padding: var(--tr-space-sm) var(--tr-space-xs) var(--tr-space-md); color: var(--tr-text-secondary); font-size: 14px; }
-[data-view] .so-work .so-work-hero h1 { margin: 0; font: var(--tr-type-large-title); letter-spacing: -.025em; color: var(--tr-text-primary); }
 /* Keep evidence next to the title, even on a phone. */
 .so-work-list.so-inset .k-row { grid-template-columns: 22px minmax(0, 1fr) auto; grid-template-areas: "c t a" "c m a" "c d a"; }
 .so-work-list .k-row-t { white-space: normal; }

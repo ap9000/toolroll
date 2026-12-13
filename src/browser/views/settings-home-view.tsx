@@ -165,7 +165,7 @@ function HubView({ facts, flags }: { facts: SettingsFacts; flags: Record<string,
         </KSettingsSection>
       ) : null}
       <SettingsNavList label="Settings groups">
-        <SettingsNavLink href={shortcutsHref} icon="monitor" title="Keyboard Shortcuts" status="Find or change a shortcut" />
+        <SettingsNavLink href={shortcutsHref} icon="keyboard" title="Keyboard shortcuts" status="Find or change a shortcut" />
         <SettingsNavLink href="/settings/general?section=appearance" icon="monitor" title="Appearance" status={themeWords(facts.theme)} />
         {groups.map(([label, slug, href]) => (
           <SettingsNavLink
@@ -989,7 +989,7 @@ export function SettingsHomeView({ group, facts }: { group: SettingsGroup; facts
   const shortcuts = searchOf(usePagePath()).get("section") === "shortcuts" && group === "hub";
   const loading = <KNote>Loading shortcuts…</KNote>;
   return <SettingsNavContext.Provider value={nav}>{shortcuts
-    ? <KSettingsShell group="general" title="Keyboard Shortcuts" back="/settings">
+    ? <KSettingsShell group="general" title="Keyboard shortcuts" back="/settings">
       {interactive ? <React.Suspense fallback={loading}><KeyboardSettings key={facts.name} user={facts.name} /></React.Suspense> : loading}
     </KSettingsShell> : groupPage(group, facts)}</SettingsNavContext.Provider>;
 }

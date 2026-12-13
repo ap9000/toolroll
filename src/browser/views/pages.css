@@ -60,13 +60,13 @@
 .demo-hint-title { font-size: 1.375rem; font-weight: 600; letter-spacing: -.01em; margin: 0 0 .35rem; }
 .demo-hint-sub { color: var(--so-muted); font-size: .875rem; margin: 0 0 1rem; }
 .demo-suggestions { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem; margin: 0; padding: 0; border: 0; background: none; }
-.demo-chat .demo-suggestions button { min-height: 2.25rem; border-radius: 999px; padding: .3rem .9rem; border: 1px solid var(--so-line); background: var(--so-paper); color: var(--so-muted); font-weight: 500; box-shadow: none; }
+.demo-chat .demo-suggestions button { min-height: 2.25rem; border-radius: 999px; padding: .3rem .9rem; border: 1px solid transparent; background: var(--so-field); color: var(--so-muted); font-weight: 500; box-shadow: none; }
 @media (hover: hover) and (pointer: fine) {
-  .demo-chat .demo-suggestions button:hover { color: var(--so-ink); border-color: var(--so-input-line); background: var(--so-soft); }
+  .demo-chat .demo-suggestions button:hover { color: var(--so-ink); background: color-mix(in srgb, var(--so-field) 70%, var(--so-ink) 8%); }
 }
-.demo-composer { position: sticky; bottom: 0; margin: 0; padding: .75rem 0 1rem; border: 0; border-radius: 0; box-shadow: none; background: linear-gradient(to bottom, transparent, var(--so-paper) 1.25rem); }
+.demo-composer { position: sticky; bottom: 0; margin: 0; padding: .75rem 0 1rem; border: 0; border-radius: 0; box-shadow: none; background: linear-gradient(to bottom, transparent, var(--tr-surface-cell) 1.25rem); }
 .demo-composer-card { display: flex; flex-direction: column; gap: .35rem; padding: .7rem .7rem .55rem .9rem; border: 1px solid transparent; border-radius: 1rem; background: var(--so-composer); box-shadow: var(--so-pill-shadow); transition: border-color .12s var(--so-ease-out), box-shadow .12s var(--so-ease-out); }
-.demo-composer-card:focus-within { border-color: var(--so-muted); box-shadow: 0 0 0 3px var(--so-soft); }
+.demo-composer-card:focus-within { box-shadow: 0 0 0 3px var(--so-signal-soft); }
 .demo-chat .demo-composer textarea { width: 100%; min-height: 1.6rem; max-height: 12rem; field-sizing: content; padding: .15rem 0; border: 0; border-radius: 0; background: none; box-shadow: none; resize: none; font-size: .9375rem; line-height: 1.55; }
 .demo-chat .demo-composer textarea:focus-visible { outline: 0; }
 .demo-composer-bar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
