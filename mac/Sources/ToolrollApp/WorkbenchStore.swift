@@ -196,6 +196,8 @@ public final class WorkbenchStore {
     private var pendingLeadResumePrompt: String? = nil
     private var returnToLeadAfterProjectAdd: Bool = false
     public var isForkSheetOpen: Bool = false
+    /// A workflow card decision, opened from Needs you or the deck (FlowDecisionSheet).
+    public var flowDecision: FlowDecisionSession?
     public var isPhonePairSheetOpen: Bool = false
     var shortcutRevision = 0
     var settingsPane: SettingsPane = .general {
@@ -538,6 +540,8 @@ public final class WorkbenchStore {
             guard let self else { return }
             if let itemId = card.roadmapItemId {
                 self.openRoadmap(itemId: itemId)
+            } else if flowCardRef(href: card.href) != nil {
+                Task { await self.openFlowDecision(href: card.href) }
             } else if let taskId = card.taskId {
                 self.workspaceMode = .workbench
                 Task { await self.selectTask(taskId) }
@@ -3734,7 +3738,7 @@ public final class WorkbenchStore {
         }
     }
 
-    private func refreshWorkList() async {
+    func refreshWorkList() async {
         refreshAgentRequests(notifyNew: true)
         guard !activeProfile.isDemo, let client else { await refreshAll(); return }
         let order = needsOrder

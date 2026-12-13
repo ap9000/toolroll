@@ -1106,6 +1106,12 @@ struct WorkHomeView: View {
                 }
                 .buttonStyle(KitButtonStyle())
                 .padding([.horizontal, .bottom], 16)
+            } else if flowCardRef(href: need.action?.href) != nil {
+                Button("Decide") {
+                    Task { await store.openFlowDecision(href: need.action?.href) }
+                }
+                .buttonStyle(KitButtonStyle(.primary))
+                .padding([.horizontal, .bottom], 16)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -24,6 +24,13 @@ func renderWindowsForReview() async throws {
         ("sheet-newtask", CGSize(width: 620, height: 560), { AnyView(NewTaskSheet(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("sheet-pair", CGSize(width: 560, height: 560), { AnyView(PairWorkspaceSheet(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("sheet-fork", CGSize(width: 560, height: 520), { AnyView(ForkTaskSheet(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
+        ("flow-decision", CGSize(width: 520, height: 470), { s in
+            let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("ToolrollCoreTests/Fixtures/flow-view-demo.json")
+            let view = try! JSONDecoder().decode(FlowDecisionView.self, from: Data(contentsOf: url))
+            let session = FlowDecisionSession(flow: view.flow, card: view.cards.first { $0.id == 6 }!)
+            return AnyView(FlowDecisionSheet(store: s, session: session))
+        }, { _ in }),
         ("home", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("lead", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { $0.openLeadCanvas() }),
         ("sidebar", CGSize(width: 300, height: 820), { AnyView(InboxSidebarView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),

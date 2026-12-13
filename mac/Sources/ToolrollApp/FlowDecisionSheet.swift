@@ -1,0 +1,182 @@
+import SwiftUI
+import ToolrollCore
+
+/// A workflow card's decision, native: approve or send back, pick an option, or reply. Anything with more authority
+/// (a subagent's question, allowing browser use) opens the flow page instead.
+struct FlowDecisionSheet: View {
+    @Bindable var store: WorkbenchStore
+    let session: FlowDecisionSession
+    @Environment(\.dismiss) private var dismiss
+    @State private var note = ""
+    @State private var draft = ""
+    @State private var sending = false
+
+    private var card: FlowDecisionCard { session.card }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            header
+            if let draftCard = card.draft, case .decide = card.ask {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(draftCard.title.isEmpty ? "Draft" : draftCard.title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(ToolrollPalette.muted)
+                    TextEditor(text: $draft)
+                        .font(.system(size: 13))
+                        .scrollContentBackground(.hidden)
+                        .padding(8)
+                        .frame(minHeight: 120, maxHeight: 220)
+                        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .accessibilityLabel("Draft")
+                }
+            } else if let output = card.outputs?.last, !output.text.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(output.title.isEmpty ? "Latest step" : output.title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(ToolrollPalette.muted)
+                    ScrollView {
+                        Text(output.text)
+                            .font(.system(size: 13))
+                            .foregroundStyle(ToolrollPalette.ink)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 180)
+                    .padding(10)
+                    .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+            }
+            controls
+        }
+        .padding(22)
+        .frame(width: 520)
+        .background(ToolrollPalette.ground)
+        .onAppear { draft = card.draft?.text ?? "" }
+        .disabled(sending)
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(card.title)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(ToolrollPalette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            Text("\(session.flow.name) · \(session.flow.project)")
+                .font(.system(size: 12))
+                .foregroundStyle(ToolrollPalette.muted)
+            if let waiting = card.waiting, !waiting.isEmpty {
+                Text(waiting)
+                    .font(.system(size: 13))
+                    .foregroundStyle(ToolrollPalette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 4)
+            }
+        }
+    }
+
+    @ViewBuilder private var controls: some View {
+        switch card.ask {
+        case .decide:
+            noteField(placeholder: "Note for the workflow (optional)")
+            HStack {
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Send back") { send { await store.decideFlow(session, decision: .sendBack, note: note, draft: nil) } }
+                    .buttonStyle(KitButtonStyle(.ghost))
+                Button("Approve") {
+                    let edited = card.draft != nil && draft != card.draft?.text ? draft : nil
+                    send { await store.decideFlow(session, decision: .approve, note: note, draft: edited) }
+                }
+                .buttonStyle(KitButtonStyle(.primary))
+                .keyboardShortcut(.defaultAction)
+            }
+        case .choose(let choose):
+            VStack(alignment: .leading, spacing: 8) {
+                if !choose.summary.isEmpty {
+                    Text(choose.summary)
+                        .font(.system(size: 13))
+                        .foregroundStyle(ToolrollPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(choose.options) { option in
+                    Button {
+                        send { await store.chooseFlow(session, entry: choose.entry, option: option, reply: nil) }
+                    } label: {
+                        Text(option.label)
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            replyRow(choose)
+        case .reply(let choose):
+            replyRow(choose)
+        case .elsewhere(let reason):
+            Text(reason)
+                .font(.system(size: 13))
+                .foregroundStyle(ToolrollPalette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            openRow
+        case .none:
+            Text("Nothing on this card waits on you now.")
+                .font(.system(size: 13))
+                .foregroundStyle(ToolrollPalette.muted)
+            openRow
+        }
+    }
+
+    private func noteField(placeholder: String) -> some View {
+        TextField(placeholder, text: $note, axis: .vertical)
+            .textFieldStyle(.plain)
+            .font(.system(size: 13))
+            .lineLimit(1...4)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func replyRow(_ choose: FlowDecisionCard.Choose) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            noteField(placeholder: choose.options.isEmpty ? "Your reply" : "Or reply in your own words")
+            HStack {
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Send") { send { await store.chooseFlow(session, entry: choose.entry, option: nil, reply: note) } }
+                    .buttonStyle(KitButtonStyle(.primary))
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+    }
+
+    private var openRow: some View {
+        HStack {
+            Button("Cancel") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+            Spacer()
+            Button("Open workflow") {
+                store.openInBrowser(path: "\(session.flow.href)?card=\(card.id)")
+                dismiss()
+            }
+            .buttonStyle(KitButtonStyle(.primary))
+            .keyboardShortcut(.defaultAction)
+        }
+    }
+
+    private func send(_ act: @escaping () async -> Bool) {
+        sending = true
+        Task {
+            let done = await act()
+            sending = false
+            if done { dismiss() }
+        }
+    }
+}
