@@ -1408,23 +1408,29 @@ await journey("console", SCRIPTED, "Scheduled work: an old link to routines land
   return { landed: new URL(page.url()).pathname };
 });
 
-await journey("pages", SCRIPTED, "Settings: the theme switches to dark and the accent to Emerald, and both stay", [], async () => {
-  // Settings → General → Appearance: the theme is three buttons; Emerald is no longer one of the six listed accents,
-  // so it goes in as your own colour (the same stored accent).
+await journey("pages", SCRIPTED, "Settings: the color scheme, theme and accent persist across pages", [], async () => {
   await page.goto(`${base}/settings/general#appearance`);
-  await Promise.all([page.waitForNavigation(), page.click('form[action="/settings/appearance"] button[value="dark"]')]);
-  await page.locator("details.k-disclose:has(#accent-own)").evaluate(el => { el.open = true; });
-  await page.fill("#accent-hex", "#009473");
-  if (!(await kitSave(page, page.locator("#accent-own")))) throw new Error("the accent had nothing to save");
+  await untilHydrated(page);
+  const option = (group, name) => page.getByRole("group", { name: group, exact: true }).getByRole("button", { name, exact: true });
+  const theme = name => page.getByRole("radiogroup", { name: "Theme" }).getByRole("radio", { name, exact: true });
+  const choose = async control => {
+    const [saved] = await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).pathname === "/settings/appearance" && r.request().method() === "POST"),
+      control.click(),
+    ]);
+    if (!saved.ok() || !(await saved.json()).saved) throw new Error("Appearance didn't save");
+  };
+  await choose(option("Color scheme", "Dark"));
+  await choose(theme("Fern Print"));
+  await choose(option("Accent", "Theme"));
   await page.goto(`${base}/chat`);
-  if ((await page.locator("html").getAttribute("data-theme")) !== "dark") throw new Error("the theme didn't stay dark");
-  if ((await page.locator('style[data-accent="#009473"]').count()) !== 1) throw new Error("the accent didn't stay Emerald");
+  const look = await page.locator("html").evaluate(el => [el.dataset.scheme, el.dataset.theme, el.dataset.accent]);
+  if (look.join("/") !== "dark/fern-print/theme") throw new Error(`Chat opened with ${look.join("/")}`);
   await page.goto(`${base}/settings/general#appearance`);
-  await Promise.all([page.waitForNavigation(), page.click('form[action="/settings/appearance"] button[value="system"]')]);
-  await page.selectOption("#accent select[name=accent]", "#c0267e");
-  if (!(await kitSave(page, page.locator("#accent")))) throw new Error("the accent had nothing to save");
-  await page.goto(`${base}/chat`);
-  if ((await page.locator('style[data-accent="#c0267e"]').count()) !== 1) throw new Error("the accent didn't go back to Chart magenta");
+  await untilHydrated(page);
+  if (await theme("Fern Print").getAttribute("aria-checked") !== "true") throw new Error("The saved theme wasn't selected");
+  await choose(theme("System"));
+  await choose(option("Color scheme", "Auto"));
 });
 
 await journey("pages", SCRIPTED, "Search finds the project and a task", [], async () => {
@@ -3639,6 +3645,11 @@ await journey("easy-start", SCRIPTED, "A new laptop install opens signed in with
   // Added at once; the builder `up` runs takes it on within a moment (no "Start taking work" for a person to press).
   const addedAt = Date.now();
   await until("the project step done", async () => {
+    const later = on.getByRole("link", { name: "Later", exact: true });
+    if (await later.count()) {
+      await Promise.all([on.waitForNavigation(), later.click()]);
+      await waitFor(on.locator("[data-welcome]"), "Welcome after deferring appearance", { seen: () => saysNow(on) });
+    }
     if (await on.locator('[data-step="project"][data-done="1"]').count() > 0) return true;
     await on.reload();
     return false;
