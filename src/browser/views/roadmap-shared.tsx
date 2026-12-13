@@ -33,8 +33,8 @@ function dispatchRoadmap(action: RoadmapShortcutAction): boolean {
 }
 
 function createRoadmapShortcutDelegate(): ShortcutDelegate {
-  // Help follows the account binding. Leave bookmarking to the browser.
-  const local = ROADMAP_SHORTCUTS.filter(one => one.web.kind !== "help" && !["Cmd+D", "Shift+Cmd+,", "Opt+Shift+F"].includes(one.keys));
+  // Help follows the account binding. Leave bookmarking (Cmd+D) to the browser.
+  const local = ROADMAP_SHORTCUTS.filter(one => one.web.kind !== "help" && one.keys !== "Cmd+D");
   const roadmapMap = buildLookup(local);
   let pending: "g" | "m" | null = null;
   let pendingTimer: number | null = null;
@@ -77,9 +77,19 @@ function createRoadmapShortcutDelegate(): ShortcutDelegate {
         if (act.kind === "help") return true;
         return act.kind === "roadmap" && DETAIL_DRAWER_ACTIONS.has(act.action);
       };
+      // Option+Shift+F clears every filter; no browser claims it.
+      if (event.altKey && event.shiftKey && !event.metaKey && !event.ctrlKey && (event.key.toLowerCase() === "f" || event.code === "KeyF")) {
+        if (ctx.helpOpen() || ctx.inEditable || blockedByDialog) return true;
+        const act = roadmapMap.single.get("Opt+Shift+F");
+        if (act !== undefined && allowedInContext(act) && run(act)) event.preventDefault();
+        return true;
+      }
       if (event.metaKey || event.ctrlKey) {
         if (ctx.helpOpen() || ctx.inEditable || blockedByDialog) return true;
-        const modKey = "Cmd+" + (event.key.length === 1 ? event.key.toUpperCase() : event.key);
+        // Shift+Cmd+, opens display options; other Command chords match only without Shift or Option.
+        const comma = event.shiftKey && !event.altKey && (event.key === "," || event.key === "<" || event.code === "Comma");
+        if (!comma && (event.shiftKey || event.altKey)) return true;
+        const modKey = comma ? "Shift+Cmd+," : "Cmd+" + (event.key.length === 1 ? event.key.toUpperCase() : event.key);
         const act = roadmapMap.single.get(modKey);
         if (act !== undefined && allowedInContext(act) && run(act)) event.preventDefault();
         return true;

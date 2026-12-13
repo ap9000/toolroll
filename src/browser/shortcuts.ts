@@ -199,7 +199,8 @@ export function installShortcuts(user = ""): () => void {
       if (act && run(act)) { clearPending(); event.preventDefault(); return; }
     }
 
-    if (key === null) return;
+    // Option+Shift chords (Roadmap's clear-filters) have no binding key; the Roadmap's own allow-list decides them.
+    if (key === null && !(isRoadmapPath() && event.altKey && event.shiftKey && !event.metaKey && !event.ctrlKey)) return;
     if (isRoadmapPath()) {
       if (roadmapDelegate !== null) roadmapDelegate.handleKey(event, { single, afterG, inEditable, inDialog, helpOpen, toggleHelp, runGlobal: run });
       return;
