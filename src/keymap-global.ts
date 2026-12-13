@@ -97,7 +97,7 @@ const PLAN_SELECTORS = ['form[action$="/plan"] button[type="submit"]'] as const;
 export const GLOBAL_SHORTCUTS: readonly Shortcut[] = [
   { scope: "global", keys: "n", command: "N", says: "new task", web: { kind: "go", href: "/tasks/new" }, tui: "new" },
   { scope: "global", keys: "c", says: "new task", web: { kind: "go", href: "/tasks/new" }, tui: "new" },
-  { scope: "global", keys: "a", says: "Approve or Accept (presses the button on the page)", web: { kind: "press", selectors: INK_ACT_SELECTORS }, tui: "ink" },
+  { scope: "global", keys: "a", says: "Approve or Accept (focuses Approve, presses Accept)", web: { kind: "press", selectors: INK_ACT_SELECTORS }, tui: "ink" },
   { scope: "global", keys: "b", says: "Send back (opens its note)", web: { kind: "press", selectors: SEND_BACK_SELECTORS }, tui: "send-back" },
   { scope: "global", keys: "r", says: "Retry (presses the button on the page)", web: { kind: "press", selectors: RETRY_SELECTORS }, tui: "retry" },
   { scope: "global", keys: "p", says: "Ask for a plan (presses the button on the page)", web: { kind: "press", selectors: PLAN_SELECTORS }, tui: "plan" },

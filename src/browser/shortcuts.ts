@@ -1,6 +1,6 @@
 /**
  * The console's keyboard shortcuts in the workspace (keymap-global.ts, one table with the terminal UI):
- * - Global: n / c new task, a/b/r/p press the page's Approve/Accept, Send back, Retry, Plan, / search,
+ * - Global: n / c new task, a focuses Approve or presses Accept, b/r/p press Send back, Retry, Plan, / search,
  *   g h / g t Work, g r Roadmap, ? shortcuts list, and j/k row navigation.
  * - Roadmap shortcuts are registered lazily by the Roadmap chunk (`registerRoadmapShortcuts`) so non-Roadmap
  *   pages never bundle Roadmap's shortcut table or dispatch code.
@@ -38,11 +38,12 @@ function pressable(el: Element): el is HTMLElement {
   return el.getClientRects().length > 0;
 }
 
-/** Press the first pressable match exactly as a click would; a submit whose form isn't complete shows validity. */
+/** An approval needs a real press. Focus its button and leave activation to the person. */
 function press(selectors: readonly string[]): boolean {
   for (const selector of selectors) {
     for (const el of Array.from(document.querySelectorAll(selector))) {
       if (!pressable(el)) continue;
+      if (el.hasAttribute("data-ink-approve")) { el.focus(); return true; }
       const form = el instanceof HTMLButtonElement ? el.form : null;
       if (form !== null && (el as HTMLButtonElement).type === "submit" && !form.checkValidity()) { form.reportValidity(); return true; }
       el.click();
