@@ -1,5 +1,6 @@
 import { useTurnEscape } from "../turn-escape.js";
-import { useContext, useEffect, useRef, useState, type ReactElement } from "react";
+import { patchIndex, ReplyDiff } from "../reply-diff.js";
+import { useMemo, useContext, useEffect, useRef, useState, type ReactElement } from "react";
 import { keyed } from "../mutation-key.js";
 import { KActs, KButton, KLinkButton, KNotice, KNote, KTextarea } from "../ui/kit/index.js";
 import { FormToken, PostForm, ReauthProof, StepUpField } from "../ui/index.js";
@@ -8,6 +9,8 @@ import type {
   BrowserCodeNoticeView, BrowserCodeShippingView, BrowserCodeThreadView,
   BrowserDirectChatAgent, BrowserDirectChatDetailView, BrowserDirectChatModelItem, BrowserDirectChatShipView, BrowserDirectChatsListView,
 } from "./extra-types.js";
+
+function formatReply(text: string) { return <LinkedText text={text} />; }
 
 function LinkedText({ text }: { text: string }) {
   const pattern = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|`([^`\n]+)`|\*\*([^*\n]+)\*\*|(https?:\/\/[^\s<>]+)/g;
@@ -48,6 +51,7 @@ export function CodeThreadView({ view }: { view: BrowserCodeThreadView }) {
   const [requestPasswords, setRequestPasswords] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [changes, setChanges] = useState<{ loaded: boolean; status: string; diff: string; truncated: boolean; error: string } | null>(null);
+  const paths = useMemo(() => patchIndex(changes?.diff ?? ""), [changes?.diff]);
   const [changesBusy, setChangesBusy] = useState(false);
   const convRef = useRef<HTMLDivElement>(null);
   useTurnEscape(Boolean(selected && selected.turnId && CODE_ACTIVE_STATUSES.has(selected.status)), () =>
@@ -292,7 +296,7 @@ export function CodeThreadView({ view }: { view: BrowserCodeThreadView }) {
                     return (
                       <article key={item.id} className={`coding-message${role === "You" ? " coding-user" : ""}`} data-coding-item={item.id}>
                         <strong>{role}</strong>
-                        <div className="coding-text"><LinkedText text={item.text} /></div>
+                        <div className="coding-text">{role === "You" ? <LinkedText text={item.text} /> : <ReplyDiff text={item.text} paths={paths} format={formatReply} />}</div>
                       </article>
                     );
                   }
@@ -697,6 +701,7 @@ function DirectReply({ thread, turn }: { thread: string; turn: string }) {
 }
 
 export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailView }) {
+  const paths = useMemo(() => patchIndex(view.diff.diffText), [view.diff.diffText]);
   const csrf = useContext(FormToken);
   const models = view.models ?? [];
   const agents = chatAgentsOf(view.agents, models);
@@ -806,7 +811,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
             {t.assistantText.trim() !== "" && (
               <>
                 <p><b>{t.providerLabel ?? view.providerLabel}</b></p>
-                <p className="pre-wrap">{t.assistantText}</p>
+                <p className="pre-wrap"><ReplyDiff text={t.assistantText} paths={paths} /></p>
               </>
             )}
             {t.errorText !== null && <KNotice>{t.errorText}</KNotice>}

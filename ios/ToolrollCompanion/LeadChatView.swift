@@ -47,6 +47,28 @@ struct LeadChatView: View {
     @Bindable var chat: LeadChatModel
     @State private var showThreads = false
     @State private var openTask: OpenTask?
+    @State private var diffOptions: [DiffRoute] = []
+    @State private var showingFiles = false
+    @State private var missingDiff = false
+
+    private var replyDiff: ((String) -> Void)? {
+        guard case .task(let task) = chat.thread else { return nil }
+        return { text in
+            Task {
+                await appState.loadDiff(task)
+                guard chat.thread == .task(task) else { return }
+                guard let diff = appState.diff(task).value, let run = diff.run else { missingDiff = true; return }
+                diffOptions = diff.files.filter { DiffReviewEngine.mentions($0.path, in: text) }.map {
+                    DiffRoute(task: task, run: run, file: $0.file, path: $0.path, additions: $0.additions, deletions: $0.deletions)
+                }
+                if let only = diffOptions.first, diffOptions.count == 1 {
+                    openTask = OpenTask(id: task, diff: only)
+                } else if diffOptions.isEmpty { missingDiff = true }
+                else { showingFiles = true }
+            }
+        }
+    }
+
     @State private var showOpenOnMac = false
     @State private var handoffTask: String?
     @State private var atBottom = true
@@ -67,6 +89,7 @@ struct LeadChatView: View {
 
     struct OpenTask: Identifiable {
         let id: String
+        var diff: DiffRoute? = nil
     }
 
     struct ViewerTarget: Identifiable {
@@ -153,7 +176,10 @@ struct LeadChatView: View {
         }
         .sheet(item: $openTask) { target in
             NavigationStack {
-                TaskDetailView(appState: appState, taskId: target.id)
+                Group {
+                    if let diff = target.diff { DiffFileView(appState: appState, route: diff) }
+                    else { TaskDetailView(appState: appState, taskId: target.id) }
+                }
                     .navigationDestination(for: Route.self) { route in
                         switch route {
                         case .task(let id): TaskDetailView(appState: appState, taskId: id)
@@ -165,7 +191,13 @@ struct LeadChatView: View {
                     }
             }
         }
-        .onChange(of: chat.thread) { _, _ in openTask = nil }
+        .confirmationDialog("Open diff", isPresented: $showingFiles) {
+            ForEach(diffOptions, id: \.file) { file in
+                Button(file.path) { openTask = OpenTask(id: file.task, diff: file) }
+            }
+        }
+        .alert("No matching file in the current changes.", isPresented: $missingDiff) { Button("OK") {} }
+        .onChange(of: chat.thread) { _, _ in openTask = nil; showingFiles = false; diffOptions = [] }
         .userActivity(Self.handoffActivity, isActive: chat.handoffURL != nil && chat.tab == .lead) { activity in
             activity.title = chat.threadTitle
             activity.webpageURL = chat.handoffURL
@@ -297,6 +329,7 @@ struct LeadChatView: View {
                             onEdit: { chat.edit($0) },
                             onRemove: { chat.remove($0) },
                             loader: chat.attachmentLoader,
+                            onOpenDiff: replyDiff,
                             onOpenAttachment: { open($0) },
                             canActOnCards: chat.canActOnCards,
                             actingCards: chat.actingCards,

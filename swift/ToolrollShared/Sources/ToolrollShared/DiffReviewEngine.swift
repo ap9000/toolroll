@@ -253,3 +253,13 @@ public extension DiffReviewEngine {
         return messageQuote(path: path, start: range.lowerBound, old: old, lines: picked.map { $0.1 })
     }
 }
+
+extension DiffReviewEngine {
+    /// Exact repository paths only. A basename elsewhere in the reply is ambiguous.
+    public static func mentions(_ path: String, in reply: String) -> Bool {
+        guard !path.isEmpty else { return false }
+        let escaped = NSRegularExpression.escapedPattern(for: path)
+        let pattern = #"(?<![\p{L}\p{N}._@/\-])"# + escaped + #"(?![\p{L}\p{N}_@/\-]|\.[\p{L}\p{N}])"#
+        return reply.range(of: pattern, options: .regularExpression) != nil
+    }
+}

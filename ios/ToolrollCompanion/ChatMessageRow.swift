@@ -14,6 +14,7 @@ struct ChatMessageRow: View {
     let onEdit: (String) -> Void
     let onRemove: (String) -> Void
     let loader: ChatAttachmentLoader
+    var onOpenDiff: ((String) -> Void)? = nil
     var onOpenAttachment: (PhoneChatAttachment) -> Void = { _ in }
     var canActOnCards = false
     var actingCards: Set<Int> = []
@@ -69,7 +70,12 @@ struct ChatMessageRow: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
-                .contextMenu { textMenu(message.text) }
+                .contextMenu {
+                    if let onOpenDiff {
+                        Button("Open diff") { onOpenDiff(message.text) }
+                    }
+                    textMenu(message.text)
+                }
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("\(leadName) said")
             case .pending(let entry):

@@ -57,3 +57,9 @@ func quoteSides() {
     #expect(DiffReviewEngine.messageQuote(path: "a", range: 3...3, old: true, lines: lines) == "a:3 (old)\n````\n```\n````\n")
     #expect(DiffReviewEngine.messageQuote(path: "a", range: 3...4, old: false, lines: lines) == nil)
 }
+
+@Test func replyFilePaths() {
+    #expect(DiffReviewEngine.mentions("src/a.swift", in: "See `src/a.swift:3`."))
+    #expect(!DiffReviewEngine.mentions("a.swift", in: "See src/a.swift."))
+    #expect(!DiffReviewEngine.mentions("src/a.swift", in: "See src/a.swift.old"))
+}

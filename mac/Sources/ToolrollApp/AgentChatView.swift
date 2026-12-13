@@ -73,7 +73,7 @@ public struct AgentChatView: View {
     private var parsedDiffFiles: [ParsedUnifiedDiffFile] {
         let all = DiffReviewEngine.parseUnifiedDiff(activeScopedDiff.diffText)
         guard let targetFile = selectedDiffFileFilter else { return all }
-        let matched = all.filter { $0.path == targetFile || $0.path.hasSuffix("/\(targetFile)") }
+        let matched = all.filter { $0.path == targetFile }
         return matched.isEmpty ? all : matched
     }
 
@@ -1047,6 +1047,17 @@ public struct AgentChatView: View {
                         } else {
                             NativeMarkdownView(markdown: msg.text, compact: true, bodyFontSize: 13.5)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                                .contextMenu {
+                                    let paths = gitDiff.changedFiles.filter { DiffReviewEngine.mentions($0, in: msg.text) }
+                                    ForEach(paths, id: \.self) { path in
+                                        Button(paths.count == 1 ? "Open diff" : "Open diff for \(path)") {
+                                            clearChatDiffSelection()
+                                            selectedDiffFileFilter = path
+                                            store.isChatDiffDrawerOpen = true
+                                            Task { await store.setChatDiffScope(.branch, threadId: thread.id) }
+                                        }
+                                    }
+                                }
                         }
                     } else if !msg.isStreaming && !msg.isError {
                         Text(msg.status == "stopped"

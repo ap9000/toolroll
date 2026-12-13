@@ -1219,6 +1219,21 @@ impl App {
         // The Diff tab's keys apply only when the Detail panel is focused (never stealing j/k or n from the task list).
         if self.effective_focus() == Focus::Detail && !self.chat_focused() && self.tab == Tab::Diff
         {
+            if key.code == KeyCode::Char('O') {
+                if let Some(id) = self.thread_selected() {
+                    let reply = self.threads.view.as_ref().filter(|v| v.id == id)
+                        .and_then(|v| v.facts.as_ref()?.turn.as_ref()?.end_words.as_deref())
+                        .or_else(|| self.threads.direct_turns.get(&id)?.last().map(|t| t.assistant_text.as_str()));
+                    if let (Some(reply), Some(diff)) = (reply, self.diff.as_ref().filter(|d| d.task == id)) {
+                        let words: Vec<_> = reply.split(|c: char| !(c.is_alphanumeric() || "._@/-".contains(c))).collect();
+                        if let Some(i) = diff.files.iter().position(|f| words.iter().any(|w| w.trim_end_matches('.') == f.path)) {
+                            return self.select_diff_file(i);
+                        }
+                    }
+                    self.say(Tone::Said, "No changed file found in the last reply.");
+                    return vec![];
+                }
+            }
             if key.code == KeyCode::Char('Q') { return self.quote_line(); }
             if let Some(action) = self.prefs.settings.keymap.lookup(Scope::Diff, &key) {
                 return self.run_action(action);
