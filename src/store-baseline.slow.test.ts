@@ -101,14 +101,14 @@ function snapshot(file: string) {
   }
 }
 
-const ALL_STEPS = ["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers", "direct-chat-spend", "every-agent", "pi-threads", "plugin-bundles", "acp-check-repo", "fast-owner", "limit-samples", "run-crash-recoveries", "engine-base", "engine-triggers", "task-agents", "lead-step", "review-loop-v1", "roadmap", "storage-policy", "passkey-update-verb", "wait-until-landed", "dispatch-skip", "project-review-check", "grok-credential", "move-to-roadmap", "plan-committee", "library", "appearance"];
+const ALL_STEPS = ["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers", "direct-chat-spend", "every-agent", "pi-threads", "plugin-bundles", "acp-check-repo", "fast-owner", "limit-samples", "run-crash-recoveries", "engine-base", "engine-triggers", "task-agents", "lead-step", "review-loop-v1", "roadmap", "storage-policy", "passkey-update-verb", "wait-until-landed", "dispatch-skip", "project-review-check", "grok-credential", "move-to-roadmap", "plan-committee", "library", "appearance", "computer-use"];
 
-describe("schema v224 baseline & v190..v224 live compatibility", () => {
-  test("BASELINE_SCHEMA executes cleanly to v224 digest without unused eval tables", () => {
-    expect(BASELINE_SCHEMA_VERSION).toBe(224);
-    expect(SCHEMA_VERSION).toBe(224);
+describe("schema v225 baseline & v190..v225 live compatibility", () => {
+  test("BASELINE_SCHEMA executes cleanly to v225 digest without unused eval tables", () => {
+    expect(BASELINE_SCHEMA_VERSION).toBe(225);
+    expect(SCHEMA_VERSION).toBe(225);
     expect(MIN_COMPAT_SCHEMA_VERSION).toBe(190);
-    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224]);
+    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225]);
 
     const db = new DatabaseSync(":memory:");
     try {
@@ -138,20 +138,20 @@ describe("schema v224 baseline & v190..v224 live compatibility", () => {
       expect(tables).toContain("dispatch_skip");
       expect(tables).toContain("project_review_check");
       expect(tables).toContain("task_plan_mode");
-      expect(tables.filter(name => !name.startsWith("memory_search_") && !name.startsWith("library_search_fts_"))).toHaveLength(413);
+      expect(tables.filter(name => !name.startsWith("memory_search_") && !name.startsWith("library_search_fts_"))).toHaveLength(419);
     } finally {
       db.close();
     }
   });
 
-  test("fresh open initializes at v224 directly with zero migrations and idempotent reopen", () => {
+  test("fresh open initializes at v225 directly with zero migrations and idempotent reopen", () => {
     const dir = scratch();
     const file = join(dir, "fresh.db");
     const steps: string[] = [];
     const s = openStore(file, { migrationStep: step => steps.push(step) });
     try {
       expect(steps).toEqual([]);
-      expect(readSchemaVersion(s.handle)).toEqual({ ok: true, version: 224 });
+      expect(readSchemaVersion(s.handle)).toEqual({ ok: true, version: 225 });
       expect(schemaShape(s.handle)).toBe(BASELINE_SHAPE_SHA256);
       const id = s.handle.prepare("SELECT singleton, workspace_id, recovery_generation FROM workspace_identity").get();
       expect(id).toMatchObject({ singleton: 1 });
@@ -167,7 +167,7 @@ describe("schema v224 baseline & v190..v224 live compatibility", () => {
     expect(snapshot(file)).toEqual(before);
   });
 
-  test("baselineFile at v224 opens idempotently with zero migrations", () => {
+  test("baselineFile at v225 opens idempotently with zero migrations", () => {
     const dir = scratch();
     const file = baselineFile(join(dir, "seeded.db"));
     const steps: string[] = [];
@@ -177,7 +177,7 @@ describe("schema v224 baseline & v190..v224 live compatibility", () => {
   });
 
   test.each([190, 191, 192, 193, 194, 195, -190, -191, -192, -193, -194, -195])(
-    "v%s database with populated history and leftover legacy tables upgrades to v224 preserving all rows",
+    "v%s database with populated history and leftover legacy tables upgrades to v225 preserving all rows",
     version => {
       const dir = scratch();
       const file = join(dir, `compat-${version}.db`);
@@ -209,7 +209,7 @@ describe("schema v224 baseline & v190..v224 live compatibility", () => {
       const upgraded = openStore(file, { migrationStep: step => steps.push(step) });
       try {
         expect(steps).toEqual(ALL_STEPS);
-        expect(readSchemaVersion(upgraded.handle)).toEqual({ ok: true, version: 224 });
+        expect(readSchemaVersion(upgraded.handle)).toEqual({ ok: true, version: 225 });
         expect(upgraded.handle.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
         expect(upgraded.handle.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
       } finally {
@@ -217,7 +217,7 @@ describe("schema v224 baseline & v190..v224 live compatibility", () => {
       }
 
       const after = snapshot(file);
-      expect(after.version?.["version"]).toBe(224);
+      expect(after.version?.["version"]).toBe(225);
       expect(after.rows).toEqual(before.rows);
       expect(statSync(file).ino).toBe(inode.ino);
       expect(statSync(file).dev).toBe(inode.dev);
@@ -271,7 +271,7 @@ describe("schema v224 baseline & v190..v224 live compatibility", () => {
     } finally {
       upgraded.close();
     }
-    expect(snapshot(file).rows).toEqual(before.rows);
+    expect(snapshot(file).rows).toEqual({ ...before.rows, task_scope: before.rows["task_scope"]!.map(row => ({ ...row, computer_use_json: null })) });
   });
 
   test("a real v197 file, whose acp_check_request an earlier rebuild stored with a quoted name, migrates to the baseline's shape", () => {

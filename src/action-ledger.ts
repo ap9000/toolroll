@@ -2,7 +2,7 @@ import type { Database } from "./store.js";
 
 /** v99: sign-ins (and refusals, lockouts, sign-outs) and policy changes are their own kinds of event.
  * v110: commands a person ran on this server with their API token, from the CLI ('api') or their agent ('mcp'). */
-const LEDGER_SOURCES = ["work", "request", "access", "sign-in", "policy", "api", "mcp"] as const;
+const LEDGER_SOURCES = ["work", "request", "access", "sign-in", "policy", "api", "mcp", "computer"] as const;
 export type LedgerSource = typeof LEDGER_SOURCES[number];
 
 export type LedgerEntry = {

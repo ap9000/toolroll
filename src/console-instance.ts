@@ -45,16 +45,18 @@ export const INSTANCE_PATH = "/__instance";
 const CHALLENGE = /^[0-9a-f]{32,128}$/;
 const LINE_CAP = 4096;
 
-export type InstanceRecord = { secret: string; pid: number; port: number; build: string; socket: string; startedAt: string };
+export type InstanceRecord = { secret: string; pid: number; port: number; build: string; socket: string; cuSocket?: string; startedAt: string };
 export type HelloFacts = { pid: number; build: string; database: string; port: number };
 
 /** The record as stored: none, one this build can't read (never taken for none), or the record. */
 function readInstanceState(store: Store): { state: "none" } | { state: "invalid" } | { state: "ok"; record: InstanceRecord } {
-  const row = store.handle.prepare("SELECT secret, pid, port, build, socket, started_at FROM console_instance WHERE id = 1").get();
+  const row = store.handle.prepare("SELECT secret, pid, port, build, socket, cu_socket, started_at FROM console_instance WHERE id = 1").get();
   if (row === undefined) return { state: "none" };
   const secret = String(row["secret"]), pid = Number(row["pid"]), port = Number(row["port"]), socket = String(row["socket"]);
   if (!/^[0-9a-f]{64}$/.test(secret) || !Number.isSafeInteger(pid) || !Number.isInteger(port) || port < 1 || port > 65535 || !SOCKET_NAME.test(socket)) return { state: "invalid" };
-  return { state: "ok", record: { secret, pid, port, build: String(row["build"]), socket, startedAt: String(row["started_at"]) } };
+  const cu = row["cu_socket"];
+  if (cu !== null && (typeof cu !== "string" || !SOCKET_NAME.test(cu) || cu === socket)) return { state: "invalid" };
+  return { state: "ok", record: { ...(cu === null ? {} : { cuSocket: cu }), secret, pid, port, build: String(row["build"]), socket, startedAt: String(row["started_at"]) } };
 }
 export function readInstance(store: Store): InstanceRecord | null {
   const read = readInstanceState(store);
@@ -328,7 +330,9 @@ export async function recordLiveness(databaseFile: string, record: InstanceRecor
  * database, by any spelling of its path). The write is a compare-and-set on the record it checked: two starts racing
  * can't both win. Null: not claimed (this console runs, but `toolroll` won't attach to it).
  */
-export async function claimInstance(store: Store, databaseFile: string, facts: { pid: number; port: number; build: string; socket: string; keyEpoch?: string }, now: Date, liveness: (record: InstanceRecord) => Promise<"live" | "gone" | "unknown"> = record => recordLiveness(databaseFile, record)): Promise<string | null> {
+export async function claimInstance(store: Store, databaseFile: string, facts: { pid: number; port: number; build: string; socket: string; cuSocket?: string; keyEpoch?: string }, now: Date, liveness: (record: InstanceRecord) => Promise<"live" | "gone" | "unknown"> = record => recordLiveness(databaseFile, record)): Promise<string | null> {
+  if (facts.cuSocket !== undefined && (!SOCKET_NAME.test(facts.cuSocket) || facts.cuSocket === facts.socket ||
+    computerSocketProblem(instanceRunDir(databaseFile), facts.cuSocket) !== null)) return null;
   const rawSecret = (): string | null => { const row = store.handle.prepare("SELECT secret FROM console_instance WHERE id = 1").get(); return row === undefined ? null : String(row["secret"]); };
   const checked = rawSecret();
   // Taken only from nobody, or from a console confirmed gone: never on a check that merely failed, and never over a
@@ -341,8 +345,8 @@ export async function claimInstance(store: Store, databaseFile: string, facts: {
     // Exactly the record that was checked (or none): anything else is another start's newer claim.
     if (rawSecret() !== checked) return null;
     // v147: the start's key epoch (easy-start C2) is recorded with its claim; a claim without one records none.
-    store.handle.prepare("INSERT INTO console_instance (id, secret, pid, port, build, socket, started_at, key_epoch) VALUES (1, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET secret = excluded.secret, pid = excluded.pid, port = excluded.port, build = excluded.build, socket = excluded.socket, started_at = excluded.started_at, key_epoch = excluded.key_epoch")
-      .run(secret, facts.pid, facts.port, facts.build, facts.socket, now.toISOString(), facts.keyEpoch ?? null);
+    store.handle.prepare("INSERT INTO console_instance (id, secret, pid, port, build, socket, started_at, key_epoch, cu_socket) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET secret = excluded.secret, pid = excluded.pid, port = excluded.port, build = excluded.build, socket = excluded.socket, started_at = excluded.started_at, key_epoch = excluded.key_epoch, cu_socket = excluded.cu_socket")
+      .run(secret, facts.pid, facts.port, facts.build, facts.socket, now.toISOString(), facts.keyEpoch ?? null, facts.cuSocket ?? null);
     return secret;
   });
 }
@@ -443,4 +447,26 @@ export async function proveLiveConsole(databaseFile: string, store: Store, build
     proof = await once();
   }
   return proof;
+}
+
+/** The Mac will dial this path even when the database is prepared elsewhere. */
+function computerSocketProblem(dir: string, name: string): string | null {
+  const path = join(dir, name);
+  return socketPathProblem(path) ?? (Buffer.byteLength(path) > 103 ? `${path} is too long for a socket here` : runDirProblem(dir));
+}
+
+/** CU-0b will replace this refusal with the native peer-verifying listener. Never read a byte,
+ * interpret a hello, or unlink a path read from the database. Only the owning listener closes it. */
+export async function openComputerSocket(databaseFile: string): Promise<Awaited<ReturnType<typeof openInstanceSocket>>> {
+  const dir = instanceRunDir(databaseFile);
+  const name = `${randomBytes(8).toString("hex")}.sock`;
+  const problem = instanceSocketTooLong(databaseFile) ?? prepareRunDir(dir) ?? computerSocketProblem(dir, name);
+  if (problem !== null) return { ok: false, problem };
+  const listener = createServer(socket => socket.destroy());
+  const listening = await new Promise<boolean>(resolve => {
+    listener.once("error", () => resolve(false));
+    listener.listen(join(dir, name), () => resolve(true));
+  });
+  if (!listening) return { ok: false, problem: "Could not open the computer use socket." };
+  return { ok: true, name, close: () => { listener.close(); } };
 }

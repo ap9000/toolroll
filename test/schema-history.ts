@@ -20,6 +20,7 @@ import { V217_ALL_ADDED_DDL } from "../src/dispatch-skip-schema.js";
 import { V218_ALL_ADDED_DDL } from "../src/review-check-schema.js";
 import { V219_WIDENED } from "../src/grok-credential-schema.js";
 import { V217_TASK_ARCHIVE_DDL, V220_TASK_ARCHIVE_DDL, V220_WIDENED } from "../src/move-to-roadmap-schema.js";
+import { V225_TABLES, V225_INDEXES, V225_WIDENED } from "../src/computer-use/schema.js";
 import { V224_APPEARANCE_DDL } from "../src/appearance-schema.js";
 import { V223_ALL_ADDED_DDL } from "../src/library-schema.js";
 import { V221_ALL_ADDED_DDL } from "../src/plan-committee-schema.js";
@@ -51,8 +52,12 @@ function withoutAdded(schema: string, added: string): string {
   return schema.replace(statement, "");
 }
 
+export const V224_SHAPE_SHA256 = "226a182de051580feb63fa3972dfd26133b8e5029b5452edca55125c626a3970";
+export const v224Schema = (): string => Object.values({ ...V225_TABLES, ...V225_INDEXES }).reduce(withoutAdded,
+  narrowSchema(BASELINE_SCHEMA, V225_WIDENED).replace(", cu_socket TEXT", "").replace(", computer_use_json TEXT", ""));
+
 export const V223_SHAPE_SHA256 = "d7b6e21416f813116dcf704dadf4e3b01c6d3e1e5acea3ecfa4eac9120f35f26";
-export const v223Schema = (): string => withoutAdded(BASELINE_SCHEMA, V224_APPEARANCE_DDL);
+export const v223Schema = (): string => withoutAdded(v224Schema(), V224_APPEARANCE_DDL);
 
 export const V221_SHAPE_SHA256 = "f2c1219bc3541a84db1408f4a16912eb97ed2b6dd23edf5cf7f1943eff675d97";
 export const v221Schema = (): string => V223_ALL_ADDED_DDL.reduce(withoutAdded, v223Schema());

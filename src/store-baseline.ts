@@ -15,6 +15,7 @@ import { V217_ALL_ADDED_DDL } from "./dispatch-skip-schema.js";
 import { V218_ALL_ADDED_DDL } from "./review-check-schema.js";
 import { V219_CREDENTIAL_KIND_CHECK } from "./grok-credential-schema.js";
 import { V213_ROADMAP_ITEM_TASK_RELATION_CHECK, V220_ROADMAP_ITEM_TASK_RELATION_CHECK, V220_TASK_ARCHIVE_DDL } from "./move-to-roadmap-schema.js";
+import { V225_TABLES, V225_INDEXES } from "./computer-use/schema.js";
 import { V224_APPEARANCE_DDL } from "./appearance-schema.js";
 import { V223_ALL_ADDED_DDL } from "./library-schema.js";
 import { V221_ALL_ADDED_DDL } from "./plan-committee-schema.js";
@@ -31,10 +32,10 @@ import type { Database } from "./store.js";
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 224;
+export const BASELINE_SCHEMA_VERSION = 225;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "226a182de051580feb63fa3972dfd26133b8e5029b5452edca55125c626a3970";
+export const BASELINE_SHAPE_SHA256 = "65906763deb39683dbacdf3ed772f387f01b3820b06429449109f3bb9a82ce2c";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -1007,7 +1008,7 @@ CREATE TABLE task_scope (
   proposed_route_json   TEXT,
   approved_route_json   TEXT,
   route_era             INTEGER
-, proposed_via TEXT, approval_basis TEXT, mode_digest TEXT, candidate TEXT, release_terms_json TEXT, release_check_json TEXT);
+, proposed_via TEXT, approval_basis TEXT, mode_digest TEXT, candidate TEXT, release_terms_json TEXT, release_check_json TEXT, computer_use_json TEXT);
 CREATE TABLE approver (
   name            TEXT PRIMARY KEY,
   credential_hash TEXT NOT NULL,
@@ -2578,7 +2579,7 @@ CREATE TABLE "action_ledger" (
   at TEXT NOT NULL, actor TEXT NOT NULL, repo TEXT,
   task_id TEXT, run_id INTEGER,
   action TEXT NOT NULL, outcome TEXT NOT NULL,
-  source TEXT NOT NULL CHECK (source IN ('work','request','access','sign-in','policy','api','mcp')),
+  source TEXT NOT NULL CHECK (source IN ('work','request','access','sign-in','policy','api','mcp','computer')),
   detail TEXT
 );
 CREATE TABLE pull_request_follow (
@@ -2623,7 +2624,7 @@ CREATE TABLE console_instance (
   build      TEXT NOT NULL,
   socket     TEXT NOT NULL,
   started_at TEXT NOT NULL
-, key_epoch TEXT);
+, key_epoch TEXT, cu_socket TEXT);
 CREATE INDEX lead_message_history ON lead_message (thread, pending, id);
 CREATE TABLE lead_queue (
   message             INTEGER PRIMARY KEY REFERENCES lead_message(id) ON DELETE CASCADE,
@@ -4908,6 +4909,7 @@ ${V218_ALL_ADDED_DDL.join(";\n")};
 ${V221_ALL_ADDED_DDL.join(";\n")};
 ${V223_ALL_ADDED_DDL.join(";\n")};
 ${V224_APPEARANCE_DDL};
+${Object.values({ ...V225_TABLES, ...V225_INDEXES }).join(";\n")};
 INSERT INTO queue_state (id, revision) VALUES (1, 0);
 INSERT INTO permission_default (id, mode, updated_at, updated_by) VALUES (1, 'auto', NULL, NULL);
 INSERT INTO quality_default (id, mode, updated_at, updated_by) VALUES (1, 'default', NULL, NULL);
