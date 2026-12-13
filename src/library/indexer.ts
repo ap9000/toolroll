@@ -31,14 +31,14 @@ export type Projection = {
 };
 
 /** The chat store owns retention. Discard the projection too when it retires the message. */
-export function retireLibraryFiles(store: Store): void {
+function retireLibraryFiles(store: Store): void {
   store.handle.exec(`DELETE FROM library_item WHERE id IN (SELECT item_id FROM library_origin o
     WHERE o.adapter='file' AND NOT EXISTS (SELECT 1 FROM chat_attachment f
     WHERE f.id=o.native_id AND f.state='attached' AND f.kind!='page'))`);
 }
 
 /** Writes one projection through the console's own connection (small transaction per item). */
-export function project(store: Store, p: Projection) {
+function project(store: Store, p: Projection) {
   const db = store.handle;
   const scope = p.repo ?? "general";
   const prior = db.prepare(`SELECT o.*,i.project_identity,i.title FROM library_origin o JOIN library_item i ON i.id=o.item_id
