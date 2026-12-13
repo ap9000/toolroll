@@ -42,11 +42,28 @@ struct ComputerUseStream {
         }
     }
 
-    func write(_ data: Data) throws {
+    mutating func pollLine() throws -> Data? {
+        try check()
+        lines.limit = 8 * 1024 * 1024
+        if buffer.isEmpty {
+            var item = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let count = poll(&item, 1, 25)
+            if count == 0 || (count < 0 && errno == EINTR) { return nil }
+            guard count > 0 else { throw BridgeError.unavailable }
+        }
+        repeat {
+            let next = try byte()
+            if let frame = try lines.append(next) { return frame }
+        } while !buffer.isEmpty
+        return nil
+    }
+
+    func write(_ data: Data, validate: () throws -> Void = {}) throws {
         try data.withUnsafeBytes { bytes in
             var offset = 0
             while offset < bytes.count {
                 try wait(POLLOUT)
+                try validate()
                 let n = Darwin.write(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset)
                 guard n > 0 else { throw BridgeError.unavailable }
                 offset += n

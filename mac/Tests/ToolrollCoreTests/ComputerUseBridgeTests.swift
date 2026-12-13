@@ -169,3 +169,46 @@ extension ComputerUseBridgeTests {
         #expect(try Data(contentsOf: target).split(separator: 10).count == 2)
     }
 }
+
+extension ComputerUseBridgeTests {
+    @Test func signedCommandAcrossPing() throws {
+        let vector = try Vector()
+        var bridge = try vector.bridge()
+        let now = vector.time("ping")
+        for name in ["challenge", "connected"] {
+            _ = try bridge.answer(vector.line(name), now: now) { _ in true }
+        }
+        let key = SymmetricKey(data: try Data(cuHex: vector.fields["sessionKey"] as! String, count: 32))
+        let payload = Data(#"{"type":"pick"}"#.utf8).base64EncodedString()
+        func signature(_ fields: [String: Any], _ direction: String) throws -> String {
+            let names = ["type","incarnation","nonce","timestamp","id","replyId","payload"]
+            let input = try JSONSerialization.data(withJSONObject: ["cu.v1", direction] + names.compactMap { fields[$0] },
+                                                  options: [.withoutEscapingSlashes])
+            return Data(HMAC<SHA256>.authenticationCode(for: input, using: key)).cuHex
+        }
+        let signal = try bridge.send(Data("{}".utf8), replyingTo: 0, now: now)
+        #expect((try JSONSerialization.jsonObject(with: signal) as? [String: Any])?["id"] as? Int == 3)
+        var request = vector.frame("ping")
+        request["type"] = "command"
+        request["payload"] = payload
+        request["replyId"] = 3
+        request["mac"] = try signature(request, "console")
+        let altered = request.merging(["payload": "YWJj"]) { _, new in new }
+        #expect(throws: BridgeError.self) {
+            try bridge.answer(JSONSerialization.data(withJSONObject: altered), now: now) { _ in true }
+        }
+        _ = try bridge.answer(JSONSerialization.data(withJSONObject: request), now: now) { _ in true }
+        let command = try #require(bridge.command)
+        #expect(command.id == 3 && command.bytes.base64EncodedString() == payload)
+        var ping = vector.frame("ping")
+        ping["id"] = 4
+        ping["replyId"] = 3
+        ping["mac"] = try signature(ping, "console")
+        _ = try bridge.answer(JSONSerialization.data(withJSONObject: ping), now: now) { _ in true }
+        let reply = try bridge.send(Data([255,255,255]), replyingTo: command.id, now: now)
+        let fields = try #require(JSONSerialization.jsonObject(with: reply) as? [String: Any])
+        #expect(fields["id"] as? Int == 5 && fields["replyId"] as? Int == 3)
+        let mac = try signature(fields, "app")
+        #expect(fields["mac"] as? String == mac)
+    }
+}

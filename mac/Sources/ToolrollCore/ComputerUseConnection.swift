@@ -21,6 +21,10 @@ struct ComputerUseRegistration {
 }
 
 final class ComputerUseConnection: Sendable {
+    typealias Handler = @MainActor @Sendable (ComputerUseChannel, Int64, Data) -> Void
+    private let handler: Handler?
+    init(handler: Handler? = nil) { self.handler = handler }
+
     private let stopped = OSAllocatedUnfairLock(initialState: false)
     private static let challenges = OSAllocatedUnfairLock(initialState: [String: ContinuousClock.Instant]())
 
@@ -65,24 +69,49 @@ final class ComputerUseConnection: Sendable {
             var stream = try ComputerUseStream(fd, checkCancellation: check)
             var bridge = try ComputerUseBridge(incarnation: console.incarnation, secret: console.secret,
                 identity: .init(peerId: peer, sessionId: login, build: build, sign: key.sign))
+            let channel = handler.map { ComputerUseChannel(login: login, person: account, receive: $0) }
+            func verify() throws {
+                try console.verify(fd)
+                guard try ComputerUseCode.login() == login,
+                      let current = try ComputerUseRegistration.read(console, key: key, login: login, build: build, account: account),
+                      current.valid, current.id == peer, channel?.lifetime.valid != false else { throw BridgeError.changed }
+            }
+            func now() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
             var mirror: ComputerUseLeaseMirror?
             do {
                 while true {
-                    let line = try stream.line()
-                    try console.verify(fd)
-                    guard try ComputerUseCode.login() == login,
-                          let current = try ComputerUseRegistration.read(console, key: key, login: login, build: build, account: account),
-                          current.valid, current.id == peer else { throw BridgeError.changed }
+                    if bridge.connected, let channel {
+                        guard channel.lifetime.valid else { throw BridgeError.refused }
+                        if let packet = channel.take() {
+                            try verify()
+                            let data = try bridge.send(packet.bytes, replyingTo: packet.id, now: now())
+                            // A partial line cannot be retracted. Close without its newline.
+                            try stream.write(data) {
+                                guard channel.lifetime.valid, packet.ticket?.valid != false else { throw BridgeError.changed }
+                            }
+                        }
+                    }
+                    guard let line = try bridge.connected ? stream.pollLine() : stream.line() else { continue }
+                    try verify()
                     try stream.check()
                     let wasConnected = bridge.connected
                     let reply = try bridge.answer(line, now: Int64(Date().timeIntervalSince1970 * 1000),
                                                   acceptNonce: Self.acceptNonce)
                     if !wasConnected { try console.verify(fd) }
+                    if let command = bridge.command {
+                        guard let channel else { throw BridgeError.refused }
+                        channel.dispatch(command.id, command.bytes)
+                        continue
+                    }
                     try stream.write(reply)
                     try stream.authenticated()
-                    if !wasConnected && bridge.connected { mirror = connected() }
+                    if !wasConnected && bridge.connected {
+                        mirror = connected()
+                        channel?.post(["type": "ready"])
+                    }
                 }
             } catch {
+                channel?.lifetime.discard()
                 try mirror?.heartbeatLost()
                 throw error
             }
