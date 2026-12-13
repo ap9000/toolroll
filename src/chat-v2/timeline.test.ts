@@ -17,7 +17,7 @@ const at = (s: number): Date => new Date(T0.getTime() + s * 1000);
 const iso = (s: number): string => at(s).toISOString();
 let dir: string, store: Store, repoA: string, repoB: string, by: { name: string; token: string };
 const viewer = (name: string) => ({ name, generation: store.accountOf(name)!.generation });
-const keys = (items: readonly TimelineItem[]): string[] => items.map(one => one.kind === "decision" ? `anchor:${one.anchorId}` : one.key);
+const keys = (items: readonly TimelineItem[]): string[] => items.map(one => one.key);
 
 /** Every page of a thread through its cursors, oldest first, with the page count. */
 function allPages(name: string, key: string, limit: number): { keys: string[]; pages: number } {

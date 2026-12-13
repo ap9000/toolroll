@@ -11,11 +11,6 @@ import type { Database } from "./store.js";
 
 export const V226_STEPS = Object.freeze(["chat-timeline"] as const);
 
-/** The chat apps a mirrored message or an inbound aside can come from. */
-export const CHAT_V2_APP_ORIGINS = ["telegram", "slack", "discord", "teams"] as const;
-/** Where an aside was typed: a Toolroll surface or a chat app. */
-export const ASIDE_ORIGINS = ["console", "phone", "mac", "tui", ...CHAT_V2_APP_ORIGINS] as const;
-
 const V226_THREAD_ASIDE_DDL = `CREATE TABLE thread_aside (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
   thread_key   TEXT NOT NULL,

@@ -66,16 +66,6 @@ export function parseMessageKey(text: unknown): MessageKey | null {
   return null;
 }
 
-export function messageKeyText(key: MessageKey): string {
-  switch (key.kind) {
-    case "lm": return `lm:${key.id}`;
-    case "dct": return `dct:${key.turn}:${key.side}`;
-    case "aside": return `aside:${key.id}`;
-    case "upd": return `upd:${key.run}:${key.seq}`;
-    case "pin": return `pin:${key.id}`;
-  }
-}
-
 /**
  * A timeline position: the item's time, its source's rank at equal times, its number within the source, and its key.
  * Two items never share a position, so a page boundary is exact and a page re-read after new writes is stable.

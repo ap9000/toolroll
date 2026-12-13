@@ -28,23 +28,23 @@ import { projectAccessAllows, readProjectAccess, type ProjectAccess } from "../p
 import type { Store } from "../store.js";
 import { comparePositions, decodeCursor, encodeCursor, parseThreadKey, threadKeyText, type ThreadKey, type TimelinePosition } from "./keys.js";
 
-export type TimelineRole = "owner" | "viewer" | "contributor" | "manager";
+type TimelineRole = "owner" | "viewer" | "contributor" | "manager";
 
-export type Sender =
+type Sender =
   | { kind: "person"; name: string }
   | { kind: "lead"; leadId: string | null; name: string }
   | { kind: "agent"; provider: string; model: string | null };
 
-export type DecisionKind = "decision" | "proposal" | "lead_ask" | "acp_request";
-export type DecisionState = "open" | "answered" | "dismissed" | "overtaken";
+type DecisionKind = "decision" | "proposal" | "lead_ask" | "acp_request";
+type DecisionState = "open" | "answered" | "dismissed" | "overtaken";
 
 export type TimelineItem =
   | { kind: "message"; key: string; sender: Sender; text: string; at: string; origin: string; pending?: true }
   | { kind: "aside"; key: string; sender: Sender & { kind: "person" }; text: string; at: string; replyTo: string | null }
   | { kind: "pin"; key: string; pinKind: "status" | "digest"; sender: Sender & { kind: "lead" }; text: string; at: string; editedAt: string; revision: number }
-  | { kind: "decision"; anchorId: number; decisionKind: DecisionKind; ref: string; underMessageKey: string | null; question: string; options: readonly string[]; state: DecisionState; answeredBy: string | null; at: string };
+  | { kind: "decision"; key: string; anchorId: number; decisionKind: DecisionKind; ref: string; underMessageKey: string | null; question: string; options: readonly string[]; state: DecisionState; answeredBy: string | null; at: string };
 
-export type TimelineWindow = {
+type TimelineWindow = {
   /** The key as asked. */
   thread: string;
   /** The storage keys the window covered (an alias may cover several personal threads). */
@@ -78,8 +78,8 @@ export type Admission = {
   access: ProjectAccess;
 };
 
-export const TIMELINE_PAGE_DEFAULT = 20;
-export const TIMELINE_PAGE_MAX = 100;
+const TIMELINE_PAGE_DEFAULT = 20;
+const TIMELINE_PAGE_MAX = 100;
 
 /** Source ranks at equal times: what was said, then the reply, then what people said aside, then the lead's pin, then a decision. */
 const RANK = { message: 0, directAnswer: 1, aside: 2, pin: 3, decision: 4 } as const;
@@ -91,12 +91,6 @@ const num = (value: unknown): number => Number(value);
 function rank(role: unknown): number { return role === "manager" ? 2 : role === "contributor" ? 1 : 0; }
 const ROLES: readonly TimelineRole[] = ["viewer", "contributor", "manager"];
 
-/** The storage key of a lead thread: `team:` when a shared thread owns it, else `lead:`. */
-export function storageKeyOfLeadThread(store: Store, leadThread: number): string {
-  const team = store.handle.prepare("SELECT id FROM team_conversation WHERE thread = ?").get(leadThread);
-  return team === undefined ? `lead:${leadThread}` : `team:${text(team["id"])}`;
-}
-
 /** Whether `viewer` may read the thread now, and as what; null when not. Reads Toolroll's records only. */
 export function admitThread(store: Store, viewer: TimelineViewer, key: ThreadKey): Admission | null {
   const db = store.handle;
@@ -107,8 +101,9 @@ export function admitThread(store: Store, viewer: TimelineViewer, key: ThreadKey
     const ref = db.prepare("SELECT repo FROM task_ref WHERE backend = 'built-in' AND external_id = ?").get(task);
     return ref === undefined ? undefined : ref["repo"] === null ? null : text(ref["repo"]);
   };
-  const personal = (threads: { id: number }[], repo: string | null | "none"): Admission | null => {
-    if (repo !== "none" && (repo === null ? access !== null : !projectAccessAllows(access, repo))) return null;
+  /** A personal thread's admission; `repo` is the project it is scoped to, checked against the viewer's access when given. */
+  const personal = (threads: { id: number }[], repo?: string | null): Admission | null => {
+    if (repo !== undefined && (repo === null ? access !== null : !projectAccessAllows(access, repo))) return null;
     return { key, role: "owner", threads: threads.map(one => ({ key: `lead:${one.id}`, leadThread: one.id })), direct: null, leadId: null, leadName: leadNameOf(store, viewer.name), approver: viewer.name, access };
   };
   switch (key.kind) {
@@ -117,7 +112,7 @@ export function admitThread(store: Store, viewer: TimelineViewer, key: ThreadKey
       if (row === undefined || text(row["approver"]) !== viewer.name) return null;
       // A scoped thread is reached by its alias, so one key names one thread.
       if (text(row["scope_kind"]) !== "lead") return null;
-      return personal([{ id: num(row["id"]) }], "none");
+      return personal([{ id: num(row["id"]) }]);
     }
     case "project": {
       if (!projectAccessAllows(access, key.repo)) return null;
@@ -193,8 +188,8 @@ function decisionOf(store: Store, row: Row): Positioned | null {
   const db = store.handle;
   const anchorId = num(row["id"]), kind = text(row["kind"]) as DecisionKind, ref = text(row["ref"]), at = text(row["created_at"]);
   const dismissed = row["dismissed_at"] !== null;
-  const base = { kind: "decision" as const, anchorId, decisionKind: kind, ref, underMessageKey: row["under_message_key"] === null ? null : text(row["under_message_key"]), at };
   const position: TimelinePosition = { ts: at, rank: RANK.decision, seq: anchorId, key: `anchor:${anchorId}` };
+  const base = { kind: "decision" as const, key: position.key, anchorId, decisionKind: kind, ref, underMessageKey: row["under_message_key"] === null ? null : text(row["under_message_key"]), at };
   const dismissedBy = dismissed ? text(row["dismissed_by"]) : null;
   switch (kind) {
     case "decision": {
@@ -312,22 +307,23 @@ export function readTimeline(store: Store, viewer: TimelineViewer, keyText: stri
   const admission = admitThread(store, viewer, key);
   if (admission === null) return { ok: false, reason: "not-admitted" };
 
-  // Items of a project the viewer cannot read are dropped after the fetch; when a page is left short while more exist,
-  // the next fetch starts where this one ended, a bounded number of times, so filtering never shows as a missing page.
-  const picked: Positioned[] = [];
-  let from = cursor, more = false;
-  for (let round = 0; round < 8 && picked.length < limit; round++) {
-    const need = limit - picked.length;
-    const found = candidates(store, admission, from, direction, need)
+  // Items of a project the viewer cannot read are dropped after the fetch, and the fetch goes on from where it ended
+  // until a page and one more admitted item are in hand or the sources run out, a bounded number of times. Whether a
+  // further page exists is decided on admitted items alone, so a filtered item never shows as a page that turns up empty.
+  const admitted: Positioned[] = [];
+  let from = cursor, exhausted = false;
+  for (let round = 0; round < 16 && admitted.length <= limit && !exhausted; round++) {
+    const need = limit + 1 - admitted.length;
+    const nearest = candidates(store, admission, from, direction, need)
       .filter(one => beyond(one.position, from, direction))
       .sort((a, b) => direction === "older" ? comparePositions(b.position, a.position) : comparePositions(a.position, b.position));
-    if (found.length === 0) { more = false; break; }
-    const page = found.slice(0, need);
-    more = found.length > need;
-    for (const one of page) if (one.project === null || projectAccessAllows(admission.access, one.project)) picked.push(one);
-    from = page[page.length - 1]!.position;
-    if (!more) break;
+    const found = nearest.slice(0, need);
+    if (found.length === 0) break;
+    for (const one of found) if (one.project === null || projectAccessAllows(admission.access, one.project)) admitted.push(one);
+    from = found[found.length - 1]!.position;
+    exhausted = nearest.length < need;
   }
+  const picked = admitted.slice(0, limit), more = admitted.length > limit;
 
   // Re-proved after reading: an account revoked or narrowed meanwhile receives nothing read.
   const again = admitThread(store, viewer, key);
