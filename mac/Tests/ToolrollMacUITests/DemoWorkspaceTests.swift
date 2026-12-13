@@ -150,3 +150,21 @@ func settingsRoutes() async throws {
     WorkbenchStore(demoMode: true, preferences: prefs).showSettings(.appearance)
     #expect(reopen().settingsPane == .keyboard)
 }
+
+@MainActor
+@Test("Palette groups follow the visible view even when a task stays selected")
+func paletteViewContext() async {
+    let store = WorkbenchStore(demoMode: true)
+    func firstGroup() -> PaletteGroup? {
+        CommandPaletteEngine.filter(items: store.paletteItems(), query: "", preferredGroups: store.paletteGroups).first?.group
+    }
+    store.completeSetup()
+    #expect(firstGroup() == .tasks)
+    await store.selectTask("t-handoff-rebase")
+    #expect(firstGroup() == .task)
+    store.taskViewMode = .terminal
+    #expect(firstGroup() == .terminal)
+    store.workspaceMode = .roadmap
+    #expect(firstGroup() == .roadmap)
+    #expect(store.selectedTaskId == "t-handoff-rebase")
+}

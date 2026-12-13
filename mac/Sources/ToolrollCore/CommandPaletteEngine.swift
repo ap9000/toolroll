@@ -12,6 +12,7 @@ public enum PaletteAction: Sendable, Equatable {
     case switchInspectorTab(String)
     case toggleInspector
     case switchProfile(name: String)
+    case openSettings
     case openPairWorkspace
     case refreshAll
     case openRoadmap
@@ -23,28 +24,40 @@ public enum PaletteAction: Sendable, Equatable {
     case openDecideDeck
 }
 
+public enum PaletteGroup: String, CaseIterable, Sendable {
+    case task = "Current task"
+    case results = "Results"
+    case terminal = "Terminal"
+    case people = "People"
+    case view = "Inspector"
+    case decisions = "Decisions"
+    case workspace = "Workspace"
+    case tasks = "Tasks"
+    case roadmap = "Roadmap"
+}
+
 public struct PaletteItem: Sendable, Equatable, Identifiable {
     public let id: String
     public let title: String
     public let subtitle: String
-    public let category: String
+    public let group: PaletteGroup
     public let shortcutHint: String?
     public let action: PaletteAction
     public let priority: Int
 
     public init(
         id: String,
-        title: String,
+        title: StaticString,
         subtitle: String,
-        category: String,
+        group: PaletteGroup,
         shortcutHint: String? = nil,
         action: PaletteAction,
         priority: Int = 0
     ) {
         self.id = id
-        self.title = title
+        self.title = title.description
         self.subtitle = subtitle
-        self.category = category
+        self.group = group
         self.shortcutHint = shortcutHint
         self.action = action
         self.priority = priority
@@ -69,13 +82,15 @@ public enum CommandPaletteEngine {
         var items: [PaletteItem] = []
 
         if let taskId = selectedTaskId {
+            let task = rows.first { $0.id == taskId }?.title ?? taskId
             for cand in candidates {
+                let result = "\(cand.author) · \(cand.id.prefix(12))"
                 if cand.promotedAt == nil && !cand.stale {
                     items.append(PaletteItem(
                         id: "promote-\(cand.id)",
-                        title: "Promote Candidate \(cand.id.prefix(8))",
-                        subtitle: "by \(cand.author) · \(cand.files.count) files",
-                        category: "Candidate",
+                        title: "Apply result",
+                        subtitle: cand.note.isEmpty ? result : "\(result) · \(cand.note)",
+                        group: .results,
                         action: .promoteCandidate(taskId: taskId, candidateId: cand.id),
                         priority: 95
                     ))
@@ -83,9 +98,9 @@ public enum CommandPaletteEngine {
                 if cand.canOpenPr {
                     items.append(PaletteItem(
                         id: "open-pr-\(cand.id)",
-                        title: "Open PR for Candidate \(cand.id.prefix(8))",
-                        subtitle: "Push promoted Run #\(cand.runId ?? 0) & create Pull Request",
-                        category: "Candidate",
+                        title: "Open pull request",
+                        subtitle: "Push changes by \(result)",
+                        group: .results,
                         action: .openCandidatePr(taskId: taskId, candidateId: cand.id),
                         priority: 96
                     ))
@@ -94,39 +109,38 @@ public enum CommandPaletteEngine {
 
             items.append(PaletteItem(
                 id: "term-shell-\(taskId)",
-                title: "Attach / Start Live Terminal (shell)",
-                subtitle: "Task \(taskId)",
-                category: "Live Terminal",
-                shortcutHint: "⌘J",
+                title: "Open terminal",
+                subtitle: "Shell · \(task)",
+                group: .terminal,
                 action: .openTerminal(taskId: taskId, program: "shell"),
                 priority: 90
             ))
             items.append(PaletteItem(
                 id: "term-claude-\(taskId)",
-                title: "Attach / Start Live Terminal (claude)",
-                subtitle: "Task \(taskId)",
-                category: "Live Terminal",
+                title: "Open Claude in terminal",
+                subtitle: task,
+                group: .terminal,
                 action: .openTerminal(taskId: taskId, program: "claude"),
                 priority: 82
             ))
             if terminalControlling {
                 items.append(PaletteItem(
                     id: "term-release",
-                    title: "Release Live Terminal Control",
-                    subtitle: "Step down to Observer so teammates can take over",
-                    category: "Live Terminal",
+                    title: "Give up terminal control",
+                    subtitle: "Let a teammate take over",
+                    group: .terminal,
                     action: .releaseTerminalControl,
-                    priority: 98
+                    priority: 80
                 ))
             }
 
             for teammate in presence.accounts {
-                let label = teammate == presence.me ? "\(teammate) (me)" : teammate
+                let label = teammate == presence.me ? "\(teammate) (you)" : teammate
                 items.append(PaletteItem(
                     id: "handoff-\(taskId)-\(teammate)",
-                    title: "Hand off task to \(label)",
-                    subtitle: "Reassign owner for \(taskId)",
-                    category: "Task Handoff",
+                    title: "Hand off task",
+                    subtitle: "To \(label) · \(task)",
+                    group: .people,
                     action: .handOff(taskId: taskId, person: teammate),
                     priority: 75
                 ))
@@ -134,18 +148,18 @@ public enum CommandPaletteEngine {
 
             items.append(PaletteItem(
                 id: "browser-\(taskId)",
-                title: "Open Task in Browser",
-                subtitle: "Approve plans & view full web console",
-                category: "Task",
+                title: "Open task in browser",
+                subtitle: task,
+                group: .task,
                 shortcutHint: "⌘O",
                 action: .openInBrowser(taskId: taskId),
                 priority: 70
             ))
             items.append(PaletteItem(
                 id: "ping-\(taskId)",
-                title: "Ping Phone / Browser for Approval",
-                subtitle: "Send approval notification for \(taskId)",
-                category: "Task",
+                title: "Ask on iPhone for approval",
+                subtitle: "Send through your paired channels",
+                group: .task,
                 action: .pingApproval(taskId: taskId),
                 priority: 68
             ))
@@ -153,54 +167,51 @@ public enum CommandPaletteEngine {
 
         items.append(PaletteItem(
             id: "inspector-terminal",
-            title: "Focus Live Terminal Inspector",
-            subtitle: "Switch right pane to Live Terminal",
-            category: "View",
-            shortcutHint: "⌘1",
+            title: "Show terminal",
+            subtitle: "",
+            group: .view,
             action: .switchInspectorTab("terminal"),
             priority: 60
         ))
         items.append(PaletteItem(
             id: "inspector-diff",
-            title: "Focus Diff Inspector",
-            subtitle: "Switch right pane to Result Diff",
-            category: "View",
-            shortcutHint: "⌘2",
+            title: "Show changes",
+            subtitle: "",
+            group: .view,
             action: .switchInspectorTab("diff"),
             priority: 60
         ))
         items.append(PaletteItem(
             id: "inspector-lead",
-            title: "Focus Lead Thread",
-            subtitle: "Switch right pane to Lead conversation",
-            category: "View",
+            title: "Show Lead chat",
+            subtitle: "",
+            group: .view,
             shortcutHint: "⌘L",
             action: .switchInspectorTab("lead"),
             priority: 60
         ))
         items.append(PaletteItem(
             id: "toggle-inspector",
-            title: "Toggle Inspector Pane",
-            subtitle: "Show or hide Terminal / Diff / Lead drawer",
-            category: "View",
-            shortcutHint: "⌘J",
+            title: "Show or hide inspector",
+            subtitle: "",
+            group: .view,
             action: .toggleInspector,
             priority: 58
         ))
         items.append(PaletteItem(
             id: "open-roadmap",
-            title: "Open Roadmap",
-            subtitle: "Board & grouped list across projects",
-            category: "Roadmap",
+            title: "Open roadmap",
+            subtitle: "See planned work across projects",
+            group: .roadmap,
             action: .openRoadmap,
             priority: 66
         ))
         if roadmapCanEdit {
             items.append(PaletteItem(
                 id: "new-roadmap-item",
-                title: "New roadmap item",
-                subtitle: "Create a Roadmap card with priority, project, and labels",
-                category: "Roadmap",
+                title: "Add roadmap item",
+                subtitle: "Choose a project, priority and labels",
+                group: .roadmap,
                 shortcutHint: "c",
                 action: .newRoadmapItem,
                 priority: 84
@@ -209,9 +220,9 @@ public enum CommandPaletteEngine {
         if let itemId = selectedRoadmapItemId, roadmapCanEdit {
             items.append(PaletteItem(
                 id: "promote-roadmap-\(itemId)",
-                title: "Turn into task (\(itemId))",
-                subtitle: "Preview and file a linked Toolroll task from \(itemId)",
-                category: "Roadmap",
+                title: "Turn roadmap item into a task",
+                subtitle: roadmapCards.first { $0.id == itemId }?.title ?? itemId,
+                group: .roadmap,
                 shortcutHint: "t",
                 action: .turnRoadmapItemIntoTask(itemId: itemId),
                 priority: 94
@@ -219,19 +230,18 @@ public enum CommandPaletteEngine {
         }
         items.append(PaletteItem(
             id: "filter-roadmap",
-            title: "Filter roadmap…",
-            subtitle: "Filter items by column, priority, project, or label",
-            category: "Roadmap",
+            title: "Filter roadmap",
+            subtitle: "By column, priority, project or label",
+            group: .roadmap,
             shortcutHint: "f",
             action: .filterRoadmap,
             priority: 64
         ))
         items.append(PaletteItem(
             id: "toggle-roadmap-layout",
-            title: "Switch Roadmap Board / List",
-            subtitle: "Toggle between kanban board and grouped list",
-            category: "Roadmap",
-            shortcutHint: "⌘B",
+            title: "Switch roadmap layout",
+            subtitle: "Show a board or a list",
+            group: .roadmap,
             action: .toggleRoadmapLayout,
             priority: 63
         ))
@@ -240,7 +250,7 @@ public enum CommandPaletteEngine {
                 id: "open-decide-deck",
                 title: "Swipe to decide",
                 subtitle: decideDeckCount == 0 ? "Deck clear" : "\(decideDeckCount) waiting on you",
-                category: "Decide",
+                group: .decisions,
                 action: .openDecideDeck,
                 priority: decideDeckCount > 0 ? 92 : 62
             ))
@@ -248,18 +258,27 @@ public enum CommandPaletteEngine {
 
         items.append(PaletteItem(
             id: "refresh-all",
-            title: "Refresh Workspace",
-            subtitle: "Reload tasks, presence, candidates, and diff",
-            category: "Workspace",
+            title: "Refresh workspace",
+            subtitle: "Reload tasks, people and changes",
+            group: .workspace,
             shortcutHint: "⌘R",
             action: .refreshAll,
             priority: 55
         ))
         items.append(PaletteItem(
+            id: "settings",
+            title: "Open Settings",
+            subtitle: "General, appearance, agents, keyboard, notifications and account",
+            group: .workspace,
+            shortcutHint: "⌘,",
+            action: .openSettings,
+            priority: 54
+        ))
+        items.append(PaletteItem(
             id: "pair-workspace",
-            title: "Connect / Pair Remote Workspace…",
-            subtitle: "Browser-assisted device pairing or bearer token",
-            category: "Workspace",
+            title: "Connect to a remote server",
+            subtitle: "Pair in your browser or use an API token",
+            group: .workspace,
             shortcutHint: "⌘⇧P",
             action: .openPairWorkspace,
             priority: 52
@@ -268,9 +287,9 @@ public enum CommandPaletteEngine {
         for profile in profiles where profile.name != activeProfileName {
             items.append(PaletteItem(
                 id: "profile-\(profile.name)",
-                title: "Switch Workspace: \(profile.displayTitle)",
-                subtitle: "\(profile.account) @ \(profile.origin)",
-                category: "Workspace",
+                title: "Switch workspace",
+                subtitle: "\(profile.displayTitle) · \(profile.account) @ \(profile.origin)",
+                group: .workspace,
                 action: .switchProfile(name: profile.name),
                 priority: 50
             ))
@@ -281,9 +300,9 @@ public enum CommandPaletteEngine {
             let proj = row.project ?? "workspace"
             items.append(PaletteItem(
                 id: "task-\(row.id)",
-                title: row.title,
-                subtitle: "\(proj) · \(statusLabel) · \(row.id)",
-                category: "Task",
+                title: "Open task",
+                subtitle: "\(row.title) · \(proj) · \(statusLabel) · \(row.id)",
+                group: .tasks,
                 action: .selectTask(taskId: row.id),
                 priority: row.status == .needs ? 88 : (row.status == .running ? 78 : 40)
             ))
@@ -293,9 +312,9 @@ public enum CommandPaletteEngine {
             let proj = card.projectName ?? "All projects"
             items.append(PaletteItem(
                 id: "roadmap-\(card.id)",
-                title: card.title,
-                subtitle: "\(card.id) · \(proj)",
-                category: "Roadmap",
+                title: "Open roadmap item",
+                subtitle: "\(card.title) · \(proj) · \(card.id)",
+                group: .roadmap,
                 action: .selectRoadmapItem(itemId: card.id),
                 priority: card.needsYou ? 89 : 52
             ))
@@ -304,35 +323,55 @@ public enum CommandPaletteEngine {
         return items
     }
 
-    public static func filter(items: [PaletteItem], query rawQuery: String) -> [PaletteItem] {
+    public static func filter(
+        items: [PaletteItem], query rawQuery: String, preferredGroups: [PaletteGroup] = []
+    ) -> [PaletteItem] {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if query.isEmpty {
-            return items.sorted {
-                if $0.priority != $1.priority { return $0.priority > $1.priority }
-                return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
-            }
+        let order = PaletteGroup.allCases.sorted {
+            (preferredGroups.firstIndex(of: $0) ?? Int.max) < (preferredGroups.firstIndex(of: $1) ?? Int.max)
+        }
+        var groups: [PaletteGroup: [(item: PaletteItem, score: Int)]] = [:]
+        for item in items {
+            guard let score = matchScore(item, query: query) else { continue }
+            groups[item.group, default: []].append((item, score))
         }
 
-        let scored: [(PaletteItem, Int)] = items.compactMap { item in
-            let titleScore = fuzzyScore(query: query, target: item.title.lowercased())
-            let subScore = fuzzyScore(query: query, target: "\(item.category) \(item.subtitle)".lowercased())
-            let best: Int?
-            switch (titleScore, subScore) {
-            case (let t?, let s?): best = max(t * 2, s)
-            case (let t?, nil): best = t * 2
-            case (nil, let s?): best = s
-            case (nil, nil): best = nil
+        let best = groups.mapValues { $0.map(\.score).max() ?? 0 }
+        return order.filter { groups[$0] != nil }
+            .sorted { best[$0, default: 0] > best[$1, default: 0] }
+            .flatMap { group in
+                groups[group, default: []].sorted {
+                    let left = $0.score + $0.item.priority
+                    let right = $1.score + $1.item.priority
+                    if left != right { return left > right }
+                    return $0.item.title.localizedCaseInsensitiveCompare($1.item.title) == .orderedAscending
+                }.map(\.item)
             }
-            guard let matchScore = best else { return nil }
-            return (item, matchScore + item.priority)
-        }
+    }
 
-        return scored
-            .sorted {
-                if $0.1 != $1.1 { return $0.1 > $1.1 }
-                return $0.0.title.localizedCaseInsensitiveCompare($1.0.title) == .orderedAscending
-            }
-            .map(\.0)
+    private static func matchScore(_ item: PaletteItem, query: String) -> Int? {
+        if query.isEmpty { return 0 }
+        let title = item.title.lowercased()
+        let detail = item.subtitle.lowercased()
+        if title == query { return 600 }
+        if title.hasPrefix(query) { return 500 }
+        if title.contains(query) { return 400 }
+
+        switch item.action {
+        case .selectTask, .selectRoadmapItem, .switchProfile:
+            if detail.contains(query) { return 400 }
+        case .handOff(_, let person):
+            let name = person.lowercased()
+            if name == query || "hand off \(name)".hasPrefix(query) { return 400 }
+        case .promoteCandidate:
+            if "promote".hasPrefix(query) { return 400 }
+        case .openCandidatePr:
+            if query == "open pr" { return 400 }
+        default: break
+        }
+        if detail.contains(query) || item.id.lowercased().contains(query) { return 300 }
+        let combined = "\(item.group.rawValue.lowercased()) \(title) \(detail)"
+        return fuzzyScore(query: query, target: combined).map { min($0, 200) }
     }
 
     public static func fuzzyScore(query: String, target: String) -> Int? {
