@@ -3482,20 +3482,11 @@ public struct TaskCockpitView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 10) {
-            Text("Select a task from the inbox")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(ToolrollPalette.ink)
-            Text("Press ⌘N to file a new task, or ⌘K to jump across tasks and actions.")
-                .font(.system(size: 12.5))
-                .foregroundStyle(ToolrollPalette.muted)
-            Button("+ New Task") {
-                store.isNewTaskSheetOpen = true
-            }
-            .buttonStyle(KitButtonStyle(.primary))
-            .padding(.top, 4)
+        ContentUnavailableView {
+            Label("No task selected", systemImage: "checklist")
+        } actions: {
+            Button("New task") { store.isNewTaskSheetOpen = true }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

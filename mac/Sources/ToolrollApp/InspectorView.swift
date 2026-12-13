@@ -418,36 +418,31 @@ struct LiveTerminalPaneView: View {
     }
 
     private var detachedPlaceholder: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "terminal")
-                .font(.system(size: 22))
-                .foregroundStyle(ToolrollPalette.muted)
-            Text("No Live Terminal attached")
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(ToolrollPalette.ink)
-            Text("Attach or start a central PTY on the selected task. Multiple teammates can observe in real time with 1-step lease takeover.")
-                .font(.system(size: 12))
-                .foregroundStyle(ToolrollPalette.muted)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 280)
-
+        ContentUnavailableView {
+            Label("No terminal attached", systemImage: "terminal")
+        } description: {
+            Text(store.selectedTaskId == nil ? "Select a task to open its terminal." : "Teammates can watch this terminal live.")
+        } actions: {
             if let taskId = store.selectedTaskId {
-                HStack(spacing: 8) {
-                    Button("Attach Shell") {
-                        Task { await store.attachOrStartTerminal(taskId: taskId, program: "shell", openDrawer: !inMainPane) }
-                    }
-                    .buttonStyle(KitButtonStyle(.primary))
-
-                    Button("Attach Claude") {
-                        Task { await store.attachOrStartTerminal(taskId: taskId, program: "claude", openDrawer: !inMainPane) }
-                    }
-                    .buttonStyle(KitButtonStyle(.ghost))
+                ViewThatFits {
+                    HStack(spacing: 8) { terminalActions(taskId) }
+                    VStack(spacing: 8) { terminalActions(taskId) }
                 }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(20)
         .background(ToolrollPalette.codeBg)
+    }
+
+    @ViewBuilder private func terminalActions(_ taskId: String) -> some View {
+        Button("Attach shell") {
+            Task { await store.attachOrStartTerminal(taskId: taskId, program: "shell", openDrawer: !inMainPane) }
+        }
+        .buttonStyle(KitButtonStyle(.primary))
+
+        Button("Attach Claude") {
+            Task { await store.attachOrStartTerminal(taskId: taskId, program: "claude", openDrawer: !inMainPane) }
+        }
+        .buttonStyle(KitButtonStyle(.ghost))
     }
 }
 
@@ -769,17 +764,11 @@ private struct DiffInspectorView: View {
                     taskReviewBatchBar
                 }
             } else {
-                VStack(spacing: 8) {
-                    Text(store.selectedRow == nil ? "Open a task to see what it changed." : "No changes yet.")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(ToolrollPalette.muted)
-                    Text(store.selectedRow == nil ? "Its changes show here, file by file." : "They show here once the task's work changes files.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(ToolrollPalette.muted)
+                ContentUnavailableView {
+                    Label(store.selectedRow == nil ? "No task selected" : "No file changes yet", systemImage: "doc.on.doc")
+                } description: {
+                    if store.selectedRow == nil { Text("Select a task to see its changes.") }
                 }
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(ToolrollPalette.codeBg)
             }
         }

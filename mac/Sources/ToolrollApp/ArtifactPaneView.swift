@@ -202,26 +202,13 @@ struct ArtifactPaneView: View {
     }
 
     private var emptyArtifactState: some View {
-        VStack(spacing: 12) {
-            Spacer()
-            Image(systemName: "doc.richtext")
-                .font(.system(size: 26))
-                .foregroundStyle(ToolrollPalette.muted.opacity(0.5))
-            Text("No artifact open")
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(ToolrollPalette.ink)
-            Text("Select a task with a Plan or Result Summary, or open any Markdown document from your project.")
-                .font(.system(size: 12))
-                .foregroundStyle(ToolrollPalette.muted)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 260)
-            Button("Open Markdown File…") {
-                store.pickAndOpenMarkdownArtifact()
-            }
-            .buttonStyle(KitButtonStyle(.ghost, compact: true))
-            Spacer()
+        ContentUnavailableView {
+            Label("No document open", systemImage: "doc.richtext")
+        } description: {
+            Text("Select a task to read its plan or result.")
+        } actions: {
+            Button("Open Markdown file…") { store.pickAndOpenMarkdownArtifact() }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

@@ -73,7 +73,6 @@ function SettingsNavLink({
   status,
   icon,
   tone,
-  phone,
   needs = 0,
 }: {
   href: string;
@@ -81,12 +80,11 @@ function SettingsNavLink({
   status: React.ReactNode;
   icon?: KitIcon | undefined;
   tone?: ChipTone | undefined;
-  phone?: boolean;
   needs?: number;
 }): React.ReactElement {
   return (
-    <a className={phone ? "k-slink k-phone-only" : "k-slink"} href={href}>
-      {needs || tone !== undefined ? <RowStatusGlyph tone={tone ?? "needs"} /> : icon ? <KIcon name={icon} /> : null}
+    <a className="k-slink" href={href}>
+      {needs || tone !== undefined ? <RowStatusGlyph tone={needs && tone !== "failed" ? "needs" : tone ?? ""} /> : icon ? <KIcon name={icon} /> : null}
       <span className="k-slink-body">
         <span className="k-slink-t">
           {title}
@@ -123,7 +121,7 @@ function HubView({ facts, flags }: { facts: SettingsFacts; flags: Record<string,
   const counts = needsByGroup(items);
   const groups = useSettingsGroups();
   const words: Record<string, string> = {
-    general: `${themeWords(facts.theme)} · advanced features ${advancedOn(facts) ? "on" : "off"}`,
+    general: `Advanced features ${advancedOn(facts) ? "on" : "off"}`,
     agents: agentsWords(facts),
     computers: computersWords(facts),
     alerts: alertsWords(facts),
@@ -161,7 +159,7 @@ function HubView({ facts, flags }: { facts: SettingsFacts; flags: Record<string,
         </KSettingsSection>
       ) : null}
       <SettingsNavList label="Settings groups">
-        <SettingsNavLink href="/settings/general?section=appearance" icon="monitor" title="Appearance" status="Theme, color scheme and interface style" />
+        <SettingsNavLink href="/settings/general?section=appearance" icon="monitor" title="Appearance" status={themeWords(facts.theme)} />
         {groups.map(([label, slug, href]) => (
           <SettingsNavLink
             key={slug}
@@ -170,7 +168,6 @@ function HubView({ facts, flags }: { facts: SettingsFacts; flags: Record<string,
             status={words[slug] ?? ""}
             icon={SETTINGS_GROUP_ICONS[slug]}
             tone={setup[slug]}
-            phone={setup[slug] === undefined || flags[slug] === true}
             needs={counts[slug] ?? 0}
           />
         ))}

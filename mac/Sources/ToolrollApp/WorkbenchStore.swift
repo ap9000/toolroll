@@ -313,6 +313,7 @@ public final class WorkbenchStore {
     private var liveRunSubCursorById: [Int: String] = [:]
     public private(set) var liveFleetTiles: [LiveFleetTile] = []
     public private(set) var isLoadingLiveFleet: Bool = false
+    public private(set) var liveFleetUnavailable = false
     public private(set) var liveRunDiff: ResultDiffResponse? = nil
     public private(set) var pausedRunIds: Set<Int> = []
     private var lastLiveDiffFetchAt: [Int: Date] = [:]
@@ -3852,6 +3853,7 @@ public final class WorkbenchStore {
     }
 
     private func applyLiveFleetResponse(_ response: LiveFleetResponse) {
+        liveFleetUnavailable = false
         liveFleetTiles = response.tiles
         let activeRunIds = Set(response.tiles.compactMap(\.runId))
         pausedRunIds = pausedRunIds.intersection(activeRunIds)
@@ -3887,14 +3889,19 @@ public final class WorkbenchStore {
                     local: true
                 )
             }
+            liveFleetUnavailable = false
             liveFleetTiles = tiles
             return
         }
-        guard let client else { return }
+        guard let client else { liveFleetUnavailable = true; return }
         isLoadingLiveFleet = true
         defer { isLoadingLiveFleet = false }
-        if let fleet = try? await client.fetchAgentsLive() {
+        let fleet = try? await client.fetchAgentsLive()
+        guard self.client === client, !Task.isCancelled else { return }
+        if let fleet {
             applyLiveFleetResponse(fleet)
+        } else {
+            liveFleetUnavailable = true
         }
     }
 
