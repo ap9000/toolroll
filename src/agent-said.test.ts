@@ -55,6 +55,7 @@ describe("the agent's last words, kept short and safe", () => {
     // Found by agent-said.property.test.ts: a slash-led run that ends where another root starts is glued to it.
     ["of one name glued to a drive", "/Acme.A:/Users/me/ledger.txt"],
     ["ending where a drive starts", "/opt/Acme/C:\\Users\\me\\ledger.txt"],
+    ["encoded and glued to a drive", "%2FxA:/Users/me/ledger.txt"],
     ["glued to a named home", "/opt/Acme~sam/ledger.txt"],
     ["glued to a network share", "/opt/Acme\\\\fileserver\\finance\\ledger.txt"],
     ["percent-encoded, longer than is decoded", `%2Fopt%2Fclient%2Fledger${"%2Fa".repeat(800)}`],
@@ -74,6 +75,15 @@ describe("the agent's last words, kept short and safe", () => {
     const kept = agentSaidTail(text);
     expect(performance.now() - started).toBeLessThan(100);
     expect(kept.length).toBeGreaterThan(0);
+  });
+  test.each(["/", "/(/", "%2F", "a%2Fb ", "/a~b/"])("bounded lines take the full 64 KiB through path matching (%s)", unit => {
+    const word = "%2F" + unit.repeat(Math.ceil(2044 / unit.length)).slice(0, 2044);
+    const sample = (word + " " + word + "\n").repeat(16);
+    expect(sample).toHaveLength(65_536);
+    const started = performance.now();
+    const kept = agentSaidTail(sample);
+    expect(performance.now() - started).toBeLessThan(100);
+    expect(kept).toHaveLength(AGENT_SAID_LINES);
   });
   test("a line too long to read keeps its end after \"… \", never emptied; a read that starts at a line keeps that line", () => {
     expect(agentSaidTail(`${"x".repeat(100 * 1024)} error: disk full`)).toEqual(["… error: disk full"]);
