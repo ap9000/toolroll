@@ -681,20 +681,24 @@ export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView
 
 import { recordEdit, restoreHistory, undoKey, type TextDraft } from "../draft-history.js";
 
-function DirectReply({ thread, turn }: { thread: string; turn: string }) {
-  const key = "toolroll.direct-draft:" + thread;
+const directDraftKey = (thread: string) => "toolroll.direct-draft:" + thread;
+
+function DirectReply({ view }: { view: BrowserDirectChatDetailView }) {
+  const key = directDraftKey(view.id);
   const [draft, setDraft] = useState<TextDraft>({ text: "" });
   useEffect(() => {
     try {
       const row = JSON.parse(sessionStorage.getItem(key) ?? "null");
-      if (row?.turn === turn && typeof row.text === "string" && row.text.length <= 20000)
-        setDraft({ text: row.text, ...restoreHistory(row, 20000) });
-      else sessionStorage.removeItem(key);
+      if (typeof row?.text !== "string" || row.text.length > 20000) return;
+      if (row.submitted && view.turns.some(t => t.requestId === row.submitted && t.userPrompt === row.text.trim())) {
+        sessionStorage.removeItem(key);
+        setDraft({ text: "" });
+      } else setDraft({ text: row.text, ...restoreHistory(row, 20000) });
     } catch { /* Keep the in-memory draft. */ }
-  }, [key, turn]);
+  }, [key, view.turns]);
   function save(next: TextDraft) {
     setDraft(next);
-    try { sessionStorage.setItem(key, JSON.stringify({ ...next, turn })); } catch { /* Keep the in-memory draft. */ }
+    try { sessionStorage.setItem(key, JSON.stringify(next)); } catch { /* Keep the in-memory draft. */ }
   }
   return <KTextarea id="direct-chat-reply" name="prompt" rows={3} required maxLength={20000} value={draft.text}
     onChange={event => save(recordEdit(draft, event.target.value))} onKeyDown={event => undoKey(event, draft, save)} />;
@@ -850,12 +854,21 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
               {view.queuedFollowUp !== null && view.queuedFollowUp !== undefined && <QueuedFollowUpNote queued={view.queuedFollowUp} />}
             </>
           ) : (
-            <PostForm action={`/direct-chats/${encodeURIComponent(view.id)}/reply`} className="k-form" onSubmit={event => { if (selectedUnready || switching || switchError !== null) event.preventDefault(); }}>
+            <PostForm action={`/direct-chats/${encodeURIComponent(view.id)}/reply`} className="k-form" onSubmit={event => {
+              if (selectedUnready || switching || switchError !== null) return event.preventDefault();
+              try {
+                const key = directDraftKey(view.id);
+                const saved = JSON.parse(sessionStorage.getItem(key) ?? "null");
+                if (saved?.text === new FormData(event.currentTarget).get("prompt")) {
+                  sessionStorage.setItem(key, JSON.stringify({ ...saved, submitted: view.requestId }));
+                }
+              } catch { /* A failed submission still leaves the original draft. */ }
+            }}>
               {view.queuedFollowUp !== null && view.queuedFollowUp !== undefined && <QueuedFollowUpNote queued={view.queuedFollowUp} />}
               <input type="hidden" name="request" value={view.requestId} />
               <div className="k-field">
                 <label className="k-label" htmlFor="direct-chat-reply">Reply</label>
-                <DirectReply key={view.id} thread={view.id} turn={view.turns.at(-1)?.id ?? ""} />
+                <DirectReply key={view.id} view={view} />
               </div>
               <KActs>
                 <KButton variant="primary" type="submit" label="Send" disabled={selectedUnready || switching || switchError !== null} />

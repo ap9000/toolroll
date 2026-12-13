@@ -1003,6 +1003,7 @@ export type BrowserDirectChatDetailView = {
   turns: {
     id: string;
     statusLabel: string;
+    requestId?: string | null;
     userPrompt: string;
     assistantText: string;
     errorText: string | null;

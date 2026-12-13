@@ -497,6 +497,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
           turns: turns.map((t, i) => ({
             id: t.id,
             statusLabel: STATUS_WORDS[t.status] ?? t.status,
+            requestId: t.requestId,
             userPrompt: t.userPrompt,
             assistantText: t.assistantText,
             errorText: t.errorText,
