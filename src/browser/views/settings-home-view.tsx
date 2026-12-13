@@ -127,7 +127,7 @@ function HubView({ facts, flags }: { facts: SettingsFacts; flags: Record<string,
   const counts = needsByGroup(items);
   const groups = useSettingsGroups();
   const words: Record<string, string> = {
-    general: `Advanced features ${advancedOn(facts) ? "on" : "off"}`,
+    general: `Browser settings · advanced features ${advancedOn(facts) ? "on" : "off"}`,
     agents: agentsWords(facts),
     computers: computersWords(facts),
     alerts: alertsWords(facts),
