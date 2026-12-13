@@ -168,7 +168,7 @@ struct LiveWatchView: View {
             ForEach(Segment.allCases) { item in
                 let isSelected = segment == item
                 Button {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                    withAnimation(reduceMotion ? nil : .spring()) {
                         segment = item
                     }
                 } label: {
@@ -247,7 +247,7 @@ struct LiveWatchView: View {
             .background(ToolrollTheme.terminalBg)
             .onChange(of: records.last?.id) { _, _ in
                 if atBottom {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) }
+                    withAnimation(reduceMotion ? nil : .spring()) { proxy.scrollTo("end", anchor: .bottom) }
                 } else {
                     hasUnseen = true
                 }
@@ -256,7 +256,7 @@ struct LiveWatchView: View {
                 if hasUnseen && !atBottom {
                     Button {
                         hasUnseen = false
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { proxy.scrollTo("end", anchor: .bottom) }
+                        withAnimation(reduceMotion ? nil : .spring()) { proxy.scrollTo("end", anchor: .bottom) }
                     } label: {
                         Label("Jump to latest", systemImage: "arrow.down")
                             .font(.footnote.weight(.semibold))
@@ -989,7 +989,7 @@ private struct HelperDisclosureRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(.easeOut(duration: 0.16)) { isExpanded.toggle() }
+                withAnimation(interactionSpring) { isExpanded.toggle() }
             } label: {
                 HStack(spacing: 8) {
                     statusIcon
@@ -1101,7 +1101,7 @@ private struct TerminalCommandCard: View {
                     }
                     if block.lines.count > Self.previewLimit {
                         Button {
-                            withAnimation(.easeOut(duration: 0.14)) { expanded.toggle() }
+                            withAnimation(interactionSpring) { expanded.toggle() }
                         } label: {
                             Text(expanded ? "Hide output" : "Show \(hiddenCount) more \(hiddenCount == 1 ? "line" : "lines")")
                                 .font(.caption2.weight(.semibold))

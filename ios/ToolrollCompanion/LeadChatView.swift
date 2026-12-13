@@ -36,7 +36,6 @@ struct RootTabs: View {
                 .tabItem { Label("Roadmap", systemImage: "rectangle.split.3x1") }
                 .tag(RootTab.roadmap)
         }
-        .sensoryFeedback(.selection, trigger: chat.tab)
     }
 }
 
@@ -216,6 +215,12 @@ struct LeadChatView: View {
             }
         }
         .alert("No matching file in the current changes.", isPresented: $missingDiff) { Button("OK") {} }
+        .onChange(of: SystemRouter.shared.generation) { _, _ in
+            if case .lead = SystemRouter.shared.latest {
+                path = []
+                showThreads = false
+            }
+        }
         .onChange(of: chat.thread) { _, _ in path = []; editingQueue = false; showingFiles = false; diffOptions = [] }
         .userActivity(Self.handoffActivity, isActive: chat.handoffURL != nil && chat.tab == .lead) { activity in
             activity.title = chat.threadTitle
@@ -410,7 +415,7 @@ struct LeadChatView: View {
                     .accessibilityHint("Scrolls to the newest message")
                 }
             }
-            .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: newReply && !atBottom)
+            .animation(reduceMotion ? nil : .spring(), value: newReply && !atBottom)
             .onChange(of: chat.replyTick) { _, _ in
                 if atBottom { scroll(proxy) } else { newReply = true }
             }
@@ -448,6 +453,7 @@ struct LeadChatView: View {
     }
 
     private func attach(_ source: ChatAttachSource) {
+        if source != .paste { dismissKeyboard() }
         attachOwner = chat.attachOwner()
         switch source {
         case .library: showPhotos = true
@@ -473,7 +479,7 @@ struct LeadChatView: View {
     private func scroll(_ proxy: ScrollViewProxy, animated: Bool = true) {
         newReply = false
         if animated && !reduceMotion {
-            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+            withAnimation(interactionSpring) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
         } else {
             proxy.scrollTo(Self.bottomID, anchor: .bottom)
         }

@@ -71,7 +71,7 @@ enum MacWords {
 /// switches to its Mac and opens it there.
 struct AllMacsView: View {
     let appState: CompanionAppState
-    /// Called after a tap moved to another Mac.
+    // Called after a tap moved to another Mac.
     var onLeave: () -> Void = {}
 
     var body: some View {

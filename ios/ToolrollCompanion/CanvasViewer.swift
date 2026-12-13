@@ -33,7 +33,7 @@ struct CanvasScreenViewer: View {
         let y: Double
     }
 
-    /// DEBUG launch route only: the first pin opens with the screen.
+    // DEBUG launch route only: the first pin opens with the screen.
     private let openFirstPin: Bool
 
     init(store: CanvasStore, project: CanvasProject, screen: CanvasScreen, startVariant: CanvasScreenVariant, openFirstPin: Bool = false,
@@ -301,7 +301,7 @@ struct CanvasScreenViewer: View {
                 Spacer(minLength: 0)
                 if canPin, shown != nil {
                     Button {
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { droppingPin.toggle() }
+                        withAnimation(reduceMotion ? nil : .spring()) { droppingPin.toggle() }
                     } label: {
                         Label(droppingPin ? "Tap screen" : "Pin", systemImage: "mappin.and.ellipse")
                     }
@@ -386,13 +386,13 @@ struct CanvasScreenViewer: View {
                 } else if value.translation.height > 120 || value.predictedEndTranslation.height > 260 {
                     dismiss()
                 } else {
-                    withAnimation(reduceMotion ? nil : .spring(duration: 0.3)) { dismissDrag = 0 }
+                    withAnimation(reduceMotion ? nil : .spring()) { dismissDrag = 0 }
                 }
             }
     }
 
     private func toggleZoom() {
-        withAnimation(reduceMotion ? nil : .spring(duration: 0.3)) {
+        withAnimation(reduceMotion ? nil : .spring()) {
             if scale > 1 { resetZoom() } else { scale = 2.5; lastScale = 2.5 }
         }
     }

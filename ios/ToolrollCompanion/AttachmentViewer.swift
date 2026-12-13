@@ -21,7 +21,7 @@ struct AttachmentViewer: View {
                 .ignoresSafeArea()
             TabView(selection: $selection) {
                 ForEach(images) { image in
-                    ZoomableAttachment(attachment: image, loader: loader, zoomed: $zoomed, onTap: { withAnimation(.easeOut(duration: 0.2)) { chrome.toggle() } })
+                    ZoomableAttachment(attachment: image, loader: loader, zoomed: $zoomed, onTap: { withAnimation(interactionSpring) { chrome.toggle() } })
                         .tag(image.id)
                         .ignoresSafeArea()
                 }
@@ -38,7 +38,7 @@ struct AttachmentViewer: View {
                     if abs(value.translation.height) > 120 || abs(value.predictedEndTranslation.height) > 400 {
                         dismiss()
                     } else {
-                        withAnimation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.2)) { dragDown = 0 }
+                        withAnimation(reduceMotion ? nil : .spring()) { dragDown = 0 }
                     }
                 })
             if chrome { topBar.transition(.opacity) }
@@ -148,7 +148,7 @@ private struct ZoomableAttachment: View {
                 .onChanged { value in offset = CGSize(width: lastOffset.width + value.translation.width, height: lastOffset.height + value.translation.height) }
                 .onEnded { _ in lastOffset = offset } : nil)
             .onTapGesture(count: 2) {
-                withAnimation(.spring(duration: 0.3, bounce: 0.1)) {
+                withAnimation(interactionSpring) {
                     if scale > 1.01 { reset() } else { scale = 2.5; lastScale = 2.5; zoomed = true }
                 }
             }
@@ -158,7 +158,7 @@ private struct ZoomableAttachment: View {
             guard loader.image(attachment, variant: .full) == nil else { return }
             failed = await loader.load(attachment, variant: .full) == nil && loader.image(attachment, variant: .thumb) == nil
         }
-        .accessibilityAction(named: "Zoom") { withAnimation { scale = scale > 1.01 ? 1 : 2.5; lastScale = scale; zoomed = scale > 1.01 } }
+        .accessibilityAction(named: "Zoom") { withAnimation(interactionSpring) { scale = scale > 1.01 ? 1 : 2.5; lastScale = scale; zoomed = scale > 1.01 } }
     }
 
     private func reset() {

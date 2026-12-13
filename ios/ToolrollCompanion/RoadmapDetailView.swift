@@ -450,7 +450,6 @@ struct RoadmapDetailView: View {
             }
         }
         .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
 
         // Labels
         VStack(alignment: .leading, spacing: 8) {
@@ -518,7 +517,6 @@ struct RoadmapDetailView: View {
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
             }
         }
 
@@ -543,7 +541,6 @@ struct RoadmapDetailView: View {
                             .foregroundStyle(ToolrollTheme.ink)
                             .padding(10)
                             .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
                         }
                     }
                 }
@@ -607,7 +604,6 @@ struct RoadmapDetailView: View {
                     }
                     .padding(10)
                     .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
                 }
             }
         }
@@ -629,7 +625,6 @@ struct RoadmapDetailView: View {
                     }
                     .padding(10)
                     .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
                 }
             }
         }
@@ -654,7 +649,6 @@ struct RoadmapDetailView: View {
         .foregroundStyle(ToolrollTheme.muted)
         .padding(12)
         .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
 
         // Comments
         VStack(alignment: .leading, spacing: 10) {
@@ -681,7 +675,6 @@ struct RoadmapDetailView: View {
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
             }
         }
     }

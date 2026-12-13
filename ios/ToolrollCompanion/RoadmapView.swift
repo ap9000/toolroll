@@ -452,7 +452,7 @@ struct RoadmapView: View {
                             let toggle = {
                                 if isCollapsed { collapsedGroups.remove(group.id) } else { collapsedGroups.insert(group.id) }
                             }
-                            if reduceMotion { toggle() } else { withAnimation(.snappy(duration: 0.2)) { toggle() } }
+                            if reduceMotion { toggle() } else { withAnimation(interactionSpring) { toggle() } }
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
@@ -539,7 +539,7 @@ struct RoadmapView: View {
                         let active = col.id == activeId
                         Button {
                             let select = { selectedBoardColumn = col.id }
-                            if reduceMotion { select() } else { withAnimation(.snappy(duration: 0.2)) { select() } }
+                            if reduceMotion { select() } else { withAnimation(interactionSpring) { select() } }
                         } label: {
                             HStack(spacing: 5) {
                                 RoadmapStatusGlyph(role: col.role)
@@ -1080,7 +1080,7 @@ struct IPadRoadmapView: View {
                         return true
                     } isTargeted: { targeted in
                         let update = { dragTargetColumnId = targeted ? col.id : (dragTargetColumnId == col.id ? nil : dragTargetColumnId) }
-                        if reduceMotion { update() } else { withAnimation(.snappy(duration: 0.15)) { update() } }
+                        if reduceMotion { update() } else { withAnimation(interactionSpring) { update() } }
                     }
                     .accessibilityIdentifier("ipad.roadmap.column.\(col.id)")
                 }

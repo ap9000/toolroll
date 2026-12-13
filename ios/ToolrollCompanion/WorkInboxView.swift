@@ -150,7 +150,6 @@ struct WorkInboxView: View {
                 }
             }
             .sensoryFeedback(.success, trigger: refreshed)
-            .sensoryFeedback(.selection, trigger: filter)
             .navigationTitle("Work")
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
@@ -184,6 +183,10 @@ struct WorkInboxView: View {
                 case .diff(let diff):
                     DiffFileView(appState: appState, route: diff)
                 }
+            }
+            .onChange(of: SystemRouter.shared.generation) { _, _ in
+                showAllMacs = false
+                showActivity = false
             }
             .systemInboxRoutes(filter: $filter, path: $path)
             .onChange(of: appState.needsOrder) { _, _ in
@@ -421,12 +424,6 @@ struct WorkInboxView: View {
                 .lineLimit(1...4)
                 .frame(minHeight: 44)
                 .padding(.horizontal, 8)
-                .background(DesignTokens.surfaceRaised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
-                .overlay {
-                    if promptFocused {
-                        RoundedRectangle(cornerRadius: DesignTokens.radiusMd).strokeBorder(ToolrollTheme.ink, lineWidth: 2)
-                    }
-                }
             if promptFocused {
                 Button { promptFocused = false } label: {
                     Image(systemName: "keyboard.chevron.compact.down").frame(width: 44, height: 44)
@@ -451,7 +448,7 @@ struct WorkInboxView: View {
         .buttonStyle(.plain)
         .foregroundStyle(ToolrollTheme.ink)
         .padding(5)
-        .homeGlass()
+        .composerFill()
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
     }
@@ -1142,7 +1139,7 @@ struct OfflineCard: View {
                         .buttonStyle(SignalButtonStyle(compact: true))
                         .accessibilityHint("Tries to reach your Mac again.")
                 }
-                Button(showDetails ? "Hide" : "Details") { withAnimation(.easeOut(duration: 0.16)) { showDetails.toggle() } }
+                Button(showDetails ? "Hide" : "Details") { withAnimation(interactionSpring) { showDetails.toggle() } }
                     .buttonStyle(PillButtonStyle())
                     .frame(minHeight: 44)
             }

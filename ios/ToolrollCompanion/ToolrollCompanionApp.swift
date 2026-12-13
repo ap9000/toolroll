@@ -90,8 +90,8 @@ private struct RootView: View {
         }
         // Widgets, the Live Activity and the control open `toolroll://` links; they only navigate (SystemRoutes.swift).
         .onOpenURL { SystemRouter.shared.open($0) }
-        .animation(.snappy(duration: 0.25), value: appState.pairing)
-        .animation(.snappy(duration: 0.25), value: appState.approvalsSetup == nil)
+        .animation(interactionSpring, value: appState.pairing)
+        .animation(interactionSpring, value: appState.approvalsSetup == nil)
         .sensoryFeedback(.success, trigger: appState.pairedCount)
         .sensoryFeedback(.success, trigger: appState.approvalsReadyCount)
     }

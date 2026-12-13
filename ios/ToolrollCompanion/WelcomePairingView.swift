@@ -499,7 +499,7 @@ struct PairingProgressView: View {
             .padding(24)
             // Centred when it fits; scrolls at the largest text sizes.
             .frame(maxWidth: .infinity, minHeight: geometry.size.height)
-            .animation(.easeOut(duration: 0.2), value: slow)
+            .animation(interactionSpring, value: slow)
         }
         .scrollBounceBehavior(.basedOnSize)
         }

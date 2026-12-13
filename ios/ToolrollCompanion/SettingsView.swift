@@ -177,7 +177,6 @@ struct SettingsView: View {
         }
         .presentationDetents([.large])
         .onChange(of: appState.chatScope) { _, _ in dismiss() }
-        .sensoryFeedback(.selection, trigger: appearance.model.value)
         .task(id: phase) {
             guard phase == .active, paired else { return }
             let settings = await UNUserNotificationCenter.current().notificationSettings()
@@ -356,7 +355,6 @@ struct SettingsView: View {
         Section {
             Toggle("Swipe to decide", isOn: Bindable(appearance).swipeToDecide)
                 .accessibilityIdentifier("appearance.swipeToDecide")
-                .sensoryFeedback(.selection, trigger: appearance.swipeToDecide)
                 .id("swipe")
         } footer: {
             Text("Review decisions and Roadmap Inbox as a deck on this \(CompanionDeviceName.current).")

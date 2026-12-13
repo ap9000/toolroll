@@ -195,6 +195,11 @@ struct TaskDetailView: View {
             confirmIrreversibleOption = nil
         }
         .onChange(of: taskId) { _, _ in
+            writingRetry = false
+            retryNote = ""
+            retryTarget = nil
+            sendBackTarget = nil
+            answerNote = ""
             decisionNote = ""
             showFullPlan = false
             showFiles = false
@@ -1171,7 +1176,7 @@ struct TaskDetailView: View {
             ReplyText(text: showFullReport || !preview.clipped ? body : preview.text, font: .subheadline)
             if preview.clipped {
                 Button(showFullReport ? "Show less" : "Show full report") {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { showFullReport.toggle() }
+                    withAnimation(reduceMotion ? nil : .spring()) { showFullReport.toggle() }
                 }
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(ToolrollTheme.ink)
@@ -1652,7 +1657,7 @@ struct TaskDetailView: View {
     /// Work when none waits. A failure never gets here: the card stays, with its note.
     private func advanceAfterAnswer() async {
         let nextId = await appState.nextWaiting(after: taskId)
-        var transaction = Transaction(animation: reduceMotion ? nil : .easeOut(duration: 0.2))
+        var transaction = Transaction(animation: reduceMotion ? nil : .spring())
         transaction.disablesAnimations = reduceMotion
         withTransaction(transaction) {
             if let nextId { replaceTaskRoute(nextId) } else { dismiss() }
@@ -1950,7 +1955,7 @@ struct TaskDetailView: View {
             .accessibilityHint("Sends this result back with your note, as one revision")
         }
         if !isDemoDone, !appState.isOffline, !setupFirst, case .act(let label, let request, _, _)? = finishOffer, case .openPullRequest = request {
-            Button { finishItem = FinishSheetItem(request: request) } label: { Text(label).lineLimit(1).minimumScaleFactor(0.85) }
+            Button { dismissKeyboard(); finishItem = FinishSheetItem(request: request) } label: { Text(label).lineLimit(1).minimumScaleFactor(0.85) }
                 .buttonStyle(OutlineButtonStyle(compact: true))
                 .disabled(appState.actionInFlight || !appState.canRunActions)
         }
@@ -2013,7 +2018,7 @@ struct TaskDetailView: View {
             ApprovalsNeedPasskeyCard(appState: appState)
         } else {
             FinishDock(offer: offer, enabled: !appState.actionInFlight && appState.canRunActions, hasHandoff: handoffURL != nil,
-                       onAct: { finishItem = FinishSheetItem(request: $0) }, onOpenOnMac: { showOpenOnMac = true })
+                       onAct: { dismissKeyboard(); finishItem = FinishSheetItem(request: $0) }, onOpenOnMac: { showOpenOnMac = true })
         }
     }
 
@@ -2078,7 +2083,7 @@ struct TaskDetailView: View {
     }
 
     private func jumpToChanges(_ proxy: ScrollViewProxy) {
-        withAnimation(.snappy) { proxy.scrollTo("changes", anchor: .top) }
+        withAnimation(interactionSpring) { proxy.scrollTo("changes", anchor: .top) }
     }
 
     // MARK: Bits
@@ -2656,7 +2661,7 @@ private struct ZoomableShot<Content: View>: View {
                         .onEnded { _ in dragged = offset })
             )
             .onTapGesture(count: 2) {
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                withAnimation(reduceMotion ? nil : .spring()) {
                     let zoomed = scale > 1
                     scale = zoomed ? 1 : 2
                     settled = scale

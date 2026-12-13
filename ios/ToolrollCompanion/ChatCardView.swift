@@ -67,8 +67,8 @@ struct ChatCardView: View {
         .card(radius: 12)
         .discardingLinks()
         .accessibilityElement(children: .contain)
-        .animation(.easeOut(duration: 0.18), value: outcome)
-        .animation(.easeOut(duration: 0.18), value: inFlight)
+        .animation(interactionSpring, value: outcome)
+        .animation(interactionSpring, value: inFlight)
         .confirmationDialog("Stop this task?", isPresented: $confirmingStop, titleVisibility: .visible) {
             Button("Stop task", role: .destructive) { onConfirm?() }
             Button("Cancel", role: .cancel) {}

@@ -169,7 +169,7 @@ struct SignalButtonStyle: ButtonStyle {
             .background(isEnabled ? appearance.signal : ToolrollTheme.disabledFill, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
             .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
             .opacity(configuration.isPressed ? 0.88 : 1)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+            .animation(interactionSpring, value: configuration.isPressed)
     }
 }
 
@@ -188,7 +188,7 @@ struct DeliberateButtonStyle: ButtonStyle {
             .background(isEnabled ? appearance.signalSoft : ToolrollTheme.disabledFill, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
             .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
             .opacity(configuration.isPressed ? 0.84 : 1)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+            .animation(interactionSpring, value: configuration.isPressed)
     }
 }
 
@@ -206,7 +206,7 @@ struct OutlineButtonStyle: ButtonStyle {
             .background(ToolrollTheme.ink.opacity(0.09), in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
             .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
             .opacity(configuration.isPressed ? 0.84 : 1)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+            .animation(interactionSpring, value: configuration.isPressed)
     }
 }
 
@@ -219,7 +219,7 @@ struct PillButtonStyle: ButtonStyle {
         configuration.label
             .font(.subheadline.weight(filled ? .semibold : .medium))
             .padding(.horizontal, 14)
-            .frame(minHeight: 34)
+            .frame(minHeight: 44)
             .foregroundStyle(filled ? appearance.onSignal : ToolrollTheme.ink)
             .background(RoundedRectangle(cornerRadius: DesignTokens.radiusMd).fill(filled ? appearance.signal : ToolrollTheme.ink.opacity(0.09)))
             .opacity(configuration.isPressed ? 0.8 : 1)
@@ -257,6 +257,11 @@ struct BrandMark: View {
             borderBottomOpacity: 0
         )
     }
+}
+
+@MainActor
+var interactionSpring: Animation? {
+    UIAccessibility.isReduceMotionEnabled ? nil : .spring()
 }
 
 @MainActor

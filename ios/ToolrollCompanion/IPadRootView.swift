@@ -174,7 +174,6 @@ struct IPadRootView: View {
             takeRoutes()
             applyDebugScreen()
         }
-        .sensoryFeedback(.selection, trigger: selection)
         .environment(\.openRoute, { route in
             if case .diff = path.last { path.removeLast() }
             path.append(route)
@@ -457,7 +456,6 @@ private struct IPadSidebar: View {
             guard appState.canAutoRefresh else { return }
             Task { await reloadQuietly() }
         }
-        .sensoryFeedback(.selection, trigger: filter)
     }
 
     /// The lists on show and the running fleet, read again without a loading state.
@@ -947,7 +945,7 @@ struct ComposerDropTarget: ViewModifier {
                         .transition(.opacity)
                 }
             }
-            .animation(.easeOut(duration: 0.15), value: targeted)
+            .animation(interactionSpring, value: targeted)
     }
 
     /// Room is reserved first (the composer's photos and files left); each item's bytes are read in place, bounded, and

@@ -168,7 +168,7 @@ struct ChatAttachmentThumb: View {
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 0.5))
-        .animation(.easeOut(duration: 0.18), value: image == nil)
+        .animation(interactionSpring, value: image == nil)
         .task(id: "\(attachment.id)#\(loader.reachable)") {
             guard loader.image(attachment, variant: .thumb) == nil else { return }
             failed = await loader.load(attachment, variant: .thumb) == nil
@@ -284,7 +284,7 @@ struct ComposerAttachmentTray: View {
             .padding(.top, 12)
             .padding(.bottom, 2)
         }
-        .animation(.spring(duration: 0.28, bounce: 0.15), value: attachments.map(\.id))
+        .animation(interactionSpring, value: attachments.map(\.id))
     }
 }
 
@@ -370,7 +370,7 @@ private struct ComposerAttachmentTile: View {
                 Circle().trim(from: 0, to: max(0.04, fraction)).stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round)).rotationEffect(.degrees(-90))
             }
             .frame(width: 24, height: 24)
-            .animation(.linear(duration: 0.15), value: fraction)
+            .animation(interactionSpring, value: fraction)
         case .failed(_, let retry):
             RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.black.opacity(0.45))
             Image(systemName: retry ? "arrow.clockwise" : "exclamationmark.triangle.fill")

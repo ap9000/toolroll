@@ -209,8 +209,8 @@ struct DiffFileView: View {
         }
     }
 
-    /// DEBUG `--debug-comment`: opens with a comment drafted on the first added line (`--debug-send-back` then shows
-    /// the send-back composer; `--debug-send-back-now` sends it). The Simulator has no UI automation here.
+    // DEBUG `--debug-comment`: opens with a comment drafted on the first added line (`--debug-send-back` then shows
+    // the send-back composer; `--debug-send-back-now` sends it). The Simulator has no UI automation here.
     private func applyDebugComment() {
         #if DEBUG
         guard ProcessInfo.processInfo.arguments.contains("--debug-comment"), review.drafts.isEmpty else { return }

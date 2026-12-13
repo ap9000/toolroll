@@ -68,7 +68,7 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("How should webhook retries back off?")
         tap("Fixed 5-minute retries")
         shot("05-question-reversible")
-        tap("Send answer")
+        tap("Save & next")
         waitFor("Answered: Fixed 5-minute retries", timeout: 20)
         shot("06-question-answered")
     }
@@ -79,15 +79,15 @@ final class CompanionJourneyUITests: JourneyCase {
         openTask("Retire the legacy sessions table")
         waitFor("Drop the legacy sessions table?")
         tap("Drop it now")
-        tap("Confirm irreversible answer")
+        tap("Review answer")
         waitFor("Confirm and send")
         shot("07-irreversible-confirm")
         tap("Confirm and send")
         // Locked: the Mac refuses the answer until this iPhone's approvals are unlocked; the passkey was declined.
-        waitFor("Confirm irreversible answer", timeout: 20)
+        waitFor("Review answer", timeout: 20)
         shot("08-irreversible-refused-locked")
         XCTAssertTrue(element(containing: "Drop the legacy sessions table?").exists, "the question is still open")
-        tap("Confirm irreversible answer")
+        tap("Review answer")
         tap("Confirm and send")
         waitFor("Answered: Drop it now", timeout: 30)
         shot("09-irreversible-allowed-after-unlock")
@@ -323,6 +323,13 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Needs you", timeout: 30)
         waitFor("Studio B")
         shot("33-second-mac-paired")
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Studio B")).firstMatch.tap()
+        tap("All Macs")
+        let macs = app.navigationBars["All Macs"]
+        XCTAssertTrue(macs.waitForExistence(timeout: 10))
+        shot("33b-all-macs")
+        macs.buttons.firstMatch.tap()
+        XCTAssertTrue(macs.waitForNonExistence(timeout: 10))
     }
 
     func switchToMac(_ name: String) {
@@ -345,7 +352,7 @@ final class CompanionJourneyUITests: JourneyCase {
         openTask("Retire the legacy sessions table")
         waitFor("Drop the legacy sessions table?")
         tap("Drop it now")
-        tap("Confirm irreversible answer")
+        tap("Review answer")
         tap("Confirm and send")
         // B asks for approvals unlocked; the passkey is being asked for (6 s) — switch now.
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
@@ -449,7 +456,7 @@ final class CompanionJourneyUITests: JourneyCase {
         let line = element(containing: "Added, line 2")
         XCTAssertTrue(line.waitForExistence(timeout: 20))
         line.tap()
-        let field = app.textFields["Comment"].exists ? app.textFields["Comment"] : app.textViews["Comment"]
+        let field = app.descendants(matching: .any)["Comment"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.typeText("Round each payout to cents before adding, as the test expects.")
         shot("44b-line-comment")
@@ -466,6 +473,16 @@ final class CompanionJourneyUITests: JourneyCase {
         again.tap()
         waitFor("Your comment, not sent yet: Round each payout to cents", timeout: 20)
         shot("46-draft-after-restart")
+        tap("Send back")
+        let feedback = app.descendants(matching: .any)["Optional note"]
+        XCTAssertTrue(feedback.waitForExistence(timeout: 10))
+        feedback.typeText("Include a half-cent example in the regression test.")
+        shot("46b-send-back")
+        tap("Send back")
+        XCTAssertTrue(feedback.waitForNonExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["Long lines"].waitForNonExistence(timeout: 30))
+        waitFor("Show totals in the payouts list")
+        shot("46c-revision")
 
         // A passing check (the demo result) is said once, and still opens to its command.
         launch(["--demo"])

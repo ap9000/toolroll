@@ -2,7 +2,7 @@ import ToolrollSharedUI
 import SwiftUI
 import ToolrollCompanionCore
 
-/// The Lead thread list and Settings share the same scope and model controls. Only the conversation picker switches threads.
+// The Lead thread list and Settings share the same scope and model controls. Only the conversation picker switches threads.
 struct AgentsModelsView: View {
     let appState: CompanionAppState
     let chat: LeadChatModel?

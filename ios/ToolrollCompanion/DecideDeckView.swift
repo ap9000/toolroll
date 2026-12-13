@@ -391,7 +391,7 @@ struct DecideDeckView: View {
             .padding(.vertical, 8)
             .background(bg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .opacity(0.35 + bookmark.progress * 0.65)
-            .animation(.easeOut(duration: 0.12), value: bookmark.solid)
+            .animation(interactionSpring, value: bookmark.solid)
     }
 
     private func cardSurface(card: DecideCard) -> some View {
@@ -639,7 +639,7 @@ struct DecideDeckView: View {
             }
             .onEnded { _ in
                 let final = dragOffset
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                withAnimation(interactionSpring) {
                     dragOffset = .zero
                 }
                 guard let bookmark = DecideDeckPolicy.bookmark(card: card, dx: final.width, dy: final.height) else {

@@ -82,7 +82,7 @@ struct ChatComposer: View {
                 }
             }
             .composerFill()
-            .animation(.snappy(duration: 0.22), value: attachments.isEmpty)
+            .animation(interactionSpring, value: attachments.isEmpty)
 
             if count > ChatLimits.counterFrom || caption != nil {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
