@@ -850,6 +850,7 @@ export type SettingsBrowserView = { nav?: import("../../settings-shared.js").Set
     }
   | {
       kind: "settings-approval";
+      computer?: { problem: string | null; apps: { id: string; name: string; allowed: boolean }[]; enabled: boolean; open: boolean } | null;
       facts: Pick<SettingsFacts, "permission" | "quality" | "said" | "problem">;
       projects: readonly SettingsProjectChoice[];
       chosen: string;

@@ -7,6 +7,7 @@ import { openRouterCreditsNeedManagementKey } from "../subscription-usage.js";
 import { approveNetworkRequest } from "../agent-network-request.js";
 import { declareJustMe, installModeNow, sessionStandsIn, soloNow, TEAM_FACT_WORDS } from "../install-mode.js";
 import { fastOwnerMay, liveInstallOwner, ownerMode, ownerModeSetting, OWNER_MODE_OTHER_ACCESS_WORDS, setOwnerMode } from "../owner-mode.js";
+import { changeComputerPolicy, computerSettings } from "../computer-use/policy.js";
 import { checkPasskeyAction, consumePasskeyAction, type PasskeyAssertionProof } from "../companion/passkey-gate.js";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, isKeyedProvider, ownSignInOf } from "../acp-agents.js";
 import { LIVE_VIEW_CONSENT, liveViewConsentDigest, setLiveCommands } from "../live-detail.js";
@@ -594,6 +595,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const releaseView = !releases || release === null ? null : { repo: chosen, auto: release.auto, setBy: release.setBy, at: release.at, canChange: who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, chosen) };
     return sendScreen(response, 200, settingsViewScreen("Approvals and safety", {
       kind: "settings-approval",
+      computer: who.via === "cookie" && who.authority === "full" ? computerSettings(store, chosen, who.name, url.searchParams.get("computerProblem")) : null,
       facts: {
         said: null,
         problem: null,
@@ -3187,6 +3189,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     "settings.just-me": justMe,
     "settings.owner-mode": ownerModeAct,
     "settings.release-approval-send": releaseApprovalSave,
+    "settings.computer-use": computerUseSave,
     "settings.auto-finish-send": autoFinishSave,
     "settings.project-flexible": projectFlexible,
     "settings.lead": leadPage,
@@ -4481,6 +4484,18 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     }
     response.setHeader("cache-control", "no-store");
     return respond(response, 200, "application/json", JSON.stringify({ scope: view.scope, agents: { all: view.allAgents, hidden: view.hiddenAgents }, providers, roles }));
+  }
+
+  async function computerUseSave(ctx: HandlerContext): Promise<void> {
+    const who = browserCaller(ctx.who);
+    const body = readForm(ctx.posted, CONSOLE_FORMS.computerUse);
+    const repo = body.get("repo") ?? "";
+    const back = "/settings/approval?repo=" + encodeURIComponent(repo);
+    if (who.authority !== "full" || (repo && !consoleProjects().includes(repo))) return refuse(ctx.response, who, 403, "Sign in as an operator.", back);
+    if (["repo","action","app"].some(key => ctx.posted.getAll(key).length !== 1)) return refuse(ctx.response, who, 400, "Choose one change.", back);
+    const problem = changeComputerPolicy(store, who.name, repo, body.get("app")!, body.get("action")!, ctx.now,
+      () => authenticateCredential(who, body.get("password") ?? "").ok);
+    return redirect(ctx.response, back + (problem ? "&computerProblem=" + encodeURIComponent(problem) : "") + "#computer-use");
   }
 
   // Finish green results automatically (auto-finish.ts): an approver of the project. Turning it on is a credential act

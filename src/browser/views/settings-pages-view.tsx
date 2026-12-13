@@ -2565,6 +2565,21 @@ function AutoFinishSection({ view }: { view: AutoFinishView }): React.ReactEleme
   );
 }
 
+function ComputerSetting({ name, app, repo, allowed }: { name: string; app: string; repo: string; allowed: boolean }) {
+  const label = app ? name : "Project · " + name;
+  return (
+    <SettingsSectionForm form={{
+      id: "computer-" + (app || "project"), action: "/settings/computer-use/apps",
+      hidden: { app, repo, action: allowed ? "remove" : "add" }, fields: [], save: null,
+      ...(allowed ? {} : { proof: "computer-use", confirm: app ? "Allow tasks to request " + name + " in all enabled projects" : "Allow tasks in " + name + " to request computer use" }),
+    }}>
+      <KFormRow label={label} hint={allowed ? "Allowed" : "Off"} variant="inline">
+        <KButton sm type="submit" variant="tinted" label={allowed ? "Remove" : "Allow"} />
+      </KFormRow>
+    </SettingsSectionForm>
+  );
+}
+
 export function ApprovalPageView({
   facts,
   projects,
@@ -2572,6 +2587,7 @@ export function ApprovalPageView({
   rules,
   release,
   autoFinish,
+  computer,
   mode,
   advanced,
   said,
@@ -2583,6 +2599,7 @@ export function ApprovalPageView({
   rules: ApprovalRulesView;
   release: ReleaseApprovalView | null;
   autoFinish?: AutoFinishView | null;
+  computer?: Extract<import("./settings-types.js").SettingsBrowserView, { kind: "settings-approval" }>["computer"];
   mode: string;
   advanced?: { on: boolean; modeActive: boolean; policy?: string | null } | undefined;
   said: string | null;
@@ -2673,6 +2690,20 @@ export function ApprovalPageView({
           {release !== null ? <ReleaseApprovalSection release={release} /> : null}
           {autoFinish != null ? <AutoFinishSection view={autoFinish} /> : null}
         </>
+      )}
+
+      {computer && (
+        <KSettingsSection id="computer-use" title="Computer use" lead="Not connected. Each window still needs your permission.">
+          <SettingsAnswer said={null} problem={computer.problem} />
+          <h3>Apps for all enabled projects</h3>
+          {computer.apps.map(({ id, name, allowed }) => (
+            <ComputerSetting key={id} name={name} app={id} repo={chosen} allowed={allowed} />
+          ))}
+          {chosen && computer.open && <KNote>Computer use is blocked until you limit this project’s network access to allowed hosts.</KNote>}
+          {chosen && (!computer.open || computer.enabled) && (
+            <ComputerSetting name={projects.find(p => p.repo === chosen)?.name ?? chosen} app="" repo={chosen} allowed={computer.enabled} />
+          )}
+        </KSettingsSection>
       )}
 
       <KNote>

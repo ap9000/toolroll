@@ -1134,6 +1134,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     // Auto-approve green: Settings → Approval rules → Release approval, a password typed now (reviewed new site).
     "src/server/settings.ts#createSettingsHandlers@1>releaseApprovalSave@1": 1,
     // Finish green results automatically: Settings → Approvals and safety, a password typed now to turn it on (reviewed new site).
+    "src/server/settings.ts#createSettingsHandlers@1>computerUseSave@1>problem:changeComputerPolicy(store,who.name,repo,body.get(app),body.get(action),ctx.now,_)@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>autoFinishSave@1": 1,
     // Solo or team (Codex round 1): connections, tools and their secrets, monitoring, Full access, pull requests on, a
     // coding session's additional access and a flow's key and browser are credential acts, never the session.
