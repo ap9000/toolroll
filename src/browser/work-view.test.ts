@@ -257,7 +257,7 @@ test("an agent's question is answered in place: the person picks the recommended
   expect(pane().querySelector("input:checked")).toBeNull();
   await act(async () => pane().querySelector<HTMLInputElement>('input[value="exp"]')!.click());
   expect(pane().textContent).toContain("Recommended");
-  const answer = [...pane().querySelectorAll("button")].find(one => one.textContent === "Answer")!;
+  const answer = pane().querySelector<HTMLButtonElement>(".k-acts button")!;
   await act(async () => { answer.click(); });
   await vi.waitFor(() => expect(document.querySelector("[data-work-said]")).not.toBeNull());
   expect(posts).toEqual([{ url: "/d/7/answer", body: "csrf=csrf-1&choice=exp" }]);
@@ -271,7 +271,7 @@ test("a refused answer stays in place and says nothing changed", async () => {
   await mount(view());
   await act(async () => document.querySelector<HTMLElement>('[data-row="q"]')!.click());
   await act(async () => pane().querySelector<HTMLInputElement>('input[value="exp"]')!.click());
-  await act(async () => { [...pane().querySelectorAll("button")].find(one => one.textContent === "Answer")!.click(); });
+  await act(async () => { pane().querySelector<HTMLButtonElement>(".k-acts button")!.click(); });
   await vi.waitFor(() => expect(pane().querySelector('[role="alert"]')).not.toBeNull());
   expect(pane().querySelector('[role="alert"]')?.textContent).toBe("Couldn’t answer: already answered — somebody got there first. Nothing changed.");
   window.history.replaceState(null, "", "/");
@@ -702,7 +702,7 @@ test("a suggested choice waits for a pick before it can be submitted", async () 
   await mount(view());
   await act(async () => document.querySelector<HTMLElement>('[data-row="q"]')!.click());
   expect(pane().querySelector("input:checked")).toBeNull();
-  const submit = [...pane().querySelectorAll("button")].find(one => one.textContent === "Answer")!;
+  const submit = pane().querySelector<HTMLButtonElement>(".k-acts button")!;
   expect(submit.disabled).toBe(true);
   await act(async () => pane().querySelector<HTMLInputElement>('input[value="fixed"]')!.click());
   expect(submit.disabled).toBe(false);

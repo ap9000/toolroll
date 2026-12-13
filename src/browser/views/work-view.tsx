@@ -9,6 +9,7 @@
  * those terms with no password field, a press whose selection moved on reports against its own task, and an act that
  * asks for a password or SSO is a link that loads the task page as its own document.
  */
+import { useQuestionKeys } from "./question-keys.js";
 import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import type { BrowserHomeAsk, BrowserHomeRow, BrowserTaskRow, BrowserTaskView, BrowserWorkspace, BrowserWorkView } from "../../browser-workspace.js";
 import { KButton, KChip, KField, KTextarea, KCount, KDisclose, KEmpty, KGroup, KLinkButton, KLinkSeg, KNotice, KPageHeader, KRadios, KRow, RowStatusGlyph, pressedByPerson, useKMenu } from "../ui/kit/index.js";
@@ -173,14 +174,26 @@ function Question({ item, onDone }: { item: Item; onDone: (id: string, words: st
       update(choice, false, "Couldn’t confirm the answer. Check the question before trying again.");
     }
   };
+  const group = useQuestionKeys(index => {
+    const option = question.options[index];
+    if (!option || busy) return false;
+    update(option.id);
+    return true;
+  }, () => { if (choice) void answer(); }, () => {
+    const toggle = group.current?.closest(".so-card-deck")?.querySelector<HTMLButtonElement>("[data-minimise]");
+    toggle?.focus();
+    toggle?.click();
+  });
   return <>
     <CardTitle item={item} title={question.text} />
     {question.recap && <p className="so-open-x">{answerOf(question.recap)}</p>}
+    <div ref={group} tabIndex={-1}>
     <KRadios name={`answer-${question.id}`} legend="Choose one" current={choice} onChange={value => { if (!busy) update(value); }}
-      items={question.options.map(one => ({ value: one.id, label: one.label, text: one.consequence, ...(one.recommended ? { tag: <KChip word="Recommended" dot={false} /> } : {}) }))} />
+      items={question.options.map((one, index) => ({ value: one.id, label: `${index + 1}. ${one.label}`, text: one.consequence, ...(one.recommended ? { tag: <KChip word="Recommended" dot={false} /> } : {}) }))} />
+    </div>
     <CardFacts item={item} />
     <div className="k-acts">
-      <KButton variant="primary" label="Answer" disabled={!choice || busy} busy={busy ? "Sending…" : false} onClick={() => { void answer(); }} />
+      <KButton variant="primary" label="Save & next" disabled={!choice || busy} busy={busy ? "Sending…" : false} onClick={() => { void answer(); }} />
       <KLinkButton variant="ghost" label="Open the question" href={`/d/${question.id}`} />
     </div>
     {error && <KNotice>{error}</KNotice>}

@@ -15,7 +15,6 @@ struct TaskDetailView: View {
     @State private var showOpenOnMac = false
     @State private var exceptionTarget: ExceptionTarget?
     @State private var finishItem: FinishSheetItem?
-    @State private var selectedOptionId: String?
     @State private var answerNote = ""
     @State private var decisionNote = ""
     @State private var confirmIrreversibleOption: StepQuestion.Option?
@@ -173,6 +172,10 @@ struct TaskDetailView: View {
             Task { await appState.loadTask(taskId, quiet: true) }
         }
         .onDisappear { appState.unfocusLiveTask(taskId) }
+        .onChange(of: activeQuestion?.id) { _, _ in
+            answerNote = ""
+            confirmIrreversibleOption = nil
+        }
         .onChange(of: taskId) { _, _ in
             decisionNote = ""
             showFullPlan = false
@@ -226,13 +229,7 @@ struct TaskDetailView: View {
             if let opt = confirmIrreversibleOption, let q = activeQuestion {
                 Button("Confirm and send", role: .destructive) {
                     confirmIrreversibleOption = nil
-                    Task {
-                        if await appState.answerDecision(taskId: taskId, decisionId: q.id, choice: opt.id, label: opt.label, note: answerNote, confirm: true) {
-                            answerNote = ""
-                            selectedOptionId = nil
-                            actionSuccessCount += 1
-                        }
-                    }
+                    sendAnswer(q, option: opt, confirm: true)
                 }
             }
             Button("Cancel", role: .cancel) { confirmIrreversibleOption = nil }
@@ -1553,11 +1550,8 @@ struct TaskDetailView: View {
                 case .approvePlan:
                     if isRelease { releaseDock } else { approveDock }
                 case .answerQuestion:
-                    if let question = activeQuestion {
-                        questionDock(question)
-                    } else {
-                        handoffBar("Answer on your Mac")
-                    }
+                    if activeQuestion == nil { handoffBar("Answer on your Mac") }
+                    else if appState.isOffline { pausedBar }
                 case .answerOnMac:
                     handoffBar("Answer on your Mac")
                 case .unblockTask:
@@ -1611,8 +1605,6 @@ struct TaskDetailView: View {
 
     @ViewBuilder
     private func questionContent(_ question: StepQuestion) -> some View {
-        let currentSelection = selectedOptionId ?? question.options.first(where: \.recommended)?.id ?? question.options.first?.id
-
         if !question.recap.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 SectionLabel("Context")
@@ -1635,109 +1627,28 @@ struct TaskDetailView: View {
                 .foregroundStyle(ToolrollTheme.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
-            VStack(spacing: 8) {
-                ForEach(question.options, id: \.id) { (option: StepQuestion.Option) in
-                    let isSelected = currentSelection == option.id
-                    Button {
-                        selectedOptionId = option.id
-                    } label: {
-                        HStack(alignment: .top, spacing: 12) {
-                            Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
-                                .font(.system(size: 18))
-                                .foregroundStyle(isSelected ? ToolrollTheme.ink : ToolrollTheme.muted)
-                                .padding(.top, 1)
-                                .accessibilityHidden(true)
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                    Text(verbatim: option.label)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(ToolrollTheme.ink)
-                                        .multilineTextAlignment(.leading)
-                                    if option.recommended {
-                                        Text("Recommended")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(ToolrollTheme.ink)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 2)
-                                            .background(ToolrollTheme.ink.opacity(0.09), in: Capsule())
-                                    }
-                                }
-                                if !option.consequence.isEmpty {
-                                    Text(verbatim: option.consequence)
-                                        .font(.footnote)
-                                        .foregroundStyle(ToolrollTheme.muted)
-                                        .multilineTextAlignment(.leading)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                if !option.reversible {
-                                    Label("Can't be undone", systemImage: "exclamationmark.circle")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(ToolrollTheme.dangerInk)
-                                        .padding(.top, 2)
-                                }
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(isSelected ? ToolrollTheme.ink : ToolrollTheme.hairline, lineWidth: isSelected ? 1.5 : 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
+            QuestionAnswers(question.options.map {
+                .init($0.id, $0.label, $0.consequence, recommended: $0.recommended, irreversible: !$0.reversible)
+            }, note: $answerNote) { id in
+                guard let option = question.options.first(where: { $0.id == id }) else { return }
+                if option.reversible { sendAnswer(question, option: option, confirm: false) }
+                else { confirmIrreversibleOption = option }
             }
-
-            VStack(alignment: .leading, spacing: 6) {
-                SectionLabel("Optional note")
-                TextField("Add context for the agent…", text: $answerNote, axis: .vertical)
-                    .lineLimit(2...5)
-                    .font(.subheadline)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.controlLine, lineWidth: 1))
-            }
-            .padding(.top, 4)
+            .id(question.id)
+            .disabled(isDemoDone || appState.isOffline || appState.actionInFlight || !appState.canRunActions)
         }
     }
 
-    @ViewBuilder
-    private func questionDock(_ question: StepQuestion) -> some View {
-        let chosenId = selectedOptionId ?? question.options.first(where: \.recommended)?.id ?? question.options.first?.id
-        let chosen = question.options.first(where: { $0.id == chosenId })
-        if isDemoDone {
-            EmptyView()
-        } else if appState.isOffline {
-            pausedBar
-        } else if let chosen {
-            Button {
-                if !chosen.reversible {
-                    confirmIrreversibleOption = chosen
-                } else {
-                    Task {
-                        if await appState.answerDecision(taskId: taskId, decisionId: question.id, choice: chosen.id, label: chosen.label, note: answerNote, confirm: false) {
-                            answerNote = ""
-                            selectedOptionId = nil
-                            actionSuccessCount += 1
-                        }
-                    }
-                }
-            } label: {
-                if appState.actionInFlight {
-                    ProgressView().tint(ToolrollTheme.muted)
-                } else {
-                    Text(chosen.reversible ? "Send answer" : "Confirm irreversible answer")
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                }
+    private func sendAnswer(_ question: StepQuestion, option: StepQuestion.Option, confirm: Bool) {
+        guard activeQuestion?.id == question.id, !appState.actionInFlight else { return }
+        let note = answerNote
+        Task {
+            if await appState.answerDecision(taskId: taskId, decisionId: question.id, choice: option.id,
+                                             label: option.label, note: note, confirm: confirm) {
+                answerNote = ""
+                actionSuccessCount += 1
+                await advanceAfterAnswer()
             }
-            .modifier(PrimaryStyle(deliberate: !chosen.reversible))
-            .disabled(appState.actionInFlight || !appState.canRunActions)
-            caption(chosen.reversible ? "The agent resumes with your choice." : "Can't be undone · asks you to confirm before sending.")
         }
     }
 

@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
 import UniformTypeIdentifiers
 
 struct FlowChipStrip: View {
@@ -133,9 +134,6 @@ struct CardOverlayView: View {
             controller.onDeferCard = {
                 deferActiveCard()
             }
-            controller.onQuickOption = { optIndex in
-                triggerQuickOption(index: optIndex)
-            }
         }
         .onChange(of: controller.openSessionId) { _, _ in
             syncOpeningState()
@@ -261,21 +259,6 @@ struct CardOverlayView: View {
         sendBackNote = ""
         actionStatus = nil
         attachCardContext = true
-    }
-
-    private func triggerQuickOption(index: Int) {
-        guard !actionBusy, let item = activeItem else { return }
-        if case .waitingTask(let row) = item.kind,
-           let question = resolvedQuestion(for: row),
-           index >= 0,
-           index < question.options.count {
-            let opt = question.options[index]
-            if !opt.reversible {
-                confirmIrreversible = OverlayIrreversibleConfirmation(rowId: row.id, questionId: question.id, option: opt)
-            } else {
-                submitQuestionAnswer(rowId: row.id, questionId: question.id, optionId: opt.id)
-            }
-        }
     }
 
     private func resolvedQuestion(for row: WorkRow) -> TaskQuestion? {
@@ -663,69 +646,18 @@ struct CardOverlayView: View {
                     .lineLimit(3)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(question.options.enumerated()), id: \.element.id) { idx, opt in
-                    Button {
-                        guard !actionBusy else { return }
-                        if !opt.reversible {
-                            confirmIrreversible = OverlayIrreversibleConfirmation(rowId: row.id, questionId: question.id, option: opt)
-                        } else {
-                            submitQuestionAnswer(rowId: row.id, questionId: question.id, optionId: opt.id)
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if idx < 4 {
-                                Text("⌘\(idx + 1)")
-                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(ToolrollPalette.muted)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 2)
-                                    .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(opt.label)
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                        .foregroundStyle(ToolrollPalette.ink)
-                                    if opt.recommended {
-                                        Text("Recommended")
-                                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                                            .foregroundStyle(ToolrollPalette.signal)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1.5)
-                                            .background(ToolrollPalette.signalSoft, in: Capsule())
-                                    }
-                                    if !opt.reversible {
-                                        Text("Can't be undone")
-                                            .font(.system(size: 9.5, weight: .semibold))
-                                            .foregroundStyle(ToolrollPalette.danger)
-                                    }
-                                }
-                                if !opt.consequence.isEmpty {
-                                    Text(opt.consequence)
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(ToolrollPalette.muted)
-                                        .lineLimit(2)
-                                }
-                            }
-                            Spacer()
-                            Image(systemName: "arrow.right")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(ToolrollPalette.muted)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .strokeBorder(opt.recommended ? ToolrollPalette.signal.opacity(0.6) : ToolrollPalette.line, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(actionBusy)
+            QuestionAnswers(question.options.map {
+                .init($0.id, $0.label, $0.consequence, recommended: $0.recommended, irreversible: !$0.reversible)
+            }) { id in
+                guard let opt = question.options.first(where: { $0.id == id }) else { return }
+                if !opt.reversible {
+                    confirmIrreversible = OverlayIrreversibleConfirmation(rowId: row.id, questionId: question.id, option: opt)
+                } else {
+                    submitQuestionAnswer(rowId: row.id, questionId: question.id, optionId: opt.id)
                 }
             }
+            .disabled(actionBusy || store.busyLabel != nil)
+            .id(question.id)
         }
         .padding(.top, 2)
     }

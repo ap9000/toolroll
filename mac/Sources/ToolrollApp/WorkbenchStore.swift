@@ -4367,6 +4367,8 @@ public final class WorkbenchStore {
     }
 
     public func answerQuestion(questionId: Int, optionId: String) async {
+        guard busyLabel == nil, let task = selectedTaskId,
+              (stepCards?.question ?? selectedRow?.need?.question)?.id == questionId else { return }
         busyLabel = "Sending answer…"
         defer { busyLabel = nil }
 
@@ -4375,6 +4377,9 @@ public final class WorkbenchStore {
             let reply = try await client.answerQuestion(questionId: questionId, optionId: optionId)
             notice = WorkbenchNotice(kind: .info, message: reply)
             await refreshAll()
+            if selectedTaskId == task, let next = needsRows.first(where: { $0.id != task }) {
+                await selectTask(next.id)
+            }
         } catch {
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }

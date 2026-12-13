@@ -10,6 +10,7 @@
  *  - `←` / `→` (and `↑` for Roadmap Turn into task), `z` undo, `[` / `]` or arrows/count menu to move without answering.
  *  - `prefers-reduced-motion: reduce` disables drag transforms and presents explicit action buttons.
  */
+import { useQuestionKeys } from "./question-keys.js";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import {
   DECIDE_UNDO_WINDOW_MS,
@@ -24,7 +25,7 @@ import { createLazyStyleLoader } from "../lazy-style.js";
 import { keyed } from "../mutation-key.js";
 import { renderMatches } from "../render-env.js";
 import { FormToken } from "../ui/index.js";
-import { KButton, KChip, KEmpty, KField, KIcon, KLinkButton, KNote, KNotice, KOverlay, KTextarea, pressedByPerson, useKMenu } from "../ui/kit/index.js";
+import { KButton, KChip, KEmpty, KField, KIcon, KLinkButton, KNote, KNotice, KOverlay, KRadios, KTextarea, pressedByPerson, useKMenu } from "../ui/kit/index.js";
 
 /** Shared act helpers passed in from WorkView so decide-deck never splits `act.ts` into a separate critical chunk. */
 export type DecideDeckActApi = {
@@ -664,6 +665,36 @@ const isInteractiveTarget = (target: EventTarget | null): boolean =>
 const isEditableElement = (target: EventTarget | null): boolean =>
   target instanceof HTMLElement && (target.isContentEditable || target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT");
 
+function DeckQuestion({ card, choose }: { card: DecideCard; choose: (option: DecideChoice) => void }) {
+  const [selected, select] = useState("");
+  const [closed, close] = useState(false);
+  const options = [...(card.mainChoice ? [card.mainChoice] : []), ...card.otherChoices]
+    .filter(option => option.actKind === "answer-decision");
+  const choice = options.find(option => option.id === selected);
+  const allowed = choice && choice.swipeAllowed && !choice.destructive && choice.requiresAuth === "none" && choice.opensPrompt === "none";
+  const save = () => { if (allowed) choose(choice); };
+  const group = useQuestionKeys(index => {
+    const option = options[index];
+    if (!option) return false;
+    select(option.id);
+    return true;
+  }, save, () => close(true));
+  if (closed) return <KButton variant="ghost" label="Show choices" onClick={() => close(false)} />;
+  return <>
+    <div ref={group} tabIndex={-1}>
+      <KRadios name={card.id} legend="Choose one" current={selected} onChange={select}
+        items={options.map((option, index) => ({ value: option.id, label: `${index + 1}. ${option.label}`,
+          text: [option.consequence, option.destructive ? "Can’t be undone" : option.reason].filter(Boolean).join(" · "),
+          tag: option === card.mainChoice ? "Recommended" : null }))} />
+    </div>
+    <div className="k-acts">
+      {(!choice || allowed) && <KButton variant="primary" label="Save & next" disabled={!allowed}
+        onClick={event => { if (pressedByPerson(event)) save(); }} />}
+      <KLinkButton variant="ghost" label="Open question" href={card.href} data-full-load="" />
+    </div>
+  </>;
+}
+
 export function DecideDeckView({ project, projectName, listHref, act, initialDeck, fetcher, onNavigate }: DecideDeckViewProps) {
   const csrf = useContext(FormToken);
   const openMenu = useKMenu();
@@ -1021,7 +1052,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
       if (isEditableElement(event.target) || notePrompt !== null || choicesPrompt !== null) return;
-      if (document.querySelector('[role="dialog"]') !== null) return;
+      if (document.querySelector('[role=dialog]:not([hidden]),dialog[open]') !== null) return;
       if (event.repeat) return;
 
       if (event.key === "z" || event.key === "Z") {
@@ -1396,7 +1427,9 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
             )}
 
             {/* Explicit action buttons: always keyboard-accessible and the primary controls under reduced motion */}
-            <div className="dd-actions" data-deck-actions="">
+            {currentCard.kind === "question"
+              ? <DeckQuestion card={currentCard} choose={option => applyIntent(currentCard, evaluateChoiceForSwipe(currentCard, option), null)} />
+              : <div className="dd-actions" data-deck-actions="">
               {leftLabel !== null && (
                 <KButton
                   variant="tinted"
@@ -1433,7 +1466,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
                   />
                 )}
               </div>
-            </div>
+            </div>}
 
           </div>
         </div>

@@ -281,6 +281,27 @@ describe("DecideDeckView component", () => {
     otherChoices: [makeChoice({ id: "replan", label: "Send back", actKind: "replan", tone: "neutral", opensPrompt: "note", taskId: "t-1", digest: "a".repeat(64) })],
   });
 
+  test("question keys stage only the chosen answer, never the following approval", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(""));
+    const question = makeCard({ id: "decision:4", kind: "question", title: "Which folder?",
+      otherChoices: ["Archive", "Reports"].map(label => makeChoice({ id: label, label, actKind: "answer-decision", decisionId: 4, optionId: label })) });
+    await act(async () => root.render(createElement(DecideDeckView, { project: null, projectName: "Demo", listHref: "/",
+      initialDeck: makeDeck([question, samplePlanCard]), fetcher })));
+    const key = (value: string, trusted = true) => act(async () => { window.dispatchEvent(trustedKey(value, trusted)); });
+    await key("2");
+    await key("Enter", false);
+    expect(host.querySelector("[data-deck-undo]")).toBeNull();
+    await key(" ");
+    await key("1");
+    await key("Enter");
+    await act(async () => { vi.advanceTimersByTime(DECIDE_UNDO_WINDOW_MS + 50); });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const [url, init] = fetcher.mock.calls[0]!;
+    expect(url).toBe("/d/4/answer");
+    expect(new URLSearchParams(String(init?.body)).get("choice")).toBe("Reports");
+    expect(host.querySelector("[data-deck-card]")?.getAttribute("data-deck-card")).toBe(samplePlanCard.id);
+  });
+
   test("4s undo window holds act unsent; z restores card with zero requests; expiry sends exact existing endpoint", async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
       new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } }),

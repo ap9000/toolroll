@@ -179,12 +179,12 @@ export function WorkCards({ items, active, narrow, choose, collapsed, collapse, 
   }, [current, index, narrow, seen, collapse]);
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      if (!["ArrowLeft", "ArrowRight", "[", "]"].includes(event.key)) return;
       if (event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.isComposing ||
         document.querySelector('[role="dialog"][aria-modal="true"]') ||
         (event.target instanceof Element && event.target.closest("input,textarea,select,[contenteditable],[role=tablist],[role=menu]"))) return;
       event.preventDefault();
-      go(index + (event.key === "ArrowRight" ? 1 : -1));
+      go(index + (event.key === "ArrowRight" || event.key === "]" ? 1 : -1));
     };
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
@@ -193,7 +193,7 @@ export function WorkCards({ items, active, narrow, choose, collapsed, collapse, 
     <Pager noun="card" index={index} count={items.length} go={go}>
       {unseen.length > 0 && <KButton data-new-cards="" label={`${unseen.length} new`} onClick={() => go(items.indexOf(unseen[0]!))} />}
       <span className="k-grow" />
-      <KButton variant="ghost" iconOnly={small ? "plus" : "minus"} label={small ? "Expand card" : "Minimise card"} aria-expanded={!small} onClick={() => collapse(small ? null : current)} />
+      <KButton data-minimise="" variant="ghost" iconOnly={small ? "plus" : "minus"} label={small ? "Expand card" : "Minimise card"} aria-expanded={!small} onClick={() => collapse(small ? null : current)} />
     </Pager>
     <div ref={track} className="so-work-cards" onScroll={event => {
       const el = event.currentTarget;

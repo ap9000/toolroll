@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import ToolrollCompanionCore
 import ToolrollShared
+import ToolrollSharedUI
 
 /// Native iPhone/iPad "Swipe to decide" deck over Needs-you items and Roadmap Inbox triage.
 ///
@@ -483,58 +484,19 @@ struct DecideDeckView: View {
 
             Divider().overlay(ToolrollTheme.hairline)
 
-            // Explicit buttons: accessible at all times and primary controls under Reduce Motion.
-            HStack(spacing: 10) {
-                if let leftLabel {
-                    Button(leftLabel) {
-                        triggerDirection(card: card, direction: .left)
-                    }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(ToolrollTheme.ink)
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 44)
-                    .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(ToolrollTheme.controlLine, lineWidth: 1)
-                    }
-                    .accessibilityIdentifier("deck.act.left")
+            if card.kind == "question" {
+                DeckAnswers(card: card, open: {
+                    if let taskId = card.taskId { onOpenTask(taskId) }
+                }) { choice in
+                    guard currentCard == card else { return }
+                    applyIntent(card: card, intent: DecideDeckPolicy.evaluateChoice(card: card, choice: choice))
                 }
-
-                if let upChoice = card.upChoice {
-                    Button(upChoice.label) {
-                        triggerDirection(card: card, direction: .up)
-                    }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(ToolrollTheme.ink)
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 44)
-                    .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(ToolrollTheme.controlLine, lineWidth: 1)
-                    }
-                    .accessibilityIdentifier("deck.act.up")
-                }
-
-                Spacer(minLength: 4)
-
-                if let main = card.mainChoice {
-                    let isPasskey = main.blockCode == "auth-required" && (main.opensPrompt == "passkey" || main.requiresAuth == "passkey")
-                    let canTrigger = (main.swipeAllowed && !main.destructive) || isPasskey
-                    if canTrigger {
-                        Button(isPasskey ? "\(main.label) (passkey)" : main.label) {
-                            triggerDirection(card: card, direction: .right)
-                        }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(appearance.onSignal)
-                        .padding(.horizontal, 16)
-                        .frame(minHeight: 44)
-                        .background(appearance.signal, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .accessibilityIdentifier("deck.act.main")
-                    } else if let taskId = card.taskId {
-                        Button("Open card") {
-                            onOpenTask(taskId)
+            } else {
+                // Explicit buttons: accessible at all times and primary controls under Reduce Motion.
+                HStack(spacing: 10) {
+                    if let leftLabel {
+                        Button(leftLabel) {
+                            triggerDirection(card: card, direction: .left)
                         }
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(ToolrollTheme.ink)
@@ -545,23 +507,71 @@ struct DecideDeckView: View {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .strokeBorder(ToolrollTheme.controlLine, lineWidth: 1)
                         }
-                        .accessibilityIdentifier("deck.act.open")
+                        .accessibilityIdentifier("deck.act.left")
                     }
-                }
-            }
 
-            if !reduceMotion {
-                HStack(spacing: 12) {
-                    if let leftLabel { Text("← \(leftLabel)") }
-                    if let up = card.upChoice { Text("↑ \(up.label)") }
+                    if let upChoice = card.upChoice {
+                        Button(upChoice.label) {
+                            triggerDirection(card: card, direction: .up)
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
+                        .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(ToolrollTheme.controlLine, lineWidth: 1)
+                        }
+                        .accessibilityIdentifier("deck.act.up")
+                    }
+
                     Spacer(minLength: 4)
+
                     if let main = card.mainChoice {
-                        Text("→ \(main.label)")
+                        let isPasskey = main.blockCode == "auth-required" && (main.opensPrompt == "passkey" || main.requiresAuth == "passkey")
+                        let canTrigger = (main.swipeAllowed && !main.destructive) || isPasskey
+                        if canTrigger {
+                            Button(isPasskey ? "\(main.label) (passkey)" : main.label) {
+                                triggerDirection(card: card, direction: .right)
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(appearance.onSignal)
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 44)
+                            .background(appearance.signal, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .accessibilityIdentifier("deck.act.main")
+                        } else if let taskId = card.taskId {
+                            Button("Open card") {
+                                onOpenTask(taskId)
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(ToolrollTheme.ink)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(ToolrollTheme.controlLine, lineWidth: 1)
+                            }
+                            .accessibilityIdentifier("deck.act.open")
+                        }
                     }
                 }
-                .font(.caption)
-                .foregroundStyle(ToolrollTheme.muted)
-                .accessibilityHidden(true)
+
+                if !reduceMotion {
+                    HStack(spacing: 12) {
+                        if let leftLabel { Text("← \(leftLabel)") }
+                        if let up = card.upChoice { Text("↑ \(up.label)") }
+                        Spacer(minLength: 4)
+                        if let main = card.mainChoice {
+                            Text("→ \(main.label)")
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .accessibilityHidden(true)
+                }
             }
         }
         .padding(18)
