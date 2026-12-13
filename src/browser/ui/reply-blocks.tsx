@@ -1,6 +1,7 @@
 /** Native React renderer for structured `BrowserReplyBlock[]` (assistant replies, fenced code with Copy, steer comments, queued state, and lead questions). */
 import { Fragment, useContext, useEffect, useRef, useState } from "react";
 import type { BrowserReplyBlock, BrowserReplyInline } from "../../browser-workspace.js";
+import { keyed } from "../mutation-key.js";
 import { FormToken, PostForm } from "./post-form.js";
 
 const LEAD_ASK_OTHER = "Something else";
@@ -19,15 +20,22 @@ function MoveQueued({ id, move }: { id: number; move: { order: number[]; task: s
     if (from < 0 || to < 0 || from === to || to >= order.length || status === "Moving…") return;
     const next = [...order];
     next.splice(to, 0, ...next.splice(from, 1));
+    const failed = "Couldn’t move this message. Try again.";
     setStatus("Moving…");
     try {
       const result = await fetch("/engine/chat/reorder", {
-        method: "POST", headers: { "content-type": "application/json", accept: "application/json", "x-csrf-token": csrf },
+        method: "POST", headers: keyed({ "content-type": "application/json", accept: "application/json", "x-csrf-token": csrf }),
         body: JSON.stringify({ csrf, expected: order.join(","), order: next.join(","), ...(task ? { task } : project ? { project } : {}) }),
       });
-      setStatus(result.ok && (await result.json()).ok ? "" : "Queue changed. Check the order.");
+      const reply = await result.json().catch(() => null);
+      // A restarted session also returns 409. Only the reorder handler returns { ok: false }.
+      if (result.status === 409 && reply?.ok === false) setStatus("Queue changed. Check the order.");
+      else if (result.redirected || [401, 403, 409].includes(result.status)) {
+        return setStatus("Access denied. Reconnect to Toolroll and try again.");
+      } else if (!result.ok || reply?.ok !== true) return setStatus(failed);
+      else setStatus("");
       window.dispatchEvent(new Event("toolroll-queue-changed"));
-    } catch { setStatus("Couldn’t move this message. Try again."); }
+    } catch { setStatus(failed); }
   }
   return <span draggable onDragStart={event => event.dataTransfer.setData(kind, String(id))}
     onDragOver={event => { if (event.dataTransfer.types.includes(kind)) event.preventDefault(); }}

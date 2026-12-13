@@ -60,6 +60,24 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+test("moving a queued message sends the browser key and the exact order being edited", async () => {
+  const key = "a".repeat(64);
+  localStorage.setItem("toolroll.key", JSON.stringify({ key }));
+  try {
+    const messages = [1, 2].map(id => message(id, "operator", "Review", { blocks: [{
+      kind: "queued", status: "queued", messageId: id, detail: "", removeAction: null, returnTo: null,
+      move: { order: [1, 2], task: null, project: null },
+    }] }));
+    await mount(workspace({ conversation: conversation({ messages }) }));
+    answer = () => Response.json({ ok: true });
+    await act(async () => button("Earlier", document.querySelector('[data-queued="2"]')!)!.click());
+    expect(fetch).toHaveBeenCalledWith("/engine/chat/reorder", expect.objectContaining({
+      method: "POST", headers: expect.objectContaining({ "x-toolroll-key": key, "x-csrf-token": "csrf" }),
+      body: JSON.stringify({ csrf: "csrf", expected: "1,2", order: "2,1" }),
+    }));
+  } finally { localStorage.removeItem("toolroll.key"); }
+});
+
 test("Chat keeps New chat and settings in the bar and identifies the lead at the composer", async () => {
   await mount(workspace({ conversation: conversation({ messages: [message(1, "operator", "Hi")] }) }));
   const bar = document.querySelector(".k-tb")!;
