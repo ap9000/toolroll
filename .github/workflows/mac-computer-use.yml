@@ -2,7 +2,8 @@ name: Mac computer use
 
 on:
   workflow_dispatch:
-  # Before merge as well: a pull request from this repository that touches the bridge runs the signed lane.
+  # Before merge as well: a pull request that touches the bridge runs the signed lane. A fork's pull request gets no
+  # signing secrets, so it fails at signing rather than skipping (a skipped job would read as passing).
   pull_request:
     paths:
       - "src/computer-use/**"
@@ -18,8 +19,6 @@ permissions:
 jobs:
   signed:
     name: Signed Mac bridge
-    # Signing secrets never reach a fork's pull request.
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: macos-15
     timeout-minutes: 45
     steps:
