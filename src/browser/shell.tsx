@@ -1,6 +1,6 @@
 /**
  * The app shell (UI revamp wave B; prototype app.js `rail`, `phoneHeader`, `dock`): the slim rail at a desk, the
- * phone header (menu · title · Needs you · search). The phone dock is reserved for the page’s own primary action.
+ * phone header and bottom tabs. A page’s own action sits above the tabs.
  * Every Needs-you figure here reads the one count the server sends (`workspace.needsYou`, the Tasks list's own count
  * for its scope), so the rail, the header and Home never disagree.
  */
@@ -9,17 +9,15 @@ import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { VOCABULARY } from "../design/vocabulary.js";
 import { LIBRARY_LABEL } from "../contracts/library-types.js";
-import type { BrowserProjectState, BrowserTaskRow, BrowserTasksView, BrowserWorkspace, BrowserWorkView } from "../browser-workspace.js";
-import { KButton, KChip, KCount, KDockNeeds, KGroup, KIcon, KOverlay, RowStatusGlyph } from "./ui/kit/index.js";
+import type { BrowserProjectState, BrowserWorkspace } from "../browser-workspace.js";
+import { KButton, KChip, KGroup, KIcon, KOverlay, RowStatusGlyph } from "./ui/kit/index.js";
 import { STATE_WORDS } from "../agent-state-words.js";
 import { isPhone, openMenu, openOverlay } from "./ui/kit/behavior.js";
 import type { KitIcon } from "../design/kit.js";
 import { PostForm } from "./ui/index.js";
 import { chimeOn, setChime } from "./chime.js";
-import { ASK_LABEL } from "../needs-you.js";
 import { useLiveConnection } from "./live.js";
 import { ON_SERVER, useBrowserState } from "./render-env.js";
-import { keepNeedsOrder, NeedsOrderSelect, withNeedsOrder, workNeedGroups, type NeedsOrder } from "./needs-order.js";
 
 /** The one Needs-you count, its words and the list it opens. */
 export type Needs = { count: number; saturated: boolean; label: string; href: string; scope: string | null };
@@ -39,7 +37,7 @@ function needsOf(workspace: BrowserWorkspace): Needs {
  * page holds no live connection, so there it changes only with the page.
  */
 const shared = { from: undefined as unknown, value: null as Needs | null, listeners: new Set<() => void>() };
-function publish(href: string, count: number): void {
+export function publish(href: string, count: number): void {
   if (shared.value === null || shared.value.href !== href || shared.value.count === count) return;
   shared.value = { ...shared.value, count, label: shared.value.label.replace(/^\d+\+?\s+needs?\b/, `${count} ${count === 1 ? "needs" : "need"}`), saturated: false };
   for (const listener of [...shared.listeners]) listener();
@@ -75,7 +73,7 @@ function Brand() {
 }
 
 /** Work already offers this count and destination in its filters. */
-function hasNeedsFilter({ view }: BrowserWorkspace) {
+export function hasNeedsFilter({ view }: BrowserWorkspace) {
   return view?.kind === "work" && view.list.tabs.some(tab => tab.key === "needs-you");
 }
 function Destinations({ workspace, needs }: { workspace: BrowserWorkspace; needs: Needs }) {
@@ -102,7 +100,7 @@ const { groups } = VOCABULARY;
 const activityGroups = [groups.blocked, groups.working, groups.done] as const;
 
 /** Use the same permission-filtered live snapshot as the project list, including its limit. */
-function Activity({ states, phone = false }: { states: BrowserProjectState[]; phone?: boolean }) {
+export function Activity({ states, phone = false }: { states: BrowserProjectState[]; phone?: boolean }) {
   const anchor = useRef<HTMLSpanElement>(null);
   const [trigger, setTrigger] = useState<HTMLElement | null>(null);
   useEffect(() => {
@@ -146,7 +144,7 @@ function Activity({ states, phone = false }: { states: BrowserProjectState[]; ph
 
 /** The projects in view, each with what needs this person there (the live project summary, when the page has it), each
  * filtering Work to that project; and Manage projects, always (adding and opening projects live there). */
-function RailProjects({ workspace, states, current }: { workspace: BrowserWorkspace; states: BrowserProjectState[] | null; current: string | null }) {
+export function RailProjects({ workspace, states, current }: { workspace: BrowserWorkspace; states: BrowserProjectState[] | null; current: string | null }) {
   // Each project's figure is only ever the one Needs-you count for that project (never the summary's own sum): the
   // live snapshot's when it carries one, else the page's.
   const pageNeeds = (path: string) => workspace.needsYouByProject?.find(one => one.path === path)?.count ?? 0;
@@ -170,7 +168,7 @@ function RailProjects({ workspace, states, current }: { workspace: BrowserWorksp
 }
 
 /** Who is signed in, and what stands in for a password on this computer right now. */
-function Account({ workspace }: { workspace: BrowserWorkspace }) {
+export function Account({ workspace }: { workspace: BrowserWorkspace }) {
   const signOut = useRef<HTMLFormElement>(null);
   const forget = useRef<HTMLFormElement>(null);
   const [chime, setChimeState] = useBrowserState(() => false, chimeOn);
@@ -230,121 +228,28 @@ export function ShellOverlay({ className, label, trigger, dim = true, onClose, c
   return createPortal(<div ref={panel} className={className} role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}>{children}</div>, document.body);
 }
 
-/** The phone's navigation: the same destinations as the rail, in a sheet. */
-function NavSheet({ workspace, trigger, onClose, states, current }: { workspace: BrowserWorkspace; trigger: HTMLElement | null; onClose: () => void; states: BrowserProjectState[] | null; current: string | null }) {
-  const needs = useNeeds(workspace);
-  return <ShellOverlay className="k-sheet so-nav-sheet" label="Navigation" trigger={trigger} onClose={onClose}>
-    <div className="k-sheet-h"><div className="k-sheet-ht"><h2><span className="so-brand-mark" aria-hidden="true"><i /><i /><i /></span>Toolroll</h2></div>
-      <KButton variant="ghost" iconOnly="x" label="Close" data-k-close="" /></div>
-    <div className="k-sheet-b so-nav-sheet-b">
-      <a className="so-nav" href="/tasks/new"><KIcon name="plus" /><span className="so-nav-l">New task</span></a>
-      <Destinations workspace={workspace} needs={needs} />
-      <RailProjects workspace={workspace} states={workspace.sensitive ? null : states} current={current} />
-      <Account workspace={workspace} />
-    </div>
-  </ShellOverlay>;
-}
-
-/** The phone header: the menu (or Back), the screen's title, and Search. Hidden at a desk. */
-export function PhoneHeader({ workspace, title, back, states, current, trailing }: { workspace: BrowserWorkspace; title: string; back?: string | null; states: BrowserProjectState[] | null; current: string | null; trailing?: ReactNode }) {
-  const [sheet, setSheet] = useState<HTMLElement | null>(null);
-  const view = workspace.view;
-  const Title = (!view && workspace.conversation) || view?.kind === "work" || view?.kind === "roadmap" || view?.kind === "roadmap-item" ||
-    view?.kind === "library" || view?.kind === "archive" || (view?.kind === "agents" && !view.selected) ? "h1" : "p";
-  const work = view?.kind === "work" && !view.deck && view.list.layout !== "board" &&
-    ["all", "needs-you"].includes(view.list.tabs.find(tab => tab.active)?.key ?? "all");
-  return <header className="so-ph">
-    {back ? <a className="k-btn k-btn-ghost k-btn-icon" href={back} aria-label="Back" title="Back"><KIcon name="back" /></a>
-      : <KButton variant="ghost" iconOnly="menu" label="Open navigation" aria-haspopup="dialog" onClick={event => setSheet(event.currentTarget)} />}
-    {work ? <span className="so-ph-t">{view.projectName}</span> : <Title className="so-ph-t">{title}
-      {view?.kind !== "library" && view?.kind !== "library-item" && workspace.projects.length > 1 && workspace.needsYou && <span className="k-dock-needs-s">{workspace.needsYou.scope === null
-        ? "All projects" : workspace.projects.find(one => one.path === workspace.needsYou?.scope)?.name}</span>}
-    </Title>}
-    {trailing}
-    {!workspace.sensitive && states && work && <Activity states={states} phone />}
-    <NeedsDock workspace={workspace} />
-    {!workspace.sensitive && <KButton variant="ghost" iconOnly="search" label="Search" onClick={event => openSearch(event.currentTarget)} />}
-    {sheet && <NavSheet workspace={workspace} trigger={sheet} onClose={() => setSheet(null)} states={states} current={current} />}
-  </header>;
-}
-
-type SheetRow = { id: string; title: string; href: string; project: string | null; age: string; word: BrowserTaskRow["word"]; group: string };
-type SheetRead = { state: "loading" } | { state: "failed" } | { state: "ready"; rows: SheetRow[]; more: boolean; order: NeedsOrder };
-
-const ASK_WORD: Record<string, string> = { decide: "Decision", review: "Review needed", unblock: "Blocked" };
-/** What the Needs-you list holds, read from the Tasks list it opens (the same rows, in the same groups), in the order
- * asked (null: this browser's own). */
-async function readNeeds(href: string, order: NeedsOrder | null): Promise<{ rows: SheetRow[]; more: boolean; order: NeedsOrder }> {
-  const url = new URL(order === null ? href : withNeedsOrder(href, order), window.location.origin);
-  url.searchParams.set("format", "workspace");
-  const response = await fetch(url.pathname + url.search, { credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" }, signal: AbortSignal.timeout(12_000) });
-  if (!response.ok || response.redirected) throw new Error("unavailable");
-  const data = await response.json() as { view?: BrowserTasksView | BrowserWorkView | null };
-  const read = data.view;
-  // Work's Needs you: every ask it lists (tasks, held publications, flow cards, setup steps), in its groups.
-  if (read?.kind === "work") {
-    publish(href, read.list.needsYou);
-    // The waiting tasks ride the list's own rows (`need`), the other asks the groups: the sheet lists both.
-    const groups = workNeedGroups(read);
-    return { rows: groups.flatMap(group => group.rows.map(row => ({ ...row, group: group.label,
-      href: row.action?.label === "Open result" ? row.action.href : row.href,
-      word: row.task?.word ?? { word: ASK_WORD[group.key] ?? "Needs you", tone: "ask" as const } }))), more: groups.some(group => group.count > group.rows.length), order: read.list.order ?? "newest" };
-  }
-  const view = read;
-  if (!view || view.kind !== "tasks") throw new Error("unavailable");
-  const label = (group: string): string => group in ASK_LABEL ? ASK_LABEL[group as keyof typeof ASK_LABEL] : "Waiting on you";
-  publish(href, view.needsYou);
-  return {
-    rows: view.rows.map(row => ({ ...row, group: label(row.group) })),
-    more: view.pages.next !== null, order: view.order ?? "newest",
-  };
-}
-
-/** The phone's Needs-you list: one tap from anywhere, grouped by what each asks. */
-function NeedsSheet({ needs, trigger, onClose }: { needs: Needs; trigger: HTMLElement | null; onClose: () => void }) {
-  const [read, setRead] = useState<SheetRead>({ state: "loading" });
-  // The order chosen here (null: this browser's own, as the server reads it); the server sorts the list again.
-  const [asked, setAsked] = useState<NeedsOrder | null>(null);
+/** Remember the last screen in each tab during in-place navigation. Tapping
+ * the current tab again goes to its root. Never carry a sensitive URL. */
+export function PhoneTabs({ workspace }: { workspace: BrowserWorkspace }) {
+  const last = useRef(new Map<string, string>());
+  const active = workspace.navigation.find(item => item.active)?.href;
   useEffect(() => {
-    let live = true;
-    readNeeds(needs.href, asked).then(found => { if (live) setRead({ state: "ready", ...found }); }, () => { if (live) setRead({ state: "failed" }); });
-    return () => { live = false; };
-  }, [needs.href, asked]);
-  const order = read.state === "ready" ? read.order : asked ?? "newest";
-  const groups: { label: string; rows: SheetRow[] }[] = [];
-  if (read.state === "ready") for (const row of read.rows) {
-    const group = groups.find(one => one.label === row.group);
-    if (group) group.rows.push(row); else groups.push({ label: row.group, rows: [row] });
-  }
-  return <ShellOverlay className="k-sheet so-needs-sheet" label="Needs you" trigger={trigger} onClose={onClose}>
-    <div className="k-sheet-h"><div className="k-sheet-ht"><h2 aria-label={needs.label}>Needs you <KCount n={needs.count} ink />{needs.saturated && "+"}</h2></div>
-      {(read.state === "ready" ? read.rows.length > 1 : asked !== null) && <span data-needs-order={order}><NeedsOrderSelect order={order} onChange={next => { keepNeedsOrder(next); setAsked(next); setRead({ state: "loading" }); }} /></span>}
-      <KButton variant="ghost" iconOnly="x" label="Close" data-k-close="" /></div>
-    <div className="k-sheet-b">
-      {read.state === "loading" && <p className="so-sheet-line" role="status">Loading…</p>}
-      {read.state === "failed" && <p className="so-sheet-line" role="alert">Couldn’t load the list. <a className="k-link" href={needs.href}>Open it in Work</a></p>}
-      {read.state === "ready" && read.rows.length === 0 && <p className="so-sheet-line">Nothing needs you.</p>}
-      {groups.map(group => <div key={group.label}>
-        <p className="so-tri-g">{group.label}</p>
-        {group.rows.map(row => <a key={row.id} className="so-ti" href={row.href}>
-          <span className="so-ti-t">{row.title}</span>
-          <span className="so-ti-m"><KChip {...row.word} />{row.project && <span>{row.project}</span>}<span className="k-num">{row.age}</span></span>
-        </a>)}
-      </div>)}
-      {read.state === "ready" && read.more && <p className="so-sheet-line"><a className="k-link" href={needs.href}>See them all in Work</a></p>}
-    </div>
-  </ShellOverlay>;
-}
-
-/** One tap in the phone header. A read failure still offers the full list in Work. */
-export function NeedsDock({ workspace }: { workspace: BrowserWorkspace }) {
-  const needs = useNeeds(workspace);
-  const [sheet, setSheet] = useState<HTMLElement | null>(null);
-  if (hasNeedsFilter(workspace) || (!needs.count && !sheet)) return null;
-  return <>
-    <KDockNeeds count={needs.count} saturated={needs.saturated} label={needs.label} onOpen={event => setSheet(event.currentTarget)} />
-    {sheet && <NeedsSheet needs={needs} trigger={sheet} onClose={() => setSheet(null)} />}
-  </>;
+    if (active && !workspace.sensitive && workspace.inPlace && workspace.path.startsWith("/") && !workspace.path.startsWith("//"))
+      last.current.set(active, workspace.path);
+  }, [active, workspace.path, workspace.sensitive, workspace.inPlace]);
+  return <nav className="so-tabs" aria-label="Main">
+    {workspace.navigation.filter(item => item.href !== "/settings").map(item =>
+      <a key={item.href} href={item.active ? item.href : last.current.get(item.href) ?? item.href}
+        aria-current={item.active ? "page" : undefined}>
+        <KIcon name={NAV_ICONS[item.label] ?? "more"} />{item.label}
+      </a>)}
+    <a href="/search" aria-current={workspace.view?.kind === "search" ? "page" : undefined}
+      onClick={event => {
+        if (workspace.sensitive || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+        event.preventDefault();
+        openSearch(event.currentTarget);
+      }}><KIcon name="search" />Search</a>
+  </nav>;
 }
 
 /** A dropped line is often back within a second or two: say "Reconnecting…" only once it has lasted this long. */

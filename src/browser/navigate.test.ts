@@ -4,7 +4,7 @@
  * workspaces: a menu link swaps the page without a document load (the address, the title, focus, one live stream);
  * Back reads its entry the same way; every doubt is a document load; a sensitive workspace is never rendered by any of
  * the three roads; Home's row selection and the Search panel keep working with the listener installed; the phone
- * drawer closes; the message box keeps or restores its draft; a native form shown in place still posts with the key;
+ * Settings sheet closes; the message box keeps or restores its draft; a native form shown in place still posts with the key;
  * and what chromeScript binds once per document is either delegated or never drawn by the workspace. The page's own
  * work, run by the app (docs/plans/task-page-in-app.md): a task with an open question opens and answers in place; a
  * document that ran a page script, and work this app does not know, are document loads; a held page runs none.
@@ -400,22 +400,22 @@ test("Work's row selection and the Search panel still work with the listener ins
   expect(loads).toEqual([]);
   expect(reads.slice(readsBefore).some(one => one.purpose === "navigate")).toBe(false);
   await act(async () => { click(document.querySelector("[data-rail-search]")!); });
-  await settle();
-  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull());
   expect(window.location.pathname).toBe("/");
   expect(loads).toEqual([]);
 });
 
-test("the phone drawer closes when one of its links changes the page", async () => {
+test("the phone Settings sheet closes when one of its links changes the page", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 760px)", media: query, addEventListener() {}, removeEventListener() {} }));
   await open("/");
-  await act(async () => { click(document.querySelector('.so-ph button[aria-label="Open navigation"]')!); });
-  const sheet = document.querySelector('[role="dialog"][aria-label="Navigation"]');
+  await act(async () => { click(document.querySelector('.so-ph button[aria-label="Settings"]')!); });
+  const sheet = document.querySelector('#phone-settings[role="dialog"]');
   expect(sheet).not.toBeNull();
   click(sheet!.querySelector('a[href="/projects"]')!);
   await arrivedAt("/projects");
   expect(loads).toEqual([]);
   expect(window.location.pathname).toBe("/projects");
-  expect(document.querySelector('[role="dialog"][aria-label="Navigation"]')).toBeNull();
+  expect(document.querySelector('#phone-settings[role="dialog"]')).toBeNull();
   expect(document.activeElement?.id).toBe("workspace-main");
 });
 

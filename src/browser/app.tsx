@@ -32,7 +32,8 @@ import { ActivityLine, useLiveTask, WORKSPACE_NUDGE } from "./live-task.js";
 import { closeAll, installKitBehavior } from "./ui/kit/behavior.js";
 import { completeKitSprite, KButton, KIcon, KLinkButton } from "./ui/kit/index.js";
 import { returnSends } from "./return-sends.js";
-import { LiveState, PhoneHeader, publishNeeds, Rail, useNeeds } from "./shell.js";
+import { PhoneHeader } from "./phone-header.js";
+import { LiveState, PhoneTabs, publishNeeds, Rail, useNeeds } from "./shell.js";
 import { SearchMenu } from "./search-menu.js";
 import "./workspace.css";
 import { followAppearance } from "./appearance.js";
@@ -963,7 +964,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
     <a href="#workspace-main" className="so-skip-link">Skip to content</a>
     <aside className="so-sidebar">{desk && <Rail workspace={workspace} states={states} current={current} />}</aside>
     <div ref={mainColumn} className={`so-main-column${isChat ? " so-main-column--chat" : ""}`}>
-      <PhoneHeader workspace={workspace} title={phoneTitle} back={back} states={states} current={current} trailing={<>
+      <PhoneHeader key={workspace.path} workspace={workspace} title={phoneTitle} back={back} states={states} current={current} trailing={<>
         {isChat && hasWork && <ViewButton variant="secondary" size="sm" className="so-phone-work-button h-11 min-h-11" onClick={() => setPhoneView("work")}>Open work</ViewButton>}
         {docked && <ViewButton variant="secondary" size="sm" className="so-phone-work-button h-11 min-h-11" onClick={() => { setPanelTab("chat"); setPhoneView("work"); }}><KIcon name="chat" />Ask</ViewButton>}
         {taskView !== null && !kitPage && <ViewButton variant="secondary" size="sm" className="so-phone-work-button h-11 min-h-11" data-open-details onClick={() => setPhoneView("work")}>Task details</ViewButton>}
@@ -1061,6 +1062,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
     </aside>}
     {/* A conversation's composer already says when the browser is offline. */}
     <LiveState quietOffline={workspace.conversation !== null} />
+    {!desk && <PhoneTabs key={workspace.user} workspace={workspace} />}
     <SearchMenu workspace={workspace} />
   </div></PagePath.Provider></PresenceSeed.Provider></LocalStepUpContext.Provider></StepUpContext.Provider></FastOwnerActsContext.Provider></Passwordless.Provider></FormToken.Provider>;
 }

@@ -299,7 +299,8 @@ test("search with nothing found in a truncated read says so and offers every tas
 });
 
 test("the one Needs-you count moves when work does: the summary snapshot carries it, no list is read for it, and the rail, the dock and its sheet agree", async () => {
-  const { Rail, NeedsDock, publishNeeds } = await import("./shell.js");
+  const { Rail, publishNeeds } = await import("./shell.js");
+  const { NeedsDock } = await import("./phone-header.js");
   const href = "/?view=needs-you";
   const workspace = { version: 1, path: "/search", title: "Search", user: "alex", csrf: "c", sensitive: false, refreshUrl: "/search", receipt: null, projects: [], crew: [], crewTruncated: false,
     conversation: null, focus: null, result: null, catchUp: null, controls: null, notices: [], navigation: [{ label: "Work", href: "/", active: false, count: 3 }],
@@ -471,14 +472,14 @@ test("the server draws the list in the browser's order, and the browser hydrates
 });
 
 test("the phone's Needs-you sheet lists every waiting task and ask; its sort, in its header, asks the server again", async () => {
-  const { NeedsDock } = await import("./shell.js");
+  const { NeedsDock } = await import("./phone-header.js");
   const workspace = { navigation: [], needsYou: { count: 62, saturated: false, scope: null, label: "62 need you", href: "/?view=needs-you" } } as unknown as import("../browser-workspace.js").BrowserWorkspace;
   const asked: string[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string) => { asked.push(url); return new Response(JSON.stringify({ view: many(url.includes("order=oldest") ? "oldest" : "newest") }), { status: 200 }); }));
   const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   await act(async () => root!.render(createElement(NeedsDock, { workspace })));
   await act(async () => { host.querySelector<HTMLButtonElement>(".k-dock-needs")!.click(); });
-  await act(async () => { await vi.waitFor(() => expect(document.querySelector(".so-needs-sheet .so-ti-t")).not.toBeNull()); });
+  await vi.waitFor(() => expect(document.querySelector(".so-needs-sheet .so-ti-t")).not.toBeNull());
   const sheet = document.querySelector(".so-needs-sheet")!;
   const titles = () => [...sheet.querySelectorAll(".so-ti-t")].map(one => one.textContent!.replace("Task ", "").replace("flow:", ""));
   // The waiting tasks (on the list's own rows) are listed too, not only the other asks; nothing is cut off.

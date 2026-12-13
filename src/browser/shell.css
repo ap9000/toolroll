@@ -6,7 +6,7 @@
 .so-rail-top { display: flex; align-items: center; padding: 0 0 6px 6px; }
 .so-rail-brand { display: flex; align-items: center; gap: var(--tr-space-sm); height: 36px; color: var(--tr-text-primary); font: 600 13.5px/1 var(--tr-font-sans); letter-spacing: -0.02em; text-decoration: none; }
 /* The brand is ink, and so is what waits on a person. */
-.so-rail .so-brand-mark i, .so-nav-sheet .so-brand-mark i { background: var(--tr-text-primary); }
+.so-rail .so-brand-mark i { background: var(--tr-text-primary); }
 a.so-nav { display: flex; align-items: center; gap: var(--tr-space-sm); min-width: 0; min-height: 32px; padding: 0 var(--tr-space-sm); border-radius: var(--tr-radius-md); color: var(--tr-text-secondary); font: var(--tr-type-headline); text-decoration: none; transition: background-color var(--m-quick) var(--m-ease), color var(--m-quick) var(--m-ease); }
 .so-nav > .k-i { opacity: .8; }
 .so-nav > .so-nav-l { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -24,13 +24,14 @@ a.so-nav-sub { font-weight: 400; }
 .so-acct-note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; padding: 0; border: 0; background: transparent; font-size: 12px; color: var(--tr-text-secondary); }
 
 /* ---------- Phone header (hidden at a desk) ---------- */
-.so-ph { display: none; }
+.so-ph, .so-tabs { display: none; }
 
-/* ---------- Sheets: navigation and Needs you ---------- */
-.so-nav-sheet .k-sheet-h h2 { gap: var(--tr-space-sm); }
-.so-nav-sheet-b { background: var(--tr-surface-window); display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; padding: 6px var(--tr-space-sm) 10px; }
-.so-nav-sheet .so-nav { height: 44px; font-size: 15px; }
-.so-nav-sheet .so-acct { padding: 10px var(--tr-space-sm) 0; }
+/* Settings and project sheets */
+:is(#phone-settings, #phone-projects) { border: 0; max-height: calc(var(--viewport-height, 100dvh) - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+:is(#phone-settings, #phone-projects) :is(.so-nav, .k-btn) { min-height: 44px; font: var(--tr-type-body); }
+:is(#phone-settings, #phone-projects) .k-btn { min-width: 44px; }
+#phone-projects .so-rail-h { display: none; }
+#phone-settings .so-acct { padding: var(--tr-space-sm); }
 .so-sheet-line { margin: 0; padding: var(--tr-space-md) var(--tr-space-lg); font-size: 13px; color: var(--tr-text-secondary); }
 .so-tri-g { margin: 0; padding: 14px var(--tr-space-lg) 6px; font: 500 12.5px/1 var(--tr-font-sans); color: var(--tr-text-secondary); }
 .so-ti { display: grid; gap: 6px; padding: 10px var(--tr-space-lg); color: var(--tr-text-primary); text-decoration: none; }
@@ -56,10 +57,33 @@ a.so-nav-sub { font-weight: 400; }
   .so-ph-t { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 16px/1.2 var(--tr-font-sans); padding-left: var(--tr-space-xs); }
   .so-ph .k-dock-needs-s { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--tr-text-secondary); font: var(--tr-type-footnote); }
   .so-ph .so-phone-work-button { margin: 0 var(--tr-space-xs) 0 0; }
-  /* Room under the page for the dock. */
-  .so-workspace:has(.k-dock) .so-main-content { padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
-  /* Above the phone dock, where there is one. */
-  .so-workspace:has(.k-dock) .so-live-state { bottom: calc(80px + env(safe-area-inset-bottom)); }
+  /* Reserve the row in CSS even when the server guessed the other width. */
+  .so-workspace[data-workspace-shell] {
+    --tabs: calc(52px + env(safe-area-inset-bottom, 0px));
+    --safe-bottom: 0px;
+    padding-bottom: var(--tabs);
+  }
+  html[data-mobile-keyboard] .so-workspace[data-workspace-shell] { --tabs: 0px; }
+  html[data-mobile-keyboard] .so-tabs { display: none; }
+  .so-tabs {
+    position: absolute; inset: auto 0 0; height: var(--tabs); z-index: 13;
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    background: var(--tr-surface-float); -webkit-backdrop-filter: var(--tr-backdrop); backdrop-filter: var(--tr-backdrop);
+  }
+  .so-tabs a {
+    display: grid; justify-items: center; align-content: center; gap: 2px; min-height: 44px;
+    font: var(--tr-type-caption); color: var(--tr-text-secondary); text-decoration: none;
+  }
+  .so-tabs a[aria-current] { font-weight: 600; color: var(--tr-tint-action); }
+  .so-tabs .k-i { width: 22px; height: 22px; }
+  .so-ph :is(.k-btn-icon, .k-dock-needs) { min-width: 44px; min-height: 44px; }
+  button.so-ph-t { display: flex; align-items: center; gap: var(--tr-space-xs); min-height: 44px; color: inherit; border: 0; background: none; }
+  button.so-ph-t span { overflow: hidden; text-overflow: ellipsis; }
+  .so-workspace .k-dock { bottom: var(--tabs); padding-bottom: 10px; }
+  .so-workspace:has(.k-dock) .so-main-content { padding-bottom: 76px; }
+  .so-workspace .so-live-state { bottom: calc(16px + var(--tabs)); }
+  .so-workspace:has(.k-dock) .so-live-state { bottom: calc(80px + var(--tabs)); }
 }
 
 /* A page changed in place (src/browser/transition.ts): only the page content moves; the root, the sidebar, the phone
