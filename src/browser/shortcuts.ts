@@ -236,9 +236,10 @@ export function useQuestionKeys(pick: (index: number) => boolean, save: () => vo
       if (!radio && target instanceof Element && target.closest("input,textarea,select,[contenteditable],[role=textbox]")) return;
       if (event.key === "Escape") close();
       else if (/^[1-9]$/.test(event.key)) {
-        if (!pick(Number(event.key) - 1)) return;
-        root.focus({ preventScroll: true });
-      } else if (event.key === " " || event.key === "Enter") {
+        const index = Number(event.key) - 1;
+        if (!pick(index)) return;
+        root.querySelectorAll<HTMLInputElement>('input[type="radio"]')[index]?.focus();
+      } else if (event.key === "Enter") {
         if (radio ? !target.checked : target instanceof Element && target.closest("button,a,summary,[role=button]")) return;
         save();
       } else return;

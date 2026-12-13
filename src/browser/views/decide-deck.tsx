@@ -1043,7 +1043,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
       }
       if (currentCard === null) return;
       if (event.key === "ArrowRight" || event.key === "ArrowLeft" || (event.key === "ArrowUp" && currentCard.upChoice !== null)) {
-        if (event.isTrusted === false) return;
+        if (currentCard.kind === "question" || event.isTrusted === false) return;
         event.preventDefault();
         triggerDirection(event.key === "ArrowRight" ? "right" : event.key === "ArrowLeft" ? "left" : "up");
       } else if (event.key === "[") {
@@ -1060,7 +1060,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
 
   // Pointer drag handlers (disabled when prefers-reduced-motion: reduce).
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (reducedMotion || currentCard === null || event.button !== 0 || !pressedByPerson(event) || isInteractiveTarget(event.target)) return;
+    if (reducedMotion || currentCard === null || currentCard.kind === "question" || event.button !== 0 || !pressedByPerson(event) || isInteractiveTarget(event.target)) return;
     event.currentTarget.setPointerCapture?.(event.pointerId);
     setDrag({ pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, dx: 0, dy: 0 });
   };
@@ -1307,7 +1307,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
           {visibleCards.length > 1 && !reducedMotion && <div className="dd-stack-back" aria-hidden="true" />}
 
           {/* Bookmarks sliding out from behind the card */}
-          {!reducedMotion && (
+          {!reducedMotion && currentCard.kind !== "question" && (
             <>
               <div
                 className="dd-bookmark dd-bookmark-right"
@@ -1454,7 +1454,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
         </div>
       )}
 
-      {!reducedMotion && currentCard !== null && (
+      {!reducedMotion && currentCard !== null && currentCard.kind !== "question" && (
         <p className="dd-cues" aria-hidden="true">
           Drag or press ← / →{currentCard.upChoice !== null ? " / ↑" : ""} · z to undo
         </p>

@@ -30,7 +30,7 @@ export default function KeyboardSettings({ user }: { user: string }) {
   const matches = (...terms: string[]) => terms.some(term => normalize(term).includes(normalize(query)));
   const rows = GLOBAL_SHORTCUTS.filter(row => matches(row.says, keys[row.keys] ?? row.keys, row.command ? "⌘" + row.command : ""));
   const terminal = GLOBAL_SHORTCUTS.filter(row => typeof row.tui === "string" && matches("Terminal", row.says, row.keys));
-  const questions = matches("Needs you", "Choose an answer", "123456789", "Save & next", "Space", "Enter", "Escape");
+  const questions = matches("Needs you", "Choose an answer", "123456789", "Save & next", "Arrows", "Enter", "Escape");
   return <section className="key-settings" aria-label="Keyboard Shortcuts">
     <input type="search" className="k-input" aria-label="Search shortcuts" placeholder="Action or shortcut" value={query}
       onChange={e => { filter(e.target.value); start(null); }} />
@@ -57,7 +57,7 @@ export default function KeyboardSettings({ user }: { user: string }) {
       </>}
     </div>)}
     {questions && <KDisclose summary="Needs you" open={!!query}>
-      <KNote>Press 1–9 to choose an answer, Space or Enter to save and move on, or Escape to close the choices.</KNote>
+      <KNote>Choose with 1–9 or the arrow keys. Enter saves the answer. Escape closes the choices.</KNote>
     </KDisclose>}
     {!!terminal.length && <KDisclose summary="Terminal defaults" open={!!query}>
       {terminal.map(row => <div className="key-row" key={row.keys}><span>{row.says}</span><kbd>{row.keys}</kbd></div>)}

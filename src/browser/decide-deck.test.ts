@@ -290,9 +290,16 @@ describe("DecideDeckView component", () => {
       initialDeck: makeDeck([question, samplePlanCard]), fetcher })));
     const key = (value: string, trusted = true) => act(async () => { window.dispatchEvent(trustedKey(value, trusted)); });
     await key("2");
+    const selected = host.querySelector<HTMLInputElement>('input[value="Reports"]')!;
+    expect(document.activeElement).toBe(selected);
+    const arrow = trustedKey("ArrowRight");
+    await act(async () => { selected.dispatchEvent(arrow); });
+    expect(arrow.defaultPrevented).toBe(false);
+    await key("ArrowRight");
     await key("Enter", false);
-    expect(host.querySelector("[data-deck-undo]")).toBeNull();
     await key(" ");
+    expect(host.querySelector("[data-deck-undo]")).toBeNull();
+    await act(async () => { selected.dispatchEvent(trustedKey("Enter")); });
     await key("1");
     await key("Enter");
     await act(async () => { vi.advanceTimersByTime(DECIDE_UNDO_WINDOW_MS + 50); });
