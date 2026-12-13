@@ -21,6 +21,7 @@ import { V218_ALL_ADDED_DDL } from "../src/review-check-schema.js";
 import { V219_WIDENED } from "../src/grok-credential-schema.js";
 import { V217_TASK_ARCHIVE_DDL, V220_TASK_ARCHIVE_DDL, V220_WIDENED } from "../src/move-to-roadmap-schema.js";
 import { V224_APPEARANCE_DDL } from "../src/appearance-schema.js";
+import { V226_ALL_ADDED_DDL } from "../src/chat-timeline-schema.js";
 import { V223_ALL_ADDED_DDL } from "../src/library-schema.js";
 import { V221_ALL_ADDED_DDL } from "../src/plan-committee-schema.js";
 import { BASELINE_SCHEMA } from "../src/store-baseline.js";
@@ -51,8 +52,12 @@ function withoutAdded(schema: string, added: string): string {
   return schema.replace(statement, "");
 }
 
+/** The v224 baseline (0.9.175 to 0.9.177), before v226 added the Chat v2 timeline tables; v225 is another branch's. */
+export const V224_SHAPE_SHA256 = "226a182de051580feb63fa3972dfd26133b8e5029b5452edca55125c626a3970";
+export const v224Schema = (): string => [...V226_ALL_ADDED_DDL].reverse().reduce(withoutAdded, BASELINE_SCHEMA);
+
 export const V223_SHAPE_SHA256 = "d7b6e21416f813116dcf704dadf4e3b01c6d3e1e5acea3ecfa4eac9120f35f26";
-export const v223Schema = (): string => withoutAdded(BASELINE_SCHEMA, V224_APPEARANCE_DDL);
+export const v223Schema = (): string => withoutAdded(v224Schema(), V224_APPEARANCE_DDL);
 
 export const V221_SHAPE_SHA256 = "f2c1219bc3541a84db1408f4a16912eb97ed2b6dd23edf5cf7f1943eff675d97";
 export const v221Schema = (): string => V223_ALL_ADDED_DDL.reduce(withoutAdded, v223Schema());
