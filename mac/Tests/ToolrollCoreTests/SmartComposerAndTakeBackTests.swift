@@ -13,7 +13,8 @@ struct SmartComposerAndTakeBackTests {
         draft.text = "Last"
         draft.stepHistory(redo: true)
         #expect(draft.text == "Last")
-        let sent = try #require(draft.begin())
+        let pending = draft.begin()
+        let sent = try #require(pending)
         draft.stepHistory(redo: false)
         #expect(draft.text == "Last")
         draft.finish(sent, error: nil)
