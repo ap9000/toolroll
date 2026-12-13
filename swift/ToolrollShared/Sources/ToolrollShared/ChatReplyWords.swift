@@ -7,7 +7,7 @@ public enum ChatReplyWords {
     // "read 3 · proposed 1 · 2 steps" from the saved activity, without the cache share; nil when there is nothing to say.
     public static func counts(_ activity: String?) -> String? {
         guard let activity else { return nil }
-        let withoutCache = activity.replacingOccurrences(of: #"\s*·\s*\d+% cached\s*$"#, with: "", options: .regularExpression)
+        let withoutCache = activity.replacingOccurrences(of: #"(^|\s*·\s*)\d+% cached\s*$"#, with: "", options: .regularExpression)
         let trimmed = withoutCache.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
