@@ -1,7 +1,8 @@
 import SwiftUI
 import UIKit
 import ToolrollCompanionCore
-import ToolrollShared
+import enum ToolrollShared.ChatReplyWords
+import enum ToolrollShared.RelativeTime
 import ToolrollSharedUI
 
 /// One message: the person's in a filled bubble on the right with how it's doing, the lead's as plain text across the

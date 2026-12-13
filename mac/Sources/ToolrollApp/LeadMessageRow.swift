@@ -1,7 +1,8 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
-import ToolrollShared
+import enum ToolrollShared.ChatReplyWords
+import enum ToolrollShared.RelativeTime
 
 private struct LocalImageGallerySelection: Identifiable {
     let id = UUID()
