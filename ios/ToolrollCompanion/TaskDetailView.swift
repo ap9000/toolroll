@@ -18,6 +18,7 @@ struct TaskDetailView: View {
     @State private var answerNote = ""
     @State private var decisionNote = ""
     @State private var approvedFlash = false
+    @State private var doneToast = "Approved"
     @State private var confirmIrreversibleOption: StepQuestion.Option?
     @State private var writingRetry = false
     @State private var retryNote = ""
@@ -124,7 +125,7 @@ struct TaskDetailView: View {
             .sensoryFeedback(.success, trigger: refreshed)
             .overlay(alignment: .bottom) {
                 if approvedFlash {
-                    DoneToast(text: "Approved")
+                    DoneToast(text: doneToast)
                         .padding(.bottom, 28)
                         .transition(.scale(scale: 0.85).combined(with: .opacity))
                 }
@@ -708,6 +709,7 @@ struct TaskDetailView: View {
                         if await appState.approveAndBuild(taskId: taskId, terms: terms, note: note) {
                             decisionNote = ""
                             actionSuccessCount += 1
+                            doneToast = "Approved"
                             withAnimation(.snappy(duration: 0.3)) { approvedFlash = true }
                             try? await Task.sleep(for: .milliseconds(reduceMotion ? 250 : 650))
                             await advanceAfterAnswer()
@@ -1929,10 +1931,10 @@ struct TaskDetailView: View {
             Group {
                 if let first = firstFileRoute {
                     Button("Review diff") { openRoute(.diff(first)) }
-                        .buttonStyle(OutlineButtonStyle())
+                        .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.large)
                 } else {
                     Button("Review diff") { jumpToChanges(proxy) }
-                        .buttonStyle(OutlineButtonStyle())
+                        .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.large)
                         .disabled(diff.value?.files.isEmpty ?? true)
                 }
             }
@@ -1949,37 +1951,66 @@ struct TaskDetailView: View {
                         } else {
                             Task {
                                 let intent = ApprovalIntent.accept(task: taskId, runId: review.run, receiptDigest: review.receipt, note: nil, publish: false)
-                                if await appState.perform(intent) { actionSuccessCount += 1 }
+                                if await appState.perform(intent) {
+                                    actionSuccessCount += 1
+                                    doneToast = "Accepted"
+                                    withAnimation(.snappy(duration: 0.3)) { approvedFlash = true }
+                                    try? await Task.sleep(for: .milliseconds(reduceMotion ? 300 : 900))
+                                    approvedFlash = false
+                                }
                             }
                         }
                     } label: {
                         actionLabel(alwaysAsks != nil ? "Accept with passkey" : "Accept result", glyph: until == nil)
+                            .font(.body.weight(.semibold))
+                            .frame(maxWidth: .infinity)
                     }
-                    .modifier(PrimaryStyle(deliberate: alwaysAsks != nil))
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
                     .disabled(appState.actionInFlight || !appState.canRunActions)
                 }
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        // Send back is always one tap away while a result waits, even when its diff has no files (a note alone goes).
-        if canSendBack, let review = steps.value?.review {
-            Button {
-                sendBackTarget = SendBackTarget(run: review.run, source: review.source)
-            } label: {
-                Text("Send back").lineLimit(1)
+        let prOffer: (String, FinishRequest)? = {
+            guard !isDemoDone, !appState.isOffline, !setupFirst,
+                  case .act(let label, let request, _, _)? = finishOffer, case .openPullRequest = request else { return nil }
+            return (label, request)
+        }()
+        let showCaption = !isDemoDone && steps.value?.review != nil && !appState.isOffline && !setupFirst
+        if showCaption || canSendBack || prOffer != nil {
+            HStack(alignment: .center, spacing: 8) {
+                if showCaption {
+                    caption(alwaysAsks?.caption ?? "Marks the task Complete. Nothing is published or deployed.")
+                        .accessibilityIdentifier("review.effect")
+                }
+                Spacer(minLength: 0)
+                if (canSendBack && steps.value?.review != nil) || prOffer != nil {
+                    Menu {
+                        if canSendBack, let review = steps.value?.review {
+                            Button("Send back", systemImage: "arrow.uturn.backward") {
+                                sendBackTarget = SendBackTarget(run: review.run, source: review.source)
+                            }
+                            .accessibilityHint("Sends this result back with your note, as one revision")
+                        }
+                        if let prOffer {
+                            Button(prOffer.0, systemImage: "arrow.triangle.pull") {
+                                dismissKeyboard(); finishItem = FinishSheetItem(request: prOffer.1)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.title3)
+                            .foregroundStyle(ToolrollTheme.muted)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(appState.actionInFlight || !appState.canRunActions)
+                    .accessibilityLabel("More choices")
+                }
             }
-            .buttonStyle(OutlineButtonStyle(compact: true))
-            .disabled(appState.actionInFlight || !appState.canRunActions)
-            .accessibilityHint("Sends this result back with your note, as one revision")
-        }
-        if !isDemoDone, !appState.isOffline, !setupFirst, case .act(let label, let request, _, _)? = finishOffer, case .openPullRequest = request {
-            Button { dismissKeyboard(); finishItem = FinishSheetItem(request: request) } label: { Text(label).lineLimit(1).minimumScaleFactor(0.85) }
-                .buttonStyle(OutlineButtonStyle(compact: true))
-                .disabled(appState.actionInFlight || !appState.canRunActions)
-        }
-        if !isDemoDone, steps.value?.review != nil, !appState.isOffline, !setupFirst {
-            caption(alwaysAsks?.caption ?? "Marks the task Complete. Nothing is published or deployed.")
-                .accessibilityIdentifier("review.effect")
         }
     }
 
